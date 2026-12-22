@@ -38,16 +38,16 @@ async function mockApi(page: Page, server: FakeSheetsServer) {
         },
       ]);
     }
-    if (path === `/api/ws/${WS}/members`) {
-      return json([{ principal_type: "user", principal_id: "u2", role: "ws_editor", principal_name: "Bob Tran", granted_by_name: null, added_at: "2026-01-01T00:00:00Z", is_platform_admin: false }]);
-    }
+    // The list carries created_by_name now. /members answers 403 as it does without workspace:manage_members, so a
+    // regression shows up as a failed request in the shots.
+    if (path === `/api/ws/${WS}/members`) return json({ detail: "forbidden" }, 403);
     if (path === `/api/v1/ws/${WS}/sheets` && req.method() === "GET") {
       const trashed = url.searchParams.get("trash") === "true";
       return json({
         items: trashed ? [] : [
-          { id: WORKBOOK, name: "Revenue 2026", created_by: "u1", created_at: "2026-12-01T09:00:00Z", updated_at: "2026-12-22T01:30:00Z", version: 7 },
-          { id: "wb2", name: "Customer churn by region", created_by: "u2", created_at: "2026-11-14T09:00:00Z", updated_at: "2026-12-19T15:20:00Z", version: 3 },
-          { id: "wb3", name: "Line items 100M (spike)", created_by: "u1", created_at: "2026-12-21T02:00:00Z", updated_at: "2026-12-21T02:10:00Z", version: 1 },
+          { id: WORKBOOK, name: "Revenue 2026", created_by: "u1", created_by_name: "Alice Nguyen", created_at: "2026-12-01T09:00:00Z", updated_at: "2026-12-22T01:30:00Z", version: 7 },
+          { id: "wb2", name: "Customer churn by region", created_by: "u2", created_by_name: "Bob Tran", created_at: "2026-11-14T09:00:00Z", updated_at: "2026-12-19T15:20:00Z", version: 3 },
+          { id: "wb3", name: "Line items 100M (spike)", created_by: "u1", created_by_name: "Alice Nguyen", created_at: "2026-12-21T02:00:00Z", updated_at: "2026-12-21T02:10:00Z", version: 1 },
         ],
       });
     }
@@ -113,8 +113,13 @@ test.describe("Sheets F6 polish, mock API", () => {
         const server = seed();
         const { context, page } = await open(browser, theme, scale, server);
 
+        const memberCalls: string[] = [];
+        page.on("request", (r) => { if (new URL(r.url()).pathname.endsWith("/members")) memberCalls.push(r.url()); });
         await page.goto(`/explore/${WS}/sheets`);
         await expect(page.getByText("Customer churn by region")).toBeVisible();
+        await expect(page.getByRole("row", { name: /Customer churn by region/ })).toContainText("Bob Tran");
+        await expect(page.getByRole("row", { name: /Revenue 2026/ })).toContainText("You");
+        expect(memberCalls).toEqual([]);
         await page.waitForTimeout(300);
         if (SHOTS) await page.screenshot({ path: `${SHOTS}/list-${tag}.png` });
 

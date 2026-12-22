@@ -20,11 +20,6 @@ vi.mock("@/hooks/useWorkspaceFeatures", () => ({
     p === undefined || (typeof p === "string" ? h.perms.has(p) : p.some((x) => h.perms.has(x))),
   useWorkspaceFeatures: () => ["sheets"],
 }));
-vi.mock("@/api/members", () => ({
-  useWorkspaceMembers: () => ({
-    data: [{ principal_type: "user", principal_id: "u-ann", role: "ws_editor", principal_name: "Ann Lee", granted_by_name: null, added_at: "2026-01-01T00:00:00Z", is_platform_admin: false }],
-  }),
-}));
 vi.mock("@/api/client", async (orig) => ({
   ...(await orig<typeof import("@/api/client")>()),
   apiFetch: (await import("@/test/jsonFetch")).jsonFetch(async (path: string, init?: RequestInit) => {
@@ -215,25 +210,43 @@ describe("Trash toolbar button (sheet:write or sheet:manage)", () => {
 });
 
 describe("Owner column", () => {
-  it("shows who created each workbook: You for mine, the member's name for others, nothing invented otherwise", async () => {
+  const listReply = (items: unknown[]) => (path: string, init?: RequestInit) =>
+    (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("trash=true")
+      ? { items }
+      : defaultReply(path, init);
+
+  it("shows You for mine, created_by_name for others, and a dash when the name is null", async () => {
     h.userId = "u-me";
-    h.reply = (path, init) => {
-      if ((init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("trash=true")) {
-        return { items: [
-          workbook({ id: "a", name: "Mine", created_by: "u-me" }),
-          workbook({ id: "b", name: "Anns", created_by: "u-ann" }),
-          workbook({ id: "c", name: "Ghost", created_by: "u-gone" }),
-        ] };
-      }
-      return defaultReply(path, init);
-    };
+    h.reply = listReply([
+      workbook({ id: "a", name: "Mine", created_by: "u-me", created_by_name: "Me Myself" } as never),
+      workbook({ id: "b", name: "Anns", created_by: "u-ann", created_by_name: "Ann Lee" } as never),
+    ]);
     renderPage();
     await screen.findByText("Mine");
     expect(screen.getByRole("columnheader", { name: /Owner/ })).toBeInTheDocument();
     expect(within(screen.getByText("Mine").closest("tr")!).getByText("You")).toBeInTheDocument();
-    await within(screen.getByText("Anns").closest("tr")!).findByText("Ann Lee");
-    const ghost = screen.getByText("Ghost").closest("tr")!;
-    expect(ghost).not.toHaveTextContent("u-gone");
+    expect(within(screen.getByText("Anns").closest("tr")!).getByText("Ann Lee")).toBeInTheDocument();
+  });
+
+  it("shows an em dash, never the raw id, when created_by_name is null", async () => {
+    h.userId = "u-me";
+    h.reply = listReply([workbook({ id: "c", name: "Ghost", created_by: "u-gone", created_by_name: null } as never)]);
+    renderPage();
+    await screen.findByText("Ghost");
+    const row = screen.getByText("Ghost").closest("tr")!;
+    expect(within(row).getByText("—")).toBeInTheDocument();
+    expect(row).not.toHaveTextContent("u-gone");
+  });
+
+  it("never requests /members (a 403 for people without manage_members)", async () => {
+    h.reply = listReply([workbook({ id: "a", name: "Mine", created_by: "u-me", created_by_name: "Me" } as never)]);
+    // apiJson calls the module-internal apiFetch, so the apiFetch mock cannot see it: watch the wire instead.
+    const wire = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("[]", { status: 403 }));
+    renderPage();
+    await screen.findByText("Mine");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(wire.mock.calls.some(([u]) => String(u).includes("/members"))).toBe(false);
+    wire.mockRestore();
   });
 });
 

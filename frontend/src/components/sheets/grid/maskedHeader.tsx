@@ -47,3 +47,16 @@ export function MaskedHeaderTip({ column, x, y }: { column: ViewColumn | undefin
     </div>
   );
 }
+
+/** The canvas mask mark has no DOM: this screen-reader-only list names each masked column so the icon has an accessible equivalent. */
+export function MaskedColumnsA11y({ columns }: { columns: readonly ViewColumn[] }) {
+  const masked = columns.filter(c => maskedHeaderNote(c) !== null);
+  if (masked.length === 0) return null;
+  return (
+    <ul className="sr-only" data-name="masked-columns" aria-label="Masked columns">
+      {masked.map(c => (
+        <li key={c.id}>{`${columnTitle(c)}: ${MASKED_NOTE}`}</li>
+      ))}
+    </ul>
+  );
+}

@@ -14,7 +14,7 @@ import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
 import { cellDisplayText, toGridCell } from "./cellMapping";
 import { copyPayload, loadCopyGrid, peekCopyGrid, planCopy, COPY_MAX_CELLS, type CopyOutcome } from "./clipboard/copySelection";
-import { drawMaskMark, MASK_MARK_WIDTH, MaskedHeaderTip } from "./maskedHeader";
+import { drawMaskMark, MASK_MARK_WIDTH, MaskedColumnsA11y, MaskedHeaderTip } from "./maskedHeader";
 import { ROW_GUTTER_WIDTH, rowGutterOptions } from "./RowGutter";
 import type { CellSource } from "./source/CellSource";
 import { drawTypeIcon, TYPE_ICON_WIDTH } from "./typeIcons";
@@ -463,8 +463,12 @@ export function SheetGrid({
           smoothScrollY
           drawHeader={drawHeader}
           // Past the last column the grid's own blank strip carried header fill and row rules, which read as an extra
-          // empty column. Fill it flat in the header surface, as Google Sheets does at its right edge.
-          rightElement={<div aria-hidden data-name="grid-edge" style={{ height: "100%", background: theme.bgHeader }} />}
+          // empty column. Cover it plain, as Google Sheets does: header surface on the header row only, cell surface below.
+          rightElement={
+            <div aria-hidden data-name="grid-edge" style={{ height: "100%", background: theme.bgCell }}>
+              <div style={{ height: SHEET_HEADER_HEIGHT, background: theme.bgHeader }} />
+            </div>
+          }
           rightElementProps={{ fill: true }}
           getCellsForSelection
           // Sheets have no merged cells. Glide's span expansion reads every cell of a new range and spreads them into
@@ -522,6 +526,7 @@ export function SheetGrid({
           }}
         />
       )}
+      <MaskedColumnsA11y columns={columns} />
       {hoverHeader !== null && <MaskedHeaderTip column={columns.find(c => c.id === hoverHeader.id)} x={hoverHeader.x} y={hoverHeader.y} />}
       {frozen > 0 && (
         <div

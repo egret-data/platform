@@ -8,7 +8,6 @@ import type { WorkbookSummary } from "@/api/generated/model";
 import { ConfirmTrashDialog } from "@/components/explore/ConfirmActionDialog";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { useAuth } from "@/auth/useAuth";
-import { useWorkspaceMembers } from "@/api/members";
 import { canManageWorkbook } from "@/lib/sheetPermissions";
 import { ListPageShell } from "@/components/explore/ListPageShell";
 import { ListStates } from "@/components/explore/ListStates";
@@ -43,6 +42,10 @@ function initialFromParams(p: URLSearchParams): OpenSourceInitial | null {
   };
 }
 
+// TEMP(created_by_name): the backend adds `created_by_name: string | null` to WorkbookSummary. Until `npm run gen:api`
+// brings it into the generated type, widen it here; delete this alias and use WorkbookSummary directly afterwards.
+type OwnedSummary = WorkbookSummary & { created_by_name?: string | null };
+
 export default function Sheets() {
   const ws = useParams().workspace!;
   const nav = useNavigate();
@@ -62,13 +65,10 @@ export default function Sheets() {
   // The Trash opens only where it holds something the person can act on: any trashed workbook for a sheet:manage
   // holder, their own for everyone else. Otherwise the button would lead to an empty page.
   const canSeeTrash = canManage || showTrash || (trashed.data ?? []).some(canManageItem);
-  const members = useWorkspaceMembers(ws);
+  // The list carries the creator's display name, so no /members call (403 without workspace:manage_members).
   const ownerName = useCallback(
-    (id: string): string | null => {
-      if (me?.user_id === id) return "You";
-      return members.data?.find((m) => m.principal_type === "user" && m.principal_id === id)?.principal_name ?? null;
-    },
-    [me, members.data],
+    (w: OwnedSummary): string => (me?.user_id === w.created_by ? "You" : (w.created_by_name ?? "—")),
+    [me],
   );
   const { duplicate, trash, restore, remove } = useWorkbookMutations(ws);
   const [dialogOpen, setDialogOpen] = useState(linked !== null);
@@ -109,7 +109,7 @@ export default function Sheets() {
           {showTrash ? <span>{w.name}</span> : <EntityLink to={`/explore/${ws}/sheets/${w.id}`}>{w.name}</EntityLink>}
         </span>
       </td>
-      <td className="text-muted-foreground">{ownerName(w.created_by) ?? "—"}</td>
+      <td className="text-muted-foreground">{ownerName(w)}</td>
       <td className="text-muted-foreground"><RelativeTime iso={w.updated_at} /></td>
       <td>
         {(showTrash ? canManageItem(w) : true) && (
