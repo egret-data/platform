@@ -27,6 +27,9 @@ pub mod mask;
 pub mod progress;
 pub mod resolved;
 pub mod routes;
+pub mod routes_cells;
+pub mod routes_formula;
+pub mod routes_workbook;
 pub mod seek;
 pub mod session;
 pub mod settings;
@@ -50,8 +53,11 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     // variants are single schema refs; `Cell` is a serde internally-tagged enum
     // (`t`), so attach the discriminator before the fragment is merged.
     if let Some(components) = doc.components.as_mut() {
-        if let Some(RefOr::T(Schema::OneOf(one_of))) = components.schemas.get_mut("Cell") {
-            one_of.discriminator = Some(Discriminator::new("t"));
+        // `CellOp` is internally tagged on `op` the same way (S2 spec §6.3).
+        for (name, tag) in [("Cell", "t"), ("CellOp", "op")] {
+            if let Some(RefOr::T(Schema::OneOf(one_of))) = components.schemas.get_mut(name) {
+                one_of.discriminator = Some(Discriminator::new(tag));
+            }
         }
     }
     doc

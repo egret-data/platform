@@ -22570,6 +22570,86 @@
         ]
       }
     },
+    "/api/v1/ws/{ws}/sheets/functions": {
+      "get": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "List the published formula functions",
+        "operationId": "list_functions",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every published function with its syntax and the paths it runs on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No `sheet:read` permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/v1/ws/{ws}/sheets/settings": {
       "get": {
         "tags": [
@@ -23252,6 +23332,128 @@
         ]
       }
     },
+    "/api/v1/ws/{ws}/sheets/{id}/formula/check": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Check a formula without running it",
+        "operationId": "check_formula",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FormulaCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Whether the formula is valid, its kind and type, its references or the error span",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormulaCheckResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/v1/ws/{ws}/sheets/{id}/restore": {
       "post": {
         "tags": [
@@ -23316,6 +23518,317 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Apply edit ops to a sheet tab",
+        "operationId": "apply_ops",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "path",
+            "description": "Tab key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The workbook rev from the last ETag, quoted or bare",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyOpsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "New rev and version, changed cells and the inverse ops",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyOpsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No write access to the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`version_conflict`: the workbook changed since it was read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`sheet_too_large` (over the filled-cell limit of the workbook or 100,000 cells touched); `payload_too_large` (body over the limit)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`precondition_required`: If-Match is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells/read": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Read computed cells of a sheet tab by range",
+        "operationId": "read_cells",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "path",
+            "description": "Tab key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadCellsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Cells in the range, computed for the viewer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadCellsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range or session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Session expired (`session_expired`); open the tab again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -81359,6 +81872,88 @@
           }
         }
       },
+      "ApplyOpsRequest": {
+        "type": "object",
+        "description": "`POST …/tabs/{tab}/cells` (≤ 500 ops).",
+        "required": [
+          "ops"
+        ],
+        "properties": {
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ops": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellOp"
+            },
+            "maxItems": 500
+          }
+        }
+      },
+      "ApplyOpsResponse": {
+        "type": "object",
+        "required": [
+          "rev",
+          "version",
+          "changed",
+          "styles",
+          "inverse",
+          "rows",
+          "cols",
+          "reload"
+        ],
+        "properties": {
+          "rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "New workbook rev (the next `If-Match`)."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "History version the edit landed in."
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SheetCell"
+            },
+            "description": "Cells whose value or format changed, across sheet tabs; empty when `reload`."
+          },
+          "styles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellStyle"
+            },
+            "description": "Styles referenced by `changed` that the client may not have yet."
+          },
+          "inverse": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellOp"
+            },
+            "description": "Ops that restore the previous state exactly (undo)."
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cols": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "reload": {
+            "type": "boolean",
+            "description": "More than 20,000 cells changed: re-open the tab instead of patching."
+          }
+        }
+      },
       "ApplyOutcomeDto": {
         "type": "object",
         "description": "One engine's result of applying a catalog.",
@@ -82447,6 +83042,27 @@
         },
         "additionalProperties": false
       },
+      "CalcColumn": {
+        "type": "object",
+        "description": "One calculated column of a data tab (S2 spec §5). `id` matches `c_[a-z0-9_]{1,30}`.",
+        "required": [
+          "id",
+          "name",
+          "formula"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "formula": {
+            "type": "string",
+            "description": "Excel-style formula, starting with `=`."
+          }
+        }
+      },
       "CannotBackfill": {
         "type": "string",
         "description": "Why the Backfill button is unusable, the first that applies: the flow is\nin the trash, the trigger is not a `Schedule`, the caller lacks\n`workflow:manage`, the trigger is effective-disabled, its schedule is off\nthe queue, a backfill already exists.",
@@ -83041,7 +83657,7 @@
           },
           {
             "type": "object",
-            "description": "Error code, e.g. `#DIV/0!`.",
+            "description": "Error code, e.g. `#DIV/0!`, with an optional sentence explaining it (`m`).",
             "required": [
               "v",
               "t"
@@ -83049,6 +83665,12 @@
             "properties": {
               "v": {
                 "type": "string"
+              },
+              "m": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "t": {
                 "type": "string",
@@ -83062,6 +83684,606 @@
         "description": "One window cell; tagged on `t`. `n` is always a decimal string, never a JSON number.",
         "discriminator": {
           "propertyName": "t"
+        }
+      },
+      "CellAddr": {
+        "type": "object",
+        "description": "A zero-based cell address.",
+        "required": [
+          "r",
+          "c"
+        ],
+        "properties": {
+          "r": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "c": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "CellOp": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Type into one cell (`input: \"\"` clears contents, keeps style).",
+            "required": [
+              "r",
+              "c",
+              "input",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "r": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "c": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "input": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "set"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Paste literal inputs as given (external or values-only paste). `from_data_tab` names\nthe data tab the values were copied from (audited as `sheet.paste`, decision O2).",
+            "required": [
+              "r",
+              "c",
+              "inputs",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "r": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "c": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "inputs": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "from_data_tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "set_range"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Ctrl+Enter: the same input into every cell, relative refs adjusted from the top-left.",
+            "required": [
+              "range",
+              "input",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "range": {
+                "$ref": "#/components/schemas/CellRange"
+              },
+              "input": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "set_all"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Internal paste; refs shifted; a `dst` larger than `src` repeats it.",
+            "required": [
+              "src",
+              "dst",
+              "mode",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "src": {
+                "$ref": "#/components/schemas/CellSource"
+              },
+              "dst": {
+                "$ref": "#/components/schemas/CellRange"
+              },
+              "mode": {
+                "$ref": "#/components/schemas/CopyMode"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "copy"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Cut + paste; dependents rewritten to the new place.",
+            "required": [
+              "src",
+              "dst",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "src": {
+                "$ref": "#/components/schemas/CellSource"
+              },
+              "dst": {
+                "$ref": "#/components/schemas/CellAddr"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "move"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Fill handle / Ctrl+D / Ctrl+R.",
+            "required": [
+              "src",
+              "dst",
+              "series",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "src": {
+                "$ref": "#/components/schemas/CellRange"
+              },
+              "dst": {
+                "$ref": "#/components/schemas/CellRange"
+              },
+              "series": {
+                "type": "boolean"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "fill"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Delete / Clear formats / Clear all.",
+            "required": [
+              "range",
+              "what",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "range": {
+                "$ref": "#/components/schemas/CellRange"
+              },
+              "what": {
+                "$ref": "#/components/schemas/ClearWhat"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "clear"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Patch the style of every cell in `range`.",
+            "required": [
+              "range",
+              "style",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "range": {
+                "$ref": "#/components/schemas/CellRange"
+              },
+              "style": {
+                "$ref": "#/components/schemas/StylePatch"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "format"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "at",
+              "count",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "at": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "count": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 1
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "insert_rows"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Refs into deleted rows become `#REF!`.",
+            "required": [
+              "at",
+              "count",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "at": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "count": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 1
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "delete_rows"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "at",
+              "count",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "at": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "count": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 1
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "insert_cols"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Refs into deleted columns become `#REF!`.",
+            "required": [
+              "at",
+              "count",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "at": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "count": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 1
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "delete_cols"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Column widths / row heights in px keyed by index; 0 hides.",
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cols": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "rows": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "resize"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Freeze panes.",
+            "required": [
+              "rows",
+              "columns",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rows": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "columns": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "freeze"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One edit of a sheet tab (spec §6.3). Every op may name another `tab`; the default is the\npath's tab.",
+        "discriminator": {
+          "propertyName": "op"
+        }
+      },
+      "CellRange": {
+        "type": "object",
+        "description": "Zero-based inclusive cell range.",
+        "required": [
+          "r0",
+          "c0",
+          "r1",
+          "c1"
+        ],
+        "properties": {
+          "r0": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "c0": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "r1": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "c1": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "CellSource": {
+        "type": "object",
+        "description": "Source of an internal paste or move.",
+        "required": [
+          "tab",
+          "range"
+        ],
+        "properties": {
+          "tab": {
+            "type": "string"
+          },
+          "range": {
+            "$ref": "#/components/schemas/CellRange"
+          }
+        }
+      },
+      "CellStyle": {
+        "type": "object",
+        "description": "One deduplicated cell style; cells refer to it by `id`.",
+        "required": [
+          "id",
+          "num_fmt",
+          "b",
+          "i",
+          "u",
+          "h"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "num_fmt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "b": {
+            "type": "boolean"
+          },
+          "i": {
+            "type": "boolean"
+          },
+          "u": {
+            "type": "boolean"
+          },
+          "h": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HAlign"
+              }
+            ]
+          }
         }
       },
       "ChangeEntry": {
@@ -83394,6 +84616,14 @@
             "description": "SP4d-4 Task 11: what this policy's resource levels mean to Ranger,\nindependent of migration — a policy that stops above `column` and\nallows `select` grants no column read, and one with a gap decides\nnothing. Empty for every row that is neither a hand-written\n(`operator`) policy of a resource profile nor affected. **Flagged,\nnever rewritten**: nothing here edits a stored row."
           }
         }
+      },
+      "ClearWhat": {
+        "type": "string",
+        "enum": [
+          "contents",
+          "formats",
+          "all"
+        ]
       },
       "ClearanceFact": {
         "type": "object",
@@ -83791,6 +85021,22 @@
           },
           "required": {
             "type": "boolean"
+          }
+        }
+      },
+      "ColumnError": {
+        "type": "object",
+        "description": "A calculated column that cannot be computed: a fixed `code` and a sentence for the user.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
           }
         }
       },
@@ -84268,6 +85514,14 @@
             "description": "The engine username, `null` until one is minted. Read-only: a delete\nretires it for good (username-takeover spec 2026-10-23 §4.4), so the\ndelete dialog names it."
           }
         }
+      },
+      "CopyMode": {
+        "type": "string",
+        "enum": [
+          "all",
+          "values",
+          "formulas"
+        ]
       },
       "CountRequest": {
         "type": "object",
@@ -103458,6 +104712,167 @@
           }
         }
       },
+      "FormulaCheckRequest": {
+        "type": "object",
+        "required": [
+          "tab",
+          "formula",
+          "at"
+        ],
+        "properties": {
+          "tab": {
+            "type": "string",
+            "description": "Tab key the formula belongs to."
+          },
+          "formula": {
+            "type": "string"
+          },
+          "at": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellAddr",
+                "description": "The cell being edited on a sheet tab; `null` for a calculated column."
+              }
+            ]
+          }
+        }
+      },
+      "FormulaCheckResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "kind",
+          "type",
+          "refs",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FormulaKind"
+              }
+            ]
+          },
+          "type": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ColumnType"
+              }
+            ]
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FormulaRef"
+            }
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FormulaError"
+              }
+            ]
+          }
+        }
+      },
+      "FormulaError": {
+        "type": "object",
+        "description": "Why a formula does not check, with the span it is about.",
+        "required": [
+          "code",
+          "message",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "start": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "end": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "FormulaKind": {
+        "type": "string",
+        "description": "What a formula computes.",
+        "enum": [
+          "row",
+          "aggregate",
+          "lookup",
+          "cell"
+        ]
+      },
+      "FormulaPath": {
+        "type": "string",
+        "description": "Where a function may be used: compiled to SQL on a data tab or evaluated on a sheet tab.",
+        "enum": [
+          "data",
+          "sheet"
+        ]
+      },
+      "FormulaRef": {
+        "type": "object",
+        "description": "One reference found in a formula; `start`/`end` are character offsets into it.",
+        "required": [
+          "text",
+          "start",
+          "end",
+          "target",
+          "tab"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "start": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "end": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "target": {
+            "$ref": "#/components/schemas/RefTarget"
+          },
+          "tab": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tab a `Tab[Col]` reference names; `null` otherwise."
+          }
+        }
+      },
       "FrozenConfig": {
         "type": "object",
         "properties": {
@@ -103465,6 +104880,110 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "FunctionArg": {
+        "type": "object",
+        "description": "One argument of a published function.",
+        "required": [
+          "name",
+          "summary",
+          "optional",
+          "repeat"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "repeat": {
+            "type": "boolean",
+            "description": "The argument may repeat (`criteria_range2, criteria2, …`)."
+          }
+        }
+      },
+      "FunctionCategory": {
+        "type": "string",
+        "description": "Function category in the published list (spec §8).",
+        "enum": [
+          "math",
+          "logic",
+          "text",
+          "date",
+          "lookup",
+          "aggregate",
+          "info"
+        ]
+      },
+      "FunctionDoc": {
+        "type": "object",
+        "description": "One published function (spec §7.2, §8).",
+        "required": [
+          "name",
+          "category",
+          "syntax",
+          "summary",
+          "args",
+          "paths",
+          "notes",
+          "docs_anchor"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "category": {
+            "$ref": "#/components/schemas/FunctionCategory"
+          },
+          "syntax": {
+            "type": "string",
+            "description": "e.g. `SUMIFS(sum_range, criteria_range1, criteria1, …)`."
+          },
+          "summary": {
+            "type": "string"
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FunctionArg"
+            }
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FormulaPath"
+            }
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "docs_anchor": {
+            "type": "string",
+            "description": "Anchor of the function's entry in the user docs."
+          }
+        }
+      },
+      "FunctionList": {
+        "type": "object",
+        "description": "`GET /functions`.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FunctionDoc"
+            }
           }
         }
       },
@@ -104081,6 +105600,15 @@
             "type": "string"
           }
         }
+      },
+      "HAlign": {
+        "type": "string",
+        "description": "Horizontal alignment of a cell.",
+        "enum": [
+          "left",
+          "center",
+          "right"
+        ]
       },
       "HandWrittenCatalog": {
         "type": "object",
@@ -107374,11 +108902,16 @@
       "OpenTabResponse": {
         "type": "object",
         "required": [
+          "kind",
           "columns",
           "data_as_of",
           "pinned"
         ],
         "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TabKind",
+            "description": "Which kind of tab was opened; a sheet tab has no columns and carries `sheet`."
+          },
           "session": {
             "type": [
               "string",
@@ -107399,6 +108932,17 @@
           "pinned": {
             "type": "boolean",
             "description": "Whether the tab's Iceberg tables are pinned to the session's snapshot ids."
+          },
+          "sheet": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SheetSnapshot",
+                "description": "The grid of a sheet tab; absent for data tabs."
+              }
+            ]
           }
         }
       },
@@ -109591,6 +111135,38 @@
           }
         }
       },
+      "ReadCellsRequest": {
+        "type": "object",
+        "description": "`POST …/tabs/{tab}/cells/read`.",
+        "required": [
+          "range"
+        ],
+        "properties": {
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "range": {
+            "$ref": "#/components/schemas/CellRange"
+          }
+        }
+      },
+      "ReadCellsResponse": {
+        "type": "object",
+        "required": [
+          "cells"
+        ],
+        "properties": {
+          "cells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SheetCell"
+            }
+          }
+        }
+      },
       "ReadersIncomplete": {
         "type": "object",
         "description": "Why the reader list may be missing some.",
@@ -109937,6 +111513,16 @@
           }
         ],
         "description": "Where a finding or a sample is fixed; the client builds the URL."
+      },
+      "RefTarget": {
+        "type": "string",
+        "description": "What a reference in a formula points at.",
+        "enum": [
+          "column",
+          "cell",
+          "range",
+          "tab_column"
+        ]
       },
       "RegisterExternalEngine": {
         "type": "object",
@@ -112628,6 +114214,54 @@
           "info"
         ]
       },
+      "SheetCell": {
+        "type": "object",
+        "description": "One computed cell of a sheet tab.",
+        "required": [
+          "r",
+          "c",
+          "i",
+          "v",
+          "f",
+          "s"
+        ],
+        "properties": {
+          "r": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "c": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "i": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the user typed (`=…` for a formula); `null` for an empty styled cell."
+          },
+          "v": {
+            "$ref": "#/components/schemas/Cell",
+            "description": "The computed value."
+          },
+          "f": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value formatted with the cell's number format; `null` when it is the plain value."
+          },
+          "s": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Style id (`CellStyle.id`).",
+            "minimum": 0
+          }
+        }
+      },
       "SheetColumnMeta": {
         "type": "object",
         "description": "One column of an opened data tab (spec §6). Emitted as `SheetColumnMeta` because\n`ColumnMeta` is already the global name of `egret_core::ColumnMeta` (`{name, type}`).",
@@ -112636,7 +114270,9 @@
           "title",
           "type",
           "key",
-          "masked"
+          "masked",
+          "formula",
+          "error"
         ],
         "properties": {
           "id": {
@@ -112658,6 +114294,28 @@
               "null"
             ],
             "description": "The viewer reads this column masked: `true` when every engine profile\nserving the table masks it for the viewer, `false` when none transforms\nit, `null` when egret cannot tell (a SQL, dataset or saved-query source,\na catalog no profile serves, an undecidable or split policy answer)."
+          },
+          "calc": {
+            "type": "boolean",
+            "description": "A calculated column (S2 spec §5)."
+          },
+          "formula": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The formula of a calculated column; `null` for a source column."
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ColumnError",
+                "description": "Why a calculated column cannot be computed; `null` when it can."
+              }
+            ]
           }
         }
       },
@@ -112677,16 +114335,105 @@
           "starts_with",
           "is_null",
           "not_null",
-          "between"
+          "between",
+          "is_error"
         ]
+      },
+      "SheetFrozen": {
+        "type": "object",
+        "description": "Frozen panes of a sheet tab.",
+        "required": [
+          "rows",
+          "columns"
+        ],
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "columns": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "SheetSnapshot": {
+        "type": "object",
+        "description": "A sheet tab as opened by one viewer (values computed for them).",
+        "required": [
+          "rows",
+          "cols",
+          "cells",
+          "styles",
+          "col_widths",
+          "row_heights",
+          "frozen",
+          "truncated"
+        ],
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cols": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SheetCell"
+            }
+          },
+          "styles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellStyle"
+            }
+          },
+          "col_widths": {
+            "type": "object",
+            "description": "Column index (as a string) → width in px; 0 hides.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "row_heights": {
+            "type": "object",
+            "description": "Row index (as a string) → height in px; 0 hides.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "frozen": {
+            "$ref": "#/components/schemas/SheetFrozen"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More cells exist than the snapshot carries; read the rest by range."
+          }
+        }
       },
       "SheetTab": {
         "type": "object",
         "required": [
           "key",
           "name",
-          "kind",
-          "source"
+          "kind"
         ],
         "properties": {
           "key": {
@@ -112700,7 +114447,29 @@
             "$ref": "#/components/schemas/TabKind"
           },
           "source": {
-            "$ref": "#/components/schemas/TabSource"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TabSource",
+                "description": "Where a data tab's rows come from; required iff `kind = data`, absent on sheet tabs."
+              }
+            ]
+          },
+          "calculated": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CalcColumn"
+            },
+            "description": "Calculated columns of a data tab (≤ 50); never on sheet tabs."
+          },
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Content hash of a sheet tab (`sha256:…`). Set by the server; a client value is ignored."
           },
           "columns": {
             "type": "array",
@@ -114053,6 +115822,46 @@
           }
         }
       },
+      "StylePatch": {
+        "type": "object",
+        "description": "A style patch: an absent field keeps its value, `null` resets it, a value sets it.",
+        "properties": {
+          "num_fmt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "b": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "i": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "u": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "h": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HAlign"
+              }
+            ]
+          }
+        }
+      },
       "SubmitAck": {
         "type": "object",
         "required": [
@@ -114273,7 +116082,8 @@
       "TabKind": {
         "type": "string",
         "enum": [
-          "data"
+          "data",
+          "sheet"
         ]
       },
       "TabSource": {
@@ -119926,7 +121736,7 @@
     },
     {
       "name": "sheets",
-      "description": "Egret Sheets: workbooks, data tabs, windows, summaries and version history"
+      "description": "Egret Sheets: workbooks, data and sheet tabs, formulas, windows, summaries and version history"
     },
     {
       "name": "dbt",

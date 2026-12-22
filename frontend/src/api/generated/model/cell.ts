@@ -28,5 +28,7 @@ export type Cell = {
   t: 'null';
 } | {
   v: string;
+  /** @nullable */
+  m?: string | null;
   t: 'e';
 };
