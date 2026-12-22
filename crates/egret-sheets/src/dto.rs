@@ -190,6 +190,7 @@ pub struct TabColumn {
     pub label: Option<String>,
     #[serde(default)]
     pub hidden: bool,
+    #[schema(minimum = 0)]
     pub width: u32,
     #[serde(default)]
     pub format: ColumnFormat,
@@ -202,15 +203,18 @@ pub enum ColumnFormat {
     #[default]
     General,
     Number {
+        #[schema(minimum = 0)]
         decimals: u32,
         #[serde(default)]
         thousands: bool,
     },
     Percent {
+        #[schema(minimum = 0)]
         decimals: u32,
     },
     Currency {
         code: String,
+        #[schema(minimum = 0)]
         decimals: u32,
     },
     Date {
@@ -222,6 +226,7 @@ pub enum ColumnFormat {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct FrozenConfig {
     #[serde(default)]
+    #[schema(minimum = 0)]
     pub columns: u32,
 }
 
@@ -315,7 +320,9 @@ pub struct OpenTabResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WindowRequest {
+    #[schema(minimum = 0)]
     pub offset: u64,
+    #[schema(minimum = 1, maximum = 500)]
     pub limit: u32,
     #[serde(default)]
     pub session: Option<String>,
@@ -365,9 +372,11 @@ pub enum Cell {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct WindowResponse {
+    #[schema(minimum = 0)]
     pub offset: u64,
     pub rows: Vec<Vec<Cell>>,
     /// Null while the total is still being counted.
+    #[schema(minimum = 0)]
     pub total: Option<u64>,
     pub total_exact: bool,
     pub session: Option<String>,
@@ -379,6 +388,7 @@ pub struct WindowResponse {
 pub struct WindowBuilding {
     pub building: bool,
     /// 0..1 progress.
+    #[schema(minimum = 0, maximum = 1)]
     pub progress: f32,
 }
 
@@ -392,6 +402,7 @@ pub struct CountRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CountResponse {
+    #[schema(minimum = 0)]
     pub total: u64,
     pub exact: bool,
 }
@@ -406,7 +417,9 @@ pub enum SummaryRows {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RowsRange {
+    #[schema(minimum = 0)]
     pub from: u64,
+    #[schema(minimum = 0)]
     pub to: u64,
 }
 
@@ -427,6 +440,7 @@ pub struct SummaryRequest {
 /// Decimal strings; `null` for non-numeric aggregations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SummaryResponse {
+    #[schema(minimum = 0)]
     pub count: u64,
     pub sum: Option<String>,
     pub avg: Option<String>,
@@ -446,11 +460,13 @@ pub struct EdgeRequest {
     #[serde(default)]
     pub session: Option<String>,
     pub column: String,
+    #[schema(minimum = 0)]
     pub from_row: u64,
     pub dir: EdgeDir,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct EdgeResponse {
+    #[schema(minimum = 0)]
     pub row: u64,
 }

@@ -372,3 +372,99 @@ fn summary_rows_accepts_range_or_all() {
     assert_eq!(all, SummaryRows::All(SummaryAll::All));
     assert_eq!(serde_json::to_value(&all).unwrap(), json!("all"));
 }
+
+#[test]
+fn window_request_limit_and_count_bounds_are_in_the_schema() {
+    let doc = doc();
+    let schemas = &doc["components"]["schemas"];
+    let window = &schemas["WindowRequest"]["properties"];
+    assert_eq!(
+        window["limit"]["minimum"], 1,
+        "limit minimum must be 1: {}",
+        window["limit"]
+    );
+    assert_eq!(
+        window["limit"]["maximum"], 500,
+        "limit maximum must be 500: {}",
+        window["limit"]
+    );
+    assert_eq!(window["offset"]["minimum"], 0, "offset is >= 0");
+
+    let progress = &schemas["WindowBuilding"]["properties"]["progress"];
+    assert_eq!(progress["minimum"], 0, "progress is >= 0: {progress}");
+    assert_eq!(progress["maximum"], 1, "progress is <= 1: {progress}");
+
+    for (schema, field) in [
+        ("EdgeRequest", "from_row"),
+        ("EdgeResponse", "row"),
+        ("CountResponse", "total"),
+        ("SummaryResponse", "count"),
+        ("TabColumn", "width"),
+        ("FrozenConfig", "columns"),
+    ] {
+        let property = &schemas[schema]["properties"][field];
+        assert_eq!(
+            property["minimum"], 0,
+            "{schema}.{field} must declare minimum 0: {property}"
+        );
+    }
+    let rows = &schemas["RowsRange"]["properties"];
+    assert_eq!(rows["from"]["minimum"], 0, "rows.from is >= 0");
+    assert_eq!(rows["to"]["minimum"], 0, "rows.to is >= 0");
+}
+
+#[test]
+fn cell_has_a_discriminator_on_t() {
+    let doc = doc();
+    let cell = &doc["components"]["schemas"]["Cell"];
+    assert_eq!(
+        cell["discriminator"]["propertyName"], "t",
+        "Cell must declare a discriminator on t: {cell}"
+    );
+    let variants = cell["oneOf"].as_array().expect("Cell oneOf");
+    assert_eq!(variants.len(), 7, "every cell tag has a variant");
+    for variant in variants {
+        let tag = &variant["properties"]["t"]["enum"][0];
+        assert!(tag.is_string(), "variant must carry its t tag: {variant}");
+    }
+}
+
+#[test]
+fn feature_disabled_is_503_only_never_403() {
+    let doc = doc();
+    let paths = doc["paths"].as_object().expect("paths");
+    let mut problems = Vec::new();
+    for (path, item) in paths {
+        for (method, op) in item.as_object().expect("path item") {
+            if !["get", "post", "put", "delete", "patch"].contains(&method.as_str()) {
+                continue;
+            }
+            let responses = &op["responses"];
+            if let Some(forbidden) = responses.get("403") {
+                let text = serde_json::to_string(forbidden).unwrap().to_lowercase();
+                if text.contains("disabled") || text.contains("not enabled") {
+                    problems.push(format!(
+                        "{method} {path}: 403 must stay permission-only, not feature wording: {forbidden}"
+                    ));
+                }
+            }
+            let Some(unavailable) = responses.get("503") else {
+                problems.push(format!("{method} {path}: missing 503 response"));
+                continue;
+            };
+            if !serde_json::to_string(unavailable)
+                .unwrap()
+                .contains("sheets_not_enabled")
+            {
+                problems.push(format!(
+                    "{method} {path}: 503 must name sheets_not_enabled: {unavailable}"
+                ));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "feature-switch wording violations:\n{}",
+        problems.join("\n")
+    );
+}
