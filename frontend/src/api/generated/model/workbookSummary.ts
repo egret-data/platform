@@ -15,9 +15,16 @@ export interface WorkbookSummary {
   /** @nullable */
   folder_id?: string | null;
   created_by: string;
+  /**
+     * The creator's display name (`users.name`), so a reader without
+     * `workspace:manage_members` can show an owner. `null` when the creator
+     * is deleted or has no name; never an email or an id.
+     * @nullable
+     */
+  created_by_name: string | null;
   created_at: string;
   updated_at: string;
-  /** Current version number; also the `ETag` / `If-Match` value. */
+  /** Current history version number (the `ETag` is the workbook `rev`, not this). */
   version: number;
   /**
      * Set while the workbook is in the trash.

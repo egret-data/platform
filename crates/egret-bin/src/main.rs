@@ -3970,6 +3970,30 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ticket_ttl: std::time::Duration::from_secs(config.apps.ticket_ttl_secs),
     });
 
+    // Egret Sheets API (`/api/v1/ws/{ws}/sheets…`): the shared session service,
+    // workspace repo, authorizer, PDP, audit sink and Db every other seam uses.
+    let sheets_api = Some(egret_sheets::SheetsApiState {
+        db: db.clone(),
+        sessions: sessions.clone(),
+        workspaces: WorkspaceRepo::new(db.clone()),
+        authz: Authorizer::new(db.clone()),
+        pdp: pdp.clone(),
+        audit: audit_sink.clone(),
+        // Source SQL runs as the viewer through the same engine port as Data Apps.
+        exec: query_port.clone(),
+        // Session tokens: a key derived (domain-labelled) from security.secret_key.
+        signer: egret_sheets::session::SessionSigner::new(config.security.secret_key.as_bytes()),
+        // Boundary-index cache and window builds (in-process, per viewer). Builds
+        // run through the tracked port so `DELETE …/window-build` cancels the
+        // engine query (S1-10), not just the client.
+        windows: egret_sheets::deep::WindowService::default().with_build_engine(
+            std::sync::Arc::new(egret_sheets::deep::PortBuildEngine::new(
+                std::sync::Arc::new(egret_query::TrackedEngine::new(query_port.clone())),
+            )),
+            egret_sheets::cancel::CancelPolicy::default(),
+        ),
+    });
+
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.
     let apps_pod = Some(egret_apps::PodApiState {
         db: db.clone(),
@@ -4582,7 +4606,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         workflow_webhooks_enabled: config.workflow.webhooks_enabled,
         apps,
         apps_api,
-        sheets_api: Some(Default::default()),
+        sheets_api,
         apps_pod,
         dbt,
     };

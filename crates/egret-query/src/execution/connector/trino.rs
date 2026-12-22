@@ -125,6 +125,13 @@ fn percent_encode(s: &str) -> String {
     out
 }
 
+/// Trino answers a query id it no longer holds with 404, and with 410 once the
+/// query has expired from its history: both mean there is nothing left to read
+/// or cancel.
+fn is_unknown_query(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE
+}
+
 pub struct TrinoConnector {
     base_url: String,
     /// Trino basic-auth principal — always the connection's service user.
@@ -336,6 +343,9 @@ impl TrinoConnector {
 
 #[derive(Deserialize)]
 struct TrinoResp {
+    /// The engine query id, on every statement response.
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default, rename = "nextUri")]
     next_uri: Option<String>,
     #[serde(default)]
@@ -409,7 +419,27 @@ struct TrinoStats {
     processed_bytes: Option<u64>,
 }
 
+/// Bound on one `/v1/query/{id}` state read or DELETE.
+const QUERY_CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl TrinoConnector {
+    /// `/v1/query/{id}` for an id in Trino's alphabet (`[A-Za-z0-9_]`), so an id
+    /// can never steer the request to another path.
+    fn query_url(&self, query_id: &str) -> Result<String, EngineError> {
+        let ok = !query_id.is_empty()
+            && query_id.len() <= 128
+            && query_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !ok {
+            return Err(EngineError::BadRequest("invalid engine query id".into()));
+        }
+        if let Some(reason) = &self.insecure_bearer {
+            return Err(EngineError::Connect(reason.clone()));
+        }
+        Ok(format!("{}/v1/query/{query_id}", self.base_url))
+    }
+
     /// Drive one Trino statement (already POSTed) through the `nextUri`
     /// pagination loop to a `TabularResult`, honoring the row cap and
     /// cooperative cancellation. Shared by `execute` and `execute_with_params`
@@ -435,6 +465,7 @@ impl TrinoConnector {
         retryable: Retryable,
         limits: &Limits,
         cancel: CancellationToken,
+        started: Option<&(dyn Fn(String) + Send + Sync)>,
     ) -> Result<TabularResult, EngineError> {
         let cap = limits.max_rows;
         let mut columns: Vec<ColumnMeta> = Vec::new();
@@ -442,6 +473,9 @@ impl TrinoConnector {
         let mut bytes_scanned: Option<u64> = None;
 
         let mut resp: TrinoResp = send(req, retryable).await?;
+        if let (Some(started), Some(id)) = (started, resp.id.as_deref()) {
+            started(id.to_string());
+        }
         loop {
             if let Some(err) = resp.error.take() {
                 let TrinoError {
@@ -561,7 +595,7 @@ impl Connector for TrinoConnector {
         } else {
             Retryable::No
         };
-        self.run_statement(&client, req, retryable, limits, cancel)
+        self.run_statement(&client, req, retryable, limits, cancel, None)
             .await
     }
 
@@ -606,8 +640,151 @@ impl Connector for TrinoConnector {
         } else {
             Retryable::No
         };
-        self.run_statement(&client, req, retryable, limits, cancel)
+        self.run_statement(&client, req, retryable, limits, cancel, None)
             .await
+    }
+
+    /// [`Self::execute_with_params`], reporting the query id from the first
+    /// statement response (Trino names the query on the POST's answer).
+    async fn execute_tracked(
+        &self,
+        sql: &str,
+        params: &[Param],
+        limits: &Limits,
+        cancel: CancellationToken,
+        started: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<TabularResult, EngineError> {
+        if let Some(reason) = &self.insecure_bearer {
+            return Err(EngineError::Connect(reason.clone()));
+        }
+        let client = self.client()?;
+        let req = if params.is_empty() {
+            let session = format!("query_max_run_time={}s", limits.timeout.as_secs().max(1));
+            Self::timed(
+                self.auth(
+                    client
+                        .post(format!("{}/v1/statement", self.base_url))
+                        .header("X-Trino-Session", session)
+                        .body(sql.to_string()),
+                ),
+                limits.timeout,
+            )
+        } else {
+            self.prepared_request(&client, sql, params, limits)
+        };
+        let retryable = if is_read_statement(sql) {
+            Retryable::Yes
+        } else {
+            Retryable::No
+        };
+        self.run_statement(&client, req, retryable, limits, cancel, Some(started))
+            .await
+    }
+
+    /// `GET /v1/query/{id}?pruned=true` as this connection's user. A query the
+    /// coordinator no longer knows (404) has finished as far as a cancel cares.
+    async fn query_state(
+        &self,
+        query_id: &str,
+    ) -> Result<egret_query_api::EngineQueryState, EngineError> {
+        use egret_query_api::EngineQueryState as S;
+        let url = self.query_url(query_id)?;
+        let client = self.client()?;
+        let resp = Self::timed(
+            self.auth(client.get(format!("{url}?pruned=true"))),
+            QUERY_CONTROL_TIMEOUT,
+        )
+        .send()
+        .await
+        .map_err(|e| EngineError::Connect(e.to_string()))?;
+        if is_unknown_query(resp.status()) {
+            return Ok(S::Finished);
+        }
+        if !resp.status().is_success() {
+            return Err(EngineError::Engine(format!(
+                "query state: http {}",
+                resp.status()
+            )));
+        }
+        #[derive(Deserialize)]
+        struct Info {
+            state: String,
+        }
+        let info: Info = resp
+            .json()
+            .await
+            .map_err(|e| EngineError::Engine(format!("query state: {e}")))?;
+        Ok(match info.state.as_str() {
+            "QUEUED" | "WAITING_FOR_RESOURCES" | "DISPATCHING" => S::Queued,
+            "FINISHED" => S::Finished,
+            "FAILED" => S::Failed,
+            // PLANNING, STARTING, RUNNING, FINISHING: dispatched, so a DELETE lands.
+            _ => S::Running,
+        })
+    }
+
+    /// `completedDrivers / totalDrivers` from `GET /v1/query/{id}?pruned=true` as
+    /// this connection's user. Trino's statement protocol reports the same
+    /// counters as `completedSplits / totalSplits` (one driver per split), so
+    /// this is that ratio, read without the statement's `nextUri`. `None` while
+    /// nothing is scheduled yet, when no stats come back, or for a query the
+    /// coordinator no longer knows.
+    async fn query_progress(&self, query_id: &str) -> Result<Option<f32>, EngineError> {
+        let url = self.query_url(query_id)?;
+        let client = self.client()?;
+        let resp = Self::timed(
+            self.auth(client.get(format!("{url}?pruned=true"))),
+            QUERY_CONTROL_TIMEOUT,
+        )
+        .send()
+        .await
+        .map_err(|e| EngineError::Connect(e.to_string()))?;
+        if is_unknown_query(resp.status()) {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(EngineError::Engine(format!(
+                "query progress: http {}",
+                resp.status()
+            )));
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Stats {
+            total_drivers: u64,
+            completed_drivers: u64,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Info {
+            query_stats: Option<Stats>,
+        }
+        let info: Info = resp
+            .json()
+            .await
+            .map_err(|e| EngineError::Engine(format!("query progress: {e}")))?;
+        Ok(info.query_stats.and_then(|s| {
+            (s.total_drivers > 0)
+                .then(|| (s.completed_drivers as f64 / s.total_drivers as f64).min(1.0) as f32)
+        }))
+    }
+
+    /// `DELETE /v1/query/{id}` as this connection's user.
+    async fn cancel_query(&self, query_id: &str) -> Result<(), EngineError> {
+        let url = self.query_url(query_id)?;
+        let client = self.client()?;
+        let resp = Self::timed(self.auth(client.delete(url)), QUERY_CONTROL_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| EngineError::Connect(e.to_string()))?;
+        if resp.status().is_success() || is_unknown_query(resp.status()) {
+            Ok(())
+        } else {
+            Err(EngineError::Engine(format!(
+                "cancel query: http {}",
+                resp.status()
+            )))
+        }
     }
 
     /// Typed columns of a parameterised `SELECT`, without supplying values.
@@ -684,6 +861,7 @@ impl Connector for TrinoConnector {
                 Retryable::Yes,
                 &limits,
                 CancellationToken::new(),
+                None,
             )
             .await?;
 
@@ -1460,6 +1638,188 @@ mod tests {
             }
             other => panic!("expected a coded engine error with the position, got {other:?}"),
         }
+    }
+
+    // --- tracked queries: id, state, cancel (Sheets window-build cancel, S1-10) ---
+
+    async fn tracked_server() -> (
+        TrinoConnector,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<String>>,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+    ) {
+        use axum::{
+            extract::Path,
+            http::{HeaderMap, StatusCode},
+            routing::{get, post},
+            Json, Router,
+        };
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let state = std::sync::Arc::new(std::sync::Mutex::new("QUEUED".to_string()));
+        let (s1, s2, st) = (seen.clone(), seen.clone(), state.clone());
+        let app = Router::new()
+            .route(
+                "/v1/statement",
+                post(|| async {
+                    Json(serde_json::json!({
+                        "id": "20261222_045512_00012_abcde",
+                        "columns": [{ "name": "x", "type": "bigint" }],
+                        "data": [[1]]
+                    }))
+                }),
+            )
+            .route(
+                "/v1/query/{id}",
+                get(move |Path(id): Path<String>, h: HeaderMap| {
+                    let (seen, st) = (s1.clone(), st.clone());
+                    async move {
+                        let user = h.get("X-Trino-User").unwrap().to_str().unwrap().to_string();
+                        seen.lock().unwrap().push(format!("GET {id} as {user}"));
+                        if id == "20261222_000000_00000_gone0" {
+                            return Err(StatusCode::NOT_FOUND);
+                        }
+                        if id == "20261222_000000_00000_exp10" {
+                            return Err(StatusCode::GONE);
+                        }
+                        let stats = match id.as_str() {
+                            "20261222_000000_00000_nost0" => serde_json::Value::Null,
+                            "20261222_000000_00000_zero0" => {
+                                serde_json::json!({ "totalDrivers": 0, "completedDrivers": 0 })
+                            }
+                            "20261222_000000_00000_over0" => {
+                                serde_json::json!({ "totalDrivers": 4, "completedDrivers": 9 })
+                            }
+                            _ => serde_json::json!({ "totalDrivers": 40, "completedDrivers": 10 }),
+                        };
+                        let mut body =
+                            serde_json::json!({ "queryId": id, "state": *st.lock().unwrap() });
+                        if !stats.is_null() {
+                            body["queryStats"] = stats;
+                        }
+                        Ok(Json(body))
+                    }
+                })
+                .delete(move |Path(id): Path<String>, h: HeaderMap| {
+                    let seen = s2.clone();
+                    async move {
+                        let user = h.get("X-Trino-User").unwrap().to_str().unwrap().to_string();
+                        seen.lock().unwrap().push(format!("DELETE {id} as {user}"));
+                        StatusCode::NO_CONTENT
+                    }
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(l, app).await });
+        let c = TrinoConnector::new(&ConnSpec {
+            engine: Engine::Trino,
+            host: "127.0.0.1".into(),
+            port: addr.port() as i32,
+            options: ConnOptions {
+                impersonate: Some(true),
+                ..ConnOptions::default()
+            },
+            secret: None,
+            session_user: Some("alice".into()),
+            bearer_token: None,
+        });
+        (c, seen, state, srv)
+    }
+
+    #[tokio::test]
+    async fn execute_tracked_reports_the_engine_query_id() {
+        let (c, _, _, srv) = tracked_server().await;
+        let ids = std::sync::Mutex::new(Vec::<String>::new());
+        let limits = Limits {
+            max_rows: 10,
+            timeout: std::time::Duration::from_secs(10),
+        };
+        let r = c
+            .execute_tracked("SELECT 1", &[], &limits, CancellationToken::new(), &|id| {
+                ids.lock().unwrap().push(id)
+            })
+            .await
+            .unwrap();
+        srv.abort();
+        assert_eq!(r.rows, vec![vec![serde_json::json!(1)]]);
+        assert_eq!(
+            *ids.lock().unwrap(),
+            vec!["20261222_045512_00012_abcde".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn query_state_and_cancel_reach_the_query_as_its_user() {
+        use egret_query_api::EngineQueryState as S;
+        let (c, seen, state, srv) = tracked_server().await;
+        let id = "20261222_045512_00012_abcde";
+        for (engine, want) in [
+            ("QUEUED", S::Queued),
+            ("WAITING_FOR_RESOURCES", S::Queued),
+            ("DISPATCHING", S::Queued),
+            ("PLANNING", S::Running),
+            ("RUNNING", S::Running),
+            ("FINISHING", S::Running),
+            ("FINISHED", S::Finished),
+            ("FAILED", S::Failed),
+        ] {
+            *state.lock().unwrap() = engine.into();
+            assert_eq!(c.query_state(id).await.unwrap(), want, "{engine}");
+        }
+        // A query the coordinator no longer knows has nothing left to cancel.
+        assert_eq!(
+            c.query_state("20261222_000000_00000_gone0").await.unwrap(),
+            S::Finished
+        );
+        c.cancel_query(id).await.unwrap();
+        srv.abort();
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.last().unwrap(), &format!("DELETE {id} as alice"));
+        assert!(seen.iter().all(|s| s.ends_with(" as alice")), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn query_progress_is_completed_over_total_drivers_as_the_query_user() {
+        let (c, seen, _, srv) = tracked_server().await;
+        let p = |id: &'static str| {
+            let c = &c;
+            async move { c.query_progress(id).await.unwrap() }
+        };
+        assert_eq!(p("20261222_045512_00012_abcde").await, Some(0.25));
+        // No stats yet (planning: nothing scheduled), or none reported: no number.
+        assert_eq!(p("20261222_000000_00000_zero0").await, None);
+        assert_eq!(p("20261222_000000_00000_nost0").await, None);
+        // A query the coordinator forgot: no stats, not an error.
+        assert_eq!(p("20261222_000000_00000_gone0").await, None);
+        // Trino answers 410 for an id that expired from its history.
+        assert_eq!(p("20261222_000000_00000_exp10").await, None);
+        // Never above 1, whatever the engine says.
+        assert_eq!(p("20261222_000000_00000_over0").await, Some(1.0));
+        srv.abort();
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen.iter().all(|s| s.ends_with(" as alice")), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_410_for_an_expired_query_is_nothing_left_not_an_error() {
+        use egret_query_api::EngineQueryState as S;
+        let (c, _, _, srv) = tracked_server().await;
+        let id = "20261222_000000_00000_exp10";
+        assert_eq!(c.query_state(id).await.unwrap(), S::Finished);
+        assert_eq!(c.query_progress(id).await.unwrap(), None);
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn a_query_id_outside_the_engine_alphabet_is_refused_without_a_request() {
+        let (c, seen, _, srv) = tracked_server().await;
+        for bad in ["../v1/node", "a/b", "", "q?x=1", "q id"] {
+            assert!(c.query_progress(bad).await.is_err(), "{bad:?}");
+            assert!(c.query_state(bad).await.is_err(), "{bad:?}");
+            assert!(c.cancel_query(bad).await.is_err(), "{bad:?}");
+        }
+        srv.abort();
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     // --- offline request shape (fix round 1, Minor 2) ---

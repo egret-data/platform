@@ -208,6 +208,18 @@ fn required_contract_schemas_exist() {
         ["id", "key", "masked", "title", "type"],
         "SheetColumnMeta must be {{ id, title, type, key, masked }}"
     );
+    // `masked` is always sent, and `null` when egret cannot tell.
+    let required: Vec<&str> = column_meta["required"]
+        .as_array()
+        .expect("SheetColumnMeta required")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(required.contains(&"masked"), "{required:?}");
+    assert_eq!(
+        column_meta["properties"]["masked"]["type"],
+        json!(["boolean", "null"])
+    );
 }
 
 #[test]
@@ -466,5 +478,104 @@ fn feature_disabled_is_503_only_never_403() {
         problems.is_empty(),
         "feature-switch wording violations:\n{}",
         problems.join("\n")
+    );
+}
+
+#[test]
+fn index_backed_routes_document_202_window_building() {
+    let doc = doc();
+    for route in ["window", "summary", "edge"] {
+        let path = format!("{BASE}/{{id}}/tabs/{{tab}}/{route}");
+        let accepted = &doc["paths"][&path]["post"]["responses"]["202"];
+        let schema = &accepted["content"]["application/json"]["schema"]["$ref"];
+        assert_eq!(
+            ref_name(schema),
+            Some("WindowBuilding"),
+            "{path} must document 202 WindowBuilding: {accepted}"
+        );
+        assert!(
+            accepted["headers"].get("Retry-After").is_some(),
+            "{path} 202 must carry Retry-After: {accepted}"
+        );
+    }
+    // Count never waits on an index build.
+    let count = format!("{BASE}/{{id}}/tabs/{{tab}}/count");
+    assert!(doc["paths"][&count]["post"]["responses"]
+        .get("202")
+        .is_none());
+    // Nor does it answer a build failure: no `window_build_*` 503 on count.
+    let unavailable = doc["paths"][&count]["post"]["responses"]["503"]["description"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !unavailable.contains("`window_build_unavailable`")
+            && !unavailable.contains("`window_build_too_large`"),
+        "{unavailable}"
+    );
+}
+
+fn op(doc: &Value, method: &str, path: &str) -> Value {
+    doc["paths"][path][method].clone()
+}
+
+#[test]
+fn sheets_settings_update_fields_are_non_nullable_and_at_least_one() {
+    let doc = doc();
+    let schema = &doc["components"]["schemas"]["SheetsSettingsUpdate"];
+    assert!(schema.is_object(), "SheetsSettingsUpdate missing");
+    for field in ["max_tabs", "window_max_rows", "copy_max_cells"] {
+        let prop = &schema["properties"][field];
+        assert_eq!(
+            prop["type"],
+            json!("integer"),
+            "{field} not nullable: {prop}"
+        );
+        assert_eq!(prop["minimum"], json!(1), "{field} minimum 1: {prop}");
+        assert!(prop.get("nullable").is_none(), "{field}: {prop}");
+    }
+    assert!(
+        schema.get("required").is_none(),
+        "a partial update: every field stays optional: {schema}"
+    );
+}
+
+#[test]
+fn etag_header_is_declared_on_get_put_and_restore_version() {
+    let doc = doc();
+    for (method, path) in [
+        ("get", format!("{BASE}/{{id}}")),
+        ("put", format!("{BASE}/{{id}}")),
+        ("post", format!("{BASE}/{{id}}/versions/{{v}}/restore")),
+    ] {
+        let headers = &op(&doc, method, &path)["responses"]["200"]["headers"];
+        let etag = &headers["ETag"];
+        assert!(
+            etag.is_object(),
+            "{method} {path}: no ETag header: {headers}"
+        );
+        let text = etag["description"].as_str().unwrap_or("");
+        assert!(
+            text.contains("rev"),
+            "{method} {path}: ETag is the workbook rev, not the history version: {text}"
+        );
+    }
+}
+
+#[test]
+fn put_workbook_documents_413_and_428() {
+    let doc = doc();
+    let responses = &op(&doc, "put", &format!("{BASE}/{{id}}"))["responses"];
+    let too_large = responses["413"]["description"].as_str().unwrap_or("");
+    assert!(
+        too_large.contains("payload_too_large"),
+        "413 payload_too_large missing: {responses}"
+    );
+    assert!(responses["428"].is_object(), "428 missing: {responses}");
+    // GET is not a write: no precondition or body-size responses.
+    let get = &op(&doc, "get", &format!("{BASE}/{{id}}"))["responses"];
+    assert!(
+        get.get("413").is_none() && get.get("428").is_none(),
+        "{get}"
     );
 }

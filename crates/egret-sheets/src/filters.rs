@@ -1,0 +1,422 @@
+//! Compile a tab's filters to a `?`-parameterised SQL fragment (spec §5, §6;
+//! decision S1-9).
+//!
+//! Filter values are caller data, so they are always bound parameters — the
+//! statement carries placeholders and the values travel beside it to
+//! `QueryExecPort::execute_as_with_params`. No filter value is ever rendered
+//! into SQL text, so quotes, `;`, comments and wildcards cannot change the
+//! statement. (The boundary literals in `crate::seek` are engine-produced index
+//! keys, not caller text, and are validated separately.)
+
+use std::collections::HashMap;
+
+use egret_query_api::Param;
+
+use crate::dto::{ColumnType, FilterOp, FilterSpec, ValidationError};
+use crate::seek::quote_ident;
+
+/// A compiled filter fragment and the values bound to its placeholders.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FilterClause {
+    /// Predicates joined with ` AND `; each placeholder is `?`. Empty when there
+    /// are no filters.
+    pub sql: String,
+    /// One value per `?`, in placeholder order.
+    pub params: Vec<Param>,
+}
+
+impl FilterClause {
+    pub fn is_empty(&self) -> bool {
+        self.sql.is_empty()
+    }
+}
+
+/// Compile `filters` against the tab's known columns and their types.
+///
+/// `columns` maps a source column id to its [`ColumnType`]. An unknown column,
+/// a wrong value count, or a value that does not parse for the column type is a
+/// 400 `invalid_input` naming the filter field.
+pub fn compile(
+    filters: &[FilterSpec],
+    columns: &HashMap<String, ColumnType>,
+) -> Result<FilterClause, ValidationError> {
+    let mut clauses = Vec::with_capacity(filters.len());
+    let mut params = Vec::new();
+    for (index, filter) in filters.iter().enumerate() {
+        let ty = columns.get(&filter.column).copied().ok_or_else(|| {
+            ValidationError::new(
+                format!("filters[{index}].column"),
+                format!("unknown column {:?}", filter.column),
+            )
+        })?;
+        let (sql, mut bound) = compile_one(index, filter, ty)?;
+        clauses.push(sql);
+        params.append(&mut bound);
+    }
+    Ok(FilterClause {
+        sql: clauses.join(" AND "),
+        params,
+    })
+}
+
+fn compile_one(
+    index: usize,
+    filter: &FilterSpec,
+    ty: ColumnType,
+) -> Result<(String, Vec<Param>), ValidationError> {
+    let column = quote_ident(&filter.column);
+    let values = filter.values.as_deref().unwrap_or(&[]);
+    let wrong_count = || {
+        ValidationError::new(
+            format!("filters[{index}].values"),
+            "wrong number of values for this operator",
+        )
+    };
+    match filter.op {
+        FilterOp::IsNull | FilterOp::NotNull => {
+            if !values.is_empty() {
+                return Err(wrong_count());
+            }
+            let keyword = if filter.op == FilterOp::IsNull {
+                "IS NULL"
+            } else {
+                "IS NOT NULL"
+            };
+            Ok((format!("{column} {keyword}"), Vec::new()))
+        }
+        FilterOp::Contains | FilterOp::StartsWith => {
+            if ty != ColumnType::S {
+                return Err(ValidationError::new(
+                    format!("filters[{index}].op"),
+                    "contains/starts_with require a text column",
+                ));
+            }
+            if values.len() != 1 {
+                return Err(wrong_count());
+            }
+            let escaped = escape_like(&values[0]);
+            let pattern = if filter.op == FilterOp::Contains {
+                format!("%{escaped}%")
+            } else {
+                format!("{escaped}%")
+            };
+            Ok((
+                format!("{column} LIKE ? ESCAPE '\\'"),
+                vec![Param::Str(pattern)],
+            ))
+        }
+        FilterOp::Eq | FilterOp::Ne | FilterOp::Lt | FilterOp::Le | FilterOp::Gt | FilterOp::Ge => {
+            if values.len() != 1 {
+                return Err(wrong_count());
+            }
+            let symbol = match filter.op {
+                FilterOp::Eq => "=",
+                FilterOp::Ne => "<>",
+                FilterOp::Lt => "<",
+                FilterOp::Le => "<=",
+                FilterOp::Gt => ">",
+                FilterOp::Ge => ">=",
+                _ => unreachable!("matched above"),
+            };
+            let param = typed_value(index, 0, ty, &values[0])?;
+            Ok((format!("{column} {symbol} ?"), vec![param]))
+        }
+        FilterOp::In | FilterOp::NotIn => {
+            if values.is_empty() {
+                return Err(wrong_count());
+            }
+            let placeholders = vec!["?"; values.len()].join(", ");
+            let mut params = Vec::with_capacity(values.len());
+            for (position, raw) in values.iter().enumerate() {
+                params.push(typed_value(index, position, ty, raw)?);
+            }
+            let keyword = if filter.op == FilterOp::In {
+                "IN"
+            } else {
+                "NOT IN"
+            };
+            Ok((format!("{column} {keyword} ({placeholders})"), params))
+        }
+        FilterOp::Between => {
+            if values.len() != 2 {
+                return Err(wrong_count());
+            }
+            let low = typed_value(index, 0, ty, &values[0])?;
+            let high = typed_value(index, 1, ty, &values[1])?;
+            Ok((format!("{column} BETWEEN ? AND ?"), vec![low, high]))
+        }
+    }
+}
+
+fn typed_value(
+    index: usize,
+    position: usize,
+    ty: ColumnType,
+    raw: &str,
+) -> Result<Param, ValidationError> {
+    let invalid = |message: &str| {
+        ValidationError::new(format!("filters[{index}].values[{position}]"), message)
+    };
+    match ty {
+        ColumnType::N => {
+            if !crate::seek::is_valid_decimal(raw) {
+                return Err(invalid("not a decimal number"));
+            }
+            Ok(Param::Decimal(raw.to_string()))
+        }
+        ColumnType::S => Ok(Param::Str(raw.to_string())),
+        ColumnType::B => match raw {
+            "true" | "1" => Ok(Param::Bool(true)),
+            "false" | "0" => Ok(Param::Bool(false)),
+            _ => Err(invalid("not a boolean")),
+        },
+        ColumnType::D => Ok(Param::Date(raw.to_string())),
+        ColumnType::Ts => Ok(Param::Timestamp(raw.to_string())),
+    }
+}
+
+fn escape_like(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn columns(pairs: &[(&str, ColumnType)]) -> HashMap<String, ColumnType> {
+        pairs
+            .iter()
+            .map(|(name, ty)| (name.to_string(), *ty))
+            .collect()
+    }
+
+    fn spec(column: &str, op: FilterOp, values: Option<&[&str]>) -> FilterSpec {
+        FilterSpec {
+            column: column.to_string(),
+            op,
+            values: values.map(|v| v.iter().map(|s| s.to_string()).collect()),
+        }
+    }
+
+    #[test]
+    fn empty_filters_produce_an_empty_clause() {
+        let clause = compile(&[], &columns(&[("c", ColumnType::S)])).unwrap();
+        assert!(clause.is_empty());
+        assert!(clause.params.is_empty());
+    }
+
+    #[test]
+    fn equality_and_comparison_ops_bind_one_parameter() {
+        let cols = columns(&[("s", ColumnType::S), ("n", ColumnType::N)]);
+        let cases = [
+            (FilterOp::Eq, "="),
+            (FilterOp::Ne, "<>"),
+            (FilterOp::Lt, "<"),
+            (FilterOp::Le, "<="),
+            (FilterOp::Gt, ">"),
+            (FilterOp::Ge, ">="),
+        ];
+        for (op, symbol) in cases {
+            let clause = compile(&[spec("n", op, Some(&["10"]))], &cols).unwrap();
+            assert_eq!(clause.sql, format!("\"n\" {symbol} ?"), "op {op:?}");
+            assert_eq!(
+                clause.params,
+                vec![Param::Decimal("10".into())],
+                "op {op:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn in_and_not_in_bind_every_value() {
+        let cols = columns(&[("s", ColumnType::S)]);
+        let clause = compile(&[spec("s", FilterOp::In, Some(&["R", "A"]))], &cols).unwrap();
+        assert_eq!(clause.sql, "\"s\" IN (?, ?)");
+        assert_eq!(
+            clause.params,
+            vec![Param::Str("R".into()), Param::Str("A".into())]
+        );
+
+        let clause = compile(&[spec("s", FilterOp::NotIn, Some(&["R", "A", "N"]))], &cols).unwrap();
+        assert_eq!(clause.sql, "\"s\" NOT IN (?, ?, ?)");
+        assert_eq!(clause.params.len(), 3);
+    }
+
+    #[test]
+    fn contains_and_starts_with_are_like_with_an_escaped_pattern() {
+        let cols = columns(&[("s", ColumnType::S)]);
+        let clause = compile(&[spec("s", FilterOp::Contains, Some(&["50%_x"]))], &cols).unwrap();
+        assert_eq!(clause.sql, "\"s\" LIKE ? ESCAPE '\\'");
+        assert_eq!(clause.params, vec![Param::Str("%50\\%\\_x%".into())]);
+
+        let clause = compile(&[spec("s", FilterOp::StartsWith, Some(&["MAIL"]))], &cols).unwrap();
+        assert_eq!(clause.sql, "\"s\" LIKE ? ESCAPE '\\'");
+        assert_eq!(clause.params, vec![Param::Str("MAIL%".into())]);
+    }
+
+    #[test]
+    fn contains_and_starts_with_reject_non_text_columns() {
+        let cols = columns(&[
+            ("n", ColumnType::N),
+            ("d", ColumnType::D),
+            ("ts", ColumnType::Ts),
+            ("b", ColumnType::B),
+        ]);
+        for column in ["n", "d", "ts", "b"] {
+            for op in [FilterOp::Contains, FilterOp::StartsWith] {
+                let err = compile(&[spec(column, op, Some(&["x"]))], &cols).unwrap_err();
+                assert_eq!(err.field, "filters[0].op", "column {column} op {op:?}");
+                assert_eq!(err.code(), "invalid_input");
+            }
+        }
+    }
+
+    #[test]
+    fn null_ops_carry_no_parameters() {
+        let cols = columns(&[("s", ColumnType::S)]);
+        let clause = compile(&[spec("s", FilterOp::IsNull, None)], &cols).unwrap();
+        assert_eq!(clause.sql, "\"s\" IS NULL");
+        assert!(clause.params.is_empty());
+
+        let clause = compile(&[spec("s", FilterOp::NotNull, None)], &cols).unwrap();
+        assert_eq!(clause.sql, "\"s\" IS NOT NULL");
+        assert!(clause.params.is_empty());
+    }
+
+    #[test]
+    fn between_binds_two_parameters() {
+        let cols = columns(&[("n", ColumnType::N)]);
+        let clause = compile(&[spec("n", FilterOp::Between, Some(&["1", "9"]))], &cols).unwrap();
+        assert_eq!(clause.sql, "\"n\" BETWEEN ? AND ?");
+        assert_eq!(
+            clause.params,
+            vec![Param::Decimal("1".into()), Param::Decimal("9".into())]
+        );
+    }
+
+    #[test]
+    fn values_are_typed_by_the_column() {
+        let cols = columns(&[
+            ("n", ColumnType::N),
+            ("s", ColumnType::S),
+            ("b", ColumnType::B),
+            ("d", ColumnType::D),
+            ("ts", ColumnType::Ts),
+        ]);
+        assert_eq!(
+            compile(&[spec("n", FilterOp::Eq, Some(&["1.25"]))], &cols)
+                .unwrap()
+                .params,
+            vec![Param::Decimal("1.25".into())]
+        );
+        assert_eq!(
+            compile(&[spec("s", FilterOp::Eq, Some(&["MAIL"]))], &cols)
+                .unwrap()
+                .params,
+            vec![Param::Str("MAIL".into())]
+        );
+        assert_eq!(
+            compile(&[spec("b", FilterOp::Eq, Some(&["true"]))], &cols)
+                .unwrap()
+                .params,
+            vec![Param::Bool(true)]
+        );
+        assert_eq!(
+            compile(&[spec("d", FilterOp::Eq, Some(&["2026-12-22"]))], &cols)
+                .unwrap()
+                .params,
+            vec![Param::Date("2026-12-22".into())]
+        );
+        assert_eq!(
+            compile(
+                &[spec("ts", FilterOp::Eq, Some(&["2026-12-22 10:00:00"]))],
+                &cols
+            )
+            .unwrap()
+            .params,
+            vec![Param::Timestamp("2026-12-22 10:00:00".into())]
+        );
+    }
+
+    #[test]
+    fn multiple_filters_are_anded_in_document_order() {
+        let cols = columns(&[("s", ColumnType::S), ("n", ColumnType::N)]);
+        let clause = compile(
+            &[
+                spec("s", FilterOp::Eq, Some(&["MAIL"])),
+                spec("n", FilterOp::Gt, Some(&["5"])),
+            ],
+            &cols,
+        )
+        .unwrap();
+        assert_eq!(clause.sql, "\"s\" = ? AND \"n\" > ?");
+        assert_eq!(
+            clause.params,
+            vec![Param::Str("MAIL".into()), Param::Decimal("5".into())]
+        );
+    }
+
+    #[test]
+    fn an_injection_shaped_value_stays_a_bound_parameter() {
+        let cols = columns(&[("s", ColumnType::S)]);
+        let clause = compile(
+            &[spec("s", FilterOp::Eq, Some(&["'; DROP TABLE x; --"]))],
+            &cols,
+        )
+        .unwrap();
+        assert_eq!(clause.sql, "\"s\" = ?");
+        assert!(
+            !clause.sql.contains("DROP"),
+            "value leaked into SQL: {}",
+            clause.sql
+        );
+        assert_eq!(
+            clause.params,
+            vec![Param::Str("'; DROP TABLE x; --".into())]
+        );
+    }
+
+    #[test]
+    fn unknown_column_is_invalid_input_naming_the_filter() {
+        let cols = columns(&[("s", ColumnType::S)]);
+        let err = compile(&[spec("nope", FilterOp::Eq, Some(&["x"]))], &cols).unwrap_err();
+        assert_eq!(err.field, "filters[0].column");
+        assert_eq!(err.code(), "invalid_input");
+    }
+
+    #[test]
+    fn wrong_value_count_is_invalid_input() {
+        let cols = columns(&[("s", ColumnType::S)]);
+        assert!(compile(&[spec("s", FilterOp::Eq, None)], &cols).is_err());
+        assert!(compile(&[spec("s", FilterOp::Eq, Some(&["a", "b"]))], &cols).is_err());
+        assert!(compile(&[spec("s", FilterOp::In, Some(&[]))], &cols).is_err());
+        assert!(compile(&[spec("s", FilterOp::Between, Some(&["a"]))], &cols).is_err());
+        assert!(compile(
+            &[spec("s", FilterOp::Between, Some(&["a", "b", "c"]))],
+            &cols
+        )
+        .is_err());
+        assert!(compile(&[spec("s", FilterOp::IsNull, Some(&["a"]))], &cols).is_err());
+    }
+
+    #[test]
+    fn invalid_decimal_value_is_invalid_input() {
+        let cols = columns(&[("n", ColumnType::N)]);
+        let err = compile(&[spec("n", FilterOp::Gt, Some(&["1 OR 1=1"]))], &cols).unwrap_err();
+        assert_eq!(err.field, "filters[0].values[0]");
+        assert_eq!(err.code(), "invalid_input");
+    }
+
+    #[test]
+    fn invalid_boolean_value_is_invalid_input() {
+        let cols = columns(&[("b", ColumnType::B)]);
+        assert!(compile(&[spec("b", FilterOp::Eq, Some(&["maybe"]))], &cols).is_err());
+    }
+}

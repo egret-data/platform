@@ -55,12 +55,45 @@ pub struct WorkbookSummary {
     pub name: String,
     pub folder_id: Option<Uuid>,
     pub created_by: Uuid,
+    /// The creator's display name (`users.name`), so a reader without
+    /// `workspace:manage_members` can show an owner. `null` when the creator
+    /// is deleted or has no name; never an email or an id.
+    #[schema(required = true)]
+    pub created_by_name: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-    /// Current version number; also the `ETag` / `If-Match` value.
+    /// Current history version number (the `ETag` is the workbook `rev`, not this).
     pub version: i64,
     /// Set while the workbook is in the trash.
     pub deleted_at: Option<DateTime<Utc>>,
+}
+
+/// Effective Egret Sheets limits for one workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SheetsSettingsResponse {
+    /// Tabs one workbook may hold (1–20, default 20).
+    pub max_tabs: u32,
+    /// Largest `limit` of one window request (1–500, default 500).
+    pub window_max_rows: u32,
+    /// Cells one clipboard copy may carry (1–1,000,000, default 100,000).
+    pub copy_max_cells: u32,
+}
+
+/// Partial update of the workspace limits; absent fields are unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SheetsSettingsUpdate {
+    /// Tabs one workbook may hold (1–20). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1)]
+    pub max_tabs: Option<u32>,
+    /// Largest `limit` of one window request (1–500). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1)]
+    pub window_max_rows: Option<u32>,
+    /// Cells one clipboard copy may carry (1–1,000,000). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1)]
+    pub copy_max_cells: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -80,6 +113,11 @@ pub struct Workbook {
     pub version: i64,
     pub deleted_at: Option<DateTime<Utc>>,
     pub doc: WorkbookDoc,
+    /// Concurrency token behind the ETag. Bumped on every write, including a coalesced autosave
+    /// that keeps `version`. Server-internal: never serialised, so the HTTP contract is unchanged.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub rev: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -302,8 +340,12 @@ pub struct ColumnMeta {
     pub ty: ColumnType,
     /// The source's declared unique key column.
     pub key: bool,
-    /// The viewer sees masked values in this column.
-    pub masked: bool,
+    /// The viewer reads this column masked: `true` when every engine profile
+    /// serving the table masks it for the viewer, `false` when none transforms
+    /// it, `null` when egret cannot tell (a SQL, dataset or saved-query source,
+    /// a catalog no profile serves, an undecidable or split policy answer).
+    #[schema(required = true)]
+    pub masked: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -330,13 +372,23 @@ pub struct WindowRequest {
 
 impl WindowRequest {
     pub fn validate(&self) -> Result<(), ValidationError> {
+        self.validate_with(WINDOW_MAX_ROWS)
+    }
+
+    /// [`Self::validate`] with the workspace's `window_max_rows` setting
+    /// (`settings::SheetsSettings::window_max_rows`, at most the API maximum),
+    /// so a tighter limit is refused before the engine is asked for a window.
+    ///
+    /// The window handler (`read_window`) calls this with the workspace's
+    /// setting, so the limit is enforced over HTTP.
+    pub fn validate_with(&self, max_rows: u32) -> Result<(), ValidationError> {
         if self.limit == 0 {
             return Err(ValidationError::new("limit", "limit must be at least 1"));
         }
-        if self.limit > WINDOW_MAX_ROWS {
+        if self.limit > max_rows.min(WINDOW_MAX_ROWS) {
             return Err(ValidationError::new(
                 "limit",
-                format!("limit must be at most {WINDOW_MAX_ROWS}"),
+                format!("limit must be at most {}", max_rows.min(WINDOW_MAX_ROWS)),
             ));
         }
         Ok(())

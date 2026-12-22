@@ -32,6 +32,8 @@ import type {
   ErrorBody,
   OpenTabResponse,
   SheetsListWorkbooksParams,
+  SheetsSettingsResponse,
+  SheetsSettingsUpdate,
   SummaryRequest,
   SummaryResponse,
   VersionDetail,
@@ -332,6 +334,252 @@ export const useSheetsCreateWorkbook = <TError = ErrorBody,
       > => {
       return useMutation(getSheetsCreateWorkbookMutationOptions(options), queryClient);
     }
+    export type sheetsGetSettingsResponse200 = {
+  data: SheetsSettingsResponse
+  status: 200
+}
+
+export type sheetsGetSettingsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsGetSettingsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsGetSettingsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsGetSettingsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsGetSettingsResponseSuccess = (sheetsGetSettingsResponse200) & {
+  headers: Headers;
+};
+export type sheetsGetSettingsResponseError = (sheetsGetSettingsResponse401 | sheetsGetSettingsResponse403 | sheetsGetSettingsResponse500 | sheetsGetSettingsResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsGetSettingsResponse = (sheetsGetSettingsResponseSuccess | sheetsGetSettingsResponseError)
+
+export const getSheetsGetSettingsUrl = (ws: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/settings`
+}
+
+/**
+ * The effective limits (defaults where the workspace set none). The grid reads `copy_max_cells` here.
+ * @summary Read the workspace's Egret Sheets limits
+ */
+export const sheetsGetSettings = async (ws: string, options?: Parameters<typeof customInstance>[1]): Promise<sheetsGetSettingsResponse> => {
+
+  return customInstance<sheetsGetSettingsResponse>(getSheetsGetSettingsUrl(ws),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsGetSettingsQueryKey = (ws: string,) => {
+    return [
+    `/api/v1/ws/${encodeURIComponent(ws)}/sheets/settings`
+    ] as const;
+    }
+
+
+export const getSheetsGetSettingsQueryOptions = <TData = Awaited<ReturnType<typeof sheetsGetSettings>>, TError = ErrorBody>(ws: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetSettings>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSheetsGetSettingsQueryKey(ws);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sheetsGetSettings>>> = ({ signal }) => sheetsGetSettings(ws, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: ws !== null && ws !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sheetsGetSettings>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SheetsGetSettingsQueryResult = NonNullable<Awaited<ReturnType<typeof sheetsGetSettings>>>
+export type SheetsGetSettingsQueryError = ErrorBody
+
+
+export function useSheetsGetSettings<TData = Awaited<ReturnType<typeof sheetsGetSettings>>, TError = ErrorBody>(
+ ws: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetSettings>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsGetSettings>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsGetSettings>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsGetSettings<TData = Awaited<ReturnType<typeof sheetsGetSettings>>, TError = ErrorBody>(
+ ws: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetSettings>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsGetSettings>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsGetSettings>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsGetSettings<TData = Awaited<ReturnType<typeof sheetsGetSettings>>, TError = ErrorBody>(
+ ws: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetSettings>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read the workspace's Egret Sheets limits
+ */
+
+export function useSheetsGetSettings<TData = Awaited<ReturnType<typeof sheetsGetSettings>>, TError = ErrorBody>(
+ ws: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetSettings>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSheetsGetSettingsQueryOptions(ws,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sheetsPutSettingsResponse200 = {
+  data: SheetsSettingsResponse
+  status: 200
+}
+
+export type sheetsPutSettingsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsPutSettingsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsPutSettingsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsPutSettingsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsPutSettingsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsPutSettingsResponseSuccess = (sheetsPutSettingsResponse200) & {
+  headers: Headers;
+};
+export type sheetsPutSettingsResponseError = (sheetsPutSettingsResponse400 | sheetsPutSettingsResponse401 | sheetsPutSettingsResponse403 | sheetsPutSettingsResponse500 | sheetsPutSettingsResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsPutSettingsResponse = (sheetsPutSettingsResponseSuccess | sheetsPutSettingsResponseError)
+
+export const getSheetsPutSettingsUrl = (ws: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/settings`
+}
+
+/**
+ * Workspace admin only. Absent fields are unchanged; one invalid field refuses the whole request.
+ * @summary Change the workspace's Egret Sheets limits
+ */
+export const sheetsPutSettings = async (ws: string,
+    sheetsSettingsUpdate: SheetsSettingsUpdate, options?: Parameters<typeof customInstance>[1]): Promise<sheetsPutSettingsResponse> => {
+
+  return customInstance<sheetsPutSettingsResponse>(getSheetsPutSettingsUrl(ws),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(sheetsSettingsUpdate)
+  }
+);}
+
+
+
+
+
+export const getSheetsPutSettingsMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsPutSettings>>, TError,{ws: string;data: SheetsSettingsUpdate}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsPutSettings>>, TError,{ws: string;data: SheetsSettingsUpdate}, TContext> => {
+
+const mutationKey = ['sheetsPutSettings'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsPutSettings>>, {ws: string;data: SheetsSettingsUpdate}> = (props) => {
+          const {ws,data} = props ?? {};
+
+          return  sheetsPutSettings(ws,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsPutSettingsMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsPutSettings>>>
+    export type SheetsPutSettingsMutationBody = SheetsSettingsUpdate
+    export type SheetsPutSettingsMutationError = ErrorBody
+
+    /**
+ * @summary Change the workspace's Egret Sheets limits
+ */
+export const useSheetsPutSettings = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsPutSettings>>, TError,{ws: string;data: SheetsSettingsUpdate}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsPutSettings>>,
+        TError,
+        {ws: string;data: SheetsSettingsUpdate},
+        TContext
+      > => {
+      return useMutation(getSheetsPutSettingsMutationOptions(options), queryClient);
+    }
     export type sheetsGetWorkbookResponse200 = {
   data: Workbook
   status: 200
@@ -509,6 +757,11 @@ export type sheetsUpdateWorkbookResponse409 = {
   status: 409
 }
 
+export type sheetsUpdateWorkbookResponse413 = {
+  data: ErrorBody
+  status: 413
+}
+
 export type sheetsUpdateWorkbookResponse428 = {
   data: ErrorBody
   status: 428
@@ -527,7 +780,7 @@ export type sheetsUpdateWorkbookResponse503 = {
 export type sheetsUpdateWorkbookResponseSuccess = (sheetsUpdateWorkbookResponse200) & {
   headers: Headers;
 };
-export type sheetsUpdateWorkbookResponseError = (sheetsUpdateWorkbookResponse400 | sheetsUpdateWorkbookResponse401 | sheetsUpdateWorkbookResponse403 | sheetsUpdateWorkbookResponse404 | sheetsUpdateWorkbookResponse409 | sheetsUpdateWorkbookResponse428 | sheetsUpdateWorkbookResponse500 | sheetsUpdateWorkbookResponse503) & {
+export type sheetsUpdateWorkbookResponseError = (sheetsUpdateWorkbookResponse400 | sheetsUpdateWorkbookResponse401 | sheetsUpdateWorkbookResponse403 | sheetsUpdateWorkbookResponse404 | sheetsUpdateWorkbookResponse409 | sheetsUpdateWorkbookResponse413 | sheetsUpdateWorkbookResponse428 | sheetsUpdateWorkbookResponse500 | sheetsUpdateWorkbookResponse503) & {
   headers: Headers;
 };
 
@@ -1079,6 +1332,11 @@ export const useSheetsCountRows = <TError = ErrorBody,
   status: 200
 }
 
+export type sheetsFindEdgeResponse202 = {
+  data: WindowBuilding
+  status: 202
+}
+
 export type sheetsFindEdgeResponse400 = {
   data: ErrorBody
   status: 400
@@ -1114,7 +1372,7 @@ export type sheetsFindEdgeResponse503 = {
   status: 503
 }
 
-export type sheetsFindEdgeResponseSuccess = (sheetsFindEdgeResponse200) & {
+export type sheetsFindEdgeResponseSuccess = (sheetsFindEdgeResponse200 | sheetsFindEdgeResponse202) & {
   headers: Headers;
 };
 export type sheetsFindEdgeResponseError = (sheetsFindEdgeResponse400 | sheetsFindEdgeResponse401 | sheetsFindEdgeResponse403 | sheetsFindEdgeResponse404 | sheetsFindEdgeResponse410 | sheetsFindEdgeResponse500 | sheetsFindEdgeResponse503) & {
@@ -1429,6 +1687,11 @@ export const useSheetsRefreshTab = <TError = ErrorBody,
   status: 200
 }
 
+export type sheetsSummarizeColumnResponse202 = {
+  data: WindowBuilding
+  status: 202
+}
+
 export type sheetsSummarizeColumnResponse400 = {
   data: ErrorBody
   status: 400
@@ -1464,7 +1727,7 @@ export type sheetsSummarizeColumnResponse503 = {
   status: 503
 }
 
-export type sheetsSummarizeColumnResponseSuccess = (sheetsSummarizeColumnResponse200) & {
+export type sheetsSummarizeColumnResponseSuccess = (sheetsSummarizeColumnResponse200 | sheetsSummarizeColumnResponse202) & {
   headers: Headers;
 };
 export type sheetsSummarizeColumnResponseError = (sheetsSummarizeColumnResponse400 | sheetsSummarizeColumnResponse401 | sheetsSummarizeColumnResponse403 | sheetsSummarizeColumnResponse404 | sheetsSummarizeColumnResponse410 | sheetsSummarizeColumnResponse500 | sheetsSummarizeColumnResponse503) & {
