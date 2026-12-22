@@ -4105,6 +4105,9 @@ fn kind_perms(kind: &str) -> Option<(&'static str, &'static str, &'static str)> 
         // `app:read`/`app:write` exist from migration 0162. Literal strings, again
         // to avoid a cross-crate dependency.
         "apps" => Some(("app", "app:read", "app:write")),
+        // Egret Sheets workbooks file into `analytics.folders` with entity_type
+        // `sheet`; `sheet:read`/`sheet:write` come from migration 0303.
+        "sheets" => Some(("sheet", "sheet:read", "sheet:write")),
         _ => None,
     }
 }

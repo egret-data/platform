@@ -89,6 +89,16 @@ pub(crate) async fn object_trashed(
             .map_err(BiApiError::from)?
             .and_then(|d| d.deleted_at)
             .is_some()),
+        "sheet" => Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT deleted_at IS NOT NULL FROM sheets.workbooks \
+             WHERE id = $1 AND workspace_id = $2",
+        )
+        .bind(id)
+        .bind(workspace_id)
+        .fetch_optional(&st.db.pool)
+        .await
+        .map_err(|e| BiApiError::from(crate::BiError::Db(e)))?
+        .unwrap_or(false)),
         _ => Ok(false),
     }
 }
