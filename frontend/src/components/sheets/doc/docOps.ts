@@ -1,4 +1,5 @@
 import type {
+  ColumnError,
   ColumnFormat,
   ColumnType,
   FilterSpec,
@@ -27,6 +28,12 @@ export interface ViewColumn {
   masked: boolean | null;
   /** Position in the source's own column order, which is the column index the window rows use. */
   index: number;
+  /** A calculated column (S2): its cells come from a formula, not from the source. */
+  calc: boolean;
+  /** The formula of a calculated column; `null` for a source column. */
+  formula: string | null;
+  /** Why a calculated column cannot be computed (every cell is an error); `null` when it works. */
+  error: ColumnError | null;
 }
 
 export function tabByKey(doc: WorkbookDoc, key: string): SheetTab | undefined {
@@ -87,6 +94,9 @@ export function viewColumns(tab: SheetTab, meta: readonly SheetColumnMeta[]): Vi
       type: m.type,
       masked: m.masked,
       index,
+      calc: m.calc === true,
+      formula: m.formula ?? null,
+      error: m.error ?? null,
     };
   });
 }
@@ -145,9 +155,10 @@ export function removeFilter(tab: SheetTab, column: string): SheetTab {
 }
 
 /**
- * What the server reads the rows from: sort and filters of the *saved* tab. A different key means a
- * different session is needed, so the grid reopens; widths, labels and hidden columns do not change it.
+ * What the server reads the rows from: sort, filters and calculated columns of the *saved* tab. A different key
+ * means a different session is needed, so the grid reopens; widths, labels and hidden columns do not change it.
  */
 export function sortFilterKey(tab: SheetTab | undefined): string {
-  return JSON.stringify([tab?.sort ?? [], tab?.filters ?? []]);
+  const calculated = tab?.calculated ?? [];
+  return JSON.stringify(calculated.length === 0 ? [tab?.sort ?? [], tab?.filters ?? []] : [tab?.sort ?? [], tab?.filters ?? [], calculated]);
 }
