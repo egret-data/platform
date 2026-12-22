@@ -402,18 +402,31 @@ describe("useSheetOps: the workbook revision", () => {
     expect(headerOf(0, "If-Match")).toBe("8");
   });
 
-  it("a 409 adopts details.current_version, and the next op sends it", async () => {
+  it("a 409 reports the conflict and never hands the server's revision to the document's token", async () => {
     const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
     const onRev = vi.fn();
-    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "s", rev: 5, source, onRev, onReload: vi.fn() }));
+    const onConflict = vi.fn();
+    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "s", rev: 5, source, onRev, onConflict, onReload: vi.fn() }));
     act(() => void hook.result.current.submit([set(0, 0, "a")]));
     await waitFor(() => expect(calls).toHaveLength(1));
     await act(async () => calls[0]!.reject(new ApiError(409, "changed", "version_conflict", { details: { current_version: 9 } })));
-    expect(onRev).toHaveBeenCalledWith(9);
+    expect(onConflict).toHaveBeenCalledWith(9);
+    expect(onRev).not.toHaveBeenCalled();
     act(() => hook.result.current.dismissProblem());
     act(() => void hook.result.current.submit([set(0, 0, "b")]));
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(headerOf(1, "If-Match")).toBe("9");
+    expect(headerOf(1, "If-Match")).toBe("5");
+  });
+
+  it("Reload re-reads the workbook (document and token together) before re-opening the tab", async () => {
+    const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+    const order: string[] = [];
+    const reloadWorkbook = vi.fn(async () => { order.push("workbook"); });
+    const onReload = vi.fn(() => { order.push("reopen"); });
+    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "s", rev: 5, source, reloadWorkbook, onReload }));
+    act(() => hook.result.current.reload());
+    await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(["workbook", "reopen"]);
   });
 
   it("Reload re-reads the revision first and re-opens the tab after", async () => {

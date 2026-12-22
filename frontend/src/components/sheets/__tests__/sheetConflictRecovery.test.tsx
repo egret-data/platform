@@ -31,6 +31,8 @@ function mount(onReload = vi.fn()) {
       source,
       currentRev: editor.currentRev,
       onRev: editor.adoptRev,
+      onConflict: editor.noteConflict,
+      reloadWorkbook: editor.reload,
       refreshRev: editor.refreshRev,
       exclusive: editor.exclusive,
       onReload,
@@ -39,18 +41,28 @@ function mount(onReload = vi.fn()) {
   });
 }
 describe("a cell-ops 409 and Reload", () => {
-  it("adopts details.current_version, and after Reload the next op sends the new If-Match and succeeds", async () => {
+  it("a 409 does not move the token a document save sends: the workbook is in conflict, and Reload adopts the new revision with the document", async () => {
     const onReload = vi.fn();
     const r = mount(onReload);
-    server.rev = 9; // written from elsewhere
+    server.rev = 9; // written from elsewhere (their document change)
     await act(async () => { await r.result.current.ops.submit([set(0, 0, "a")]); });
     expect(r.result.current.ops.problem?.kind).toBe("conflict");
     expect(server.sheetOps.map(o => o.ifMatch)).toEqual(["3"]);
-    expect(r.result.current.editor.currentRev()).toBe(9);
+    expect(r.result.current.editor.currentRev()).toBe(3);
+    expect(r.result.current.editor.status).toBe("conflict");
+
+    // QA's scenario: my stale local document must not overwrite theirs.
+    act(() => r.result.current.editor.edit(c => ({ ...c, name: "mine" }), { now: true }));
+    await new Promise(res => setTimeout(res, 100));
+    expect(server.puts).toHaveLength(0);
+    expect(r.result.current.editor.status).toBe("conflict");
 
     await act(async () => { r.result.current.ops.reload(); });
     await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
     expect(r.result.current.ops.problem).toBeNull();
+    expect(r.result.current.editor.currentRev()).toBe(9);
+    expect(r.result.current.editor.status).toBe("saved");
+    expect(r.result.current.editor.unsavedCopies).toHaveLength(1);
 
     await act(async () => { await r.result.current.ops.submit([set(0, 0, "b")]); });
     expect(server.sheetOps.map(o => o.ifMatch)).toEqual(["3", "9"]);

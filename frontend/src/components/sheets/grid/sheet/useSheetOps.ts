@@ -32,8 +32,12 @@ export interface UseSheetOpsOptions {
   source: SheetCellSource;
   /** The workbook revision to send as `If-Match` right now, when the document editor owns it (a document save moves it too); `null`: this hook's own count. */
   currentRev?: () => number | null;
-  /** Every reply moved the workbook revision on, and so does a 409 (it reports the revision now current). */
+  /** Every reply of ours moved the workbook revision on. A 409 does not: it is someone else's write, see `onConflict`. */
   onRev?: (rev: number) => void;
+  /** A request lost a version conflict (with the revision the server reports, when it does): the document must not take that revision, only a Reload may. */
+  onConflict?: (currentVersion?: number) => void;
+  /** Re-reads the workbook, document and token together, for Reload after a conflict; runs before the tab is re-opened. */
+  reloadWorkbook?: () => Promise<void>;
   /** Re-reads the workbook's revision from the server; used when none is known and before a Reload re-opens the tab. */
   refreshRev?: () => Promise<number | null>;
   /** Runs one workbook write at a time, shared with the document's autosave: both move the same `If-Match`. */
@@ -154,13 +158,10 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     source.clearPending();
     const conflict = error instanceof ApiError && error.status === 409;
     if (conflict) {
-      // The write that beat ours moved the workbook on: its revision is what the next op must send.
+      // The write that beat ours moved the workbook on, and its document may be newer than ours: nothing sends its revision before a Reload has read both.
       const current = (error.body as { details?: { current_version?: unknown } } | undefined)?.details?.current_version;
       const rev = typeof current === "number" ? current : typeof current === "string" ? Number.parseInt(current.replace(/[^0-9]/g, ""), 10) : Number.NaN;
-      if (Number.isFinite(rev)) {
-        revRef.current = Math.max(revRef.current ?? rev, rev);
-        optionsRef.current.onRev?.(rev);
-      }
+      optionsRef.current.onConflict?.(Number.isFinite(rev) ? rev : undefined);
     }
     const next: SheetOpsProblem = {
       kind: conflict ? "conflict" : "error",
@@ -359,9 +360,10 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     setProblem(null);
     if (kept.length > 0) setUnsavedCopy(kept);
     // Read the revision again first, so the ops after the re-open send the token the server holds now.
-    const { refreshRev, onReload } = optionsRef.current;
-    if (refreshRev === undefined) onReload();
-    else void refreshRev().then(onReload, onReload);
+    const { refreshRev, reloadWorkbook, onReload } = optionsRef.current;
+    const read = reloadWorkbook ?? refreshRev;
+    if (read === undefined) onReload();
+    else void read().then(onReload, onReload);
   }, []);
 
   const dismissProblem = useCallback(() => {

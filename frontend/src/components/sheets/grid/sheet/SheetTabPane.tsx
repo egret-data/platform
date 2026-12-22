@@ -22,6 +22,8 @@ export interface SheetTabPaneProps {
   /** The workbook revision the document editor holds, and the way to tell it about a newer one (cell ops share the revision). */
   currentRev: () => number | null;
   onRev: (rev: number) => void;
+  onConflict?: (currentVersion?: number) => void;
+  reloadWorkbook?: () => Promise<void>;
   /** Re-reads the workbook's revision (ETag) from the server. */
   refreshRev?: () => Promise<number | null>;
   /** The workbook editor's write turn, shared with the document autosave. */
@@ -77,7 +79,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, refreshRev, exclusive, onDocStep, onOps, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
@@ -95,7 +97,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, refreshRev, exclusive, onReload: onReopen, onDocStep });
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onReload: onReopen, onDocStep });
   const { canUndo, canRedo, undo, redo, idle, recordDocStep } = ops;
   useEffect(() => {
     onOps?.({ ...ops });

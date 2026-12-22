@@ -199,3 +199,28 @@ describe("useWorkbookEditor: adoptRev, refreshRev and exclusive", () => {
     await act(async () => { expect(await r.result.current.exclusive(async () => 7)).toBe(7); });
   });
 });
+
+describe("useWorkbookEditor: refreshRev never overwrites a newer token", () => {
+  it("a GET that answers after a save finished leaves the save's ETag in place", async () => {
+    const r = mount();
+    const real = globalThis.fetch;
+    const hold = gate();
+    let held = false;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const isGet = (init?.method ?? "GET") === "GET" && String(input).endsWith(WB_URL) && !held;
+      if (!isGet) return real(input, init);
+      held = true;
+      const response = await real(input, init); // read now: the server holds rev 3
+      await hold.wait;
+      return response;
+    });
+    let refreshed!: Promise<number | null>;
+    act(() => { refreshed = r.result.current.refreshRev(); });
+    rename(r, "A", true);
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await waitFor(() => expect(r.result.current.currentRev()).toBe(4));
+    hold.release();
+    await act(async () => { await refreshed; });
+    expect(r.result.current.currentRev()).toBe(4);
+  });
+});

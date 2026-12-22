@@ -753,6 +753,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               check={formulaTools.check}
               currentRev={editor.currentRev}
               onRev={editor.adoptRev}
+              onConflict={editor.noteConflict}
+              reloadWorkbook={editor.reload}
               refreshRev={editor.refreshRev}
               exclusive={editor.exclusive}
               onDocStep={onDocStep}

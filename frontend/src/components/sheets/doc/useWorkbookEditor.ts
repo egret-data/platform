@@ -42,9 +42,15 @@ export interface WorkbookEditor {
   reload: () => Promise<void>;
   /** The workbook revision the next save sends, from the last `ETag`; null when unknown. Cell ops share this revision. */
   currentRev: () => number | null;
-  /** A cell-ops reply moved the workbook revision: the next document save must send the new one. */
+  /** A cell-ops reply moved the workbook revision (our own write): the next document save must send the new one. */
   adoptRev: (rev: number) => void;
-  /** Re-reads the workbook's ETag from the server (after a conflict, or when none is known) and holds it for the next write. */
+  /**
+   * A cell-ops request lost a version conflict: someone else wrote the workbook. The document save must not take their
+   * revision (that would overwrite their document with ours), so the workbook goes to the conflict state and Reload re-reads
+   * the document and the token together.
+   */
+  noteConflict: (currentVersion?: number) => void;
+  /** Re-reads the workbook's ETag from the server when none is known. A newer token set by a write in the meantime is kept. */
   refreshRev: () => Promise<number | null>;
   /** Runs one write to the workbook at a time (a document save or a cell-ops request), in the order asked, so none sends a token another is about to move. */
   exclusive: <T>(write: () => Promise<T>) => Promise<T>;
@@ -118,6 +124,8 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
   const flushRef = useRef<() => Promise<void>>(async () => {});
   // The tail of the write queue: a document save and a cell-ops request both move the ETag, so they take turns.
   const writeTail = useRef<Promise<unknown>>(Promise.resolve());
+  // Counts every change of the token by a write, so a slower read of the token can tell it was overtaken.
+  const tokenEpoch = useRef(0);
   const onSavedRef = useRef(onSaved);
   useEffect(() => {
     onSavedRef.current = onSaved;
@@ -174,6 +182,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
         // Generated fetcher, called directly: the `If-Match` header is per request, not per hook (FE-DATA-2 exception).
         const sent = await sheetsUpdateWorkbook(ws, id, { name: sending.name, doc: sending.doc }, { headers: { "If-Match": tag } });
         etagRef.current = sent.headers?.get("etag") ?? null;
+        tokenEpoch.current += 1;
         return sent;
       });
       const next = response.data as Workbook;
@@ -272,22 +281,38 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     const known = Number.parseInt((etagRef.current ?? "").replace(/[^0-9]/g, ""), 10);
     if (Number.isFinite(known) && rev <= known) return;
     etagRef.current = `"${rev}"`;
+    tokenEpoch.current += 1;
   }, []);
+  const noteConflict = useCallback(
+    (currentVersion?: number) => {
+      if (!writableRef.current) return;
+      if (typeof currentVersion === "number" && Number.isFinite(currentVersion)) conflictTagRef.current = `"${currentVersion}"`;
+      clearTimer();
+      setStatusBoth("conflict");
+    },
+    [clearTimer, setStatusBoth],
+  );
   const refreshRev = useCallback(async (): Promise<number | null> => {
-    etagRef.current = await fetchEtag();
-    const n = Number.parseInt(etagRef.current.replace(/[^0-9]/g, ""), 10);
-    return Number.isFinite(n) ? n : null;
-  }, [fetchEtag]);
+    const epoch = tokenEpoch.current;
+    const tag = await fetchEtag();
+    // A write finished while this read was out: its token is newer than what was read.
+    if (tokenEpoch.current === epoch) etagRef.current = tag;
+    return currentRev();
+  }, [currentRev, fetchEtag]);
 
   const undo = useCallback(() => stepHistory(undoHistory), [stepHistory]);
   const redo = useCallback(() => stepHistory(redoHistory), [stepHistory]);
 
   const reload = useCallback(async () => {
     clearTimer();
+    // One response carries the document and its token, read in the write queue's turn so no write lands between them and us.
     const lost = presentRef.current;
-    const response = await sheetsGetWorkbook(ws, id);
-    const fresh = response.data as Workbook;
-    etagRef.current = response.headers?.get("etag") ?? conflictTagRef.current ?? `"${fresh.version}"`;
+    const fresh = await exclusive(async () => {
+      const got = await sheetsGetWorkbook(ws, id);
+      etagRef.current = got.headers?.get("etag") ?? conflictTagRef.current ?? `"${(got.data as Workbook).version}"`;
+      tokenEpoch.current += 1;
+      return got.data as Workbook;
+    });
     if (lost !== savedRef.current) {
       copyId.current += 1;
       setCopies(list => [{ id: copyId.current, at: new Date(), value: lost }, ...list]);
@@ -297,7 +322,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     presentRef.current = value;
     setHistory(createHistory(value));
     setStatusBoth(writableRef.current ? "saved" : "readonly");
-  }, [adopt, clearTimer, id, setStatusBoth, ws]);
+  }, [adopt, clearTimer, exclusive, id, setStatusBoth, ws]);
 
   const restoreVersion = useCallback(
     async (target: number) => {
@@ -359,12 +384,13 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
       reload,
       currentRev,
       adoptRev,
+      noteConflict,
       refreshRev,
       exclusive,
       restoreVersion,
       unsavedCopies: copies,
       applyCopy,
     }),
-    [adoptRev, applyCopy, copies, currentRev, edit, exclusive, history, redo, refreshRev, reload, restoreVersion, saved, shown, undo, version],
+    [adoptRev, applyCopy, copies, currentRev, edit, exclusive, history, noteConflict, redo, refreshRev, reload, restoreVersion, saved, shown, undo, version],
   );
 }
