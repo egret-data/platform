@@ -2,7 +2,7 @@
 
 use crate::ast::Expr;
 use crate::compile_row::{
-    boolean, cast_to, merge, num, reconcile, Compiler, Val, NULL_ERROR, SERIAL_EPOCH_TS,
+    boolean, cast_to, finite, merge, num, reconcile, Compiler, Val, NULL_ERROR, SERIAL_EPOCH_TS,
 };
 use crate::errors::FormulaError;
 use crate::params::Frag;
@@ -299,11 +299,16 @@ impl Compiler<'_> {
                 let ts = match x.ty {
                     SqlType::Date | SqlType::Timestamp => sql!["CAST((", &x.v, ") AS TIMESTAMP)"],
                     _ => {
+                        // A serial maps back through Excel's 1900 leap-day bug (serials below 60 sit one day
+                        // later than the anchor); it is clamped to Excel's date range so the cast cannot raise.
                         let (n, _) = num(&x);
+                        let n = sql!["LEAST(GREATEST(", finite(&n), ", 0.0), 2958465.0)"];
                         sql![
                             "DATE_ADD('second', CAST(ROUND((",
+                            n.clone(),
+                            ") * 86400.0) AS BIGINT) + CASE WHEN (",
                             n,
-                            ") * 86400.0) AS BIGINT), ",
+                            ") < 60.0 THEN 86400 ELSE 0 END, ",
                             SERIAL_EPOCH_TS,
                             ")"
                         ]

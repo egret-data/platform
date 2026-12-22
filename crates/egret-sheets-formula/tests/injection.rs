@@ -1,6 +1,7 @@
 //! SQL injection: user text only in `params`, identifiers only as quoted identifiers, always one statement.
 
 use egret_sheets_formula::ast::{Ast, BinOp, Expr, UnOp};
+use egret_sheets_formula::registry;
 use egret_sheets_formula::trino::q_ident;
 use egret_sheets_formula::{
     compile_row, parse, Column, ColumnSchema, CompiledColumn, NowContext, ParseContext, SqlParam,
@@ -186,111 +187,204 @@ fn now_context_is_bound_not_inlined() {
 
 // ----- proptest over random ASTs -----
 
-fn arb_expr() -> impl Strategy<Value = Expr> {
-    let leaf = prop_oneof![
+/// Column names are arbitrary text (quotes, semicolons, comment markers, unicode), but must be findable:
+/// non-empty with no surrounding whitespace, because the schema lookup trims.
+fn arb_names() -> impl Strategy<Value = Vec<String>> {
+    prop::collection::vec(
+        prop_oneof![
+            ".{1,10}".prop_filter("trimmed", |n| !n.is_empty() && n.trim() == n),
+            prop::sample::select(vec![
+                "select".to_string(),
+                "b\"c".to_string(),
+                "d'e;--".to_string(),
+                "x/*y".to_string(),
+                "\u{2019}q".to_string(),
+            ]),
+        ],
+        4..8,
+    )
+}
+
+fn arb_leaf(names: Vec<String>) -> impl Strategy<Value = Expr> {
+    prop_oneof![
         any::<f64>()
             .prop_filter("finite", |f| f.is_finite())
             .prop_map(Expr::Number),
+        Just(Expr::Number(1e30)),
+        Just(Expr::Number(-1e30)),
         ".{0,12}".prop_map(Expr::Text),
         any::<bool>().prop_map(Expr::Bool),
         Just(Expr::Blank),
-        prop::sample::select(vec!["a", "select", "b\"c", "d'e;--"])
-            .prop_map(|n| Expr::RowCol(n.to_string())),
+        prop::sample::select(names).prop_map(Expr::RowCol),
+    ]
+}
+
+/// A call to ANY published function with an arity it accepts (and one it does not: errors must be clean).
+fn arb_call(inner: BoxedStrategy<Expr>) -> impl Strategy<Value = Expr> {
+    let fns: Vec<(&'static str, usize, usize)> = registry::all()
+        .iter()
+        .map(|d| {
+            let (min, max) = registry::arity(d);
+            (d.name, min, max.unwrap_or(min + 2).max(min))
+        })
+        .collect();
+    prop::sample::select(fns).prop_flat_map(move |(name, min, max)| {
+        prop::collection::vec(inner.clone(), min..=max)
+            .prop_map(move |args| Expr::Call { func: name, args })
+    })
+}
+
+fn arb_expr(names: Vec<String>) -> BoxedStrategy<Expr> {
+    arb_leaf(names)
+        .boxed()
+        .prop_recursive(4, 40, 4, |inner| {
+            prop_oneof![
+                (
+                    prop::sample::select(vec![UnOp::Minus, UnOp::Percent]),
+                    inner.clone()
+                )
+                    .prop_map(|(op, e)| Expr::Unary {
+                        op,
+                        expr: Box::new(e)
+                    }),
+                (
+                    prop::sample::select(vec![
+                        BinOp::Add,
+                        BinOp::Sub,
+                        BinOp::Mul,
+                        BinOp::Div,
+                        BinOp::Power,
+                        BinOp::Concat,
+                        BinOp::Eq,
+                        BinOp::Ne,
+                        BinOp::Lt,
+                        BinOp::Le,
+                        BinOp::Gt,
+                        BinOp::Ge
+                    ]),
+                    inner.clone(),
+                    inner.clone()
+                )
+                    .prop_map(|(op, l, r)| Expr::Binary {
+                        op,
+                        left: Box::new(l),
+                        right: Box::new(r)
+                    }),
+                arb_call(inner.clone()),
+                arb_call(inner),
+            ]
+        })
+        .boxed()
+}
+
+fn schema_of(names: &[String]) -> ColumnSchema {
+    let types = [
+        SqlType::Varchar,
+        SqlType::Double,
+        SqlType::Boolean,
+        SqlType::Bigint,
+        SqlType::Date,
+        SqlType::Timestamp,
     ];
-    leaf.prop_recursive(5, 48, 4, |inner| {
-        prop_oneof![
-            (
-                prop::sample::select(vec![UnOp::Minus, UnOp::Percent]),
-                inner.clone()
-            )
-                .prop_map(|(op, e)| Expr::Unary {
-                    op,
-                    expr: Box::new(e)
-                }),
-            (
-                prop::sample::select(vec![
-                    BinOp::Add,
-                    BinOp::Sub,
-                    BinOp::Mul,
-                    BinOp::Div,
-                    BinOp::Power,
-                    BinOp::Concat,
-                    BinOp::Eq,
-                    BinOp::Ne,
-                    BinOp::Lt,
-                    BinOp::Le,
-                    BinOp::Gt,
-                    BinOp::Ge
-                ]),
-                inner.clone(),
-                inner.clone()
-            )
-                .prop_map(|(op, l, r)| Expr::Binary {
-                    op,
-                    left: Box::new(l),
-                    right: Box::new(r)
-                }),
-            (inner.clone(), inner.clone(), inner.clone()).prop_map(|(a, b, c)| Expr::Call {
-                func: "IF",
-                args: vec![a, b, c]
-            }),
-            (inner.clone(), inner.clone()).prop_map(|(a, b)| Expr::Call {
-                func: "IFERROR",
-                args: vec![a, b]
-            }),
-            (inner.clone(), inner.clone()).prop_map(|(a, b)| Expr::Call {
-                func: "ROUND",
-                args: vec![a, b]
-            }),
-            (inner.clone(), inner.clone()).prop_map(|(a, b)| Expr::Call {
-                func: "MOD",
-                args: vec![a, b]
-            }),
-            (inner.clone(), inner.clone()).prop_map(|(a, b)| Expr::Call {
-                func: "AND",
-                args: vec![a, b]
-            }),
-            inner.clone().prop_map(|a| Expr::Call {
-                func: "LEN",
-                args: vec![a]
-            }),
-            inner.clone().prop_map(|a| Expr::Call {
-                func: "UPPER",
-                args: vec![a]
-            }),
-            (inner.clone(), inner.clone()).prop_map(|(a, b)| Expr::Call {
-                func: "LEFT",
-                args: vec![a, b]
-            }),
-            inner.prop_map(|a| Expr::Call {
-                func: "ISERROR",
-                args: vec![a]
-            }),
-        ]
+    let mut seen: Vec<String> = Vec::new();
+    let mut cols = Vec::new();
+    for (i, n) in names.iter().enumerate() {
+        // The schema lookup is case-insensitive: skip a name that collides with an earlier one.
+        if seen.contains(&n.to_lowercase()) {
+            continue;
+        }
+        seen.push(n.to_lowercase());
+        cols.push(Column::new(n.clone(), types[i % types.len()]));
+    }
+    ColumnSchema::new(cols)
+}
+
+fn check_compiled(c: &CompiledColumn) -> Result<(), TestCaseError> {
+    assert_one_statement(c);
+    let placeholders =
+        skeleton(&c.v_sql).matches('?').count() + skeleton(&c.e_sql).matches('?').count();
+    prop_assert_eq!(placeholders, c.params.len());
+    for sql in [&c.v_sql, &c.e_sql] {
+        let sk = skeleton(sql);
+        prop_assert!(!sk.contains(';') && !sk.contains("--") && !sk.contains("/*"));
+    }
+    Ok(())
+}
+
+fn arb_case() -> impl Strategy<Value = (Vec<String>, Expr)> {
+    arb_names().prop_flat_map(|names| {
+        let e = arb_expr(names.clone());
+        (Just(names), e)
     })
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(ProptestConfig::with_cases(512))]
 
     #[test]
-    fn random_asts_compile_to_one_statement_with_matching_params(root in arb_expr()) {
-        let s = ColumnSchema::new(vec![
-            Column::new("a", SqlType::Varchar),
-            Column::new("select", SqlType::Double),
-            Column::new("b\"c", SqlType::Boolean),
-            Column::new("d'e;--", SqlType::Bigint),
-        ]);
+    fn random_asts_compile_to_one_statement_with_matching_params((names, root) in arb_case()) {
+        let s = schema_of(&names);
         let ast = Ast { root, refs: vec![], nodes: 0 };
-        // Over-large output is a clean error, never a panic or a partial statement.
+        // Over-large output or a not-yet-compiled function is a clean error, never a panic or a partial statement.
         if let Ok(c) = compile_row(&ast, &s, &now()) {
-            assert_one_statement(&c);
-            let placeholders = skeleton(&c.v_sql).matches('?').count() + skeleton(&c.e_sql).matches('?').count();
-            prop_assert_eq!(placeholders, c.params.len());
-            for sql in [&c.v_sql, &c.e_sql] {
-                let sk = skeleton(sql);
-                prop_assert!(!sk.contains(';') && !sk.contains("--") && !sk.contains("/*"));
+            check_compiled(&c)?;
+        }
+    }
+
+    #[test]
+    fn every_published_function_with_hostile_names_and_args_stays_in_params(
+        names in arb_names(),
+        idx in 0usize..registry::all().len(),
+        arg_seed in prop::collection::vec(any::<u8>(), 6),
+        hostile in prop::sample::select(HOSTILE.to_vec()),
+    ) {
+        let s = schema_of(&names);
+        let doc = &registry::all()[idx];
+        let (min, max) = registry::arity(doc);
+        let n = max.unwrap_or(min + 2).max(min).min(min + 2);
+        let args: Vec<Expr> = (0..n)
+            .map(|i| match arg_seed[i % arg_seed.len()] % 3 {
+                0 => Expr::Text(hostile.to_string()),
+                1 => Expr::RowCol(s.columns[arg_seed[i % arg_seed.len()] as usize % s.columns.len()].name.clone()),
+                _ => Expr::Number(1e30),
+            })
+            .collect();
+        let ast = Ast { root: Expr::Call { func: doc.name, args }, refs: vec![], nodes: 0 };
+        if let Ok(c) = compile_row(&ast, &s, &now()) {
+            check_compiled(&c)?;
+            if hostile.len() > 3 {
+                prop_assert!(!c.v_sql.contains(hostile) && !c.e_sql.contains(hostile));
             }
         }
     }
+}
+
+#[test]
+fn the_sweep_reaches_every_function_the_row_compiler_knows() {
+    // Guards the proptest above from silently compiling nothing: each function the row compiler handles must
+    // compile with plain column arguments, so the generators above do exercise it.
+    let s = schema_of(&[
+        "a".into(),
+        "b".into(),
+        "c".into(),
+        "d".into(),
+        "e".into(),
+        "f".into(),
+    ]);
+    let mut compiled = 0;
+    for d in registry::all() {
+        let (min, _) = registry::arity(d);
+        let args = (0..min.clamp(1, 3))
+            .map(|i| Expr::RowCol(s.columns[i].name.clone()))
+            .collect();
+        let ast = Ast {
+            root: Expr::Call { func: d.name, args },
+            refs: vec![],
+            nodes: 0,
+        };
+        if compile_row(&ast, &s, &now()).is_ok() {
+            compiled += 1;
+        }
+    }
+    assert!(compiled >= 25, "only {compiled} functions compiled");
 }

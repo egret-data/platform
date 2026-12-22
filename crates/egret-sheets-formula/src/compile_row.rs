@@ -5,6 +5,20 @@
 //! `IFERROR`/`IFNA` clear them. Value expressions never raise a Trino runtime error: every cast is `TRY_CAST`
 //! or guarded, and a division by zero yields `e`, not an exception.
 //!
+//! Bounds that keep a source value from failing the query (documented here, pinned by tests):
+//! - `ROUND`: digits are truncated toward zero and clamped to -26..30 on the DECIMAL(38,12) path (|x| < 1e25;
+//!   Trino overflows below -26, and -26 already rounds every such x to 0, so the clamp changes no answer) and to -308..0 on the DOUBLE path (|x| >= 1e25 has no fraction).
+//! - `ROUNDUP`/`ROUNDDOWN`: digits clamp to -308..292, and to 0 when |x| >= 1e15 (already an integer), so
+//!   `x * 10^digits` cannot overflow.
+//! - `LEFT`/`RIGHT`/`MID` counts and start positions clamp to 2147483647; a cell never holds that many characters.
+//! - NaN and ±Infinity never reach a DECIMAL cast or an integer cast: the numeric argument of `ROUND*` and of
+//!   `LEFT`/`RIGHT`/`MID` gives `#NUM!`; text built from a number uses the plain DOUBLE text when it is not finite
+//!   or is >= 1e25.
+//! - Text that parses to NaN or ±Infinity (`'NaN'`, `'Infinity'`) is not a number: `#VALUE!`, like Excel.
+//! - `MIN`/`MAX`/`AVERAGE` skip blank arguments (SQL NULL); all blank gives 0 (`AVERAGE`: `#DIV/0!`).
+//! - Date serials follow Excel's 1900 leap-day bug: SQL dates before 1900-03-01 are one day earlier in serial
+//!   terms than the 1899-12-30 anchor gives (1900-01-01 = 1, 1900-02-28 = 59, 1900-03-01 = 61; 60 is never produced).
+//!
 //! Text enters SQL only through [`Frag::param`] (string literals, error arguments, the session time) and
 //! names only through [`Frag::ident`].
 
@@ -23,6 +37,13 @@ pub(crate) const E_DIV_ZERO: &str = "#DIV/0!|div_zero|";
 pub(crate) const NULL_ERROR: &str = "CAST(NULL AS VARCHAR)";
 pub(crate) const SERIAL_EPOCH: &str = "DATE '1899-12-30'";
 pub(crate) const SERIAL_EPOCH_TS: &str = "TIMESTAMP '1899-12-30 00:00:00'";
+const FIRST_REAL_MARCH_TS: &str = "TIMESTAMP '1900-03-01 00:00:00'";
+/// Largest count/position `LEFT`/`RIGHT`/`MID` pass to `SUBSTR` (a BIGINT-safe bound far above any cell's length).
+const MAX_TEXT_COUNT: &str = "2147483647.0";
+/// `ROUND` digit bounds, see the module header.
+const DEC_DIGITS: (&str, &str) = ("-26.0", "30.0");
+const DBL_DIGITS_LOW: &str = "-308.0";
+const UP_DIGITS: (&str, &str) = ("-308.0", "292.0");
 
 pub(crate) struct Val {
     pub(crate) v: Frag,
@@ -32,6 +53,74 @@ pub(crate) struct Val {
 
 pub(crate) fn paren(f: &Frag) -> Frag {
     sql!["(", f, ")"]
+}
+
+/// `x` when finite, else 0.0, so a DECIMAL or integer cast of it cannot raise.
+pub(crate) fn finite(x: &Frag) -> Frag {
+    sql!["CASE WHEN IS_FINITE((", x, ")) THEN (", x, ") ELSE 0.0 END"]
+}
+
+/// `#NUM!` when the (non-null) number is NaN or ±Infinity.
+fn nonfinite_error(x: &Frag) -> Frag {
+    own_error(sql!["NOT IS_FINITE((", x, "))"], E_OUT_OF_RANGE)
+}
+
+/// Text to a number that is finite; NULL when it is not a number or is NaN/±Infinity (`TRY_CAST` accepts those).
+fn text_to_finite(trimmed: &Frag) -> Frag {
+    sql![
+        "CASE WHEN IS_FINITE(TRY_CAST(",
+        trimmed,
+        " AS DOUBLE)) THEN TRY_CAST(",
+        trimmed,
+        " AS DOUBLE) END"
+    ]
+}
+
+/// Excel serial day of a DATE value (NULL stays NULL): 1900-02-29 does not exist in SQL, so dates before
+/// 1900-03-01 sit one day below the 1899-12-30 anchor's count.
+pub(crate) fn date_serial(v: &Frag) -> Frag {
+    sql![
+        "(DATE_DIFF('day', ",
+        SERIAL_EPOCH,
+        ", (",
+        v,
+        ")) - CASE WHEN (",
+        v,
+        ") < ",
+        crate::trino::FIRST_REAL_MARCH,
+        " THEN 1 ELSE 0 END)"
+    ]
+}
+
+pub(crate) fn timestamp_serial_seconds(v: &Frag) -> Frag {
+    sql![
+        "(DATE_DIFF('second', ",
+        SERIAL_EPOCH_TS,
+        ", (",
+        v,
+        ")) - CASE WHEN (",
+        v,
+        ") < ",
+        FIRST_REAL_MARCH_TS,
+        " THEN 86400 ELSE 0 END)"
+    ]
+}
+
+/// `lo <= trunc(x) <= hi` as an INTEGER; `x` must be finite.
+fn int_digits(x: &Frag, lo: &str, hi: Frag) -> Frag {
+    sql![
+        "CAST(LEAST(GREATEST(CASE WHEN (",
+        x,
+        ") > 0.0 THEN FLOOR((",
+        x,
+        ")) ELSE CEIL((",
+        x,
+        ")) END, ",
+        Frag::trusted(lo.to_string()),
+        "), ",
+        hi,
+        ") AS INTEGER)"
+    ]
 }
 
 pub(crate) fn merge(list: Vec<Option<Frag>>) -> Option<Frag> {
@@ -69,9 +158,9 @@ pub(crate) fn num(x: &Val) -> (Frag, Option<Frag>) {
         ),
         SqlType::Varchar => (
             sql![
-                "COALESCE(TRY_CAST(NULLIF(TRIM((",
-                v,
-                ")), '') AS DOUBLE), 0.0)"
+                "COALESCE(",
+                text_to_finite(&sql!["NULLIF(TRIM((", v, ")), '')"]),
+                ", 0.0)"
             ],
             Some(own_error(
                 sql![
@@ -79,30 +168,22 @@ pub(crate) fn num(x: &Val) -> (Frag, Option<Frag>) {
                     v,
                     ") IS NOT NULL AND TRIM((",
                     v,
-                    ")) <> '' AND TRY_CAST(TRIM((",
-                    v,
-                    ")) AS DOUBLE) IS NULL"
+                    ")) <> '' AND ",
+                    text_to_finite(&sql!["TRIM((", v, "))"]),
+                    " IS NULL"
                 ],
                 E_BAD_NUMBER,
             )),
         ),
         SqlType::Date => (
-            sql![
-                "COALESCE(CAST(DATE_DIFF('day', ",
-                SERIAL_EPOCH,
-                ", (",
-                v,
-                ")) AS DOUBLE), 0.0)"
-            ],
+            sql!["COALESCE(CAST(", date_serial(v), " AS DOUBLE), 0.0)"],
             None,
         ),
         SqlType::Timestamp => (
             sql![
-                "COALESCE(CAST(DATE_DIFF('second', ",
-                SERIAL_EPOCH_TS,
-                ", (",
-                v,
-                ")) AS DOUBLE) / 86400.0, 0.0)"
+                "COALESCE(CAST(",
+                timestamp_serial_seconds(v),
+                " AS DOUBLE) / 86400.0, 0.0)"
             ],
             None,
         ),
@@ -110,10 +191,17 @@ pub(crate) fn num(x: &Val) -> (Frag, Option<Frag>) {
 }
 
 pub(crate) fn number_to_text(x: &Frag) -> Frag {
+    // DECIMAL(38,12) holds |x| < 1e26 and no NaN/Infinity: those fall back to the DOUBLE's own text.
     sql![
-        "TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM CAST(CAST(ROUND((",
+        "CASE WHEN IS_FINITE((",
         x,
-        "), 10) AS DECIMAL(38, 12)) AS VARCHAR)))"
+        ")) AND ABS((",
+        x,
+        ")) < 1e25 THEN TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM CAST(CAST(ROUND((",
+        x,
+        "), 10) AS DECIMAL(38, 12)) AS VARCHAR))) ELSE CAST((",
+        x,
+        ") AS VARCHAR) END"
     ]
 }
 
@@ -148,11 +236,9 @@ pub(crate) fn text(x: &Val) -> Frag {
         SqlType::Date => sql![
             "CASE WHEN (",
             v,
-            ") IS NULL THEN '' ELSE CAST(DATE_DIFF('day', ",
-            SERIAL_EPOCH,
-            ", (",
-            v,
-            ")) AS VARCHAR) END"
+            ") IS NULL THEN '' ELSE CAST(",
+            date_serial(v),
+            " AS VARCHAR) END"
         ],
         SqlType::Timestamp => sql!["COALESCE(CAST((", v, ") AS VARCHAR), '')"],
     }
@@ -519,54 +605,65 @@ impl Compiler<'_> {
     }
 
     fn round(&self, name: &str, args: &[Expr]) -> Result<Val, FormulaError> {
-        self.num_fn(args, |n| {
-            let (x, d) = (&n[0], &n[1]);
-            let digits = sql![
-                "CAST(CASE WHEN (",
-                d,
-                ") > 0.0 THEN FLOOR((",
-                d,
-                ")) ELSE CEIL((",
-                d,
-                ")) END AS INTEGER)"
-            ];
-            match name {
-                "ROUND" => sql![
-                    "CASE WHEN ABS((",
-                    x,
-                    ")) >= 1e25 THEN CAST(ROUND((",
-                    x,
-                    "), ",
-                    digits.clone(),
-                    ") AS DOUBLE) ELSE CAST(ROUND(CAST((",
-                    x,
-                    ") AS DECIMAL(38,12)), ",
-                    digits,
+        let vals = self.args(args)?;
+        let (x, own_x) = num(&vals[0]);
+        let (d, own_d) = num(&vals[1]);
+        let (xs, ds) = (finite(&x), finite(&d));
+        let v = match name {
+            "ROUND" => {
+                let dec = int_digits(&ds, DEC_DIGITS.0, Frag::lit(DEC_DIGITS.1));
+                let dbl = int_digits(&ds, DBL_DIGITS_LOW, Frag::lit("0.0"));
+                sql![
+                    "CASE WHEN ABS(",
+                    xs.clone(),
+                    ") >= 1e25 THEN CAST(ROUND(",
+                    xs.clone(),
+                    ", ",
+                    dbl,
+                    ") AS DOUBLE) ELSE CAST(ROUND(CAST(",
+                    xs,
+                    " AS DECIMAL(38,12)), ",
+                    dec,
                     ") AS DOUBLE) END"
-                ],
-                "ROUNDUP" => sql![
-                    "(SIGN((",
-                    x,
-                    ")) * CEIL(ABS((",
-                    x,
-                    ")) * POWER(10.0, ",
-                    digits.clone(),
-                    ")) / POWER(10.0, ",
-                    digits,
-                    "))"
-                ],
-                _ => sql![
-                    "(SIGN((",
-                    x,
-                    ")) * FLOOR(ABS((",
-                    x,
-                    ")) * POWER(10.0, ",
-                    digits.clone(),
-                    ")) / POWER(10.0, ",
-                    digits,
-                    "))"
-                ],
+                ]
             }
+            _ => {
+                // An |x| >= 1e15 is already an integer: positive digits would only overflow `x * 10^digits`.
+                let hi = sql![
+                    "CASE WHEN ABS(",
+                    xs.clone(),
+                    ") >= 1e15 THEN 0.0 ELSE ",
+                    Frag::lit(UP_DIGITS.1),
+                    " END"
+                ];
+                let digits = int_digits(&ds, UP_DIGITS.0, hi);
+                let f = if name == "ROUNDUP" { "CEIL" } else { "FLOOR" };
+                sql![
+                    "(SIGN(",
+                    xs.clone(),
+                    ") * ",
+                    Frag::trusted(f.to_string()),
+                    "(ABS(",
+                    xs,
+                    ") * POWER(10.0, ",
+                    digits.clone(),
+                    ")) / POWER(10.0, ",
+                    digits,
+                    "))"
+                ]
+            }
+        };
+        Ok(Val {
+            v,
+            e: merge(vec![
+                vals[0].e.clone(),
+                own_x,
+                vals[1].e.clone(),
+                own_d,
+                Some(nonfinite_error(&x)),
+                Some(nonfinite_error(&d)),
+            ]),
+            ty: SqlType::Double,
         })
     }
 
@@ -721,24 +818,57 @@ impl Compiler<'_> {
                         func: name.to_string(),
                     });
                 }
-                self.num_fn(args, |n| {
-                    let list = Frag::join(&n.iter().map(paren).collect::<Vec<_>>(), ", ");
-                    match name {
-                        "SUM" => sql![
+                if name == "SUM" {
+                    return self.num_fn(args, |n| {
+                        sql![
                             "(",
                             Frag::join(&n.iter().map(paren).collect::<Vec<_>>(), " + "),
                             ")"
-                        ],
-                        "AVERAGE" => sql![
-                            "((",
-                            Frag::join(&n.iter().map(paren).collect::<Vec<_>>(), " + "),
-                            ") / ",
-                            Frag::trusted(format!("{}.0", n.len())),
-                            ")"
-                        ],
-                        "MIN" => sql!["LEAST(", list, ")"],
-                        _ => sql!["GREATEST(", list, ")"],
+                        ]
+                    });
+                }
+                // Excel ignores blank arguments here (a blank is not 0 for a minimum or an average).
+                let vals = self.args(args)?;
+                let mut errs = Vec::new();
+                let mut items = Vec::new();
+                for v in &vals {
+                    errs.push(v.e.clone());
+                    let (n, own) = num(v);
+                    errs.push(own);
+                    items.push(sql![
+                        "CASE WHEN (",
+                        &v.v,
+                        ") IS NULL THEN CAST(NULL AS DOUBLE) ELSE ",
+                        n,
+                        " END"
+                    ]);
+                }
+                let present = sql![
+                    "FILTER(ARRAY[",
+                    Frag::join(&items, ", "),
+                    "], x -> x IS NOT NULL)"
+                ];
+                let v = match name {
+                    "MIN" => sql!["COALESCE(ARRAY_MIN(", present, "), 0.0)"],
+                    "MAX" => sql!["COALESCE(ARRAY_MAX(", present, "), 0.0)"],
+                    _ => {
+                        errs.push(Some(own_error(
+                            sql!["CARDINALITY(", present.clone(), ") = 0"],
+                            E_DIV_ZERO,
+                        )));
+                        sql![
+                            "COALESCE(REDUCE(",
+                            present.clone(),
+                            ", CAST(0 AS DOUBLE), (s, x) -> s + x, s -> s) / NULLIF(CARDINALITY(",
+                            present,
+                            "), 0), 0.0)"
+                        ]
                     }
+                };
+                Ok(Val {
+                    v,
+                    e: merge(errs),
+                    ty: SqlType::Double,
                 })
             }
             "AND" | "OR" => {
@@ -791,12 +921,19 @@ impl Compiler<'_> {
             "LEFT" | "RIGHT" => {
                 let vals = self.args(args)?;
                 let t = text(&vals[0]);
-                let (n, own) = match vals.get(1) {
+                let (raw, own) = match vals.get(1) {
                     Some(c) => num(c),
                     None => (Frag::lit("1.0"), None),
                 };
+                let n = finite(&raw);
                 let neg = sql!["(", n.clone(), ") < 0.0"];
-                let cnt = sql!["CAST(FLOOR(", n, ") AS BIGINT)"];
+                let cnt = sql![
+                    "CAST(FLOOR(LEAST(",
+                    n,
+                    ", ",
+                    Frag::lit(MAX_TEXT_COUNT),
+                    ")) AS BIGINT)"
+                ];
                 let v = if name == "LEFT" {
                     sql![
                         "CASE WHEN ",
@@ -834,6 +971,7 @@ impl Compiler<'_> {
                         vals[0].e.clone(),
                         vals.get(1).and_then(|c| c.e.clone()),
                         own,
+                        Some(nonfinite_error(&raw)),
                         Some(own_error(neg, E_BAD_VALUE)),
                     ]),
                     ty: SqlType::Varchar,
@@ -842,8 +980,9 @@ impl Compiler<'_> {
             "MID" => {
                 let vals = self.args(args)?;
                 let t = text(&vals[0]);
-                let (s, own_s) = num(&vals[1]);
-                let (l, own_l) = num(&vals[2]);
+                let (raw_s, own_s) = num(&vals[1]);
+                let (raw_l, own_l) = num(&vals[2]);
+                let (s, l) = (finite(&raw_s), finite(&raw_l));
                 let bad = sql!["(", s.clone(), ") < 1.0 OR (", l.clone(), ") < 0.0"];
                 Ok(Val {
                     v: sql![
@@ -851,11 +990,15 @@ impl Compiler<'_> {
                         bad.clone(),
                         " THEN '' ELSE SUBSTR(",
                         t,
-                        ", CAST(FLOOR(",
+                        ", CAST(FLOOR(LEAST(",
                         s,
-                        ") AS BIGINT), CAST(FLOOR(",
+                        ", ",
+                        Frag::lit(MAX_TEXT_COUNT),
+                        ")) AS BIGINT), CAST(FLOOR(LEAST(",
                         l,
-                        ") AS BIGINT)) END"
+                        ", ",
+                        Frag::lit(MAX_TEXT_COUNT),
+                        ")) AS BIGINT)) END"
                     ],
                     e: merge(vec![
                         vals[0].e.clone(),
@@ -863,6 +1006,8 @@ impl Compiler<'_> {
                         vals[2].e.clone(),
                         own_s,
                         own_l,
+                        Some(nonfinite_error(&raw_s)),
+                        Some(nonfinite_error(&raw_l)),
                         Some(own_error(bad, E_BAD_VALUE)),
                     ]),
                     ty: SqlType::Varchar,

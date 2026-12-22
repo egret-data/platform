@@ -11,7 +11,7 @@
 //! numerically; otherwise it is text, compared case-insensitively, and with `=`/`<>` `*` `?` are wildcards and
 //! `~` escapes them. `"="` matches blank cells, `"<>"` matches non-blank cells. `<>x` matches blanks too.
 
-use crate::compile_row::{Val, SERIAL_EPOCH, SERIAL_EPOCH_TS};
+use crate::compile_row::{date_serial, timestamp_serial_seconds, Val};
 use crate::params::Frag;
 use crate::sql;
 use crate::trino::double_literal;
@@ -137,19 +137,11 @@ pub(crate) fn number_of(x: &Frag, ty: SqlType) -> Option<Frag> {
         SqlType::Bigint | SqlType::Double | SqlType::Decimal { .. } => {
             Some(sql!["CAST(", x, " AS DOUBLE)"])
         }
-        SqlType::Date => Some(sql![
-            "CAST(DATE_DIFF('day', ",
-            SERIAL_EPOCH,
-            ", ",
-            x,
-            ") AS DOUBLE)"
-        ]),
+        SqlType::Date => Some(sql!["CAST(", date_serial(x), " AS DOUBLE)"]),
         SqlType::Timestamp => Some(sql![
-            "(CAST(DATE_DIFF('second', ",
-            SERIAL_EPOCH_TS,
-            ", ",
-            x,
-            ") AS DOUBLE) / 86400.0)"
+            "(CAST(",
+            timestamp_serial_seconds(x),
+            " AS DOUBLE) / 86400.0)"
         ]),
         SqlType::Varchar | SqlType::Boolean => None,
     }
