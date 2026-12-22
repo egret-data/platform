@@ -61,6 +61,7 @@ pub enum Reason {
     UnsupportedFormat,
     ParseError,
     TooLarge,
+    TooManyRows,
     WrongArgs,
     BadReference,
     NeedsAggregate,
@@ -69,7 +70,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    pub const ALL: [Reason; 20] = [
+    pub const ALL: [Reason; 21] = [
         Reason::DivZero,
         Reason::NotFound,
         Reason::BadNumber,
@@ -85,6 +86,7 @@ impl Reason {
         Reason::UnsupportedFormat,
         Reason::ParseError,
         Reason::TooLarge,
+        Reason::TooManyRows,
         Reason::WrongArgs,
         Reason::BadReference,
         Reason::NeedsAggregate,
@@ -109,6 +111,7 @@ impl Reason {
             Reason::UnsupportedFormat => "unsupported_format",
             Reason::ParseError => "parse_error",
             Reason::TooLarge => "too_large",
+            Reason::TooManyRows => "too_many_rows",
             Reason::WrongArgs => "wrong_args",
             Reason::BadReference => "bad_reference",
             Reason::NeedsAggregate => "needs_aggregate",
@@ -143,6 +146,9 @@ impl Reason {
             Reason::UnsupportedFormat => "This format code works on sheet tabs only".to_string(),
             Reason::ParseError => "This formula is not valid".to_string(),
             Reason::TooLarge => "This formula is too large or too deeply nested".to_string(),
+            Reason::TooManyRows => {
+                "This criterion reads operators or wildcards from a cell, which only works on tabs of up to 50,000 rows; use a fixed criterion or filter the tab first".to_string()
+            }
             Reason::WrongArgs => format!("{arg} has the wrong number of arguments"),
             Reason::BadReference => {
                 "Cell references work on sheet tabs only; use [@Column] here".to_string()

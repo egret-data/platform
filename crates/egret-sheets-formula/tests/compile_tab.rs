@@ -2,8 +2,8 @@
 
 use egret_sheets_formula::errors::{FormulaError, Reason};
 use egret_sheets_formula::{
-    compile_tab, CalcColumnDef, Column, ColumnSchema, CompiledTab, Dialect, LookupTabInput,
-    NowContext, SqlParam, SqlType, TabInput,
+    compile_tab, compile_tab_with_limits, CalcColumnDef, Column, ColumnSchema, CompiledTab,
+    Dialect, LookupTabInput, NowContext, SqlParam, SqlType, TabInput, TabLimits,
 };
 
 fn source_schema() -> ColumnSchema {
@@ -212,8 +212,8 @@ fn d_row_dependent_operator_criterion_parses_the_operator_at_run_time() {
     let t = one("=SUMIFS(Sales[Revenue],Sales[Region],[@Threshold])");
     assert_ok(&t);
     assert!(
-        t.sql.contains("(SELECT COALESCE(SUM("),
-        "correlated scalar: {}",
+        t.sql.contains("SELECT DISTINCT"),
+        "evaluated once per distinct criterion value: {}",
         t.sql
     );
     assert!(t.sql.contains("t.\"Threshold\""), "{}", t.sql);
@@ -528,4 +528,41 @@ fn m_sort_and_filter_helpers_put_errors_after_values_and_before_blanks() {
         c.sort_key_sql(),
         "CASE WHEN \"c1__e\" IS NOT NULL THEN 1 WHEN \"c1__v\" IS NULL THEN 2 ELSE 0 END, \"c1__v\""
     );
+}
+
+#[test]
+fn d_a_row_equality_criterion_is_one_grouped_join_not_a_correlated_subquery() {
+    let t = one("=COUNTIF(Sales[Region],[@Region])");
+    assert_ok(&t);
+    assert!(t.sql.contains("GROUP BY"), "{}", t.sql);
+    assert!(t.sql.contains("LEFT JOIN"), "{}", t.sql);
+}
+
+#[test]
+fn d_an_operator_read_from_a_cell_is_refused_over_the_row_cap() {
+    let formula = "=COUNTIF(Sales[Revenue],\">\"&[@Revenue])";
+    let schema = source_schema();
+    let defs = [calc("c1", "C1", formula)];
+    let input = TabInput {
+        tab_name: "Sales",
+        database: "main",
+        source_sql: "SELECT * FROM sales_src",
+        schema: &schema,
+        calculated: &defs,
+        lookups: &[],
+        now: NowContext {
+            local_now: "2026-12-22 10:00:00".to_string(),
+        },
+    };
+    let small = compile_tab_with_limits(
+        &input,
+        Dialect::Trino,
+        TabLimits {
+            correlated_rows: 3,
+            ..TabLimits::default()
+        },
+    );
+    assert_ok(&small);
+    assert!(small.sql.contains("too_many_rows"), "{}", small.sql);
+    assert!(small.sql.contains("<= 3"), "{}", small.sql);
 }

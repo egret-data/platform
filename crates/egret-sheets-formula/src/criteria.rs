@@ -269,6 +269,106 @@ fn non_blank_cell(cell: &Frag, ty: SqlType) -> Frag {
     }
 }
 
+/// TRUE for a criterion value that carries an operator or a wildcard (`>5`, `=x`, `a*`, `~*`): the database has
+/// to parse it per row. A plain value is an equality and can be matched by a join key (see [`crit_key`]).
+pub(crate) fn is_special_text(raw: &Frag) -> Frag {
+    sql!["REGEXP_LIKE(COALESCE(", raw, ", '0'), '^[<>=]|[*~\\x3F]')"]
+}
+
+/// `(kind, number)` join key of a plain criterion value; `None` for a type with no key (booleans).
+/// Kinds: `b` blank, `n` finite number (in the second part), `t<TEXT>` upper-cased text, `z` non-finite.
+pub(crate) fn crit_key(crit: &Val) -> Option<(Frag, Frag)> {
+    match crit.ty {
+        SqlType::Boolean => None,
+        SqlType::Varchar => {
+            let cs = sql!["COALESCE(", &crit.v, ", '0')"];
+            let num = finite_double(&sql!["TRIM(", &cs, ")"]);
+            Some((
+                sql![
+                    "CASE WHEN ",
+                    &cs,
+                    " = '' THEN 'b' WHEN ",
+                    &num,
+                    " IS NOT NULL THEN 'n' ELSE 't' || UPPER(",
+                    &cs,
+                    ") END"
+                ],
+                sql!["(COALESCE(", num, ", 0.0) + 0.0)"],
+            ))
+        }
+        other => {
+            let want = sql![
+                "COALESCE(",
+                number_of(&crit.v, other).expect("numeric criterion"),
+                ", 0.0)"
+            ];
+            Some((
+                sql!["CASE WHEN IS_FINITE(", &want, ") THEN 'n' ELSE 'z' END"],
+                sql![
+                    "CASE WHEN IS_FINITE(",
+                    &want,
+                    ") THEN ",
+                    want,
+                    " + 0.0 ELSE 0.0 END"
+                ],
+            ))
+        }
+    }
+}
+
+/// The join key of a source cell, in the same kinds as [`crit_key`]; two keys are equal exactly when the
+/// criterion value `=` matches the cell (non-finite cells use `y`, which no criterion produces).
+pub(crate) fn cell_key(cell: &Frag, ty: SqlType) -> (Frag, Frag) {
+    match ty {
+        SqlType::Varchar => {
+            let num = finite_double(&sql!["TRIM(", cell, ")"]);
+            (
+                sql![
+                    "CASE WHEN ",
+                    cell,
+                    " IS NULL OR ",
+                    cell,
+                    " = '' THEN 'b' WHEN ",
+                    &num,
+                    " IS NOT NULL THEN 'n' ELSE 't' || UPPER(",
+                    cell,
+                    ") END"
+                ],
+                sql!["(COALESCE(", num, ", 0.0) + 0.0)"],
+            )
+        }
+        SqlType::Boolean => (
+            sql![
+                "CASE WHEN ",
+                cell,
+                " IS NULL THEN 'b' WHEN ",
+                cell,
+                " THEN 'tTRUE' ELSE 'tFALSE' END"
+            ],
+            Frag::lit("0.0"),
+        ),
+        other => {
+            let x = number_of(cell, other).expect("numeric cell");
+            (
+                sql![
+                    "CASE WHEN ",
+                    cell,
+                    " IS NULL THEN 'b' WHEN IS_FINITE(",
+                    &x,
+                    ") THEN 'n' ELSE 'y' END"
+                ],
+                sql![
+                    "CASE WHEN IS_FINITE(",
+                    &x,
+                    ") THEN ",
+                    &x,
+                    " + 0.0 ELSE 0.0 END"
+                ],
+            )
+        }
+    }
+}
+
 /// A criterion whose value is only known per row. A number (or date, boolean) is plain equality; text is parsed
 /// by the database.
 pub(crate) fn runtime_predicate(cell: &Frag, ty: SqlType, crit: &Val) -> Frag {

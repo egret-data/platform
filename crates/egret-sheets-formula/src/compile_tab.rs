@@ -136,6 +136,14 @@ pub(crate) enum Join {
         key: String,
         body: Frag,
     },
+    /// `LEFT JOIN (SELECT <keys>, <aggregates> ... GROUP BY <keys>) alias ON <on>`: conditional aggregates whose
+    /// criteria read the row, grouped once by the criteria's value instead of once per row.
+    Grouped {
+        alias: String,
+        key: String,
+        body: Frag,
+        on: Frag,
+    },
     Lookup {
         alias: String,
         key: String,
@@ -197,6 +205,18 @@ impl TabCtx<'_> {
                         " ON TRUE"
                     ]);
                 }
+                Join::Grouped {
+                    alias, body, on, ..
+                } => {
+                    out.push(sql![
+                        "LEFT JOIN (",
+                        body,
+                        ") ",
+                        Frag::trusted(alias.clone()),
+                        " ON ",
+                        on
+                    ]);
+                }
                 Join::Lookup {
                     alias,
                     source,
@@ -240,6 +260,50 @@ impl TabCtx<'_> {
         }
         out
     }
+}
+
+const E_TOO_MANY_ROWS: &str = "#VALUE!|too_many_rows|";
+
+/// The error of the first failing row by `__ord` (Excel reports the first error in range order), or any one of
+/// them when the tab has no order column.
+fn first_error(ctx: &TabCtx<'_>, e: &Frag) -> Frag {
+    if ctx.input.schema.find(crate::ORD_COLUMN).is_some() {
+        sql![
+            "MIN_BY(",
+            e,
+            ", CASE WHEN ",
+            e,
+            " IS NOT NULL THEN ",
+            qa("s", crate::ORD_COLUMN),
+            " END)"
+        ]
+    } else {
+        sql!["MIN(", e, ")"]
+    }
+}
+
+/// True when a criterion built in the formula starts with an operator or holds a wildcard: its value is never a
+/// plain equality, whatever the cells hold.
+fn has_literal_operator(e: &Expr) -> bool {
+    let mut found = false;
+    e.walk(&mut |x| {
+        if let Expr::Text(t) = x {
+            found |= t.contains(['*', '?', '~']);
+        }
+    });
+    let mut lead = e;
+    while let Expr::Binary {
+        op: crate::ast::BinOp::Concat,
+        left,
+        ..
+    } = lead
+    {
+        lead = left;
+    }
+    if let Expr::Text(t) = lead {
+        found |= t.starts_with(['<', '>', '=']);
+    }
+    found
 }
 
 /// `alias."name"`.
@@ -548,6 +612,53 @@ impl Compiler<'_> {
     // Conditional aggregates
     // -------------------------------------------------------------------------------------------------------
 
+    /// A grouped aggregate joined on `on_for(alias)`, once per distinct body and condition; returns its alias.
+    fn join_grouped(&self, body: Frag, on_for: impl Fn(&str) -> Frag) -> String {
+        let ctx = self.tab.expect("tab context");
+        let probe = on_for("@");
+        let key = format!(
+            "grp|{}|{:?}|{}|{:?}",
+            body.sql(),
+            body.params(),
+            probe.sql(),
+            probe.params()
+        );
+        let existing = ctx.joins.borrow().iter().find_map(|j| match j {
+            Join::Grouped { alias, key: k, .. } if *k == key => Some(alias.clone()),
+            _ => None,
+        });
+        existing.unwrap_or_else(|| {
+            let alias = ctx.alias();
+            let on = on_for(&alias);
+            ctx.joins.borrow_mut().push(Join::Grouped {
+                alias: alias.clone(),
+                key,
+                body,
+                on,
+            });
+            alias
+        })
+    }
+
+    /// A one-row aggregate joined in once per distinct `key`; returns its alias.
+    fn join_agg(&self, key: String, body: Frag) -> String {
+        let ctx = self.tab.expect("tab context");
+        let key = format!("agg|{key}|{:?}", body.params());
+        let existing = ctx.joins.borrow().iter().find_map(|j| match j {
+            Join::Agg { alias, key: k, .. } if *k == key => Some(alias.clone()),
+            _ => None,
+        });
+        existing.unwrap_or_else(|| {
+            let alias = ctx.alias();
+            ctx.joins.borrow_mut().push(Join::Agg {
+                alias: alias.clone(),
+                key,
+                body,
+            });
+            alias
+        })
+    }
+
     fn conditional(&self, name: &'static str, args: &[Expr]) -> Result<Val, FormulaError> {
         let ctx = self.tab.expect("tab context");
         let wrong = |min: usize, max: Option<usize>| FormulaError::WrongArgs {
@@ -617,7 +728,11 @@ impl Compiler<'_> {
 
         let mut errs: Vec<Option<Frag>> = Vec::new();
         let mut preds: Vec<Frag> = Vec::new();
-        let mut row_dependent = false;
+        let mut const_preds: Vec<Frag> = Vec::new();
+        // The row-dependent criteria: (value, the column it is matched against).
+        let mut row_crits: Vec<(Val, Column)> = Vec::new();
+        let mut static_special = false;
+        let mut crit_uses_joins = false;
         for ((_, crit), r) in pairs.iter().zip(&ranges) {
             let cell = qa("s", r.col.sql_name());
             let pred = match crit {
@@ -636,25 +751,29 @@ impl Compiler<'_> {
                 other => {
                     let mut reads_row = false;
                     other.walk(&mut |x| reads_row |= matches!(x, Expr::RowCol(_)));
-                    row_dependent |= reads_row;
+                    let joins_before = ctx.joins.borrow().len();
                     let cv = self.expr(other)?;
+                    crit_uses_joins |= reads_row && ctx.joins.borrow().len() > joins_before;
                     errs.push(cv.e.clone());
-                    criteria::runtime_predicate(&cell, r.col.ty, &cv)
+                    let pred = criteria::runtime_predicate(&cell, r.col.ty, &cv);
+                    if reads_row {
+                        static_special |= has_literal_operator(other);
+                        row_crits.push((cv, r.col.clone()));
+                        preds.push(pred);
+                        continue;
+                    }
+                    pred
                 }
             };
+            const_preds.push(pred.clone());
             preds.push(pred);
         }
+        let row_dependent = !row_crits.is_empty();
         let where_ = Frag::join(&preds, " AND ");
 
         let target_col = target_range.as_ref().map(|t| &t.col);
         let nx = target_col.and_then(|c| criteria::number_of(&qa("s", c.sql_name()), c.ty));
         let err_col = target_col.and_then(|c| c.error_column.clone());
-        if matches!(
-            name,
-            "SUMIF" | "SUMIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MINIFS" | "MAXIFS"
-        ) {
-            // An error in a matching row of the aggregated column is the aggregate's error.
-        }
         let (agg, ty): (Frag, SqlType) = match name {
             "COUNTIF" | "COUNTIFS" => (Frag::lit("COUNT(*)"), SqlType::Bigint),
             "SUMIF" | "SUMIFS" => (
@@ -687,6 +806,8 @@ impl Compiler<'_> {
             Some(x) => sql!["COUNT(", x, ")"],
             None => Frag::lit("CAST(0 AS BIGINT)"),
         };
+        // An error in a matching row of the aggregated column is the aggregate's error: the first one by row
+        // order, like the whole-column aggregates.
         let err_agg = err_col
             .as_ref()
             .filter(|_| {
@@ -694,29 +815,233 @@ impl Compiler<'_> {
                     && name != "COUNTIF"
                     && name != "COUNTIFS"
             })
-            .map(|c| sql!["MIN(", qa("s", c), ")"]);
-        let from_where = |select: Frag| -> Frag {
+            .map(|c| first_error(ctx, &qa("s", c)));
+        let from_where = |select: Frag, rel: &Frag, wh: &Frag| -> Frag {
             sql![
                 "SELECT ",
                 select,
                 " FROM (",
                 rel.clone(),
                 ") s WHERE ",
-                where_.clone()
+                wh.clone()
             ]
+        };
+        let zero = if matches!(name, "COUNTIF" | "COUNTIFS") {
+            Frag::lit("CAST(0 AS BIGINT)")
+        } else {
+            Frag::lit("0.0")
         };
 
         let (v, avg_zero, own_err): (Frag, Option<Frag>, Option<Frag>);
         if row_dependent {
-            // Correlated scalar subqueries: the criteria read `t`, the row being computed.
-            let scalar = |sel: Frag| sql!["(", from_where(sel), ")"];
-            v = if averaging {
-                sql!["COALESCE(", scalar(agg), ", 0.0)"]
-            } else {
-                scalar(agg)
+            // Plain equality criteria (the usual `[@Key]`): one `GROUP BY` of the source joined on the
+            // criterion's value. Operators and wildcards read from a cell cannot be keyed: they are evaluated
+            // once per *distinct* such value (an uncorrelated cross join, empty when no row has one) over at
+            // most `correlated_rows` source rows. Criteria that cannot be keyed at all take that form for
+            // every row.
+            let eligible = !static_special
+                && row_crits
+                    .iter()
+                    .all(|(cv, _)| criteria::crit_key(cv).is_some());
+            let special: Option<Frag> = {
+                let parts: Vec<Frag> = row_crits
+                    .iter()
+                    .filter(|(cv, _)| cv.ty == SqlType::Varchar)
+                    .map(|(cv, _)| criteria::is_special_text(&cv.v))
+                    .collect();
+                (!parts.is_empty()).then(|| sql!["(", Frag::join(&parts, " OR "), ")"])
             };
-            avg_zero = averaging.then(|| sql![scalar(count_of_numbers), " = 0"]);
-            own_err = err_agg.map(scalar);
+            let cap = Frag::trusted(ctx.correlated_rows.to_string());
+            let need_slow = !eligible || special.is_some();
+            let rows_alias = need_slow.then(|| {
+                self.join_agg(
+                    format!("rows|{}", rel.sql()),
+                    sql!["SELECT COUNT(*) AS \"a\" FROM (", rel.clone(), ") s"],
+                )
+            });
+            let too_many = rows_alias
+                .as_ref()
+                .map(|a| sql![qa(a, "a"), " > ", &cap])
+                .unwrap_or_default();
+            // (value, "no row matched" test, error) of the slow form.
+            let slow: Option<(Frag, Option<Frag>, Option<Frag>)> = if !need_slow {
+                None
+            } else if crit_uses_joins {
+                // The criterion reads another join: correlated per row, same cap.
+                let a = rows_alias.as_ref().expect("counted");
+                let capped = sql![
+                    "SELECT * FROM (",
+                    rel.clone(),
+                    ") s0 WHERE ",
+                    qa(a, "a"),
+                    " <= ",
+                    &cap
+                ];
+                let scalar = |sel: Frag| sql!["(", from_where(sel, &capped, &where_), ")"];
+                let v = if averaging {
+                    sql!["COALESCE(", scalar(agg.clone()), ", 0.0)"]
+                } else {
+                    scalar(agg.clone())
+                };
+                Some((
+                    v,
+                    averaging.then(|| sql![scalar(count_of_numbers.clone()), " = 0"]),
+                    err_agg.clone().map(scalar),
+                ))
+            } else {
+                let kcols: Vec<String> = (0..row_crits.len()).map(|i| format!("__k{i}")).collect();
+                let distinct_select = Frag::join(
+                    &row_crits
+                        .iter()
+                        .zip(&kcols)
+                        .map(|((cv, _), k)| sql![&cv.v, " AS ", Frag::ident(k)])
+                        .collect::<Vec<_>>(),
+                    ", ",
+                );
+                let only_special = match (&special, eligible) {
+                    (Some(sp), true) => sql![" WHERE ", sp],
+                    _ => Frag::new(),
+                };
+                // The criteria again, over the distinct values `c."__k<i>"`, in the order of the pairs.
+                let mut slow_preds = const_preds.clone();
+                for ((cv, col), k) in row_crits.iter().zip(&kcols) {
+                    let val = Val {
+                        v: qa("c", k),
+                        e: None,
+                        ty: cv.ty,
+                    };
+                    slow_preds.push(criteria::runtime_predicate(
+                        &qa("s", col.sql_name()),
+                        col.ty,
+                        &val,
+                    ));
+                }
+                let wh = if slow_preds.is_empty() {
+                    Frag::lit("TRUE")
+                } else {
+                    Frag::join(&slow_preds, " AND ")
+                };
+                let mut select =
+                    Frag::join(&kcols.iter().map(|k| qa("c", k)).collect::<Vec<_>>(), ", ");
+                select.push(sql![", ", agg.clone(), " AS \"a\""]);
+                if averaging {
+                    select.push(sql![", ", count_of_numbers.clone(), " AS \"n\""]);
+                }
+                if let Some(e) = &err_agg {
+                    select.push(sql![", ", e.clone(), " AS \"e\""]);
+                }
+                let group = Frag::join(&kcols.iter().map(|k| qa("c", k)).collect::<Vec<_>>(), ", ");
+                let body = sql![
+                    "SELECT ",
+                    select,
+                    " FROM (SELECT DISTINCT ",
+                    distinct_select,
+                    " FROM (",
+                    ctx.prev.clone(),
+                    ") t",
+                    only_special,
+                    ") c CROSS JOIN (SELECT * FROM (",
+                    rel.clone(),
+                    ") s0 WHERE (SELECT COUNT(*) FROM (",
+                    rel.clone(),
+                    ") s1) <= ",
+                    &cap,
+                    ") s WHERE ",
+                    wh,
+                    " GROUP BY ",
+                    group
+                ];
+                let on_for = |alias: &str| {
+                    Frag::join(
+                        &row_crits
+                            .iter()
+                            .zip(&kcols)
+                            .map(|((cv, _), k)| sql![qa(alias, k), " IS NOT DISTINCT FROM ", &cv.v])
+                            .collect::<Vec<_>>(),
+                        " AND ",
+                    )
+                };
+                let alias = self.join_grouped(body, on_for);
+                Some((
+                    sql!["COALESCE(", qa(&alias, "a"), ", ", zero.clone(), ")"],
+                    averaging.then(|| sql!["COALESCE(", qa(&alias, "n"), ", 0) = 0"]),
+                    err_agg.as_ref().map(|_| qa(&alias, "e")),
+                ))
+            };
+            let fast: Option<(Frag, Option<Frag>, Option<Frag>)> = if eligible {
+                let mut keys = Vec::new();
+                for (i, (_, col)) in row_crits.iter().enumerate() {
+                    let (st, sn) = criteria::cell_key(&qa("s", col.sql_name()), col.ty);
+                    keys.push(sql![st, " AS ", Frag::ident(&format!("__kt{i}"))]);
+                    keys.push(sql![sn, " AS ", Frag::ident(&format!("__kn{i}"))]);
+                }
+                let mut select = Frag::join(&keys, ", ");
+                select.push(sql![", ", agg, " AS \"a\""]);
+                if averaging {
+                    select.push(sql![", ", count_of_numbers, " AS \"n\""]);
+                }
+                if let Some(e) = &err_agg {
+                    select.push(sql![", ", e.clone(), " AS \"e\""]);
+                }
+                let cols = Frag::join(
+                    &(1..=keys.len())
+                        .map(|k| Frag::trusted(k.to_string()))
+                        .collect::<Vec<_>>(),
+                    ", ",
+                );
+                let wh = if const_preds.is_empty() {
+                    Frag::lit("TRUE")
+                } else {
+                    Frag::join(&const_preds, " AND ")
+                };
+                let body = sql![from_where(select, &rel, &wh), " GROUP BY ", cols];
+                let on_for = |alias: &str| {
+                    let mut ons = Vec::new();
+                    for (i, (cv, _)) in row_crits.iter().enumerate() {
+                        let (ct, cn) = criteria::crit_key(cv).expect("eligible");
+                        ons.push(sql![qa(alias, &format!("__kt{i}")), " = ", ct]);
+                        ons.push(sql![qa(alias, &format!("__kn{i}")), " = ", cn]);
+                    }
+                    Frag::join(&ons, " AND ")
+                };
+                let alias = self.join_grouped(body, on_for);
+                Some((
+                    sql!["COALESCE(", qa(&alias, "a"), ", ", zero.clone(), ")"],
+                    averaging.then(|| sql!["COALESCE(", qa(&alias, "n"), ", 0) = 0"]),
+                    err_agg.as_ref().map(|_| qa(&alias, "e")),
+                ))
+            } else {
+                None
+            };
+            let pick = |sp: &Frag, slow: Frag, fast: Frag| {
+                sql!["CASE WHEN ", sp, " THEN ", slow, " ELSE ", fast, " END"]
+            };
+            match (slow, fast) {
+                (Some((sv, sz, se)), Some((fv, fz, fe))) => {
+                    let sp = special.as_ref().expect("both forms need a test");
+                    v = pick(sp, sv, fv);
+                    avg_zero = sz.zip(fz).map(|(a, b)| pick(sp, a, b));
+                    own_err = se.zip(fe).map(|(a, b)| pick(sp, a, b));
+                    errs.push(Some(own_error(
+                        sql![sp, " AND ", &too_many],
+                        E_TOO_MANY_ROWS,
+                    )));
+                }
+                (Some((sv, sz, se)), None) => {
+                    v = sv;
+                    avg_zero = sz;
+                    own_err = se;
+                    errs.push(Some(own_error(too_many, E_TOO_MANY_ROWS)));
+                }
+                (None, Some((fv, fz, fe))) => {
+                    v = fv;
+                    avg_zero = fz;
+                    own_err = fe;
+                }
+                (None, None) => {
+                    unreachable!("a row-dependent criterion takes one form or the other")
+                }
+            }
         } else {
             // The same for every row: one aggregate, joined in.
             let alias = ctx.alias();
@@ -727,7 +1052,7 @@ impl Compiler<'_> {
             if let Some(e) = &err_agg {
                 select.push(sql![", ", e.clone(), " AS \"e\""]);
             }
-            let body = from_where(select);
+            let body = from_where(select, &rel, &where_);
             let key = format!("cond|{}|{:?}", body.sql(), body.params());
             let existing = ctx.joins.borrow().iter().find_map(|j| match j {
                 Join::Agg { alias, key: k, .. } if *k == key => Some(alias.clone()),
