@@ -243,8 +243,8 @@ describe("Owner column", () => {
     // apiJson calls the module-internal apiFetch, so the apiFetch mock cannot see it: watch the wire instead.
     const wire = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("[]", { status: 403 }));
     renderPage();
+    // The list rendered (its rows came from the list call), so any /members request would already be on the wire.
     await screen.findByText("Mine");
-    await new Promise((r) => setTimeout(r, 50));
     expect(wire.mock.calls.some(([u]) => String(u).includes("/members"))).toBe(false);
     wire.mockRestore();
   });

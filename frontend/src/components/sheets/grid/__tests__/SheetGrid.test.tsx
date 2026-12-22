@@ -1,5 +1,5 @@
 import { CompactSelection } from "@glide-grid";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ViewColumn } from "../../doc/docOps";
@@ -73,6 +73,13 @@ function mount(server: FakeSheetsServer, extra: Partial<React.ComponentProps<typ
 }
 
 describe("SheetGrid with the real Glide grid", () => {
+  it("mounts the screen-reader list of masked columns (the canvas mask icon has no DOM)", () => {
+    const columns = view.map((c, i) => (i === 1 ? { ...c, masked: true } : c));
+    mount(new FakeSheetsServer(), { columns });
+    const list = screen.getByRole("list", { name: /masked columns/i });
+    expect(within(list).getByText(new RegExp(columns[1].title))).toBeInTheDocument();
+  });
+
   it("mounts, opens the session, and a server cell reaches the grid's cell source", async () => {
     const server = new FakeSheetsServer();
     const { source } = mount(server);
