@@ -7,15 +7,17 @@
 //! * Whole-column aggregates in a row formula (`SUM(Sales[Revenue])`) are window aggregates over the layer below
 //!   (`OVER ()`), or a one-row aggregate joined in when the column belongs to another tab.
 //! * Conditional aggregates are a one-row aggregate `LEFT JOIN`ed in when every criterion is the same for every
-//!   row, and a correlated scalar subquery when a criterion reads the row (see [`crate::criteria`]).
+//!   row, and a grouped join on the criterion's value when it reads the row (see [`crate::criteria`]). A
+//!   criterion other than a bare `[@col]` is materialised as a column first (see [`Stage`]).
 //! * Lookups are a `LEFT JOIN` on a normalised key, keeping the first duplicate by `__ord` (see
 //!   [`crate::lookup`]).
 //!
 //! Text enters the SQL only as bound parameters (see [`crate::params`]); identifiers only through
 //! [`Frag::ident`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::ast::{Ast, Expr};
 use crate::compile_row::{compile_frag, merge, num, own_error, paren, Compiler, Val, E_DIV_ZERO};
@@ -189,11 +191,53 @@ pub(crate) struct TabCtx<'a> {
     pub(crate) joins: RefCell<Vec<Join>>,
     pub(crate) correlated_rows: usize,
     pub(crate) correlated_pairs: u64,
+    /// Prefixes join aliases: a criterion compiled into a [`Stage`] has its own joins.
+    pub(crate) prefix: String,
+    /// Criteria materialised as columns before the layer's joins, in order (see [`Stage`]).
+    pub(crate) stages: RefCell<Vec<Stage>>,
+    /// Numbers the materialised criteria of one layer, nested ones included.
+    pub(crate) counter: Rc<Cell<usize>>,
+}
+
+/// A row criterion computed as a column (`"__crit<n>v"` / `"__crit<n>e"`) in a subquery over the layer's
+/// relation, so the join that compares it reads a plain column. Trino rejects window functions in a join's ON
+/// clause, and a long criterion inlined into a join filter overflows its generated method ("Method too large").
+#[derive(Clone)]
+pub(crate) struct Stage {
+    /// `<expr> AS "__crit<n>v"[, <expr> AS "__crit<n>e"]`.
+    cols: Frag,
+    /// The joins the criterion itself needs, rendered.
+    joins: Frag,
+    /// Criteria nested inside this one, materialised first.
+    stages: Vec<Stage>,
+}
+
+/// `base` (a relation usable as `<x> t`) with each stage applied in order.
+pub(crate) fn wrap(base: Frag, stages: &[Stage]) -> Frag {
+    let mut rel = base;
+    for s in stages {
+        let inner = wrap(rel, &s.stages);
+        rel = sql![
+            "(SELECT t.*, ",
+            s.cols.clone(),
+            " FROM ",
+            inner,
+            " t",
+            s.joins.clone(),
+            ")"
+        ];
+    }
+    rel
 }
 
 impl TabCtx<'_> {
     pub(crate) fn alias(&self) -> String {
-        format!("j{}", self.joins.borrow().len() + 1)
+        format!("{}j{}", self.prefix, self.joins.borrow().len() + 1)
+    }
+
+    /// Bytes the joins and stages add to the layer.
+    fn footprint(&self) -> usize {
+        self.render().len() + wrap(Frag::new(), &self.stages.borrow()).len()
     }
 
     pub(crate) fn source(&self) -> Frag {
@@ -711,6 +755,46 @@ impl Compiler<'_> {
         })
     }
 
+    /// Compiles a criterion into a [`Stage`] of its own (its joins and nested criteria go with it) and returns
+    /// it as a column of the layer's relation.
+    fn materialise(&self, e: &Expr) -> Result<(Val, Stage), FormulaError> {
+        let ctx = self.tab.expect("tab context");
+        let n = ctx.counter.get();
+        ctx.counter.set(n + 1);
+        let child = TabCtx {
+            input: ctx.input,
+            prev: ctx.prev.clone(),
+            joins: RefCell::new(Vec::new()),
+            correlated_rows: ctx.correlated_rows,
+            correlated_pairs: ctx.correlated_pairs,
+            prefix: format!("x{n}"),
+            stages: RefCell::new(Vec::new()),
+            counter: ctx.counter.clone(),
+        };
+        let raw = Compiler {
+            schema: self.schema,
+            now: self.now,
+            tab: Some(&child),
+        }
+        .expr(e)?;
+        let (vn, en) = (format!("__crit{n}v"), format!("__crit{n}e"));
+        let mut cols = sql![&raw.v, " AS ", Frag::ident(&vn)];
+        if let Some(err) = &raw.e {
+            cols.push(sql![", ", err, " AS ", Frag::ident(&en)]);
+        }
+        let stage = Stage {
+            cols,
+            joins: child.render(),
+            stages: child.stages.take(),
+        };
+        let val = Val {
+            v: qa("t", &vn),
+            e: raw.e.as_ref().map(|_| qa("t", &en)),
+            ty: raw.ty,
+        };
+        Ok((val, stage))
+    }
+
     fn conditional(&self, name: &'static str, args: &[Expr]) -> Result<Val, FormulaError> {
         let ctx = self.tab.expect("tab context");
         let wrong = |min: usize, max: Option<usize>| FormulaError::WrongArgs {
@@ -784,7 +868,8 @@ impl Compiler<'_> {
         // The row-dependent criteria: (value, the column it is matched against).
         let mut row_crits: Vec<(Val, Column)> = Vec::new();
         let mut static_special = false;
-        let mut crit_uses_joins = false;
+        // The criteria this call materialised, in order: the distinct criteria are read over them.
+        let mut local_stages: Vec<Stage> = Vec::new();
         for ((_, crit), r) in pairs.iter().zip(&ranges) {
             let cell = qa("s", r.col.sql_name());
             let pred = match crit {
@@ -802,10 +887,23 @@ impl Compiler<'_> {
                 }
                 other => {
                     let mut reads_row = false;
-                    other.walk(&mut |x| reads_row |= matches!(x, Expr::RowCol(_)));
-                    let joins_before = ctx.joins.borrow().len();
-                    let cv = self.expr(other)?;
-                    crit_uses_joins |= reads_row && ctx.joins.borrow().len() > joins_before;
+                    let mut reads_tab = false;
+                    other.walk(&mut |x| {
+                        reads_row |= matches!(x, Expr::RowCol(_));
+                        reads_tab |= matches!(x, Expr::TableCol { .. });
+                    });
+                    // A bare `[@col]` is already a column. Anything else that reads the row or another range
+                    // (an aggregate is a window or a join) is materialised first and compared as a column.
+                    let materialise = !matches!(other, Expr::RowCol(_)) && (reads_row || reads_tab);
+                    let reads_row = reads_row || materialise;
+                    let cv = if materialise {
+                        let stage = self.materialise(other)?;
+                        local_stages.push(stage.1.clone());
+                        ctx.stages.borrow_mut().push(stage.1);
+                        stage.0
+                    } else {
+                        self.expr(other)?
+                    };
                     errs.push(cv.e.clone());
                     let pred = criteria::runtime_predicate(&cell, r.col.ty, &cv);
                     if reads_row {
@@ -925,19 +1023,14 @@ impl Compiler<'_> {
                 sql![
                     "SELECT DISTINCT ",
                     distinct_select,
-                    " FROM (",
-                    ctx.prev.clone(),
-                    ") t",
+                    " FROM ",
+                    wrap(sql!["(", ctx.prev.clone(), ")"], &local_stages),
+                    " t",
                     only_special
                 ]
             };
-            // The work is (criteria evaluated) x (source rows): distinct criteria on the cross join, every row
-            // when the criterion reads a join and is correlated per row.
-            let crits_body = if crit_uses_joins {
-                sql!["SELECT COUNT(*) AS \"a\" FROM (", ctx.prev.clone(), ") s"]
-            } else {
-                sql!["SELECT COUNT(*) AS \"a\" FROM (", distinct.clone(), ") d"]
-            };
+            // The work is (distinct criteria) x (source rows).
+            let crits_body = sql!["SELECT COUNT(*) AS \"a\" FROM (", distinct.clone(), ") d"];
             let counts = need_slow.then(|| {
                 let rows = self.join_agg(
                     format!("rows|{}", rel.sql()),
@@ -970,20 +1063,6 @@ impl Compiler<'_> {
             // (value, "no row matched" test, error) of the slow form.
             let slow: Option<(Frag, Option<Frag>, Option<Frag>)> = if !need_slow {
                 None
-            } else if crit_uses_joins {
-                // The criterion reads another join: correlated per row, same caps.
-                let capped = sql!["SELECT * FROM (", rel.clone(), ") s0 WHERE NOT ", &too_many];
-                let scalar = |sel: Frag| sql!["(", from_where(sel, &capped, &where_), ")"];
-                let v = if averaging {
-                    sql!["COALESCE(", scalar(agg.clone()), ", 0.0)"]
-                } else {
-                    scalar(agg.clone())
-                };
-                Some((
-                    v,
-                    averaging.then(|| sql![scalar(count_of_numbers.clone()), " = 0"]),
-                    err_agg.clone().map(scalar),
-                ))
             } else {
                 // The criteria again, over the distinct values `c."__k<i>"`, in the order of the pairs.
                 let mut slow_preds = const_preds.clone();
@@ -1323,13 +1402,17 @@ pub fn compile_tab_with_limits(
             joins: RefCell::new(Vec::new()),
             correlated_rows: limits.correlated_rows,
             correlated_pairs: limits.correlated_pairs,
+            prefix: String::new(),
+            stages: RefCell::new(Vec::new()),
+            counter: Rc::new(Cell::new(0)),
         };
         let mut selects: Vec<Frag> = Vec::new();
         let mut added: Vec<Column> = Vec::new();
         for &i in &members {
             let d = &defs[i];
             let joins_before = tab_ctx.joins.borrow().len();
-            let render_before = tab_ctx.render().len();
+            let stages_before = tab_ctx.stages.borrow().len();
+            let render_before = tab_ctx.footprint();
             let mut outcome = if let Some(e) = &preset[i] {
                 Outcome::Broken(e.clone())
             } else if let Some(c) = graph.cycle[i] {
@@ -1359,10 +1442,11 @@ pub fn compile_tab_with_limits(
             };
             // The whole tab has a byte budget: a column that does not fit is broken, the tab still runs.
             if let Outcome::Compiled { v, e, .. } = &outcome {
-                let joined = tab_ctx.render().len().saturating_sub(render_before);
+                let joined = tab_ctx.footprint().saturating_sub(render_before);
                 let cost = v.len() + e.len() + joined + 64;
                 if used_bytes + cost > limits.tab_bytes {
                     tab_ctx.joins.borrow_mut().truncate(joins_before);
+                    tab_ctx.stages.borrow_mut().truncate(stages_before);
                     outcome = Outcome::Broken(FormulaError::TooLarge(Limit::SqlBytes));
                 } else {
                     used_bytes += cost;
@@ -1400,7 +1484,7 @@ pub fn compile_tab_with_limits(
             "SELECT t.*, ",
             Frag::join(&selects, ", "),
             " FROM ",
-            relation,
+            wrap(relation, &tab_ctx.stages.borrow()),
             " t",
             tab_ctx.render()
         ];

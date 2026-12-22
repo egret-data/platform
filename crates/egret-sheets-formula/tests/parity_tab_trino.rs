@@ -12,6 +12,11 @@ use egret_sheets_formula::{
 use std::process::Command;
 
 fn run(sql: &str) -> Vec<Vec<String>> {
+    try_run(sql).unwrap_or_else(|e| panic!("{e}\n{sql}"))
+}
+
+/// Runs `sql`; the error is Trino's message.
+fn try_run(sql: &str) -> Result<Vec<Vec<String>>, String> {
     use std::io::Write;
     use std::process::Stdio;
     let c = std::env::var("EGRET_TRINO_CONTAINER").expect("EGRET_TRINO_CONTAINER");
@@ -23,23 +28,22 @@ fn run(sql: &str) -> Vec<Vec<String>> {
         .stderr(Stdio::piped())
         .spawn()
         .expect("docker");
-    child
+    let written = child
         .stdin
         .take()
         .expect("stdin")
-        .write_all(format!("{sql};\n").as_bytes())
-        .expect("write sql");
+        .write_all(format!("{sql};\n").as_bytes());
     let out = child.wait_with_output().expect("docker");
-    assert!(
-        out.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stderr),
-        sql
-    );
-    String::from_utf8_lossy(&out.stdout)
+    if let Err(e) = written {
+        return Err(format!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(|l| l.split(',').map(str::to_string).collect())
-        .collect()
+        .collect())
 }
 
 fn inline(sql: &str, params: &[SqlParam]) -> String {
@@ -268,9 +272,8 @@ fn first_cell(formula: &str, rows: usize, pairs: u64) -> String {
 
 /// An operator read from a cell: 20 distinct criteria over 20 source rows, 400 pairs.
 const DISTINCT_FORM: &str = "=COUNTIF(Sales[Num],\">\"&[@Num])";
-/// A criterion through a join (a conditional aggregate, here 0) is evaluated per row: 20 rows over 20 source
-/// rows. Names are k1..k20, so row 1 matches the 19 others. (A number turned into the criterion text through a
-/// join fails Trino's codegen on this form already; see the report.)
+/// A criterion through a join (a conditional aggregate, here 0) is materialised, then compared per distinct
+/// value: 20 criteria over 20 source rows. Names are k1..k20, so row 1 matches the 19 others.
 const JOINED_FORM: &str =
     "=COUNTIF(Sales[Name],\"<>\"&[@Name]&IF(COUNTIF(Sales[Name],\"zzz\")>0,\"x\",\"\"))";
 
@@ -474,4 +477,143 @@ fn an_error_cell_in_a_tab_carries_no_value() {
     let text = rows_over(src, &s, "=TEXT([@n],\"yyyy\")", limits);
     assert!(text[0].starts_with("|#NUM!"), "{text:?}");
     assert_eq!(text[1], "1900|", "{text:?}");
+}
+
+// ----- criteria Trino could not plan (B4 follow-up findings 1 and 2) -----
+
+/// A number made into criterion text through a join: the criterion reads another conditional aggregate (0
+/// here), so it is evaluated per row. Row 1 has Num 1: 19 rows are greater.
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn a_number_made_criterion_text_through_a_join_runs() {
+    let f = "=COUNTIF(Sales[Num],\">\"&([@Num]+COUNTIF(Sales[Name],\"zzz\")))";
+    let (cells, _) = timed(20, f, egret_sheets_formula::TabLimits::default());
+    assert_eq!(cells[0], "19|", "{:?}", &cells[..3]);
+    assert_eq!(cells[19], "0|");
+}
+
+/// A whole-column aggregate inside a row criterion (a window over the tab) must not reach a join's ON clause.
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn a_whole_column_aggregate_in_a_criterion_runs() {
+    let f = "=COUNTIF(Sales[Num],\">\"&([@Num]+SUM(Sales[Revenue])*0))";
+    let (cells, _) = timed(20, f, egret_sheets_formula::TabLimits::default());
+    assert_eq!(cells[0], "19|", "{:?}", &cells[..3]);
+    assert_eq!(cells[19], "0|");
+}
+
+/// Every criterion shape on every form: number made text, an aggregate in the criterion, a nested conditional,
+/// a criterion through a join (another conditional, another tab, a lookup) and `&` with dates, as an operator
+/// read from the row (the distinct form), as plain equality (the grouped form) and with a second, plain
+/// criterion. No shape may raise a Trino error: it runs, or the compiler refuses it as a broken column.
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn no_criterion_shape_raises_a_trino_error_on_any_form() {
+    let src = |n: usize| {
+        format!(
+            "SELECT CAST(x AS DOUBLE) AS \"Revenue\", 'k' || CAST(x % 7 AS VARCHAR) AS \"Name\", \
+             CAST(x % 7 AS DOUBLE) AS \"Num\", date_add('day', x, DATE '2026-01-01') AS \"Day\", \
+             CAST(x AS BIGINT) AS \"__ord\" FROM UNNEST(sequence(1, {n})) t(x)"
+        )
+    };
+    let schema = ColumnSchema::new(vec![
+        Column::new("Revenue", SqlType::Double),
+        Column::new("Name", SqlType::Varchar),
+        Column::new("Num", SqlType::Double),
+        Column::new("Day", SqlType::Date),
+        Column::new("__ord", SqlType::Bigint),
+    ]);
+    let (own, other) = (src(30), src(10));
+    let lookups = [LookupTabInput {
+        name: "Other",
+        source_sql: &other,
+        schema: &schema,
+        database: "main",
+    }];
+    // (criteria range, criterion).
+    let shapes: &[(&str, &str)] = &[
+        // number -> text
+        ("Num", "\">\"&[@Num]"),
+        ("Num", "\">\"&([@Num]+0.5)"),
+        ("Name", "\"<>\"&[@Name]&[@Num]"),
+        ("Num", "[@Num]*1"),
+        // an aggregate in the criterion (a window over the tab, or a join to another tab)
+        ("Num", "\">\"&([@Num]+SUM(Sales[Revenue])*0)"),
+        ("Num", "[@Num]+SUM(Sales[Revenue])*0"),
+        ("Num", "\">\"&AVERAGE(Sales[Num])"),
+        ("Num", "AVERAGE(Sales[Num])"),
+        ("Num", "\">\"&([@Num]+MAX(Other[Num])*0)"),
+        ("Num", "\">\"&COUNT(Other[Num])"),
+        // nested conditionals
+        ("Num", "\">\"&([@Num]+COUNTIF(Sales[Name],\"zzz\"))"),
+        ("Num", "\">\"&COUNTIF(Sales[Num],\"<\"&[@Num])"),
+        ("Num", "COUNTIF(Sales[Num],[@Num])"),
+        (
+            "Num",
+            "\"<=\"&COUNTIFS(Sales[Num],\">\"&([@Num]+SUM(Sales[Revenue])*0))",
+        ),
+        (
+            "Name",
+            "\"<>\"&[@Name]&IF(COUNTIF(Sales[Name],\"zzz\")>0,\"x\",\"\")",
+        ),
+        ("Num", "\">\"&SUMIF(Other[Name],[@Name],Other[Num])"),
+        // through a lookup
+        ("Num", "\">\"&XLOOKUP([@Name],Other[Name],Other[Num],0)"),
+        ("Num", "XLOOKUP([@Name],Other[Name],Other[Num],0)"),
+        // & with dates
+        ("Day", "\">\"&[@Day]"),
+        ("Day", "\">=\"&(DATE(2026,1,1)+[@Num])"),
+        ("Day", "\"<\"&EDATE([@Day],1)"),
+        ("Day", "\"<\"&TODAY()"),
+        ("Day", "[@Day]"),
+        ("Day", "\">\"&(MIN(Sales[Day])+[@Num])"),
+    ];
+    let mut failures = Vec::new();
+    for (range, crit) in shapes {
+        for formula in [
+            format!("=COUNTIF(Sales[{range}],{crit})"),
+            format!("=AVERAGEIFS(Sales[Revenue],Sales[{range}],{crit},Sales[Name],[@Name])"),
+            format!("=COUNTIFS(Sales[Name],\"<>\"&[@Name],Sales[{range}],{crit})"),
+        ] {
+            let defs = [CalcColumnDef {
+                id: "c1".into(),
+                name: "X".into(),
+                formula: formula.clone(),
+            }];
+            let t = compile_tab(
+                &TabInput {
+                    tab_name: "Sales",
+                    database: "main",
+                    source_sql: &own,
+                    schema: &schema,
+                    calculated: &defs,
+                    lookups: &lookups,
+                    now: NowContext {
+                        local_now: "2026-12-22 10:00:00".into(),
+                    },
+                },
+                Dialect::Trino,
+            );
+            if !t.broken.is_empty() {
+                eprintln!("refused at compile time: {formula}: {:?}", t.broken);
+                continue;
+            }
+            let sql = format!(
+                "SELECT \"c1__v\", COALESCE(\"c1__e\", '') FROM ({}) ORDER BY \"__ord\"",
+                inline(&t.sql, &t.params)
+            );
+            match try_run(&sql) {
+                Ok(rows) if rows.len() == 30 => {}
+                Ok(rows) => failures.push(format!("{formula}: {} rows", rows.len())),
+                Err(e) => {
+                    let why = e
+                        .lines()
+                        .find(|l| !l.starts_with("Picked up"))
+                        .unwrap_or("");
+                    failures.push(format!("{formula}: {why}"))
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

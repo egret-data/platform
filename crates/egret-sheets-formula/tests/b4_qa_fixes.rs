@@ -165,7 +165,8 @@ fn with_caps(formula: &str, rows: usize, pairs: u64) -> CompiledTab {
 
 #[test]
 fn a_correlated_criterion_is_capped_on_source_rows_and_on_criteria_times_rows() {
-    // Distinct criteria cross joined with the source; a criterion through a join, correlated per row.
+    // Distinct criteria cross joined with the source; a criterion through a join is materialised first and
+    // takes the same form.
     let distinct = with_caps("=COUNTIF(Sales[Revenue],\">\"&[@Revenue])", 7, 400);
     let joined = with_caps(
         "=COUNTIF(Sales[Region],\"<>\"&[@Region]&IF(COUNTIF(Sales[Region],\"zzz\")>0,\"x\",\"\"))",
@@ -174,19 +175,36 @@ fn a_correlated_criterion_is_capped_on_source_rows_and_on_criteria_times_rows() 
     );
     for t in [&distinct, &joined] {
         assert!(t.broken.is_empty(), "{:?}", t.broken);
-        assert!(t.sql.contains("too_many_rows"), "{}", t.sql);
-        assert!(t.sql.contains(" > 7 OR CAST("), "{}", t.sql);
-        assert!(t.sql.contains(" > 400E0)"), "{}", t.sql);
+        // The flag, whole: source rows over the cap, or source rows x distinct criteria over the pair cap; `>`
+        // on both (at the cap is allowed).
+        let flag = "CASE WHEN (j1.\"a\" > 7 OR CAST(j1.\"a\" AS DOUBLE) * j2.\"a\" > 400E0) \
+                    THEN '#VALUE!|too_many_rows|' END";
+        assert!(t.sql.contains(flag), "{}", t.sql);
+        // The gate that empties the cross join, whole: both terms, `<=` on both, the pair term over the
+        // distinct criteria. Exactly one gate per conditional.
+        let gates: Vec<&str> = t.sql.split(") s0 WHERE ").skip(1).collect();
+        assert_eq!(gates.len(), 1, "{}", t.sql);
+        // Ends at the pair term: `<=` the pair cap, then the cross join's own WHERE.
+        let end = gates[0]
+            .find(") d) <= 400E0) s WHERE ")
+            .unwrap_or_else(|| panic!("pair term: {}", gates[0]));
+        let gate = &gates[0][..end + ") d) <= 400E0".len()];
+        assert!(gate.starts_with("(SELECT COUNT(*) FROM ("), "{gate}");
+        let (rows, pairs) = gate
+            .split_once(" s1) <= 7 AND CAST((SELECT COUNT(*) FROM (")
+            .expect("rows term, then the pair term");
+        assert!(!rows.contains(" <= "), "{gate}");
+        assert!(
+            pairs.contains(") s2) AS DOUBLE) * (SELECT COUNT(*) FROM (SELECT DISTINCT "),
+            "source rows x distinct criteria: {gate}"
+        );
     }
-    // The cross join itself is empty past either cap.
-    assert!(distinct.sql.contains(" <= 7 AND CAST("), "{}", distinct.sql);
+    assert!(!joined.sql.contains(") s0 WHERE NOT ("), "{}", joined.sql);
     assert!(
-        distinct.sql.contains(" <= 400E0) s WHERE"),
+        joined.sql.contains(" IS NOT DISTINCT FROM t.\"__crit0v\""),
         "{}",
-        distinct.sql
+        joined.sql
     );
-    assert!(!joined.sql.contains("SELECT DISTINCT"), "{}", joined.sql);
-    assert!(joined.sql.contains(") s0 WHERE NOT ("), "{}", joined.sql);
     // The default pair cap.
     let t = with_caps(
         "=COUNTIF(Sales[Revenue],\">\"&[@Revenue])",
@@ -205,4 +223,47 @@ fn an_error_cell_has_a_null_value_in_the_sql() {
         "{}",
         t.sql
     );
+}
+
+#[test]
+fn a_criterion_that_is_not_a_bare_column_is_joined_on_as_a_materialised_column() {
+    // A window (whole-column aggregate) and a join (another conditional) inside a row criterion, on the distinct
+    // form and on the grouped (equality) form: the join compares the column, never the expression.
+    for f in [
+        "=COUNTIF(Sales[Revenue],\">\"&([@Revenue]+SUM(Sales[Revenue])*0))",
+        "=COUNTIF(Sales[Revenue],[@Revenue]+SUM(Sales[Revenue])*0)",
+        "=COUNTIF(Sales[Revenue],\">\"&([@Revenue]+COUNTIF(Sales[Region],\"zzz\")))",
+    ] {
+        let t = with_caps(f, 50_000, 10_000_000);
+        assert!(t.broken.is_empty(), "{:?}", t.broken);
+        assert!(t.sql.contains(" AS \"__crit0v\""), "{f}: {}", t.sql);
+        // The distinct criteria are read over the materialised column, not over the bare layer.
+        if f.contains("\">\"&") {
+            assert!(
+                t.sql
+                    .contains("SELECT DISTINCT t.\"__crit0v\" AS \"__k0\" FROM (SELECT t.*, "),
+                "{f}: {}",
+                t.sql
+            );
+        }
+        // Each comparison the joins make: the distinct form's `IS NOT DISTINCT FROM`, the grouped form's keys.
+        let mut seen = 0;
+        for marker in [" IS NOT DISTINCT FROM ", "\"__kt0\" = ", "\"__kn0\" = "] {
+            for rhs in t.sql.split(marker).skip(1) {
+                let rhs = [" AND ", " LEFT JOIN ", ") SELECT"]
+                    .iter()
+                    .filter_map(|m| rhs.find(m))
+                    .min()
+                    .map_or(rhs, |k| &rhs[..k]);
+                assert!(!rhs.contains("OVER ("), "{f}: window in ON: {rhs}");
+                assert!(rhs.contains("t.\"__crit0v\""), "{f}: not the column: {rhs}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 0, "{f}: {}", t.sql);
+    }
+    // A bare `[@col]` stays a plain column.
+    let t = with_caps("=COUNTIF(Sales[Region],[@Region])", 50_000, 10_000_000);
+    assert!(t.broken.is_empty(), "{:?}", t.broken);
+    assert!(!t.sql.contains("__crit"), "{}", t.sql);
 }
