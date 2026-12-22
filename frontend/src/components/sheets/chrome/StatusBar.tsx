@@ -46,7 +46,7 @@ function isAbort(error: unknown): boolean {
 
 function Figure({ label, value }: { label: string; value: string }) {
   return (
-    <span className="whitespace-nowrap">
+    <span className="whitespace-nowrap" title={`${label} ${value}`}>
       <span className="text-muted-foreground">{label}</span>
       <span className="ml-1 font-medium text-foreground tabular-nums">{value}</span>
     </span>

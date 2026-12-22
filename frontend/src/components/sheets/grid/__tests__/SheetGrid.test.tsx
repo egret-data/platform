@@ -321,6 +321,168 @@ describe("SheetGrid: go to row and Ctrl+Arrow", () => {
     expect(onCopy).not.toHaveBeenCalled();
   });
 
+  /** A `ClipboardItem` that keeps what it was given; `promises: false` throws on Promise values as older engines do. */
+  function stubClipboard(opts: { promises?: boolean; write?: (items: { data: Record<string, unknown> }[]) => Promise<void> } = {}) {
+    const items: { data: Record<string, unknown> }[] = [];
+    class FakeClipboardItem {
+      constructor(public data: Record<string, unknown>) {
+        if (opts.promises === false && Object.values(data).some(v => v instanceof Promise)) throw new TypeError("Promise values are not supported");
+        items.push(this);
+      }
+    }
+    const write = vi.fn(opts.write ?? (async (written: { data: Record<string, unknown> }[]) => {
+      // As a browser does: the write settles once every Promise value has.
+      await Promise.all(written.flatMap(item => Object.values(item.data)));
+    }));
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { write, writeText } });
+    return { items, write, writeText };
+  }
+  const blobText = async (value: unknown) => (await (value as Promise<Blob> | Blob) as Blob).text();
+  const rowsText = (server: FakeSheetsServer, rows: number[]) => rows.map(row => String((server.cellAt(row, 0) as { v: string }).v)).join("\r\n");
+  const range900 = (height: number) => ({ ...at(0, 900), current: { cell: [0, 900] as [number, number], range: { x: 0, y: 900, width: 1, height }, rangeStack: [] } });
+
+  it("Ctrl+C on rows not loaded yet calls clipboard.write inside the copy event, with Promise values, and says Copying… first", async () => {
+    const clip = stubClipboard();
+    const onCopy = vi.fn();
+    const handle = createRef<SheetGridHandle>();
+    const { server, source } = await ready({ selection: range900(3), onSelectionChange: () => {}, onCopy, handleRef: handle });
+    await focusGrid(handle);
+    expect(source.peek(900, 0)).toBeUndefined();
+
+    copyEvent();
+
+    // Still inside the user's gesture: no await happened before the write.
+    expect(clip.write).toHaveBeenCalledTimes(1);
+    expect(clip.items).toHaveLength(1);
+    expect(clip.items[0]!.data["text/plain"]).toBeInstanceOf(Promise);
+    expect(clip.items[0]!.data["text/html"]).toBeInstanceOf(Promise);
+    expect(onCopy).toHaveBeenCalledWith({ kind: "copying", cells: 3 });
+    expect(onCopy).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "copied" }));
+
+    expect(await blobText(clip.items[0]!.data["text/plain"])).toBe(rowsText(server, [900, 901, 902]));
+    expect(await blobText(clip.items[0]!.data["text/html"])).toContain("<table");
+    await vi.waitFor(() => expect(onCopy).toHaveBeenLastCalledWith({ kind: "copied", cells: 3 }));
+    expect(clip.writeText).not.toHaveBeenCalled();
+  });
+
+  it("where ClipboardItem takes no Promise values, the rows are loaded first and written as Blobs", async () => {
+    const clip = stubClipboard({ promises: false });
+    const onCopy = vi.fn();
+    const handle = createRef<SheetGridHandle>();
+    const { server } = await ready({ selection: range900(2), onSelectionChange: () => {}, onCopy, handleRef: handle });
+    await focusGrid(handle);
+
+    copyEvent();
+
+    await vi.waitFor(() => expect(onCopy).toHaveBeenLastCalledWith({ kind: "copied", cells: 2 }));
+    expect(clip.items).toHaveLength(1);
+    expect(clip.items[0]!.data["text/plain"]).toBeInstanceOf(Blob);
+    expect(await blobText(clip.items[0]!.data["text/plain"])).toBe(rowsText(server, [900, 901]));
+  });
+
+  it("a refused async write says the copy failed", async () => {
+    stubClipboard({ write: async () => { throw new DOMException("Document is not focused.", "NotAllowedError"); } });
+    const onCopy = vi.fn();
+    const handle = createRef<SheetGridHandle>();
+    await ready({ selection: range900(2), onSelectionChange: () => {}, onCopy, handleRef: handle });
+    await focusGrid(handle);
+
+    copyEvent();
+
+    await vi.waitFor(() => expect(onCopy).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "failed" })));
+  });
+
+  it("Ctrl+C before the row count is known says so instead of doing nothing", async () => {
+    const server = new FakeSheetsServer();
+    server.total = null;
+    const onCopy = vi.fn();
+    const handle = createRef<SheetGridHandle>();
+    const utils = mount(server, { selection: at(0, 0), onSelectionChange: () => {}, onCopy, handleRef: handle });
+    await vi.waitFor(() => expect(server.windows.length).toBeGreaterThan(0));
+    expect(utils.source.rowCount()).toBeNull();
+    await focusGrid(handle);
+
+    const { event, setData } = copyEvent();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(setData).not.toHaveBeenCalled();
+    expect(onCopy).toHaveBeenCalledWith({ kind: "no_row_count" });
+  });
+
+  it("a second Ctrl+C aborts the first copy's loading, and only the second reports", async () => {
+    const clip = stubClipboard();
+    const onCopy = vi.fn();
+    const handle = createRef<SheetGridHandle>();
+    let release: () => void = () => {};
+    const { source } = await ready({ selection: range900(2), onSelectionChange: () => {}, onCopy, handleRef: handle });
+    await focusGrid(handle);
+    const signals: (AbortSignal | undefined)[] = [];
+    const ensure = source.ensure.bind(source);
+    vi.spyOn(source, "ensure").mockImplementation((offset, limit, signal) => {
+      signals.push(signal);
+      if (signals.length === 1) {
+        return new Promise<void>((resolve, reject) => {
+          release = resolve;
+          signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        });
+      }
+      return ensure(offset, limit, signal);
+    });
+
+    copyEvent();
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    copyEvent();
+
+    expect(signals[0]!.aborted).toBe(true);
+    release();
+    await vi.waitFor(() => expect(onCopy).toHaveBeenLastCalledWith({ kind: "copied", cells: 2 }));
+    expect(clip.write).toHaveBeenCalledTimes(2);
+    expect(onCopy.mock.calls.filter(([o]) => o.kind === "copied")).toHaveLength(1);
+    expect(onCopy.mock.calls.filter(([o]) => o.kind === "failed")).toHaveLength(0);
+  });
+
+  it("unmounting aborts a copy that is still loading and reports nothing", async () => {
+    stubClipboard();
+    const onCopy = vi.fn();
+    const handle = createRef<SheetGridHandle>();
+    const { source, unmount } = await ready({ selection: range900(2), onSelectionChange: () => {}, onCopy, handleRef: handle });
+    await focusGrid(handle);
+    let seen: AbortSignal | undefined;
+    vi.spyOn(source, "ensure").mockImplementation((_o, _l, signal) => {
+      seen = signal;
+      return new Promise<void>((_resolve, reject) => signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+    });
+
+    copyEvent();
+    await vi.waitFor(() => expect(seen).toBeDefined());
+    unmount();
+
+    expect(seen!.aborted).toBe(true);
+    await new Promise(r => setTimeout(r, 0));
+    expect(onCopy.mock.calls.map(([o]) => o.kind)).toEqual(["copying"]);
+  });
+
+  it("a payload over 10 MB is refused with its size and nothing is written", async () => {
+    const onCopy = vi.fn();
+    const handle = createRef<SheetGridHandle>();
+    const server = new FakeSheetsServer();
+    const big = "x".repeat(60_000);
+    server.cellAt = () => ({ t: "s", v: big });
+    const utils = mount(server, { selection: { ...at(0, 0), current: { cell: [0, 0], range: { x: 0, y: 0, width: 2, height: 100 }, rangeStack: [] } }, onSelectionChange: () => {}, onCopy, handleRef: handle });
+    await vi.waitFor(() => expect(utils.source.peek(99, 1)).toBeDefined());
+    await focusGrid(handle);
+
+    const { event, setData } = copyEvent();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(setData).not.toHaveBeenCalled();
+    expect(onCopy).toHaveBeenCalledWith(expect.objectContaining({ kind: "too_many_bytes", max: 10_000_000 }));
+    const outcome = onCopy.mock.calls[0]![0] as { bytes: number };
+    expect(outcome.bytes).toBeGreaterThan(10_000_000);
+  });
+
   it("Ctrl+G opens Go to row", async () => {
     const onGoToRowKey = vi.fn();
     const { canvas } = await ready({ selection: at(0, 0), onSelectionChange: () => {}, onGoToRowKey });

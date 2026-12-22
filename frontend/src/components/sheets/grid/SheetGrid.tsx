@@ -13,7 +13,15 @@ import type { FilterSpec, SortSpec } from "@/api/generated/model";
 import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
 import { cellDisplayText, toGridCell } from "./cellMapping";
-import { copyPayload, loadCopyGrid, peekCopyGrid, planCopy, COPY_MAX_CELLS, type CopyOutcome } from "./clipboard/copySelection";
+import {
+  copyPayload,
+  CopyPayloadTooLarge,
+  loadCopyGrid,
+  peekCopyGrid,
+  planCopy,
+  COPY_MAX_CELLS,
+  type CopyOutcome,
+} from "./clipboard/copySelection";
 import { ROW_GUTTER_WIDTH, rowGutterOptions } from "./RowGutter";
 import type { CellSource } from "./source/CellSource";
 import { drawTypeIcon, TYPE_ICON_WIDTH } from "./typeIcons";
@@ -26,6 +34,12 @@ import {
   sheetTheme,
   type SheetThemeMode,
 } from "./theme/sheetTheme";
+
+/** A copy that did not land: over the byte cap, or anything else as "failed". */
+function copyRefusal(error: unknown): CopyOutcome {
+  if (error instanceof CopyPayloadTooLarge) return { kind: "too_many_bytes", bytes: error.bytes, max: error.max };
+  return { kind: "failed", error };
+}
 
 /** Rows asked for beyond the visible window, so a short scroll lands on cached data. */
 const PREFETCH_ROWS = 60;
@@ -85,8 +99,9 @@ interface VirtualScrollHandle {
   readonly scrollToVirtualPx: (virtualPx: number) => void;
 }
 
+/** By name: an `AbortError` DOMException need not be an `Error` of this realm (jsdom's is not). */
 function isAbort(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
 
 /**
@@ -138,14 +153,24 @@ export function SheetGrid({
   );
 
   // Ctrl+C on the grid: count first and refuse over the cap at once; cached rows go straight into the event's
-  // clipboard, anything else is fetched a window at a time and written through the async clipboard.
+  // clipboard, anything else is fetched a window at a time and written through the async clipboard. That write
+  // starts inside the event with Promise values, so Firefox and Safari still see the user's keypress; where a
+  // ClipboardItem takes no Promise, the rows load first and the write may be refused ("failed").
+  const copyAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
     const handler = (event: ClipboardEvent) => {
       const frame = frameRef.current;
       if (frame === null || !frame.contains(document.activeElement)) return;
       const current = copySource;
       if (current === undefined) return;
-      const plan = planCopy(current, columns.length, source.rowCount() ?? 0);
+      const total = source.rowCount();
+      if (total === null) {
+        if (current.current === undefined && current.rows.length === 0 && current.columns.length === 0) return;
+        event.preventDefault();
+        onCopy?.({ kind: "no_row_count" });
+        return;
+      }
+      const plan = planCopy(current, columns.length, total);
       if (plan === null || plan.cells === 0) return;
       event.preventDefault();
       if (plan.cells > COPY_MAX_CELLS) {
@@ -154,30 +179,78 @@ export function SheetGrid({
       }
       const cached = peekCopyGrid(plan, source, columns);
       if (cached !== null && event.clipboardData != null) {
-        const payload = copyPayload(cached);
+        let payload: { text: string; html: string };
+        try {
+          payload = copyPayload(cached);
+        } catch (error) {
+          onCopy?.(copyRefusal(error));
+          return;
+        }
         event.clipboardData.setData("text/plain", payload.text);
         event.clipboardData.setData("text/html", payload.html);
         onCopy?.({ kind: "copied", cells: plan.cells });
         return;
       }
-      void (async () => {
-        const payload = copyPayload(cached ?? (await loadCopyGrid(plan, source, columns)));
-        if (typeof ClipboardItem !== "undefined" && typeof navigator.clipboard.write === "function") {
-          await navigator.clipboard.write([
-            new ClipboardItem({
-              "text/plain": new Blob([payload.text], { type: "text/plain" }),
-              "text/html": new Blob([payload.html], { type: "text/html" }),
-            }),
-          ]);
-        } else {
-          await navigator.clipboard.writeText(payload.text);
+      // A newer Ctrl+C replaces a running one: its loading stops and it never reports.
+      copyAbortRef.current?.abort();
+      const controller = new AbortController();
+      copyAbortRef.current = controller;
+      const live = () => copyAbortRef.current === controller && !controller.signal.aborted;
+      onCopy?.({ kind: "copying", cells: plan.cells });
+      const payloadP = (cached !== null ? Promise.resolve(cached) : loadCopyGrid(plan, source, columns, controller.signal)).then(grid =>
+        copyPayload(grid),
+      );
+      payloadP.catch(() => {});
+      let writeP: Promise<void> | null = null;
+      if (typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function") {
+        const blob = (type: "text/plain" | "text/html") => {
+          const p = payloadP.then(payload => new Blob([type === "text/plain" ? payload.text : payload.html], { type }));
+          p.catch(() => {});
+          return p;
+        };
+        let item: ClipboardItem | null;
+        try {
+          item = new ClipboardItem({ "text/plain": blob("text/plain"), "text/html": blob("text/html") });
+        } catch {
+          item = null; // no Promise values here: load first, write after
         }
-        onCopy?.({ kind: "copied", cells: plan.cells });
-      })().catch((error: unknown) => onCopy?.({ kind: "failed", error }));
+        if (item !== null) writeP = navigator.clipboard.write([item]);
+      }
+      const written =
+        writeP ??
+        payloadP.then(async payload => {
+          if (!live()) return;
+          if (typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function") {
+            await navigator.clipboard.write([
+              new ClipboardItem({
+                "text/plain": new Blob([payload.text], { type: "text/plain" }),
+                "text/html": new Blob([payload.html], { type: "text/html" }),
+              }),
+            ]);
+          } else {
+            await navigator.clipboard.writeText(payload.text);
+          }
+        });
+      Promise.all([payloadP, written]).then(
+        () => {
+          if (live()) onCopy?.({ kind: "copied", cells: plan.cells });
+        },
+        (error: unknown) => {
+          if (live()) onCopy?.(copyRefusal(error));
+        },
+      );
     };
     window.addEventListener("copy", handler);
     return () => window.removeEventListener("copy", handler);
   }, [columns, copySource, onCopy, source]);
+  // A copy still loading stops when the session changes or the grid goes away.
+  useEffect(
+    () => () => {
+      copyAbortRef.current?.abort();
+      copyAbortRef.current = null;
+    },
+    [source],
+  );
 
   const tokens = useSheetTokens(mode);
   const theme = useMemo(() => sheetTheme(mode, tokens), [mode, tokens]);
