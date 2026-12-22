@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Eye, EyeOff, Filter, Snowflake, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Eye, EyeOff, Filter, Plus, Snowflake, X } from "lucide-react";
 import { useState } from "react";
 
 import type { FilterSpec, SheetFilterOp, SortSpec } from "@/api/generated/model";
@@ -18,6 +18,13 @@ export interface ColumnActions {
   move: (id: string, delta: -1 | 1) => void;
   format: (id: string, choice: number) => void;
   filter: (filter: FilterSpec) => void;
+  /** Calculated columns (S2). Opens the Add dialog; `afterId` is the column the new one goes after, `null` for last. */
+  addCalc?: (afterId: string | null) => void;
+  /** Puts the calculated column's formula in the formula bar and focuses it. */
+  editFormula?: (id: string) => void;
+  /** Renames a calculated column; returns the reason when the name is not allowed, `null` when it was applied. */
+  renameCalc?: (id: string, name: string) => string | null;
+  deleteCalc?: (id: string) => void;
 }
 
 export const FILTER_OPS: readonly { op: SheetFilterOp; label: string; needsValue: boolean }[] = [
@@ -29,7 +36,13 @@ export const FILTER_OPS: readonly { op: SheetFilterOp; label: string; needsValue
   { op: "lt", label: "is less than", needsValue: true },
   { op: "is_null", label: "is empty", needsValue: false },
   { op: "not_null", label: "is not empty", needsValue: false },
+  { op: "is_error", label: "is an error", needsValue: false },
 ];
+
+/** The filter operators a column offers: “is an error” exists only where a formula can fail. */
+export function filterOpsFor(column: Pick<ViewColumn, "calc">): typeof FILTER_OPS {
+  return FILTER_OPS.filter(o => o.op !== "is_error" || column.calc);
+}
 
 interface ColumnOptionsProps {
   column: ViewColumn;
@@ -125,7 +138,7 @@ function ColumnOptions({ column, sort, actions }: ColumnOptionsProps) {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {FILTER_OPS.map(o => (
+            {filterOpsFor(column).map(o => (
               <SelectItem key={o.op} value={o.op}>
                 {o.label}
               </SelectItem>
@@ -184,6 +197,13 @@ export function ColumnsPanel({ columns, sort, actions, canWrite, openId, onOpenC
           );
         })}
       </ul>
+      {canWrite && actions.addCalc !== undefined && (
+        <div className="border-t px-3 py-2">
+          <Button type="button" size="sm" variant="outline" onClick={() => actions.addCalc?.(null)}>
+            <Plus aria-hidden className="mr-1 h-3.5 w-3.5" /> Add calculated column
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

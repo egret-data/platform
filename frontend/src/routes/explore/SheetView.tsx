@@ -13,6 +13,11 @@ import { selectionFromGrid } from "@/components/sheets/chrome/selection";
 import { isUnsupportedEngine, StatusBar } from "@/components/sheets/chrome/StatusBar";
 import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
 import { ColumnsPanel, FilterChips, type ColumnActions } from "@/components/sheets/ColumnsPanel";
+import { AddCalcColumn } from "@/components/sheets/calc/AddCalcColumn";
+import { BrokenFormulas } from "@/components/sheets/calc/BrokenFormulas";
+import { addCalcColumn, calcNameError, canAddCalc, deleteCalcColumn, renameCalcColumn, setCalcFormula } from "@/components/sheets/calc/calcOps";
+import { useFormulaTools } from "@/components/sheets/calc/formulaTools";
+import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { TabStrip } from "@/components/sheets/TabStrip";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
@@ -374,8 +379,37 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     [change, menu, tab?.sort],
   );
 
+  // Calculated columns: the add dialog, and the formula bar that follows the selected column.
+  const formulaTools = useFormulaTools(ws, id);
+  const [addCalcAfter, setAddCalcAfter] = useState<{ after: string | null } | null>(null);
+  const [barFocus, setBarFocus] = useState(0);
+  const selectedCol = gridSelection.current?.cell[0] ?? gridSelection.columns.first() ?? null;
+  const selectedColumn = selectedCol === null ? null : (visible[selectedCol] ?? null);
+  const selectedRow = gridSelection.current?.cell[1] ?? 0;
+  const focusFormula = useCallback(
+    (col: string) => {
+      const at = visible.findIndex(c => c.id === col);
+      if (at >= 0) setPicked({ source, selection: cellSelection(at, selectedRow) });
+      setBarFocus(n => n + 1);
+    },
+    [selectedRow, source, visible],
+  );
+
   const actions: ColumnActions = useMemo(
     () => ({
+      addCalc: after => setAddCalcAfter({ after }),
+      editFormula: focusFormula,
+      renameCalc: (col, name) => {
+        if (tab === undefined || meta === null) return null;
+        const problem = calcNameError(name, tab, meta, col);
+        if (problem !== null) return problem;
+        change(t => renameCalcColumn(t, col, name), true);
+        return null;
+      },
+      deleteCalc: col => {
+        pickChangesSession.current = true;
+        change(t => deleteCalcColumn(t, col), true);
+      },
       hide: (col, hidden) => change(t => setColumnProp(t, col, { hidden })),
       sort: startSort,
       label: (col, label) => change(t => setColumnProp(t, col, { label })),
@@ -390,7 +424,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       },
       filter: filter => change(t => addFilter(t, filter), true),
     }),
-    [change, columns, meta, startSort, visible],
+    [change, columns, focusFormula, meta, startSort, tab, visible],
   );
 
   // A refused sort column: put the sort back as it was before the pick, disable Sort for that column, and say why at the
@@ -529,6 +563,22 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         }
       />
 
+      {tab !== undefined && (
+        <div className="mt-2">
+          <BrokenFormulas columns={columns} onFix={focusFormula} canWrite={writable} />
+          <FormulaBar
+            column={selectedColumn}
+            tab={activeKey}
+            functions={formulaTools.functions}
+            check={formulaTools.check}
+            canWrite={writable}
+            unavailable={formulaTools.unavailable}
+            focusKey={barFocus}
+            onSave={(col, formula) => change(t => setCalcFormula(t, col, formula), true)}
+          />
+        </div>
+      )}
+
       <div className="mt-2">
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
@@ -639,6 +689,21 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               if (menuFromGrid.current && pickChangesSession.current) refocusClaim.current = true;
               setTimeout(giveFocusToGrid, 0);
             }}
+          />
+        )}
+        {addCalcAfter !== null && tab !== undefined && meta !== null && (
+          <AddCalcColumn
+            tab={activeKey}
+            functions={formulaTools.functions}
+            check={formulaTools.check}
+            unavailable={formulaTools.unavailable}
+            afterTitle={addCalcAfter.after === null ? null : (titles.get(addCalcAfter.after) ?? null)}
+            nameError={name => (canAddCalc(tab) ? calcNameError(name, tab, meta) : "A tab can have at most 50 calculated columns.")}
+            onSubmit={input => {
+              change(t => addCalcColumn(t, meta, input, addCalcAfter.after)?.tab ?? t, true);
+              setAddCalcAfter(null);
+            }}
+            onClose={() => setAddCalcAfter(null)}
           />
         )}
         {historyOpen && (

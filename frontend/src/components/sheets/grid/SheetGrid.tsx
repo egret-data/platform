@@ -22,6 +22,7 @@ import {
   COPY_MAX_CELLS,
   type CopyOutcome,
 } from "./clipboard/copySelection";
+import { errorTipText } from "./errorTip";
 import { drawMaskMark, MASK_MARK_WIDTH, MaskedColumnsA11y, MaskedHeaderTip } from "./maskedHeader";
 import { ROW_GUTTER_WIDTH, rowGutterOptions } from "./RowGutter";
 import type { CellSource } from "./source/CellSource";
@@ -143,6 +144,8 @@ export function SheetGrid({
   const draggingRef = useRef(false);
   // The header the pointer rests on, for the masked tooltip (the canvas draws the mark, the DOM explains it).
   const [hoverHeader, setHoverHeader] = useState<{ id: string; x: number; y: number } | null>(null);
+  // The error cell the pointer rests on: the server's sentence and the row, as a DOM tooltip (the canvas has none).
+  const [hoverError, setHoverError] = useState<{ text: string; x: number; y: number } | null>(null);
 
   // The selection Ctrl+C copies: the controlled one, or the grid's own when the screen does not hold it.
   const [ownSelection, setOwnSelection] = useState<GridSelection | undefined>(undefined);
@@ -552,6 +555,15 @@ export function SheetGrid({
           onKeyDown={onKeyDown}
           onVisibleRegionChanged={onVisibleRegionChanged}
           onItemHovered={args => {
+            if (args.kind === "cell") {
+              const [col, row] = args.location;
+              const view = shown[col];
+              const text = view === undefined ? null : errorTipText(source.peek(row, view.index), row, undefined);
+              const frame = frameRef.current?.getBoundingClientRect();
+              setHoverError(text === null || frame === undefined ? null : { text, x: Math.max(0, args.bounds.x - frame.left), y: args.bounds.y - frame.top + args.bounds.height + 4 });
+            } else {
+              setHoverError(e => (e === null ? e : null));
+            }
             if (args.kind !== "header") {
               setHoverHeader(h => (h === null ? h : null));
               return;
@@ -599,6 +611,16 @@ export function SheetGrid({
         />
       )}
       <MaskedColumnsA11y columns={columns} />
+      {hoverError !== null && (
+        <div
+          role="tooltip"
+          data-name="error-cell-tip"
+          className="pointer-events-none absolute z-20 max-w-[320px] rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md"
+          style={{ left: hoverError.x, top: hoverError.y }}
+        >
+          {hoverError.text}
+        </div>
+      )}
       {hoverHeader !== null && <MaskedHeaderTip column={columns.find(c => c.id === hoverHeader.id)} x={hoverHeader.x} y={hoverHeader.y} />}
       {frozen > 0 && (
         <div

@@ -41,6 +41,10 @@ export interface FormulaEditorProps {
   onRefsChange?: (refs: EditorRef[]) => void;
   handleRef?: Ref<FormulaEditorHandle>;
   className?: string;
+  /** Called with the whole text after every change (a host with its own Add button needs it before Enter). */
+  onChange?: (buffer: string) => void;
+  /** Take focus on mount (default). A host that mounts the editor only to show a value, like a formula bar, turns it off. */
+  autoFocus?: boolean;
 }
 
 type Mode = "enter" | "edit" | "point";
@@ -96,7 +100,7 @@ function tokenClass(t: Token): string {
   }
 }
 
-export function FormulaEditor({ initialValue, startMode, tab, at, grid, functions, check, onCommit, onCancel, onRefsChange, handleRef, className }: FormulaEditorProps) {
+export function FormulaEditor({ initialValue, startMode, tab, at, grid, functions, check, onCommit, onCancel, onRefsChange, handleRef, className, onChange, autoFocus = true }: FormulaEditorProps) {
   const uid = useId();
   const boxRef = useRef<HTMLTextAreaElement | null>(null);
   const [ps, setPs] = useState<PointState>(() =>
@@ -122,7 +126,16 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
   }, [ps.buffer, ps.caret]);
 
   const focus = useCallback(() => boxRef.current?.focus(), []);
-  useEffect(() => focus(), [focus]);
+  useEffect(() => {
+    if (autoFocus) focus();
+  }, [autoFocus, focus]);
+  const onChangeRef = useRef(onChange);
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange;
+  });
+  useEffect(() => {
+    onChangeRef.current?.(ps.buffer);
+  }, [ps.buffer]);
 
   const ctx = composing || ps.pointing ? null : completionContext(ps.buffer, ps.caret);
   const prefix = ctx?.prefix ?? null;
