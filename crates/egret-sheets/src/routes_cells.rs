@@ -105,7 +105,7 @@ where
     let permits = st
         .sheets
         .gate
-        .acquire(wb.id, deadline)
+        .acquire(ctx.workspace_id.0, wb.id, deadline)
         .await
         .map_err(gate_error)?;
     let cached = st.sheets.cache.take(key);
