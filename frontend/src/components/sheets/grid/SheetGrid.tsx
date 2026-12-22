@@ -8,13 +8,14 @@ import {
   type Item,
   type Rectangle,
 } from "@glide-grid";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import type { ColumnType, FilterSpec, SortSpec } from "@/api/generated/model";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
+import type { FilterSpec, SortSpec } from "@/api/generated/model";
 import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
 import { cellDisplayText, toGridCell } from "./cellMapping";
 import { ROW_GUTTER_WIDTH, rowGutterOptions } from "./RowGutter";
 import type { CellSource } from "./source/CellSource";
+import { drawTypeIcon, TYPE_ICON_WIDTH } from "./typeIcons";
 import { readSheetTokens } from "./theme/cssTokens";
 import {
   columnLetter,
@@ -49,6 +50,12 @@ export interface SheetGridProps {
   onGoToRowKey?: () => void;
   /** Scroll to a row (go to row, an edge answer); a new `seq` repeats a jump to the same cell. */
   jump?: { row: number; col: number; seq: number } | null;
+  /** Lets a menu or dialog that closed hand focus back to the grid's active cell. */
+  handleRef?: Ref<SheetGridHandle>;
+}
+
+export interface SheetGridHandle {
+  focus: () => void;
 }
 
 /** The app's theme tokens, read again when the page's theme class flips (the provider applies it after children render). */
@@ -63,9 +70,6 @@ function useSheetTokens(mode: SheetThemeMode) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   return useMemo(() => readSheetTokens(), [mode, revision]);
 }
-
-/** One glyph per column type; date and timestamp differ, as do the two on screen (`day` and `created`). */
-const TYPE_ICON: Record<ColumnType, string> = { n: "#", s: "Aa", b: "✓", d: "▦", ts: "◷" };
 
 /**
  * The vendored fork's exact go-to-row handle (vendor/glide-data-grid/PATCHES.md). The fork patches the source, not
@@ -99,8 +103,10 @@ export function SheetGrid({
   onEdgeKey,
   onGoToRowKey,
   jump,
+  handleRef,
 }: SheetGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
+  useImperativeHandle(handleRef, () => ({ focus: () => gridRef.current?.focus() }), []);
   const virtualScrollRef = useRef<VirtualScrollHandle | null>(null);
   const virtualScrollProps: Record<string, unknown> = { virtualScrollRef };
   const frameRef = useRef<HTMLDivElement | null>(null);
@@ -187,6 +193,17 @@ export function SheetGrid({
   // Ctrl/Cmd+Shift+Arrow keeps the grid's selection extension.
   const onKeyDown = useCallback(
     (event: GridKeyEventArgs) => {
+      // Shift+F10 and the context-menu key open the active column's header menu, as a right-click does.
+      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+        const column = columns[Math.min(event.location?.[0] ?? 0, columns.length - 1)];
+        if (column === undefined) return;
+        event.preventDefault();
+        event.cancel();
+        const col = columns.indexOf(column);
+        const bounds = gridRef.current?.getBounds(col, -1) ?? event.bounds ?? frameRef.current?.getBoundingClientRect();
+        onHeaderMenu(column.id, bounds ?? { x: 0, y: 0, width: 0, height: 0 });
+        return;
+      }
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !event.shiftKey) {
         if (onEdgeKey === undefined || event.location === undefined) return;
@@ -201,7 +218,7 @@ export function SheetGrid({
         onGoToRowKey();
       }
     },
-    [onEdgeKey, onGoToRowKey],
+    [columns, onEdgeKey, onGoToRowKey, onHeaderMenu],
   );
 
   // What the grid lays out: the stored width, else the one fitted to the data, else the type's default.
@@ -297,12 +314,11 @@ export function SheetGrid({
       ctx.fillStyle = isSelected ? t.textHeaderSelected : active ? t.accentColor : t.textLight;
       ctx.fillText(columnLetter(dataIndex), rect.x + rect.width / 2, rect.y + 13);
       ctx.textAlign = "left";
-      const typeIcon = TYPE_ICON[view.type];
       ctx.font = `600 12px ${t.fontFamily}`;
       ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textMedium;
       const left = rect.x + 8;
-      ctx.fillText(typeIcon, left, rect.y + 30);
-      const iconWidth = Math.max(14, ctx.measureText(typeIcon).width + 4);
+      drawTypeIcon(ctx, view.type, left, rect.y + 30);
+      const iconWidth = TYPE_ICON_WIDTH;
       const reserved = 8 + (dir !== undefined ? 14 : 0) + (filtered.has(view.id) ? 12 : 0) + 18;
       const maxText = Math.max(0, rect.width - 8 - iconWidth - reserved);
       ctx.font = `600 13px ${t.fontFamily}`;
@@ -415,11 +431,13 @@ export function SheetGrid({
       {frozen > 0 && (
         <div
           aria-hidden
-          data-name="frozen-shadow"
-          className="pointer-events-none absolute top-0 bottom-0 w-1.5"
+          data-name="frozen-divider"
+          className="pointer-events-none absolute top-0 bottom-0"
           style={{
-            left: ROW_GUTTER_WIDTH + shown.slice(0, frozen).reduce((sum, c) => sum + (resizing[c.id] ?? c.width), 0),
-            background: "linear-gradient(to right, color-mix(in srgb, var(--foreground) 16%, transparent), transparent)",
+            // A solid line centred on the boundary, as Google Sheets draws it; a shadow read as a rendering glitch.
+            left: ROW_GUTTER_WIDTH + shown.slice(0, frozen).reduce((sum, c) => sum + (resizing[c.id] ?? c.width), 0) - 1,
+            width: 3,
+            background: "color-mix(in srgb, var(--foreground) 28%, var(--background))",
           }}
         />
       )}

@@ -66,4 +66,54 @@ describe("TabStrip", () => {
     expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
     expect(onRename).not.toHaveBeenCalled();
   });
+
+  it("keeps one tab in the tab order and moves focus between tabs with the arrow keys", async () => {
+    const { u, onSelect } = setup();
+    const [orders, customers] = screen.getAllByRole("tab");
+    expect(orders).toHaveAttribute("tabindex", "0");
+    expect(customers).toHaveAttribute("tabindex", "-1");
+    orders!.focus();
+    await u.keyboard("{ArrowRight}");
+    expect(customers).toHaveFocus();
+    await u.keyboard("{ArrowRight}");
+    expect(orders).toHaveFocus();
+    await u.keyboard("{ArrowLeft}");
+    expect(customers).toHaveFocus();
+    await u.keyboard("{Home}");
+    expect(orders).toHaveFocus();
+    await u.keyboard("{End}");
+    expect(customers).toHaveFocus();
+    expect(onSelect).not.toHaveBeenCalled();
+    await u.keyboard("{Enter}");
+    expect(onSelect).toHaveBeenCalledWith("t2");
+  });
+
+  it("F2 renames the focused tab and focus returns to it afterwards", async () => {
+    const { u, onRename } = setup();
+    screen.getByRole("tab", { name: "Customers" }).focus();
+    await u.keyboard("{F2}");
+    const field = screen.getByRole("textbox", { name: "Tab name" });
+    expect(field).toHaveFocus();
+    await u.clear(field);
+    await u.type(field, "Clients{Enter}");
+    expect(onRename).toHaveBeenCalledWith("t2", "Clients");
+    expect(screen.getByRole("tab", { name: "Customers" })).toHaveFocus();
+  });
+
+  it("F2 does nothing in a read-only workbook", async () => {
+    const { u } = setup({ writable: false });
+    screen.getByRole("tab", { name: "Orders" }).focus();
+    await u.keyboard("{F2}");
+    expect(screen.queryByRole("textbox", { name: "Tab name" })).toBeNull();
+  });
+
+  it("the context-menu key opens the tab menu, and Esc returns focus to the tab", async () => {
+    const { u } = setup();
+    screen.getByRole("tab", { name: "Customers" }).focus();
+    await u.keyboard("{ContextMenu}");
+    await screen.findByRole("menu", { name: "Tab Customers" });
+    await u.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("tab", { name: "Customers" })).toHaveFocus();
+  });
 });

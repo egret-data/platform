@@ -32,7 +32,7 @@ import {
 } from "@/components/sheets/doc/docOps";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
-import { SheetGrid } from "@/components/sheets/grid/SheetGrid";
+import { SheetGrid, type SheetGridHandle } from "@/components/sheets/grid/SheetGrid";
 import { ServerWindowSource } from "@/components/sheets/grid/source/ServerWindowSource";
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
@@ -128,6 +128,9 @@ interface OpenState {
   error: unknown;
 }
 
+/** How long after the menu closes a freshly rendered grid still takes the focus (covers the sort save and session open). */
+const REFOCUS_WINDOW_MS = 5000;
+
 function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; etag: string | null }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -147,6 +150,12 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const { value, saved, edit } = editor;
   useUnsavedChangesWarning(editor.status === "dirty" || editor.status === "saving" || editor.status === "offline" || editor.status === "conflict");
 
+  const gridHandle = useRef<SheetGridHandle | null>(null);
+  // When the menu or a dialog closes, focus goes back to the grid. A sort then saves and swaps the grid for a skeleton while
+  // its new session opens, so the closing also leaves a short-lived claim that the next grid takes focus when it renders.
+  const refocusUntil = useRef(0);
+  const gridArea = useRef<HTMLDivElement | null>(null);
+  const giveFocusToGrid = useCallback(() => gridHandle.current?.focus(), []);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [optionsId, setOptionsId] = useState<string | null>(null);
@@ -185,6 +194,22 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const current = open.source === source ? open : null;
   const meta = current?.meta ?? null;
   const forbidden = current?.error === undefined || current?.error === null ? null : sourceForbiddenObject(current.error);
+
+  // A pending refocus is served as soon as the grid for the new session is on screen.
+  const gridShown = meta !== null && tab !== undefined && forbidden === null;
+  useEffect(() => {
+    if (!gridShown || Date.now() > refocusUntil.current) return;
+    const until = refocusUntil.current;
+    // The canvas appears a frame or two after the grid mounts, so try until focus is really inside it.
+    const timer = setInterval(() => {
+      giveFocusToGrid();
+      if (gridArea.current?.contains(document.activeElement) === true && document.activeElement !== gridArea.current) {
+        refocusUntil.current = 0;
+        clearInterval(timer);
+      } else if (Date.now() > until) clearInterval(timer);
+    }, 50);
+    return () => clearInterval(timer);
+  }, [gridShown, source, giveFocusToGrid]);
 
   const columns = useMemo(() => (tab !== undefined && meta !== null ? viewColumns(tab, meta) : []), [tab, meta]);
   const visible = useMemo(() => columns.filter(c => !c.hidden), [columns]);
@@ -359,7 +384,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       </div>
 
       <div className="mt-2 flex min-h-[320px] gap-0 rounded-md border" data-name="workbook-grid-area" style={{ height: "calc(100vh - 13rem)" }}>
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div ref={gridArea} className="flex min-w-0 flex-1 flex-col">
           {forbidden !== null ? (
             <div className="p-4">
               <SourceForbidden ws={ws} object={forbidden} />
@@ -386,6 +411,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               )}
               <div className="min-h-0 flex-1">
                 <SheetGrid
+                  handleRef={gridHandle}
                   source={source}
                   columns={visible}
                   frozen={Math.min(tab.frozen?.columns ?? 0, visible.length)}
@@ -420,7 +446,13 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
             sort={tab?.sort?.[0]}
             actions={actions}
             canWrite={writable}
-            onClose={() => setMenu(null)}
+            onClose={() => {
+              setMenu(null);
+              // The menu and its dialogs let go of focus without returning it: the grid's active cell gets it back.
+              // A sort swaps the grid for a skeleton and back: then the focus waits for the new grid.
+              refocusUntil.current = Date.now() + REFOCUS_WINDOW_MS;
+              setTimeout(giveFocusToGrid, 0);
+            }}
           />
         )}
         {historyOpen && (

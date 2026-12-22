@@ -1,4 +1,4 @@
-import { ArrowDownAZ, ArrowDownZA, Eye, EyeOff, Filter, Pencil, Snowflake, X } from "lucide-react";
+import { ArrowDownAZ, ArrowDownZA, Eye, EyeOff, Filter, Hash, Pencil, Snowflake, X } from "lucide-react";
 import { useState } from "react";
 
 import type { SheetFilterOp, SortSpec } from "@/api/generated/model";
@@ -107,7 +107,9 @@ export function ColumnMenu({ column, anchor, sort, actions, canWrite, onClose }:
                 <Pencil aria-hidden className="mr-2 h-4 w-4" /> Rename…
               </DropdownMenuItem>
               <DropdownMenuSub>
-                <DropdownMenuSubTrigger>Format</DropdownMenuSubTrigger>
+                <DropdownMenuSubTrigger>
+                  <Hash aria-hidden className="mr-2 h-4 w-4" /> Format
+                </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent>
                   <DropdownMenuRadioGroup value={String(current)} onValueChange={next => done(() => actions.format(column.id, Number(next)))()}>
                     {choices.map(({ choice, index }) => (
@@ -135,7 +137,7 @@ function RenameDialog({ column, onSubmit, onClose }: { column: ViewColumn; onSub
   const [value, setValue] = useState(column.label ?? "");
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="sm:max-w-sm" onCloseAutoFocus={event => event.preventDefault()}>
         <DialogHeader>
           <DialogTitle>Rename column</DialogTitle>
         </DialogHeader>
@@ -166,7 +168,7 @@ function FilterDialog({ column, onSubmit, onClose }: { column: ViewColumn; onSub
   const needsValue = FILTER_OPS.find(o => o.op === op)?.needsValue ?? true;
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="sm:max-w-sm" onCloseAutoFocus={event => event.preventDefault()}>
         <DialogHeader>
           <DialogTitle>Filter {columnTitle(column)}</DialogTitle>
         </DialogHeader>

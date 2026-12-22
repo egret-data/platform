@@ -25,14 +25,16 @@ export function toGridCell(cell: Cell | undefined, column: ViewColumn): GridCell
   if (cell === undefined) return LOADING;
   if (cell.t === "null") return EMPTY;
   if (cell.t === "b" && (column.format === undefined || column.format.kind === "general")) {
-    // A read-only checkbox is drawn in the disabled grey; a check mark in ink reads as data. Copy stays TRUE/FALSE.
+    // A drawn checkbox that cannot be toggled; copy stays TRUE/FALSE.
     return {
-      kind: GridCellKind.Text,
-      data: cell.v ? "TRUE" : "FALSE",
-      displayData: cell.v ? "✓" : "",
-      allowOverlay: false,
+      kind: GridCellKind.Boolean,
+      data: cell.v,
       readonly: true,
+      allowOverlay: false,
       contentAlign: "center",
+      // A read-only boolean is drawn at 40% alpha by default, which washes the tick out; draw it solid.
+      hoverEffectIntensity: 0,
+      copyData: cell.v ? "TRUE" : "FALSE",
     };
   }
   const text = formatCell(cell, column.format);

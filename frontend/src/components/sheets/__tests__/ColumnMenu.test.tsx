@@ -95,4 +95,14 @@ describe("ColumnMenu: the compact menu a header opens", () => {
     expect(screen.queryByRole("menuitem", { name: "Hide column" })).toBeNull();
     expect(actions.hide).not.toHaveBeenCalled();
   });
+
+  it("gives every item, Format included, a leading icon so the labels line up", async () => {
+    setup({ sort: { column: "order_id", dir: "asc" } });
+    const menu = await screen.findByRole("menu", { name: "Column order_id" });
+    for (const item of within(menu).getAllByRole("menuitem")) {
+      expect(item.querySelector("svg")).not.toBeNull();
+      expect(item.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+    }
+    expect(within(menu).getByRole("menuitem", { name: "Format" })).toBeInTheDocument();
+  });
 });
