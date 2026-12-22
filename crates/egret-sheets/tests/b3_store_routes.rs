@@ -127,6 +127,7 @@ async fn fixture() -> Fixture {
         authz: egret_workspace::rbac::Authorizer::new(db.clone()),
         pdp,
         audit: sink,
+        ..SheetsApiState::default()
     };
     let owner_tok = token_for(&sessions, owner).await;
     let editor_tok = token_for(&sessions, editor).await;

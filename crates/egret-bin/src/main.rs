@@ -3979,6 +3979,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         authz: Authorizer::new(db.clone()),
         pdp: pdp.clone(),
         audit: audit_sink.clone(),
+        // Source SQL runs as the viewer through the same engine port as Data Apps.
+        exec: query_port.clone(),
+        // Session tokens: a key derived (domain-labelled) from security.secret_key.
+        signer: egret_sheets::session::SessionSigner::new(config.security.secret_key.as_bytes()),
     });
 
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.

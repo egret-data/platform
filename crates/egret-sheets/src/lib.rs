@@ -4,7 +4,10 @@ pub mod audit;
 pub mod doc;
 pub mod dto;
 pub mod routes;
+pub mod session;
+pub mod source;
 pub mod store;
+pub mod window;
 
 pub use dto::*;
 pub use routes::{sheets_router, SheetsApi, SheetsApiState, SheetsHttpError};

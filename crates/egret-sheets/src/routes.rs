@@ -1,7 +1,9 @@
 //! HTTP routes for Egret Sheets (`/api/v1/ws/{ws}/sheets…`).
 //!
-//! Task B3 implements workbook CRUD, versions, trash and audit. Open, window, count,
-//! summary, edge and refresh stay `501 not_implemented` until B4/B6.
+//! Task B3 implements workbook CRUD, versions, trash and audit; B4 open, refresh
+//! and the first-screen window. Count, summary, edge and window-build cancel stay
+//! `501 not_implemented` until B5/B6, as do windows past the first screen or over
+//! a sorted/filtered tab (B5).
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
@@ -20,7 +22,12 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::dto::*;
+use crate::session::{SessionClaims, SessionError, SessionSigner};
+use crate::source::{self, ResolvedSource, SourceError};
+use crate::window::{self, FIRST_SCREEN_ROWS};
 use crate::{audit, doc, store};
+use egret_query_api::{Limits, QueryExecPort};
+use std::collections::BTreeMap;
 
 const PERM_READ: &str = "sheet:read";
 const PERM_WRITE: &str = "sheet:write";
@@ -35,6 +42,10 @@ pub struct SheetsApiState {
     pub authz: egret_workspace::rbac::Authorizer,
     pub pdp: Arc<dyn Pdp>,
     pub audit: egret_audit::AuditSink,
+    /// Runs source SQL as the viewer (Ranger/Cedar row filters and masks apply).
+    pub exec: Arc<dyn QueryExecPort>,
+    /// Signs and checks open/window session tokens (key derived from `security.secret_key`).
+    pub signer: SessionSigner,
 }
 
 impl Default for SheetsApiState {
@@ -52,8 +63,45 @@ impl Default for SheetsApiState {
             authz: egret_workspace::rbac::Authorizer::new(db.clone()),
             pdp: Arc::new(DenyAllPdp),
             audit,
+            exec: Arc::new(NoEngine),
+            signer: SessionSigner::from_key(rand_key()),
             db,
         }
+    }
+}
+
+/// A per-process random key, so a default state never signs with a known key.
+fn rand_key() -> [u8; 32] {
+    let mut key = [0u8; 32];
+    key[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    key[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    key
+}
+
+/// Default engine port: every call is a dependency failure.
+struct NoEngine;
+
+#[async_trait::async_trait]
+impl QueryExecPort for NoEngine {
+    async fn describe_as(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        _principal: egret_core::UserId,
+        _sql: &str,
+    ) -> Result<Vec<egret_core::ColumnMeta>, Error> {
+        Err(Error::DependencyUnavailable("query engine".into()))
+    }
+
+    async fn execute_as(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        _principal: egret_core::UserId,
+        _sql: &str,
+        _limits: Limits,
+    ) -> Result<egret_core::TabularResult, Error> {
+        Err(Error::DependencyUnavailable("query engine".into()))
     }
 }
 
@@ -103,6 +151,14 @@ pub enum SheetsHttpError {
     VersionConflict { current_version: i64 },
     /// 409: permanent delete of a workbook that is not in the trash.
     NotTrashed,
+    /// 403 `source_forbidden`: the viewer may not read the tab's source.
+    SourceForbidden { object: String },
+    /// 400 `invalid_session`: malformed, tampered or for another workbook/tab.
+    InvalidSession,
+    /// 403 `session_forbidden`: the session was issued to another viewer.
+    SessionForbidden,
+    /// 410 `session_expired`: open the tab again.
+    SessionExpired,
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -165,6 +221,42 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: "workbook is not in the trash; move it to trash first".into(),
                     code: Some("not_trashed".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::SourceForbidden { object } => (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: format!("you do not have read access to {object}"),
+                    code: Some("source_forbidden".into()),
+                    details: Some(serde_json::json!({ "object": object })),
+                }),
+            )
+                .into_response(),
+            Self::InvalidSession => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "the session token is not valid for this tab; open the tab again".into(),
+                    code: Some("invalid_session".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::SessionForbidden => (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: "the session belongs to another user".into(),
+                    code: Some("session_forbidden".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::SessionExpired => (
+                StatusCode::GONE,
+                Json(ErrorBody {
+                    error: "the session has expired; open the tab again".into(),
+                    code: Some("session_expired".into()),
                     details: None,
                 }),
             )
@@ -907,8 +999,14 @@ async fn restore_version(
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
-async fn open_tab(WsContext(_ctx): WsContext) -> SheetsResult<Json<OpenTabResponse>> {
-    Err(not_implemented())
+async fn open_tab(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
+) -> SheetsResult<Json<OpenTabResponse>> {
+    open_or_refresh(&st, &ctx, id, &tab, audit::OPEN)
+        .await
+        .map(Json)
 }
 
 #[utoipa::path(
@@ -935,8 +1033,89 @@ async fn open_tab(WsContext(_ctx): WsContext) -> SheetsResult<Json<OpenTabRespon
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
-async fn read_window(WsContext(_ctx): WsContext) -> SheetsResult<Json<WindowResponse>> {
-    Err(not_implemented())
+async fn read_window(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Json<WindowResponse>> {
+    let raw = read_json(body)?;
+    let req: WindowRequest =
+        serde_json::from_value(raw).map_err(|e| ValidationError::new("body", e.to_string()))?;
+    req.validate()?;
+    let wb = readable_workbook(&st, &ctx, id).await?;
+    let (doc, pins, data_as_of) = match &req.session {
+        Some(token) => {
+            let claims = st
+                .signer
+                .validate(
+                    token,
+                    wb.id,
+                    &tab_key,
+                    ctx.principal.user_id.0,
+                    chrono::Utc::now(),
+                )
+                .map_err(session_error)?;
+            // The tab doc is the saved version the session names (spec §6).
+            let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
+                .await?
+                .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
+            // Pinned data is as of the open that issued the session.
+            let as_of = claims.issued_at();
+            (doc, claims.snaps, as_of)
+        }
+        None => (wb.doc.clone(), BTreeMap::new(), chrono::Utc::now()),
+    };
+    let tab = find_tab(&doc, &tab_key)?;
+    if req.offset >= FIRST_SCREEN_ROWS || !tab.sort.is_empty() || !tab.filters.is_empty() {
+        // Past the first screen, or sorted/filtered: the boundary index (Task B5).
+        return Err(not_implemented());
+    }
+    let src = source::resolve(&st.db, &*st.pdp, &ctx, &tab.source)
+        .await
+        .map_err(source_error)?;
+    let columns = describe(&st, &ctx, &src, &pins).await?;
+    let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+    let sql = window::first_window_sql(
+        src.engine,
+        &src.from_clause(&pins),
+        &names,
+        req.offset,
+        req.limit,
+    );
+    let result = st
+        .exec
+        .execute_as(
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &sql,
+            Limits {
+                max_rows: req.limit as usize,
+                timeout: WINDOW_TIMEOUT,
+            },
+        )
+        .await
+        .map_err(|e| engine_error(e, &src))?;
+    let tag_columns = if result.columns.is_empty() {
+        &columns
+    } else {
+        &result.columns
+    };
+    let rows = result
+        .rows
+        .iter()
+        .take(req.limit as usize)
+        .map(|r| window::row_cells(tag_columns, r))
+        .collect();
+    Ok(Json(WindowResponse {
+        offset: req.offset,
+        rows,
+        total: None,
+        total_exact: false,
+        session: req.session,
+        data_as_of,
+    }))
 }
 
 #[utoipa::path(
@@ -1059,8 +1238,178 @@ async fn find_edge(WsContext(_ctx): WsContext) -> SheetsResult<Json<EdgeResponse
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
-async fn refresh_tab(WsContext(_ctx): WsContext) -> SheetsResult<Json<OpenTabResponse>> {
-    Err(not_implemented())
+async fn refresh_tab(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
+) -> SheetsResult<Json<OpenTabResponse>> {
+    open_or_refresh(&st, &ctx, id, &tab, audit::REFRESH)
+        .await
+        .map(Json)
+}
+
+const WINDOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const SNAPSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The workbook, if it is live (not trashed) and the caller may read it.
+async fn readable_workbook(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+) -> SheetsResult<Workbook> {
+    let (obj, wb) = resolve(st, ctx, id).await?;
+    require_object(&*st.pdp, ctx, PERM_READ, obj).await?;
+    if wb.deleted_at.is_some() {
+        return Err(Error::NotFound("sheet".into()).into());
+    }
+    Ok(wb)
+}
+
+fn find_tab<'a>(doc: &'a WorkbookDoc, key: &str) -> SheetsResult<&'a SheetTab> {
+    doc.tabs
+        .iter()
+        .find(|t| t.key == key)
+        .ok_or_else(|| Error::NotFound("tab".into()).into())
+}
+
+fn session_error(e: SessionError) -> ApiError<SheetsHttpError> {
+    domain(match e {
+        SessionError::Invalid => SheetsHttpError::InvalidSession,
+        SessionError::WrongViewer => SheetsHttpError::SessionForbidden,
+        SessionError::Expired => SheetsHttpError::SessionExpired,
+    })
+}
+
+fn source_error(e: SourceError) -> ApiError<SheetsHttpError> {
+    match e {
+        SourceError::Forbidden { object } => domain(SheetsHttpError::SourceForbidden { object }),
+        SourceError::NotFound(what) => Error::NotFound(what).into(),
+        SourceError::Invalid(v) => v.into(),
+        SourceError::Core(e) => e.into(),
+    }
+}
+
+/// Engine failures: a policy denial names the source (`source_forbidden`).
+fn engine_error(e: Error, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+    match e {
+        Error::Forbidden => domain(SheetsHttpError::SourceForbidden {
+            object: src.object.clone(),
+        }),
+        other => other.into(),
+    }
+}
+
+async fn describe(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+    pins: &BTreeMap<String, i64>,
+) -> SheetsResult<Vec<egret_core::ColumnMeta>> {
+    st.exec
+        .describe_as(
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &src.describe_sql(pins),
+        )
+        .await
+        .map_err(|e| engine_error(e, src))
+}
+
+fn snapshot_id(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Current Iceberg snapshot of the source table, read as the viewer. `None`
+/// when the source is not a pinnable table (view, SQL, StarRocks, not Iceberg,
+/// empty table): such tabs read live.
+async fn current_snapshot(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+) -> SheetsResult<Option<(String, i64)>> {
+    let Some(target) = src.pin_target() else {
+        return Ok(None);
+    };
+    let (Some(sql), Some(key)) = (target.snapshot_sql(src.engine), target.key()) else {
+        return Ok(None);
+    };
+    let res = st
+        .exec
+        .execute_as(
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &sql,
+            Limits {
+                max_rows: 1,
+                timeout: SNAPSHOT_TIMEOUT,
+            },
+        )
+        .await;
+    match res {
+        Ok(r) => Ok(r
+            .rows
+            .first()
+            .and_then(|row| row.first())
+            .and_then(snapshot_id)
+            .map(|id| (key, id))),
+        Err(Error::Forbidden) => Err(domain(SheetsHttpError::SourceForbidden {
+            object: src.object.clone(),
+        })),
+        // No `$history` table: a view or a non-Iceberg table. Read live.
+        Err(Error::NotFound(_) | Error::InvalidInput(_)) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn open_or_refresh(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    tab_key: &str,
+    action: &str,
+) -> SheetsResult<OpenTabResponse> {
+    let wb = readable_workbook(st, ctx, id).await?;
+    let tab = find_tab(&wb.doc, tab_key)?;
+    let src = source::resolve(&st.db, &*st.pdp, ctx, &tab.source)
+        .await
+        .map_err(source_error)?;
+    let mut pins = BTreeMap::new();
+    if let Some((key, snap)) = current_snapshot(st, ctx, &src).await? {
+        pins.insert(key, snap);
+    }
+    let columns = describe(st, ctx, &src, &pins).await?;
+    let now = chrono::Utc::now();
+    let pinned = !pins.is_empty();
+    let session = pinned.then(|| {
+        st.signer.encode(&SessionClaims::new(
+            wb.id,
+            tab.key.clone(),
+            ctx.principal.user_id.0,
+            wb.version,
+            pins,
+            now,
+        ))
+    });
+    audit::emit(
+        &st.audit,
+        ctx,
+        action,
+        wb.id,
+        wb.version,
+        json!({ "tab": tab.key, "pinned": pinned }),
+    );
+    Ok(OpenTabResponse {
+        session,
+        columns: window::open_columns(&columns, tab),
+        data_as_of: now,
+        pinned,
+    })
 }
 
 /// OpenAPI fragment for `/api/v1/ws/{ws}/sheets…`.

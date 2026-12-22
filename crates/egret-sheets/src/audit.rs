@@ -15,6 +15,8 @@ pub const TRASH: &str = "sheet.trash";
 pub const RESTORE: &str = "sheet.restore";
 pub const DELETE: &str = "sheet.delete";
 pub const VERSION_RESTORE: &str = "sheet.version_restore";
+pub const OPEN: &str = "sheet.open";
+pub const REFRESH: &str = "sheet.refresh";
 
 /// Emit one sheets mutation event. `extra` may add keys (never overriding `version`).
 pub fn emit(
@@ -57,7 +59,9 @@ mod tests {
                 TRASH,
                 RESTORE,
                 DELETE,
-                VERSION_RESTORE
+                VERSION_RESTORE,
+                OPEN,
+                REFRESH
             ],
             [
                 "sheet.create",
@@ -67,6 +71,8 @@ mod tests {
                 "sheet.restore",
                 "sheet.delete",
                 "sheet.version_restore",
+                "sheet.open",
+                "sheet.refresh",
             ]
         );
     }
