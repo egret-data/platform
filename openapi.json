@@ -112653,8 +112653,11 @@
             "description": "The source's declared unique key column."
           },
           "masked": {
-            "type": "boolean",
-            "description": "The viewer sees masked values in this column."
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "The viewer reads this column masked: `true` when every engine profile\nserving the table masks it for the viewer, `false` when none transforms\nit, `null` when egret cannot tell (a SQL, dataset or saved-query source,\na catalog no profile serves, an undecidable or split policy answer)."
           }
         }
       },

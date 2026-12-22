@@ -1991,9 +1991,11 @@ async fn open_or_refresh(
         wb.version,
         json!({ "tab": tab.key, "pinned": pinned }),
     );
+    let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+    let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
     Ok(OpenTabResponse {
         session,
-        columns: window::open_columns(&columns, tab),
+        columns: window::open_columns(&columns, tab, &masked),
         data_as_of: now,
         pinned,
     })

@@ -12,6 +12,7 @@ egret-workspace.workspace = true
 egret-audit.workspace = true
 egret-query-api.workspace = true
 egret-apps.workspace = true
+egret-perm-compile.workspace = true
 hmac = "0.12"
 sha2.workspace = true
 base64.workspace = true

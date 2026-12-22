@@ -208,6 +208,18 @@ fn required_contract_schemas_exist() {
         ["id", "key", "masked", "title", "type"],
         "SheetColumnMeta must be {{ id, title, type, key, masked }}"
     );
+    // `masked` is always sent, and `null` when egret cannot tell.
+    let required: Vec<&str> = column_meta["required"]
+        .as_array()
+        .expect("SheetColumnMeta required")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(required.contains(&"masked"), "{required:?}");
+    assert_eq!(
+        column_meta["properties"]["masked"]["type"],
+        json!(["boolean", "null"])
+    );
 }
 
 #[test]

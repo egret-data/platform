@@ -23,6 +23,7 @@ pub mod dto;
 pub mod edge;
 pub mod filters;
 pub mod index;
+pub mod mask;
 pub mod resolved;
 pub mod routes;
 pub mod seek;
