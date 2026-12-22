@@ -15,6 +15,9 @@ export const MAX_WINDOW_ROWS = 500;
 /** Waited before retrying a `202 building` window that sends no `Retry-After`. */
 export const DEFAULT_RETRY_AFTER_MS = 500;
 
+/** Total time one window read waits on `202 building` replies before it gives up. */
+export const MAX_BUILD_WAIT_MS = 60_000;
+
 const DEFAULT_WIDTHS: Record<ColumnType, number> = { n: 110, s: 140, b: 80, d: 110, ts: 170 };
 
 type ColumnHeader = CellSource["columns"][number];
@@ -255,9 +258,14 @@ export class ServerWindowSource implements CellSource {
 
   private async loadWindow(window: PlannedWindow, failures: Map<PendingRequest, unknown>): Promise<void> {
     const controller = new AbortController();
-    const owners = new Set(window.owners);
-    const detach: (() => void)[] = [];
+    // An owner that aborted while an earlier window loaded has no listener to fire any more.
+    const owners = new Set(window.owners.filter(owner => owner.signal?.aborted !== true));
     for (const owner of window.owners) {
+      if (!owners.has(owner)) this.settle(owner, abortError());
+    }
+    if (owners.size === 0) return;
+    const detach: (() => void)[] = [];
+    for (const owner of owners) {
       const signal = owner.signal;
       if (signal === undefined) continue;
       const onAbort = () => {
@@ -284,6 +292,7 @@ export class ServerWindowSource implements CellSource {
 
   private async readWindow(from: number, limit: number, signal: AbortSignal): Promise<void> {
     let reopened = false;
+    let waited = 0;
     for (;;) {
       const session = this.sessionToken;
       try {
@@ -297,7 +306,12 @@ export class ServerWindowSource implements CellSource {
         );
         if (response.status === 202) {
           this.onProgress?.(response.data);
-          await this.wait(retryAfterMs(response.headers.get("retry-after")), signal);
+          const delay = retryAfterMs(response.headers.get("retry-after"));
+          if (waited + delay > MAX_BUILD_WAIT_MS) {
+            throw new Error("The sorted view is still building after a minute. Try again later.");
+          }
+          waited += delay;
+          await this.wait(delay, signal);
           continue;
         }
         if (response.status !== 200) throw new Error(`the window route answered ${response.status}`);

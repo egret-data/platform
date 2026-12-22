@@ -114,6 +114,35 @@ describe("ServerWindowSource: building windows", () => {
   });
 });
 
+describe("ServerWindowSource: a window that never finishes building", () => {
+  it("gives up after about a minute of waiting with a clear error", async () => {
+    const server = new FakeSheetsServer();
+    server.maxWindowCalls = 40;
+    server.onWindow = () => ({ status: 202, body: { building: true, progress: 0.1 }, headers: { "retry-after": "10" } });
+    const sleeps: number[] = [];
+    const source = newSource(server, { sleep: async (ms) => { sleeps.push(ms); } });
+
+    await expect(source.ensure(0, 100)).rejects.toThrow(/still building/i);
+
+    expect(sleeps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(60_000);
+    expect(server.windows.length).toBeLessThanOrEqual(8);
+    expect(source.peek(0, 0)).toBeUndefined();
+  });
+
+  it("still finishes a build that completes inside the cap", async () => {
+    const server = new FakeSheetsServer();
+    server.onWindow = (call) => call <= 5
+      ? { status: 202, body: { building: true, progress: call / 6 }, headers: { "retry-after": "10" } }
+      : null;
+    const source = newSource(server, { sleep: async () => {} });
+
+    await source.ensure(0, 100);
+
+    expect(server.windows).toHaveLength(6);
+    expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
+  });
+});
+
 describe("ServerWindowSource: an expired session", () => {
   it("re-opens once and retries the window with the new session", async () => {
     const server = new FakeSheetsServer();
@@ -180,6 +209,42 @@ describe("ServerWindowSource: aborting", () => {
 
     expect(source.peek(0, 0)).toBeUndefined();
     expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("ServerWindowSource: aborting between windows", () => {
+  it("does not fetch the next window once every owner of it has aborted", async () => {
+    const server = new FakeSheetsServer();
+    server.total = 5000;
+    let release!: () => void;
+    server.windowReplyDelay = () => new Promise<void>((resolve) => { release = resolve; });
+    const source = newSource(server);
+
+    const controller = new AbortController();
+    const pending = source.ensure(0, 1200, controller.signal);
+    await vi.waitFor(() => expect(server.windows).toHaveLength(1));
+
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    release();
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    expect(server.windows).toHaveLength(1);
+  });
+
+  it("still fetches the next window for an owner that has not aborted", async () => {
+    const server = new FakeSheetsServer();
+    server.total = 5000;
+    const source = newSource(server);
+    const quitter = new AbortController();
+
+    const a = source.ensure(0, 500, quitter.signal);
+    const b = source.ensure(500, 500);
+    quitter.abort();
+    await expect(a).rejects.toMatchObject({ name: "AbortError" });
+    await b;
+
+    expect(source.peek(500, 0)).toEqual(server.cellAt(500, 0));
   });
 });
 
