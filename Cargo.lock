@@ -3966,6 +3966,7 @@ dependencies = [
  "egret-query",
  "egret-query-api",
  "egret-secrets",
+ "egret-sheets",
  "egret-storage",
  "egret-test-db",
  "egret-workflow",
@@ -3982,6 +3983,19 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "egret-sheets"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "egret-core",
+ "serde",
+ "serde_json",
  "utoipa",
  "uuid",
 ]
