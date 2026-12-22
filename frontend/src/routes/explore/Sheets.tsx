@@ -8,6 +8,7 @@ import type { WorkbookSummary } from "@/api/generated/model";
 import { ConfirmTrashDialog } from "@/components/explore/ConfirmActionDialog";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { useAuth } from "@/auth/useAuth";
+import { canManageWorkbook } from "@/lib/sheetPermissions";
 import { ListPageShell } from "@/components/explore/ListPageShell";
 import { ListStates } from "@/components/explore/ListStates";
 import { ListToolbarButton } from "@/components/explore/ListToolbarButton";
@@ -50,7 +51,7 @@ export default function Sheets() {
   // Same rule as the workbook top bar and F3: owner or sheet:manage may trash, restore and delete.
   const canSeeTrash = canManage || canWrite;
   const { me } = useAuth();
-  const canManageItem = (w: { created_by: string }) => canManage || (!!me && w.created_by === me.user_id);
+  const canManageItem = (w: { created_by: string }) => canManageWorkbook(w, me, canManage);
   const [searchParams, setSearchParams] = useSearchParams();
   const linked = useMemo(() => initialFromParams(searchParams), [searchParams]);
 

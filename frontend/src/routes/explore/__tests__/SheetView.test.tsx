@@ -544,9 +544,16 @@ describe("workbook screen: negatives", () => {
       expect(trashButton()).not.toBeNull();
     });
 
-    it("a read-only viewer has no Move to Trash, even as the creator", async () => {
+    it("a read-only viewer who is the creator has Move to Trash (backend lets the owner through)", async () => {
       h.perms = new Set(["sheet:read"]);
       renderScreen("u1");
+      await screen.findByRole("textbox", { name: "Workbook name" });
+      expect(trashButton()).not.toBeNull();
+    });
+
+    it("a read-only viewer who is not the creator has no Move to Trash", async () => {
+      h.perms = new Set(["sheet:read"]);
+      renderScreen("u2");
       await screen.findByRole("textbox", { name: "Workbook name" });
       expect(trashButton()).toBeNull();
     });
