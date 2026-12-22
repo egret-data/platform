@@ -9,7 +9,9 @@ const here = import.meta.dirname;
 
 export default defineConfig(({ mode }) => ({
   plugins: [
-    react({ refreshExclude: [/\/node_modules\//, /\/vendor\//] }),
+    // plugin-react 6 renamed `refreshExclude` to `exclude`; the old key is ignored, so the vendored grid
+    // (evaluated by linaria below) kept getting an `import "/@react-refresh"` that linaria then read from disk.
+    react({ exclude: [/\/node_modules\//, /\/vendor\//] }),
     linaria({
       include: /vendor\/glide-data-grid\/src/,
       babelOptions: {
