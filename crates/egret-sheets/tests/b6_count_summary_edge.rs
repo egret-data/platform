@@ -52,6 +52,8 @@ struct FakeEngine {
     count: StdMutex<Value>,
     summary: StdMutex<Vec<Value>>,
     hang_boundaries: StdMutex<bool>,
+    /// When set, the boundary index build fails with an engine error.
+    fail_boundaries: StdMutex<bool>,
     /// When set, count/summary/probe statements fail with this engine text.
     fail: StdMutex<Option<String>>,
     columns: Vec<ColumnMeta>,
@@ -71,6 +73,7 @@ impl FakeEngine {
                 json!("5.00"),
             ]),
             hang_boundaries: StdMutex::new(false),
+            fail_boundaries: StdMutex::new(false),
             fail: StdMutex::new(None),
             columns: vec![col("amount", "decimal(12, 2)"), col("name", "varchar")],
         }
@@ -168,6 +171,9 @@ impl QueryExecPort for FakeEngine {
         if sql.contains("row_number() OVER") {
             if *self.hang_boundaries.lock().unwrap() {
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+            if *self.fail_boundaries.lock().unwrap() {
+                return Err(Error::InvalidInput("index scan aborted".into()));
             }
             // One boundary (row 0) of an 8-row filtered set.
             return Ok(table(vec![vec![
@@ -673,6 +679,52 @@ async fn a_cold_index_past_the_budget_is_202_building() {
     assert_eq!(v["building"], json!(true));
     assert!(v["progress"].as_f64().is_some());
     assert!(headers.contains_key("retry-after"));
+}
+
+#[tokio::test]
+async fn a_failed_index_build_is_503_on_summary_and_edge_and_count_reads_live() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    let session = f.open(wb, &f.viewer_tok).await;
+    *f.engine.fail_boundaries.lock().unwrap() = true;
+    // Both routes that need the index: a 503 `window_build_unavailable`,
+    // never an answer from a missing index, and no engine text leaks.
+    let (s, v) = f
+        .summary(
+            wb,
+            &f.viewer_tok,
+            json!({ "session": session, "column": "amount", "rows": { "from": 0, "to": 2 } }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["code"], json!("window_build_unavailable"), "{v}");
+    assert!(!v.to_string().contains("index scan aborted"), "{v}");
+    assert!(v.get("count").is_none(), "{v}");
+    let (s, v) = f
+        .edge(
+            wb,
+            &f.viewer_tok,
+            json!({ "session": session, "column": "name", "from_row": 0, "dir": "down" }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["code"], json!("window_build_unavailable"), "{v}");
+    assert!(!v.to_string().contains("index scan aborted"), "{v}");
+    assert!(v.get("row").is_none(), "{v}");
+    // Count never builds the index: a failed build leaves it on the live
+    // `count(*)`, not a 503 and not a total from the failed build.
+    f.engine.clear();
+    let (s, v) = f
+        .count(wb, &f.viewer_tok, json!({ "session": session }))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({ "total": 99, "exact": true }));
+    assert!(f
+        .engine
+        .sqls()
+        .iter()
+        .any(|q| q.starts_with("SELECT count(*)")));
+    assert_eq!(f.engine.boundary_builds(), 0);
 }
 
 // ── edge ────────────────────────────────────────────────────────────────────

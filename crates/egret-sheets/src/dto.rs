@@ -335,8 +335,12 @@ pub struct ColumnMeta {
     pub ty: ColumnType,
     /// The source's declared unique key column.
     pub key: bool,
-    /// The viewer sees masked values in this column.
-    pub masked: bool,
+    /// The viewer reads this column masked: `true` when every engine profile
+    /// serving the table masks it for the viewer, `false` when none transforms
+    /// it, `null` when egret cannot tell (a SQL, dataset or saved-query source,
+    /// a catalog no profile serves, an undecidable or split policy answer).
+    #[schema(required = true)]
+    pub masked: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

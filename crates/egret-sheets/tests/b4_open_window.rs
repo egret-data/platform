@@ -517,7 +517,7 @@ async fn open_table_pins_the_iceberg_snapshot_and_window_reads_it() {
     let session = v["session"].as_str().expect("session").to_string();
     assert_eq!(
         v["columns"][0],
-        json!({ "id": "amount", "title": "Amount", "type": "n", "key": false, "masked": false })
+        json!({ "id": "amount", "title": "Amount", "type": "n", "key": false, "masked": null })
     );
     assert_eq!(v["columns"][1]["type"], json!("d"));
     assert_eq!(v["columns"][2]["type"], json!("ts"));

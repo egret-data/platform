@@ -326,11 +326,17 @@ pub fn row_cells(columns: &[EngineColumn], row: &[Value]) -> Vec<Cell> {
         .collect()
 }
 
-/// Columns of `open`: engine columns with their display label from the tab doc.
-pub fn open_columns(columns: &[EngineColumn], tab: &SheetTab) -> Vec<ColumnMeta> {
+/// Columns of `open`: engine columns with their display label from the tab doc
+/// and the viewer's mask flag (`masked[i]` for `columns[i]`; missing is unknown).
+pub fn open_columns(
+    columns: &[EngineColumn],
+    tab: &SheetTab,
+    masked: &[Option<bool>],
+) -> Vec<ColumnMeta> {
     columns
         .iter()
-        .map(|c| {
+        .enumerate()
+        .map(|(i, c)| {
             let label = tab
                 .columns
                 .iter()
@@ -342,7 +348,7 @@ pub fn open_columns(columns: &[EngineColumn], tab: &SheetTab) -> Vec<ColumnMeta>
                 title: label.unwrap_or_else(|| c.name.clone()),
                 ty: column_type(&c.ty),
                 key: false,
-                masked: false,
+                masked: masked.get(i).copied().flatten(),
             }
         })
         .collect()
@@ -529,19 +535,37 @@ mod tests {
             sort: Vec::new(),
             filters: Vec::new(),
         };
-        let cols = vec![EngineColumn {
-            name: "a".into(),
-            ty: "decimal(12, 2)".into(),
-        }];
+        let cols = vec![
+            EngineColumn {
+                name: "a".into(),
+                ty: "decimal(12, 2)".into(),
+            },
+            EngineColumn {
+                name: "email".into(),
+                ty: "varchar".into(),
+            },
+        ];
+        let meta = |id: &str, title: &str, ty, masked| ColumnMeta {
+            id: id.into(),
+            title: title.into(),
+            ty,
+            key: false,
+            masked,
+        };
         assert_eq!(
-            open_columns(&cols, &tab),
-            vec![ColumnMeta {
-                id: "a".into(),
-                title: "Amount".into(),
-                ty: ColumnType::N,
-                key: false,
-                masked: false,
-            }]
+            open_columns(&cols, &tab, &[Some(false), Some(true)]),
+            vec![
+                meta("a", "Amount", ColumnType::N, Some(false)),
+                meta("email", "email", ColumnType::S, Some(true)),
+            ]
+        );
+        // A flag the caller could not give is unknown, never a guessed false.
+        assert_eq!(
+            open_columns(&cols, &tab, &[Some(false)]),
+            vec![
+                meta("a", "Amount", ColumnType::N, Some(false)),
+                meta("email", "email", ColumnType::S, None),
+            ]
         );
     }
 

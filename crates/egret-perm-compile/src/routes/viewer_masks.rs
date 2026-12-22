@@ -1,0 +1,78 @@
+//! Whether one user reads each column of a table masked, as the engines that
+//! serve the catalog would apply it (R5 Sheets `SheetColumnMeta.masked`).
+//!
+//! Answered by the same evaluation `POST /perm/explain` gives for a column
+//! read — the artifact each profile's plugin downloads, or an OPA profile's
+//! snapshot — never by the model oracle (`egret_perm::eval`), which the crate
+//! root explains is retired from production. Metastore reads only: no engine
+//! is asked.
+//!
+//! The answer per column is tri-state, and `None` is an answer:
+//! - `Some(true)`: every profile serving the catalog masks the column for the user.
+//! - `Some(false)`: every one of them applies no transform (no mask, or `MASK_NONE`).
+//! - `None`: no profile serves the catalog, a profile's answer is undecidable
+//!   or missing, a cleared clearance mask decided (the engine's transform is
+//!   then a replay explain reports separately), or two profiles disagree.
+
+use uuid::Uuid;
+
+use super::{explain_users, ExplainProfile, PermHttpError};
+use crate::explain_wire::{WireMaskDecision, WireMechanism};
+use egret_perm::{Action, Scope};
+
+/// One profile's answer for one column (see the module doc).
+pub(crate) fn profile_masks(p: &ExplainProfile) -> Option<bool> {
+    match p.mechanism {
+        WireMechanism::Opa => p.opa.as_ref().map(|o| o.column_mask.is_some()),
+        WireMechanism::Ranger => {
+            let mask = p.mask.as_ref()?;
+            if mask.replayed.is_some() {
+                return None;
+            }
+            match &mask.decision {
+                WireMaskDecision::NoMask => Some(false),
+                WireMaskDecision::Masked { result } => Some(
+                    result
+                        .mask_type
+                        .as_deref()
+                        .is_some_and(|t| t != "MASK_NONE"),
+                ),
+                WireMaskDecision::Undecidable { .. } => None,
+            }
+        }
+    }
+}
+
+/// Every profile's answer, when they all agree.
+pub(crate) fn agreed(profiles: &[ExplainProfile]) -> Option<bool> {
+    let mut answers = profiles.iter().map(profile_masks);
+    let first = answers.next()??;
+    answers.all(|a| a == Some(first)).then_some(first)
+}
+
+/// One flag per entry of `columns`, in order, for `user` (the engine username)
+/// reading `catalog_id`.`schema`.`table`. Costs one explain evaluation per
+/// column: the profiles' served artifacts are rebuilt from the metastore each
+/// time, so a caller asks once per open, never per window.
+pub async fn column_masks_for_user(
+    conn: &mut sqlx::PgConnection,
+    user: &str,
+    catalog_id: Uuid,
+    schema: &str,
+    table: &str,
+    columns: &[String],
+) -> Result<Vec<Option<bool>>, PermHttpError> {
+    let users = [user.to_string()];
+    let mut out = Vec::with_capacity(columns.len());
+    for column in columns {
+        let target = Scope {
+            catalog_id,
+            schema: Some(schema.to_string()),
+            table: Some(table.to_string()),
+            column: Some(column.clone()),
+        };
+        let answer = explain_users(&mut *conn, &users, Action::Read, &target, None).await?;
+        out.push(answer.first().and_then(|r| agreed(&r.profiles)));
+    }
+    Ok(out)
+}
