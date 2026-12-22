@@ -1,7 +1,25 @@
 //! Egret Sheets: workbooks over data sources (spec docs/en/specs/2026-12-22-r5-sheets-s1-design.md).
+//!
+//! # Boundary-index cache scope (decision S1-5 / spec §9)
+//!
+//! A boundary index is only valid for one viewer, because engine row filters
+//! change which row sits at a given ordinal. The cache key therefore includes
+//! the viewer principal **and** a policy fingerprint (plus the source, sort,
+//! filters and pinned snapshot ids). The Cedar/Ranger evaluator does not expose a
+//! stable hash of the effective row filters and masks in S1, so this crate uses
+//! the spec's documented fallback: the cache is keyed per viewer, and the policy
+//! component is a [`index::PolicyFingerprint::ViewerTtl`] 10-minute time bucket.
+//! A policy change is therefore picked up within [`index::POLICY_TTL_SECS`]; if a
+//! future evaluator gains a stable fingerprint, pass
+//! [`index::PolicyFingerprint::Evaluator`] instead and the key tightens with no
+//! other change.
 
+pub mod cancel;
 pub mod dto;
+pub mod filters;
+pub mod index;
 pub mod routes;
+pub mod seek;
 
 pub use dto::*;
 pub use routes::{sheets_router, SheetsApi, SheetsApiState, SheetsHttpError};
