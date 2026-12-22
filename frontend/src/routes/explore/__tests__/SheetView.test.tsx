@@ -1073,4 +1073,23 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     await waitFor(() => expect(server.puts).toHaveLength(1));
     expect(lastPut().doc.tabs!.map(t => t.name)).toEqual(["Orders", "Orders (2)"]);
   });
+
+  it("Duplicate on a sheet tab saves a new key with the source tab's content ref and leaves the source alone", async () => {
+    const doc = server.workbook.doc;
+    // TODO(B1): generated type. A sheet tab has `content` and no `source`.
+    const plan = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" } as unknown as import("@/api/generated/model").SheetTab;
+    server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!, plan] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const tabs = lastPut().doc.tabs! as unknown as Record<string, unknown>[];
+    expect(tabs.map(t => t.name)).toEqual(["Orders", "Plan", "Plan (2)"]);
+    expect(tabs[1]).toEqual({ key: "t9", name: "Plan", kind: "sheet", content: "c-plan" });
+    expect(tabs[2]).toEqual({ key: expect.any(String), name: "Plan (2)", kind: "sheet", content: "c-plan" });
+    expect(tabs[2]!.key).not.toBe("t9");
+  });
 });

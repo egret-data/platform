@@ -91,6 +91,18 @@ describe("duplicateTab", () => {
     expect(next.active_tab).toBe(copy.key);
   });
 
+  it("a sheet tab's copy carries the source tab's content ref under a new key; no existing tab's content changes", () => {
+    // TODO(B1): generated type. A sheet tab has `content` and no `source`.
+    const sheet = { key: "t2", name: "Plan", kind: "sheet", content: "c-plan" } as unknown as SheetTab;
+    const other = { key: "t3", name: "Notes", kind: "sheet", content: "c-notes" } as unknown as SheetTab;
+    const base = doc(data("t1", "Orders"), sheet, other);
+    const next = duplicateTab(base, "t2");
+    const copy = next.tabs![2] as unknown as Record<string, unknown>;
+    expect(copy).toEqual({ key: expect.any(String), name: "Plan (2)", kind: "sheet", content: "c-plan" });
+    expect(["t1", "t2", "t3"]).not.toContain(copy.key);
+    expect(next.tabs!.filter(t => t.key !== copy.key)).toEqual(base.tabs);
+  });
+
   it("leaves the document alone for an unknown key", () => {
     const base = doc(...TABS);
     expect(duplicateTab(base, "zzz")).toBe(base);

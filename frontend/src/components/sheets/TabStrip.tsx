@@ -30,8 +30,6 @@ const TAB_DRAG_TYPE = "text/x-egret-tab";
 const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Sheet tab" };
 
 
-const SHEET_DUPLICATE_SOON = "Duplicating sheet tabs is coming soon.";
-
 interface TabStripProps {
   // TODO(B1): generated type. `kind` is spec §7.2's "data" | "sheet"; a tab without one is a data tab.
   tabs: readonly { key: string; name: string; kind?: string }[];
@@ -321,8 +319,7 @@ export function TabStrip({
             <ExplainedItem
               icon={<Copy aria-hidden className="mr-2 mt-0.5 h-4 w-4" />}
               label="Duplicate"
-              // TODO(B6): duplicate sheet tabs once B6 settles how the server copies a sheet tab's content.
-              why={tabKind(menuTab) === "sheet" ? SHEET_DUPLICATE_SOON : limitWhy}
+              why={limitWhy}
               onSelect={() => onDuplicate(menuTab.key)}
             />
             <DropdownMenuItem disabled={menuIndex <= 0} onSelect={() => onMove(menuTab.key, menuIndex - 1)}>

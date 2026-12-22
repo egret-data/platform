@@ -141,14 +141,19 @@ test.describe("Tab strip for two kinds, mock API", () => {
     await expect(page.getByRole("menuitem", { name: "Duplicate" })).toHaveAccessibleDescription(why);
   });
 
-  test("Duplicate on a sheet tab is off and says it is coming soon", async ({ page }) => {
-    await openScreen(page, seed());
+  test("Duplicate on a sheet tab saves a copy with the same content ref and a new key", async ({ page }) => {
+    const server = seed();
+    (server.workbook.doc.tabs![2] as unknown as Record<string, unknown>).content = "c-plan";
+    await openScreen(page, server);
     await page.getByRole("tab", { name: "Plan" }).click({ button: "right" });
-    const item = page.getByRole("menuitem", { name: "Duplicate" });
-    await expect(item).toHaveAttribute("aria-disabled", "true");
-    await expect(item).toHaveAccessibleDescription("Duplicating sheet tabs is coming soon.");
     await page.waitForTimeout(300);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/tabstrip-sheet-duplicate-light.png`, clip: { x: 0, y: 0, width: 1440, height: 420 } });
+    await page.getByRole("menuitem", { name: "Duplicate" }).click();
+    await expect(page.getByRole("tab", { name: "Plan (2)" })).toHaveAttribute("aria-selected", "true");
+    await expect.poll(() => server.puts.length, { timeout: 8000 }).toBe(1);
+    const saved = server.puts[0]!.doc.tabs! as unknown as Record<string, unknown>[];
+    expect(saved[3]).toEqual({ key: expect.any(String), name: "Plan (2)", kind: "sheet", content: "c-plan" });
+    expect(saved[3]!.key).not.toBe("t3");
   });
 
   test("a new data tab's typed name is checked as a rename is", async ({ page }) => {

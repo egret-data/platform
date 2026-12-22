@@ -246,17 +246,14 @@ describe("TabStrip", () => {
     expect(screen.getByRole("menuitem", { name: "Move left" })).not.toHaveAttribute("aria-disabled");
   });
 
-  it("Duplicate is off for a sheet tab and says why; a data tab keeps it", async () => {
+  it("Duplicate works on a sheet tab as on a data tab", async () => {
     const { u, onDuplicate } = setup({ tabs: [...tabs, { key: "t3", name: "Plan", kind: "sheet" }] });
     await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
     const item = await screen.findByRole("menuitem", { name: "Duplicate" });
-    expect(item).toHaveAttribute("aria-disabled", "true");
-    expect(item).toHaveAccessibleDescription("Duplicating sheet tabs is coming soon.");
+    expect(item).not.toHaveAttribute("aria-disabled");
+    expect(item).not.toHaveAccessibleDescription();
     await u.click(item);
-    expect(onDuplicate).not.toHaveBeenCalled();
-    await u.keyboard("{Escape}");
-    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
-    expect(await screen.findByRole("menuitem", { name: "Duplicate" })).not.toHaveAttribute("aria-disabled");
+    expect(onDuplicate).toHaveBeenCalledWith("t3");
   });
 
   describe("max_tabs", () => {

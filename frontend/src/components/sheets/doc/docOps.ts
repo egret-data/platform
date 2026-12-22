@@ -246,7 +246,11 @@ export function addTab(doc: WorkbookDoc, tab: SheetTab | NewSheetTab): WorkbookD
   return { ...doc, tabs: [...(doc.tabs ?? []), tab as SheetTab], active_tab: tab.key };
 }
 
-/** A copy of the tab right after it, under a unique name and a new key, made active. */
+/**
+ * A copy of the tab right after it, under a unique name and a new key, made active. A sheet tab's copy keeps the source
+ * tab's `content` ref: the server keeps it when that content is stored for this workbook (B6), so the two share content
+ * until one is edited. No existing tab's `content` is touched.
+ */
 export function duplicateTab(doc: WorkbookDoc, key: string): WorkbookDoc {
   const tabs = doc.tabs ?? [];
   const at = tabs.findIndex(t => t.key === key);
