@@ -32,6 +32,7 @@ import {
 } from "@/components/sheets/doc/docOps";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
+import type { CopyOutcome } from "@/components/sheets/grid/clipboard/copySelection";
 import { SheetGrid, type SheetGridHandle } from "@/components/sheets/grid/SheetGrid";
 import { ServerWindowSource } from "@/components/sheets/grid/source/ServerWindowSource";
 import { useTheme } from "@/components/theme-provider";
@@ -222,7 +223,30 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // Selection, jumps and edge errors belong to the session they were made in, like a load error.
   const [picked, setPicked] = useState<{ source: ServerWindowSource; selection: GridSelection } | null>(null);
   const gridSelection = picked?.source === source ? picked.selection : NO_SELECTION;
-  const setGridSelection = useCallback((selection: GridSelection) => setPicked({ source, selection }), [source]);
+  // A refused or failed copy is said under the toolbar until the selection changes.
+  const [copyNotice, setCopyNotice] = useState<{ source: ServerWindowSource; text: string } | null>(null);
+  const copyText = copyNotice?.source === source ? copyNotice.text : null;
+  const onCopy = useCallback(
+    (outcome: CopyOutcome) => {
+      if (outcome.kind === "too_large") {
+        const cells = outcome.cells.toLocaleString("en-US");
+        const max = outcome.max.toLocaleString("en-US");
+        setCopyNotice({ source, text: `This selection has ${cells} cells. Copy takes up to ${max}: select fewer cells.` });
+      } else if (outcome.kind === "failed") {
+        setCopyNotice({ source, text: errorText(outcome.error, "Failed to copy the selection.") });
+      } else {
+        setCopyNotice(null);
+      }
+    },
+    [source],
+  );
+  const setGridSelection = useCallback(
+    (selection: GridSelection) => {
+      setPicked({ source, selection });
+      setCopyNotice(null);
+    },
+    [source],
+  );
   const visibleIds = useMemo(() => visible.map(c => c.id), [visible]);
   const sheetSelection = useMemo(() => selectionFromGrid(gridSelection, visibleIds), [gridSelection, visibleIds]);
   const summarize = useMemo(() => source.summary.bind(source), [source]);
@@ -236,6 +260,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const landOn = useCallback(
     (col: number, row: number) => {
       setPicked({ source, selection: cellSelection(col, row) });
+      setCopyNotice(null);
       setJump(j => ({ row, col, seq: (j?.seq ?? 0) + 1 }));
     },
     [source],
@@ -416,6 +441,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                     : errorText(edgeError, "Failed to find the edge of the data.")}
                 </p>
               )}
+              {copyText !== null && (
+                <p role="alert" className="border-b px-3 py-1 text-sm text-destructive">
+                  {copyText}
+                </p>
+              )}
               <div className="min-h-0 flex-1">
                 <SheetGrid
                   handleRef={gridHandle}
@@ -438,6 +468,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                   onEdgeKey={onEdgeKey}
                   onGoToRowKey={() => setGoToOpen(true)}
                   jump={jump}
+                  onCopy={onCopy}
                 />
               </div>
               <StatusBar selection={sheetSelection} rowCount={rowCount} summarize={summarize} onGoToRow={() => setGoToOpen(true)} />

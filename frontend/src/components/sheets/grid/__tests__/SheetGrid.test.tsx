@@ -237,6 +237,90 @@ describe("SheetGrid: go to row and Ctrl+Arrow", () => {
     expect(onSelectionChange.mock.calls[0]![0].current.range).toEqual({ x: 1, y: 0, width: 1, height: 1_000_000 });
   });
 
+  /** A copy event as the browser fires it on Ctrl+C, at the focused element, with a clipboard to write into. */
+  function copyEvent() {
+    const setData = vi.fn();
+    const event = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { setData } });
+    (document.activeElement ?? document.body).dispatchEvent(event);
+    return { event, setData };
+  }
+
+  async function focusGrid(handle: React.RefObject<SheetGridHandle | null>) {
+    await vi.waitFor(() => {
+      handle.current?.focus();
+      expect(document.activeElement?.closest("[data-name='sheet-grid']")).not.toBeNull();
+    });
+  }
+
+  it("Ctrl+C on a million-row selection refuses at once with the cap, without reading the cells", async () => {
+    const server = new FakeSheetsServer();
+    server.total = 1_000_000;
+    const onCopy = vi.fn();
+    const handle = createRef<SheetGridHandle>();
+    const utils = mount(server, { selection: { ...at(1, 0), current: { cell: [1, 0], range: { x: 1, y: 0, width: 2, height: 1_000_000 }, rangeStack: [] } }, onSelectionChange: () => {}, onCopy, handleRef: handle });
+    await vi.waitFor(() => expect(utils.source.rowCount()).toBe(1_000_000));
+    await focusGrid(handle);
+    const peek = vi.spyOn(utils.source, "peek");
+    const windowsBefore = server.windows.length;
+
+    const started = performance.now();
+    const { event, setData } = copyEvent();
+    const elapsed = performance.now() - started;
+
+    expect(onCopy).toHaveBeenCalledWith({ kind: "too_large", cells: 2_000_000, max: 100_000 });
+    expect(event.defaultPrevented).toBe(true);
+    expect(setData).not.toHaveBeenCalled();
+    expect(peek).not.toHaveBeenCalled();
+    expect(server.windows.length).toBe(windowsBefore);
+    expect(elapsed).toBeLessThan(200);
+  });
+
+  it("Ctrl+C on loaded cells writes TSV and Excel HTML straight into the clipboard", async () => {
+    const onCopy = vi.fn();
+    const handle = createRef<SheetGridHandle>();
+    const { server, source } = await ready({ selection: { ...at(0, 0), current: { cell: [0, 0], range: { x: 0, y: 0, width: 2, height: 2 }, rangeStack: [] } }, onSelectionChange: () => {}, onCopy, handleRef: handle });
+    await vi.waitFor(() => expect(source.peek(1, 1)).toBeDefined());
+    await focusGrid(handle);
+
+    const { event, setData } = copyEvent();
+
+    expect(event.defaultPrevented).toBe(true);
+    const text = setData.mock.calls.find(([type]) => type === "text/plain")?.[1];
+    const expected = [0, 1].map(row => [server.cellAt(row, 0), server.cellAt(row, 1)].map(c => ("v" in c ? String(c.v) : "")).join("\t")).join("\r\n");
+    expect(text).toBe(expected);
+    expect(setData).toHaveBeenCalledWith("text/html", expect.stringContaining("<table"));
+    expect(onCopy).toHaveBeenCalledWith({ kind: "copied", cells: 4 });
+  });
+
+  it("Ctrl+C on rows not loaded yet fetches them, then writes through the async clipboard", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const onCopy = vi.fn();
+    const handle = createRef<SheetGridHandle>();
+    const { server, source } = await ready({ selection: { ...at(0, 900), current: { cell: [0, 900], range: { x: 0, y: 900, width: 1, height: 3 }, rangeStack: [] } }, onSelectionChange: () => {}, onCopy, handleRef: handle });
+    await focusGrid(handle);
+    expect(source.peek(900, 0)).toBeUndefined();
+
+    const { event } = copyEvent();
+
+    expect(event.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(onCopy).toHaveBeenCalledWith({ kind: "copied", cells: 3 }));
+    expect(writeText).toHaveBeenCalledWith([900, 901, 902].map(row => String((server.cellAt(row, 0) as { v: string }).v)).join("\r\n"));
+  });
+
+  it("Ctrl+C with focus outside the grid leaves the page's copy alone", async () => {
+    const onCopy = vi.fn();
+    await ready({ selection: at(0, 0), onSelectionChange: () => {}, onCopy });
+    screen.getByRole("button", { name: "outside" }).focus();
+
+    const { event, setData } = copyEvent();
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(setData).not.toHaveBeenCalled();
+    expect(onCopy).not.toHaveBeenCalled();
+  });
+
   it("Ctrl+G opens Go to row", async () => {
     const onGoToRowKey = vi.fn();
     const { canvas } = await ready({ selection: at(0, 0), onSelectionChange: () => {}, onGoToRowKey });

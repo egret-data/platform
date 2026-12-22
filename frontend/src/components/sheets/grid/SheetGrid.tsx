@@ -13,6 +13,7 @@ import type { FilterSpec, SortSpec } from "@/api/generated/model";
 import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
 import { cellDisplayText, toGridCell } from "./cellMapping";
+import { copyPayload, loadCopyGrid, peekCopyGrid, planCopy, COPY_MAX_CELLS, type CopyOutcome } from "./clipboard/copySelection";
 import { ROW_GUTTER_WIDTH, rowGutterOptions } from "./RowGutter";
 import type { CellSource } from "./source/CellSource";
 import { drawTypeIcon, TYPE_ICON_WIDTH } from "./typeIcons";
@@ -28,6 +29,9 @@ import {
 
 /** Rows asked for beyond the visible window, so a short scroll lands on cached data. */
 const PREFETCH_ROWS = 60;
+
+/** The grid's copy is ours (capped, `copySelection`); Glide's reads every selected cell first. */
+const KEYBINDINGS = { copy: false } as const;
 
 export interface SheetGridProps {
   source: CellSource;
@@ -52,6 +56,8 @@ export interface SheetGridProps {
   jump?: { row: number; col: number; seq: number } | null;
   /** Lets a menu or dialog that closed hand focus back to the grid's active cell. */
   handleRef?: Ref<SheetGridHandle>;
+  /** What a Ctrl+C on the grid did: copied, refused over `copy_max_cells`, or failed. */
+  onCopy?: (outcome: CopyOutcome) => void;
 }
 
 export interface SheetGridHandle {
@@ -104,6 +110,7 @@ export function SheetGrid({
   onGoToRowKey,
   jump,
   handleRef,
+  onCopy,
 }: SheetGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   useImperativeHandle(handleRef, () => ({ focus: () => gridRef.current?.focus() }), []);
@@ -118,6 +125,59 @@ export function SheetGrid({
   // Widths fitted to the first rows for columns the document has no width for; never written to the document.
   const [fitted, setFitted] = useState<Record<string, number>>({});
   const draggingRef = useRef(false);
+
+  // The selection Ctrl+C copies: the controlled one, or the grid's own when the screen does not hold it.
+  const [ownSelection, setOwnSelection] = useState<GridSelection | undefined>(undefined);
+  const copySource = selection ?? ownSelection;
+  const onGridSelectionChange = useCallback(
+    (next: GridSelection) => {
+      if (selection === undefined) setOwnSelection(next);
+      onSelectionChange?.(next);
+    },
+    [onSelectionChange, selection],
+  );
+
+  // Ctrl+C on the grid: count first and refuse over the cap at once; cached rows go straight into the event's
+  // clipboard, anything else is fetched a window at a time and written through the async clipboard.
+  useEffect(() => {
+    const handler = (event: ClipboardEvent) => {
+      const frame = frameRef.current;
+      if (frame === null || !frame.contains(document.activeElement)) return;
+      const current = copySource;
+      if (current === undefined) return;
+      const plan = planCopy(current, columns.length, source.rowCount() ?? 0);
+      if (plan === null || plan.cells === 0) return;
+      event.preventDefault();
+      if (plan.cells > COPY_MAX_CELLS) {
+        onCopy?.({ kind: "too_large", cells: plan.cells, max: COPY_MAX_CELLS });
+        return;
+      }
+      const cached = peekCopyGrid(plan, source, columns);
+      if (cached !== null && event.clipboardData != null) {
+        const payload = copyPayload(cached);
+        event.clipboardData.setData("text/plain", payload.text);
+        event.clipboardData.setData("text/html", payload.html);
+        onCopy?.({ kind: "copied", cells: plan.cells });
+        return;
+      }
+      void (async () => {
+        const payload = copyPayload(cached ?? (await loadCopyGrid(plan, source, columns)));
+        if (typeof ClipboardItem !== "undefined" && typeof navigator.clipboard.write === "function") {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              "text/plain": new Blob([payload.text], { type: "text/plain" }),
+              "text/html": new Blob([payload.html], { type: "text/html" }),
+            }),
+          ]);
+        } else {
+          await navigator.clipboard.writeText(payload.text);
+        }
+        onCopy?.({ kind: "copied", cells: plan.cells });
+      })().catch((error: unknown) => onCopy?.({ kind: "failed", error }));
+    };
+    window.addEventListener("copy", handler);
+    return () => window.removeEventListener("copy", handler);
+  }, [columns, copySource, onCopy, source]);
 
   const tokens = useSheetTokens(mode);
   const theme = useMemo(() => sheetTheme(mode, tokens), [mode, tokens]);
@@ -397,7 +457,8 @@ export function SheetGrid({
           // one push(), which overflows the call stack past ~120k rows and drops the selection change (F5 risk #2).
           spanRangeBehavior="allowPartial"
           gridSelection={selection}
-          onGridSelectionChange={onSelectionChange}
+          onGridSelectionChange={onGridSelectionChange}
+          keybindings={KEYBINDINGS}
           onKeyDown={onKeyDown}
           onVisibleRegionChanged={onVisibleRegionChanged}
           onColumnResizeStart={() => {

@@ -467,9 +467,9 @@ describe("workbook screen: status bar, go to row, Ctrl+Arrow", () => {
     delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
   });
 
-  async function ready() {
+  async function ready(rows = "1,000") {
     renderScreen();
-    await screen.findByText("1,000 rows");
+    await screen.findByText(`${rows} rows`);
     await waitFor(() => expect(canvas()).not.toBeNull());
   }
 
@@ -524,6 +524,30 @@ describe("workbook screen: status bar, go to row, Ctrl+Arrow", () => {
 
     expect(await screen.findByText("Jumping to the edge of the data works on Trino sources only.")).toBeInTheDocument();
     expect(canvas()).not.toBeNull();
+  });
+
+  it("Ctrl+C on a million-row selection says the copy limit at once and a new selection clears it", async () => {
+    server.total = 1_000_000;
+    const u = user();
+    await ready("1,000,000");
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "1{Enter}");
+    act(() => {
+      canvas().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, shiftKey: true, bubbles: true }));
+    });
+    await waitFor(() => expect(document.activeElement?.closest("[data-name='sheet-grid']")).not.toBeNull());
+
+    const copy = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(copy, "clipboardData", { value: { setData: vi.fn() } });
+    act(() => {
+      document.activeElement!.dispatchEvent(copy);
+    });
+
+    expect(copy.defaultPrevented).toBe(true);
+    expect(await screen.findByText("This selection has 1,000,000 cells. Copy takes up to 100,000: select fewer cells.")).toBeInTheDocument();
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "2{Enter}");
+    await waitFor(() => expect(screen.queryByText(/Copy takes up to/)).toBeNull());
   });
 
   it("Ctrl+Down re-opens an expired session once and still lands", async () => {

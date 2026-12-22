@@ -166,6 +166,38 @@ test.describe("Sheets F6 polish, mock API", () => {
     }
   }
 
+  test("Ctrl+C on a million-row column says the copy limit at once and the tab stays responsive; a small range copies", async ({ browser }) => {
+    const server = seed();
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, permissions: ["clipboard-read", "clipboard-write"] });
+    const page = await context.newPage();
+    await mockApi(page, server);
+    const grid = await openWorkbook(page);
+    const box = (await grid.boundingBox())!;
+
+    // The second column from row 1 to the last row: one column × 1,000,000 rows.
+    await page.mouse.click(box.x + 56 + 140 + 60, box.y + 60);
+    await page.keyboard.press("Control+Shift+ArrowDown");
+    const started = Date.now();
+    await page.keyboard.press("Control+c");
+    await expect(page.getByText("This selection has 1,000,000 cells. Copy takes up to 100,000: select fewer cells.")).toBeVisible({ timeout: 2_000 });
+    // The main thread answers straight away: no million-cell read is running.
+    expect(await page.evaluate(() => 1 + 1)).toBe(2);
+    expect(Date.now() - started).toBeLessThan(2_000);
+
+    // Rows 3–4 of the first column (a click on another cell than the active one): a new selection clears the
+    // message, which moves the grid up, and the copy is TSV.
+    await page.mouse.click(box.x + 56 + 60, box.y + 60 + 21 * 4);
+    await expect(page.getByText(/Copy takes up to/)).toHaveCount(0);
+    const moved = (await grid.boundingBox())!;
+    await page.mouse.click(moved.x + 56 + 60, moved.y + 60 + 21 * 2);
+    await page.keyboard.press("Shift+ArrowDown");
+    await expect(page.locator('[data-name="sheet-status-bar"]')).toContainText(/Count\s*2/);
+    await page.keyboard.press("Control+c");
+    const expected = [2, 3].map((row) => (server.cellAt(row, 0) as { v: string }).v).join("\r\n");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+    await context.close();
+  });
+
   for (const theme of THEMES) {
     test(`${theme}: a long free-text column is fitted to the widest of several rows, measured on a separate canvas`, async ({ browser }) => {
       const server = seed();
