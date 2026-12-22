@@ -6,8 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { SheetColumnMeta } from './sheetColumnMeta';
+import type { SheetSnapshot } from './sheetSnapshot';
+import type { TabKind } from './tabKind';
 
 export interface OpenTabResponse {
+  /** Which kind of tab was opened; a sheet tab has no columns and carries `sheet`. */
+  kind: TabKind;
   /**
      * Opaque HMAC-signed session token; null for live (unpinned) views and SQL sources.
      * @nullable
@@ -17,4 +21,5 @@ export interface OpenTabResponse {
   data_as_of: string;
   /** Whether the tab's Iceberg tables are pinned to the session's snapshot ids. */
   pinned: boolean;
+  sheet?: null | SheetSnapshot;
 }

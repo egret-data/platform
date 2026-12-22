@@ -30,9 +30,15 @@ tokio.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 tracing.workspace = true
+# Sheet-tab evaluation (S2 spec §4.4); same pin as egret-sheets-formula.
+ironcalc_base = "0.9.1"
 
 [dev-dependencies]
 egret-test-db.workspace = true
+# `mask_flags.rs` writes a real mask rule through the perm router.
+egret-policy.workspace = true
+egret-perm.workspace = true
 egret-events.workspace = true
 tower.workspace = true
+rand.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }

@@ -1,13 +1,15 @@
 //! Wire types for the Egret Sheets API (spec docs/en/specs/2026-12-22-r5-sheets-s1-design.md
-//! §5–§6).
+//! §5–§6, extended by the S2 spec 2026-12-22-r5-sheets-s2-design.md §5, §5.1, §6.3, §7.2).
 //!
 //! `ColumnMeta` and `FilterOp` already exist as component schemas in the merged document
 //! (`egret-core`'s `{name,type}` column metadata and `egret-bi`'s chart filter ops). utoipa's
 //! merge keeps the first schema with a given name, so the sheets shapes carry the spec's
 //! Rust names but are emitted as `SheetColumnMeta` and `SheetFilterOp`.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -178,7 +180,18 @@ pub struct SheetTab {
     pub key: String,
     pub name: String,
     pub kind: TabKind,
-    pub source: TabSource,
+    /// Where a data tab's rows come from; required iff `kind = data`, absent on sheet tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TabSource>,
+    /// Calculated columns of a data tab (≤ 50); never on sheet tabs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calculated: Vec<CalcColumn>,
+    /// Content ref of a sheet tab (`sha256:…`), set by the server. On save, an existing sheet
+    /// tab keeps its stored content whatever the client sends. A new sheet tab keeps the sent
+    /// ref only when it names content already stored for this workbook (duplicating a tab:
+    /// send the source tab's `content`); any other value, or none, gives an empty sheet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
     #[serde(default)]
     pub columns: Vec<TabColumn>,
     /// Display order; missing source columns are appended.
@@ -195,7 +208,19 @@ pub struct SheetTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TabKind {
+    /// Rows from a source (table, dataset, saved query or SQL).
     Data,
+    /// A free grid of typed cells evaluated by IronCalc.
+    Sheet,
+}
+
+/// One calculated column of a data tab (S2 spec §5). `id` matches `c_[a-z0-9_]{1,30}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalcColumn {
+    pub id: String,
+    pub name: String,
+    /// Excel-style formula, starting with `=`.
+    pub formula: String,
 }
 
 /// Where a tab's rows come from.
@@ -309,6 +334,8 @@ pub enum FilterOp {
     IsNull,
     NotNull,
     Between,
+    /// The cell holds an error value (calculated columns; source cells never do).
+    IsError,
 }
 
 // ── Tab opening and metadata ────────────────────────────────────────────────
@@ -346,16 +373,39 @@ pub struct ColumnMeta {
     /// a catalog no profile serves, an undecidable or split policy answer).
     #[schema(required = true)]
     pub masked: Option<bool>,
+    /// A calculated column (S2 spec §5).
+    #[serde(default)]
+    pub calc: bool,
+    /// The formula of a calculated column; `null` for a source column.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub formula: Option<String>,
+    /// Why a calculated column cannot be computed; `null` when it can.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub error: Option<ColumnError>,
+}
+
+/// A calculated column that cannot be computed: a fixed `code` and a sentence for the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ColumnError {
+    pub code: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct OpenTabResponse {
+    /// Which kind of tab was opened; a sheet tab has no columns and carries `sheet`.
+    pub kind: TabKind,
     /// Opaque HMAC-signed session token; null for live (unpinned) views and SQL sources.
     pub session: Option<String>,
     pub columns: Vec<ColumnMeta>,
     pub data_as_of: DateTime<Utc>,
     /// Whether the tab's Iceberg tables are pinned to the session's snapshot ids.
     pub pinned: bool,
+    /// The grid of a sheet tab; absent for data tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<SheetSnapshot>,
 }
 
 // ── Window (S0 §4.1 contract) ───────────────────────────────────────────────
@@ -417,9 +467,13 @@ pub enum Cell {
     /// Empty / SQL NULL.
     #[serde(rename = "null")]
     Null,
-    /// Error code, e.g. `#DIV/0!`.
+    /// Error code, e.g. `#DIV/0!`, with an optional sentence explaining it (`m`).
     #[serde(rename = "e")]
-    E { v: String },
+    E {
+        v: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        m: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -521,4 +575,534 @@ pub struct EdgeRequest {
 pub struct EdgeResponse {
     #[schema(minimum = 0)]
     pub row: u64,
+}
+
+// ── S2: functions and formula check (spec §7.2) ─────────────────────────────
+
+/// Function category in the published list (spec §8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FunctionCategory {
+    Math,
+    Logic,
+    Text,
+    Date,
+    Lookup,
+    Aggregate,
+    Info,
+}
+
+/// Where a function may be used: compiled to SQL on a data tab or evaluated on a sheet tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FormulaPath {
+    Data,
+    Sheet,
+}
+
+/// One argument of a published function.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct FunctionArg {
+    pub name: String,
+    pub summary: String,
+    pub optional: bool,
+    /// The argument may repeat (`criteria_range2, criteria2, …`).
+    pub repeat: bool,
+}
+
+/// One published function (spec §7.2, §8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct FunctionDoc {
+    pub name: String,
+    pub category: FunctionCategory,
+    /// e.g. `SUMIFS(sum_range, criteria_range1, criteria1, …)`.
+    pub syntax: String,
+    pub summary: String,
+    pub args: Vec<FunctionArg>,
+    pub paths: Vec<FormulaPath>,
+    #[schema(required = true)]
+    pub notes: Option<String>,
+    /// Anchor of the function's entry in the user docs.
+    pub docs_anchor: String,
+}
+
+/// `GET /functions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct FunctionList {
+    pub items: Vec<FunctionDoc>,
+}
+
+/// A zero-based cell address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CellAddr {
+    #[schema(minimum = 0)]
+    pub r: u32,
+    #[schema(minimum = 0)]
+    pub c: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct FormulaCheckRequest {
+    /// Tab key the formula belongs to.
+    pub tab: String,
+    pub formula: String,
+    /// The cell being edited on a sheet tab; `null` for a calculated column.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub at: Option<CellAddr>,
+}
+
+/// What a formula computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FormulaKind {
+    Row,
+    Aggregate,
+    Lookup,
+    Cell,
+}
+
+/// What a reference in a formula points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RefTarget {
+    Column,
+    Cell,
+    Range,
+    TabColumn,
+}
+
+/// One reference found in a formula; `start`/`end` are character offsets into it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct FormulaRef {
+    pub text: String,
+    #[schema(minimum = 0)]
+    pub start: u32,
+    #[schema(minimum = 0)]
+    pub end: u32,
+    pub target: RefTarget,
+    /// The tab a `Tab[Col]` reference names; `null` otherwise.
+    #[schema(required = true)]
+    pub tab: Option<String>,
+}
+
+/// Why a formula does not check, with the span it is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct FormulaError {
+    pub code: String,
+    pub message: String,
+    #[schema(minimum = 0)]
+    pub start: u32,
+    #[schema(minimum = 0)]
+    pub end: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct FormulaCheckResponse {
+    pub ok: bool,
+    #[schema(required = true)]
+    pub kind: Option<FormulaKind>,
+    #[serde(rename = "type")]
+    #[schema(rename = "type", required = true)]
+    pub ty: Option<ColumnType>,
+    pub refs: Vec<FormulaRef>,
+    #[schema(required = true)]
+    pub error: Option<FormulaError>,
+}
+
+// ── S2: sheet tabs (spec §5.1, §6.3, §7.2) ──────────────────────────────────
+
+/// Largest number of ops one `POST …/cells` may carry (spec §7.2).
+pub const MAX_OPS_PER_REQUEST: usize = 500;
+
+/// Zero-based inclusive cell range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CellRange {
+    #[schema(minimum = 0)]
+    pub r0: u32,
+    #[schema(minimum = 0)]
+    pub c0: u32,
+    #[schema(minimum = 0)]
+    pub r1: u32,
+    #[schema(minimum = 0)]
+    pub c1: u32,
+}
+
+/// Horizontal alignment of a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// One deduplicated cell style; cells refer to it by `id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CellStyle {
+    #[schema(minimum = 0)]
+    pub id: u32,
+    #[schema(required = true)]
+    pub num_fmt: Option<String>,
+    pub b: bool,
+    pub i: bool,
+    pub u: bool,
+    #[schema(required = true)]
+    pub h: Option<HAlign>,
+}
+
+/// One computed cell of a sheet tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SheetCell {
+    /// The tab the cell is on, set only when it differs from the tab in the request path
+    /// (an op's `changed` list includes dependents on other sheet tabs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+    #[schema(minimum = 0)]
+    pub r: u32,
+    #[schema(minimum = 0)]
+    pub c: u32,
+    /// What the user typed (`=…` for a formula); `null` for an empty styled cell.
+    #[schema(required = true)]
+    pub i: Option<String>,
+    /// The computed value.
+    pub v: Cell,
+    /// The value formatted with the cell's number format; `null` when it is the plain value.
+    #[schema(required = true)]
+    pub f: Option<String>,
+    /// Style id (`CellStyle.id`).
+    #[schema(minimum = 0)]
+    pub s: u32,
+}
+
+/// Frozen panes of a sheet tab.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SheetFrozen {
+    #[schema(minimum = 0)]
+    pub rows: u32,
+    #[schema(minimum = 0)]
+    pub columns: u32,
+}
+
+/// A sheet tab as opened by one viewer (values computed for them).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SheetSnapshot {
+    #[schema(minimum = 0)]
+    pub rows: u32,
+    #[schema(minimum = 0)]
+    pub cols: u32,
+    pub cells: Vec<SheetCell>,
+    pub styles: Vec<CellStyle>,
+    /// Column index (as a string) → width in px; 0 hides.
+    pub col_widths: BTreeMap<String, u32>,
+    /// Row index (as a string) → height in px; 0 hides.
+    pub row_heights: BTreeMap<String, u32>,
+    pub frozen: SheetFrozen,
+    /// More cells exist than the snapshot carries; read the rest by range.
+    pub truncated: bool,
+}
+
+/// Source of an internal paste or move.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CellSource {
+    pub tab: String,
+    pub range: CellRange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyMode {
+    All,
+    Values,
+    Formulas,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClearWhat {
+    Contents,
+    Formats,
+    All,
+}
+
+/// Deserialise a present field as `Some(value)`, so `null` becomes `Some(None)` and an absent
+/// field (via `#[serde(default)]`) stays `None`.
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// A style patch: an absent field keeps its value, `null` resets it, a value sets it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct StylePatch {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>)]
+    pub num_fmt: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<bool>)]
+    pub b: Option<Option<bool>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<bool>)]
+    pub i: Option<Option<bool>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<bool>)]
+    pub u: Option<Option<bool>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<HAlign>)]
+    pub h: Option<Option<HAlign>>,
+}
+
+/// One edit of a sheet tab (spec §6.3). Every op may name another `tab`; the default is the
+/// path's tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum CellOp {
+    /// Type into one cell (`input: ""` clears contents, keeps style).
+    Set {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[schema(minimum = 0)]
+        r: u32,
+        #[schema(minimum = 0)]
+        c: u32,
+        input: String,
+    },
+    /// Paste literal inputs as given (external or values-only paste). `from_data_tab` names
+    /// the data tab the values were copied from (audited as `sheet.paste`, decision O2).
+    SetRange {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[schema(minimum = 0)]
+        r: u32,
+        #[schema(minimum = 0)]
+        c: u32,
+        inputs: Vec<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_data_tab: Option<String>,
+    },
+    /// Ctrl+Enter: the same input into every cell, relative refs adjusted from the top-left.
+    SetAll {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        range: CellRange,
+        input: String,
+    },
+    /// Internal paste; refs shifted; a `dst` larger than `src` repeats it.
+    Copy {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        src: CellSource,
+        dst: CellRange,
+        mode: CopyMode,
+    },
+    /// Cut + paste; dependents rewritten to the new place.
+    Move {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        src: CellSource,
+        dst: CellAddr,
+    },
+    /// Fill handle / Ctrl+D / Ctrl+R.
+    Fill {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        src: CellRange,
+        dst: CellRange,
+        series: bool,
+    },
+    /// Delete / Clear formats / Clear all.
+    Clear {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        range: CellRange,
+        what: ClearWhat,
+    },
+    /// Patch the style of every cell in `range`.
+    Format {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        range: CellRange,
+        style: StylePatch,
+    },
+    InsertRows {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[schema(minimum = 0)]
+        at: u32,
+        #[schema(minimum = 1)]
+        count: u32,
+    },
+    /// Refs into deleted rows become `#REF!`.
+    DeleteRows {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[schema(minimum = 0)]
+        at: u32,
+        #[schema(minimum = 1)]
+        count: u32,
+    },
+    InsertCols {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[schema(minimum = 0)]
+        at: u32,
+        #[schema(minimum = 1)]
+        count: u32,
+    },
+    /// Refs into deleted columns become `#REF!`.
+    DeleteCols {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[schema(minimum = 0)]
+        at: u32,
+        #[schema(minimum = 1)]
+        count: u32,
+    },
+    /// Column widths / row heights in px keyed by index; 0 hides.
+    Resize {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cols: Option<BTreeMap<String, u32>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<BTreeMap<String, u32>>,
+    },
+    /// Freeze panes.
+    Freeze {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[schema(minimum = 0)]
+        rows: u32,
+        #[schema(minimum = 0)]
+        columns: u32,
+    },
+}
+
+/// The `op` tags of [`CellOp`], in spec §6.3 order.
+pub const CELL_OP_TAGS: &[&str] = &[
+    "set",
+    "set_range",
+    "set_all",
+    "copy",
+    "move",
+    "fill",
+    "clear",
+    "format",
+    "insert_rows",
+    "delete_rows",
+    "insert_cols",
+    "delete_cols",
+    "resize",
+    "freeze",
+];
+
+/// `POST …/tabs/{tab}/cells` (≤ 500 ops).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ApplyOpsRequest {
+    #[serde(default)]
+    pub session: Option<String>,
+    #[schema(max_items = 500)]
+    pub ops: Vec<CellOp>,
+}
+
+impl ApplyOpsRequest {
+    /// Parse a raw body: an unknown or missing `op` is reported as `ops[i].op`, any other shape
+    /// error with its field path, then [`Self::validate`].
+    pub fn parse(value: serde_json::Value) -> Result<Self, ValidationError> {
+        if let Some(ops) = value.get("ops").and_then(serde_json::Value::as_array) {
+            for (i, op) in ops.iter().enumerate() {
+                let field = format!("ops[{i}].op");
+                match op.get("op").and_then(serde_json::Value::as_str) {
+                    Some(tag) if CELL_OP_TAGS.contains(&tag) => {}
+                    Some(tag) => {
+                        return Err(ValidationError::new(field, format!("unknown op `{tag}`")))
+                    }
+                    None => return Err(ValidationError::new(field, "missing op")),
+                }
+            }
+        }
+        let req: Self = serde_path_to_error::deserialize(value).map_err(|e| {
+            let path = e.path().to_string();
+            let field = if path == "." {
+                "body".to_string()
+            } else {
+                path
+            };
+            ValidationError::new(field, e.inner().to_string())
+        })?;
+        req.validate()?;
+        Ok(req)
+    }
+
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.ops.is_empty() {
+            return Err(ValidationError::new("ops", "at least one op is required"));
+        }
+        if self.ops.len() > MAX_OPS_PER_REQUEST {
+            return Err(ValidationError::new(
+                "ops",
+                format!(
+                    "at most {MAX_OPS_PER_REQUEST} ops per request (got {})",
+                    self.ops.len()
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ApplyOpsResponse {
+    /// New workbook rev (the next `If-Match`).
+    pub rev: i64,
+    /// History version the edit landed in.
+    pub version: i64,
+    /// Cells whose value or format changed, across sheet tabs; empty when `reload`.
+    pub changed: Vec<SheetCell>,
+    /// Styles referenced by `changed` that the client may not have yet.
+    pub styles: Vec<CellStyle>,
+    /// Ops that restore the previous state exactly (undo).
+    pub inverse: Vec<CellOp>,
+    #[schema(minimum = 0)]
+    pub rows: u32,
+    #[schema(minimum = 0)]
+    pub cols: u32,
+    /// More than 20,000 cells changed: re-open the tab instead of patching.
+    pub reload: bool,
+}
+
+/// `POST …/tabs/{tab}/cells/read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ReadCellsRequest {
+    #[serde(default)]
+    pub session: Option<String>,
+    pub range: CellRange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ReadCellsResponse {
+    pub cells: Vec<SheetCell>,
 }

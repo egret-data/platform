@@ -224,18 +224,18 @@ export default function DatasetDetail() {
                   reading who vouched for the data is not a stewardship act. */}
               <OpenInSheetsButton source={{ type: "dataset", dataset_id: ds.id }} name={ds.name} size="default" />
               {canCertify && (
-                <Button variant="outline" size="icon" title={ds.certified ? "Certification" : "Certify dataset"} onClick={openCertify}>
+                <Button variant="outline" size="icon" title={ds.certified ? "Certification" : "Certify dataset"} aria-label={ds.certified ? "Certification" : "Certify dataset"} onClick={openCertify}>
                   <BadgeCheck className={`h-4 w-4 ${ds.certified ? "text-primary" : ""}`} />
                 </Button>
               )}
               {canManageDataset && (
                 <>
-                  <Button variant="outline" size="icon" title="Edit" onClick={startEdit}><Pencil className="h-4 w-4" /></Button>
-                  <Button variant="outline" size="icon" title="Refresh columns" disabled={refresh.isPending}
+                  <Button variant="outline" size="icon" title="Edit" aria-label="Edit" onClick={startEdit}><Pencil className="h-4 w-4" /></Button>
+                  <Button variant="outline" size="icon" title="Refresh columns" aria-label="Refresh columns" disabled={refresh.isPending}
                     onClick={() => refresh.mutateAsync().then((r) => toast.success(refreshSummary(r))).catch((e) => toast.error(errorText(e)))}>
                     <RefreshCw className={`h-4 w-4 ${refresh.isPending ? "animate-spin" : ""}`} />
                   </Button>
-                  <Button variant="outline" size="icon" title="Delete" className="text-destructive hover:text-destructive" onClick={() => setConfirmDelete(true)}>
+                  <Button variant="outline" size="icon" title="Delete" aria-label="Delete" className="text-destructive hover:text-destructive" onClick={() => setConfirmDelete(true)}>
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 </>

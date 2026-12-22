@@ -27,4 +27,5 @@ export const SheetFilterOp = {
   is_null: 'is_null',
   not_null: 'not_null',
   between: 'between',
+  is_error: 'is_error',
 } as const;
