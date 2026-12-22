@@ -15,11 +15,15 @@
 //! other change.
 
 pub mod cancel;
+pub mod count;
 pub mod dto;
+pub mod edge;
 pub mod filters;
 pub mod index;
+pub mod resolved;
 pub mod routes;
 pub mod seek;
+pub mod summary;
 
 pub use dto::*;
 pub use routes::{sheets_router, SheetsApi, SheetsApiState, SheetsHttpError};

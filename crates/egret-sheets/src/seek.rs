@@ -190,7 +190,7 @@ fn render_literal(literal: &Literal) -> String {
     }
 }
 
-fn order_by_clause(keys: &[SortKey]) -> String {
+pub(crate) fn order_by_clause(keys: &[SortKey]) -> String {
     keys.iter()
         .map(|key| {
             let direction = if key.desc { "DESC" } else { "ASC" };
