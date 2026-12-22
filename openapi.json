@@ -23354,6 +23354,24 @@
               }
             }
           },
+          "202": {
+            "description": "Index is being built; retry after Retry-After",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Seconds until the next poll"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WindowBuilding"
+                }
+              }
+            }
+          },
           "400": {
             "description": "Invalid request or session",
             "content": {
@@ -23713,6 +23731,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SummaryResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Index is being built; retry after Retry-After",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Seconds until the next poll"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WindowBuilding"
                 }
               }
             }

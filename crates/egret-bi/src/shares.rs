@@ -28,6 +28,7 @@ fn object_table(kind: &str) -> Option<&'static str> {
         "folder" => Some("analytics.folders"),
         "saved_query" => Some("analytics.saved_queries"),
         "app" => Some("analytics.apps"),
+        "sheet" => Some("sheets.workbooks"),
         "workflow" => Some("workflow.flows"),
         "alert" => Some("automation.schedules"),
         _ => None,
@@ -51,6 +52,7 @@ fn manage_action(kind: &str) -> Option<&'static str> {
         "dataset" => Some("dataset:manage"),
         "saved_query" => Some("saved_query:manage"),
         "app" => Some("app:manage"),
+        "sheet" => Some("sheet:manage"),
         "workflow" => Some("workflow:manage"),
         "alert" => Some("alert:manage"),
         _ => None,
@@ -66,8 +68,19 @@ fn read_action(kind: &str) -> Option<&'static str> {
         "dataset" => Some("dataset:read"),
         "saved_query" => Some("saved_query:read"),
         "app" => Some("app:read"),
+        "sheet" => Some("sheet:read"),
         "workflow" => Some("workflow:read"),
         "alert" => Some("alert:read"),
+        _ => None,
+    }
+}
+
+/// The action a caller must hold to export an object's data. Only sheets carry a
+/// dedicated export permission today (`sheet:export`, reserved for S4, where the
+/// export route gates on it).
+pub fn export_action(kind: &str) -> Option<&'static str> {
+    match kind {
+        "sheet" => Some("sheet:export"),
         _ => None,
     }
 }
@@ -316,6 +329,20 @@ async fn resolve_principal_id(db: &Db, ptype: &str, ident: &str) -> Result<Uuid,
         .ok_or_else(|| Error::NotFound(format!("{ptype}: {ident}")))
 }
 
+/// A trashed object cannot be shared or tagged: the share routes answer 404, as if
+/// the object were gone (restore it first).
+async fn require_not_trashed(
+    st: &BiState,
+    ctx: &WorkspaceContext,
+    kind: &str,
+    id: Uuid,
+) -> Result<(), BiApiError> {
+    if crate::trash::object_trashed(st, kind, id, ctx.workspace_id.0).await? {
+        return Err(Error::NotFound(kind.to_string()).into());
+    }
+    Ok(())
+}
+
 /// Resolve `(kind, id)` to its `ObjectRef` and assert it lives in the path
 /// workspace (else cross-tenant → `NotFound`). Shared by the share API and the
 /// per-object BI handlers so both apply the same object + workspace guard before
@@ -363,6 +390,7 @@ async fn grant_put(
     Json(b): Json<ObjectGrantBody>,
 ) -> Result<Json<ObjectGrantDto>, BiApiError> {
     let obj = resolve(&st, &ctx, &kind, id).await?;
+    require_not_trashed(&st, &ctx, &kind, id).await?;
     require_object(
         &*st.pdp,
         &ctx,
@@ -476,6 +504,7 @@ async fn grant_delete(
     Path((_w, kind, id, grant_id)): Path<(String, String, Uuid, Uuid)>,
 ) -> Result<Json<serde_json::Value>, BiApiError> {
     let obj = resolve(&st, &ctx, &kind, id).await?;
+    require_not_trashed(&st, &ctx, &kind, id).await?;
     require_object(
         &*st.pdp,
         &ctx,
@@ -530,6 +559,7 @@ async fn grant_list(
     Path((_w, kind, id)): Path<(String, String, Uuid)>,
 ) -> Result<Json<Vec<ObjectGrantDto>>, BiApiError> {
     let obj = resolve(&st, &ctx, &kind, id).await?;
+    require_not_trashed(&st, &ctx, &kind, id).await?;
     // Listing the ACL exposes every grantee, so it is manage-only (matching
     // grant_put/grant_delete) — a merely read-shared recipient must not be able
     // to enumerate who else the object is shared with.
@@ -668,6 +698,7 @@ async fn object_tag_assign(
     Path((_w, kind, id, tag_id)): Path<(String, String, Uuid, Uuid)>,
 ) -> Result<Json<serde_json::Value>, BiApiError> {
     let obj = resolve(&st, &ctx, &kind, id).await?;
+    require_not_trashed(&st, &ctx, &kind, id).await?;
     require_object(
         &*st.pdp,
         &ctx,
@@ -717,6 +748,7 @@ async fn object_tag_unassign(
     Path((_w, kind, id, tag_id)): Path<(String, String, Uuid, Uuid)>,
 ) -> Result<Json<serde_json::Value>, BiApiError> {
     let obj = resolve(&st, &ctx, &kind, id).await?;
+    require_not_trashed(&st, &ctx, &kind, id).await?;
     require_object(
         &*st.pdp,
         &ctx,
@@ -758,7 +790,7 @@ pub struct BiSharesApi;
 
 #[cfg(test)]
 mod tests {
-    use super::{folder_gate_kind, manage_action, object_table, read_action};
+    use super::{export_action, folder_gate_kind, manage_action, object_table, read_action};
 
     /// Pins the action each kind requires, plus `app` from Data Apps P2. Every
     /// kind `object_table` accepts except `folder` has a manage action of its own,
@@ -773,6 +805,7 @@ mod tests {
             ("dataset", "dataset:manage"),
             ("saved_query", "saved_query:manage"),
             ("app", "app:manage"),
+            ("sheet", "sheet:manage"),
         ];
         for (kind, action) in expected {
             assert!(object_table(kind).is_some(), "{kind} must be a share kind");
@@ -787,6 +820,9 @@ mod tests {
         assert_eq!(object_table("alert"), Some("automation.schedules"));
         assert_eq!(object_table("dashboard"), Some("analytics.dashboards"));
         assert_eq!(object_table("saved_query"), Some("analytics.saved_queries"));
+        assert_eq!(object_table("sheet"), Some("sheets.workbooks"));
+        assert_eq!(export_action("sheet"), Some("sheet:export"));
+        assert_eq!(export_action("dashboard"), None);
         assert_eq!(manage_action("workflow"), Some("workflow:manage"));
         assert_eq!(read_action("workflow"), Some("workflow:read"));
         assert_eq!(manage_action("alert"), Some("alert:manage"));
@@ -794,7 +830,14 @@ mod tests {
         assert_eq!(folder_gate_kind("flow"), "workflow");
         assert_eq!(folder_gate_kind("alert"), "alert");
         assert_eq!(folder_gate_kind("dashboard"), "dashboard");
-        for kind in ["dashboard", "chart", "dataset", "saved_query", "app"] {
+        for kind in [
+            "dashboard",
+            "chart",
+            "dataset",
+            "saved_query",
+            "app",
+            "sheet",
+        ] {
             assert_eq!(read_action(kind), Some(format!("{kind}:read").as_str()));
         }
         for kind in ["", "data_api_endpoint", "apps", "Dashboard", "notebook"] {

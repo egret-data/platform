@@ -31,10 +31,10 @@ async fn call(
 async fn sheets_routes_are_mounted_in_the_composed_router() {
     let app = build_router(AppState::without_db().with_sheets_api(Default::default()));
     let (status, body) = call(app, "GET", "/api/v1/ws/ws1/sheets", false).await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "body: {body}");
-    assert!(
-        body.contains("not_implemented"),
-        "the stub must name its code: {body}"
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the mounted sheets route runs its auth extractor: {body}"
     );
 
     let control = build_router(AppState::without_db());

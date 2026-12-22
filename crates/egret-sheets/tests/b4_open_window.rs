@@ -1,0 +1,1121 @@
+//! B4 — open, session pin, first-screen window (spec §5–§6, S1-8, S1-9).
+//! DB-gated on `egret_test`; a real `CedarPdp`, and a fake `QueryExecPort` that
+//! records every SQL text the routes send as the viewer.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex as StdMutex};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use egret_audit::{AuditEvent, AuditSink};
+use egret_auth::pdp::CedarPdp;
+use egret_auth::session::SessionService;
+use egret_core::{ColumnMeta, Error, TabularResult, UserId};
+use egret_metastore::Db;
+use egret_query_api::{Limits, QueryExecPort};
+use egret_sheets::session::{SessionClaims, SessionSigner, SESSION_TTL_SECS};
+use egret_sheets::{sheets_router, SheetsApiState};
+use serde_json::{json, Value};
+use tokio::sync::Mutex;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const SECRET: &[u8] = b"b4-test-secret";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Snap {
+    Id(i64),
+    StringId(i64),
+    NotIceberg,
+    Empty,
+    Forbidden,
+}
+
+struct FakeEngine {
+    log: StdMutex<Vec<(Uuid, String)>>,
+    snap: StdMutex<Snap>,
+    forbid_reads: StdMutex<bool>,
+    columns: Vec<ColumnMeta>,
+    rows: Vec<Vec<Value>>,
+}
+
+impl FakeEngine {
+    fn new() -> Self {
+        Self {
+            log: StdMutex::new(Vec::new()),
+            snap: StdMutex::new(Snap::Id(42)),
+            forbid_reads: StdMutex::new(false),
+            columns: vec![
+                col("amount", "decimal(12, 2)"),
+                col("shipped", "date"),
+                col("at", "timestamp(3) with time zone"),
+                col("select", "varchar"),
+                col("we\"ird", "bigint"),
+            ],
+            rows: vec![
+                vec![
+                    json!("-0.10"),
+                    json!("1995-03-14"),
+                    json!("2024-01-02 10:04:05.000 Asia/Bangkok"),
+                    json!("x"),
+                    json!(7),
+                ],
+                vec![
+                    json!(null),
+                    json!(null),
+                    json!(null),
+                    json!(null),
+                    json!(null),
+                ],
+            ],
+        }
+    }
+    fn sqls(&self) -> Vec<String> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, s)| s.clone())
+            .collect()
+    }
+    fn principals(&self) -> Vec<Uuid> {
+        self.log.lock().unwrap().iter().map(|(p, _)| *p).collect()
+    }
+    fn clear(&self) {
+        self.log.lock().unwrap().clear();
+    }
+}
+
+fn col(name: &str, ty: &str) -> ColumnMeta {
+    ColumnMeta {
+        name: name.into(),
+        ty: ty.into(),
+    }
+}
+
+#[async_trait::async_trait]
+impl QueryExecPort for FakeEngine {
+    async fn describe_as(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        principal: UserId,
+        sql: &str,
+    ) -> Result<Vec<ColumnMeta>, Error> {
+        self.log
+            .lock()
+            .unwrap()
+            .push((principal.0, format!("DESCRIBE {sql}")));
+        if *self.forbid_reads.lock().unwrap() {
+            return Err(Error::Forbidden);
+        }
+        Ok(self.columns.clone())
+    }
+
+    async fn execute_as(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        principal: UserId,
+        sql: &str,
+        limits: Limits,
+    ) -> Result<TabularResult, Error> {
+        self.log
+            .lock()
+            .unwrap()
+            .push((principal.0, sql.to_string()));
+        if sql.contains("$history") {
+            let snap = *self.snap.lock().unwrap();
+            let col = vec![col("snapshot_id", "bigint")];
+            return match snap {
+                Snap::Id(id) => Ok(TabularResult {
+                    columns: col,
+                    rows: vec![vec![json!(id)]],
+                    row_count: 1,
+                    ..Default::default()
+                }),
+                Snap::StringId(id) => Ok(TabularResult {
+                    columns: col,
+                    rows: vec![vec![json!(id.to_string())]],
+                    row_count: 1,
+                    ..Default::default()
+                }),
+                Snap::Empty => Ok(TabularResult {
+                    columns: col,
+                    ..Default::default()
+                }),
+                Snap::NotIceberg => Err(Error::NotFound("orders$history".into())),
+                Snap::Forbidden => Err(Error::Forbidden),
+            };
+        }
+        if *self.forbid_reads.lock().unwrap() {
+            return Err(Error::Forbidden);
+        }
+        let rows: Vec<Vec<Value>> = self.rows.iter().take(limits.max_rows).cloned().collect();
+        Ok(TabularResult {
+            columns: self.columns.clone(),
+            row_count: rows.len() as u64,
+            rows,
+            ..Default::default()
+        })
+    }
+}
+
+struct Fixture {
+    db: Db,
+    app: Router,
+    ws: Uuid,
+    slug: String,
+    owner: Uuid,
+    database: Uuid,
+    other_ws_database: Uuid,
+    owner_tok: String,
+    editor_tok: String,
+    viewer_tok: String,
+    limited: Uuid,
+    limited_tok: String,
+    engine: Arc<FakeEngine>,
+    signer: SessionSigner,
+    audit_rx: Arc<Mutex<tokio::sync::mpsc::Receiver<AuditEvent>>>,
+}
+
+async fn connect() -> Db {
+    let url = egret_test_db::url().await.expect("DATABASE_URL");
+    let db = Db::connect(&url, 5).await.expect("connect");
+    db.migrate().await.expect("migrate");
+    db
+}
+
+async fn seed_user(db: &Db) -> Uuid {
+    sqlx::query_scalar("INSERT INTO users (provider, email) VALUES ('local', $1) RETURNING id")
+        .bind(format!("u_{}@egret.local", Uuid::new_v4().simple()))
+        .fetch_one(&db.pool)
+        .await
+        .expect("insert user")
+}
+
+async fn seed_workspace(db: &Db, owner: Uuid) -> (Uuid, String) {
+    let slug = format!("ws-{}", Uuid::new_v4().simple());
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name, created_by, status) \
+         VALUES ($1, 'Sheets Test', $2, 'active') RETURNING id",
+    )
+    .bind(&slug)
+    .bind(owner)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert workspace");
+    (id, slug)
+}
+
+async fn add_member(db: &Db, ws: Uuid, uid: Uuid, role: &str) {
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', $2, r.id, 'workspace', $1 FROM roles r \
+         WHERE r.scope = 'workspace' AND r.name = $3 ON CONFLICT DO NOTHING",
+    )
+    .bind(ws)
+    .bind(uid)
+    .bind(role)
+    .execute(&db.pool)
+    .await
+    .expect("add member");
+}
+
+async fn token_for(sessions: &SessionService, uid: Uuid) -> String {
+    sessions
+        .create(egret_core::ids::UserId(uid), "test", "127.0.0.1")
+        .await
+        .expect("create session")
+        .token
+}
+
+async fn insert_database(db: &Db, ws: Uuid, engine: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO query.databases (workspace_id, name, engine, host, port) \
+         VALUES ($1, $2, $3, 'localhost', 8080) RETURNING id",
+    )
+    .bind(ws)
+    .bind(format!("db_{}", Uuid::new_v4().simple()))
+    .bind(engine)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert database")
+}
+
+/// A workspace role holding only `sheet:read`: can open a workbook, cannot read datasets.
+async fn sheet_only_role(db: &Db) -> String {
+    let name = format!("sheet_only_{}", Uuid::new_v4().simple());
+    let role: Uuid = sqlx::query_scalar(
+        "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 't') RETURNING id",
+    )
+    .bind(&name)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert role");
+    sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, 'sheet:read')")
+        .bind(role)
+        .execute(&db.pool)
+        .await
+        .expect("grant sheet:read");
+    name
+}
+
+async fn fixture() -> Fixture {
+    let db = connect().await;
+    let owner = seed_user(&db).await;
+    let editor = seed_user(&db).await;
+    let viewer = seed_user(&db).await;
+    let limited = seed_user(&db).await;
+    let (ws, slug) = seed_workspace(&db, owner).await;
+    let (other_ws, _) = seed_workspace(&db, owner).await;
+    add_member(&db, ws, owner, "ws_editor").await;
+    add_member(&db, ws, editor, "ws_editor").await;
+    add_member(&db, ws, viewer, "ws_viewer").await;
+    let role = sheet_only_role(&db).await;
+    add_member(&db, ws, limited, &role).await;
+    let database = insert_database(&db, ws, "trino").await;
+    let other_ws_database = insert_database(&db, other_ws, "trino").await;
+
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        CedarPdp::build(db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("build CedarPdp"),
+    );
+    let sessions = SessionService::new(
+        db.clone(),
+        chrono::Duration::hours(24),
+        chrono::Duration::minutes(60),
+    );
+    let (sink, rx) = AuditSink::new(4096);
+    let engine = Arc::new(FakeEngine::new());
+    let signer = SessionSigner::new(SECRET);
+    let st = SheetsApiState {
+        db: db.clone(),
+        sessions: sessions.clone(),
+        workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
+        authz: egret_workspace::rbac::Authorizer::new(db.clone()),
+        pdp,
+        audit: sink,
+        exec: engine.clone(),
+        signer: signer.clone(),
+        index_cache: Arc::new(egret_sheets::index::BoundaryIndexCache::new()),
+    };
+    Fixture {
+        owner_tok: token_for(&sessions, owner).await,
+        editor_tok: token_for(&sessions, editor).await,
+        viewer_tok: token_for(&sessions, viewer).await,
+        limited_tok: token_for(&sessions, limited).await,
+        db,
+        app: sheets_router().with_state(st),
+        ws,
+        slug,
+        owner,
+        database,
+        other_ws_database,
+        limited,
+        engine,
+        signer,
+        audit_rx: Arc::new(Mutex::new(rx)),
+    }
+}
+
+impl Fixture {
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        tok: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("/v1/ws/{}/sheets{path}", self.slug))
+            .header("Cookie", format!("egret_session={tok}"));
+        let body = match body {
+            Some(b) => {
+                req = req.header("content-type", "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let resp = self
+            .app
+            .clone()
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        let v = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        };
+        (status, v)
+    }
+
+    fn table_source(&self) -> Value {
+        json!({ "type": "table", "database_id": self.database, "catalog": "iceberg",
+                "schema": "sales", "table": "orders" })
+    }
+
+    fn tab(&self, key: &str, source: Value) -> Value {
+        json!({ "key": key, "name": "Orders", "kind": "data", "source": source,
+                "columns": [{ "id": "amount", "label": "Amount", "hidden": false, "width": 120,
+                              "format": { "kind": "general" } }],
+                "order": [], "frozen": { "columns": 0 }, "sort": [], "filters": [] })
+    }
+
+    async fn workbook(&self, tabs: Vec<Value>) -> (Uuid, i64) {
+        let doc = json!({ "schema": 1, "active_tab": tabs[0]["key"], "tabs": tabs });
+        let (s, v) = self
+            .call(
+                "POST",
+                "",
+                &self.owner_tok,
+                Some(json!({ "name": format!("wb {}", Uuid::new_v4()), "doc": doc })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        (
+            Uuid::parse_str(v["id"].as_str().unwrap()).unwrap(),
+            v["version"].as_i64().unwrap(),
+        )
+    }
+
+    async fn table_workbook(&self) -> Uuid {
+        self.workbook(vec![self.tab("t1", self.table_source())])
+            .await
+            .0
+    }
+
+    async fn open(&self, wb: Uuid, tab: &str, tok: &str) -> (StatusCode, Value) {
+        self.call("POST", &format!("/{wb}/tabs/{tab}/open"), tok, None)
+            .await
+    }
+
+    async fn window(&self, wb: Uuid, tab: &str, tok: &str, body: Value) -> (StatusCode, Value) {
+        self.call("POST", &format!("/{wb}/tabs/{tab}/window"), tok, Some(body))
+            .await
+    }
+
+    async fn drain_audit(&self) -> Vec<AuditEvent> {
+        let mut rx = self.audit_rx.lock().await;
+        let mut out = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            out.push(e);
+        }
+        out
+    }
+
+    fn token(
+        &self,
+        wb: Uuid,
+        tab: &str,
+        usr: Uuid,
+        ver: i64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> String {
+        let mut snaps = BTreeMap::new();
+        snaps.insert("iceberg.sales.orders".to_string(), 42_i64);
+        self.signer
+            .encode(&SessionClaims::new(wb, tab.into(), usr, ver, snaps, now))
+    }
+}
+
+fn sheet_mutation(events: &[AuditEvent], action: &str, workbook: Uuid) -> Option<Value> {
+    events.iter().find_map(|e| match e {
+        AuditEvent::Mutation {
+            action: a,
+            resource_type,
+            resource_id,
+            detail,
+            ..
+        } if a == action
+            && resource_type == "sheet"
+            && resource_id.as_deref() == Some(workbook.to_string().as_str()) =>
+        {
+            Some(detail.clone())
+        }
+        _ => None,
+    })
+}
+
+async fn seed_dataset(f: &Fixture, table: Option<&str>, sql: Option<&str>) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO analytics.datasets (workspace_id, database_id, name, catalog, schema_name, table_name, sql) \
+         VALUES ($1, $2, $3, 'iceberg', 'sales', $4, $5) RETURNING id",
+    )
+    .bind(f.ws)
+    .bind(f.database)
+    .bind(format!("ds_{}", Uuid::new_v4().simple()))
+    .bind(table)
+    .bind(sql)
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("insert dataset")
+}
+
+async fn seed_saved_query(f: &Fixture, sql: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO analytics.saved_queries (workspace_id, database_id, name, sql) \
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(f.ws)
+    .bind(f.database)
+    .bind(format!("q_{}", Uuid::new_v4().simple()))
+    .bind(sql)
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("insert saved query")
+}
+
+// ── open ────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn open_table_pins_the_iceberg_snapshot_and_window_reads_it() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    f.drain_audit().await;
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pinned"], json!(true));
+    let session = v["session"].as_str().expect("session").to_string();
+    assert_eq!(
+        v["columns"][0],
+        json!({ "id": "amount", "title": "Amount", "type": "n", "key": false, "masked": false })
+    );
+    assert_eq!(v["columns"][1]["type"], json!("d"));
+    assert_eq!(v["columns"][2]["type"], json!("ts"));
+    assert_eq!(v["columns"][3]["title"], json!("select"));
+    assert!(v["data_as_of"].is_string());
+    let sqls = f.engine.sqls();
+    assert_eq!(sqls[0], "SELECT snapshot_id FROM \"iceberg\".\"sales\".\"orders$history\" WHERE is_current_ancestor ORDER BY made_current_at DESC LIMIT 1");
+    assert_eq!(
+        sqls[1],
+        "DESCRIBE SELECT * FROM \"iceberg\".\"sales\".\"orders\" FOR VERSION AS OF 42"
+    );
+    // Everything ran as the viewer, never a service identity.
+    let viewer_id = f.engine.principals()[0];
+    assert!(f.engine.principals().iter().all(|p| *p == viewer_id));
+    let events = f.drain_audit().await;
+    let open = sheet_mutation(&events, "sheet.open", wb).expect("sheet.open audited");
+    assert_eq!(open["version"], json!(1));
+    assert_eq!(open["tab"], json!("t1"));
+    assert_eq!(open["pinned"], json!(true));
+
+    // The table moves on: the session still reads snapshot 42.
+    *f.engine.snap.lock().unwrap() = Snap::Id(99);
+    f.engine.clear();
+    let (s, w) = f
+        .window(
+            wb,
+            "t1",
+            &f.viewer_tok,
+            json!({ "offset": 0, "limit": 50, "session": session }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    let sqls = f.engine.sqls();
+    assert!(
+        sqls.iter().all(|q| !q.contains("$history")),
+        "window must not re-read the snapshot: {sqls:?}"
+    );
+    assert_eq!(
+        sqls.last().unwrap(),
+        "SELECT \"amount\", \"shipped\", \"at\", \"select\", \"we\"\"ird\" FROM \"iceberg\".\"sales\".\"orders\" FOR VERSION AS OF 42\nLIMIT 50"
+    );
+    assert!(!sqls.last().unwrap().contains("ORDER BY"));
+    assert_eq!(
+        w["rows"][0],
+        json!([
+            { "t": "n", "v": "-0.10" },
+            { "t": "d", "v": "1995-03-14" },
+            { "t": "ts", "v": "2024-01-02T03:04:05Z" },
+            { "t": "s", "v": "x" },
+            { "t": "n", "v": "7" }
+        ])
+    );
+    assert_eq!(
+        w["rows"][1],
+        json!([{ "t": "null" }, { "t": "null" }, { "t": "null" }, { "t": "null" }, { "t": "null" }])
+    );
+    assert_eq!(w["offset"], json!(0));
+    assert_eq!(w["session"], json!(session));
+    assert_eq!(w["total"], Value::Null);
+    // Decimal stays a JSON string, never a number.
+    assert!(w["rows"][0][0]["v"].is_string());
+
+    // Refresh issues a new session at the new snapshot and is audited.
+    let (s, r) = f
+        .call(
+            "POST",
+            &format!("/{wb}/tabs/t1/refresh"),
+            &f.viewer_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_ne!(r["session"], json!(session));
+    assert!(f
+        .engine
+        .sqls()
+        .iter()
+        .any(|q| q.contains("FOR VERSION AS OF 99")));
+    assert!(sheet_mutation(&f.drain_audit().await, "sheet.refresh", wb).is_some());
+}
+
+#[tokio::test]
+async fn snapshot_id_as_string_and_offsets_use_the_dialect() {
+    let f = fixture().await;
+    *f.engine.snap.lock().unwrap() = Snap::StringId(7);
+    let wb = f.table_workbook().await;
+    let (_, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    let session = v["session"].as_str().unwrap();
+    f.engine.clear();
+    let (s, _) = f
+        .window(
+            wb,
+            "t1",
+            &f.viewer_tok,
+            json!({ "offset": 100, "limit": 25, "session": session }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(f
+        .engine
+        .sqls()
+        .last()
+        .unwrap()
+        .ends_with("FOR VERSION AS OF 7\nOFFSET 100\nLIMIT 25"));
+}
+
+#[tokio::test]
+async fn non_iceberg_or_empty_tables_open_live() {
+    for snap in [Snap::NotIceberg, Snap::Empty] {
+        let f = fixture().await;
+        *f.engine.snap.lock().unwrap() = snap;
+        let wb = f.table_workbook().await;
+        let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["pinned"], json!(false));
+        assert_eq!(v["session"], Value::Null);
+        assert!(f
+            .engine
+            .sqls()
+            .iter()
+            .all(|q| !q.contains("FOR VERSION AS OF")));
+        let (s, w) = f
+            .window(wb, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 10 }))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{w}");
+        assert_eq!(f.engine.sqls().last().unwrap(), "SELECT \"amount\", \"shipped\", \"at\", \"select\", \"we\"\"ird\" FROM \"iceberg\".\"sales\".\"orders\"\nLIMIT 10");
+    }
+}
+
+#[tokio::test]
+async fn sql_source_is_checked_read_only_wrapped_and_not_pinned() {
+    let f = fixture().await;
+    let (wb, _) = f
+        .workbook(vec![f.tab(
+            "t1",
+            json!({ "type": "sql", "database_id": f.database, "sql": "SELECT a FROM t;" }),
+        )])
+        .await;
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pinned"], json!(false));
+    assert_eq!(v["session"], Value::Null);
+    let sqls = f.engine.sqls();
+    assert!(sqls.iter().all(|q| !q.contains("$history")), "{sqls:?}");
+    assert_eq!(
+        sqls[0],
+        "DESCRIBE SELECT * FROM (\nSELECT a FROM t\n) AS _egret_sql"
+    );
+    let (s, _) = f
+        .window(wb, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 5 }))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(f
+        .engine
+        .sqls()
+        .last()
+        .unwrap()
+        .contains("FROM (\nSELECT a FROM t\n) AS _egret_sql\nLIMIT 5"));
+}
+
+#[tokio::test]
+async fn sql_source_that_writes_is_refused_before_the_engine() {
+    let f = fixture().await;
+    for bad in [
+        "DELETE FROM sales.orders",
+        "SELECT 1; DROP TABLE sales.orders",
+        "SELECT * FROM TABLE(system.query(query => 'DELETE FROM t'))",
+        "/* /* */ DELETE FROM t -- */ SELECT 1",
+    ] {
+        let (wb, _) = f
+            .workbook(vec![f.tab(
+                "t1",
+                json!({ "type": "sql", "database_id": f.database, "sql": bad }),
+            )])
+            .await;
+        f.engine.clear();
+        let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+        assert_eq!(v["code"], json!("invalid_input"));
+        assert_eq!(v["details"]["field"], json!("source.sql"));
+        let (s, _) = f
+            .window(wb, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 5 }))
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+        assert!(
+            f.engine.sqls().is_empty(),
+            "{bad} reached the engine: {:?}",
+            f.engine.sqls()
+        );
+    }
+}
+
+#[tokio::test]
+async fn saved_query_source_is_read_only_checked() {
+    let f = fixture().await;
+    let good = seed_saved_query(&f, "SELECT 1 AS x").await;
+    let bad = seed_saved_query(&f, "UPDATE sales.orders SET x = 1").await;
+    let (wb, _) = f
+        .workbook(vec![
+            f.tab("t1", json!({ "type": "saved_query", "query_id": good })),
+            f.tab("t2", json!({ "type": "saved_query", "query_id": bad })),
+            f.tab(
+                "t3",
+                json!({ "type": "saved_query", "query_id": Uuid::new_v4() }),
+            ),
+        ])
+        .await;
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pinned"], json!(false));
+    assert_eq!(
+        f.engine.sqls()[0],
+        "DESCRIBE SELECT * FROM (\nSELECT 1 AS x\n) AS _egret_q"
+    );
+    f.engine.clear();
+    let (s, v) = f.open(wb, "t2", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["details"]["field"], json!("source.query_id"));
+    assert!(f.engine.sqls().is_empty());
+    let (s, _) = f.open(wb, "t3", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn dataset_sources_physical_pinned_virtual_live_and_need_dataset_read() {
+    let f = fixture().await;
+    let phys = seed_dataset(&f, Some("orders"), None).await;
+    let virt = seed_dataset(&f, None, Some("SELECT o.* FROM sales.orders o")).await;
+    let bad = seed_dataset(&f, None, Some("DELETE FROM sales.orders")).await;
+    let (wb, _) = f
+        .workbook(vec![
+            f.tab("t1", json!({ "type": "dataset", "dataset_id": phys })),
+            f.tab("t2", json!({ "type": "dataset", "dataset_id": virt })),
+            f.tab("t3", json!({ "type": "dataset", "dataset_id": bad })),
+        ])
+        .await;
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pinned"], json!(true));
+    assert!(f.engine.sqls().iter().any(
+        |q| q == "DESCRIBE SELECT * FROM \"iceberg\".\"sales\".\"orders\" FOR VERSION AS OF 42"
+    ));
+    f.engine.clear();
+    let (s, v) = f.open(wb, "t2", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pinned"], json!(false));
+    assert_eq!(
+        f.engine.sqls()[0],
+        "DESCRIBE SELECT * FROM (\nSELECT o.* FROM sales.orders o\n) AS _egret_ds"
+    );
+    let (s, v) = f.open(wb, "t3", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    // sheet:read alone does not read the dataset: 403 source_forbidden naming it.
+    f.engine.clear();
+    let (s, v) = f.open(wb, "t1", &f.limited_tok).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], json!("source_forbidden"));
+    assert!(v["details"]["object"]
+        .as_str()
+        .unwrap()
+        .starts_with("dataset ds_"));
+    assert!(
+        f.engine.sqls().is_empty(),
+        "a forbidden dataset must not reach the engine"
+    );
+    // …and the window route enforces the same.
+    let (s, v) = f
+        .window(wb, "t1", &f.limited_tok, json!({ "offset": 0, "limit": 5 }))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], json!("source_forbidden"));
+    let _ = f.limited;
+
+    // A trashed dataset is gone.
+    sqlx::query("UPDATE analytics.datasets SET deleted_at = now() WHERE id = $1")
+        .bind(phys)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (s, _) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn engine_403_is_source_forbidden_with_the_object() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    *f.engine.snap.lock().unwrap() = Snap::Forbidden;
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], json!("source_forbidden"));
+    assert_eq!(v["details"]["object"], json!("iceberg.sales.orders"));
+
+    *f.engine.snap.lock().unwrap() = Snap::NotIceberg;
+    *f.engine.forbid_reads.lock().unwrap() = true;
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["details"]["object"], json!("iceberg.sales.orders"));
+    let (s, v) = f
+        .window(wb, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 5 }))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], json!("source_forbidden"));
+}
+
+#[tokio::test]
+async fn a_database_from_another_workspace_is_not_found() {
+    let f = fixture().await;
+    let (wb, _) = f
+        .workbook(vec![f.tab(
+            "t1",
+            json!({ "type": "sql", "database_id": f.other_ws_database, "sql": "SELECT 1" }),
+        )])
+        .await;
+    let (s, _) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert!(f.engine.sqls().is_empty());
+}
+
+// ── session ─────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn tampered_session_is_400_invalid_session() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    let (_, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    let session = v["session"].as_str().unwrap().to_string();
+    let (head, sig) = session.rsplit_once('.').unwrap();
+    let flipped = format!(
+        "{head}.{}{}",
+        if sig.starts_with('A') { "B" } else { "A" },
+        &sig[1..]
+    );
+    let forged_other_key = SessionSigner::new(b"attacker").encode(&SessionClaims::new(
+        wb,
+        "t1".into(),
+        f.owner,
+        1,
+        BTreeMap::new(),
+        chrono::Utc::now(),
+    ));
+    f.engine.clear();
+    for bad in [
+        flipped,
+        "garbage".to_string(),
+        String::new(),
+        forged_other_key,
+        format!("{session}x"),
+    ] {
+        let (s, v) = f
+            .window(
+                wb,
+                "t1",
+                &f.viewer_tok,
+                json!({ "offset": 0, "limit": 5, "session": bad }),
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+        assert_eq!(v["code"], json!("invalid_session"));
+    }
+    assert!(
+        f.engine.sqls().is_empty(),
+        "no engine call on a bad session"
+    );
+}
+
+#[tokio::test]
+async fn a_session_for_another_tab_or_workbook_is_invalid() {
+    let f = fixture().await;
+    let (wb, _) = f
+        .workbook(vec![
+            f.tab("t1", f.table_source()),
+            f.tab("t2", f.table_source()),
+        ])
+        .await;
+    let other = f.table_workbook().await;
+    let (_, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    let session = v["session"].as_str().unwrap();
+    let (s, v) = f
+        .window(
+            wb,
+            "t2",
+            &f.viewer_tok,
+            json!({ "offset": 0, "limit": 5, "session": session }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], json!("invalid_session"));
+    let (s, v) = f
+        .window(
+            other,
+            "t1",
+            &f.viewer_tok,
+            json!({ "offset": 0, "limit": 5, "session": session }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], json!("invalid_session"));
+}
+
+#[tokio::test]
+async fn another_viewers_session_is_403() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    let (_, v) = f.open(wb, "t1", &f.owner_tok).await;
+    let session = v["session"].as_str().unwrap();
+    f.engine.clear();
+    let (s, v) = f
+        .window(
+            wb,
+            "t1",
+            &f.editor_tok,
+            json!({ "offset": 0, "limit": 5, "session": session }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], json!("session_forbidden"));
+    assert!(f.engine.sqls().is_empty());
+}
+
+#[tokio::test]
+async fn expired_session_is_410() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    let long_ago = chrono::Utc::now() - chrono::Duration::seconds(SESSION_TTL_SECS + 5);
+    let expired = f.token(wb, "t1", f.owner, 1, long_ago);
+    let (s, v) = f
+        .window(
+            wb,
+            "t1",
+            &f.owner_tok,
+            json!({ "offset": 0, "limit": 5, "session": expired }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::GONE, "{v}");
+    assert_eq!(v["code"], json!("session_expired"));
+    // A fresh token for the same claims works (the 410 is the expiry, not the key).
+    let fresh = f.token(wb, "t1", f.owner, 1, chrono::Utc::now());
+    let (s, v) = f
+        .window(
+            wb,
+            "t1",
+            &f.owner_tok,
+            json!({ "offset": 0, "limit": 5, "session": fresh }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn the_session_reads_the_saved_version_it_names() {
+    let f = fixture().await;
+    let (wb, v1) = f.workbook(vec![f.tab("t1", f.table_source())]).await;
+    let (_, v) = f.open(wb, "t1", &f.owner_tok).await;
+    let session = v["session"].as_str().unwrap().to_string();
+    // Save v2 pointing the tab at another table (another user, so a new version row).
+    let mut src = f.table_source();
+    src["table"] = json!("lineitem");
+    let doc = json!({ "schema": 1, "active_tab": "t1", "tabs": [f.tab("t1", src)] });
+    let (s, w) = f
+        .call_with_if_match(wb, v1, &f.editor_tok, json!({ "doc": doc }))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    f.engine.clear();
+    let (s, w) = f
+        .window(
+            wb,
+            "t1",
+            &f.owner_tok,
+            json!({ "offset": 0, "limit": 5, "session": session }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    let last = f.engine.sqls().last().unwrap().clone();
+    assert!(last.contains("\"orders\" FOR VERSION AS OF 42"), "{last}");
+    // Without a session the window reads the current version, live.
+    let (s, _) = f
+        .window(wb, "t1", &f.owner_tok, json!({ "offset": 0, "limit": 5 }))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(f
+        .engine
+        .sqls()
+        .last()
+        .unwrap()
+        .contains("\"lineitem\"\nLIMIT 5"));
+    // A session naming a version that no longer exists is expired.
+    let gone = f.token(wb, "t1", f.owner, 9_999, chrono::Utc::now());
+    let (s, v) = f
+        .window(
+            wb,
+            "t1",
+            &f.owner_tok,
+            json!({ "offset": 0, "limit": 5, "session": gone }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::GONE, "{v}");
+}
+
+// ── window bounds and object checks ─────────────────────────────────────────
+
+#[tokio::test]
+async fn window_bounds_and_later_tasks() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    let (s, v) = f
+        .window(
+            wb,
+            "t1",
+            &f.viewer_tok,
+            json!({ "offset": 0, "limit": 501 }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["details"]["field"], json!("limit"));
+    let (s, _) = f
+        .window(wb, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 0 }))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = f
+        .window(wb, "t1", &f.viewer_tok, json!({ "offset": -1, "limit": 5 }))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = f
+        .window(
+            wb,
+            "t1",
+            &f.viewer_tok,
+            json!({ "offset": 499, "limit": 500 }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    // Past the first screen, or a sorted tab: the boundary index (B5).
+    let (s, _) = f
+        .window(
+            wb,
+            "t1",
+            &f.viewer_tok,
+            json!({ "offset": 500, "limit": 5 }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
+    let mut sorted = f.tab("t1", f.table_source());
+    sorted["sort"] = json!([{ "column": "amount", "dir": "desc" }]);
+    let (wb2, _) = f.workbook(vec![sorted]).await;
+    let (s, _) = f
+        .window(wb2, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 5 }))
+        .await;
+    assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
+}
+
+#[tokio::test]
+async fn unknown_tab_trashed_workbook_and_strangers() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    let (s, _) = f.open(wb, "nope", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = f.open(Uuid::new_v4(), "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = f
+        .call("POST", &format!("/{wb}/trash"), &f.owner_tok, None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    f.engine.clear();
+    let (s, _) = f.open(wb, "t1", &f.owner_tok).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = f
+        .window(wb, "t1", &f.owner_tok, json!({ "offset": 0, "limit": 5 }))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert!(f.engine.sqls().is_empty());
+}
+
+#[tokio::test]
+async fn a_user_without_read_on_the_workbook_cannot_open_or_window() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    // A member of the workspace with no sheet permission at all.
+    let stranger = seed_user(&f.db).await;
+    let tok = {
+        let sessions = SessionService::new(
+            f.db.clone(),
+            chrono::Duration::hours(1),
+            chrono::Duration::minutes(5),
+        );
+        token_for(&sessions, stranger).await
+    };
+    f.engine.clear();
+    let (s, _) = f.open(wb, "t1", &tok).await;
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND,
+        "{s}"
+    );
+    let (s, _) = f
+        .window(wb, "t1", &tok, json!({ "offset": 0, "limit": 5 }))
+        .await;
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND,
+        "{s}"
+    );
+    assert!(f.engine.sqls().is_empty());
+}
+
+impl Fixture {
+    async fn call_with_if_match(
+        &self,
+        wb: Uuid,
+        version: i64,
+        tok: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method("PUT")
+            .uri(format!("/v1/ws/{}/sheets/{wb}", self.slug))
+            .header("Cookie", format!("egret_session={tok}"))
+            .header("content-type", "application/json")
+            .header("if-match", format!("\"{version}\""))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+}

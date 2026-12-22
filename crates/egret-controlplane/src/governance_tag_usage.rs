@@ -315,6 +315,7 @@ async fn tag_usage(
                 UNION ALL SELECT workspace_id FROM analytics.datasets WHERE ta.object_type = 'dataset' AND id = ta.object_id \
                 UNION ALL SELECT workspace_id FROM analytics.saved_queries WHERE ta.object_type = 'saved_query' AND id = ta.object_id \
                 UNION ALL SELECT workspace_id FROM analytics.apps WHERE ta.object_type = 'app' AND id = ta.object_id \
+                UNION ALL SELECT workspace_id FROM sheets.workbooks WHERE ta.object_type = 'sheet' AND id = ta.object_id \
                 UNION ALL SELECT workspace_id FROM analytics.folders WHERE ta.object_type = 'folder' AND id = ta.object_id \
            ) w ON true \
           WHERE ta.tag_id = $1 \
