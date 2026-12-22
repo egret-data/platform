@@ -20,6 +20,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::window;
+
 /// One column of the window's total sort order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SortKey {
@@ -48,6 +50,15 @@ pub enum Literal {
     Date(String),
     /// `YYYY-MM-DD HH:MM:SS[.fff]`.
     Timestamp(String),
+    /// A value of an engine type with no literal syntax of its own (uuid,
+    /// ipaddress, time), rendered `CAST('value' AS ty)`. `ty` is built from a
+    /// whitelist by [`crate::window::cast_type`], never copied from engine text.
+    Typed {
+        ty: String,
+        value: String,
+    },
+    /// Base64 text of a varbinary value, rendered `from_base64('…')`.
+    Binary(String),
 }
 
 /// Why a window statement could not be built.
@@ -62,6 +73,7 @@ pub enum SeekError {
     },
     InvalidDecimal(String),
     InvalidDouble(String),
+    InvalidTyped(String),
 }
 
 impl fmt::Display for SeekError {
@@ -74,6 +86,7 @@ impl fmt::Display for SeekError {
             }
             SeekError::InvalidDecimal(value) => write!(f, "invalid decimal literal: {value:?}"),
             SeekError::InvalidDouble(value) => write!(f, "invalid double literal: {value:?}"),
+            SeekError::InvalidTyped(value) => write!(f, "invalid typed literal: {value:?}"),
         }
     }
 }
@@ -187,6 +200,8 @@ fn render_literal(literal: &Literal) -> String {
         Literal::Text(value) => quote_text(value),
         Literal::Date(value) => format!("DATE {}", quote_text(value)),
         Literal::Timestamp(value) => format!("TIMESTAMP {}", quote_text(value)),
+        Literal::Typed { ty, value } => format!("CAST({} AS {ty})", quote_text(value)),
+        Literal::Binary(value) => format!("from_base64({})", quote_text(value)),
     }
 }
 
@@ -233,6 +248,27 @@ pub fn boundary_index_sql(
     step: u64,
     filter_sql: Option<&str>,
 ) -> Result<String, SeekError> {
+    boundary_index_sql_typed(source, keys, &[], step, filter_sql)
+}
+
+/// True for a temporal key whose value the engine client may round on the wire.
+/// Trino answers `timestamp(6)`/`time(6)` cells at 3 digits (rounded) unless the
+/// client sends `PARAMETRIC_DATETIME`; the shared connector does not, so those
+/// keys are read back as text, which always carries the full precision.
+fn is_temporal_key(engine_type: &str) -> bool {
+    let t = engine_type.trim().to_ascii_lowercase();
+    t.starts_with("timestamp") || t.starts_with("time")
+}
+
+/// [`boundary_index_sql`] that also reads each temporal key as `varchar`
+/// (`key_types[i]` is the engine type of `keys[i]`; a missing type is left as is).
+pub fn boundary_index_sql_typed(
+    source: &str,
+    keys: &[SortKey],
+    key_types: &[String],
+    step: u64,
+    filter_sql: Option<&str>,
+) -> Result<String, SeekError> {
     if step <= 1 {
         return Err(SeekError::StepTooSmall(step));
     }
@@ -253,8 +289,20 @@ pub fn boundary_index_sql(
         inner.push_str(fragment);
         inner.push(')');
     }
+    let projected = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let column = quote_ident(&key.column);
+            match key_types.get(i) {
+                Some(ty) if is_temporal_key(ty) => format!("CAST({column} AS varchar) AS {column}"),
+                _ => column,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     Ok(format!(
-        "SELECT {key_columns}, rn, total, rn - rk AS dup FROM ({inner}) AS b WHERE rn % {step} = 1"
+        "SELECT {projected}, rn, total, rn - rk AS dup FROM ({inner}) AS b WHERE rn % {step} = 1"
     ))
 }
 
@@ -456,6 +504,12 @@ fn validate_boundary(keys: &[SortKey], boundary: &[Literal]) -> Result<(), SeekE
             Literal::Double(value) if !is_valid_double(value) => {
                 return Err(SeekError::InvalidDouble(value.clone()));
             }
+            Literal::Typed { ty, value } if !window::typed_literal_is_safe(ty, value) => {
+                return Err(SeekError::InvalidTyped(value.clone()));
+            }
+            Literal::Binary(value) if !window::is_base64(value) => {
+                return Err(SeekError::InvalidTyped(value.clone()));
+            }
             _ => {}
         }
     }
@@ -521,6 +575,53 @@ pub fn window_sql(
 mod tests {
     use super::*;
 
+    #[test]
+    fn typed_boundaries_render_a_cast_to_the_exact_engine_type() {
+        let keys = [key("id", false, false)];
+        let uuid = Literal::Typed {
+            ty: "uuid".into(),
+            value: "123e4567-e89b-12d3-a456-426614174000".into(),
+        };
+        let sql = window_sql("t", &keys, Some(&[uuid]), None, 0, 10, None).unwrap();
+        assert!(
+            sql.contains("\"id\" >= CAST('123e4567-e89b-12d3-a456-426614174000' AS uuid)"),
+            "{sql}"
+        );
+        let time = Literal::Typed {
+            ty: "time(3)".into(),
+            value: "12:34:56.789".into(),
+        };
+        let sql = window_sql("t", &keys, Some(&[time]), None, 0, 10, None).unwrap();
+        assert!(sql.contains("CAST('12:34:56.789' AS time(3))"), "{sql}");
+        let bin = Literal::Binary("AQID".into());
+        let sql = window_sql("t", &keys, Some(&[bin]), None, 0, 10, None).unwrap();
+        assert!(sql.contains("from_base64('AQID')"), "{sql}");
+    }
+
+    #[test]
+    fn a_typed_boundary_that_could_carry_sql_is_refused() {
+        let keys = [key("id", false, false)];
+        for bad in [
+            Literal::Typed {
+                ty: "uuid".into(),
+                value: "x') OR 1=1 --".into(),
+            },
+            Literal::Typed {
+                ty: "uuid) OR 1=1 --".into(),
+                value: "abc".into(),
+            },
+            Literal::Binary("QQ=='); DROP".into()),
+        ] {
+            assert!(
+                matches!(
+                    window_sql("t", &keys, Some(&[bad]), None, 0, 10, None),
+                    Err(SeekError::InvalidTyped(_))
+                ),
+                "must refuse"
+            );
+        }
+    }
+
     fn key(column: &str, desc: bool, nullable: bool) -> SortKey {
         SortKey {
             column: column.to_string(),
@@ -569,6 +670,35 @@ mod tests {
             sql,
             "SELECT \"l_orderkey\", \"l_linenumber\", rn, total, rn - rk AS dup FROM (SELECT \"l_orderkey\", \"l_linenumber\", row_number() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST) AS rn, rank() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST) AS rk, count(*) OVER () AS total FROM iceberg.spike_r5.lineitem_100m) AS b WHERE rn % 10000 = 1"
         );
+    }
+
+    #[test]
+    fn temporal_boundary_keys_are_read_back_as_text_so_no_precision_is_lost() {
+        let keys = [key("ts", false, false), key("id", false, false)];
+        let types = ["timestamp(6)".to_string(), "bigint".to_string()];
+        let sql = boundary_index_sql_typed("t", &keys, &types, 10, None).unwrap();
+        assert!(
+            sql.starts_with("SELECT CAST(\"ts\" AS varchar) AS \"ts\", \"id\", rn,"),
+            "{sql}"
+        );
+        // The window ORDER BY inside still sorts the real column, not the text.
+        assert!(
+            sql.contains("ORDER BY \"ts\" ASC NULLS LAST, \"id\""),
+            "{sql}"
+        );
+        for ty in [
+            "time(6)",
+            "time(6) with time zone",
+            "timestamp(9) with time zone",
+        ] {
+            let sql =
+                boundary_index_sql_typed("t", &keys[..1], &[ty.to_string()], 10, None).unwrap();
+            assert!(sql.contains("CAST(\"ts\" AS varchar)"), "{ty}: {sql}");
+        }
+        let plain =
+            boundary_index_sql_typed("t", &keys, &["date".into(), "bigint".into()], 10, None)
+                .unwrap();
+        assert!(!plain.contains("CAST("), "{plain}");
     }
 
     #[test]

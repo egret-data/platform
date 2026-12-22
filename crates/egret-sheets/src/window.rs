@@ -68,9 +68,64 @@ pub fn is_orderable(engine_type: &str) -> bool {
         "setdigest",
         "qdigest",
         "tdigest",
+        // No literal can carry these safely: interval has two incompatible
+        // families, the geo and prefix types have no ordering.
+        "geometry",
+        "sphericalgeography",
+        "ipprefix",
+        "interval year to month",
+        "interval day to second",
     ]
     .iter()
     .any(|p| t == *p || t.starts_with(&format!("{p}(")) || t.starts_with(&format!("{p} ")))
+}
+
+/// The exact engine type a typed boundary literal is cast to, or `None` when
+/// the type needs no cast. Built from a whitelist (`uuid`, `ipaddress`,
+/// `time[(p)] [with time zone]`), never echoed from engine text.
+pub(crate) fn cast_type(engine_type: &str) -> Option<String> {
+    let t = engine_type.trim().to_ascii_lowercase();
+    match base_type(&t).as_str() {
+        "uuid" => return Some("uuid".into()),
+        "ipaddress" => return Some("ipaddress".into()),
+        _ => {}
+    }
+    let tz = match base_type(&t).as_str() {
+        "time" => "",
+        "time with time zone" => " with time zone",
+        _ => return None,
+    };
+    match t.find('(') {
+        None => Some(format!("time{tz}")),
+        Some(i) => {
+            let p = t[i + 1..].split(')').next()?;
+            (!p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| format!("time({p}){tz}"))
+        }
+    }
+}
+
+/// A typed literal is renderable only for a whitelisted cast type and a value
+/// made of the characters that type can contain.
+pub(crate) fn typed_literal_is_safe(ty: &str, value: &str) -> bool {
+    if cast_type(ty).as_deref() != Some(ty) || value.len() > 64 {
+        return false;
+    }
+    let ok: fn(u8) -> bool = if ty == "uuid" {
+        |b| b.is_ascii_hexdigit() || b == b'-'
+    } else if ty == "ipaddress" {
+        |b| b.is_ascii_hexdigit() || b == b':' || b == b'.'
+    } else {
+        |b| b.is_ascii_digit() || matches!(b, b':' | b'.' | b'+' | b'-' | b' ' | b'Z')
+    };
+    !value.is_empty() && value.bytes().all(ok)
+}
+
+/// Whether `value` is plain base64 text (no quote can hide in it).
+pub(crate) fn is_base64(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
 }
 
 /// Map an engine type name to the S0 cell tag.
@@ -300,6 +355,46 @@ mod tests {
     use egret_core::ColumnMeta as EngineColumn;
     use serde_json::json;
     use uuid::Uuid;
+
+    #[test]
+    fn types_with_no_safe_boundary_literal_are_unorderable() {
+        for t in [
+            "interval day to second",
+            "interval year to month",
+            "geometry",
+            "sphericalgeography",
+            "ipprefix",
+            "map(varchar, integer)",
+        ] {
+            assert!(!is_orderable(t), "{t}");
+        }
+        for t in [
+            "uuid",
+            "ipaddress",
+            "time(3)",
+            "time(6) with time zone",
+            "varbinary",
+            "bigint",
+            "varchar(5)",
+        ] {
+            assert!(is_orderable(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn cast_types_come_from_a_whitelist() {
+        assert_eq!(cast_type("uuid").as_deref(), Some("uuid"));
+        assert_eq!(cast_type("ipaddress").as_deref(), Some("ipaddress"));
+        assert_eq!(cast_type("time(3)").as_deref(), Some("time(3)"));
+        assert_eq!(cast_type("time").as_deref(), Some("time"));
+        assert_eq!(
+            cast_type("time(6) with time zone").as_deref(),
+            Some("time(6) with time zone")
+        );
+        assert_eq!(cast_type("time(x)"), None);
+        assert_eq!(cast_type("varchar"), None);
+        assert_eq!(cast_type("timestamp(3)"), None);
+    }
 
     #[test]
     fn first_window_sql_quotes_columns_and_orders_limit_offset_per_dialect() {

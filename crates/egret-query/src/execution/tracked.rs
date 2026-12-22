@@ -116,6 +116,16 @@ impl TrackedQueryPort for TrackedEngine {
             .map_err(execute_error)
     }
 
+    async fn query_progress(&self, query_id: &str) -> Result<Option<f32>, Error> {
+        let Some(spec) = self.live.get(query_id) else {
+            return Ok(None);
+        };
+        build_connector(&spec)
+            .query_progress(query_id)
+            .await
+            .map_err(execute_error)
+    }
+
     async fn cancel_query(&self, query_id: &str) -> Result<(), Error> {
         let Some(spec) = self.live.get(query_id) else {
             return Ok(());

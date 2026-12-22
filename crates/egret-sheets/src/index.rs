@@ -230,6 +230,10 @@ pub struct BoundaryIndexCache {
     /// Cache key → owner scope, for [`BoundaryIndexCache::evict_scope`]. Always
     /// locked after `inner`.
     scopes: Mutex<HashMap<String, IndexScope>>,
+    /// Keys whose running build was invalidated by [`Self::evict_scope`]: the
+    /// slot stays (no twin engine query) but the result is dropped, not cached.
+    /// Always locked after `inner`.
+    stale: Mutex<HashSet<String>>,
     limits: CacheLimits,
     next_seq: AtomicU64,
 }
@@ -256,6 +260,7 @@ impl BoundaryIndexCache {
         Self {
             inner: Mutex::new(HashMap::new()),
             scopes: Mutex::new(HashMap::new()),
+            stale: Mutex::new(HashSet::new()),
             limits,
             next_seq: AtomicU64::new(0),
         }
@@ -301,6 +306,10 @@ impl BoundaryIndexCache {
             .lock()
             .expect("boundary index scopes poisoned")
             .remove(cache_key);
+        self.stale
+            .lock()
+            .expect("boundary index stale set poisoned")
+            .remove(cache_key);
     }
 
     /// Record which workbook, tab and viewer `cache_key` belongs to.
@@ -325,8 +334,14 @@ impl BoundaryIndexCache {
         let mut dropped = 0;
         for key in &keys {
             // A build in flight keeps its slot: dropping it would let the next
-            // request start a second engine query for the same index.
+            // request start a second engine query for the same index. Its
+            // result predates this eviction, so it is marked stale and dropped
+            // when it completes.
             if matches!(map.get(key), Some(Slot::Building(_))) {
+                self.stale
+                    .lock()
+                    .expect("boundary index stale set poisoned")
+                    .insert(key.clone());
                 continue;
             }
             scopes.remove(key);
@@ -354,6 +369,10 @@ impl BoundaryIndexCache {
             _ => Begin::Started(Arc::new(AtomicU8::new(0))),
         };
         if let Begin::Started(progress) = &decision {
+            self.stale
+                .lock()
+                .expect("boundary index stale set poisoned")
+                .remove(cache_key);
             map.insert(cache_key.to_string(), Slot::Building(Arc::clone(progress)));
         }
         decision
@@ -368,6 +387,20 @@ impl BoundaryIndexCache {
         let mut map = self.inner.lock().expect("boundary index cache poisoned");
         // Evicted (refresh) or replaced while building: drop the result.
         if !matches!(map.get(cache_key), Some(Slot::Building(p)) if Arc::ptr_eq(p, build)) {
+            return;
+        }
+        // Invalidated by a refresh while it ran: free the slot, cache nothing.
+        if self
+            .stale
+            .lock()
+            .expect("boundary index stale set poisoned")
+            .remove(cache_key)
+        {
+            map.remove(cache_key);
+            self.scopes
+                .lock()
+                .expect("boundary index scopes poisoned")
+                .remove(cache_key);
             return;
         }
         let slot = match result {
@@ -1014,7 +1047,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_running_build_survives_a_scope_eviction() {
+    async fn a_running_build_survives_a_scope_eviction_but_never_lands_in_the_cache() {
         let cache = Arc::new(BoundaryIndexCache::new());
         let fetcher = Arc::new(SlowFetcher::new());
         cache.tag("k", scope(2, "t1"));
@@ -1030,15 +1063,43 @@ mod tests {
         .unwrap();
         assert!(matches!(outcome, BuildOutcome::Building { .. }));
         // Refresh keeps the slot: a second request joins this build instead of
-        // starting a twin engine query, and the next refresh evicts the result.
+        // starting a twin engine query ...
         assert_eq!(cache.evict_scope(&scope(2, "t1")), 0);
         assert!(matches!(cache.status("k"), CacheStatus::Building { .. }));
         fetcher.release.notify_one();
         for _ in 0..50 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
+        // ... but its result predates the refresh, so it is dropped, not cached.
+        assert_eq!(cache.status("k"), CacheStatus::Missing);
+        assert_eq!(cache.entry_count(), 0);
+        assert_eq!(cache.evict_scope(&scope(2, "t1")), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_build_started_after_an_eviction_is_cached_normally() {
+        let cache = Arc::new(BoundaryIndexCache::new());
+        let fetcher = Arc::new(SlowFetcher::new());
+        cache.tag("k", scope(2, "t1"));
+        let _ = ensure_boundary_index(
+            cache.clone(),
+            fetcher.clone(),
+            "k".to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            BUILD_BUDGET,
+        )
+        .await
+        .unwrap();
+        cache.evict_scope(&scope(2, "t1"));
+        fetcher.release.notify_one();
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(cache.status("k"), CacheStatus::Missing);
+        // The next request starts a fresh build whose result is kept.
+        build_ready(&cache, "k", scope(2, "t1")).await;
         assert!(cache.status("k").is_ready());
-        assert_eq!(cache.evict_scope(&scope(2, "t1")), 1);
     }
 
     #[test]
