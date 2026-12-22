@@ -5,6 +5,7 @@ import { ServerWindowSource } from "../../grid/source/ServerWindowSource";
 import { FakeSheetsServer, TAB, WORKBOOK, WS } from "../../grid/__tests__/fakeSheetsServer";
 import type { SheetSelection } from "../selection";
 import { StatusBar } from "../StatusBar";
+import { TOO_LARGE_TEXT, UNAVAILABLE_TEXT } from "../../sheetErrors";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -83,6 +84,26 @@ describe("StatusBar", () => {
     setup({ kind: "column", column: "order_id" }, 1000, server);
 
     expect(await screen.findByText("Summaries are available for Trino sources only.")).toBeTruthy();
+  });
+
+  it("503 window_build_too_large says to add a filter, not the raw 503", async () => {
+    const server = new FakeSheetsServer();
+    server.onSummary = () => ({ status: 503, body: { error: "internal error", code: "window_build_too_large" } });
+    setup({ kind: "column", column: "order_id" }, 1000, server);
+
+    expect(await screen.findByText(TOO_LARGE_TEXT)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("503 window_build_unavailable offers Retry, which asks again and shows the figures", async () => {
+    const server = new FakeSheetsServer();
+    server.onSummary = call => (call === 1 ? { status: 503, body: { error: "internal error", code: "window_build_unavailable" } } : null);
+    setup({ kind: "column", column: "order_id" }, 1000, server);
+
+    expect(await screen.findByText(UNAVAILABLE_TEXT)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("98765432109876543210.55")).toBeTruthy();
+    expect(server.summaries).toHaveLength(2);
   });
 
   it("waits out a 202 then shows the figures", async () => {

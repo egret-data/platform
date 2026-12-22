@@ -36,6 +36,10 @@ interface ColumnMenuProps {
   sort: SortSpec | undefined;
   actions: ColumnActions;
   canWrite: boolean;
+  /** False once the server refused to sort by this column (its type has no order): Sort is shown disabled. */
+  sortable?: boolean;
+  /** An inline sentence at the top of the menu, e.g. why the last sort was undone. */
+  notice?: string | null;
   onClose: () => void;
 }
 
@@ -45,7 +49,7 @@ type Dialogue = "rename" | "filter" | null;
  * The compact menu one column header opens (its chevron, or a right-click): sort, filter, hide, freeze, rename,
  * format. The toolbar's Columns panel stays for hiding and reordering many columns at once.
  */
-export function ColumnMenu({ column, anchor, sort, actions, canWrite, onClose }: ColumnMenuProps) {
+export function ColumnMenu({ column, anchor, sort, actions, canWrite, sortable = true, notice = null, onClose }: ColumnMenuProps) {
   const [menuOpen, setMenuOpen] = useState(true);
   const [dialogue, setDialogue] = useState<Dialogue>(null);
   const title = columnTitle(column);
@@ -78,12 +82,17 @@ export function ColumnMenu({ column, anchor, sort, actions, canWrite, onClose }:
           <span aria-hidden style={{ position: "fixed", left: anchor.x, top: anchor.y, width: 1, height: 1, pointerEvents: "none" }} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" sideOffset={2} aria-label={`Column ${title}`} aria-labelledby={undefined} className="w-60" data-name="column-menu" onCloseAutoFocus={event => event.preventDefault()}>
+          {notice !== null && (
+            <p role="alert" className="mx-2 my-1 rounded-sm bg-destructive/10 px-2 py-1 text-xs text-destructive">
+              {notice}
+            </p>
+          )}
           {canWrite ? (
             <>
-              <DropdownMenuItem onSelect={done(() => actions.sort(column.id, "asc"))}>
+              <DropdownMenuItem disabled={!sortable} onSelect={done(() => actions.sort(column.id, "asc"))}>
                 <ArrowDownAZ aria-hidden className="mr-2 h-4 w-4" /> Sort A → Z
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={done(() => actions.sort(column.id, "desc"))}>
+              <DropdownMenuItem disabled={!sortable} onSelect={done(() => actions.sort(column.id, "desc"))}>
                 <ArrowDownZA aria-hidden className="mr-2 h-4 w-4" /> Sort Z → A
               </DropdownMenuItem>
               {sorted !== null && (

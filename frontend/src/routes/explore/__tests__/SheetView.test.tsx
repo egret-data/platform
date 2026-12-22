@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeSheetsServer, TAB, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
+import { NOTHING_ORDERABLE_TEXT, TOO_LARGE_TEXT, UNAVAILABLE_TEXT } from "@/components/sheets/sheetErrors";
 import SheetView from "../SheetView";
 
 const h = vi.hoisted(() => ({ perms: new Set<string>() }));
@@ -563,5 +564,115 @@ describe("workbook screen: status bar, go to row, Ctrl+Arrow", () => {
     await waitFor(() => expect(server.edges).toHaveLength(2));
     expect(server.opens).toBe(2);
     await waitFor(() => expect(hasRow(900)).toBe(true));
+  });
+});
+
+describe("workbook screen: window index and sort errors", () => {
+  const canvas = () => document.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
+  const gridCanvas = () => document.querySelector('[data-testid="data-grid-canvas"]') as HTMLElement;
+  const unavailable = { status: 503, body: { error: "internal error", code: "window_build_unavailable" } };
+  const tooLarge = { status: 503, body: { error: "internal error", code: "window_build_too_large" } };
+  const unorderable = (field: string) => ({
+    status: 400,
+    body: { error: `${field}: column "order_id" cannot be sorted: its type has no order`, code: "invalid_input", details: { field } },
+  });
+  const sessionSort = (session: string | null | undefined) => server.sessionDocs.get(session ?? "")?.tabs?.[0]?.sort ?? [];
+
+  beforeEach(() => {
+    Element.prototype.scrollTo = (() => {}) as typeof Element.prototype.scrollTo;
+  });
+  afterEach(() => {
+    delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
+  });
+
+  it("503 window_build_too_large on /window says to add a filter, never the raw 503, and offers no Retry", async () => {
+    server.onWindow = () => tooLarge;
+    renderScreen();
+    expect(await screen.findByText(TOO_LARGE_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(/internal error|503|Something went wrong/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("503 window_build_unavailable on /window offers Retry, which reads the rows again and clears the message", async () => {
+    server.onWindow = call => (call === 1 ? unavailable : null);
+    const u = user();
+    renderScreen();
+    expect(await screen.findByText(UNAVAILABLE_TEXT)).toBeInTheDocument();
+    const windows = server.windows.length;
+    await u.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(server.windows.length).toBeGreaterThan(windows));
+    await waitFor(() => expect(screen.queryByText(UNAVAILABLE_TEXT)).toBeNull());
+    expect(await screen.findByText("1,000 rows")).toBeInTheDocument();
+  });
+
+  it("503 window_build_too_large on /edge says to add a filter and keeps the grid", async () => {
+    server.onEdge = () => tooLarge;
+    const u = user();
+    renderScreen();
+    await screen.findByText("1,000 rows");
+    await waitFor(() => expect(canvas()).not.toBeNull());
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "6{Enter}");
+    act(() => {
+      canvas()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, bubbles: true }));
+    });
+    expect(await screen.findByText(TOO_LARGE_TEXT)).toBeInTheDocument();
+    expect(canvas()).not.toBeNull();
+  });
+
+  it("503 window_build_unavailable on /edge offers Retry, which asks /edge again and lands", async () => {
+    server.onEdge = call => (call === 1 ? unavailable : { status: 200, body: { row: 700 } });
+    const u = user();
+    renderScreen();
+    await screen.findByText("1,000 rows");
+    await waitFor(() => expect(canvas()).not.toBeNull());
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "6{Enter}");
+    act(() => {
+      canvas()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, bubbles: true }));
+    });
+    expect(await screen.findByText(UNAVAILABLE_TEXT)).toBeInTheDocument();
+    await u.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(server.edges).toHaveLength(2));
+    expect(server.edges[1]).toMatchObject({ column: server.edges[0]!.column, from_row: server.edges[0]!.from_row, dir: "down" });
+    await waitFor(() => expect(server.windows.some(w => w.offset <= 700 && w.offset + w.limit > 700)).toBe(true));
+    expect(screen.queryByText(UNAVAILABLE_TEXT)).toBeNull();
+  });
+
+  it("sorting by an unorderable column undoes the sort, says so at the column menu, and disables Sort there", async () => {
+    server.onWindow = (_call, request) => (sessionSort(request.session).length > 0 ? unorderable("sort[0].column") : null);
+    const u = user();
+    renderScreen();
+    await screen.findByText("1,000 rows");
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    fireEvent.keyDown(gridCanvas(), { key: "F10", keyCode: 121, shiftKey: true });
+    const menu = await screen.findByRole("menu", { name: "Column order_id" });
+    await u.click(within(menu).getByRole("menuitem", { name: /Sort A → Z/ }));
+
+    // The sort is saved, the server refuses it, and the screen saves the sort it had before.
+    await waitFor(() => expect(server.puts.length).toBeGreaterThanOrEqual(2));
+    expect(tabDoc(server.puts[0]!.doc).sort).toEqual([{ column: "order_id", dir: "asc" }]);
+    expect(tabDoc(lastPut().doc).sort ?? []).toEqual([]);
+
+    const reopened = await screen.findByRole("menu", { name: "Column order_id" });
+    expect(within(reopened).getByRole("alert")).toHaveTextContent("“order_id” can't be sorted: its type has no order.");
+    expect(within(reopened).getByRole("menuitem", { name: /Sort A → Z/ })).toHaveAttribute("aria-disabled", "true");
+    expect(within(reopened).getByRole("menuitem", { name: /Sort Z → A/ })).toHaveAttribute("aria-disabled", "true");
+    // The raw server sentence never shows.
+    expect(screen.queryByText(/sort\[0\]\.column/)).toBeNull();
+    // The undone sort reopens a session that reads rows again, and the refusal does not loop.
+    await waitFor(() => expect(screen.getByText("1,000 rows")).toBeInTheDocument());
+    const puts = server.puts.length;
+    await pastDebounce();
+    expect(server.puts).toHaveLength(puts);
+  });
+
+  it("a source with nothing orderable says so in plain words and never saves", async () => {
+    server.onWindow = () => unorderable("sort");
+    renderScreen();
+    expect(await screen.findByText(NOTHING_ORDERABLE_TEXT)).toBeInTheDocument();
+    await pastDebounce();
+    expect(server.puts).toHaveLength(0);
+    expect(screen.queryByText(/cannot be sorted: its type/)).toBeNull();
   });
 });

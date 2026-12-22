@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/api/client";
 import type { RowsRange, SummaryResponse } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
-import { errorText } from "@/lib/errorText";
+import { isWindowUnavailable, sheetErrorText } from "@/components/sheets/sheetErrors";
 import { planSummary, type SheetSelection } from "./selection";
 
 /** Waited after the selection settles before asking, so a drag does not send one request per row. */
@@ -60,7 +60,9 @@ function Figure({ label, value }: { label: string; value: string }) {
 export function StatusBar({ selection, rowCount, summarize, onGoToRow }: StatusBarProps) {
   const plan = useMemo(() => planSummary(selection, rowCount), [selection, rowCount]);
   // The source is part of the key: the same column and rows on another session are another answer.
-  const key = plan.kind === "request" ? JSON.stringify([sourceId(summarize), plan.column, plan.rows]) : null;
+  // A Retry after a retryable 503 bumps the attempt, which makes the key new and asks again.
+  const [attempt, setAttempt] = useState(0);
+  const key = plan.kind === "request" ? JSON.stringify([sourceId(summarize), plan.column, plan.rows, attempt]) : null;
   const [result, setResult] = useState<SummaryState | null>(null);
 
   useEffect(() => {
@@ -94,10 +96,15 @@ export function StatusBar({ selection, rowCount, summarize, onGoToRow }: StatusB
     if (current === null || current.state === "loading") body = <span className="text-muted-foreground">Summarising…</span>;
     else if (current.state === "error") {
       body = (
-        <span className="text-destructive">
+        <span className="inline-flex items-center gap-2 text-destructive">
           {isUnsupportedEngine(current.error)
             ? "Summaries are available for Trino sources only."
-            : errorText(current.error, "Failed to summarise the selection.")}
+            : sheetErrorText(current.error, "Failed to summarise the selection.")}
+          {isWindowUnavailable(current.error) && (
+            <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={() => setAttempt(a => a + 1)}>
+              Retry
+            </Button>
+          )}
         </span>
       );
     } else {

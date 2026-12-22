@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useWorkbookMutations } from "@/api/sheets";
-import type { OpenTabResponse, SheetColumnMeta, Workbook } from "@/api/generated/model";
+import type { EdgeDir, OpenTabResponse, SheetColumnMeta, SortSpec, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
@@ -15,6 +15,7 @@ import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
 import { ColumnsPanel, FilterChips, type ColumnActions } from "@/components/sheets/ColumnsPanel";
 import { TabStrip } from "@/components/sheets/TabStrip";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
+import { isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText } from "@/components/sheets/sheetErrors";
 import { VersionHistory } from "@/components/sheets/VersionHistory";
 import {
   addFilter,
@@ -78,6 +79,14 @@ function isAbort(error: unknown): boolean {
 function prefersDark(theme: string): boolean {
   if (theme === "dark") return true;
   return theme === "system" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function RetryButton({ onClick }: { onClick: () => void }) {
+  return (
+    <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={onClick}>
+      Retry
+    </Button>
+  );
 }
 
 function BackLink({ ws }: { ws: string }) {
@@ -161,6 +170,16 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [optionsId, setOptionsId] = useState<string | null>(null);
   const [menu, setMenu] = useState<({ id: string } & MenuAnchor) | null>(null);
+  // Why the last sort was undone, said inside the column menu it was picked from.
+  const [menuNotice, setMenuNotice] = useState<{ column: string; text: string } | null>(null);
+  // Said under the toolbar when an undone sort was not picked from a column menu (the Columns panel, a saved doc).
+  const [sortNotice, setSortNotice] = useState<string | null>(null);
+  // Columns the server refused to sort by: their type has no order, so Sort is disabled for them from then on.
+  const [unsortable, setUnsortable] = useState<ReadonlySet<string>>(() => new Set());
+  // The sort pick that made the current session, so a refusal can put the sort back as it was.
+  const sortAttempt = useRef<{ column: string; previous: SortSpec[]; anchor: MenuAnchor | null } | null>(null);
+  // A Retry after a retryable 503 opens a fresh session over the same saved tab.
+  const [retries, setRetries] = useState(0);
   // A load error belongs to the session it came from; a new session starts clean.
   const [failedLoad, setFailedLoad] = useState<{ source: ServerWindowSource; error: unknown } | null>(null);
 
@@ -173,7 +192,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const source = useMemo(
     () => new ServerWindowSource({ ws, workbookId: id, tab: activeKey }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ws, id, activeKey, sessionKey],
+    [ws, id, activeKey, sessionKey, retries],
   );
   const [open, setOpen] = useState<OpenState>({ source, meta: null, asOf: null, error: null });
   useEffect(() => {
@@ -195,6 +214,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const current = open.source === source ? open : null;
   const meta = current?.meta ?? null;
   const forbidden = current?.error === undefined || current?.error === null ? null : sourceForbiddenObject(current.error);
+  // The session's sort refused by the server, on open or on a window read.
+  const sessionError = current?.error ?? loadError ?? null;
+  const refusal = useMemo(() => sortRefusal(sessionError, savedTab?.sort ?? []), [sessionError, savedTab?.sort]);
+  const retry = useCallback(() => setRetries(n => n + 1), []);
 
   // A pending refocus is served as soon as the grid for the new session is on screen.
   const gridShown = meta !== null && tab !== undefined && forbidden === null;
@@ -267,8 +290,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   );
   const activeCol = gridSelection.current?.cell[0] ?? 0;
   const goToRow = useCallback((row: number) => landOn(activeCol, row), [activeCol, landOn]);
+  const lastEdge = useRef<{ col: number; row: number; dir: EdgeDir } | null>(null);
   const onEdgeKey = useCallback(
-    (col: number, row: number, dir: "down" | "up") => {
+    (col: number, row: number, dir: EdgeDir) => {
+      lastEdge.current = { col, row, dir };
       const column = visible[col];
       if (column === undefined) return;
       edgeAbort.current?.abort();
@@ -294,10 +319,20 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     [activeKey, edit],
   );
 
+  // A sort pick remembers the sort before it and the menu it came from, so a refusal can undo it and say why there.
+  const startSort = useCallback(
+    (col: string, dir: SortSpec["dir"] | null) => {
+      sortAttempt.current = { column: col, previous: tab?.sort ?? [], anchor: menu !== null && menu.id === col ? { x: menu.x, y: menu.y } : null };
+      setSortNotice(null);
+      change(t => setSort(t, col, dir), true);
+    },
+    [change, menu, tab?.sort],
+  );
+
   const actions: ColumnActions = useMemo(
     () => ({
       hide: (col, hidden) => change(t => setColumnProp(t, col, { hidden })),
-      sort: (col, dir) => change(t => setSort(t, col, dir), true),
+      sort: startSort,
       label: (col, label) => change(t => setColumnProp(t, col, { label })),
       freezeUpTo: col => change(t => setFrozen(t, visible.findIndex(c => c.id === col) + 1)),
       move: (col, delta) => {
@@ -310,8 +345,30 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       },
       filter: filter => change(t => addFilter(t, filter), true),
     }),
-    [change, columns, meta, visible],
+    [change, columns, meta, startSort, visible],
   );
+
+  // A refused sort column: put the sort back as it was before the pick, disable Sort for that column, and say why at the
+  // column menu it was picked from (reopened), else under the toolbar. Each refusal is handled once.
+  const handledRefusal = useRef<unknown>(null);
+  useEffect(() => {
+    if (refusal?.kind !== "column" || handledRefusal.current === sessionError) return;
+    handledRefusal.current = sessionError;
+    const attempt = sortAttempt.current;
+    sortAttempt.current = null;
+    const column = refusal.column ?? attempt?.column ?? null;
+    if (column === null) return;
+    setUnsortable(prev => new Set(prev).add(column));
+    const reverted = attempt !== null && attempt.column === column ? attempt.previous : (savedTab?.sort ?? []).filter(s => s.column !== column);
+    change(t => ({ ...t, sort: reverted }), true);
+    const text = unsortableText(titles.get(column) ?? column);
+    if (attempt?.anchor != null && attempt.column === column) {
+      setMenu({ id: column, ...attempt.anchor });
+      setMenuNotice({ column, text });
+    } else {
+      setSortNotice(text);
+    }
+  }, [change, refusal, savedTab?.sort, sessionError, titles]);
 
   const status = editor.status;
   const writable = canWrite && status !== "readonly";
@@ -421,24 +478,39 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
             <div className="p-4">
               <SourceForbidden ws={ws} object={forbidden} />
             </div>
-          ) : current?.error != null ? (
-            <p role="alert" className="p-4 text-sm text-destructive">
-              {errorText(current.error, "Failed to open the data.")}
+          ) : current?.error != null && refusal?.kind !== "column" ? (
+            <p role="alert" className="flex items-center gap-2 p-4 text-sm text-destructive">
+              {refusal?.kind === "nothing_orderable" ? NOTHING_ORDERABLE_TEXT : sheetErrorText(current.error, "Failed to open the data.")}
+              {isWindowUnavailable(current.error) && <RetryButton onClick={retry} />}
             </p>
           ) : meta === null || tab === undefined ? (
             <Skeleton className="h-full w-full" />
           ) : (
             <>
-              {loadError !== null && (
+              {sortNotice !== null && (
                 <p role="alert" className="border-b px-3 py-1 text-sm text-destructive">
-                  {errorText(loadError, "Failed to load rows.")}
+                  {sortNotice}
+                </p>
+              )}
+              {loadError !== null && refusal?.kind !== "column" && (
+                <p role="alert" className="flex items-center gap-2 border-b px-3 py-1 text-sm text-destructive">
+                  {refusal?.kind === "nothing_orderable" ? NOTHING_ORDERABLE_TEXT : sheetErrorText(loadError, "Failed to load rows.")}
+                  {isWindowUnavailable(loadError) && <RetryButton onClick={retry} />}
                 </p>
               )}
               {edgeError !== null && (
-                <p role="alert" className="border-b px-3 py-1 text-sm text-destructive">
+                <p role="alert" className="flex items-center gap-2 border-b px-3 py-1 text-sm text-destructive">
                   {isUnsupportedEngine(edgeError)
                     ? "Jumping to the edge of the data works on Trino sources only."
-                    : errorText(edgeError, "Failed to find the edge of the data.")}
+                    : sheetErrorText(edgeError, "Failed to find the edge of the data.")}
+                  {isWindowUnavailable(edgeError) && (
+                    <RetryButton
+                      onClick={() => {
+                        const last = lastEdge.current;
+                        if (last !== null) onEdgeKey(last.col, last.row, last.dir);
+                      }}
+                    />
+                  )}
                 </p>
               )}
               {copyText !== null && (
@@ -484,8 +556,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
             sort={tab?.sort?.[0]}
             actions={actions}
             canWrite={writable}
+            sortable={!unsortable.has(menu.id)}
+            notice={menuNotice?.column === menu.id ? menuNotice.text : null}
             onClose={() => {
               setMenu(null);
+              setMenuNotice(null);
               // The menu and its dialogs let go of focus without returning it: the grid's active cell gets it back.
               // A sort swaps the grid for a skeleton and back: then the focus waits for the new grid.
               refocusUntil.current = Date.now() + REFOCUS_WINDOW_MS;

@@ -30,6 +30,29 @@ function setup(over: { canWrite?: boolean; sort?: { column: string; dir: "asc" |
 }
 
 describe("ColumnMenu: the compact menu a header opens", () => {
+  it("an unsortable column shows Sort disabled with the reason inline, and a pick does nothing", async () => {
+    const actions = actionsMock();
+    const u = userEvent.setup();
+    render(
+      <ColumnMenu column={column} anchor={{ x: 120, y: 44 }} sort={undefined} actions={actions} canWrite sortable={false} notice="“order_id” can't be sorted." onClose={vi.fn()} />,
+    );
+    const menu = await screen.findByRole("menu", { name: "Column order_id" });
+    expect(within(menu).getByRole("alert")).toHaveTextContent("“order_id” can't be sorted.");
+    const asc = within(menu).getByRole("menuitem", { name: "Sort A → Z" });
+    expect(asc).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByRole("menuitem", { name: "Sort Z → A" })).toHaveAttribute("aria-disabled", "true");
+    await u.click(asc);
+    expect(actions.sort).not.toHaveBeenCalled();
+    expect(within(menu).getByRole("menuitem", { name: "Hide column" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("a sortable column has no notice and Sort enabled", async () => {
+    setup();
+    const menu = await screen.findByRole("menu", { name: "Column order_id" });
+    expect(within(menu).queryByRole("alert")).toBeNull();
+    expect(within(menu).getByRole("menuitem", { name: "Sort A → Z" })).not.toHaveAttribute("aria-disabled");
+  });
+
   it("sorts both ways and clears the sort, then closes", async () => {
     const { actions, onClose, u } = setup({ sort: { column: "order_id", dir: "asc" } });
     const menu = await screen.findByRole("menu", { name: "Column order_id" });
