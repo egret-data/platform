@@ -35,6 +35,16 @@ describe("AddCalcColumn", () => {
     expect(props.onSubmit).toHaveBeenCalledWith({ name: "Net", formula: "=[@Revenue]-[@Cost]" });
   });
 
+  it("puts the autocomplete list in the dialog's layout, not floating, so the dialog's edge cannot clip it", async () => {
+    const { u } = setup();
+    await u.click(screen.getByRole("textbox", { name: "Formula" }));
+    await u.keyboard("SU");
+    const list = await screen.findByRole("listbox", { name: "Functions" });
+    expect(screen.getByRole("dialog").contains(list)).toBe(true);
+    // The wrapper that holds the list (and the argument help) must not be absolutely positioned inside the scrolling body.
+    expect(list.parentElement!.parentElement!.className).not.toMatch(/\babsolute\b/);
+  });
+
   it("Enter in the formula submits too", async () => {
     const { props, u } = setup();
     await u.type(screen.getByRole("textbox", { name: "Column name" }), "Net");

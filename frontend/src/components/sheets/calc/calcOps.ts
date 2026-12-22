@@ -119,3 +119,22 @@ export function calcFieldTarget(field: string | null | undefined, doc: { tabs?: 
   if (tab === undefined || column === undefined) return null;
   return { tab: tab.key, columnId: column.id, part: match[3] as CalcFieldTarget["part"] };
 }
+
+/**
+ * The calculated column a refused save blames, for the "Not saved" row. The path is read against the document that was SENT (its
+ * indexes mean something there only) and kept as a column id; the row goes away once that column was removed or its name or
+ * formula changed, because the sentence no longer describes it.
+ */
+export function resolveCalcRejection(
+  rejection: { field: string | null; message: string; sent: { doc: { tabs?: readonly SheetTab[] } } } | null,
+  current: { doc: { tabs?: readonly SheetTab[] } },
+): { columnId: string; part: CalcFieldTarget["part"]; message: string } | null {
+  if (rejection === null) return null;
+  const target = calcFieldTarget(rejection.field, rejection.sent.doc);
+  if (target === null) return null;
+  const find = (doc: { tabs?: readonly SheetTab[] }) => doc.tabs?.find(t => t.key === target.tab)?.calculated?.find(c => c.id === target.columnId);
+  const before = find(rejection.sent.doc);
+  const now = find(current.doc);
+  if (before === undefined || now === undefined || now.name !== before.name || now.formula !== before.formula) return null;
+  return { columnId: target.columnId, part: target.part, message: rejection.message };
+}

@@ -31,6 +31,8 @@ export interface UnsavedCopy {
 export interface SaveRejection {
   field: string | null;
   message: string;
+  /** The document that was sent: `field` indexes into it, not into whatever the document is by the time the answer arrives. */
+  sent: EditorDoc;
 }
 
 export interface WorkbookEditor {
@@ -39,7 +41,7 @@ export interface WorkbookEditor {
   saved: EditorDoc;
   version: number;
   status: SaveStatus;
-  /** The last save the server refused as invalid (400): its `details.field` path and its sentence; cleared by the next edit or save. */
+  /** The last save the server refused as invalid (400): its `details.field` path and its sentence; cleared by the next successful save; the screen drops it when the column it names is edited or removed. */
   rejection: SaveRejection | null;
   canUndo: boolean;
   canRedo: boolean;
@@ -87,9 +89,9 @@ function isNetworkTrouble(error: unknown): boolean {
 }
 
 /** A 400 from a save: the server's sentence and the `details.field` path it blames (`tabs[0].calculated[1].formula`). */
-function rejectionOf(error: ApiError): SaveRejection {
+function rejectionOf(error: ApiError, sent: EditorDoc): SaveRejection {
   const field = (error.body as { details?: { field?: unknown } | null } | undefined)?.details?.field;
-  return { field: typeof field === "string" ? field : null, message: errorText(error) };
+  return { field: typeof field === "string" ? field : null, message: errorText(error), sent };
 }
 
 /** The revision a 409 reports in `details.current_version`, as an `If-Match` value. */
@@ -231,7 +233,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
         timer.current = setTimeout(() => void flushRef.current(), RETRY_MS);
       } else {
         // 4xx we cannot fix by trying again (validation): stop and show the same state as a lost connection.
-        if (error instanceof ApiError && error.status === 400) setRejection(rejectionOf(error));
+        if (error instanceof ApiError && error.status === 400) setRejection(rejectionOf(error, sending));
         setStatusBoth("offline");
       }
     }

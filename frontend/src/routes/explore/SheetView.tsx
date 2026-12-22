@@ -15,7 +15,7 @@ import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
 import { ColumnsPanel, FilterChips, type ColumnActions } from "@/components/sheets/ColumnsPanel";
 import { AddCalcColumn } from "@/components/sheets/calc/AddCalcColumn";
 import { BrokenFormulas } from "@/components/sheets/calc/BrokenFormulas";
-import { addCalcColumn, calcFieldTarget, calcNameError, canAddCalc, deleteCalcColumn, renameCalcColumn, setCalcFormula } from "@/components/sheets/calc/calcOps";
+import { addCalcColumn, calcNameError, canAddCalc, deleteCalcColumn, renameCalcColumn, resolveCalcRejection, setCalcFormula } from "@/components/sheets/calc/calcOps";
 import { useFormulaTools } from "@/components/sheets/calc/formulaTools";
 import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
@@ -411,10 +411,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   }, []);
 
   const rejection = editor.rejection;
-  const rejected = useMemo(() => {
-    const target = rejection === null ? null : calcFieldTarget(rejection.field, editor.value.doc);
-    return rejection === null || target === null ? null : { columnId: target.columnId, part: target.part, message: rejection.message };
-  }, [editor.value.doc, rejection]);
+  const rejected = useMemo(() => resolveCalcRejection(rejection, editor.value), [editor.value, rejection]);
   const columns = useMemo(() => (tab !== undefined && meta !== null ? viewColumns(tab, meta) : []), [tab, meta]);
   const visible = useMemo(() => columns.filter(c => !c.hidden), [columns]);
 

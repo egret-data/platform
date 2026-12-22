@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_CALC_COLUMNS, addCalcColumn, calcFieldTarget, calcNameError, canAddCalc, deleteCalcColumn, renameCalcColumn, setCalcFormula } from "./calcOps";
+import { MAX_CALC_COLUMNS, addCalcColumn, calcFieldTarget, calcNameError, resolveCalcRejection, canAddCalc, deleteCalcColumn, renameCalcColumn, setCalcFormula } from "./calcOps";
 import { META_WITH_NET, SOURCE_META, dataTab } from "./calcFixtures";
 
 const ID = /^c_[a-z0-9_]{1,30}$/;
@@ -130,5 +130,39 @@ describe("calcFieldTarget", () => {
     expect(calcFieldTarget("tabs[1].calculated[5].id", doc)).toBeNull();
     expect(calcFieldTarget("name", doc)).toBeNull();
     expect(calcFieldTarget(null, doc)).toBeNull();
+  });
+});
+
+describe("resolveCalcRejection: the 400 is read against the document that was sent", () => {
+  const col = (id: string, name: string, formula: string) => ({ id, name, formula });
+  const docOf = (calculated: { id: string; name: string; formula: string }[]) => ({ doc: { tabs: [dataTab({ calculated })] } });
+  const sent = docOf([col("c_a", "Alpha", "=1"), col("c_b", "Beta", "=2")]);
+  const rejection = { field: "tabs[0].calculated[1].formula", message: "Nope.", sent };
+
+  it("names the column by id and keeps the server's sentence", () => {
+    expect(resolveCalcRejection(rejection, sent)).toEqual({ columnId: "c_b", part: "formula", message: "Nope." });
+  });
+
+  it("keeps pointing at the same column after another one before it was removed", () => {
+    expect(resolveCalcRejection(rejection, docOf([col("c_b", "Beta", "=2")]))?.columnId).toBe("c_b");
+  });
+
+  it("keeps pointing at the same column after one was added before it", () => {
+    expect(resolveCalcRejection(rejection, docOf([col("c_n", "New", "=3"), col("c_a", "Alpha", "=1"), col("c_b", "Beta", "=2")]))?.columnId).toBe("c_b");
+  });
+
+  it("says nothing once that column was removed", () => {
+    expect(resolveCalcRejection(rejection, docOf([col("c_a", "Alpha", "=1")]))).toBeNull();
+  });
+
+  it("says nothing once that column's formula or name was edited", () => {
+    expect(resolveCalcRejection(rejection, docOf([col("c_a", "Alpha", "=1"), col("c_b", "Beta", "=22")]))).toBeNull();
+    expect(resolveCalcRejection(rejection, docOf([col("c_a", "Alpha", "=1"), col("c_b", "Beta2", "=2")]))).toBeNull();
+  });
+
+  it("edits to another column leave the row alone; no rejection or an unmappable field gives nothing", () => {
+    expect(resolveCalcRejection(rejection, docOf([col("c_a", "Alpha", "=11"), col("c_b", "Beta", "=2")]))?.columnId).toBe("c_b");
+    expect(resolveCalcRejection(null, sent)).toBeNull();
+    expect(resolveCalcRejection({ ...rejection, field: "name" }, sent)).toBeNull();
   });
 });

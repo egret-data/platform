@@ -47,6 +47,11 @@ export interface FormulaEditorProps {
   onRefsChange?: (refs: EditorRef[]) => void;
   handleRef?: Ref<FormulaEditorHandle>;
   className?: string;
+  /**
+   * Where the autocomplete list and argument help go. `below` floats them under the box over what follows; `inline` puts them in
+   * the layout, for a box inside a scrolling dialog whose edge would clip a floating list.
+   */
+  popup?: "below" | "inline";
   /** Called with the whole text after every change (a host with its own Add button needs it before Enter). */
   onChange?: (buffer: string) => void;
   /** Take focus on mount (default). A host that mounts the editor only to show a value, like a formula bar, turns it off. */
@@ -106,7 +111,7 @@ function tokenClass(t: Token): string {
   }
 }
 
-export function FormulaEditor({ initialValue, startMode, tab, at, grid, functions, check, onCommit, onFill, multiline = false, label = "Formula", onCancel, onRefsChange, handleRef, className, onChange, autoFocus = true }: FormulaEditorProps) {
+export function FormulaEditor({ initialValue, startMode, tab, at, grid, functions, check, onCommit, onFill, multiline = false, label = "Formula", onCancel, onRefsChange, handleRef, className, onChange, autoFocus = true, popup = "below" }: FormulaEditorProps) {
   const uid = useId();
   const boxRef = useRef<HTMLTextAreaElement | null>(null);
   const [ps, setPs] = useState<PointState>(() =>
@@ -389,7 +394,7 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
         />
       </div>
       {(showTip || listOpen) && (
-        <div className="absolute left-0 top-full z-50 mt-1 flex flex-col gap-1">
+        <div className={cn("mt-1 flex flex-col gap-1", popup === "below" && "absolute left-0 top-full z-50")}>
           {showTip && call !== null && <ArgTooltip doc={callDoc} index={call.index} />}
           {listOpen && ctx !== null && <Autocomplete id={`${uid}-list`} items={items} prefix={ctx.prefix} active={activeIndex} onPick={accept} onHover={setActive} />}
         </div>

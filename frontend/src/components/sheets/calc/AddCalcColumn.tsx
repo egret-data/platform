@@ -72,6 +72,7 @@ export function AddCalcColumn({ tab, functions, check, afterTitle, nameError, on
               functions={functions}
               check={check}
               autoFocus={false}
+              popup="inline"
               onChange={setFormula}
               onCommit={(value, move) => {
                 // Enter adds the column; Tab has nowhere to go in a dialog and is ignored.

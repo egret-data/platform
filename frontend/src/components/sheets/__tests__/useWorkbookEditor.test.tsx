@@ -234,7 +234,9 @@ describe("useWorkbookEditor: a 400 on save keeps the server's field and sentence
     });
     rename(r, "A");
     await advance(1600);
-    await waitFor(() => expect(r.result.current.rejection).toEqual({ field: "tabs[0].calculated[1].formula", message: "The formula cannot be parsed." }));
+    await waitFor(() => expect(r.result.current.rejection).toMatchObject({ field: "tabs[0].calculated[1].formula", message: "The formula cannot be parsed." }));
+    // It carries the document that was sent, so a column can be found by id after the document changed.
+    expect(r.result.current.rejection?.sent.name).toBe("A");
     server.putOverride = null;
     rename(r, "B", true);
     await advance(100);
