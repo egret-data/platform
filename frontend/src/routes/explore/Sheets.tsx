@@ -20,6 +20,7 @@ import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { EntityLink } from "@/components/ui/entity-link";
 import { Input } from "@/components/ui/input";
+import { useAuth } from "@/auth/useAuth";
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { errorText } from "@/lib/errorText";
@@ -47,6 +48,9 @@ export default function Sheets() {
   const canWrite = can("sheet:write");
   // The Trash lists what others trashed too, so it is a manage view (as Dashboards' is).
   const canSeeTrash = can("sheet:manage");
+  const { me } = useAuth();
+  // Trash follows the spec's API table: the owner, or a sheet:manage holder; not every editor.
+  const canTrash = (w: WorkbookSummary) => canSeeTrash || (!!me && w.created_by === me.user_id);
   const [searchParams, setSearchParams] = useSearchParams();
   const linked = useMemo(() => initialFromParams(searchParams), [searchParams]);
 
@@ -102,12 +106,14 @@ export default function Sheets() {
               <>
                 <DropdownMenuItem onClick={() => open(w.id)}>Open</DropdownMenuItem>
                 {canWrite && (
+                  <DropdownMenuItem
+                    onClick={() => guard(duplicate.mutateAsync({ id: w.id, name: `Copy of ${w.name}` }).then((c) => open(c.id)))}
+                  >
+                    Duplicate
+                  </DropdownMenuItem>
+                )}
+                {canTrash(w) && (
                   <>
-                    <DropdownMenuItem
-                      onClick={() => guard(duplicate.mutateAsync({ id: w.id, name: `Copy of ${w.name}` }).then((c) => open(c.id)))}
-                    >
-                      Duplicate
-                    </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setPendingTrash(w)}>
                       Move to Trash

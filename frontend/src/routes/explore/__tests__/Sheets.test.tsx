@@ -5,11 +5,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { AuthContext } from "@/auth/useAuth";
 import Sheets from "../Sheets";
 import { workbook } from "@/test/sheetsFixtures";
 
 const h = vi.hoisted(() => ({
   perms: new Set<string>(),
+  userId: "u-me",
   calls: [] as { method: string; path: string; body?: unknown }[],
   reply: (_path: string, _init?: RequestInit): unknown => undefined,
 }));
@@ -44,6 +46,7 @@ function defaultReply(path: string, init?: RequestInit): unknown {
 
 function renderPage(url = "/explore/eng/sheets") {
   return render(
+    <AuthContext.Provider value={{ me: { user_id: h.userId, email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <TooltipProvider>
         <MemoryRouter initialEntries={[url]}>
@@ -53,7 +56,8 @@ function renderPage(url = "/explore/eng/sheets") {
           </Routes>
         </MemoryRouter>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
+    </AuthContext.Provider>,
   );
 }
 
@@ -67,6 +71,7 @@ const posts = () => h.calls.filter((c) => c.method === "POST");
 
 beforeEach(() => {
   h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
+  h.userId = "u-me";
   h.calls = [];
   h.reply = defaultReply;
 });
@@ -126,6 +131,48 @@ describe("Sheets list", () => {
     await userEvent.click(screen.getByRole("button", { name: "Actions for Revenue 2026" }));
     expect(screen.queryByRole("menuitem", { name: "Duplicate" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Move to Trash" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Move to Trash permission (owner or sheet:manage, spec §5 API table)", () => {
+  // Revenue 2026 is u-me's own workbook; Churn cohort belongs to someone else.
+  beforeEach(() => {
+    h.reply = (path, init) =>
+      (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("trash=true")
+        ? { items: [workbook({ created_by: "u-me" }), workbook({ id: "w2", name: "Churn cohort", created_by: "u-other" })] }
+        : defaultReply(path, init);
+  });
+  async function trashItemFor(name: string) {
+    await userEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
+    await screen.findByRole("menuitem", { name: "Open" });
+    const item = screen.queryByRole("menuitem", { name: "Move to Trash" });
+    await userEvent.keyboard("{Escape}");
+    return item;
+  }
+
+  it("an editor without sheet:manage can trash their own workbook but not someone else's", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write"]);
+    renderPage();
+    expect(await trashItemFor("Revenue 2026")).not.toBeNull();
+    expect(await trashItemFor("Churn cohort")).toBeNull();
+    // Duplicate is a sheet:write action and stays on someone else's workbook.
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Churn cohort" }));
+    expect(await screen.findByRole("menuitem", { name: "Duplicate" })).toBeInTheDocument();
+  });
+
+  it("a sheet:manage holder can trash someone else's workbook, and the request goes out", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for Churn cohort" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Move to Trash" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Move to Trash" }));
+    await waitFor(() => expect(posts().some((c) => c.path.endsWith("/sheets/w2/trash"))).toBe(true));
+  });
+
+  it("a viewer who is neither owner nor manager gets no Move to Trash", async () => {
+    h.perms = new Set(["sheet:read"]);
+    renderPage();
+    expect(await trashItemFor("Churn cohort")).toBeNull();
   });
 });
 
