@@ -215,6 +215,23 @@ describe("SheetGrid: go to row and Ctrl+Arrow", () => {
     expect(onEdgeKey).not.toHaveBeenCalled();
   });
 
+  it("Ctrl+Shift+Down over a million rows hands the whole range to the screen (no span expansion over every cell)", async () => {
+    // Glide's span expansion reads every cell of the range and spreads them into one push(): past ~120k rows the
+    // call stack overflows and the selection change never fires. Sheets have no spans, so the grid must skip it.
+    const server = new FakeSheetsServer();
+    server.total = 1_000_000;
+    const onSelectionChange = vi.fn();
+    const utils = mount(server, { selection: at(1, 0), onSelectionChange });
+    await vi.waitFor(() => expect(utils.source.rowCount()).toBe(1_000_000));
+    const canvas = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']")!;
+    onSelectionChange.mockClear();
+
+    fireEvent.keyDown(canvas, { key: "ArrowDown", ctrlKey: true, shiftKey: true });
+
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+    expect(onSelectionChange.mock.calls[0]![0].current.range).toEqual({ x: 1, y: 0, width: 1, height: 1_000_000 });
+  });
+
   it("Ctrl+G opens Go to row", async () => {
     const onGoToRowKey = vi.fn();
     const { canvas } = await ready({ selection: at(0, 0), onSelectionChange: () => {}, onGoToRowKey });

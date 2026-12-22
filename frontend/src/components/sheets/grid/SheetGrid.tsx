@@ -390,6 +390,9 @@ export function SheetGrid({
           smoothScrollY
           drawHeader={drawHeader}
           getCellsForSelection
+          // Sheets have no merged cells. Glide's span expansion reads every cell of a new range and spreads them into
+          // one push(), which overflows the call stack past ~120k rows and drops the selection change (F5 risk #2).
+          spanRangeBehavior="allowPartial"
           gridSelection={selection}
           onGridSelectionChange={onSelectionChange}
           onKeyDown={onKeyDown}
