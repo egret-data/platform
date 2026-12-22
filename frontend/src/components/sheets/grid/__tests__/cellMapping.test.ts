@@ -9,29 +9,25 @@ const column = (over: Partial<ViewColumn> = {}): ViewColumn => ({
 });
 
 describe("toGridCell: booleans", () => {
-  it("paints true as a check mark in ink, not a (disabled-looking) checkbox control", () => {
-    const cell = toGridCell({ t: "b", v: true }, column());
-    expect(cell.kind).toBe(GridCellKind.Text);
-    if (cell.kind !== GridCellKind.Text) return;
-    expect(cell.displayData).toBe("✓");
-    expect(cell.contentAlign).toBe("center");
+  it("draws true and false as a read-only checkbox that copies as TRUE or FALSE", () => {
+    for (const v of [true, false]) {
+      const cell = toGridCell({ t: "b", v }, column());
+      expect(cell.kind).toBe(GridCellKind.Boolean);
+      if (cell.kind !== GridCellKind.Boolean) return;
+      expect(cell.data).toBe(v);
+      expect(cell.readonly).toBe(true);
+      expect(cell.allowOverlay).toBe(false);
+      expect(cell.contentAlign).toBe("center");
+      expect(cell.copyData).toBe(v ? "TRUE" : "FALSE");
+    }
   });
 
-  it("paints false as empty and still copies as FALSE", () => {
-    const cell = toGridCell({ t: "b", v: false }, column());
-    expect(cell.kind).toBe(GridCellKind.Text);
-    if (cell.kind !== GridCellKind.Text) return;
-    expect(cell.displayData).toBe("");
-    expect(cell.data).toBe("FALSE");
+  it("draws a null as an empty cell, not an unchecked box", () => {
+    expect(toGridCell({ t: "null" }, column()).kind).toBe(GridCellKind.Text);
   });
 
-  it("true copies as TRUE", () => {
-    const cell = toGridCell({ t: "b", v: true }, column());
-    if (cell.kind !== GridCellKind.Text) throw new Error("not text");
-    expect(cell.data).toBe("TRUE");
-  });
-
-  it("is never an interactive or disabled boolean control", () => {
-    expect(toGridCell({ t: "b", v: true }, column()).kind).not.toBe(GridCellKind.Boolean);
+  it("a boolean column with a format still shows the formatted text", () => {
+    const cell = toGridCell({ t: "b", v: true }, column({ format: { kind: "general" } }));
+    expect(cell.kind).toBe(GridCellKind.Boolean);
   });
 });

@@ -7,12 +7,13 @@ import {
   type Rectangle,
 } from "@glide-grid";
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
-import type { ColumnType, FilterSpec, SortSpec } from "@/api/generated/model";
+import type { FilterSpec, SortSpec } from "@/api/generated/model";
 import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
 import { cellDisplayText, toGridCell } from "./cellMapping";
 import { ROW_GUTTER_WIDTH, rowGutterOptions } from "./RowGutter";
 import type { CellSource } from "./source/CellSource";
+import { drawTypeIcon, TYPE_ICON_WIDTH } from "./typeIcons";
 import { readSheetTokens } from "./theme/cssTokens";
 import {
   columnLetter,
@@ -58,9 +59,6 @@ function useSheetTokens(mode: SheetThemeMode) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   return useMemo(() => readSheetTokens(), [mode, revision]);
 }
-
-/** One glyph per column type; date and timestamp differ, as do the two on screen (`day` and `created`). */
-const TYPE_ICON: Record<ColumnType, string> = { n: "#", s: "Aa", b: "✓", d: "▦", ts: "◷" };
 
 function isAbort(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
@@ -242,12 +240,11 @@ export function SheetGrid({
       ctx.fillStyle = isSelected ? t.textHeaderSelected : active ? t.accentColor : t.textLight;
       ctx.fillText(columnLetter(dataIndex), rect.x + rect.width / 2, rect.y + 13);
       ctx.textAlign = "left";
-      const typeIcon = TYPE_ICON[view.type];
       ctx.font = `600 12px ${t.fontFamily}`;
       ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textMedium;
       const left = rect.x + 8;
-      ctx.fillText(typeIcon, left, rect.y + 30);
-      const iconWidth = Math.max(14, ctx.measureText(typeIcon).width + 4);
+      drawTypeIcon(ctx, view.type, left, rect.y + 30);
+      const iconWidth = TYPE_ICON_WIDTH;
       const reserved = 8 + (dir !== undefined ? 14 : 0) + (filtered.has(view.id) ? 12 : 0) + 18;
       const maxText = Math.max(0, rect.width - 8 - iconWidth - reserved);
       ctx.font = `600 13px ${t.fontFamily}`;
@@ -368,11 +365,13 @@ export function SheetGrid({
       {frozen > 0 && (
         <div
           aria-hidden
-          data-name="frozen-shadow"
-          className="pointer-events-none absolute top-0 bottom-0 w-1.5"
+          data-name="frozen-divider"
+          className="pointer-events-none absolute top-0 bottom-0"
           style={{
-            left: ROW_GUTTER_WIDTH + shown.slice(0, frozen).reduce((sum, c) => sum + (resizing[c.id] ?? c.width), 0),
-            background: "linear-gradient(to right, color-mix(in srgb, var(--foreground) 16%, transparent), transparent)",
+            // A solid line centred on the boundary, as Google Sheets draws it; a shadow read as a rendering glitch.
+            left: ROW_GUTTER_WIDTH + shown.slice(0, frozen).reduce((sum, c) => sum + (resizing[c.id] ?? c.width), 0) - 1,
+            width: 3,
+            background: "color-mix(in srgb, var(--foreground) 28%, var(--background))",
           }}
         />
       )}

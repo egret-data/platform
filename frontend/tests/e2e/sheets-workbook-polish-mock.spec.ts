@@ -76,8 +76,18 @@ test.describe("Workbook screen polish, mock API", () => {
         await page.mouse.click(box.x + 56 + 60, box.y + 22, { button: "right" });
         await expect(page.getByRole("menu", { name: "Column order_id" })).toBeVisible();
         await expect(page.getByRole("menuitem", { name: "Sort A → Z" })).toBeVisible();
+        // The first ArrowDown lands on the first item, and Esc hands focus back to the grid, not to <body>.
+        await page.keyboard.press("ArrowDown");
+        await expect(page.getByRole("menuitem", { name: "Sort A → Z" })).toBeFocused();
         if (SHOTS) await page.screenshot({ path: `${SHOTS}/polish-header-menu-${tag}.png` });
         await page.keyboard.press("Escape");
+        await expect(page.getByRole("menu", { name: "Column order_id" })).toHaveCount(0);
+        await expect.poll(() => page.evaluate(() => document.activeElement?.closest('[data-name="sheet-grid"]') !== null)).toBe(true);
+        // Shift+F10 on the focused grid opens the menu of the active column.
+        await page.keyboard.press("Shift+F10");
+        await expect(page.getByRole("menu", { name: /^Column / })).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect.poll(() => page.evaluate(() => document.activeElement?.closest('[data-name="sheet-grid"]') !== null)).toBe(true);
 
         // The tab menu, and no "Rename" button that looks like a tab.
         await expect(page.getByRole("button", { name: /rename/i })).toHaveCount(0);
@@ -85,6 +95,10 @@ test.describe("Workbook screen polish, mock API", () => {
         await expect(page.getByRole("menu", { name: "Tab Customers" })).toBeVisible();
         if (SHOTS) await page.screenshot({ path: `${SHOTS}/polish-tab-menu-${tag}.png` });
         await page.keyboard.press("Escape");
+        await expect(page.getByRole("tab", { name: "Customers" })).toBeFocused();
+        // Roving tabindex: arrows move between tabs, F2 renames.
+        await page.keyboard.press("ArrowLeft");
+        await expect(page.getByRole("tab", { name: "Orders" })).toBeFocused();
         await context.close();
       });
     }
@@ -126,8 +140,5 @@ test.describe("Workbook screen polish, mock API", () => {
     const session = server.sessions.at(-1)!;
     await expect.poll(() => server.windows.at(-1)?.session).toBe(session);
     expect(server.sessionDocs.get(session)!.tabs!.find((t) => t.key === "t1")!.sort).toEqual([{ column: "order_id", dir: "desc" }]);
-    await page.waitForTimeout(1000);
-    await page.screenshot({ path: `${process.env.EGRET_E2E_SHOTS ?? "/tmp"}/s3d-repro.png` });
-    console.log("OPENS", JSON.stringify(server.openedTabs), "PUTS", server.puts.length, "WINDOWS", JSON.stringify(server.windows.map((w) => w.session)));
   });
 });

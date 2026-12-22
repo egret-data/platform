@@ -148,4 +148,17 @@ describe("SheetGrid with the real Glide grid", () => {
     const frame = document.querySelector('[data-name="sheet-grid"]') as HTMLElement;
     expect(frame.contains(document.activeElement)).toBe(true);
   });
+
+  it("draws the freeze boundary as a solid 3 px line after the gutter and the frozen columns, only when columns are frozen", async () => {
+    const server = new FakeSheetsServer();
+    const { unmount } = mount(server, { frozen: 0 });
+    expect(document.querySelector('[data-name="frozen-divider"]')).toBeNull();
+    unmount();
+    mount(server, { frozen: 2 });
+    const line = document.querySelector('[data-name="frozen-divider"]') as HTMLElement;
+    expect(line).not.toBeNull();
+    expect(line.style.width).toBe("3px");
+    expect(line.style.left).toBe(`${ROW_GUTTER_WIDTH + 240 - 1}px`);
+    expect(line.style.background).not.toContain("gradient");
+  });
 });
