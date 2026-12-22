@@ -580,7 +580,7 @@ pub static FUNCTIONS: &[FunctionDoc] = &[
             req("column", "Which column to return."),
             opt("approximate", "FALSE for exact match."),
         ],
-        None,
+        Some("On data tabs: exact match (FALSE or 0) in a one-column range, column 1."),
     ),
     f(
         "INDEX",

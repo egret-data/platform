@@ -1,4 +1,4 @@
-//! Lookups between data tabs (spec §4.3, §8): exact match only.
+//! Lookups between data tabs (spec §4.3, §8): exact match only (XLOOKUP, INDEX/MATCH and VLOOKUP with FALSE).
 //!
 //! `XLOOKUP(x, Tab[key], Tab[value], [if_not_found])` and `INDEX(Tab[value], MATCH(x, Tab[key], 0))` compile to a
 //! `LEFT JOIN` on a normalised key against a sub-select that keeps only the first row per key by the order
@@ -79,9 +79,23 @@ impl Compiler<'_> {
                 self.exact_lookup(name, &m[0], &m[1], ret, None)
             }
             "MATCH" => Err(unsupported("On data tabs MATCH works only inside INDEX(…)")),
-            _ => Err(unsupported(
-                "VLOOKUP works on sheet tabs; on data tabs use XLOOKUP",
-            )),
+            "VLOOKUP" => {
+                // A data-tab range is one column, so VLOOKUP(x, Tab[Key], 1, FALSE) returns the key itself;
+                // it compiles exactly like XLOOKUP(x, Tab[Key], Tab[Key]).
+                let exact = matches!(args.get(3), Some(a) if is_number(a, 0.0) || matches!(a, Expr::Bool(false)));
+                if args.len() != 4 || !exact {
+                    return Err(unsupported(
+                        "On data tabs VLOOKUP finds exact matches only: end it with FALSE (or 0)",
+                    ));
+                }
+                if !is_number(&args[2], 1.0) {
+                    return Err(unsupported(
+                        "On data tabs VLOOKUP looks in one column, so the column number must be 1; use XLOOKUP to return another column",
+                    ));
+                }
+                self.exact_lookup(name, &args[0], &args[1], &args[1], None)
+            }
+            _ => Err(unsupported("This lookup is not available on data tabs")),
         }
     }
 

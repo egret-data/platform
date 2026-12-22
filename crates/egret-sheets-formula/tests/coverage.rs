@@ -12,11 +12,7 @@ const MIN_CASES: usize = 8;
 
 /// Function/path pairs the registry publishes but no golden can cover yet, with the reason.
 /// An entry that reaches MIN_CASES fails the test so it is removed.
-const KNOWN_GAPS: &[(&str, Path, &str)] = &[(
-    "VLOOKUP",
-    Path::Data,
-    "the data-tab compiler refuses VLOOKUP (use XLOOKUP) while the registry still lists it for both paths",
-)];
+const KNOWN_GAPS: &[(&str, Path, &str)] = &[];
 
 fn counts() -> BTreeMap<(String, &'static str), usize> {
     let mut n = BTreeMap::new();

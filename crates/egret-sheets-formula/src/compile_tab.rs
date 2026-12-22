@@ -502,7 +502,10 @@ impl Compiler<'_> {
                         .iter()
                         .map(|c| sql!["COALESCE(", c, ", ", fb.clone(), ")"]),
                 );
-                let v = if all.len() == 1 {
+                let v = if all.is_empty() {
+                    // Only text columns: nothing numeric to pick from, Excel gives 0.
+                    Frag::lit("0.0")
+                } else if all.len() == 1 {
                     all.remove(0)
                 } else {
                     sql![pick, "(", Frag::join(&all, ", "), ")"]

@@ -283,11 +283,54 @@ fn f_match_on_its_own_and_approximate_lookups_are_refused_in_plain_words() {
         "=MATCH([@Region],Prices[Key],0)",
         "=INDEX(Prices[Price],MATCH([@Region],Prices[Key],1))",
         "=XLOOKUP([@Region],Prices[Key],Prices[Price],0,-1)",
-        "=VLOOKUP([@Region],Prices[Key],1,FALSE)",
+        "=VLOOKUP([@Region],Prices[Key],1,TRUE)",
+        "=VLOOKUP([@Region],Prices[Key],1)",
+        "=VLOOKUP([@Region],Prices[Key],2,FALSE)",
     ] {
         let t = one(f);
         assert_eq!(t.broken.len(), 1, "{f}");
         assert_eq!(t.broken[0].error.reason(), Reason::Unsupported, "{f}");
+    }
+}
+
+#[test]
+fn f_min_max_over_a_text_column_is_zero_not_an_empty_call() {
+    for f in ["=MIN(Sales[Region])", "=MAX(Sales[Region])"] {
+        let t = one(f);
+        assert_ok(&t);
+        assert!(
+            !t.sql.contains("LEAST()") && !t.sql.contains("GREATEST()"),
+            "{f}: {}",
+            t.sql
+        );
+    }
+}
+
+#[test]
+fn f_vlookup_exact_match_is_the_same_lookup_as_xlookup() {
+    let want = one("=XLOOKUP([@Region],Prices[Key],Prices[Key])");
+    assert_ok(&want);
+    for f in [
+        "=VLOOKUP([@Region],Prices[Key],1,FALSE)",
+        "=VLOOKUP([@Region],Prices[Key],1,0)",
+    ] {
+        let t = one(f);
+        assert_ok(&t);
+        assert_eq!(t.sql, want.sql, "{f}");
+        assert_eq!(t.params, want.params, "{f}");
+    }
+}
+
+#[test]
+fn f_vlookup_approximate_match_says_why_it_is_refused() {
+    for f in [
+        "=VLOOKUP([@Region],Prices[Key],1,TRUE)",
+        "=VLOOKUP([@Region],Prices[Key],1)",
+    ] {
+        let t = one(f);
+        assert_eq!(t.broken.len(), 1, "{f}");
+        let msg = t.broken[0].error.to_string();
+        assert!(msg.contains("exact"), "{f}: {msg}");
     }
 }
 
