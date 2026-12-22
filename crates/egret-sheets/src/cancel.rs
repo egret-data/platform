@@ -140,6 +140,11 @@ async fn cancel_once(
 
 /// Cancel a window build: wait out `QUEUED`, DELETE once `RUNNING`, confirm a
 /// terminal state, all within `policy.max`.
+///
+/// Callers must map `Err(CancelError::NotFound)` to success ("purged by
+/// engine"): the engine no longer knows the query, so there is nothing left to
+/// cancel. It is kept as an error here so the caller can tell it apart from a
+/// confirmed terminal state.
 pub async fn cancel_until_terminal(
     control: &dyn QueryControl,
     query_id: &str,

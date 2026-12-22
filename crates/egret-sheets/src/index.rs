@@ -114,6 +114,12 @@ impl BoundaryIndexKey {
 /// One built boundary index: the sort-key values every [`BOUNDARY_STEP`] rows
 /// of the filtered window, and the filtered total.
 ///
+/// Cache-capacity caveat: when the cache is at its cap and every other slot is
+/// `Building` (which is never evicted), a freshly completed index is itself the
+/// only evictable slot and is dropped on insert (see
+/// `BoundaryIndexCache::enforce_capacity`). Callers then keep seeing `Building`
+/// for that key and must treat it as "not ready yet", not as a stuck build.
+///
 /// An empty filtered set yields no rows from the engine, so a
 /// [`BoundaryFetcher`] must read "no rows" as `total = 0` with no keys (not as
 /// an error and not as "still building").
@@ -293,6 +299,10 @@ impl BoundaryIndexCache {
 
     /// Evict the oldest completed entries when the cache is over its cap. A
     /// building entry is never evicted (its task would have nowhere to write).
+    ///
+    /// If the cap is full of `Building` slots, the just-completed `Ready` entry
+    /// is the only candidate and is evicted immediately: the result is lost and
+    /// callers keep observing `Building` for that key.
     fn enforce_capacity(&self, map: &mut HashMap<String, Slot>) {
         while map.len() > self.limits.max_entries {
             let victim = map
