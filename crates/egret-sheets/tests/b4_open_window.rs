@@ -1039,7 +1039,11 @@ async fn window_bounds_and_later_tasks() {
         .window(wb2, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 5 }))
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert!(f.engine.sqls().iter().any(|q| q.contains("ORDER BY \"amount\" DESC")));
+    assert!(f
+        .engine
+        .sqls()
+        .iter()
+        .any(|q| q.contains("ORDER BY \"amount\" DESC")));
 }
 
 #[tokio::test]

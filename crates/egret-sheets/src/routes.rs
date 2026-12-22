@@ -1103,8 +1103,10 @@ async fn read_window(
     if req.offset >= FIRST_SCREEN_ROWS || !tab.sort.is_empty() || !tab.filters.is_empty() {
         // Past the first screen, or sorted/filtered: bounded seek over the
         // viewer's boundary index (Task B5).
-        return deep_window(&st, &ctx, wb.id, tab, &src, &pins, &columns, &req, data_as_of)
-            .await;
+        return deep_window(
+            &st, &ctx, wb.id, tab, &src, &pins, &columns, &req, data_as_of,
+        )
+        .await;
     }
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let sql = window::first_window_sql(

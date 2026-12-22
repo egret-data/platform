@@ -65,6 +65,9 @@ pub trait BuildEngine: QueryControl {
     ) -> Result<TabularResult, Error>;
 }
 
+/// Running builds: scope (workbook/tab/viewer) → cache key → run.
+type RunMap = Arc<Mutex<HashMap<String, HashMap<String, Arc<BuildRun>>>>>;
+
 /// One running build the caller may cancel.
 struct BuildRun {
     cancel: watch::Sender<bool>,
@@ -82,7 +85,7 @@ pub struct WindowService {
     /// Engine with query ids for cancellable builds; `None` = run through `exec`.
     pub build_engine: Option<Arc<dyn BuildEngine>>,
     pub cancel_policy: CancelPolicy,
-    runs: Arc<Mutex<HashMap<String, HashMap<String, Arc<BuildRun>>>>>,
+    runs: RunMap,
 }
 
 impl Default for WindowService {
@@ -390,7 +393,7 @@ struct ExecFetcher {
     database_id: Uuid,
     viewer: UserId,
     key_types: Vec<String>,
-    runs: Arc<Mutex<HashMap<String, HashMap<String, Arc<BuildRun>>>>>,
+    runs: RunMap,
     scope: String,
     cache_key: String,
 }
@@ -582,7 +585,10 @@ mod tests {
             Ok(Literal::Text("it's".into()))
         );
         assert_eq!(literal_for("varchar", &json!(null)), Ok(Literal::Null));
-        assert_eq!(literal_for("boolean", &json!(true)), Ok(Literal::Bool(true)));
+        assert_eq!(
+            literal_for("boolean", &json!(true)),
+            Ok(Literal::Bool(true))
+        );
         assert!(literal_for("bigint", &json!("x")).is_err());
     }
 }

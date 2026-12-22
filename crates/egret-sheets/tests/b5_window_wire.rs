@@ -89,7 +89,10 @@ fn row(id: i64) -> Vec<Value> {
 /// First integer after `pat` in `sql`.
 fn num_after(sql: &str, pat: &str) -> Option<i64> {
     let i = sql.find(pat)? + pat.len();
-    let digits: String = sql[i..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = sql[i..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     digits.parse().ok()
 }
 
@@ -163,7 +166,12 @@ impl FakeEngine {
         }
     }
 
-    async fn run(&self, principal: Uuid, sql: &str, params: &[Param]) -> Result<TabularResult, Error> {
+    async fn run(
+        &self,
+        principal: Uuid,
+        sql: &str,
+        params: &[Param],
+    ) -> Result<TabularResult, Error> {
         self.log
             .lock()
             .unwrap()
@@ -417,7 +425,13 @@ async fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    async fn call(&self, method: &str, path: &str, tok: &str, body: Option<Value>) -> (StatusCode, axum::http::HeaderMap, Value) {
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        tok: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, axum::http::HeaderMap, Value) {
         let mut req = Request::builder()
             .method(method)
             .uri(format!("/v1/ws/{}/sheets{path}", self.slug))
@@ -429,10 +443,17 @@ impl Fixture {
             }
             None => Body::empty(),
         };
-        let resp = self.app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+        let resp = self
+            .app
+            .clone()
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
         let status = resp.status();
         let headers = resp.headers().clone();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap();
         let v = if bytes.is_empty() {
             Value::Null
         } else {
@@ -452,8 +473,12 @@ impl Fixture {
     async fn workbook(&self, sort: Value, filters: Value) -> Uuid {
         let doc = json!({ "schema": 1, "active_tab": "t1", "tabs": [self.tab(sort, filters)] });
         let (s, _, v) = self
-            .call("POST", "", &self.owner_tok,
-                  Some(json!({ "name": format!("wb {}", Uuid::new_v4()), "doc": doc })))
+            .call(
+                "POST",
+                "",
+                &self.owner_tok,
+                Some(json!({ "name": format!("wb {}", Uuid::new_v4()), "doc": doc })),
+            )
             .await;
         assert_eq!(s, StatusCode::CREATED, "{v}");
         // Share read with the workspace viewer through the role (ws_viewer has sheet:read,
@@ -462,23 +487,44 @@ impl Fixture {
     }
 
     async fn sorted_workbook(&self) -> Uuid {
-        self.workbook(json!([{ "column": "id", "dir": "desc" }]), json!([])).await
+        self.workbook(json!([{ "column": "id", "dir": "desc" }]), json!([]))
+            .await
     }
 
     async fn open(&self, wb: Uuid, tok: &str) -> Option<String> {
-        let (s, _, v) = self.call("POST", &format!("/{wb}/tabs/t1/open"), tok, None).await;
+        let (s, _, v) = self
+            .call("POST", &format!("/{wb}/tabs/t1/open"), tok, None)
+            .await;
         assert_eq!(s, StatusCode::OK, "{v}");
         v["session"].as_str().map(str::to_string)
     }
 
-    async fn window(&self, wb: Uuid, tok: &str, session: &Option<String>, offset: u64, limit: u32) -> (StatusCode, axum::http::HeaderMap, Value) {
-        self.call("POST", &format!("/{wb}/tabs/t1/window"), tok,
-                  Some(json!({ "offset": offset, "limit": limit, "session": session })))
-            .await
+    async fn window(
+        &self,
+        wb: Uuid,
+        tok: &str,
+        session: &Option<String>,
+        offset: u64,
+        limit: u32,
+    ) -> (StatusCode, axum::http::HeaderMap, Value) {
+        self.call(
+            "POST",
+            &format!("/{wb}/tabs/t1/window"),
+            tok,
+            Some(json!({ "offset": offset, "limit": limit, "session": session })),
+        )
+        .await
     }
 
     /// Poll a window until it is not `202`, at most ~5 s.
-    async fn window_ready(&self, wb: Uuid, tok: &str, session: &Option<String>, offset: u64, limit: u32) -> (StatusCode, Value) {
+    async fn window_ready(
+        &self,
+        wb: Uuid,
+        tok: &str,
+        session: &Option<String>,
+        offset: u64,
+        limit: u32,
+    ) -> (StatusCode, Value) {
         for _ in 0..50 {
             let (s, _, v) = self.window(wb, tok, session, offset, limit).await;
             if s != StatusCode::ACCEPTED {
@@ -521,7 +567,11 @@ async fn sorted_window_at_row_500000_lands_exact() {
     // One boundary build, pinned to the session snapshot, expanded-OR seek.
     let builds = f.engine.boundary_calls();
     assert_eq!(builds.len(), 1);
-    assert!(builds[0].1.contains("FOR VERSION AS OF 42"), "{}", builds[0].1);
+    assert!(
+        builds[0].1.contains("FOR VERSION AS OF 42"),
+        "{}",
+        builds[0].1
+    );
     assert!(builds[0].1.contains("rn % 10000 = 1"), "{}", builds[0].1);
     let windows = f.engine.window_calls();
     let seek = &windows.last().unwrap().1;
@@ -534,12 +584,20 @@ async fn sorted_window_at_row_500000_lands_exact() {
     assert!(seek.contains("ORDER BY"), "{seek}");
 
     // A warm index: more jumps, no second build.
-    for (offset, first) in [(500, N - 1 - 500), (10_000, N - 1 - 10_000), (999_998, 1), (123_457, N - 1 - 123_457)] {
+    for (offset, first) in [
+        (500, N - 1 - 500),
+        (10_000, N - 1 - 10_000),
+        (999_998, 1),
+        (123_457, N - 1 - 123_457),
+    ] {
         let (s, _, v) = f.window(wb, &f.owner_tok, &session, offset, 3).await;
         assert_eq!(s, StatusCode::OK, "{v}");
         let got = ids(&v);
         assert_eq!(got[0], first, "offset {offset}");
-        assert!(got.windows(2).all(|w| w[0] - 1 == w[1]), "offset {offset}: {got:?}");
+        assert!(
+            got.windows(2).all(|w| w[0] - 1 == w[1]),
+            "offset {offset}: {got:?}"
+        );
     }
     let (_, _, v) = f.window(wb, &f.owner_tok, &session, 999_998, 5).await;
     assert_eq!(ids(&v), vec![1, 0], "last rows");
@@ -593,7 +651,10 @@ async fn filter_values_are_bound_parameters_on_every_statement() {
     let (s, v) = f.window_ready(wb, &f.owner_tok, &None, 20_000, 3).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let log = f.engine.log.lock().unwrap().clone();
-    let filtered: Vec<_> = log.iter().filter(|(_, sql, _)| sql.contains("\"name\" = ?")).collect();
+    let filtered: Vec<_> = log
+        .iter()
+        .filter(|(_, sql, _)| sql.contains("\"name\" = ?"))
+        .collect();
     assert!(filtered.len() >= 3, "first screen, build and seek: {log:?}");
     for (_, sql, _) in &log {
         assert!(!sql.contains("DROP"), "value leaked into SQL: {sql}");
@@ -609,7 +670,9 @@ async fn filter_values_are_bound_parameters_on_every_statement() {
 #[tokio::test]
 async fn unknown_sort_or_filter_column_is_invalid_input() {
     let f = fixture().await;
-    let wb = f.workbook(json!([{ "column": "nope", "dir": "asc" }]), json!([])).await;
+    let wb = f
+        .workbook(json!([{ "column": "nope", "dir": "asc" }]), json!([]))
+        .await;
     for offset in [0, 600_000] {
         let (s, _, v) = f.window(wb, &f.owner_tok, &None, offset, 3).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
@@ -640,13 +703,22 @@ async fn a_starrocks_source_past_the_first_screen_is_invalid_not_501() {
     tab["source"]["database_id"] = json!(sr);
     let doc = json!({ "schema": 1, "active_tab": "t1", "tabs": [tab] });
     let (s, _, v) = f
-        .call("POST", "", &f.owner_tok, Some(json!({ "name": "sr", "doc": doc })))
+        .call(
+            "POST",
+            "",
+            &f.owner_tok,
+            Some(json!({ "name": "sr", "doc": doc })),
+        )
         .await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let wb = v["id"].as_str().unwrap().to_string();
     let (s, _, v) = f
-        .call("POST", &format!("/{wb}/tabs/t1/window"), &f.owner_tok,
-              Some(json!({ "offset": 700, "limit": 5 })))
+        .call(
+            "POST",
+            &format!("/{wb}/tabs/t1/window"),
+            &f.owner_tok,
+            Some(json!({ "offset": 700, "limit": 5 })),
+        )
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(v["details"]["field"], json!("source"));
@@ -684,14 +756,18 @@ async fn another_viewer_cannot_reuse_an_index_or_cancel_its_build() {
     let f = fixture().await;
     let wb = f.sorted_workbook().await;
     let owner_session = f.open(wb, &f.owner_tok).await;
-    let (s, v) = f.window_ready(wb, &f.owner_tok, &owner_session, 700_000, 2).await;
+    let (s, v) = f
+        .window_ready(wb, &f.owner_tok, &owner_session, 700_000, 2)
+        .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(f.engine.boundary_calls().len(), 1);
 
     // The viewer's jump builds their own index, run as the viewer.
     let viewer_session = f.open(wb, &f.viewer_tok).await;
     f.engine.gate.close();
-    let (s, _, v) = f.window(wb, &f.viewer_tok, &viewer_session, 700_000, 2).await;
+    let (s, _, v) = f
+        .window(wb, &f.viewer_tok, &viewer_session, 700_000, 2)
+        .await;
     assert_eq!(s, StatusCode::ACCEPTED, "{v}");
     let builds = f.engine.boundary_calls();
     assert_eq!(builds.len(), 2);
@@ -699,12 +775,25 @@ async fn another_viewer_cannot_reuse_an_index_or_cancel_its_build() {
     assert_eq!(builds[1].0, f.viewer);
 
     // The owner cancelling does not touch the viewer's build.
-    let (s, _, _) = f.call("DELETE", &format!("/{wb}/tabs/t1/window-build"), &f.owner_tok, None).await;
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     f.engine.gate.release();
-    let (s, v) = f.window_ready(wb, &f.viewer_tok, &viewer_session, 700_000, 2).await;
+    let (s, v) = f
+        .window_ready(wb, &f.viewer_tok, &viewer_session, 700_000, 2)
+        .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(f.engine.boundary_calls().len(), 2, "viewer's build finished, not restarted");
+    assert_eq!(
+        f.engine.boundary_calls().len(),
+        2,
+        "viewer's build finished, not restarted"
+    );
 }
 
 #[tokio::test]
@@ -718,7 +807,11 @@ async fn a_new_snapshot_builds_a_new_index() {
     f.window_ready(wb, &f.owner_tok, &s43, 800_000, 1).await;
     let builds = f.engine.boundary_calls();
     assert_eq!(builds.len(), 2);
-    assert!(builds[1].1.contains("FOR VERSION AS OF 43"), "{}", builds[1].1);
+    assert!(
+        builds[1].1.contains("FOR VERSION AS OF 43"),
+        "{}",
+        builds[1].1
+    );
     // The old session still reads its own pinned index.
     f.window_ready(wb, &f.owner_tok, &s42, 800_000, 1).await;
     assert_eq!(f.engine.boundary_calls().len(), 2);
@@ -736,11 +829,25 @@ async fn cancel_waits_out_queued_deletes_once_running_and_frees_the_slot() {
     assert_eq!(f.engine.builds_started.load(Ordering::SeqCst), 1);
 
     // Another viewer's cancel reaches nothing.
-    let (s, _, _) = f.call("DELETE", &format!("/{wb}/tabs/t1/window-build"), &f.viewer_tok, None).await;
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.viewer_tok,
+            None,
+        )
+        .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     assert!(f.engine.deletes.lock().unwrap().is_empty());
 
-    let (s, _, v) = f.call("DELETE", &format!("/{wb}/tabs/t1/window-build"), &f.owner_tok, None).await;
+    let (s, _, v) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
     // QUEUED twice, then one DELETE while RUNNING; never a DELETE while QUEUED.
     assert_eq!(*f.engine.deletes.lock().unwrap(), vec![QueryState::Running]);
@@ -754,9 +861,23 @@ async fn cancel_waits_out_queued_deletes_once_running_and_frees_the_slot() {
 
     // Nothing running for a tab is still 204; an unknown tab is 404.
     let wb2 = f.sorted_workbook().await;
-    let (s, _, _) = f.call("DELETE", &format!("/{wb2}/tabs/t1/window-build"), &f.owner_tok, None).await;
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb2}/tabs/t1/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
-    let (s, _, _) = f.call("DELETE", &format!("/{wb2}/tabs/zz/window-build"), &f.owner_tok, None).await;
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb2}/tabs/zz/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
@@ -768,7 +889,14 @@ async fn cancel_without_engine_query_ids_stops_the_build() {
     f.engine.gate.close();
     let (s, _, _) = f.window(wb, &f.owner_tok, &session, 900_000, 5).await;
     assert_eq!(s, StatusCode::ACCEPTED);
-    let (s, _, _) = f.call("DELETE", &format!("/{wb}/tabs/t1/window-build"), &f.owner_tok, None).await;
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     // A fresh build, not a cached failure.
     f.engine.gate.release();
@@ -783,11 +911,23 @@ async fn a_stranger_cannot_cancel_or_window() {
     let wb = f.sorted_workbook().await;
     let db = connect().await;
     let stranger = seed_user(&db).await;
-    let sessions = SessionService::new(db.clone(), chrono::Duration::hours(1), chrono::Duration::minutes(5));
+    let sessions = SessionService::new(
+        db.clone(),
+        chrono::Duration::hours(1),
+        chrono::Duration::minutes(5),
+    );
     let tok = token_for(&sessions, stranger).await;
-    let (s, _, _) = f.call("DELETE", &format!("/{wb}/tabs/t1/window-build"), &tok, None).await;
-    assert!(s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND, "{s}");
+    let (s, _, _) = f
+        .call("DELETE", &format!("/{wb}/tabs/t1/window-build"), &tok, None)
+        .await;
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND,
+        "{s}"
+    );
     let (s, _, _) = f.window(wb, &tok, &None, 600_000, 5).await;
-    assert!(s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND, "{s}");
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND,
+        "{s}"
+    );
     assert!(f.engine.boundary_calls().is_empty());
 }
