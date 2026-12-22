@@ -98,12 +98,14 @@ mod error;
 mod explain_opa;
 mod people;
 mod username_reuse;
+mod viewer_masks;
 pub use error::PermHttpError;
 use explain_opa::{opa_profile, opa_snapshot_for_explain, OpaProfileInput};
 pub use people::{
     ExplainPrincipalRequest, ExplainPrincipalResponse, PeoplePage, PeopleQuery, PersonKind,
     PersonRow, EXPLAIN_MEMBER_LIMIT,
 };
+pub use viewer_masks::column_masks_for_user;
 
 /// State for the `perm` router. Both stores must reach the SAME physical
 /// Postgres database — `perm.*` and `policy.*` are two schemas in it, and the

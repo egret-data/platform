@@ -17,6 +17,12 @@ export interface SheetColumnMeta {
   type: ColumnType;
   /** The source's declared unique key column. */
   key: boolean;
-  /** The viewer sees masked values in this column. */
-  masked: boolean;
+  /**
+     * The viewer reads this column masked: `true` when every engine profile
+     * serving the table masks it for the viewer, `false` when none transforms
+     * it, `null` when egret cannot tell (a SQL, dataset or saved-query source,
+     * a catalog no profile serves, an undecidable or split policy answer).
+     * @nullable
+     */
+  masked: boolean | null;
 }

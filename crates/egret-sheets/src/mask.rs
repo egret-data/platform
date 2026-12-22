@@ -1,0 +1,77 @@
+//! `SheetColumnMeta.masked`: whether the viewer reads a column masked.
+//!
+//! The engine applies masks and does not say which columns it masked, so the
+//! flag is asked of `egret_perm_compile::column_masks_for_user`: the same
+//! evaluation `POST /perm/explain` gives, over the artifact each engine profile
+//! downloads. Metastore reads only, once per `open` / `refresh`; never per window.
+//!
+//! `None` is an answer: egret cannot tell honestly. It is every column's flag
+//! when the source is not one physical table (SQL, dataset, saved query), the
+//! table names no catalog, the viewer has no engine username or the catalog is
+//! not registered, or the lookup fails; and a column's when the profiles'
+//! answer is undecidable, missing or split (see that function's doc).
+
+use egret_core::WorkspaceContext;
+use uuid::Uuid;
+
+use crate::source::ResolvedSource;
+
+/// One flag per entry of `columns`, in order.
+pub async fn flags(
+    pool: &sqlx::PgPool,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+    columns: &[String],
+) -> Vec<Option<bool>> {
+    match lookup(pool, ctx, src, columns).await {
+        Ok(Some(flags)) => flags,
+        Ok(None) => vec![None; columns.len()],
+        Err(e) => {
+            tracing::warn!(error = %e, "sheets: column mask flags unknown");
+            vec![None; columns.len()]
+        }
+    }
+}
+
+async fn lookup(
+    pool: &sqlx::PgPool,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+    columns: &[String],
+) -> anyhow::Result<Option<Vec<Option<bool>>>> {
+    let Some(target) = src.pin_target() else {
+        return Ok(None);
+    };
+    let Some(catalog) = &target.catalog else {
+        return Ok(None);
+    };
+    let username: Option<String> =
+        sqlx::query_scalar("SELECT username::text FROM users WHERE id = $1")
+            .bind(ctx.principal.user_id.0)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    let Some(username) = username else {
+        return Ok(None);
+    };
+    let catalog_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM registry.catalogs WHERE name = $1")
+            .bind(catalog)
+            .fetch_optional(pool)
+            .await?;
+    let Some(catalog_id) = catalog_id else {
+        return Ok(None);
+    };
+    let mut conn = pool.acquire().await?;
+    let flags = egret_perm_compile::column_masks_for_user(
+        &mut conn,
+        &username,
+        catalog_id,
+        &target.schema,
+        &target.table,
+        columns,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Ok(Some(flags))
+}

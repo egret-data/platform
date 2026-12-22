@@ -197,7 +197,7 @@ pub use role_membership::{
     set_user_status_and_recompile_in_tx, unassign_platform_role_and_recompile,
     unassign_platform_role_and_recompile_in_tx,
 };
-pub use routes::{openapi, perm_router, PermHttpError, PermState};
+pub use routes::{column_masks_for_user, openapi, perm_router, PermHttpError, PermState};
 pub use rules::{compile_rule, ResolvedNames, TableTarget, TaggedColumn};
 pub use trigger::{
     affected_services_for_classification, affected_services_for_grant,
