@@ -13,6 +13,11 @@
 //! of the source. At most [`EdgeLimits::max_probes`] probes run per request; if
 //! the boundary is not found within that horizon the answer is the farthest row
 //! probed, and pressing Ctrl+Arrow again continues from there.
+//!
+//! **Short reads.** If the data shrank under the index, a probe returns fewer
+//! rows than asked: they are mapped to the rows they really are, Down stops at
+//! the last row actually read, and Up keeps probing below, so the answer is
+//! always a row that exists (or `from_row` itself when nothing could be read).
 
 use serde_json::Value;
 
@@ -88,14 +93,18 @@ pub async fn edge(
             .into_iter()
             .map(|row| row.into_iter().next().unwrap_or(Value::Null))
             .collect::<Vec<_>>();
-        let read = cells.len() as u64;
+        // A short read means the data ends before `to` (it shrank under the
+        // index): the cells are rows `from..from + read`, never `..to`.
+        let read = (cells.len() as u64).min(to - from);
+        cells.truncate(read as usize);
+        let top = from + read;
         if dir == EdgeDir::Up {
             cells.reverse();
         }
         for (offset, cell) in cells.iter().enumerate() {
             let row = match dir {
                 EdgeDir::Down => from + offset as u64,
-                EdgeDir::Up => (to - 1) - offset as u64,
+                EdgeDir::Up => (top - 1) - offset as u64,
             };
             if let Some(target) = scan.feed(row, !is_empty(cell)) {
                 return Ok(EdgeResponse { row: target });
@@ -103,7 +112,8 @@ pub async fn edge(
         }
         cursor = match dir {
             EdgeDir::Down if read == to - from && to < total => Some(to),
-            EdgeDir::Up if read == to - from && from > 0 => Some(from - 1),
+            // Rows below `from` still exist whatever the top of the probe held.
+            EdgeDir::Up if from > 0 => Some(from - 1),
             _ => None,
         };
         if cursor.is_none() {
@@ -200,6 +210,9 @@ mod tests {
         index: BoundaryIndex,
         column: String,
         values: Vec<Value>,
+        /// Rows the engine still returns; fewer than the index total when the
+        /// data shrank under the index (a probe then reads short).
+        visible: usize,
         log: Mutex<Vec<(String, Vec<Param>)>>,
     }
 
@@ -213,6 +226,7 @@ mod tests {
                 index: index(values.len() as u64, step),
                 tab,
                 column: column.to_string(),
+                visible: values.len(),
                 values,
                 log: Mutex::new(Vec::new()),
             }
@@ -255,7 +269,9 @@ mod tests {
                     let expected =
                         probe_sql(&self.tab, &self.index, &self.column, from, to).unwrap();
                     if expected == sql {
-                        return Ok(self.values[from as usize..to as usize]
+                        let to = (to as usize).min(self.visible);
+                        let from = (from as usize).min(to);
+                        return Ok(self.values[from..to]
                             .iter()
                             .map(|value| vec![value.clone()])
                             .collect());
@@ -291,6 +307,31 @@ mod tests {
 
     fn engine() -> ColumnEngine {
         ColumnEngine::new(tab(FilterClause::default()), 2, "name", &CELLS)
+    }
+
+    /// The index says 10 rows but only rows `0..visible` come back.
+    fn shrunk(visible: usize) -> ColumnEngine {
+        let mut engine = engine();
+        engine.visible = visible;
+        engine
+    }
+
+    #[tokio::test]
+    async fn a_short_read_answers_a_real_row_in_both_directions() {
+        // Rows 0..5 exist: a b c _ _ d. Up from a missing row finds `d`, not
+        // the missing start row.
+        assert_eq!(shrunk(6).run(8, EdgeDir::Up, small()).await, 5);
+        // Up probe [4,7) reads only row 4 (empty): it is row 4, not row 6,
+        // and the next non-empty above is `c`.
+        assert_eq!(shrunk(5).run(6, EdgeDir::Up, small()).await, 2);
+        // Up probe [5,8) reads only row 5 (`d`): that is the next non-empty
+        // row, not the start row.
+        assert_eq!(shrunk(6).run(7, EdgeDir::Up, small()).await, 5);
+        // Down runs out of data at row 5: the last real row.
+        assert_eq!(shrunk(6).run(3, EdgeDir::Down, small()).await, 5);
+        assert_eq!(shrunk(6).run(5, EdgeDir::Down, small()).await, 5);
+        // Down from a missing row cannot move.
+        assert_eq!(shrunk(6).run(7, EdgeDir::Down, small()).await, 7);
     }
 
     #[test]

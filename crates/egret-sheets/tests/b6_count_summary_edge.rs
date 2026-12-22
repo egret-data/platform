@@ -42,6 +42,8 @@ struct Call {
     principal: Uuid,
     sql: String,
     params: Vec<Param>,
+    /// `(max_rows, timeout)` the statement ran under; `None` for DESCRIBE.
+    limits: Option<(usize, std::time::Duration)>,
 }
 
 struct FakeEngine {
@@ -50,6 +52,8 @@ struct FakeEngine {
     count: StdMutex<Value>,
     summary: StdMutex<Vec<Value>>,
     hang_boundaries: StdMutex<bool>,
+    /// When set, count/summary/probe statements fail with this engine text.
+    fail: StdMutex<Option<String>>,
     columns: Vec<ColumnMeta>,
 }
 
@@ -67,6 +71,7 @@ impl FakeEngine {
                 json!("5.00"),
             ]),
             hang_boundaries: StdMutex::new(false),
+            fail: StdMutex::new(None),
             columns: vec![col("amount", "decimal(12, 2)"), col("name", "varchar")],
         }
     }
@@ -124,6 +129,7 @@ impl QueryExecPort for FakeEngine {
             principal: principal.0,
             sql: format!("DESCRIBE {sql}"),
             params: Vec::new(),
+            limits: None,
         });
         Ok(self.columns.clone())
     }
@@ -147,12 +153,13 @@ impl QueryExecPort for FakeEngine {
         principal: UserId,
         sql: &str,
         params: &[Param],
-        _limits: Limits,
+        limits: Limits,
     ) -> Result<TabularResult, Error> {
         self.log.lock().unwrap().push(Call {
             principal: principal.0,
             sql: sql.to_string(),
             params: params.to_vec(),
+            limits: Some((limits.max_rows, limits.timeout)),
         });
         if sql.contains("$history") {
             let snap = *self.snap.lock().unwrap();
@@ -169,6 +176,9 @@ impl QueryExecPort for FakeEngine {
                 json!(1),
                 json!(8),
             ]]));
+        }
+        if let Some(text) = self.fail.lock().unwrap().clone() {
+            return Err(Error::InvalidInput(text));
         }
         if sql.starts_with("SELECT count(*)") {
             return Ok(table(vec![vec![self.count.lock().unwrap().clone()]]));
@@ -194,6 +204,7 @@ impl QueryExecPort for FakeEngine {
 }
 
 struct Fixture {
+    db: Db,
     app: Router,
     slug: String,
     owner: Uuid,
@@ -305,6 +316,7 @@ async fn fixture() -> Fixture {
         index_cache: cache.clone(),
     };
     Fixture {
+        db: db.clone(),
         owner_tok: token_for(&sessions, owner).await,
         editor_tok: token_for(&sessions, editor).await,
         viewer_tok: token_for(&sessions, viewer).await,
@@ -860,4 +872,111 @@ async fn strangers_and_missing_tabs_get_nothing() {
         )
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+// ── QA B6 part 1 findings ───────────────────────────────────────────────────
+
+#[tokio::test]
+async fn starrocks_sources_are_400_unsupported_engine_before_any_query() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    sqlx::query("UPDATE query.databases SET engine = 'starrocks' WHERE id = $1")
+        .bind(f.database)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    f.engine.clear();
+    for (route, body) in [
+        ("count", json!({})),
+        ("summary", json!({ "column": "amount", "rows": "all" })),
+        (
+            "summary",
+            json!({ "column": "amount", "rows": { "from": 0, "to": 2 } }),
+        ),
+        (
+            "edge",
+            json!({ "column": "name", "from_row": 0, "dir": "down" }),
+        ),
+    ] {
+        let (s, v) = f
+            .post(&format!("/{wb}/tabs/t1/{route}"), &f.viewer_tok, Some(body))
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{route}: {v}");
+        assert_eq!(v["code"], "unsupported_engine", "{route}: {v}");
+    }
+    // No describe, count, summary or index build ran on the wrong dialect.
+    assert!(f.engine.calls().is_empty(), "{:?}", f.engine.sqls());
+}
+
+#[tokio::test]
+async fn engine_errors_reach_the_client_as_a_generic_error() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    let session = f.open(wb, &f.viewer_tok).await;
+    let leak = "line 1:8: Table 'hr_private.salaries' does not exist";
+    *f.engine.fail.lock().unwrap() = Some(leak.into());
+    for (route, body) in [
+        ("count", json!({ "session": session })),
+        (
+            "summary",
+            json!({ "session": session, "column": "amount", "rows": "all" }),
+        ),
+        (
+            "edge",
+            json!({ "session": session, "column": "name", "from_row": 0, "dir": "down" }),
+        ),
+    ] {
+        let (s, v) = f
+            .post(&format!("/{wb}/tabs/t1/{route}"), &f.viewer_tok, Some(body))
+            .await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{route}: {v}");
+        let text = v.to_string();
+        assert!(!text.contains("hr_private"), "{route} leaked: {text}");
+        assert!(!text.contains("line 1:8"), "{route} leaked: {text}");
+    }
+}
+
+#[tokio::test]
+async fn tab_queries_run_under_the_query_limits() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    let session = f.open(wb, &f.viewer_tok).await;
+    f.engine.clear();
+    let (s, v) = f
+        .count(wb, &f.viewer_tok, json!({ "session": session }))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let calls = f.engine.calls();
+    let count = calls
+        .iter()
+        .find(|c| c.sql.starts_with("SELECT count(*)"))
+        .expect("count ran");
+    assert_eq!(
+        count.limits,
+        Some((10_000, std::time::Duration::from_secs(60))),
+        "count must carry the tab query row cap and timeout"
+    );
+    assert!(calls
+        .iter()
+        .all(|c| c.sql.starts_with("DESCRIBE") || c.limits.is_some()));
+}
+
+#[tokio::test]
+async fn a_summary_range_over_the_cap_is_400_rows_without_an_index_build() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    let session = f.open(wb, &f.viewer_tok).await;
+    f.engine.clear();
+    let (s, v) = f
+        .summary(
+            wb,
+            &f.viewer_tok,
+            json!({ "session": session, "column": "amount",
+                    "rows": { "from": 10, "to": 100_011 } }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "invalid_input");
+    assert_eq!(v["details"]["field"], "rows");
+    assert_eq!(f.engine.boundary_builds(), 0);
 }

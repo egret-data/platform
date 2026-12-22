@@ -10,14 +10,37 @@
 //!   module passes through whatever the engine answers and never computes a
 //!   value itself, so it cannot reveal a clear value.
 //! - `count` is the number of non-null cells in the range (`count(column)`).
+//! - A `{from, to}` range spans at most [`SUMMARY_MAX_ROWS`] rows; a wider one
+//!   is `400 invalid_input` on `rows` (a status-bar selection, not an export).
 
 use egret_query_api::Param;
 use serde_json::Value;
 
-use crate::dto::{ColumnType, SummaryResponse, SummaryRows, ValidationError};
+use crate::dto::{ColumnType, RowsRange, SummaryResponse, SummaryRows, ValidationError};
 use crate::index::BoundaryIndex;
 use crate::resolved::{cell_u64, rows_window_sql, ResolvedTab, TabQuery, TabQueryError};
 use crate::seek::quote_ident;
+
+/// Widest `{from, to}` range one summary aggregates (`to - from`).
+pub const SUMMARY_MAX_ROWS: u64 = 100_000;
+
+/// Validate a `{from, to}` range before any engine work: ordered, and at most
+/// [`SUMMARY_MAX_ROWS`] rows wide.
+pub fn check_range(range: &RowsRange) -> Result<(), ValidationError> {
+    if range.to < range.from {
+        return Err(ValidationError::new(
+            "rows",
+            "rows.to must not be less than rows.from",
+        ));
+    }
+    if range.to - range.from > SUMMARY_MAX_ROWS {
+        return Err(ValidationError::new(
+            "rows",
+            format!("a summary range spans at most {SUMMARY_MAX_ROWS} rows"),
+        ));
+    }
+    Ok(())
+}
 
 /// The summary statement and its bound params.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,13 +64,7 @@ pub fn summary_plan(
     let relation = match rows {
         SummaryRows::All(_) => format!("{}{}", tab.source_sql, tab.where_clause()),
         SummaryRows::Range(range) => {
-            if range.to < range.from {
-                return Err(ValidationError::new(
-                    "rows",
-                    "rows.to must not be less than rows.from",
-                )
-                .into());
-            }
+            check_range(range)?;
             let index = index.ok_or(TabQueryError::IndexRequired)?;
             let to = range.to.min(index.total);
             if range.from >= to {
@@ -132,7 +149,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::dto::{RowsRange, SummaryAll};
+    use crate::dto::SummaryAll;
     use crate::filters::FilterClause;
     use crate::resolved::test_support::*;
 
@@ -186,6 +203,43 @@ mod tests {
         );
         assert_eq!(plan.params, status_filter().params);
         assert!(!plan.sql.contains("DROP"));
+    }
+
+    #[test]
+    fn a_range_wider_than_the_cap_is_invalid_rows() {
+        let idx = index(1_000_000, 10);
+        let at_cap = summary_plan(
+            &tab(FilterClause::default()),
+            "amount",
+            &range(5, 5 + SUMMARY_MAX_ROWS),
+            Some(&idx),
+        );
+        assert!(at_cap.is_ok(), "{at_cap:?}");
+        let over = summary_plan(
+            &tab(FilterClause::default()),
+            "amount",
+            &range(5, 6 + SUMMARY_MAX_ROWS),
+            Some(&idx),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&over, TabQueryError::Invalid(v) if v.field == "rows"),
+            "{over:?}"
+        );
+        // Checked before the index is needed, so the route answers 400 without
+        // building one.
+        let early = check_range(&RowsRange {
+            from: 0,
+            to: SUMMARY_MAX_ROWS + 1,
+        })
+        .unwrap_err();
+        assert_eq!(early.field, "rows");
+        assert!(check_range(&RowsRange { from: 3, to: 2 }).is_err());
+        assert!(check_range(&RowsRange {
+            from: 0,
+            to: SUMMARY_MAX_ROWS
+        })
+        .is_ok());
     }
 
     #[test]

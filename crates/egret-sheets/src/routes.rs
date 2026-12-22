@@ -33,7 +33,7 @@ use crate::tab::{ViewerBoundaryFetcher, ViewerExec};
 use crate::window::{self, FIRST_SCREEN_ROWS};
 use crate::{audit, doc, store};
 use crate::{count, edge, seek, summary, tab};
-use egret_query_api::{Limits, QueryExecPort};
+use egret_query_api::{Engine, Limits, QueryExecPort};
 use std::collections::BTreeMap;
 
 const PERM_READ: &str = "sheet:read";
@@ -171,6 +171,9 @@ pub enum SheetsHttpError {
     SessionForbidden,
     /// 410 `session_expired`: open the tab again.
     SessionExpired,
+    /// 400 `unsupported_engine`: count, summary and edge build Trino SQL, so a
+    /// tab on another engine is refused rather than answered wrongly.
+    UnsupportedEngine,
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -278,6 +281,15 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: "the session has expired; open the tab again".into(),
                     code: Some("session_expired".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::UnsupportedEngine => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "count, summary and edge support Trino sources only".into(),
+                    code: Some("unsupported_engine".into()),
                     details: None,
                 }),
             )
@@ -1255,11 +1267,7 @@ async fn summarize_column(
     // Fail fast on a bad column before any index build.
     tc.plan.resolved.column_type("column", &req.column)?;
     if let SummaryRows::Range(range) = &req.rows {
-        if range.to < range.from {
-            return Err(
-                ValidationError::new("rows", "rows.to must not be less than rows.from").into(),
-            );
-        }
+        summary::check_range(range)?;
     }
     let index = match &req.rows {
         SummaryRows::All(_) => None,
@@ -1416,7 +1424,20 @@ async fn tab_context(
     let src = source::resolve(&st.db, &*st.pdp, ctx, &tab.source)
         .await
         .map_err(source_error)?;
-    let columns = describe(st, ctx, &src, &pins).await?;
+    // Seek, count, summary and edge SQL is Trino-only (quoting, OFFSET/LIMIT).
+    if src.engine != Engine::Trino {
+        return Err(domain(SheetsHttpError::UnsupportedEngine));
+    }
+    let columns = st
+        .exec
+        .describe_as(
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &src.describe_sql(&pins),
+        )
+        .await
+        .map_err(|e| scrubbed_engine_error(e, &src))?;
     let source_sql = src.from_clause(&pins);
     let plan = tab::plan_tab(&tab, source_sql.clone(), &columns)?;
     let index_key = tab::index_key(wb.id, &tab, viewer, &source_sql, &pins, chrono::Utc::now());
@@ -1491,8 +1512,22 @@ fn building(progress: f32) -> Response {
 fn tab_error(e: TabQueryError, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
     match e {
         TabQueryError::Invalid(v) => v.into(),
-        TabQueryError::Engine(e) => engine_error(e, src),
+        TabQueryError::Engine(e) => scrubbed_engine_error(e, src),
         other => Error::Internal(anyhow::anyhow!("{other}")).into(),
+    }
+}
+
+/// Engine failures on count/summary/edge: a policy denial stays
+/// `source_forbidden` and a rate limit stays 429; anything else is logged and
+/// answered as a generic 500, so engine text (table names, SQL positions)
+/// never reaches the client.
+fn scrubbed_engine_error(e: Error, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+    match e {
+        Error::Forbidden => domain(SheetsHttpError::SourceForbidden {
+            object: src.object.clone(),
+        }),
+        Error::TooManyRequests => Error::TooManyRequests.into(),
+        other => Error::Internal(anyhow::anyhow!("sheets tab query failed: {other}")).into(),
     }
 }
 
