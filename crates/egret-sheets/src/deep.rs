@@ -285,6 +285,12 @@ pub fn literal_for(engine_type: &str, value: &Value) -> Result<Literal, String> 
         Value::String(s) => s.clone(),
         other => other.to_string(),
     };
+    if let Some(ty) = window::cast_type(&t) {
+        return Ok(Literal::Typed { ty, value: text });
+    }
+    if window::base_type(&t) == "varbinary" {
+        return Ok(Literal::Binary(text));
+    }
     match window::column_type(&t) {
         ColumnType::N => {
             if t.starts_with("decimal") || t.starts_with("numeric") {
@@ -316,14 +322,13 @@ pub fn key_candidates(columns: &[EngineColumn]) -> Vec<String> {
         .iter()
         .filter(|c| {
             let name = c.name.to_ascii_lowercase();
-            let ty = c.ty.trim().to_ascii_lowercase();
             let named = name.ends_with("id") || name.ends_with("key");
+            // The exact base type: `interval …` must not pass as `int`.
             let exact = [
                 "bigint", "integer", "int", "smallint", "tinyint", "varchar", "char", "uuid",
                 "date", "decimal",
             ]
-            .iter()
-            .any(|t| ty.starts_with(t));
+            .contains(&window::base_type(&c.ty).as_str());
             named && exact
         })
         .take(MAX_KEY_CANDIDATES)
@@ -845,6 +850,43 @@ mod tests {
             vec!["orderkey", "custkey", "uuid_id"]
         );
         assert!(key_candidates(&[ec("name", "varchar"), ec("amount", "bigint")]).is_empty());
+    }
+
+    #[test]
+    fn interval_columns_are_not_key_candidates() {
+        let cols = [
+            ec("span_id", "interval day to second"),
+            ec("gap_key", "interval year to month"),
+            ec("pt_id", "point"),
+        ];
+        assert!(key_candidates(&cols).is_empty());
+    }
+
+    #[test]
+    fn engine_types_without_literal_syntax_get_typed_literals() {
+        let u = "123e4567-e89b-12d3-a456-426614174000";
+        assert_eq!(
+            literal_for("uuid", &json!(u)),
+            Ok(Literal::Typed {
+                ty: "uuid".into(),
+                value: u.into()
+            })
+        );
+        assert_eq!(
+            literal_for("time(3)", &json!("12:34:56.789")),
+            Ok(Literal::Typed {
+                ty: "time(3)".into(),
+                value: "12:34:56.789".into()
+            })
+        );
+        assert_eq!(
+            literal_for("varbinary", &json!("AQID")),
+            Ok(Literal::Binary("AQID".into()))
+        );
+        assert_eq!(
+            literal_for("varchar(5)", &json!("ab")),
+            Ok(Literal::Text("ab".into()))
+        );
     }
 
     /// Counts probe statements; optionally fails them, optionally slowly.

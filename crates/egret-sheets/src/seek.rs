@@ -20,6 +20,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::window;
+
 /// One column of the window's total sort order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SortKey {
@@ -48,6 +50,15 @@ pub enum Literal {
     Date(String),
     /// `YYYY-MM-DD HH:MM:SS[.fff]`.
     Timestamp(String),
+    /// A value of an engine type with no literal syntax of its own (uuid,
+    /// ipaddress, time), rendered `CAST('value' AS ty)`. `ty` is built from a
+    /// whitelist by [`crate::window::cast_type`], never copied from engine text.
+    Typed {
+        ty: String,
+        value: String,
+    },
+    /// Base64 text of a varbinary value, rendered `from_base64('…')`.
+    Binary(String),
 }
 
 /// Why a window statement could not be built.
@@ -62,6 +73,7 @@ pub enum SeekError {
     },
     InvalidDecimal(String),
     InvalidDouble(String),
+    InvalidTyped(String),
 }
 
 impl fmt::Display for SeekError {
@@ -74,6 +86,7 @@ impl fmt::Display for SeekError {
             }
             SeekError::InvalidDecimal(value) => write!(f, "invalid decimal literal: {value:?}"),
             SeekError::InvalidDouble(value) => write!(f, "invalid double literal: {value:?}"),
+            SeekError::InvalidTyped(value) => write!(f, "invalid typed literal: {value:?}"),
         }
     }
 }
@@ -187,6 +200,8 @@ fn render_literal(literal: &Literal) -> String {
         Literal::Text(value) => quote_text(value),
         Literal::Date(value) => format!("DATE {}", quote_text(value)),
         Literal::Timestamp(value) => format!("TIMESTAMP {}", quote_text(value)),
+        Literal::Typed { ty, value } => format!("CAST({} AS {ty})", quote_text(value)),
+        Literal::Binary(value) => format!("from_base64({})", quote_text(value)),
     }
 }
 
@@ -456,6 +471,12 @@ fn validate_boundary(keys: &[SortKey], boundary: &[Literal]) -> Result<(), SeekE
             Literal::Double(value) if !is_valid_double(value) => {
                 return Err(SeekError::InvalidDouble(value.clone()));
             }
+            Literal::Typed { ty, value } if !window::typed_literal_is_safe(ty, value) => {
+                return Err(SeekError::InvalidTyped(value.clone()));
+            }
+            Literal::Binary(value) if !window::is_base64(value) => {
+                return Err(SeekError::InvalidTyped(value.clone()));
+            }
             _ => {}
         }
     }
@@ -520,6 +541,53 @@ pub fn window_sql(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_boundaries_render_a_cast_to_the_exact_engine_type() {
+        let keys = [key("id", false, false)];
+        let uuid = Literal::Typed {
+            ty: "uuid".into(),
+            value: "123e4567-e89b-12d3-a456-426614174000".into(),
+        };
+        let sql = window_sql("t", &keys, Some(&[uuid]), None, 0, 10, None).unwrap();
+        assert!(
+            sql.contains("\"id\" >= CAST('123e4567-e89b-12d3-a456-426614174000' AS uuid)"),
+            "{sql}"
+        );
+        let time = Literal::Typed {
+            ty: "time(3)".into(),
+            value: "12:34:56.789".into(),
+        };
+        let sql = window_sql("t", &keys, Some(&[time]), None, 0, 10, None).unwrap();
+        assert!(sql.contains("CAST('12:34:56.789' AS time(3))"), "{sql}");
+        let bin = Literal::Binary("AQID".into());
+        let sql = window_sql("t", &keys, Some(&[bin]), None, 0, 10, None).unwrap();
+        assert!(sql.contains("from_base64('AQID')"), "{sql}");
+    }
+
+    #[test]
+    fn a_typed_boundary_that_could_carry_sql_is_refused() {
+        let keys = [key("id", false, false)];
+        for bad in [
+            Literal::Typed {
+                ty: "uuid".into(),
+                value: "x') OR 1=1 --".into(),
+            },
+            Literal::Typed {
+                ty: "uuid) OR 1=1 --".into(),
+                value: "abc".into(),
+            },
+            Literal::Binary("QQ=='); DROP".into()),
+        ] {
+            assert!(
+                matches!(
+                    window_sql("t", &keys, Some(&[bad]), None, 0, 10, None),
+                    Err(SeekError::InvalidTyped(_))
+                ),
+                "must refuse"
+            );
+        }
+    }
 
     fn key(column: &str, desc: bool, nullable: bool) -> SortKey {
         SortKey {
