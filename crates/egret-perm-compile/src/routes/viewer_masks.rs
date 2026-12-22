@@ -150,4 +150,26 @@ mod tests {
         assert_eq!(profile_masks(&masked(Some("MASK_HASH"))), Some(true));
         assert_eq!(profile_masks(&ranger(WireMaskDecision::NoMask)), Some(false));
     }
+
+    /// Two profiles that disagree cannot be one flag.
+    #[test]
+    fn two_profiles_that_disagree_are_unknown() {
+        let on = masked(Some("MASK_HASH"));
+        let off = ranger(WireMaskDecision::NoMask);
+        assert_eq!(agreed(&[on.clone(), off.clone()]), None);
+        assert_eq!(agreed(&[off.clone(), on.clone()]), None);
+        assert_eq!(agreed(&[on.clone(), on.clone()]), Some(true));
+        assert_eq!(agreed(&[off.clone(), off.clone()]), Some(false));
+        assert_eq!(agreed(&[]), None);
+    }
+
+    /// OPA: a rendered column mask is masked, none is clear, no answer is unknown.
+    #[test]
+    fn an_opa_profile_answers_from_its_rendered_mask() {
+        assert_eq!(profile_masks(&opa(Some("'***'"))), Some(true));
+        assert_eq!(profile_masks(&opa(None)), Some(false));
+        assert_eq!(profile_masks(&profile(WireMechanism::Opa)), None);
+        assert_eq!(agreed(&[opa(Some("x")), masked(Some("MASK_HASH"))]), Some(true));
+        assert_eq!(agreed(&[opa(None), masked(Some("MASK_HASH"))]), None);
+    }
 }
