@@ -33,6 +33,9 @@ tracing.workspace = true
 
 [dev-dependencies]
 egret-test-db.workspace = true
+# `mask_flags.rs` writes a real mask rule through the perm router.
+egret-policy.workspace = true
+egret-perm.workspace = true
 egret-events.workspace = true
 tower.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
