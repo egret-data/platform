@@ -19,6 +19,8 @@ export interface ViewColumn {
   label: string | null;
   hidden: boolean;
   width: number;
+  /** The document holds a width for this column (the user set it); otherwise `width` is only a type default. */
+  widthStored: boolean;
   format: ColumnFormat | undefined;
   type: ColumnType;
   masked: boolean;
@@ -79,6 +81,7 @@ export function viewColumns(tab: SheetTab, meta: readonly SheetColumnMeta[]): Vi
       label: c?.label ?? null,
       hidden: c?.hidden === true,
       width: c?.width !== undefined && c.width > 0 ? c.width : defaultWidth(m.type),
+      widthStored: c?.width !== undefined && c.width > 0,
       format: c?.format,
       type: m.type,
       masked: m.masked,
@@ -90,6 +93,16 @@ export function viewColumns(tab: SheetTab, meta: readonly SheetColumnMeta[]): Vi
 /** The text a column header shows: the label the user chose, else the source's title. */
 export function columnTitle(column: Pick<ViewColumn, "label" | "title">): string {
   return column.label !== null && column.label.trim() !== "" ? column.label : column.title;
+}
+
+/** The tab removed and, when it was the active one, the neighbour made active; the last tab is never removed. */
+export function removeTab(doc: WorkbookDoc, key: string): WorkbookDoc {
+  const tabs = doc.tabs ?? [];
+  const at = tabs.findIndex(t => t.key === key);
+  if (at < 0 || tabs.length <= 1) return doc;
+  const rest = tabs.filter(t => t.key !== key);
+  const active = doc.active_tab === key || doc.active_tab === undefined ? (rest[Math.min(at, rest.length - 1)]?.key ?? rest[0]!.key) : doc.active_tab;
+  return { ...doc, tabs: rest, active_tab: active };
 }
 
 export function setColumnProp(tab: SheetTab, id: string, patch: Partial<Omit<TabColumn, "id">>): SheetTab {

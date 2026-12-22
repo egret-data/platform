@@ -14,6 +14,7 @@ const view: ViewColumn[] = COLUMNS.map((c, index) => ({
   label: null,
   hidden: false,
   width: 120,
+  widthStored: true,
   format: undefined,
   type: c.type,
   masked: false,

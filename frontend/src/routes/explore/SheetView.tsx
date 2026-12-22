@@ -7,7 +7,9 @@ import { isSheetsNotEnabled, sourceForbiddenObject, useWorkbookMutations } from 
 import type { OpenTabResponse, SheetColumnMeta, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
 import { ColumnsPanel, FilterChips, type ColumnActions } from "@/components/sheets/ColumnsPanel";
+import { TabStrip } from "@/components/sheets/TabStrip";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { VersionHistory } from "@/components/sheets/VersionHistory";
 import {
@@ -16,6 +18,7 @@ import {
   moveColumn,
   patchTab,
   removeFilter,
+  removeTab,
   setColumnProp,
   setFrozen,
   setSort,
@@ -43,6 +46,15 @@ const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
   offline: "Not saved: reconnecting",
   readonly: "View only",
 };
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** The same UTC clock the `timestamp` cells show, with the zone named. */
+function formatUtc(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+}
 
 function prefersDark(theme: string): boolean {
   if (theme === "dark") return true;
@@ -120,7 +132,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const [historyOpen, setHistoryOpen] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [optionsId, setOptionsId] = useState<string | null>(null);
-  const [renamingTab, setRenamingTab] = useState<string | null>(null);
+  const [menu, setMenu] = useState<({ id: string } & MenuAnchor) | null>(null);
   // A load error belongs to the session it came from; a new session starts clean.
   const [failedLoad, setFailedLoad] = useState<{ source: ServerWindowSource; error: unknown } | null>(null);
 
@@ -260,52 +272,21 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       )}
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}
 
-      <div role="tablist" aria-label="Workbook tabs" className="mt-3 flex items-center gap-1 border-b">
-        {(value.doc.tabs ?? []).map(t =>
-          renamingTab === t.key ? (
-            <Input
-              key={t.key}
-              autoFocus
-              aria-label="Tab name"
-              defaultValue={t.name}
-              className="h-8 w-40"
-              onBlur={event => {
-                const name = event.target.value.trim();
-                setRenamingTab(null);
-                if (name !== "" && name !== t.name) edit(c => ({ ...c, doc: patchTab(c.doc, t.key, x => ({ ...x, name })) }));
-              }}
-              onKeyDown={event => {
-                if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
-              }}
-            />
-          ) : (
-            <button
-              key={t.key}
-              type="button"
-              role="tab"
-              aria-selected={t.key === activeKey}
-              onClick={() => edit(c => ({ ...c, doc: { ...c.doc, active_tab: t.key } }))}
-              onDoubleClick={() => writable && setRenamingTab(t.key)}
-              className={cn(
-                "-mb-px border-b-2 px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                t.key === activeKey ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {t.name}
-            </button>
-          ),
-        )}
-        {writable && tab !== undefined && (
-          <Button type="button" variant="ghost" size="sm" aria-label="Rename tab" className="h-7 px-2 text-xs text-muted-foreground" onClick={() => setRenamingTab(activeKey)}>
-            Rename
-          </Button>
-        )}
-        {current?.asOf != null && (
-          <span className="ml-auto rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground tabular-nums">
-            Data as of {new Date(current.asOf).toLocaleString()}
-          </span>
-        )}
-      </div>
+      <TabStrip
+        tabs={value.doc.tabs ?? []}
+        activeKey={activeKey}
+        writable={writable}
+        onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
+        onRename={(key, name) => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }))}
+        onDelete={key => edit(c => ({ ...c, doc: removeTab(c.doc, key) }))}
+        trailing={
+          current?.asOf != null && (
+            <span className="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground tabular-nums" title={current.asOf}>
+              Data as of {formatUtc(current.asOf)}
+            </span>
+          )
+        }
+      />
 
       <div className="mt-2">
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
@@ -343,15 +324,23 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                   if (target === undefined || meta === null) return;
                   change(t => moveColumn(t, meta, col, columns.findIndex(c => c.id === target.id)));
                 }}
-                onHeaderMenu={col => {
-                  setColumnsOpen(true);
-                  setOptionsId(col);
-                }}
+                onHeaderMenu={(col, bounds) => setMenu({ id: col, x: bounds.x, y: bounds.y + bounds.height })}
                 onLoadError={setLoadError}
               />
             </>
           )}
         </div>
+        {menu !== null && columns.some(c => c.id === menu.id) && (
+          <ColumnMenu
+            key={`${menu.id}:${menu.x}:${menu.y}`}
+            column={columns.find(c => c.id === menu.id)!}
+            anchor={menu}
+            sort={tab?.sort?.[0]}
+            actions={actions}
+            canWrite={writable}
+            onClose={() => setMenu(null)}
+          />
+        )}
         {historyOpen && (
           <VersionHistory
             ws={ws}

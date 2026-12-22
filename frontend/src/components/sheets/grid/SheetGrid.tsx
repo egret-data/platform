@@ -7,13 +7,16 @@ import {
   type Rectangle,
 } from "@glide-grid";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import type { FilterSpec, SortSpec } from "@/api/generated/model";
+import type { ColumnType, FilterSpec, SortSpec } from "@/api/generated/model";
 import { columnTitle, type ViewColumn } from "../doc/docOps";
-import { toGridCell } from "./cellMapping";
-import { rowGutterOptions } from "./RowGutter";
+import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
+import { cellDisplayText, toGridCell } from "./cellMapping";
+import { ROW_GUTTER_WIDTH, rowGutterOptions } from "./RowGutter";
 import type { CellSource } from "./source/CellSource";
+import { readSheetTokens } from "./theme/cssTokens";
 import {
   columnLetter,
+  measureSheetText,
   SHEET_HEADER_HEIGHT,
   SHEET_ROW_HEIGHT,
   sheetTheme,
@@ -36,6 +39,22 @@ export interface SheetGridProps {
   onHeaderMenu: (id: string, bounds: Rectangle) => void;
   onLoadError: (error: unknown) => void;
 }
+
+/** The app's theme tokens, read again when the page's theme class flips (the provider applies it after children render). */
+function useSheetTokens(mode: SheetThemeMode) {
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const observer = new MutationObserver(() => setRevision(r => r + 1));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
+    return () => observer.disconnect();
+  }, []);
+  // `mode` and the revision are the cache key: the tokens live in the DOM, not in React.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => readSheetTokens(), [mode, revision]);
+}
+
+/** One glyph per column type; date and timestamp differ, as do the two on screen (`day` and `created`). */
+const TYPE_ICON: Record<ColumnType, string> = { n: "#", s: "Aa", b: "✓", d: "▦", ts: "◷" };
 
 function isAbort(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
@@ -64,8 +83,12 @@ export function SheetGrid({
   const visibleRef = useRef({ y: 0, height: 40 });
   const abortRef = useRef<AbortController | null>(null);
   const [resizing, setResizing] = useState<Record<string, number>>({});
+  // Widths fitted to the first rows for columns the document has no width for; never written to the document.
+  const [fitted, setFitted] = useState<Record<string, number>>({});
+  const draggingRef = useRef(false);
 
-  const theme = useMemo(() => sheetTheme(mode), [mode]);
+  const tokens = useSheetTokens(mode);
+  const theme = useMemo(() => sheetTheme(mode, tokens), [mode, tokens]);
   const rowMarkers = useMemo(() => rowGutterOptions(theme), [theme]);
 
   useLayoutEffect(() => {
@@ -118,27 +141,64 @@ export function SheetGrid({
     [columns.length, source],
   );
 
+  // What the grid lays out: the stored width, else the one fitted to the data, else the type's default.
+  const shown = useMemo(
+    () => columns.map(c => (c.widthStored ? c : { ...c, width: fitted[c.id] ?? c.width })),
+    [columns, fitted],
+  );
+
+  const fitOf = useCallback(
+    (view: ViewColumn): number | null => {
+      const samples: string[] = [];
+      const rowCount = Math.min(source.rowCount() ?? FIT_SAMPLE_ROWS, FIT_SAMPLE_ROWS);
+      for (let row = 0; row < rowCount; row += 1) {
+        const cell = source.peek(row, view.index);
+        if (cell !== undefined) samples.push(cellDisplayText(cell, view));
+      }
+      if (samples.length === 0) return null;
+      return fitColumnWidth({ title: columnTitle(view), type: view.type, samples, measure: measureSheetText, measureHeader: measureHeaderText });
+    },
+    [source],
+  );
+
+  // First rows in: fit each column that has no stored width, once.
+  useEffect(() => {
+    const fit = () => {
+      setFitted(prev => {
+        let next: Record<string, number> | null = null;
+        for (const c of columns) {
+          if (c.widthStored || prev[c.id] !== undefined) continue;
+          const width = fitOf(c);
+          if (width !== null) (next ??= { ...prev })[c.id] = width;
+        }
+        return next ?? prev;
+      });
+    };
+    fit();
+    return source.subscribe(fit);
+  }, [columns, fitOf, source]);
+
   const sortByColumn = useMemo(() => new Map(sort.map(s => [s.column, s.dir] as const)), [sort]);
   const filtered = useMemo(() => new Set(filters.map(f => f.column)), [filters]);
 
   const gridColumns = useMemo<GridColumn[]>(
     () =>
-      columns.map(c => ({
+      shown.map(c => ({
         id: c.id,
         title: columnTitle(c),
         width: resizing[c.id] ?? c.width,
         hasMenu: true,
       })),
-    [columns, resizing],
+    [shown, resizing],
   );
 
   const getCellContent = useCallback(
     ([col, row]: Item): GridCell => {
-      const column = columns[col];
-      if (column === undefined) return toGridCell({ t: "null" }, columns[0]!);
+      const column = shown[col];
+      if (column === undefined) return toGridCell({ t: "null" }, shown[0]!);
       return toGridCell(source.peek(row, column.index), column);
     },
-    [columns, source],
+    [shown, source],
   );
 
   const rows = source.rowCount() ?? 0;
@@ -174,7 +234,7 @@ export function SheetGrid({
       ctx.fillStyle = isSelected ? t.textHeaderSelected : active ? t.accentColor : t.textLight;
       ctx.fillText(columnLetter(dataIndex), rect.x + rect.width / 2, rect.y + 13);
       ctx.textAlign = "left";
-      const typeIcon = view.type === "n" ? "#" : view.type === "d" || view.type === "ts" ? "▦" : view.type === "b" ? "◪" : "Aa";
+      const typeIcon = TYPE_ICON[view.type];
       ctx.font = `600 12px ${t.fontFamily}`;
       ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textMedium;
       const left = rect.x + 8;
@@ -251,16 +311,23 @@ export function SheetGrid({
           drawHeader={drawHeader}
           getCellsForSelection
           onVisibleRegionChanged={onVisibleRegionChanged}
+          onColumnResizeStart={() => {
+            draggingRef.current = true;
+          }}
           onColumnResize={(column, width) => {
             if (column.id !== undefined) setResizing(r => ({ ...r, [column.id!]: width }));
           }}
           onColumnResizeEnd={(column, width) => {
             if (column.id === undefined) return;
+            // A double-click on the header edge reaches here without a drag: fit to the data, not the grid's own measure.
+            const view = columns.find(c => c.id === column.id);
+            const fitWidth = !draggingRef.current && view !== undefined ? fitOf(view) : null;
+            draggingRef.current = false;
             setResizing(r => {
               const { [column.id!]: _gone, ...rest } = r;
               return rest;
             });
-            onColumnWidth(column.id, Math.round(width));
+            onColumnWidth(column.id, Math.round(fitWidth ?? width));
           }}
           onColumnMoved={(from, to) => {
             const column = columns[from];
@@ -275,6 +342,17 @@ export function SheetGrid({
             if (column === undefined) return;
             event.preventDefault();
             onHeaderMenu(column.id, event.bounds);
+          }}
+        />
+      )}
+      {frozen > 0 && (
+        <div
+          aria-hidden
+          data-name="frozen-shadow"
+          className="pointer-events-none absolute top-0 bottom-0 w-1.5"
+          style={{
+            left: ROW_GUTTER_WIDTH + shown.slice(0, frozen).reduce((sum, c) => sum + (resizing[c.id] ?? c.width), 0),
+            background: "linear-gradient(to right, color-mix(in srgb, var(--foreground) 16%, transparent), transparent)",
           }}
         />
       )}

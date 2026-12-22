@@ -104,3 +104,15 @@ describe("cell text fitting", () => {
     expect(measure(fitted)).toBeLessThanOrEqual(100 - 8 * 2);
   });
 });
+
+describe("sheetTheme: app tokens", () => {
+  it("takes gridline and header colours from the app tokens when given", async () => {
+    const { sheetTheme } = await import("../theme/sheetTheme");
+    const theme = sheetTheme("light", { border: "#112233", header: "#445566", cell: "#ffffff", ink: "#000000", inkMuted: "#777777" });
+    expect(theme.borderColor).toBe("#112233");
+    expect(theme.horizontalBorderColor).toBe("#112233");
+    expect(theme.bgHeader).toBe("#445566");
+    expect(theme.bgCell).toBe("#ffffff");
+    expect(theme.textDark).toBe("#000000");
+  });
+});

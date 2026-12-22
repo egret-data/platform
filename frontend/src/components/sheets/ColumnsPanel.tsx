@@ -20,7 +20,7 @@ export interface ColumnActions {
   filter: (filter: FilterSpec) => void;
 }
 
-const FILTER_OPS: readonly { op: SheetFilterOp; label: string; needsValue: boolean }[] = [
+export const FILTER_OPS: readonly { op: SheetFilterOp; label: string; needsValue: boolean }[] = [
   { op: "eq", label: "is", needsValue: true },
   { op: "ne", label: "is not", needsValue: true },
   { op: "contains", label: "contains", needsValue: true },

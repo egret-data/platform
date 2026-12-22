@@ -105,10 +105,29 @@ const DARK_PALETTE: Partial<Theme> = {
   checkboxMaxSize: 16,
 };
 
-export function sheetTheme(mode: SheetThemeMode): Theme {
+/** The app's colours the grid takes over its own palette, so gridlines and chrome follow the theme tokens. */
+export interface SheetTokens {
+  border: string;
+  header: string;
+  cell: string;
+  ink: string;
+  inkMuted: string;
+}
+
+export function sheetTheme(mode: SheetThemeMode, tokens?: SheetTokens | null): Theme {
+  const base = { ...getDefaultTheme(), ...(mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE) };
+  if (tokens === undefined || tokens === null) return base;
   return {
-    ...getDefaultTheme(),
-    ...(mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE),
+    ...base,
+    borderColor: tokens.border,
+    horizontalBorderColor: tokens.border,
+    headerBottomBorderColor: tokens.border,
+    bgHeader: tokens.header,
+    bgCell: tokens.cell,
+    bgCellMedium: tokens.header,
+    textDark: tokens.ink,
+    textHeader: tokens.ink,
+    textMedium: tokens.inkMuted,
   };
 }
 

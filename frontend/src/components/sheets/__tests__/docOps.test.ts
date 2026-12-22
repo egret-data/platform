@@ -86,3 +86,29 @@ describe("sort and filter edits", () => {
     expect(sortFilterKey(addFilter(base, { column: "a", op: "is_null" }))).not.toBe(k0);
   });
 });
+
+describe("removeTab and widthStored", () => {
+  const doc = (active: string) => ({
+    schema: 1,
+    active_tab: active,
+    tabs: [
+      { key: "a", name: "A", kind: "data" as const, source: { type: "table" as const, database_id: "d", catalog: "c", schema: "s", table: "t" } },
+      { key: "b", name: "B", kind: "data" as const, source: { type: "table" as const, database_id: "d", catalog: "c", schema: "s", table: "t" } },
+    ],
+  });
+
+  it("removes a tab and moves the active tab to its neighbour", async () => {
+    const { removeTab } = await import("../doc/docOps");
+    const next = removeTab(doc("a"), "a");
+    expect(next.tabs?.map(t => t.key)).toEqual(["b"]);
+    expect(next.active_tab).toBe("b");
+    expect(removeTab(doc("a"), "b").active_tab).toBe("a");
+  });
+
+  it("never removes the last tab or an unknown one", async () => {
+    const { removeTab } = await import("../doc/docOps");
+    const one = removeTab(doc("a"), "b");
+    expect(removeTab(one, "a")).toBe(one);
+    expect(removeTab(one, "zzz")).toBe(one);
+  });
+});
