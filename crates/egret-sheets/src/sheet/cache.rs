@@ -16,6 +16,10 @@ use crate::sheet::model::SheetModel;
 /// Default byte cap (`sheets.model_cache_mb`, 512 MB).
 pub const DEFAULT_CAP_BYTES: usize = 512 * 1024 * 1024;
 
+/// How long a model holding lifted engine values is served. The key carries no permission
+/// version, so a change of the viewer's access shows within this time at the latest.
+pub const DEFAULT_LIFT_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     pub workbook: Uuid,
@@ -76,6 +80,8 @@ impl Drop for InUse {
 
 pub struct ModelCache {
     cap: usize,
+    /// How long a model that holds lifted engine values may be served.
+    lift_ttl: std::time::Duration,
     inner: Mutex<Inner>,
 }
 
@@ -87,8 +93,13 @@ impl Default for ModelCache {
 
 impl ModelCache {
     pub fn new(cap_bytes: usize) -> Self {
+        Self::with_lift_ttl(cap_bytes, DEFAULT_LIFT_TTL)
+    }
+
+    pub fn with_lift_ttl(cap_bytes: usize, lift_ttl: std::time::Duration) -> Self {
         Self {
             cap: cap_bytes,
+            lift_ttl,
             inner: Mutex::new(Inner::default()),
         }
     }
@@ -104,6 +115,14 @@ impl ModelCache {
         Self::drop_older(&mut g, key);
         let e = g.map.remove(key)?;
         g.bytes -= e.bytes;
+        // Lifted values were read as the viewer at one moment, and nothing in the key says
+        // whether their access has changed since: past the TTL the model is rebuilt.
+        if e.model
+            .lifted_since()
+            .is_some_and(|t| t.elapsed() >= self.lift_ttl)
+        {
+            return None;
+        }
         Some(e.model)
     }
 

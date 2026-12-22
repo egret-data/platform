@@ -8,7 +8,7 @@ use egret_sheets::sheet::cache::{CacheKey, ModelCache};
 use egret_sheets::sheet::content::{Grid, GridCell, StyleAttrs};
 use egret_sheets::sheet::lift::{
     LiftEnv, LiftFail, LiftQuery, LiftTab, LiftValue, Lifter, TabAccess, BARE_REF_SENTENCE,
-    MAX_EXPRS_PER_QUERY, TOO_MANY_ROUNDS_SENTENCE,
+    LIFT_CAP_SENTENCE, LIFT_OUT_OF_TIME_SENTENCE, MAX_EXPRS_PER_QUERY, TOO_MANY_ROUNDS_SENTENCE,
 };
 use egret_sheets::sheet::model::SheetModel;
 use egret_sheets::{Cell, CellRange};
@@ -60,6 +60,8 @@ fn env(lifter: Arc<Fake>, tabs: Vec<(&str, TabAccess)>) -> LiftEnv {
             })
             .collect(),
         lifter,
+        max_queries: egret_sheets::sheet::lift::MAX_LIFT_QUERIES,
+        deadline: None,
     }
 }
 
@@ -398,16 +400,139 @@ fn the_engine_failure_fails_the_build() {
             Err(LiftFail::Failed("boom".into()))
         }
     }
-    let e = LiftEnv {
-        tabs: vec![LiftTab {
+    let e = LiftEnv::new(
+        vec![LiftTab {
             name: "Sales".into(),
             access: open("db", &[]),
         }],
-        lifter: Arc::new(Bad),
-    };
+        Arc::new(Bad),
+    );
     let r = SheetModel::build_with(
         vec![("t1".into(), "S".into(), grid(&[(0, 0, "=SUM(Sales[a])")]))],
         Some(e),
     );
     assert!(r.is_err());
+}
+
+// ---------------------------------------------------------------- per-build budget
+
+fn many_tabs(f: Arc<Fake>, n: usize) -> LiftEnv {
+    env(
+        f,
+        (1..=n)
+            .map(|i| {
+                (
+                    Box::leak(format!("T{i}").into_boxed_str()) as &str,
+                    open("db", &[]),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn many_cells(n: usize) -> Vec<(u32, u32, String)> {
+    (0..n)
+        .map(|i| (i as u32, 0, format!("=SUM(T{}[x])", i + 1)))
+        .collect()
+}
+
+fn build_owned(cells: &[(u32, u32, String)], env: LiftEnv) -> SheetModel {
+    let refs: Vec<(u32, u32, &str)> = cells.iter().map(|(r, c, s)| (*r, *c, s.as_str())).collect();
+    build(&refs, env)
+}
+
+#[test]
+fn lift_queries_stop_at_the_cap_and_the_rest_say_why() {
+    let f = Fake::new(|_, _| LiftValue::Num(7.0));
+    let m = build_owned(&many_cells(5), many_tabs(f.clone(), 5).with_max_queries(2));
+    assert_eq!(f.queries().len(), 2, "no query past the cap");
+    assert_eq!(at(&m, 0, 0), num("7"));
+    assert_eq!(at(&m, 1, 0), num("7"));
+    for r in 2..5 {
+        assert_eq!(
+            at(&m, r, 0),
+            err("#VALUE!", Some(LIFT_CAP_SENTENCE)),
+            "row {r}"
+        );
+    }
+}
+
+#[test]
+fn an_exhausted_deadline_runs_no_query() {
+    let f = Fake::new(|_, _| LiftValue::Num(7.0));
+    let past = std::time::Instant::now();
+    let m = build_owned(&many_cells(3), many_tabs(f.clone(), 3).with_deadline(past));
+    assert!(f.queries().is_empty(), "a query ran after the deadline");
+    for r in 0..3 {
+        assert_eq!(
+            at(&m, r, 0),
+            err("#VALUE!", Some(LIFT_OUT_OF_TIME_SENTENCE)),
+            "row {r}"
+        );
+    }
+}
+
+#[test]
+fn a_query_is_told_how_much_time_is_left() {
+    struct Spy(Mutex<Vec<Option<std::time::Duration>>>);
+    impl Lifter for Spy {
+        fn run(&self, q: &LiftQuery) -> Result<Vec<LiftValue>, LiftFail> {
+            Ok(q.exprs.iter().map(|_| LiftValue::Num(1.0)).collect())
+        }
+        fn run_within(
+            &self,
+            q: &LiftQuery,
+            remaining: Option<std::time::Duration>,
+        ) -> Result<Vec<LiftValue>, LiftFail> {
+            self.0.lock().unwrap().push(remaining);
+            self.run(q)
+        }
+    }
+    let spy = Arc::new(Spy(Mutex::new(vec![])));
+    let e = LiftEnv::new(
+        vec![LiftTab {
+            name: "Sales".into(),
+            access: open("db", &[]),
+        }],
+        spy.clone(),
+    )
+    .with_deadline(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    let m = build(&[(0, 0, "=SUM(Sales[Revenue])")], e);
+    assert_eq!(at(&m, 0, 0), num("1"));
+    let seen = spy.0.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    let left = seen[0].expect("a deadline was set");
+    assert!(left <= std::time::Duration::from_secs(10) && left > std::time::Duration::from_secs(5));
+}
+
+// ---------------------------------------------------------------- cache TTL
+
+#[test]
+fn a_model_with_lifted_values_is_not_served_past_the_ttl() {
+    let f = Fake::new(|_, _| LiftValue::Num(7.0));
+    let m = build(&[(0, 0, "=SUM(Sales[Revenue])")], sales(f));
+    let cache = ModelCache::with_lift_ttl(usize::MAX, std::time::Duration::from_millis(80));
+    let key = CacheKey::new(uuid::Uuid::from_u128(1), 1, uuid::Uuid::from_u128(2), None);
+    cache.put(key.clone(), m);
+    let m = cache.take(&key).expect("fresh lifted model is served");
+    cache.put(key.clone(), m);
+    std::thread::sleep(std::time::Duration::from_millis(160));
+    assert!(
+        cache.take(&key).is_none(),
+        "a stale lifted model was served"
+    );
+    assert!(cache.is_empty());
+}
+
+#[test]
+fn a_model_without_lifted_values_is_kept_past_the_ttl() {
+    let m = build(
+        &[(0, 0, "=1+1")],
+        env(Fake::new(|_, _| LiftValue::Empty), vec![]),
+    );
+    let cache = ModelCache::with_lift_ttl(usize::MAX, std::time::Duration::from_millis(30));
+    let key = CacheKey::new(uuid::Uuid::from_u128(1), 1, uuid::Uuid::from_u128(2), None);
+    cache.put(key.clone(), m);
+    std::thread::sleep(std::time::Duration::from_millis(90));
+    assert!(cache.take(&key).is_some());
 }

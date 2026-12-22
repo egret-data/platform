@@ -113,7 +113,7 @@ where
         Some(_) => None,
         None => Some((
             load_grids(st, wb).await?,
-            crate::lift_engine::prepare(st, ctx, wb, pins).await?,
+            crate::lift_engine::prepare(st, ctx, wb, pins, deadline.into_std()).await?,
         )),
     };
     let cache = st.sheets.cache.clone();

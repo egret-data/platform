@@ -31,6 +31,15 @@ pub const MAX_EXPRS_PER_QUERY: usize = 200;
 pub const BARE_REF_SENTENCE: &str = "Use a data tab column inside SUM, SUMIFS, … or XLOOKUP";
 /// Shown for calls that need more rounds than [`MAX_ROUNDS`].
 pub const TOO_MANY_ROUNDS_SENTENCE: &str = "Too many nested data-tab lookups (more than 4 levels)";
+/// Lift queries one evaluation may run, over all data tabs and rounds. A query is one
+/// data tab per round, so this bounds the engine work a single sheet can cause.
+pub const MAX_LIFT_QUERIES: usize = 20;
+/// Shown for lifted cells left unanswered because the evaluation hit [`MAX_LIFT_QUERIES`].
+pub const LIFT_CAP_SENTENCE: &str =
+    "This sheet reads too many data-tab columns at once; split it into smaller sheets";
+/// Shown for lifted cells left unanswered because the evaluation ran out of time.
+pub const LIFT_OUT_OF_TIME_SENTENCE: &str =
+    "The calculation ran out of time before this value could be read; try again";
 /// Value of a result cell whose answer is not known yet; never shown to the viewer.
 const PENDING: &str = "#CALC!";
 const CIRCULAR_SENTENCE: &str = "This formula refers to itself";
@@ -93,6 +102,17 @@ pub enum LiftFail {
 /// One value per expression, in order.
 pub trait Lifter: Send + Sync {
     fn run(&self, query: &LiftQuery) -> Result<Vec<LiftValue>, LiftFail>;
+
+    /// [`Self::run`] that must end within `remaining` (the time left of the evaluation, when
+    /// it has a deadline). An engine-backed lifter shortens its own timeout to it.
+    fn run_within(
+        &self,
+        query: &LiftQuery,
+        remaining: Option<std::time::Duration>,
+    ) -> Result<Vec<LiftValue>, LiftFail> {
+        let _ = remaining;
+        self.run(query)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -118,9 +138,32 @@ pub struct LiftTab {
 pub struct LiftEnv {
     pub tabs: Vec<LiftTab>,
     pub lifter: Arc<dyn Lifter>,
+    /// Lift queries one evaluation may run.
+    pub max_queries: usize,
+    /// When the request that builds the model gives up (the evaluation time cap).
+    pub deadline: Option<std::time::Instant>,
 }
 
 impl LiftEnv {
+    pub fn new(tabs: Vec<LiftTab>, lifter: Arc<dyn Lifter>) -> Self {
+        Self {
+            tabs,
+            lifter,
+            max_queries: MAX_LIFT_QUERIES,
+            deadline: None,
+        }
+    }
+
+    pub fn with_max_queries(mut self, n: usize) -> Self {
+        self.max_queries = n;
+        self
+    }
+
+    pub fn with_deadline(mut self, d: std::time::Instant) -> Self {
+        self.deadline = Some(d);
+        self
+    }
+
     fn find(&self, name: &str) -> Option<usize> {
         let n = name.trim().to_lowercase();
         self.tabs.iter().position(|t| t.name.to_lowercase() == n)
@@ -814,6 +857,11 @@ pub(super) struct LiftState {
     free: Vec<u32>,
     next_row: u32,
     memo: HashMap<(usize, String), LiftValue>,
+    /// Memo entries that hold a budget error (cap or time): dropped at the next evaluation,
+    /// so a later edit asks the engine again instead of keeping the refusal for good.
+    transient: Vec<(usize, String)>,
+    /// When the first lift query of this model ran; its values are as old as that.
+    lifted_since: Option<std::time::Instant>,
 }
 
 impl LiftState {
@@ -868,6 +916,11 @@ fn cell_input(v: &LiftValue) -> String {
 }
 
 impl SheetModel {
+    /// When the engine values this model holds were read, or `None` when it holds none.
+    pub fn lifted_since(&self) -> Option<std::time::Instant> {
+        self.lift.lifted_since
+    }
+
     fn hidden_index(&self) -> u32 {
         self.tabs.len() as u32
     }
@@ -1004,6 +1057,10 @@ impl SheetModel {
 
     /// Evaluate the model, running the lift rounds the formulas need.
     pub(super) fn evaluate_lifted(&mut self) -> Result<(), String> {
+        for k in std::mem::take(&mut self.lift.transient) {
+            self.lift.memo.remove(&k);
+        }
+        let mut ran = 0usize;
         self.evaluate()?;
         if self.lift.calls.is_empty() || self.lift.env.is_none() {
             return Ok(());
@@ -1088,11 +1145,32 @@ impl SheetModel {
             for (t, exprs) in queries {
                 let exprs: Vec<String> = exprs.into_iter().collect();
                 for chunk in exprs.chunks(MAX_EXPRS_PER_QUERY) {
+                    let now = std::time::Instant::now();
+                    let refusal = if ran >= env.max_queries {
+                        Some(LIFT_CAP_SENTENCE)
+                    } else if env.deadline.is_some_and(|d| now >= d) {
+                        Some(LIFT_OUT_OF_TIME_SENTENCE)
+                    } else {
+                        None
+                    };
+                    if let Some(sentence) = refusal {
+                        for e in chunk {
+                            self.lift.memo.insert(
+                                (t, e.clone()),
+                                LiftValue::err(ErrorCode::Value, Reason::Unsupported, sentence),
+                            );
+                            self.lift.transient.push((t, e.clone()));
+                        }
+                        continue;
+                    }
+                    ran += 1;
+                    self.lift.lifted_since.get_or_insert(now);
+                    let remaining = env.deadline.map(|d| d.saturating_duration_since(now));
                     let q = LiftQuery {
                         tab: env.tabs[t].name.clone(),
                         exprs: chunk.to_vec(),
                     };
-                    match env.lifter.run(&q) {
+                    match env.lifter.run_within(&q, remaining) {
                         Ok(values) if values.len() == chunk.len() => {
                             for (e, v) in chunk.iter().zip(values) {
                                 self.lift.memo.insert((t, e.clone()), v);
@@ -1146,6 +1224,8 @@ mod tests {
                 },
             ],
             lifter: Arc::new(Nop),
+            max_queries: MAX_LIFT_QUERIES,
+            deadline: None,
         }
     }
 

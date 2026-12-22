@@ -173,6 +173,14 @@ fn to_value(v: &Value, ty: SqlType) -> LiftValue {
 
 impl Lifter for EngineLifter {
     fn run(&self, q: &LiftQuery) -> Result<Vec<LiftValue>, LiftFail> {
+        self.run_within(q, None)
+    }
+
+    fn run_within(
+        &self,
+        q: &LiftQuery,
+        remaining: Option<std::time::Duration>,
+    ) -> Result<Vec<LiftValue>, LiftFail> {
         let tab = self
             .tabs
             .iter()
@@ -188,7 +196,8 @@ impl Lifter for EngineLifter {
             &sql,
             Limits {
                 max_rows: LIFT_MAX_ROWS,
-                timeout: LIFT_TIMEOUT,
+                // No query outlives the request that waits for it.
+                timeout: remaining.map_or(LIFT_TIMEOUT, |r| r.min(LIFT_TIMEOUT)),
             },
         ));
         let res = match res {
@@ -337,6 +346,7 @@ pub(crate) async fn prepare(
     ctx: &WorkspaceContext,
     wb: &Workbook,
     pins: &BTreeMap<String, i64>,
+    deadline: std::time::Instant,
 ) -> SheetsResult<Option<LiftEnv>> {
     let mut tabs = Vec::new();
     let mut engine = Vec::new();
@@ -414,5 +424,7 @@ pub(crate) async fn prepare(
     Ok(Some(LiftEnv {
         tabs,
         lifter: Arc::new(lifter),
+        max_queries: crate::sheet::lift::MAX_LIFT_QUERIES,
+        deadline: Some(deadline),
     }))
 }

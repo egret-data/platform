@@ -175,6 +175,8 @@ fn env(exec: Arc<TrinoExec>, viewer: UserId, n: i64) -> LiftEnv {
             tabs: vec![tab(n)],
             now: "2026-12-22 10:00:00".into(),
         }),
+        max_queries: egret_sheets::sheet::lift::MAX_LIFT_QUERIES,
+        deadline: None,
     }
 }
 
