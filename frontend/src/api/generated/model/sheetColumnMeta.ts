@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { ColumnError } from './columnError';
 import type { ColumnType } from './columnType';
 
 /**
@@ -25,4 +26,12 @@ export interface SheetColumnMeta {
      * @nullable
      */
   masked: boolean | null;
+  /** A calculated column (S2 spec §5). */
+  calc?: boolean;
+  /**
+     * The formula of a calculated column; `null` for a source column.
+     * @nullable
+     */
+  formula: string | null;
+  error: null | ColumnError;
 }
