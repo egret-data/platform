@@ -15,6 +15,7 @@ import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
 import { cellDisplayText, toGridCell } from "./cellMapping";
 import {
   copyPayload,
+  planRange,
   CopyPayloadTooLarge,
   loadCopyGrid,
   peekCopyGrid,
@@ -26,6 +27,7 @@ import { drawMaskMark, MASK_MARK_WIDTH, MaskedColumnsA11y, MaskedHeaderTip } fro
 import { ROW_GUTTER_WIDTH, rowGutterOptions } from "./RowGutter";
 import type { CellSource } from "./source/CellSource";
 import { drawTypeIcon, TYPE_ICON_WIDTH } from "./typeIcons";
+import type { EgretOrigin } from "./clipboard/egretAttrs";
 import { readSheetTokens } from "./theme/cssTokens";
 import {
   columnLetter,
@@ -73,6 +75,8 @@ export interface SheetGridProps {
   handleRef?: Ref<SheetGridHandle>;
   /** What a Ctrl+C on the grid did: copied, refused over `copy_max_cells`, or failed. */
   onCopy?: (outcome: CopyOutcome) => void;
+  /** Where a copy comes from (S2 F5): the HTML carries it so a sheet tab's paste knows it came from a data tab. */
+  copyOrigin?: Omit<EgretOrigin, "range" | "inputs">;
 }
 
 export interface SheetGridHandle {
@@ -127,6 +131,7 @@ export function SheetGrid({
   jump,
   handleRef,
   onCopy,
+  copyOrigin,
 }: SheetGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   useImperativeHandle(handleRef, () => ({ focus: () => gridRef.current?.focus() }), []);
@@ -180,11 +185,12 @@ export function SheetGrid({
         onCopy?.({ kind: "too_large", cells: plan.cells, max: COPY_MAX_CELLS });
         return;
       }
+      const origin = copyOrigin === undefined ? undefined : { ...copyOrigin, range: planRange(plan) };
       const cached = peekCopyGrid(plan, source, columns);
       if (cached !== null && event.clipboardData != null) {
         let payload: { text: string; html: string };
         try {
-          payload = copyPayload(cached);
+          payload = copyPayload(cached, undefined, undefined, origin);
         } catch (error) {
           onCopy?.(copyRefusal(error));
           return;
@@ -201,7 +207,7 @@ export function SheetGrid({
       const live = () => copyAbortRef.current === controller && !controller.signal.aborted;
       onCopy?.({ kind: "copying", cells: plan.cells });
       const payloadP = (cached !== null ? Promise.resolve(cached) : loadCopyGrid(plan, source, columns, controller.signal)).then(grid =>
-        copyPayload(grid),
+        copyPayload(grid, undefined, undefined, origin),
       );
       payloadP.catch(() => {});
       let writeP: Promise<void> | null = null;
@@ -245,7 +251,7 @@ export function SheetGrid({
     };
     window.addEventListener("copy", handler);
     return () => window.removeEventListener("copy", handler);
-  }, [columns, copySource, onCopy, source]);
+  }, [columns, copyOrigin, copySource, onCopy, source]);
   // A copy still loading stops when the session changes or the grid goes away.
   useEffect(
     () => () => {

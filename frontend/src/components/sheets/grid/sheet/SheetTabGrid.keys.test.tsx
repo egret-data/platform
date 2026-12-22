@@ -66,7 +66,7 @@ afterEach(() => {
 async function mount(snap: SheetSnapshot = snapshot, opsOver: Partial<SheetOps> = {}, readCells?: ConstructorParameters<typeof SheetCellSource>[1]["readCells"]) {
   const source = new SheetCellSource(snap, { tab: "Sheet 1", readCells });
   const ops = { ...fakeOps(), ...opsOver } as ReturnType<typeof fakeOps>;
-  const utils = render(<SheetTabGrid source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} />);
+  const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} />);
   const canvas = await vi.waitFor(() => {
     const el = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
     expect(el).not.toBeNull();

@@ -213,6 +213,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
   const activeKey = value.doc.active_tab ?? value.doc.tabs?.[0]?.key ?? "";
   const tab = tabByKey(value.doc, activeKey);
+  const copyOrigin = useMemo(() => ({ ws, workbook: id, tab: activeKey, kind: "data" as const }), [ws, id, activeKey]);
   const savedTab = tabByKey(saved.doc, activeKey);
   // The server reads sort and filters from the saved tab: a different key is a different session.
   const sessionKey = sortFilterKey(savedTab);
@@ -610,6 +611,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                   onLoadError={setLoadError}
                   selection={gridSelection}
                   onSelectionChange={setGridSelection}
+                  copyOrigin={copyOrigin}
                   onEdgeKey={onEdgeKey}
                   onGoToRowKey={() => setGoToOpen(true)}
                   jump={jump}
