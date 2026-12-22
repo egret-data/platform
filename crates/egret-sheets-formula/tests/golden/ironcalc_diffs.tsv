@@ -1,0 +1,17 @@
+# IronCalc 0.9.1 (ironcalc_base) results that differ from the LibreOffice golden. B6 burns this list down.
+# columns: id	ironcalc	libreoffice   (dates compare by serial; strings are quoted)
+ifna_07	0	2
+ifna_08	-1	7
+left_11	#VALUE!	"ea"
+right_11	#VALUE!	"st"
+mid_09	#VALUE!	"a"
+len_08	19	3
+concat_08	"0.30000000000000004"	"0.3"
+textjoin_07	"-"	""
+text_13	"-2"	"-3"
+text_15	"  /1"	" 1/2"
+xlookup_01	#N/A	"b"
+xlookup_02	#N/A	"b"
+xlookup_03	#N/A	"c"
+xlookup_04	#N/A	2
+xlookup_05	#N/A	"z"

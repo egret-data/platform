@@ -1,0 +1,394 @@
+//! Tab SQL run against a real Trino (ignored by default).
+//!
+//! `EGRET_TRINO_CONTAINER=egret-demo-trino-demo-1 cargo test -p egret-sheets-formula --test parity_tab_trino -- --ignored`
+//!
+//! Sources are `VALUES` relations, so nothing is created in any catalog. Bound parameters are substituted as
+//! escaped literals for the CLI. Expected values are hand-written; B3 fills `tests/golden/**` with the rest.
+
+use egret_sheets_formula::{
+    compile_tab, CalcColumnDef, Column, ColumnSchema, Dialect, LookupTabInput, NowContext,
+    SqlParam, SqlType, TabInput,
+};
+use std::process::Command;
+
+fn run(sql: &str) -> Vec<Vec<String>> {
+    let c = std::env::var("EGRET_TRINO_CONTAINER").expect("EGRET_TRINO_CONTAINER");
+    let out = Command::new("docker")
+        .args([
+            "exec",
+            &c,
+            "trino",
+            "--output-format",
+            "CSV_UNQUOTED",
+            "--execute",
+            sql,
+        ])
+        .output()
+        .expect("docker");
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        sql
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.split(',').map(str::to_string).collect())
+        .collect()
+}
+
+fn inline(sql: &str, params: &[SqlParam]) -> String {
+    let mut it = params.iter();
+    let mut out = String::new();
+    let mut quoted = false;
+    for ch in sql.chars() {
+        match ch {
+            '\'' => {
+                quoted = !quoted;
+                out.push(ch)
+            }
+            '?' if !quoted => match it.next().expect("param") {
+                SqlParam::Text(s) => out.push_str(&format!("'{}'", s.replace('\'', "''"))),
+            },
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+const SALES: &str = "SELECT * FROM (VALUES (10.0, 'East', CAST(1 AS BIGINT)), (20.0, 'east', 2), (30.0, 'West', 3), (5.0, CAST(NULL AS VARCHAR), 4)) x(\"Revenue\", \"Region\", \"__ord\")";
+const PRICES: &str = "SELECT * FROM (VALUES ('A', 1.5, CAST(1 AS BIGINT)), ('a', 9.9, 2), ('B', 2.5, 3)) x(\"Key\", \"Price\", \"__ord\")";
+
+fn rows(formula: &str) -> Vec<String> {
+    let s = ColumnSchema::new(vec![
+        Column::new("Revenue", SqlType::Double),
+        Column::new("Region", SqlType::Varchar),
+        Column::new("__ord", SqlType::Bigint),
+    ]);
+    let p = ColumnSchema::new(vec![
+        Column::new("Key", SqlType::Varchar),
+        Column::new("Price", SqlType::Double),
+    ]);
+    let lookups = [LookupTabInput {
+        name: "Prices",
+        source_sql: PRICES,
+        schema: &p,
+        database: "main",
+    }];
+    let defs = [CalcColumnDef {
+        id: "c1".into(),
+        name: "X".into(),
+        formula: formula.into(),
+    }];
+    let t = compile_tab(
+        &TabInput {
+            tab_name: "Sales",
+            database: "main",
+            source_sql: SALES,
+            schema: &s,
+            calculated: &defs,
+            lookups: &lookups,
+            now: NowContext {
+                local_now: "2026-12-22 10:00:00".into(),
+            },
+        },
+        Dialect::Trino,
+    );
+    assert!(t.broken.is_empty(), "{:?}", t.broken);
+    let sql = format!(
+        "SELECT \"c1__v\", COALESCE(\"c1__e\", '') FROM ({}) ORDER BY \"__ord\"",
+        inline(&t.sql, &t.params)
+    );
+    run(&sql).into_iter().map(|r| r.join("|")).collect()
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn countif_is_case_insensitive() {
+    assert_eq!(rows("=COUNTIF(Sales[Region],\"EAST\")")[0], "2|");
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn countif_blank_and_non_blank() {
+    assert_eq!(rows("=COUNTIF(Sales[Region],\"=\")")[0], "1|");
+    assert_eq!(rows("=COUNTIF(Sales[Region],\"<>\")")[0], "3|");
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn sumifs_with_wildcard_and_number() {
+    assert_eq!(
+        rows("=SUMIFS(Sales[Revenue],Sales[Region],\"e*\",Sales[Revenue],\">10\")")[0],
+        "20.0|"
+    );
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn window_sum_and_average() {
+    assert_eq!(rows("=SUM(Sales[Revenue])")[0], "65.0|");
+    assert_eq!(rows("=AVERAGE(Sales[Revenue])")[0], "16.25|");
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn xlookup_duplicate_keys_keep_the_first_and_never_multiply_rows() {
+    let r = rows("=XLOOKUP(\"a\",Prices[Key],Prices[Price])");
+    assert_eq!(r.len(), 4, "row count must not change: {r:?}");
+    assert!(r.iter().all(|x| x == "1.5|"), "{r:?}");
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn xlookup_miss_and_blank_value() {
+    assert_eq!(
+        rows("=XLOOKUP(\"zzz\",Prices[Key],Prices[Price])")[0],
+        "|#N/A|not_found|"
+    );
+    assert_eq!(
+        rows("=XLOOKUP([@Region],Prices[Key],Prices[Price],0)").len(),
+        4
+    );
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn today_uses_now_context() {
+    assert!(rows("=TODAY()")[0].starts_with("2026-12-22"));
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn row_dependent_criteria_run() {
+    assert_eq!(rows("=COUNTIF(Sales[Region],[@Region])").len(), 4);
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn countif_not_equal_counts_blank_cells() {
+    // East, east excluded; West and the blank remain.
+    assert_eq!(rows("=COUNTIF(Sales[Region],\"<>East\")")[0], "2|");
+}
+
+// ----- row-dependent criteria at scale (QA B4 S2-2) -----
+
+/// `n` rows: Revenue = i, Name = 'k' || (i % 50), Crit = the same text, Num = i % 50, __ord = i.
+fn generated(n: usize) -> String {
+    format!(
+        "SELECT CAST(x AS DOUBLE) AS \"Revenue\", 'k' || CAST(x % 50 AS VARCHAR) AS \"Name\", \
+         'K' || CAST(x % 50 AS VARCHAR) AS \"Crit\", CAST(x % 50 AS DOUBLE) AS \"Num\", \
+         CAST(x AS BIGINT) AS \"__ord\" FROM UNNEST(sequence(1, {n})) t(x)"
+    )
+}
+
+fn generated_schema() -> ColumnSchema {
+    ColumnSchema::new(vec![
+        Column::new("Revenue", SqlType::Double),
+        Column::new("Name", SqlType::Varchar),
+        Column::new("Crit", SqlType::Varchar),
+        Column::new("Num", SqlType::Double),
+        Column::new("__ord", SqlType::Bigint),
+    ])
+}
+
+/// Compiles `formula` over [`generated`]`(n)`, runs it and returns the cells with the seconds Trino took.
+fn timed(n: usize, formula: &str, limits: egret_sheets_formula::TabLimits) -> (Vec<String>, f64) {
+    let s = generated_schema();
+    let src = generated(n);
+    let defs = [CalcColumnDef {
+        id: "c1".into(),
+        name: "X".into(),
+        formula: formula.into(),
+    }];
+    let t = egret_sheets_formula::compile_tab_with_limits(
+        &TabInput {
+            tab_name: "Sales",
+            database: "main",
+            source_sql: &src,
+            schema: &s,
+            calculated: &defs,
+            lookups: &[],
+            now: NowContext {
+                local_now: "2026-12-22 10:00:00".into(),
+            },
+        },
+        Dialect::Trino,
+        limits,
+    );
+    assert!(t.broken.is_empty(), "{:?}", t.broken);
+    let sql = format!(
+        "SELECT \"c1__v\", COALESCE(\"c1__e\", '') FROM ({}) ORDER BY \"__ord\"",
+        inline(&t.sql, &t.params)
+    );
+    let start = std::time::Instant::now();
+    let out = run(&sql).into_iter().map(|r| r.join("|")).collect();
+    (out, start.elapsed().as_secs_f64())
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn row_dependent_equality_criteria_do_not_grow_quadratically() {
+    let n: usize = std::env::var("EGRET_BENCH_N")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2000);
+    let limits = egret_sheets_formula::TabLimits::default();
+    let (cells, secs) = timed(n, "=COUNTIF(Sales[Name],[@Crit])", limits);
+    eprintln!("COUNTIF(Name,[@Crit]) n={n}: {secs:.2}s");
+    assert_eq!(cells.len(), n);
+    assert_eq!(cells[0], format!("{}|", n / 50), "{:?}", &cells[..3]);
+    let (cells, secs_sum) = timed(n, "=SUMIFS(Sales[Revenue],Sales[Name],[@Crit])", limits);
+    eprintln!("SUMIFS(Revenue,Name,[@Crit]) n={n}: {secs_sum:.2}s");
+    assert_eq!(cells.len(), n);
+    // Linear, not quadratic: a few seconds even in a debug build at n = 5000 on a 1 GB-heap Trino.
+    assert!(secs < 10.0 && secs_sum < 10.0, "{secs}s / {secs_sum}s");
+}
+
+// ----- criteria that look like special floats (QA B4 S3-4) -----
+
+/// Runs `formula` as the one calculated column of `Sales` over `src` and returns `v|e` per row by `__ord`.
+fn rows_over(
+    src: &str,
+    schema: &ColumnSchema,
+    formula: &str,
+    limits: egret_sheets_formula::TabLimits,
+) -> Vec<String> {
+    let defs = [CalcColumnDef {
+        id: "c1".into(),
+        name: "X".into(),
+        formula: formula.into(),
+    }];
+    let t = egret_sheets_formula::compile_tab_with_limits(
+        &TabInput {
+            tab_name: "Sales",
+            database: "main",
+            source_sql: src,
+            schema,
+            calculated: &defs,
+            lookups: &[],
+            now: NowContext {
+                local_now: "2026-12-22 10:00:00".into(),
+            },
+        },
+        Dialect::Trino,
+        limits,
+    );
+    assert!(t.broken.is_empty(), "{:?}", t.broken);
+    let sql = format!(
+        "SELECT \"c1__v\", COALESCE(\"c1__e\", '') FROM ({}) ORDER BY \"__ord\"",
+        inline(&t.sql, &t.params)
+    );
+    run(&sql).into_iter().map(|r| r.join("|")).collect()
+}
+
+const WORDS: &str = "SELECT * FROM (VALUES ('NaN', 'NaN', CAST(1 AS BIGINT)), ('Infinity', 'Infinity', 2), \
+    ('-Infinity', '-infinity', 3), ('inf', 'x', 4), ('5', '5.0', 5), ('x', 'NAN', 6)) x(\"Name\", \"Crit\", \"__ord\")";
+
+fn words_schema() -> ColumnSchema {
+    ColumnSchema::new(vec![
+        Column::new("Name", SqlType::Varchar),
+        Column::new("Crit", SqlType::Varchar),
+        Column::new("__ord", SqlType::Bigint),
+    ])
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn nan_and_infinity_criteria_are_text_on_the_literal_and_the_runtime_path() {
+    let limits = egret_sheets_formula::TabLimits::default();
+    let s = words_schema();
+    for (lit, crit_row) in [("NaN", 0usize), ("Infinity", 1), ("-Infinity", 2)] {
+        let literal = rows_over(
+            WORDS,
+            &s,
+            &format!("=COUNTIF(Sales[Name],\"{lit}\")"),
+            limits,
+        );
+        let runtime = rows_over(WORDS, &s, "=COUNTIF(Sales[Name],[@Crit])", limits);
+        // Exactly the cell spelled like the criterion, case-insensitively.
+        assert_eq!(literal[0], "1|", "{lit}: {literal:?}");
+        assert_eq!(runtime[crit_row], "1|", "{lit}: {runtime:?}");
+    }
+    // `NAN` against `NaN`: text, case-insensitive, one match on both paths.
+    let runtime = rows_over(WORDS, &s, "=COUNTIF(Sales[Name],[@Crit])", limits);
+    assert_eq!(runtime[5], "1|", "{runtime:?}");
+    // A real number still compares numerically: '5.0' finds the cell '5'.
+    assert_eq!(runtime[4], "1|", "{runtime:?}");
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn a_blank_text_criterion_counts_empty_strings_and_nulls() {
+    let src = "SELECT * FROM (VALUES ('', CAST(1 AS BIGINT)), (CAST(NULL AS VARCHAR), 2), ('a', 3)) x(\"Name\", \"__ord\")";
+    let s = ColumnSchema::new(vec![
+        Column::new("Name", SqlType::Varchar),
+        Column::new("__ord", SqlType::Bigint),
+    ]);
+    let limits = egret_sheets_formula::TabLimits::default();
+    assert_eq!(
+        rows_over(src, &s, "=COUNTIF(Sales[Name],\"\")", limits)[0],
+        "2|"
+    );
+    assert_eq!(
+        rows_over(src, &s, "=COUNTIF(Sales[Name],\"<>\")", limits)[0],
+        "1|"
+    );
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn whole_column_aggregates_count_error_cells_report_the_first_error_and_skip_blank_scalars() {
+    let src = "SELECT * FROM (VALUES (CAST(6 AS DOUBLE), CAST(2 AS DOUBLE), CAST(1 AS BIGINT)), (5, 0, 2), (NULL, 1, 3), (4, 0, 4)) x(\"Rev\", \"Qty\", \"__ord\")";
+    let s = ColumnSchema::new(vec![
+        Column::new("Rev", SqlType::Double),
+        Column::new("Qty", SqlType::Double),
+        Column::new("__ord", SqlType::Bigint),
+    ]);
+    let d = |id: &str, f: &str| CalcColumnDef {
+        id: id.into(),
+        name: id.to_uppercase(),
+        formula: f.into(),
+    };
+    let defs = [
+        d("c0", "=IF([@Qty]=0,IF([@Rev]=5,[@Rev]*\"x\",1/0),[@Rev])"),
+        d("c1", "=COUNTA(Sales[C0])"),
+        d("c2", "=SUM(Sales[C0])"),
+        d("c3", "=MIN([@Rev],3)"),
+        d("c4", "=AVERAGE([@Rev],3)"),
+        d("c5", "=MAX([@Rev],-3)"),
+        d("c6", "=SWITCH([@Qty],0,\"z\")"),
+        d("c7", "=COUNTA(Sales[C6])"),
+    ];
+    let t = egret_sheets_formula::compile_tab(
+        &TabInput {
+            tab_name: "Sales",
+            database: "main",
+            source_sql: src,
+            schema: &s,
+            calculated: &defs,
+            lookups: &[],
+            now: NowContext {
+                local_now: "2026-12-22 10:00:00".into(),
+            },
+        },
+        Dialect::Trino,
+    );
+    assert!(t.broken.is_empty(), "{:?}", t.broken);
+    let sql = format!(
+        "SELECT \"c1__v\", COALESCE(\"c2__e\", ''), \"c3__v\", \"c4__v\", \"c5__v\", \"c7__v\" FROM ({}) ORDER BY \"__ord\"",
+        inline(&t.sql, &t.params)
+    );
+    let rows = run(&sql);
+    // COUNTA: value 6, two error cells, one blank.
+    assert_eq!(rows[0][0], "3", "{rows:?}");
+    // The first error by row order is #VALUE! (row 2), not the smaller text #DIV/0! (row 4).
+    assert!(rows[0][1].starts_with("#VALUE!"), "{rows:?}");
+    // A blank scalar is skipped: MIN(blank,3)=3, AVERAGE(blank,3)=3, MAX(blank,-3)=-3.
+    let n = |s: &str| s.parse::<f64>().unwrap();
+    assert_eq!(n(&rows[2][2]), 3.0, "{rows:?}");
+    assert_eq!(n(&rows[2][3]), 3.0, "{rows:?}");
+    assert_eq!(n(&rows[2][4]), -3.0, "{rows:?}");
+    // A text column whose #N/A cells have a NULL value: still counted by COUNTA (2 values + 2 errors).
+    assert_eq!(rows[0][5], "4", "{rows:?}");
+}
