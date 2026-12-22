@@ -44,6 +44,9 @@ export interface SheetsSettingsUpdate {
      * @maximum 100000
      */
   max_sheet_rows?: number;
-  /** `allow` or `block`. Omit to keep; `null` is refused. */
+  /**
+     * `allow` or `block` (advisory: applies to pastes the client declares with
+     * `from_data_tab`). Omit to keep; `null` is refused.
+     */
   paste_from_data?: PasteFromDataMode;
 }

@@ -9,6 +9,10 @@
 /**
  * `sheets.paste_from_data` (S2 decision O2): `allow` writes the paste and audits it as
  * `sheet.paste`; `block` refuses it with `403 paste_blocked`.
+ *
+ * Client-declared, advisory control: a paste counts as "from a data tab" only when the client
+ * sends `set_range.from_data_tab`. The server does not detect it, so a client that omits the
+ * field (or types the values) is neither blocked nor audited as `sheet.paste`.
  */
 export type PasteFromDataMode = typeof PasteFromDataMode[keyof typeof PasteFromDataMode];
 

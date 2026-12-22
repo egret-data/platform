@@ -159,6 +159,45 @@ fn validate_tab_names(tabs: &[crate::dto::SheetTab]) -> Result<(), ValidationErr
     Ok(())
 }
 
+/// The calculated-column limit for a save that replaces `previous` (S2 QA S4): a data tab over
+/// `max` passes when it existed in `previous` and the save reduces its count, or keeps the
+/// count with the same formulas in the same order (a workbook, tab or column rename). Adding a
+/// calculated column, or rewriting a formula, while over the limit is refused, as is a new data
+/// tab over it. Under the limit nothing is checked here.
+pub fn check_calc_columns(
+    doc: &WorkbookDoc,
+    previous: Option<&WorkbookDoc>,
+    max: usize,
+) -> Result<(), ValidationError> {
+    for (i, tab) in doc.tabs.iter().enumerate() {
+        let n = tab.calculated.len();
+        if n <= max {
+            continue;
+        }
+        let before = previous.and_then(|p| {
+            p.tabs
+                .iter()
+                .find(|o| o.key == tab.key && o.kind == TabKind::Data)
+        });
+        let kept = before.is_some_and(|o| {
+            n < o.calculated.len()
+                || (n == o.calculated.len()
+                    && tab
+                        .calculated
+                        .iter()
+                        .zip(&o.calculated)
+                        .all(|(a, b)| a.formula == b.formula))
+        });
+        if !kept {
+            return Err(ValidationError::new(
+                format!("tabs[{i}].calculated"),
+                format!("at most {max} calculated columns per tab (got {n})"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validate a typed document against the spec §5 limits.
 pub fn validate(doc: &WorkbookDoc) -> Result<(), ValidationError> {
     validate_with(doc, &Limits::default())
@@ -285,6 +324,46 @@ mod tests {
             sort: Vec::new(),
             filters: Vec::new(),
         }
+    }
+
+    fn calc_doc(formulas: &[&str]) -> WorkbookDoc {
+        let mut t = tab("d");
+        t.calculated = formulas
+            .iter()
+            .enumerate()
+            .map(|(i, f)| crate::dto::CalcColumn {
+                id: format!("c{i}"),
+                name: format!("C{i}"),
+                formula: (*f).into(),
+            })
+            .collect();
+        WorkbookDoc {
+            schema: 1,
+            tabs: vec![t],
+            active_tab: "d".into(),
+        }
+    }
+
+    #[test]
+    fn calc_columns_over_a_lowered_limit_pass_only_when_kept_or_reduced() {
+        let prev = calc_doc(&["=1", "=2", "=3"]);
+        let check = |d: &WorkbookDoc, p: Option<&WorkbookDoc>| check_calc_columns(d, p, 1);
+        assert!(check(&calc_doc(&["=1"]), None).is_ok(), "at the limit");
+        assert!(check(&prev, Some(&prev)).is_ok(), "same count and formulas");
+        let mut renamed = prev.clone();
+        renamed.tabs[0].calculated[2].name = "Margin".into();
+        assert!(check(&renamed, Some(&prev)).is_ok(), "column rename");
+        assert!(
+            check(&calc_doc(&["=9", "=2"]), Some(&prev)).is_ok(),
+            "reduced"
+        );
+        let err = check(&calc_doc(&["=1", "=2", "=4"]), Some(&prev)).unwrap_err();
+        assert_eq!(err.field, "tabs[0].calculated");
+        assert!(check(&calc_doc(&["=1", "=2", "=3", "=4"]), Some(&prev)).is_err());
+        assert!(
+            check(&prev, None).is_err(),
+            "a new workbook has nothing to keep"
+        );
     }
 
     #[test]

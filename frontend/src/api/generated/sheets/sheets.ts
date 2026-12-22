@@ -1141,6 +1141,11 @@ export type sheetsDuplicateWorkbookResponse404 = {
   status: 404
 }
 
+export type sheetsDuplicateWorkbookResponse413 = {
+  data: ErrorBody
+  status: 413
+}
+
 export type sheetsDuplicateWorkbookResponse500 = {
   data: ErrorBody
   status: 500
@@ -1154,7 +1159,7 @@ export type sheetsDuplicateWorkbookResponse503 = {
 export type sheetsDuplicateWorkbookResponseSuccess = (sheetsDuplicateWorkbookResponse201) & {
   headers: Headers;
 };
-export type sheetsDuplicateWorkbookResponseError = (sheetsDuplicateWorkbookResponse400 | sheetsDuplicateWorkbookResponse401 | sheetsDuplicateWorkbookResponse403 | sheetsDuplicateWorkbookResponse404 | sheetsDuplicateWorkbookResponse500 | sheetsDuplicateWorkbookResponse503) & {
+export type sheetsDuplicateWorkbookResponseError = (sheetsDuplicateWorkbookResponse400 | sheetsDuplicateWorkbookResponse401 | sheetsDuplicateWorkbookResponse403 | sheetsDuplicateWorkbookResponse404 | sheetsDuplicateWorkbookResponse413 | sheetsDuplicateWorkbookResponse500 | sheetsDuplicateWorkbookResponse503) & {
   headers: Headers;
 };
 
@@ -2984,6 +2989,11 @@ export type sheetsRestoreVersionResponse200 = {
   status: 200
 }
 
+export type sheetsRestoreVersionResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type sheetsRestoreVersionResponse401 = {
   data: ErrorBody
   status: 401
@@ -2999,6 +3009,11 @@ export type sheetsRestoreVersionResponse404 = {
   status: 404
 }
 
+export type sheetsRestoreVersionResponse413 = {
+  data: ErrorBody
+  status: 413
+}
+
 export type sheetsRestoreVersionResponse500 = {
   data: ErrorBody
   status: 500
@@ -3012,7 +3027,7 @@ export type sheetsRestoreVersionResponse503 = {
 export type sheetsRestoreVersionResponseSuccess = (sheetsRestoreVersionResponse200) & {
   headers: Headers;
 };
-export type sheetsRestoreVersionResponseError = (sheetsRestoreVersionResponse401 | sheetsRestoreVersionResponse403 | sheetsRestoreVersionResponse404 | sheetsRestoreVersionResponse500 | sheetsRestoreVersionResponse503) & {
+export type sheetsRestoreVersionResponseError = (sheetsRestoreVersionResponse400 | sheetsRestoreVersionResponse401 | sheetsRestoreVersionResponse403 | sheetsRestoreVersionResponse404 | sheetsRestoreVersionResponse413 | sheetsRestoreVersionResponse500 | sheetsRestoreVersionResponse503) & {
   headers: Headers;
 };
 

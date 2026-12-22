@@ -351,7 +351,9 @@ impl IntoResponse for SheetsHttpError {
                         thousands(would)
                     ),
                     code: Some("sheet_too_large".into()),
-                    details: Some(serde_json::json!({ "limit": limit, "would": would })),
+                    details: Some(
+                        serde_json::json!({ "kind": "filled", "limit": limit, "would": would }),
+                    ),
                 }),
             )
                 .into_response(),
@@ -364,7 +366,9 @@ impl IntoResponse for SheetsHttpError {
                         thousands(would)
                     ),
                     code: Some("sheet_too_large".into()),
-                    details: Some(serde_json::json!({ "limit": limit, "would": would })),
+                    details: Some(
+                        serde_json::json!({ "kind": "touched", "limit": limit, "would": would }),
+                    ),
                 }),
             )
                 .into_response(),
@@ -788,12 +792,12 @@ pub(crate) async fn get_workbook(
     responses(
         (status = 200, description = "Saved as a new version", body = Workbook,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
-        (status = 400, description = "Invalid name or workbook document", body = ErrorBody),
+        (status = 400, description = "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
         (status = 409, description = "Stale version (`version_conflict`)", body = ErrorBody),
-        (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`)", body = ErrorBody),
+        (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`, `details.kind: filled`, `limit`, `would`)", body = ErrorBody),
         (status = 428, description = "If-Match is missing", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
@@ -812,7 +816,14 @@ pub(crate) async fn update_workbook(
     let expected = if_match(&headers)?;
     let raw = read_json(body)?;
     let name = optional_name(&raw)?;
-    let doc = parse_doc(&raw, &limits.doc_limits())?;
+    // Calculated columns are checked against the stored document (S2 QA S4): a lowered
+    // `sheets.max_calc_columns` blocks only saves that add one or rewrite a formula while over.
+    let relaxed = doc::Limits {
+        max_calc_columns: usize::MAX,
+        ..limits.doc_limits()
+    };
+    let doc = parse_doc(&raw, &relaxed)?;
+    doc::check_calc_columns(&doc, Some(&stored.doc), limits.max_calc_columns)?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
     let outcome = store::update_doc(
         &st.db,
@@ -859,10 +870,11 @@ pub(crate) async fn update_workbook(
     request_body = WorkbookDuplicate,
     responses(
         (status = 201, description = "Copy owned by the caller; shares are not copied", body = Workbook),
-        (status = 400, description = "Invalid name", body = ErrorBody),
+        (status = 400, description = "Invalid name; `invalid_input`: the source document is over a workspace limit lowered since it was saved; `details.field` names it (`tabs`, `tabs[i].calculated` for `sheets.max_calc_columns`, `tabs[i].content` for a sheet tab using a row past `sheets.max_sheet_rows`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to this workbook, or missing sheet:write", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
+        (status = 413, description = "`sheet_too_large` (`details.kind: filled`, `limit`, `would`): the sheet tabs would hold more filled cells than the workspace's `sheets.max_cells`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
@@ -870,6 +882,7 @@ pub(crate) async fn update_workbook(
 pub(crate) async fn duplicate_workbook(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id)): Path<(String, Uuid)>,
     body: Result<Json<WorkbookDuplicate>, JsonRejection>,
 ) -> SheetsResult<(StatusCode, Json<Workbook>)> {
@@ -892,9 +905,21 @@ pub(crate) async fn duplicate_workbook(
     if let Some(fid) = source.folder_id {
         check_folder(&st, &ctx, fid).await?;
     }
-    let copy = store::duplicate(&st.db, ctx.workspace_id, ctx.principal.user_id, id, &name)
-        .await?
-        .ok_or_else(|| Error::NotFound("sheet".into()))?;
+    let caps = doc_caps(&st, &limits);
+    let copy = match store::duplicate(
+        &st.db,
+        ctx.workspace_id,
+        ctx.principal.user_id,
+        id,
+        &name,
+        &caps,
+    )
+    .await?
+    {
+        store::DuplicateOutcome::Created(wb) => wb,
+        store::DuplicateOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
+        store::DuplicateOutcome::Refused(breach) => return Err(limit_breach(breach)),
+    };
     audit::emit(
         &st.audit,
         &ctx,
@@ -928,6 +953,24 @@ pub(crate) async fn get_settings(
     require(&*st.pdp, &ctx, PERM_READ).await?;
     let current = settings::load(&st.db, ctx.workspace_id).await?;
     Ok(Json(settings_response(&current)))
+}
+
+/// The workspace limits a duplicate or a restore re-checks.
+fn doc_caps(st: &SheetsApiState, limits: &settings::SheetsSettings) -> store::DocCaps {
+    store::DocCaps {
+        doc: limits.doc_limits(),
+        max_filled_cells: st.sheets.limits.max_filled_cells.min(limits.max_cells),
+        max_sheet_rows: limits.max_sheet_rows.min(crate::sheet::content::MAX_ROWS),
+    }
+}
+
+fn limit_breach(breach: store::LimitBreach) -> ApiError<SheetsHttpError> {
+    match breach {
+        store::LimitBreach::SheetTooLarge { limit, would } => {
+            domain(SheetsHttpError::SheetTooLarge { limit, would })
+        }
+        store::LimitBreach::Invalid(e) => domain(SheetsHttpError::Validation(e)),
+    }
 }
 
 fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
@@ -1188,9 +1231,11 @@ pub(crate) async fn get_version(
     responses(
         (status = 200, description = "Restored as a new version labelled \"Restored from v{v}\"", body = Workbook,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
+        (status = 400, description = "`invalid_input`: the restored document is over a workspace limit lowered since it was saved; `details.field` names it (`tabs`, `tabs[i].calculated` for `sheets.max_calc_columns`, `tabs[i].content` for a sheet tab using a row past `sheets.max_sheet_rows`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook or version", body = ErrorBody),
+        (status = 413, description = "`sheet_too_large` (`details.kind: filled`, `limit`, `would`): the sheet tabs would hold more filled cells than the workspace's `sheets.max_cells`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
@@ -1198,11 +1243,14 @@ pub(crate) async fn get_version(
 pub(crate) async fn restore_version(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id, v)): Path<(String, Uuid, i64)>,
 ) -> SheetsResult<Response> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
-    match store::restore_version(&st.db, ctx.workspace_id, wb.id, ctx.principal.user_id, v).await? {
+    let caps = doc_caps(&st, &limits);
+    let author = ctx.principal.user_id;
+    match store::restore_version(&st.db, ctx.workspace_id, wb.id, author, v, &caps).await? {
         store::RestoreOutcome::Restored(wb) => {
             audit::emit(
                 &st.audit,
@@ -1216,6 +1264,7 @@ pub(crate) async fn restore_version(
         }
         store::RestoreOutcome::WorkbookNotFound => Err(Error::NotFound("sheet".into()).into()),
         store::RestoreOutcome::VersionNotFound => Err(Error::NotFound("version".into()).into()),
+        store::RestoreOutcome::Refused(breach) => Err(limit_breach(breach)),
     }
 }
 

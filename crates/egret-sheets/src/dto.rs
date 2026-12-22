@@ -85,12 +85,17 @@ pub struct SheetsSettingsResponse {
     pub max_calc_columns: u32,
     /// Rows a sheet tab may use (1–100,000, default 100,000).
     pub max_sheet_rows: u32,
-    /// Whether data-tab values may be pasted into sheet tabs (default `allow`).
+    /// Whether data-tab values may be pasted into sheet tabs (default `allow`). Applies to
+    /// pastes the client declares with `from_data_tab`; an advisory control.
     pub paste_from_data: PasteFromDataMode,
 }
 
 /// `sheets.paste_from_data` (S2 decision O2): `allow` writes the paste and audits it as
 /// `sheet.paste`; `block` refuses it with `403 paste_blocked`.
+///
+/// Client-declared, advisory control: a paste counts as "from a data tab" only when the client
+/// sends `set_range.from_data_tab`. The server does not detect it, so a client that omits the
+/// field (or types the values) is neither blocked nor audited as `sheet.paste`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PasteFromDataMode {
@@ -125,7 +130,8 @@ pub struct SheetsSettingsUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, minimum = 1, maximum = 100000)]
     pub max_sheet_rows: Option<u32>,
-    /// `allow` or `block`. Omit to keep; `null` is refused.
+    /// `allow` or `block` (advisory: applies to pastes the client declares with
+    /// `from_data_tab`). Omit to keep; `null` is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub paste_from_data: Option<PasteFromDataMode>,
@@ -948,7 +954,8 @@ pub enum CellOp {
     /// Paste literal inputs as given (external or values-only paste). `from_data_tab` is the
     /// **key** of the data tab the values were copied from (a tab's id is its key); it must name
     /// a data tab of this workbook, otherwise 400 `invalid_op` (audited as `sheet.paste`,
-    /// decision O2).
+    /// decision O2). `from_data_tab` is declared by the client: the paste switch and the audit
+    /// it drives are an advisory control, not enforcement.
     SetRange {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
@@ -957,6 +964,7 @@ pub enum CellOp {
         #[schema(minimum = 0)]
         c: u32,
         inputs: Vec<Vec<String>>,
+        /// Client-declared key of the data tab the values were copied from. Advisory: the server cannot tell where pasted values came from, so a client that leaves `from_data_tab` out writes a plain paste that `sheets.paste_from_data = block` does not refuse and `sheet.paste` does not audit.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_data_tab: Option<String>,
     },

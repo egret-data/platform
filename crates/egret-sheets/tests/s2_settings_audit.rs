@@ -629,3 +629,308 @@ async fn one_sheet_paste_event_per_data_paste_op_and_none_for_an_external_paste(
         .collect();
     assert_eq!(cells, vec![json!(6), json!(2)]);
 }
+
+// ── B9 QA fixes: lowered limits on duplicate / restore, oversized tabs, S4 ─────
+
+impl Fixture {
+    async fn duplicate(&self, id: Uuid) -> (StatusCode, Value) {
+        let (s, _, b) = send(
+            &self.app,
+            "POST",
+            &format!("/v1/ws/{}/sheets/{id}/duplicate", self.slug),
+            &self.owner_tok,
+            &[],
+            Some(json!({ "name": "Copy" })),
+        )
+        .await;
+        (s, b)
+    }
+
+    async fn restore(&self, id: Uuid, v: i64) -> (StatusCode, Value) {
+        let (s, _, b) = send(
+            &self.app,
+            "POST",
+            &format!("/v1/ws/{}/sheets/{id}/versions/{v}/restore", self.slug),
+            &self.owner_tok,
+            &[],
+            None,
+        )
+        .await;
+        (s, b)
+    }
+
+    async fn put_named(&self, id: Uuid, etag: &str, name: &str, doc: Value) -> (StatusCode, Value) {
+        let (s, _, b) = send(
+            &self.app,
+            "PUT",
+            &format!("/v1/ws/{}/sheets/{id}", self.slug),
+            &self.owner_tok,
+            &[("If-Match", etag)],
+            Some(json!({ "name": name, "doc": doc })),
+        )
+        .await;
+        (s, b)
+    }
+
+    async fn workbook_count(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM sheets.workbooks WHERE workspace_id = $1")
+            .bind(self.ws)
+            .fetch_one(&self.db.pool)
+            .await
+            .unwrap()
+    }
+}
+
+fn five_cells() -> Value {
+    json!([{ "op": "set_range", "r": 0, "c": 0, "inputs": [["1", "2", "3", "4", "5"]] }])
+}
+
+#[tokio::test]
+async fn duplicate_and_restore_refuse_a_doc_over_a_lowered_max_cells() {
+    let f = fixture().await;
+    let (id, etag) = f.workbook().await;
+    let (s, _, b) = f.ops(id, &etag, five_cells()).await; // v2: 5 cells
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = f.restore(id, 1).await; // v3: empty
+    assert_eq!(s, StatusCode::OK, "{b}");
+    f.set(json!({ "max_cells": 4 })).await;
+
+    let before = f.version_count(id).await;
+    let (s, b) = f.restore(id, 2).await;
+    assert_eq!(
+        s,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "restore 5 cells at 4: {b}"
+    );
+    assert_eq!(b["code"], "sheet_too_large", "{b}");
+    assert_eq!(b["details"]["kind"], "filled", "{b}");
+    assert_eq!(b["details"]["limit"], 4, "{b}");
+    assert_eq!(b["details"]["would"], 5, "{b}");
+    assert_eq!(f.version_count(id).await, before, "nothing written");
+
+    let (id2, etag2) = f.workbook().await;
+    f.set(json!({ "max_cells": 5 })).await;
+    let (s, _, b) = f.ops(id2, &etag2, five_cells()).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    f.set(json!({ "max_cells": 4 })).await;
+    let workbooks = f.workbook_count().await;
+    let (s, b) = f.duplicate(id2).await;
+    assert_eq!(
+        s,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "duplicate 5 cells at 4: {b}"
+    );
+    assert_eq!(b["details"]["kind"], "filled", "{b}");
+    assert_eq!(b["details"]["would"], 5, "{b}");
+    assert_eq!(f.workbook_count().await, workbooks, "no copy created");
+
+    f.set(json!({ "max_cells": 5 })).await;
+    let (s, b) = f.duplicate(id2).await;
+    assert_eq!(s, StatusCode::CREATED, "duplicate 5 cells at 5: {b}");
+    let (s, b) = f.restore(id, 2).await;
+    assert_eq!(s, StatusCode::OK, "restore 5 cells at 5: {b}");
+}
+
+#[tokio::test]
+async fn duplicate_and_restore_refuse_a_doc_over_a_lowered_max_calc_columns() {
+    let f = fixture().await;
+    let (s, b, _) = f.create(doc(vec![sheet_tab("s"), data_tab("d", 3)])).await; // v1: 3 calc
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id: Uuid = b["id"].as_str().unwrap().parse().unwrap();
+    let (_, etag) = f.get(id).await;
+    let (s, b) = f
+        .put_doc(id, &etag, doc(vec![sheet_tab("s"), data_tab("d", 0)]))
+        .await; // v2: none
+    assert_eq!(s, StatusCode::OK, "{b}");
+    f.set(json!({ "max_calc_columns": 2 })).await;
+
+    let before = f.version_count(id).await;
+    let (s, b) = f.restore(id, 1).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "restore 3 calc at 2: {b}");
+    assert_eq!(b["code"], "invalid_input", "{b}");
+    assert_eq!(b["details"]["field"], "tabs[1].calculated", "{b}");
+    assert_eq!(f.version_count(id).await, before, "nothing written");
+
+    f.set(json!({ "max_calc_columns": 3 })).await;
+    let (s, b, _) = f.create(doc(vec![sheet_tab("s"), data_tab("d", 3)])).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id2: Uuid = b["id"].as_str().unwrap().parse().unwrap();
+    f.set(json!({ "max_calc_columns": 2 })).await;
+    let workbooks = f.workbook_count().await;
+    let (s, b) = f.duplicate(id2).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "duplicate 3 calc at 2: {b}");
+    assert_eq!(b["details"]["field"], "tabs[1].calculated", "{b}");
+    assert_eq!(f.workbook_count().await, workbooks, "no copy created");
+
+    f.set(json!({ "max_calc_columns": 3 })).await;
+    let (s, b) = f.duplicate(id2).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let (s, b) = f.restore(id, 1).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+#[tokio::test]
+async fn duplicate_and_restore_refuse_a_doc_over_a_lowered_max_sheet_rows() {
+    let f = fixture().await;
+    let (id, etag) = f.workbook().await;
+    let (s, _, b) = f.ops(id, &etag, json!([set(20, 0, "row 21")])).await; // v2
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = f.restore(id, 1).await; // v3: empty
+    assert_eq!(s, StatusCode::OK, "{b}");
+    f.set(json!({ "max_sheet_rows": 10 })).await;
+
+    let before = f.version_count(id).await;
+    let (s, b) = f.restore(id, 2).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "restore row 21 at 10: {b}");
+    assert_eq!(b["code"], "invalid_input", "{b}");
+    assert_eq!(b["details"]["field"], "tabs[0].content", "{b}");
+    assert_eq!(f.version_count(id).await, before, "nothing written");
+
+    let (s, b) = f.restore(id, 3).await; // the current, empty tab copies fine
+    assert_eq!(s, StatusCode::OK, "{b}");
+    f.set(json!({ "max_sheet_rows": 21 })).await;
+    let (s, b) = f.restore(id, 2).await;
+    assert_eq!(s, StatusCode::OK, "restore row 21 at 21: {b}");
+    f.set(json!({ "max_sheet_rows": 20 })).await;
+    let workbooks = f.workbook_count().await;
+    let (s, b) = f.duplicate(id).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "duplicate row 21 at 20: {b}");
+    assert_eq!(b["details"]["field"], "tabs[0].content", "{b}");
+    assert_eq!(f.workbook_count().await, workbooks, "no copy created");
+}
+
+#[tokio::test]
+async fn an_oversized_tab_refuses_new_cells_below_its_last_row_but_allows_edits_and_shrinking() {
+    let f = fixture().await;
+    let (id, etag) = f.workbook().await;
+    let (s, h, b) = f
+        .ops(id, &etag, json!([set(49, 0, "last"), set(30, 0, "old")]))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let etag = etag_of(&h);
+    f.set(json!({ "max_sheet_rows": 10 })).await;
+
+    // A new cell past the limit but at or below the old last row (QA S3b).
+    let before = f.version_count(id).await;
+    let (s, _, b) = f.ops(id, &etag, json!([set(39, 0, "new")])).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "new cell at row 40 of 10: {b}");
+    assert_eq!(b["code"], "invalid_op", "{b}");
+    assert_eq!(b["details"]["index"], 0, "{b}");
+    let (s, _, b) = f
+        .ops(
+            id,
+            &etag,
+            json!([{ "op": "set_range", "r": 29, "c": 0, "inputs": [["new"], ["old2"]] }]),
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::BAD_REQUEST,
+        "paste adds a cell at row 30: {b}"
+    );
+    assert_eq!(f.version_count(id).await, before, "nothing written");
+
+    // Editing an existing cell past the limit still works.
+    let (s, h, b) = f.ops(id, &etag, json!([set(30, 0, "edited")])).await;
+    assert_eq!(s, StatusCode::OK, "edit existing row 31: {b}");
+    let etag = etag_of(&h);
+    // Shrinking: delete rows (shifts cells up) and clear.
+    let (s, h, b) = f
+        .ops(
+            id,
+            &etag,
+            json!([{ "op": "delete_rows", "at": 0, "count": 5 }]),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "delete rows shifts cells up: {b}");
+    let etag = etag_of(&h);
+    let (s, _, b) = f
+        .ops(
+            id,
+            &etag,
+            json!([{ "op": "clear", "range": { "r0": 25, "c0": 0, "r1": 44, "c1": 0 }, "what": "all" }]),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "clear: {b}");
+}
+
+#[tokio::test]
+async fn the_two_sheet_too_large_variants_name_their_kind() {
+    let f = fixture().await;
+    let (id, etag) = f.workbook().await;
+    let (s, _, b) = f
+        .ops(
+            id,
+            &etag,
+            json!([{ "op": "clear", "range": { "r0": 0, "c0": 0, "r1": 1000, "c1": 99 }, "what": "all" }]),
+        )
+        .await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{b}");
+    assert_eq!(b["code"], "sheet_too_large", "{b}");
+    assert_eq!(b["details"]["kind"], "touched", "{b}");
+    assert_eq!(b["details"]["limit"], 100_000, "{b}");
+    assert_eq!(b["details"]["would"], 100_100, "{b}");
+
+    f.set(json!({ "max_cells": 4 })).await;
+    let (s, _, b) = f.ops(id, &etag, five_cells()).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{b}");
+    assert_eq!(b["details"]["kind"], "filled", "{b}");
+}
+
+#[tokio::test]
+async fn a_lowered_max_calc_columns_blocks_only_saves_that_grow_or_rewrite_calc_columns() {
+    let f = fixture().await;
+    let (s, b, _) = f.create(doc(vec![sheet_tab("s"), data_tab("d", 3)])).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id: Uuid = b["id"].as_str().unwrap().parse().unwrap();
+    f.set(json!({ "max_calc_columns": 1 })).await;
+
+    // Workbook rename with the same doc.
+    let (_, etag) = f.get(id).await;
+    let (s, b) = f
+        .put_named(
+            id,
+            &etag,
+            "Renamed",
+            doc(vec![sheet_tab("s"), data_tab("d", 3)]),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "workbook rename at 3 of 1: {b}");
+
+    // Tab rename and a calc column renamed (formulas unchanged).
+    let (_, etag) = f.get(id).await;
+    let mut tab = data_tab("d", 3);
+    tab["name"] = json!("Orders 2");
+    tab["calculated"][0]["name"] = json!("Margin");
+    let (s, b) = f.put_doc(id, &etag, doc(vec![sheet_tab("s"), tab])).await;
+    assert_eq!(s, StatusCode::OK, "tab rename at 3 of 1: {b}");
+
+    // Adding one, or rewriting a formula while still over, is refused.
+    let (_, etag) = f.get(id).await;
+    let (s, b) = f
+        .put_doc(id, &etag, doc(vec![sheet_tab("s"), data_tab("d", 4)]))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "4 of 1: {b}");
+    assert_eq!(b["details"]["field"], "tabs[1].calculated", "{b}");
+    let mut tab = data_tab("d", 3);
+    tab["calculated"][1]["formula"] = json!("=2");
+    let (s, b) = f.put_doc(id, &etag, doc(vec![sheet_tab("s"), tab])).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "formula change at 3 of 1: {b}");
+    assert_eq!(b["details"]["field"], "tabs[1].calculated", "{b}");
+
+    // Reducing the count passes even if still over and a formula changes.
+    let mut tab = data_tab("d", 2);
+    tab["calculated"][0]["formula"] = json!("=5");
+    let (s, b) = f.put_doc(id, &etag, doc(vec![sheet_tab("s"), tab])).await;
+    assert_eq!(s, StatusCode::OK, "3 -> 2 of 1: {b}");
+
+    // A new data tab over the limit has no previous count to keep.
+    let (_, etag) = f.get(id).await;
+    let mut kept = data_tab("d", 2);
+    kept["calculated"][0]["formula"] = json!("=5");
+    let (s, b) = f
+        .put_doc(id, &etag, doc(vec![sheet_tab("s"), kept, data_tab("e", 2)]))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "new tab with 2 of 1: {b}");
+    assert_eq!(b["details"]["field"], "tabs[2].calculated", "{b}");
+}

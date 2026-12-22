@@ -150,7 +150,9 @@ pub const SETTINGS: &[SettingSpec] = &[
         key: "paste_from_data",
         label: "Paste data-tab values into sheet tabs",
         description:
-            "`allow` (audited as `sheet.paste`) or `block` (refused with `paste_blocked`).",
+            "`allow` (audited as `sheet.paste`) or `block` (refused with `paste_blocked`). \
+             Advisory: it applies to pastes the client declares as coming from a data tab \
+             (`from_data_tab`); the server does not detect the source of pasted values.",
         kind: SettingKind::Choice {
             default: PASTE_ALLOW,
             choices: &[PASTE_ALLOW, PASTE_BLOCK],
@@ -203,6 +205,10 @@ pub fn validate(key: &str, value: &Value) -> std::result::Result<Value, Validati
 }
 
 /// `sheets.paste_from_data`.
+///
+/// A client-declared, advisory control: it acts on `set_range` ops that carry `from_data_tab`,
+/// which only the client sets. A paste without it is written as an ordinary edit, unblocked and
+/// without a `sheet.paste` event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PasteFromData {
     /// Paste is written and audited as `sheet.paste` (the default, decision O2).

@@ -234,8 +234,8 @@ pub struct Env<'a> {
     /// paste, by tab key then (r, c). See [`value_sources`].
     pub values: &'a BTreeMap<String, BTreeMap<(u32, u32), String>>,
     /// Rows a sheet tab may use (`sheets.max_sheet_rows`, at most [`MAX_ROWS`]). An op that
-    /// makes a tab's last used row reach it is refused; a tab already past a lowered limit can
-    /// still be edited as long as it does not grow.
+    /// makes a tab's last used row reach it, or adds a cell past it, is refused; existing
+    /// cells of a tab already past a lowered limit can still be edited, moved or cleared.
     pub max_rows: u32,
 }
 
@@ -295,7 +295,7 @@ pub fn apply_in(
                 format!("No sheet tab `{key}` in this workbook"),
             ));
         }
-        let rows_before = last_rows(grids);
+        let rows_before = last_rows(grids, env.max_rows);
         let inv = match op {
             CellOp::SetAll { .. }
             | CellOp::Copy { .. }
@@ -320,38 +320,56 @@ pub fn apply_in(
     Ok(applied)
 }
 
-/// The last used row (cell or row height) of every grid, by tab key.
-fn last_rows(grids: &BTreeMap<String, &mut Grid>) -> BTreeMap<String, Option<u32>> {
+/// Per tab key: the last used row (cell or row height) and how many cells and row heights
+/// sit at or past `max_rows`.
+fn last_rows(
+    grids: &BTreeMap<String, &mut Grid>,
+    max_rows: u32,
+) -> BTreeMap<String, (Option<u32>, usize)> {
     grids
         .iter()
-        .map(|(k, g)| (k.clone(), last_row(g)))
+        .map(|(k, g)| (k.clone(), (last_row(g), over_rows(g, max_rows))))
         .collect()
 }
 
 fn last_row(g: &Grid) -> Option<u32> {
-    let cell = g.cells.keys().next_back().map(|(r, _)| *r);
-    let height = g.row_heights.keys().next_back().copied();
-    cell.max(height)
+    g.last_row()
 }
 
-/// Refuse op `index` if it made a tab's last used row reach `max_rows`.
+/// Cells and row heights at or past `max_rows`.
+fn over_rows(g: &Grid, max_rows: u32) -> usize {
+    g.cells.range((max_rows, 0)..).count() + g.row_heights.range(max_rows..).count()
+}
+
+/// Refuse op `index` if it wrote anything new at or past `max_rows`: the tab's last used row
+/// moved there, or it now holds more cells (or row heights) past the limit than before (a new
+/// cell below the old last row of a tab already past a lowered limit). Editing, moving,
+/// clearing or deleting what is already there passes, so an oversized tab can be shrunk.
 fn check_rows(
     index: usize,
     grids: &BTreeMap<String, &mut Grid>,
-    before: &BTreeMap<String, Option<u32>>,
+    before: &BTreeMap<String, (Option<u32>, usize)>,
     max_rows: u32,
 ) -> Result<(), OpFailure> {
     for (key, g) in grids {
         let Some(last) = last_row(g) else { continue };
-        let grew = before.get(key).copied().flatten().is_none_or(|b| last > b);
-        if last >= max_rows && grew {
-            return Err(invalid(
-                index,
+        let (last_before, over_before) = before.get(key).copied().unwrap_or((None, 0));
+        let grew = last_before.is_none_or(|b| last > b);
+        let added = over_rows(g, max_rows) > over_before;
+        if last >= max_rows && (grew || added) {
+            let reason = if grew {
                 format!(
                     "Row {} is past this workspace's limit of {max_rows} rows per sheet tab",
                     last + 1
-                ),
-            ));
+                )
+            } else {
+                format!(
+                    "This tab is already past this workspace's limit of {max_rows} rows per \
+                     sheet tab: existing cells there can be edited or cleared, but no new ones \
+                     added"
+                )
+            };
+            return Err(invalid(index, reason));
         }
     }
     Ok(())

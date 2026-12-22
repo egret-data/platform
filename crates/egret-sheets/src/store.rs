@@ -7,7 +7,10 @@ use egret_metastore::Db;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::dto::{TabKind, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary};
+use crate::doc;
+use crate::dto::{
+    TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary,
+};
 use crate::sheet::content::{self, Grid, SheetContent};
 use crate::sheet::shift;
 
@@ -60,6 +63,37 @@ pub enum RestoreOutcome {
     Restored(Workbook),
     WorkbookNotFound,
     VersionNotFound,
+    /// The restored document is over a workspace limit; nothing was written.
+    Refused(LimitBreach),
+}
+
+#[derive(Debug)]
+pub enum DuplicateOutcome {
+    Created(Workbook),
+    NotFound,
+    /// The source document is over a workspace limit; no copy was made.
+    Refused(LimitBreach),
+}
+
+/// The workspace limits a duplicate or a restore re-checks, as a PUT and cell ops do: a limit
+/// lowered after a document was saved must not be bypassed by copying it back (S2 QA S3a).
+#[derive(Debug, Clone, Copy)]
+pub struct DocCaps {
+    /// Tabs and calculated columns per data tab (`sheets.max_tabs`, `sheets.max_calc_columns`).
+    pub doc: doc::Limits,
+    /// Filled cells across the sheet tabs (`sheets.max_cells`, at most the server ceiling).
+    pub max_filled_cells: u64,
+    /// Rows a sheet tab may use (`sheets.max_sheet_rows`).
+    pub max_sheet_rows: u32,
+}
+
+/// Why a document is over a [`DocCaps`] limit.
+#[derive(Debug)]
+pub enum LimitBreach {
+    /// 413 `sheet_too_large` (`kind: filled`).
+    SheetTooLarge { limit: u64, would: u64 },
+    /// 400 `invalid_input` naming the field (`tabs[i].calculated`, `tabs[i].content`, `tabs`).
+    Invalid(ValidationError),
 }
 
 #[derive(Debug)]
@@ -479,6 +513,64 @@ async fn sheet_cells(
         .sum())
 }
 
+/// Check `doc` (whose sheet contents are stored under `workbook_id`) against `caps`.
+/// `previous` is the document it replaces, for the calculated-column rule
+/// ([`doc::check_calc_columns`]); `None` for a new workbook.
+async fn check_caps(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &WorkbookDoc,
+    previous: Option<&WorkbookDoc>,
+    caps: &DocCaps,
+) -> Result<Option<LimitBreach>> {
+    let relaxed = doc::Limits {
+        max_calc_columns: usize::MAX,
+        ..caps.doc
+    };
+    if let Err(e) = doc::validate_with(doc, &relaxed)
+        .and_then(|()| doc::check_calc_columns(doc, previous, caps.doc.max_calc_columns))
+    {
+        return Ok(Some(LimitBreach::Invalid(e)));
+    }
+    let would = sheet_cells(&mut *conn, workbook_id, doc).await?;
+    if would > caps.max_filled_cells {
+        return Ok(Some(LimitBreach::SheetTooLarge {
+            limit: caps.max_filled_cells,
+            would,
+        }));
+    }
+    if caps.max_sheet_rows >= content::MAX_ROWS {
+        // Stored content never reaches past the hard ceiling.
+        return Ok(None);
+    }
+    for (i, tab) in doc.tabs.iter().enumerate() {
+        if tab.kind != TabKind::Sheet {
+            continue;
+        }
+        let Some(hash) = tab.content.as_deref().and_then(content::parse_ref) else {
+            continue;
+        };
+        let found = contents_by_hash(&mut *conn, workbook_id, &[hash]).await?;
+        let Some((_, c)) = found.into_iter().next() else {
+            continue;
+        };
+        let grid = Grid::from_content(&c)
+            .map_err(|e| Error::Internal(anyhow::anyhow!("stored sheet content: {e}")))?;
+        if let Some(last) = grid.last_row().filter(|r| *r >= caps.max_sheet_rows) {
+            return Ok(Some(LimitBreach::Invalid(ValidationError::new(
+                format!("tabs[{i}].content"),
+                format!(
+                    "this sheet tab uses row {}, past this workspace's limit of {} rows per \
+                     sheet tab",
+                    last + 1,
+                    caps.max_sheet_rows
+                ),
+            ))));
+        }
+    }
+    Ok(None)
+}
+
 /// Delete the workbook's contents no remaining version refers to.
 async fn prune_contents(conn: &mut sqlx::PgConnection, workbook_id: Uuid) -> Result<()> {
     sqlx::query(
@@ -724,21 +816,28 @@ async fn save_doc(
     Ok(UpdateOutcome::Updated(wb))
 }
 
-/// Copy the current document of `source_id` into a new workbook owned by `caller`.
+/// Copy the current document of `source_id` into a new workbook owned by `caller`, unless it is
+/// over one of the workspace's `caps`.
 pub async fn duplicate(
     db: &Db,
     ws: WorkspaceId,
     caller: UserId,
     source_id: Uuid,
     name: &str,
-) -> Result<Option<Workbook>> {
+    caps: &DocCaps,
+) -> Result<DuplicateOutcome> {
     let Some(source) = get(db, ws, source_id).await? else {
-        return Ok(None);
+        return Ok(DuplicateOutcome::NotFound);
     };
     if source.deleted_at.is_some() {
         // A trashed workbook is read-only: it cannot be copied either.
-        return Ok(None);
+        return Ok(DuplicateOutcome::NotFound);
     }
+    let mut conn = db.pool.acquire().await.map_err(row_err)?;
+    if let Some(breach) = check_caps(&mut conn, source.id, &source.doc, None, caps).await? {
+        return Ok(DuplicateOutcome::Refused(breach));
+    }
+    drop(conn);
     let wb = create_from(
         db,
         ws,
@@ -749,7 +848,7 @@ pub async fn duplicate(
         Some(source.id),
     )
     .await?;
-    Ok(Some(wb))
+    Ok(DuplicateOutcome::Created(wb))
 }
 
 /// All versions of a workbook, newest first.
@@ -802,13 +901,15 @@ pub async fn get_version(
     doc.map(doc_from_json).transpose()
 }
 
-/// Restore `from_version`'s document as a new version labelled "Restored from v{v}" (spec §3 S1-2).
+/// Restore `from_version`'s document as a new version labelled "Restored from v{v}" (spec §3 S1-2),
+/// unless it is over one of the workspace's `caps`.
 pub async fn restore_version(
     db: &Db,
     ws: WorkspaceId,
     workbook_id: Uuid,
     author: UserId,
     from_version: i64,
+    caps: &DocCaps,
 ) -> Result<RestoreOutcome> {
     let mut tx = db.pool.begin().await.map_err(row_err)?;
     let locked: Option<(i64, Option<DateTime<Utc>>)> = sqlx::query_as(
@@ -838,6 +939,13 @@ pub async fn restore_version(
     let Some(doc) = doc else {
         return Ok(RestoreOutcome::VersionNotFound);
     };
+    let restored = doc_from_json(doc.clone())?;
+    let previous = load(&mut tx, ws, workbook_id).await?.map(|w| w.doc);
+    if let Some(breach) =
+        check_caps(&mut tx, workbook_id, &restored, previous.as_ref(), caps).await?
+    {
+        return Ok(RestoreOutcome::Refused(breach));
+    }
     let next = current + 1;
     let label = format!("Restored from v{from_version}");
     sqlx::query(

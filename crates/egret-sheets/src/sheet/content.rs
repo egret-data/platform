@@ -295,6 +295,13 @@ impl Grid {
         self.cells.values().filter(|c| !c.input.is_empty()).count() as u32
     }
 
+    /// The last used row (a cell or a row height), if any.
+    pub fn last_row(&self) -> Option<u32> {
+        let cell = self.cells.keys().next_back().map(|(r, _)| *r);
+        let height = self.row_heights.keys().next_back().copied();
+        cell.max(height)
+    }
+
     /// Used extent (`rows`, `cols`), at least the default grid.
     pub fn extent(&self) -> (u32, u32) {
         let mut rows = DEFAULT_ROWS.max(self.frozen.rows);

@@ -41,6 +41,9 @@ export interface SheetsSettingsResponse {
      * @minimum 0
      */
   max_sheet_rows: number;
-  /** Whether data-tab values may be pasted into sheet tabs (default `allow`). */
+  /**
+     * Whether data-tab values may be pasted into sheet tabs (default `allow`). Applies to
+     * pastes the client declares with `from_data_tab`; an advisory control.
+     */
   paste_from_data: PasteFromDataMode;
 }

@@ -33,7 +33,10 @@ export type CellOp = {
   /** @minimum 0 */
   c: number;
   inputs: string[][];
-  /** @nullable */
+  /**
+     * Client-declared key of the data tab the values were copied from. Advisory: the server cannot tell where pasted values came from, so a client that leaves `from_data_tab` out writes a plain paste that `sheets.paste_from_data = block` does not refuse and `sheet.paste` does not audit.
+     * @nullable
+     */
   from_data_tab?: string | null;
   op: 'set_range';
 } | {
