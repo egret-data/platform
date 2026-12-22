@@ -67,8 +67,11 @@ fn check_filter_ops(value: &Value) -> Result<(), ValidationError> {
 /// Parse and validate a saved workbook document. Every save runs this function.
 pub fn parse(value: Value) -> Result<WorkbookDoc, ValidationError> {
     check_filter_ops(&value)?;
-    let doc: WorkbookDoc =
-        serde_json::from_value(value).map_err(|e| ValidationError::new("doc", e.to_string()))?;
+    let doc: WorkbookDoc = serde_path_to_error::deserialize(value).map_err(|e| {
+        let path = e.path().to_string();
+        let field = if path == "." { "doc".to_string() } else { path };
+        ValidationError::new(field, e.inner().to_string())
+    })?;
     validate(&doc)?;
     Ok(doc)
 }
@@ -103,6 +106,21 @@ pub fn validate(doc: &WorkbookDoc) -> Result<(), ValidationError> {
                 ),
             ));
         }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (i, tab) in doc.tabs.iter().enumerate() {
+        if !seen.insert(tab.key.as_str()) {
+            return Err(ValidationError::new(
+                format!("tabs[{i}].key"),
+                format!("duplicate tab key `{}`", tab.key),
+            ));
+        }
+    }
+    if !doc.tabs.is_empty() && !doc.tabs.iter().any(|t| t.key == doc.active_tab) {
+        return Err(ValidationError::new(
+            "active_tab",
+            format!("active_tab `{}` is not the key of any tab", doc.active_tab),
+        ));
     }
     let bytes = serde_json::to_vec(doc)
         .map_err(|e| ValidationError::new("doc", format!("cannot serialise document: {e}")))?;

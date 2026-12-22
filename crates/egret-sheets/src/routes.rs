@@ -4,7 +4,7 @@
 //! summary, edge and refresh stay `501 not_implemented` until B4/B6.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::header::ETAG;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -100,7 +100,9 @@ pub enum SheetsHttpError {
     /// 428: a save without `If-Match`.
     PreconditionRequired,
     /// 409 `version_conflict`: the workbook moved on since the caller read it.
-    VersionConflict { current_version: i64 },
+    VersionConflict { current_rev: i64 },
+    /// 413: the request body is over the sheets body limit.
+    PayloadTooLarge,
     /// 409: permanent delete of a workbook that is not in the trash.
     NotTrashed,
 }
@@ -151,12 +153,21 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
-            Self::VersionConflict { current_version } => (
+            Self::VersionConflict { current_rev } => (
                 StatusCode::CONFLICT,
                 Json(ErrorBody {
                     error: "version conflict: the workbook changed since it was read".into(),
                     code: Some("version_conflict".into()),
-                    details: Some(serde_json::json!({ "current_version": current_version })),
+                    details: Some(serde_json::json!({ "current_version": current_rev })),
+                }),
+            )
+                .into_response(),
+            Self::PayloadTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(ErrorBody {
+                    error: "request body is too large".into(),
+                    code: Some("payload_too_large".into()),
+                    details: None,
                 }),
             )
                 .into_response(),
@@ -178,6 +189,9 @@ type SheetsResult<T> = Result<T, ApiError<SheetsHttpError>>;
 fn not_implemented() -> ApiError<SheetsHttpError> {
     ApiError::Domain(SheetsHttpError::NotImplemented)
 }
+
+/// Request body cap for sheets routes: the 1 MiB document cap plus room for the envelope.
+pub const SHEETS_BODY_LIMIT_BYTES: usize = crate::doc::MAX_DOC_BYTES + 64 * 1024;
 
 pub fn sheets_router() -> Router<SheetsApiState> {
     Router::new()
@@ -240,6 +254,7 @@ pub fn sheets_router() -> Router<SheetsApiState> {
             "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/refresh",
             post(refresh_tab),
         )
+        .layer(DefaultBodyLimit::max(SHEETS_BODY_LIMIT_BYTES))
 }
 
 #[derive(Deserialize)]
@@ -275,6 +290,9 @@ fn if_match(headers: &HeaderMap) -> SheetsResult<i64> {
 fn read_json(body: Result<Json<Value>, JsonRejection>) -> SheetsResult<Value> {
     match body {
         Ok(Json(v)) => Ok(v),
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(domain(SheetsHttpError::PayloadTooLarge))
+        }
         Err(e) => Err(domain(SheetsHttpError::Validation(ValidationError::new(
             "body",
             e.body_text(),
@@ -544,7 +562,7 @@ async fn get_workbook(
 ) -> SheetsResult<Response> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
-    Ok(([(ETAG, etag(wb.version))], Json(wb)).into_response())
+    Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
 }
 
 #[utoipa::path(
@@ -604,11 +622,11 @@ async fn update_workbook(
                 wb.version,
                 Value::Null,
             );
-            Ok(([(ETAG, etag(wb.version))], Json(wb)).into_response())
+            Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
         }
         store::UpdateOutcome::NotFound => Err(Error::NotFound("sheet".into()).into()),
-        store::UpdateOutcome::VersionConflict { current_version } => {
-            Err(domain(SheetsHttpError::VersionConflict { current_version }))
+        store::UpdateOutcome::VersionConflict { current_rev } => {
+            Err(domain(SheetsHttpError::VersionConflict { current_rev }))
         }
     }
 }
@@ -643,12 +661,20 @@ async fn duplicate_workbook(
     require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
     require(&*st.pdp, &ctx, PERM_WRITE).await?;
     let body = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            return domain(SheetsHttpError::PayloadTooLarge);
+        }
         domain(SheetsHttpError::Validation(ValidationError::new(
             "body",
             e.body_text(),
         )))
     })?;
     let name = validate_name(&body.0.name)?;
+    // Same folder rule as create (existence, workspace, kind). The folder API has no per-folder
+    // write permission to check yet.
+    if let Some(fid) = source.folder_id {
+        check_folder(&st, &ctx, fid).await?;
+    }
     let copy = store::duplicate(&st.db, ctx.workspace_id, ctx.principal.user_id, id, &name)
         .await?
         .ok_or_else(|| Error::NotFound("sheet".into()))?;

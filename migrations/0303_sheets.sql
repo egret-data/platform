@@ -9,7 +9,8 @@ CREATE TABLE sheets.workbooks (
   created_by   uuid NOT NULL,           -- owner
   created_at   timestamptz NOT NULL DEFAULT now(),
   updated_at   timestamptz NOT NULL DEFAULT now(),
-  version      bigint NOT NULL DEFAULT 1,  -- current version number, used for If-Match
+  version      bigint NOT NULL DEFAULT 1,  -- history number of the current version row
+  rev          bigint NOT NULL DEFAULT 1,  -- concurrency token: bumped on EVERY write (ETag / If-Match)
   deleted_at   timestamptz NULL
 );
 CREATE INDEX ON sheets.workbooks (workspace_id) WHERE deleted_at IS NULL;

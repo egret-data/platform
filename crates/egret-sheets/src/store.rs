@@ -19,7 +19,10 @@ pub const AUTOSAVE_WINDOW_SECS: i64 = 60;
 pub enum UpdateOutcome {
     Updated(Workbook),
     NotFound,
-    VersionConflict { current_version: i64 },
+    /// `current_rev` is the concurrency token (ETag), not the history version.
+    VersionConflict {
+        current_rev: i64,
+    },
 }
 
 #[derive(Debug)]
@@ -72,6 +75,7 @@ struct WithDocRow {
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     version: i64,
+    rev: i64,
     deleted_at: Option<DateTime<Utc>>,
     doc: Value,
 }
@@ -90,18 +94,22 @@ fn doc_to_json(doc: &WorkbookDoc) -> Result<Value> {
         .map_err(|e| Error::Internal(anyhow::anyhow!("workbook doc serialise: {e}")))
 }
 
-/// Load a workbook in `ws`, including trashed ones.
-pub async fn get(db: &Db, ws: WorkspaceId, id: Uuid) -> Result<Option<Workbook>> {
+/// Load a workbook in `ws`, including trashed ones, on the given connection (or transaction).
+async fn load(
+    conn: &mut sqlx::PgConnection,
+    ws: WorkspaceId,
+    id: Uuid,
+) -> Result<Option<Workbook>> {
     let row: Option<WithDocRow> = sqlx::query_as(
         "SELECT w.id, w.name, w.folder_id, w.created_by, w.created_at, w.updated_at, \
-                w.version, w.deleted_at, v.doc \
+                w.version, w.rev, w.deleted_at, v.doc \
            FROM sheets.workbooks w \
            JOIN sheets.workbook_versions v ON v.workbook_id = w.id AND v.version = w.version \
           WHERE w.id = $1 AND w.workspace_id = $2",
     )
     .bind(id)
     .bind(ws.0)
-    .fetch_optional(&db.pool)
+    .fetch_optional(conn)
     .await
     .map_err(row_err)?;
     row.map(|r| -> Result<Workbook> {
@@ -113,11 +121,18 @@ pub async fn get(db: &Db, ws: WorkspaceId, id: Uuid) -> Result<Option<Workbook>>
             created_at: r.created_at,
             updated_at: r.updated_at,
             version: r.version,
+            rev: r.rev,
             deleted_at: r.deleted_at,
             doc: doc_from_json(r.doc)?,
         })
     })
     .transpose()
+}
+
+/// Load a workbook in `ws`, including trashed ones.
+pub async fn get(db: &Db, ws: WorkspaceId, id: Uuid) -> Result<Option<Workbook>> {
+    let mut conn = db.pool.acquire().await.map_err(row_err)?;
+    load(&mut conn, ws, id).await
 }
 
 /// Live (or trashed, when `trashed`) workbooks in `ws`, newest update first.
@@ -255,12 +270,13 @@ pub async fn update(
     author: UserId,
     name: Option<&str>,
     doc: &WorkbookDoc,
-    expected_version: i64,
+    expected_rev: i64,
 ) -> Result<UpdateOutcome> {
     let doc_json = doc_to_json(doc)?;
     let mut tx = db.pool.begin().await.map_err(row_err)?;
-    let current: Option<i64> = sqlx::query_scalar(
-        "SELECT version FROM sheets.workbooks \
+    // The row lock serialises concurrent saves; `rev` is the token the caller read.
+    let locked: Option<(i64, i64, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT version, rev, deleted_at FROM sheets.workbooks \
           WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
     .bind(id)
@@ -268,13 +284,15 @@ pub async fn update(
     .fetch_optional(&mut *tx)
     .await
     .map_err(row_err)?;
-    let Some(current) = current else {
+    let Some((current, rev, deleted_at)) = locked else {
         return Ok(UpdateOutcome::NotFound);
     };
-    if current != expected_version {
-        return Ok(UpdateOutcome::VersionConflict {
-            current_version: current,
-        });
+    if deleted_at.is_some() {
+        // A trashed workbook is read-only.
+        return Ok(UpdateOutcome::NotFound);
+    }
+    if rev != expected_rev {
+        return Ok(UpdateOutcome::VersionConflict { current_rev: rev });
     }
 
     let latest: Option<(i64, Uuid, Option<String>, DateTime<Utc>)> = sqlx::query_as(
@@ -307,7 +325,8 @@ pub async fn update(
         .await
         .map_err(row_err)?;
         sqlx::query(
-            "UPDATE sheets.workbooks SET name = COALESCE($2::text, name), updated_at = now() \
+            "UPDATE sheets.workbooks \
+                SET name = COALESCE($2::text, name), updated_at = now(), rev = rev + 1 \
               WHERE id = $1 AND workspace_id = $3",
         )
         .bind(id)
@@ -316,12 +335,12 @@ pub async fn update(
         .execute(&mut *tx)
         .await
         .map_err(row_err)?;
-        tx.commit().await.map_err(row_err)?;
     } else {
         let next = current + 1;
         sqlx::query(
             "UPDATE sheets.workbooks \
-                SET version = $2, name = COALESCE($3::text, name), updated_at = now() \
+                SET version = $2, name = COALESCE($3::text, name), updated_at = now(), \
+                    rev = rev + 1 \
               WHERE id = $1 AND workspace_id = $4",
         )
         .bind(id)
@@ -343,12 +362,13 @@ pub async fn update(
         .await
         .map_err(row_err)?;
         prune_versions(&mut tx, id, next).await?;
-        tx.commit().await.map_err(row_err)?;
     }
 
-    let Some(wb) = get(db, ws, id).await? else {
-        return Ok(UpdateOutcome::NotFound);
-    };
+    // Read the state back inside the same transaction: what we return is what we committed.
+    let wb = load(&mut tx, ws, id)
+        .await?
+        .ok_or_else(|| Error::Internal(anyhow::anyhow!("workbook {id} vanished mid-update")))?;
+    tx.commit().await.map_err(row_err)?;
     Ok(UpdateOutcome::Updated(wb))
 }
 
@@ -363,6 +383,10 @@ pub async fn duplicate(
     let Some(source) = get(db, ws, source_id).await? else {
         return Ok(None);
     };
+    if source.deleted_at.is_some() {
+        // A trashed workbook is read-only: it cannot be copied either.
+        return Ok(None);
+    }
     let wb = create(db, ws, caller, name, source.folder_id, &source.doc).await?;
     Ok(Some(wb))
 }
@@ -426,8 +450,8 @@ pub async fn restore_version(
     from_version: i64,
 ) -> Result<RestoreOutcome> {
     let mut tx = db.pool.begin().await.map_err(row_err)?;
-    let current: Option<i64> = sqlx::query_scalar(
-        "SELECT version FROM sheets.workbooks \
+    let locked: Option<(i64, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT version, deleted_at FROM sheets.workbooks \
           WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
     .bind(workbook_id)
@@ -435,9 +459,13 @@ pub async fn restore_version(
     .fetch_optional(&mut *tx)
     .await
     .map_err(row_err)?;
-    let Some(current) = current else {
+    let Some((current, deleted_at)) = locked else {
         return Ok(RestoreOutcome::WorkbookNotFound);
     };
+    if deleted_at.is_some() {
+        // A trashed workbook is read-only.
+        return Ok(RestoreOutcome::WorkbookNotFound);
+    }
     let doc: Option<Value> = sqlx::query_scalar(
         "SELECT doc FROM sheets.workbook_versions WHERE workbook_id = $1 AND version = $2",
     )
@@ -452,7 +480,7 @@ pub async fn restore_version(
     let next = current + 1;
     let label = format!("Restored from v{from_version}");
     sqlx::query(
-        "UPDATE sheets.workbooks SET version = $2, updated_at = now() \
+        "UPDATE sheets.workbooks SET version = $2, updated_at = now(), rev = rev + 1 \
           WHERE id = $1 AND workspace_id = $3",
     )
     .bind(workbook_id)
@@ -474,10 +502,12 @@ pub async fn restore_version(
     .await
     .map_err(row_err)?;
     prune_versions(&mut tx, workbook_id, next).await?;
+    let wb = load(&mut tx, ws, workbook_id).await?.ok_or_else(|| {
+        Error::Internal(anyhow::anyhow!(
+            "workbook {workbook_id} vanished mid-restore"
+        ))
+    })?;
     tx.commit().await.map_err(row_err)?;
-    let Some(wb) = get(db, ws, workbook_id).await? else {
-        return Ok(RestoreOutcome::WorkbookNotFound);
-    };
     Ok(RestoreOutcome::Restored(wb))
 }
 
