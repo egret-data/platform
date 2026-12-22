@@ -49,6 +49,11 @@ interface Options {
   ws: string;
   workbook: Workbook;
   canWrite: boolean;
+  /**
+   * The `ETag` the workbook was loaded with. `If-Match` is this, never `version`: the server's token is its own
+   * revision, which a coalesced save moves while `version` stays. Without one, the first save fetches it.
+   */
+  etag?: string | null;
   /** Called after every successful save or restore (the version list is stale then). */
   onSaved?: () => void;
 }
@@ -59,6 +64,14 @@ function isNetworkTrouble(error: unknown): boolean {
   return !(error instanceof ApiError) || error.status >= 500 || error.status === 0;
 }
 
+/** The revision a 409 reports in `details.current_version`, as an `If-Match` value. */
+function currentTagOf(body: unknown): string | null {
+  const details = (body as { details?: { current_version?: unknown } } | undefined)?.details;
+  const v = details?.current_version;
+  if (typeof v === "number") return `"${v}"`;
+  return typeof v === "string" && v !== "" ? (v.startsWith('"') ? v : `"${v}"`) : null;
+}
+
 /** What the server reads rows from in this value: its sort and filters. */
 const keyOf = (value: EditorDoc) => sortFilterKey(tabByKey(value.doc, value.doc.active_tab ?? ""));
 
@@ -67,24 +80,34 @@ const keyOf = (value: EditorDoc) => sortFilterKey(tabByKey(value.doc, value.doc.
  * with a single request in flight, `If-Match` on every PUT, and the three ways a save can go wrong (a newer version
  * on the server, no permission, no network).
  */
-export function useWorkbookEditor({ ws, workbook, canWrite, onSaved }: Options): WorkbookEditor {
+export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Options): WorkbookEditor {
   const id = workbook.id;
   const [history, setHistory] = useState(() => createHistory(asValue(workbook)));
   const [saved, setSaved] = useState(() => asValue(workbook));
   const [version, setVersion] = useState(workbook.version);
   const [status, setStatus] = useState<SaveStatus>(canWrite ? "saved" : "readonly");
+  // A 403 from a PUT: the server says no, whatever the permission list said.
+  const [refused, setRefused] = useState(false);
   const [copies, setCopies] = useState<UnsavedCopy[]>([]);
 
   // The save loop reads these, not the render's values, so a change made while a PUT is in flight is not lost.
   const presentRef = useRef(history.present);
   const savedRef = useRef(saved);
   const versionRef = useRef(version);
+  // The concurrency token the next PUT sends; null means "unknown, fetch it first".
+  const etagRef = useRef<string | null>(etag ?? null);
+  // The revision a 409 reported, kept for when the next GET carries no ETag.
+  const conflictTagRef = useRef<string | null>(null);
+  // An edit asked to save at once whose request is still waiting behind a save in flight.
+  const saveNowRef = useRef(false);
   const statusRef = useRef<SaveStatus>(status);
   const writableRef = useRef(canWrite);
   const inFlight = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyId = useRef(0);
   const lastCoalesce = useRef<{ key: string; at: number } | null>(null);
+  // The save timers call through this ref, so `flush` can re-arm itself without referring to itself.
+  const flushRef = useRef<() => Promise<void>>(async () => {});
   const onSavedRef = useRef(onSaved);
   useEffect(() => {
     onSavedRef.current = onSaved;
@@ -108,6 +131,13 @@ export function useWorkbookEditor({ ws, workbook, canWrite, onSaved }: Options):
     setVersion(next.version);
   }, []);
 
+  /** The workbook's current ETag, read with a GET; a server that sends none leaves the version as the token. */
+  const fetchEtag = useCallback(async (): Promise<string> => {
+    const response = await sheetsGetWorkbook(ws, id);
+    const fresh = response.data as Workbook;
+    return response.headers?.get("etag") ?? conflictTagRef.current ?? `"${fresh.version}"`;
+  }, [id, ws]);
+
   const flush = useCallback(async (): Promise<void> => {
     clearTimer();
     if (!writableRef.current || inFlight.current) return;
@@ -119,11 +149,14 @@ export function useWorkbookEditor({ ws, workbook, canWrite, onSaved }: Options):
       return;
     }
     inFlight.current = true;
+    saveNowRef.current = false;
     setStatusBoth("saving");
     try {
+      const tag = etagRef.current ?? (await fetchEtag());
       // Generated fetcher, called directly: the `If-Match` header is per request, not per hook (FE-DATA-2 exception).
-      const response = await sheetsUpdateWorkbook(ws, id, { name: sending.name, doc: sending.doc }, { headers: { "If-Match": `"${versionRef.current}"` } });
+      const response = await sheetsUpdateWorkbook(ws, id, { name: sending.name, doc: sending.doc }, { headers: { "If-Match": tag } });
       const next = response.data as Workbook;
+      etagRef.current = response.headers?.get("etag") ?? null;
       savedRef.current = sending;
       versionRef.current = next.version;
       setSaved(sending);
@@ -132,26 +165,32 @@ export function useWorkbookEditor({ ws, workbook, canWrite, onSaved }: Options):
       onSavedRef.current?.();
       if (presentRef.current !== sending) {
         setStatusBoth("dirty");
-        timer.current = setTimeout(() => void flush(), AUTOSAVE_DEBOUNCE_MS);
+        timer.current = setTimeout(() => void flushRef.current(), saveNowRef.current ? 0 : AUTOSAVE_DEBOUNCE_MS);
       } else {
         setStatusBoth("saved");
       }
     } catch (error) {
       inFlight.current = false;
       if (error instanceof ApiError && error.status === 409) {
+        conflictTagRef.current = currentTagOf(error.body);
         setStatusBoth("conflict");
       } else if (error instanceof ApiError && error.status === 403) {
         setStatusBoth("readonly");
+        setRefused(true);
         writableRef.current = false;
       } else if (isNetworkTrouble(error)) {
         setStatusBoth("offline");
-        timer.current = setTimeout(() => void flush(), RETRY_MS);
+        timer.current = setTimeout(() => void flushRef.current(), RETRY_MS);
       } else {
         // 4xx we cannot fix by trying again (validation): stop and show the same state as a lost connection.
         setStatusBoth("offline");
       }
     }
-  }, [clearTimer, id, setStatusBoth, ws]);
+  }, [clearTimer, fetchEtag, id, setStatusBoth, ws]);
+
+  useEffect(() => {
+    flushRef.current = flush;
+  }, [flush]);
 
   const schedule = useCallback(
     (now: boolean) => {
@@ -159,10 +198,11 @@ export function useWorkbookEditor({ ws, workbook, canWrite, onSaved }: Options):
       const status = statusRef.current;
       if (status === "conflict" || status === "readonly") return;
       clearTimer();
+      if (now) saveNowRef.current = true;
       if (!inFlight.current) setStatusBoth("dirty");
-      timer.current = setTimeout(() => void flush(), now ? 0 : AUTOSAVE_DEBOUNCE_MS);
+      timer.current = setTimeout(() => void flushRef.current(), now ? 0 : AUTOSAVE_DEBOUNCE_MS);
     },
-    [clearTimer, flush, setStatusBoth],
+    [clearTimer, setStatusBoth],
   );
 
   const edit = useCallback<WorkbookEditor["edit"]>(
@@ -201,7 +241,9 @@ export function useWorkbookEditor({ ws, workbook, canWrite, onSaved }: Options):
   const reload = useCallback(async () => {
     clearTimer();
     const lost = presentRef.current;
-    const fresh = (await sheetsGetWorkbook(ws, id)).data as Workbook;
+    const response = await sheetsGetWorkbook(ws, id);
+    const fresh = response.data as Workbook;
+    etagRef.current = response.headers?.get("etag") ?? conflictTagRef.current ?? `"${fresh.version}"`;
     if (lost !== savedRef.current) {
       copyId.current += 1;
       setCopies(list => [{ id: copyId.current, at: new Date(), value: lost }, ...list]);
@@ -216,14 +258,26 @@ export function useWorkbookEditor({ ws, workbook, canWrite, onSaved }: Options):
   const restoreVersion = useCallback(
     async (target: number) => {
       if (!writableRef.current || statusRef.current !== "saved") return;
-      const restored = (await sheetsRestoreVersion(ws, id, target)).data as Workbook;
+      const typedBefore = presentRef.current;
+      const response = await sheetsRestoreVersion(ws, id, target);
+      const restored = response.data as Workbook;
+      // The restore reply may not carry an ETag yet: ask for one, or the next save would send a stale token.
+      etagRef.current = response.headers?.get("etag") ?? (await fetchEtag());
+      // Anything typed while the request was out would be overwritten; keep it where "Unsaved copy" can bring it back.
+      if (presentRef.current !== typedBefore) {
+        const lost = presentRef.current;
+        copyId.current += 1;
+        setCopies(list => [{ id: copyId.current, at: new Date(), value: lost }, ...list]);
+      }
       adopt(restored);
       const value = asValue(restored);
       presentRef.current = value;
+      clearTimer();
       setHistory(h => commit(h, value));
+      setStatusBoth("saved");
       onSavedRef.current?.();
     },
-    [adopt, id, ws],
+    [adopt, clearTimer, fetchEtag, id, setStatusBoth, ws],
   );
 
   const applyCopy = useCallback(
@@ -240,18 +294,21 @@ export function useWorkbookEditor({ ws, workbook, canWrite, onSaved }: Options):
   // Permissions can arrive after the first render; a 403 from a PUT also turns writing off for good.
   useEffect(() => {
     writableRef.current = canWrite;
-    if (!canWrite) setStatusBoth("readonly");
-    else if (statusRef.current === "readonly") setStatusBoth("saved");
-  }, [canWrite, setStatusBoth]);
+    if (!canWrite) statusRef.current = "readonly";
+    else if (statusRef.current === "readonly") statusRef.current = "saved";
+  }, [canWrite]);
+
+  // No permission reads as view-only whatever the state holds; permission arriving later lifts a stale view-only.
+  const shown: SaveStatus = !canWrite || refused ? "readonly" : status === "readonly" ? "saved" : status;
 
   return useMemo(
     () => ({
       value: history.present,
       saved,
       version,
-      status,
-      canUndo: status !== "readonly" && canUndo(history),
-      canRedo: status !== "readonly" && canRedo(history),
+      status: shown,
+      canUndo: shown !== "readonly" && canUndo(history),
+      canRedo: shown !== "readonly" && canRedo(history),
       edit,
       undo,
       redo,
@@ -260,6 +317,6 @@ export function useWorkbookEditor({ ws, workbook, canWrite, onSaved }: Options):
       unsavedCopies: copies,
       applyCopy,
     }),
-    [applyCopy, copies, edit, history, redo, reload, restoreVersion, saved, status, undo, version],
+    [applyCopy, copies, edit, history, redo, reload, restoreVersion, saved, shown, undo, version],
   );
 }

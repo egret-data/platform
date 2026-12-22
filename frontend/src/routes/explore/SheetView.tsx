@@ -88,7 +88,7 @@ export default function SheetView() {
       </PageContainer>
     );
   }
-  return <Workbench ws={ws} workbook={workbook} />;
+  return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} />;
 }
 
 interface OpenState {
@@ -98,7 +98,7 @@ interface OpenState {
   error: unknown;
 }
 
-function Workbench({ ws, workbook }: { ws: string; workbook: Workbook }) {
+function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; etag: string | null }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const can = useWorkspacePermission();
@@ -111,6 +111,7 @@ function Workbench({ ws, workbook }: { ws: string; workbook: Workbook }) {
     ws,
     workbook,
     canWrite,
+    etag,
     onSaved: () => void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) }),
   });
   const { value, saved, edit } = editor;
@@ -120,7 +121,8 @@ function Workbench({ ws, workbook }: { ws: string; workbook: Workbook }) {
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [optionsId, setOptionsId] = useState<string | null>(null);
   const [renamingTab, setRenamingTab] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<unknown>(null);
+  // A load error belongs to the session it came from; a new session starts clean.
+  const [failedLoad, setFailedLoad] = useState<{ source: ServerWindowSource; error: unknown } | null>(null);
 
   const activeKey = value.doc.active_tab ?? value.doc.tabs?.[0]?.key ?? "";
   const tab = tabByKey(value.doc, activeKey);
@@ -136,8 +138,6 @@ function Workbench({ ws, workbook }: { ws: string; workbook: Workbook }) {
   const [open, setOpen] = useState<OpenState>({ source, meta: null, asOf: null, error: null });
   useEffect(() => {
     let live = true;
-    setLoadError(null);
-    setOpen({ source, meta: null, asOf: null, error: null });
     source
       .open()
       .then((opened: OpenTabResponse) => {
@@ -150,6 +150,8 @@ function Workbench({ ws, workbook }: { ws: string; workbook: Workbook }) {
       live = false;
     };
   }, [source]);
+  const loadError = failedLoad?.source === source ? failedLoad.error : null;
+  const setLoadError = useCallback((error: unknown) => setFailedLoad({ source, error }), [source]);
   const current = open.source === source ? open : null;
   const meta = current?.meta ?? null;
   const forbidden = current?.error === undefined || current?.error === null ? null : sourceForbiddenObject(current.error);

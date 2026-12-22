@@ -95,6 +95,17 @@ export class FakeSheetsServer {
     deleted_at: null,
     doc: baseDoc(),
   };
+  /**
+   * The server's concurrency token, as `wb.rev` is on the backend: the ETag is this, never `version`. A coalesced
+   * save (same author, close in time) keeps `version` and still bumps `rev`.
+   */
+  rev = 3;
+  /** The next PUT is merged into the last version: `version` stays, `rev` moves. */
+  coalesceNextPut = false;
+  /** Whether the restore reply carries an ETag header (the backend adds it later; until then the client must refetch). */
+  restoreSendsEtag = true;
+  /** Awaited before any reply to a request, so a test can hold a PUT or a restore in flight. */
+  delay: ((method: string, path: string) => Promise<void> | null) | null = null;
   /** Every PUT, in order. */
   puts: IssuedPut[] = [];
   /** Doc of each version, by version number, for the preview and restore routes. */
@@ -147,7 +158,18 @@ export class FakeSheetsServer {
     return sort[0]?.dir === "desc" && total > 0 ? total - 1 - row : row;
   }
 
+  private etag(): Record<string, string> {
+    return { etag: `"${this.rev}"` };
+  }
+
   private bumpVersion(name: string | null | undefined, doc: WorkbookDoc, label: string | null): Workbook {
+    this.rev += 1;
+    if (this.coalesceNextPut) {
+      this.coalesceNextPut = false;
+      this.workbook = { ...this.workbook, name: name ?? this.workbook.name, doc, updated_at: "2026-12-22T08:00:00Z" };
+      this.versionDocs.set(this.workbook.version, doc);
+      return this.workbook;
+    }
     const version = this.workbook.version + 1;
     this.workbook = {
       ...this.workbook,
@@ -165,7 +187,7 @@ export class FakeSheetsServer {
     const [path] = url.split("?");
     if (path === WB_URL && method === "GET") {
       if (this.getWorkbookOverride) return this.getWorkbookOverride;
-      return { status: 200, body: this.workbook, headers: { etag: `"${this.workbook.version}"` } };
+      return { status: 200, body: this.workbook, headers: this.etag() };
     }
     if (path === WB_URL && method === "PUT") {
       const input = body as { name?: string | null; doc: WorkbookDoc };
@@ -174,10 +196,14 @@ export class FakeSheetsServer {
       const override = this.putOverride?.() ?? null;
       if (override) return override;
       if (ifMatch === null) return { status: 428, body: { error: "If-Match is required", code: "precondition_required" } };
-      if (ifMatch.replace(/"/g, "") !== String(this.workbook.version)) {
-        return { status: 409, body: { error: "The workbook changed", code: "version_conflict" } };
+      if (ifMatch.replace(/"/g, "") !== String(this.rev)) {
+        return {
+          status: 409,
+          body: { error: "The workbook changed", code: "version_conflict", details: { current_version: `"${this.rev}"` } },
+        };
       }
-      return { status: 200, body: this.bumpVersion(input.name, input.doc, null) };
+      const saved = this.bumpVersion(input.name, input.doc, null);
+      return { status: 200, body: saved, headers: this.etag() };
     }
     if (path === `${WB_URL}/trash` && method === "POST") return { status: 204 };
     if (path === `${WB_URL}/versions` && method === "GET") return { status: 200, body: { items: this.versions } };
@@ -188,7 +214,8 @@ export class FakeSheetsServer {
       if (!doc) return { status: 404, body: { error: "no such version", code: "not_found" } };
       if (method === "GET" && versionMatch[2] === undefined) return { status: 200, body: { version: v, doc } };
       if (method === "POST" && versionMatch[2] !== undefined) {
-        return { status: 200, body: this.bumpVersion(null, doc, `Restored from v${v}`) };
+        const restored = this.bumpVersion(null, doc, `Restored from v${v}`);
+        return { status: 200, body: restored, headers: this.restoreSendsEtag ? this.etag() : undefined };
       }
     }
     if (method === "POST" && path === `${BASE}/open`) {
@@ -245,6 +272,7 @@ export class FakeSheetsServer {
       this.requests.push({ method, path: String(input), body, signal: init?.signal ?? null });
       const reply = this.handle(method, String(input), body, new Headers(init?.headers));
       if (String(input).endsWith("/window") && this.windowReplyDelay !== null) await this.windowReplyDelay();
+      await this.delay?.(method, String(input));
       return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
         status: reply.status,
         headers: { "content-type": "application/json", ...(reply.headers ?? {}) },

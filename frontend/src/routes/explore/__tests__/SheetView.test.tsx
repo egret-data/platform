@@ -194,8 +194,9 @@ describe("workbook screen: columns, sort and filter", () => {
     await waitFor(() => expect(server.opens).toBe(1));
     await openColumnOptions(u, "order_id");
     await u.click(screen.getByRole("button", { name: "Sort descending" }));
-    // No 1.5 s wait: the server reads the sort from the saved doc.
-    await waitFor(() => expect(server.puts).toHaveLength(1));
+    // No 1.5 s wait: the server reads the sort from the saved doc. 100 ms is far under the debounce.
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(server.puts).toHaveLength(1);
     expect(tabDoc(lastPut().doc).sort).toEqual([{ column: "order_id", dir: "desc" }]);
     await waitFor(() => expect(server.opens).toBe(2));
     expect(server.sessionDocs.get("s2")!.tabs![0]!.sort).toEqual([{ column: "order_id", dir: "desc" }]);

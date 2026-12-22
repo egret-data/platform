@@ -1,0 +1,139 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FakeSheetsServer, WS, WB_URL } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
+import { useWorkbookEditor } from "../doc/useWorkbookEditor";
+
+let server: FakeSheetsServer;
+
+function mount(etag: string | null | undefined = '"3"') {
+  server.installFetch(vi.stubGlobal);
+  return renderHook(() => useWorkbookEditor({ ws: WS, workbook: server.workbook, canWrite: true, etag }));
+}
+const rename = (r: ReturnType<typeof mount>, name: string, now = false) =>
+  act(() => r.result.current.edit(c => ({ ...c, name }), { now }));
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const gets = () => server.requests.filter(q => q.method === "GET" && q.path === WB_URL).length;
+const gate = () => {
+  let release!: () => void;
+  const wait = new Promise<void>(res => { release = res; });
+  return { wait, release };
+};
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  server = new FakeSheetsServer();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("useWorkbookEditor: If-Match is the ETag, not the version", () => {
+  it("a coalesced save keeps version, rev changes, and the next save still gets 200", async () => {
+    const r = mount();
+    server.coalesceNextPut = true;
+    rename(r, "A");
+    await advance(1600);
+    await waitFor(() => expect(r.result.current.status).toBe("saved"));
+    expect(r.result.current.version).toBe(3);
+    expect(server.rev).toBe(4);
+    rename(r, "B");
+    await advance(1600);
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts.map(p => p.ifMatch)).toEqual(['"3"', '"4"']);
+    await waitFor(() => expect(r.result.current.status).toBe("saved"));
+  });
+
+  it("after a restore, the next save sends the restore's ETag", async () => {
+    const r = mount();
+    await act(() => r.result.current.restoreVersion(2));
+    expect(server.rev).toBe(4);
+    server.rev = 10; // the server moved on in a way the version number does not show
+    server.coalesceNextPut = false;
+    await act(() => r.result.current.restoreVersion(1));
+    expect(server.rev).toBe(11);
+    rename(r, "after restore");
+    await advance(1600);
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0]!.ifMatch).toBe('"11"');
+    await waitFor(() => expect(r.result.current.status).toBe("saved"));
+  });
+
+  it("a restore reply without an ETag makes the editor refetch the workbook to get one", async () => {
+    const r = mount();
+    server.restoreSendsEtag = false;
+    const before = gets();
+    await act(() => r.result.current.restoreVersion(2));
+    expect(gets()).toBe(before + 1);
+    rename(r, "after restore");
+    await advance(1600);
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0]!.ifMatch).toBe('"4"');
+    await waitFor(() => expect(r.result.current.status).toBe("saved"));
+  });
+
+  it("with no ETag from the first load, the first save fetches one before sending", async () => {
+    const r = mount(null);
+    rename(r, "A");
+    await advance(1600);
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(gets()).toBe(1);
+    expect(server.puts[0]!.ifMatch).toBe('"3"');
+  });
+
+  it("on 409 it reads details.current_version, and Reload keeps it when the GET has no ETag", async () => {
+    const r = mount();
+    server.rev = 7;
+    rename(r, "A");
+    await advance(1600);
+    await waitFor(() => expect(r.result.current.status).toBe("conflict"));
+    server.getWorkbookOverride = { status: 200, body: server.workbook };
+    await act(() => r.result.current.reload());
+    server.getWorkbookOverride = null;
+    rename(r, "B");
+    await advance(1600);
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts[1]!.ifMatch).toBe('"7"');
+  });
+});
+
+describe("useWorkbookEditor: save-now survives an in-flight save", () => {
+  it("a sort-style edit made while a PUT is in flight is saved at once when it lands, not 1.5 s later", async () => {
+    const r = mount();
+    const held = gate();
+    server.delay = (method) => (method === "PUT" ? held.wait : null);
+    rename(r, "A");
+    await advance(1600);
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    rename(r, "B", true);
+    await advance(10); // the save-now timer fires while the PUT is still out, and finds it busy
+    expect(server.puts).toHaveLength(1);
+    server.delay = null;
+    held.release();
+    await advance(100);
+    expect(server.puts).toHaveLength(2);
+  });
+});
+
+describe("useWorkbookEditor: restoreVersion", () => {
+  it("does nothing while there are unsaved changes", async () => {
+    const r = mount();
+    rename(r, "typed, not yet saved");
+    await act(() => r.result.current.restoreVersion(2));
+    expect(server.requests.some(q => q.path.includes("/restore"))).toBe(false);
+    expect(r.result.current.version).toBe(3);
+  });
+
+  it("keeps an edit typed while the restore was in flight as an Unsaved copy", async () => {
+    const r = mount();
+    const held = gate();
+    server.delay = (method, path) => (method === "POST" && path.includes("/restore") ? held.wait : null);
+    let done!: Promise<void>;
+    act(() => { done = r.result.current.restoreVersion(2); });
+    rename(r, "typed during restore");
+    server.delay = null;
+    held.release();
+    await act(() => done);
+    expect(r.result.current.unsavedCopies.map(c => c.value.name)).toEqual(["typed during restore"]);
+  });
+});
