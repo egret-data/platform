@@ -432,8 +432,6 @@ impl WindowService {
                 snapshot_ids: call.pins.values().copied().collect(),
                 order: keys.iter().map(|k| k.column.clone()).collect(),
             };
-            let sql = seek::boundary_index_sql(call.source_sql, &keys, BOUNDARY_STEP, filter_sql)
-                .map_err(|e| DeepError::Build(e.to_string()))?;
             let key_types: Vec<String> = keys
                 .iter()
                 .map(|k| {
@@ -444,6 +442,14 @@ impl WindowService {
                         .unwrap_or_default()
                 })
                 .collect();
+            let sql = seek::boundary_index_sql_typed(
+                call.source_sql,
+                &keys,
+                &key_types,
+                BOUNDARY_STEP,
+                filter_sql,
+            )
+            .map_err(|e| DeepError::Build(e.to_string()))?;
             match self
                 .ensure_index(
                     &exec,

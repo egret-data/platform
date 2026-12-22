@@ -1636,9 +1636,10 @@ async fn ensure_index(
     tc: &TabContext,
 ) -> SheetsResult<Result<Arc<BoundaryIndex>, f32>> {
     let resolved = &tc.plan.resolved;
-    let sql = seek::boundary_index_sql(
+    let sql = seek::boundary_index_sql_typed(
         &resolved.source_sql,
         &resolved.keys,
+        &tc.plan.key_types,
         BOUNDARY_STEP,
         resolved.filter_sql(),
     )

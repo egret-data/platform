@@ -93,6 +93,8 @@ struct FakeEngine {
     data: StdMutex<Option<Data>>,
     /// The source's only column is a map (nothing can order a window).
     only_map: AtomicBool,
+    /// `id` is described as `timestamp(6)` (a sort key the wire may round).
+    ts_id: AtomicBool,
 }
 
 /// The semantic table: `v` ascending (duplicates allowed), plus an unorderable `m`.
@@ -386,6 +388,9 @@ impl QueryExecPort for FakeEngine {
         }
         if self.only_map.load(Ordering::SeqCst) {
             return Ok(vec![col("m", "map(integer, integer)")]);
+        }
+        if self.ts_id.load(Ordering::SeqCst) {
+            return Ok(vec![col("id", "timestamp(6)"), col("name", "varchar")]);
         }
         Ok(columns())
     }
@@ -958,6 +963,22 @@ async fn an_engine_failure_on_the_first_screen_leaks_no_engine_text() {
     for needle in ["finance", "salaries", "line 1:15", "does not exist"] {
         assert!(!body.contains(needle), "{body}");
     }
+}
+
+#[tokio::test]
+async fn a_microsecond_sort_key_is_read_back_as_text_by_the_boundary_build() {
+    let f = fixture().await;
+    f.engine.ts_id.store(true, Ordering::SeqCst);
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    // The answer does not matter here (the fake's rows are integers); the
+    // build statement must not hand a timestamp(6) key to a client that rounds it.
+    let _ = f.window_ready(wb, &f.owner_tok, &session, 500_000, 3).await;
+    let build = &f.engine.boundary_calls()[0].1;
+    assert!(
+        build.starts_with("SELECT CAST(\"id\" AS varchar) AS \"id\""),
+        "{build}"
+    );
 }
 
 #[tokio::test]
