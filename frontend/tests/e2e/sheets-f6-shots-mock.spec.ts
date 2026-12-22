@@ -115,6 +115,14 @@ test.describe("Sheets F6 polish, mock API", () => {
         await page.waitForTimeout(300);
         if (SHOTS) await page.screenshot({ path: `${SHOTS}/list-${tag}.png` });
 
+        // The new-workbook dialog opens over the list.
+        await page.getByRole("button", { name: "+ Workbook" }).click();
+        await expect(page.getByRole("dialog")).toBeVisible();
+        await page.waitForTimeout(300);
+        if (SHOTS) await page.screenshot({ path: `${SHOTS}/new-workbook-${tag}.png` });
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+
         const grid = await openWorkbook(page);
         // The whole workbook fits the screen: the status bar sits above the footer and nothing scrolls, neither the
         // document nor the app's <main>.
