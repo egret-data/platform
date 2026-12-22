@@ -713,7 +713,7 @@ async fn trash_restore_delete_rules_and_list_filters() {
     let list = |trash: bool| {
         let app = f.app.clone();
         let uri = format!("/v1/ws/{}/sheets?trash={trash}", f.slug);
-        let tok = f.viewer_tok.clone();
+        let tok = f.owner_tok.clone(); // the trash bin is owner/manager-only
         async move { send(&app, "GET", &uri, Some(&tok), &[], None).await }
     };
     let (status, _, body) = list(false).await;
@@ -1348,4 +1348,275 @@ async fn etag_is_rev_not_version_on_get_put_and_restore_when_they_differ() {
         "\"3\"",
         "restore ETag is not version"
     );
+}
+
+/// A one-tab document whose size grows one byte per `pad` (ASCII in the table name, no escaping).
+fn padded_doc(pad: usize) -> Value {
+    doc_with_tabs(vec![json!({
+        "key": "t1",
+        "name": "Padded",
+        "kind": "data",
+        "source": {
+            "type": "table",
+            "database_id": "00000000-0000-0000-0000-000000000001",
+            "catalog": "iceberg",
+            "schema": "sales",
+            "table": format!("o{}", "x".repeat(pad))
+        }
+    })])
+}
+
+/// Size of the document as the validator measures it (the typed, re-serialised doc).
+fn stored_doc_len(v: &Value) -> usize {
+    serde_json::to_vec(&doc::parse(v.clone()).expect("valid doc"))
+        .expect("serialise doc")
+        .len()
+}
+
+/// Size of the PUT body `{"doc": ...}` exactly as `put_workbook` sends it.
+fn put_body_len(v: &Value) -> usize {
+    serde_json::to_vec(&json!({ "doc": v }))
+        .expect("serialise body")
+        .len()
+}
+
+#[tokio::test]
+async fn put_over_the_body_limit_is_413_payload_too_large_and_leaves_the_workbook_unchanged() {
+    use egret_sheets::routes::SHEETS_BODY_LIMIT_BYTES;
+
+    let f = fixture().await;
+    let (status, created) = create_workbook(&f, &f.owner_tok, "Limits", minimal_doc()).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let id = Uuid::parse_str(created["id"].as_str().expect("id")).unwrap();
+    let get = || async {
+        send(
+            &f.app,
+            "GET",
+            &format!("/v1/ws/{}/sheets/{id}", f.slug),
+            Some(&f.owner_tok),
+            &[],
+            None,
+        )
+        .await
+    };
+    let (s, h0, before) = get().await;
+    assert_eq!(s, StatusCode::OK, "{before}");
+    let etag0 = h0.get("ETag").expect("etag").to_str().unwrap().to_string();
+
+    // Body one byte over the sheets body limit: 413 `payload_too_large`, nothing stored.
+    let base = put_body_len(&padded_doc(0));
+    let over = padded_doc(SHEETS_BODY_LIMIT_BYTES + 1 - base);
+    assert_eq!(put_body_len(&over), SHEETS_BODY_LIMIT_BYTES + 1);
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&etag0), None, over).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{b}");
+    assert_eq!(b["code"], "payload_too_large", "{b}");
+
+    let (s, h, after) = get().await;
+    assert_eq!(s, StatusCode::OK, "{after}");
+    assert_eq!(h.get("ETag").unwrap().to_str().unwrap(), etag0);
+    assert_eq!(after["version"], before["version"]);
+    assert_eq!(after["doc"], before["doc"]);
+
+    // Body exactly at the body limit is read (not 413); its doc is over the 1 MiB doc cap → 400 `doc`.
+    let at_body = padded_doc(SHEETS_BODY_LIMIT_BYTES - base);
+    assert_eq!(put_body_len(&at_body), SHEETS_BODY_LIMIT_BYTES);
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&etag0), None, at_body).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(b["details"]["field"], "doc", "{b}");
+
+    // Doc one byte over the doc cap → 400 `doc`; still nothing stored.
+    let doc_base = stored_doc_len(&padded_doc(0));
+    let doc_over = padded_doc(doc::MAX_DOC_BYTES + 1 - doc_base);
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&etag0), None, doc_over).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(b["details"]["field"], "doc", "{b}");
+    let (_, h, after) = get().await;
+    assert_eq!(h.get("ETag").unwrap().to_str().unwrap(), etag0);
+    assert_eq!(after["doc"], before["doc"]);
+
+    // Doc exactly at the doc cap → 200, saved as a new rev.
+    let at_doc = padded_doc(doc::MAX_DOC_BYTES - doc_base);
+    assert_eq!(stored_doc_len(&at_doc), doc::MAX_DOC_BYTES);
+    let (s, h, b) = put_workbook(&f, &f.owner_tok, id, Some(&etag0), None, at_doc.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{}", b["message"]);
+    assert_ne!(h.get("ETag").unwrap().to_str().unwrap(), etag0);
+    let (_, _, after) = get().await;
+    assert_eq!(
+        after["doc"]["tabs"][0]["source"]["table"],
+        at_doc["tabs"][0]["source"]["table"]
+    );
+}
+
+#[tokio::test]
+async fn trash_list_shows_only_workbooks_the_caller_created_or_can_manage() {
+    let f = fixture().await;
+    let secret = format!("SecretPlan-{}", Uuid::new_v4().simple());
+    let (s, wb) = create_workbook(&f, &f.owner_tok, &secret, minimal_doc()).await;
+    assert_eq!(s, StatusCode::CREATED, "{wb}");
+    let id = Uuid::parse_str(wb["id"].as_str().unwrap()).unwrap();
+    // An outsider with an object-level viewer grant takes the guest path.
+    grant_object(&f.db, id, f.outsider, "ws_viewer").await;
+    let (s, _, _) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/trash", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    let admin = seed_user(&f.db).await;
+    add_member(&f.db, f.ws, admin, "ws_admin").await;
+    let sessions = SessionService::new(
+        f.db.clone(),
+        chrono::Duration::hours(24),
+        chrono::Duration::minutes(60),
+    );
+    let admin_tok = token_for(&sessions, admin).await;
+
+    let uri = format!("/v1/ws/{}/sheets?trash=true", f.slug);
+    let owner_id = f.owner.to_string();
+    for (who, tok) in [
+        ("viewer", &f.viewer_tok),
+        ("editor", &f.editor_tok),
+        ("object-grant guest", &f.outsider_tok),
+    ] {
+        let (s, _, body) = send(&f.app, "GET", &uri, Some(tok), &[], None).await;
+        assert_eq!(s, StatusCode::OK, "{who}: {body}");
+        let raw = body.to_string();
+        assert!(!raw.contains(&secret), "{who} sees the trashed name: {raw}");
+        assert!(
+            !raw.contains(&owner_id),
+            "{who} sees the trashed created_by: {raw}"
+        );
+        assert_eq!(body["items"], json!([]), "{who}");
+    }
+    for (who, tok) in [("owner", &f.owner_tok), ("admin", &admin_tok)] {
+        let (s, _, body) = send(&f.app, "GET", &uri, Some(tok), &[], None).await;
+        assert_eq!(s, StatusCode::OK, "{who}: {body}");
+        let ids: Vec<&str> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec![id.to_string().as_str()], "{who} sees it");
+    }
+}
+
+#[tokio::test]
+async fn the_list_names_the_creator_for_readers_without_manage_members() {
+    let f = fixture().await;
+    let display = format!("Owner Name {}", Uuid::new_v4().simple());
+    sqlx::query("UPDATE users SET name = $2 WHERE id = $1")
+        .bind(f.owner)
+        .bind(&display)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let email: String = sqlx::query_scalar("SELECT email::text FROM users WHERE id = $1")
+        .bind(f.owner)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    let (s, wb) = create_workbook(&f, &f.owner_tok, "Named", minimal_doc()).await;
+    assert_eq!(s, StatusCode::CREATED, "{wb}");
+
+    // ws_viewer has no workspace:manage_members.
+    let (s, _, body) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets", f.slug),
+        Some(&f.viewer_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["items"][0]["created_by_name"],
+        json!(display),
+        "{body}"
+    );
+    assert!(!body.to_string().contains(&email), "never an email: {body}");
+
+    // The trash list carries it too.
+    let id = wb["id"].as_str().unwrap();
+    send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/trash", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    let (s, _, body) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets?trash=true", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["items"][0]["created_by_name"],
+        json!(display),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_or_unnamed_creator_is_a_null_name_never_an_email_or_id() {
+    let f = fixture().await;
+    let gone = seed_user(&f.db).await;
+    let unnamed = seed_user(&f.db).await;
+    let doc = doc::parse(minimal_doc()).unwrap();
+    let ws = egret_core::ids::WorkspaceId(f.ws);
+    let a = store::create(&f.db, ws, egret_core::ids::UserId(gone), "Gone", None, &doc)
+        .await
+        .unwrap();
+    let b = store::create(
+        &f.db,
+        ws,
+        egret_core::ids::UserId(unnamed),
+        "Unnamed",
+        None,
+        &doc,
+    )
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(gone)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    let (s, _, body) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets", f.slug),
+        Some(&f.viewer_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().unwrap();
+    for (id, who) in [(a.id, "deleted"), (b.id, "unnamed")] {
+        let item = items
+            .iter()
+            .find(|i| i["id"] == json!(id.to_string()))
+            .unwrap_or_else(|| panic!("{who} listed: {body}"));
+        let obj = item.as_object().unwrap();
+        assert!(
+            obj.contains_key("created_by_name"),
+            "{who}: field present: {item}"
+        );
+        assert_eq!(item["created_by_name"], Value::Null, "{who}: {item}");
+    }
 }

@@ -472,6 +472,22 @@ fn read_json(body: Result<Json<Value>, JsonRejection>) -> SheetsResult<Value> {
     }
 }
 
+/// `offset` and `limit` must be non-negative integers that fit their types.
+/// Checked before serde so a bad value names its field, not `body`.
+fn window_bounds_fit(raw: &Value) -> Result<(), ValidationError> {
+    for (field, max) in [("offset", u64::MAX), ("limit", u64::from(u32::MAX))] {
+        if let Some(v) = raw.get(field) {
+            if !v.as_u64().is_some_and(|n| n <= max) {
+                return Err(ValidationError::new(
+                    field,
+                    format!("{field} must be a non-negative integer no larger than {max}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_name(raw: &str) -> Result<String, ValidationError> {
     let name = raw.trim();
     let len = name.chars().count();
@@ -558,6 +574,31 @@ async fn object_allowed(
     }
 }
 
+/// The trash bin shows a workbook only to its creator or to a caller with
+/// `sheet:manage` on it: the same rule as restore and permanent delete, so a
+/// reader never learns another user's trashed names or ids.
+async fn manageable_only(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    items: Vec<WorkbookSummary>,
+) -> SheetsResult<Vec<WorkbookSummary>> {
+    let mut out = Vec::with_capacity(items.len());
+    for row in items {
+        let obj = ObjectRef {
+            kind: "sheet".into(),
+            id: row.id,
+            folder_id: row.folder_id,
+            workspace_id: ctx.workspace_id,
+        };
+        if row.created_by == ctx.principal.user_id.0
+            || object_allowed(st, ctx, PERM_MANAGE, obj).await?
+        {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
 async fn reads_workspace(st: &SheetsApiState, ctx: &WorkspaceContext) -> SheetsResult<bool> {
     match require(&*st.pdp, ctx, PERM_READ).await {
         Ok(()) => Ok(true),
@@ -604,7 +645,7 @@ async fn require_owner_or_manage(
         ("ws" = String, Path, description = "Workspace id or slug"),
         ("q" = Option<String>, Query, description = "Name search"),
         ("folder_id" = Option<Uuid>, Query, description = "Restrict to a folder"),
-        ("trash" = Option<bool>, Query, description = "List the trash bin instead of live workbooks when true"),
+        ("trash" = Option<bool>, Query, description = "List the trash bin instead of live workbooks when true; the bin holds only workbooks the caller created or has `sheet:manage` on"),
     ),
     responses(
         (status = 200, description = "Workbooks the caller can read", body = WorkbookList),
@@ -654,6 +695,11 @@ async fn list_workbooks(
             return Err(Error::Forbidden.into());
         }
         shared
+    };
+    let items = if q.trash {
+        manageable_only(&st, &ctx, items).await?
+    } else {
+        items
     };
     Ok(Json(WorkbookList { items }))
 }
@@ -1234,6 +1280,7 @@ async fn read_window(
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Response> {
     let raw = read_json(body)?;
+    window_bounds_fit(&raw)?;
     let req: WindowRequest =
         serde_json::from_value(raw).map_err(|e| ValidationError::new("body", e.to_string()))?;
     // The workspace's `window_max_rows`, capped at the API maximum (plan B4).
@@ -1301,7 +1348,7 @@ async fn read_window(
             },
         )
         .await
-        .map_err(|e| engine_error(e, &src))?;
+        .map_err(|e| scrubbed_engine_error(e, &src))?;
     let tag_columns = if result.columns.is_empty() {
         &columns
     } else {
@@ -1416,7 +1463,7 @@ fn deep_error(e: crate::deep::DeepError, src: &ResolvedSource) -> ApiError<Sheet
         DeepError::Forbidden => domain(SheetsHttpError::SourceForbidden {
             object: src.object.clone(),
         }),
-        DeepError::Engine(e) => engine_error(e, src),
+        DeepError::Engine(e) => scrubbed_engine_error(e, src),
         DeepError::TooLarge => domain(SheetsHttpError::WindowBuildTooLarge),
         DeepError::Build(msg) => {
             tracing::warn!(%msg, "sheets window: boundary index unavailable");
@@ -1763,9 +1810,10 @@ async fn ensure_index(
     tc: &TabContext,
 ) -> SheetsResult<Result<Arc<BoundaryIndex>, f32>> {
     let resolved = &tc.plan.resolved;
-    let sql = seek::boundary_index_sql(
+    let sql = seek::boundary_index_sql_typed(
         &resolved.source_sql,
         &resolved.keys,
+        &tc.plan.key_types,
         BOUNDARY_STEP,
         resolved.filter_sql(),
     )
@@ -1872,16 +1920,6 @@ fn source_error(e: SourceError) -> ApiError<SheetsHttpError> {
     }
 }
 
-/// Engine failures: a policy denial names the source (`source_forbidden`).
-fn engine_error(e: Error, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
-    match e {
-        Error::Forbidden => domain(SheetsHttpError::SourceForbidden {
-            object: src.object.clone(),
-        }),
-        other => other.into(),
-    }
-}
-
 async fn describe(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -1896,7 +1934,7 @@ async fn describe(
             &src.describe_sql(pins),
         )
         .await
-        .map_err(|e| engine_error(e, src))
+        .map_err(|e| scrubbed_engine_error(e, src))
 }
 
 fn snapshot_id(v: &Value) -> Option<i64> {

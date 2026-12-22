@@ -17,6 +17,21 @@ use crate::execution::{EngineApiError, EngineError, EngineState};
 /// its own timeout — the same reason `Connector::describe` takes one.
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Trino's `errorName` for an access-control refusal of a statement
+/// (`StandardErrorCode.PERMISSION_DENIED`): what a Ranger or OPA deny looks like
+/// when it comes back as a query failure inside a 200 rather than an HTTP 403.
+const TRINO_PERMISSION_DENIED: &str = "PERMISSION_DENIED";
+
+/// A policy denial the engine reported in its own words. The words name the
+/// columns and tables refused ("Cannot select from columns [ssn] in table
+/// ..."), which is exactly what a viewer without access must not be told, so
+/// they go to the server log at `debug` only (never the default `info`) and the caller gets the unit `Forbidden` (403),
+/// the same answer as an HTTP 403 from the coordinator.
+fn policy_denial(message: &str) -> Error {
+    tracing::debug!(engine_message = %message, "engine refused the statement by policy");
+    Error::Forbidden
+}
+
 /// Map an engine failure raised by **`describe`** onto the core error the
 /// endpoint author will see.
 ///
@@ -54,6 +69,9 @@ fn describe_error(e: EngineError) -> Error {
         // act on.
         EngineError::BadRequest(s) | EngineError::Engine(s) | EngineError::Limit(s) => {
             Error::InvalidInput(s)
+        }
+        EngineError::EngineCode { code, message } if code == TRINO_PERMISSION_DENIED => {
+            policy_denial(&message)
         }
         EngineError::EngineCode { message, .. } => Error::InvalidInput(message),
         // For a `LIMIT 0` describe this means the query is too expensive to
@@ -122,6 +140,9 @@ pub(crate) fn execute_error(e: EngineError) -> Error {
         EngineError::NotFound(s) => Error::NotFound(s),
         EngineError::BadRequest(s) | EngineError::Engine(s) | EngineError::Limit(s) => {
             Error::InvalidInput(s)
+        }
+        EngineError::EngineCode { code, message } if code == TRINO_PERMISSION_DENIED => {
+            policy_denial(&message)
         }
         EngineError::EngineCode { message, .. } => Error::InvalidInput(message),
         EngineError::Timeout => {
@@ -406,6 +427,87 @@ mod tests {
             matches!(execute_error(EngineError::Forbidden), Error::Forbidden),
             "and the split must not have changed that on the execute path"
         );
+    }
+
+    /// Bug 2 (Sheets E1): Trino reports a Ranger/OPA deny on a statement as a
+    /// query failure with `errorName = PERMISSION_DENIED` inside a 200, which
+    /// the connector turns into `EngineCode`. That is the same policy denial
+    /// as an HTTP 403 and must be `Forbidden` on both verbs, never an
+    /// `InvalidInput` carrying "Cannot select from columns [..]" to the caller.
+    #[test]
+    fn a_trino_permission_denied_code_is_forbidden_without_the_message() {
+        let denied = || EngineError::EngineCode {
+            code: "PERMISSION_DENIED".into(),
+            message: "Access Denied: Cannot select from columns [ssn, salary] in table or view \
+                      lake.hr.people"
+                .into(),
+        };
+        for (verb, e) in [
+            ("describe", describe_error(denied())),
+            ("execute", execute_error(denied())),
+        ] {
+            assert!(matches!(e, Error::Forbidden), "{verb}: {e:?}");
+            assert!(!e.to_string().contains("ssn"), "{verb}: {e}");
+        }
+    }
+
+    /// The engine's denial text names the refused columns. It may reach the
+    /// server log only at `debug`, never at the default `info` level.
+    #[test]
+    fn a_policy_denial_logs_the_engine_message_only_at_debug() {
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::layer::{Context, SubscriberExt};
+
+        #[derive(Clone, Default)]
+        struct Levels(Arc<Mutex<Vec<(tracing::Level, String)>>>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Levels {
+            fn on_event(&self, ev: &tracing::Event<'_>, _: Context<'_, S>) {
+                struct Msg(String);
+                impl tracing::field::Visit for Msg {
+                    fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                        self.0.push_str(&format!("{}={v:?} ", f.name()));
+                    }
+                }
+                let mut m = Msg(String::new());
+                ev.record(&mut m);
+                self.0.lock().unwrap().push((*ev.metadata().level(), m.0));
+            }
+        }
+        let seen = Levels::default();
+        let sub = tracing_subscriber::registry().with(seen.clone());
+        tracing::subscriber::with_default(sub, || {
+            let _ = describe_error(EngineError::EngineCode {
+                code: "PERMISSION_DENIED".into(),
+                message: "Cannot select from columns [ssn] in table lake.hr.people".into(),
+            });
+        });
+        let events = seen.0.lock().unwrap().clone();
+        let with_ssn: Vec<_> = events.iter().filter(|(_, m)| m.contains("ssn")).collect();
+        assert_eq!(with_ssn.len(), 1, "logged once: {events:?}");
+        assert_eq!(with_ssn[0].0, tracing::Level::DEBUG, "{events:?}");
+    }
+
+    /// Negative: any other engine code keeps the author's message, so a typo
+    /// is still a 400 they can act on.
+    #[test]
+    fn other_trino_codes_stay_the_authors_problem() {
+        for code in [
+            "TABLE_NOT_FOUND",
+            "COLUMN_NOT_FOUND",
+            "SYNTAX_ERROR",
+            "permission_denied_x",
+        ] {
+            let e = || EngineError::EngineCode {
+                code: code.into(),
+                message: format!("{code} happened"),
+            };
+            for got in [describe_error(e()), execute_error(e())] {
+                match got {
+                    Error::InvalidInput(m) => assert_eq!(m, format!("{code} happened")),
+                    other => panic!("{code}: expected InvalidInput, got {other:?}"),
+                }
+            }
+        }
     }
 
     #[test]

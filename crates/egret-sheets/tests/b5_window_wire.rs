@@ -75,6 +75,9 @@ struct FakeEngine {
     probes: AtomicUsize,
     /// The boundary build fails as the engine running out of memory.
     build_oom: AtomicBool,
+    /// The window statement itself (not describe, not the build) fails with
+    /// this engine text.
+    window_fail: StdMutex<Option<String>>,
     /// Query ids `cancel_query` was called with.
     cancelled_ids: StdMutex<Vec<String>>,
     /// Boundary rows come back in no particular order, as from a real engine
@@ -90,6 +93,16 @@ struct FakeEngine {
     data: StdMutex<Option<Data>>,
     /// The source's only column is a map (nothing can order a window).
     only_map: AtomicBool,
+    /// Production-port builds run the boundary statement (behind `gate`) instead
+    /// of waiting to be cancelled.
+    port_serves: AtomicBool,
+    /// Fractions `query_progress` answers in turn; the last one repeats.
+    /// `None` entries and an empty script mean "no stats".
+    progress_script: StdMutex<Vec<Option<f32>>>,
+    progress_calls: AtomicUsize,
+    progress_ids: StdMutex<Vec<String>>,
+    /// `id` is described as `timestamp(6)` (a sort key the wire may round).
+    ts_id: AtomicBool,
 }
 
 /// The semantic table: `v` ascending (duplicates allowed), plus an unorderable `m`.
@@ -350,8 +363,15 @@ impl FakeEngine {
             }
             return Ok(self.boundary_result(sql));
         }
-        if sql.starts_with("SELECT * FROM") {
-            return Ok(self.window_result(sql));
+        // The first screen is a plain projection with no seek: `SELECT "id", … FROM … LIMIT n`.
+        let first_screen = sql.starts_with("SELECT \"") && sql.contains("\nLIMIT ");
+        if sql.starts_with("SELECT * FROM") || first_screen {
+            if let Some(text) = self.window_fail.lock().unwrap().clone() {
+                return Err(Error::InvalidInput(text));
+            }
+            if !first_screen {
+                return Ok(self.window_result(sql));
+            }
         }
         Ok(TabularResult {
             columns: columns(),
@@ -376,6 +396,9 @@ impl QueryExecPort for FakeEngine {
         }
         if self.only_map.load(Ordering::SeqCst) {
             return Ok(vec![col("m", "map(integer, integer)")]);
+        }
+        if self.ts_id.load(Ordering::SeqCst) {
+            return Ok(vec![col("id", "timestamp(6)"), col("name", "varchar")]);
         }
         Ok(columns())
     }
@@ -478,6 +501,9 @@ impl TrackedQueryPort for FakeEngine {
             .push((p.0, sql.to_string(), params.to_vec()));
         self.builds_started.fetch_add(1, Ordering::SeqCst);
         started(format!("q_port_{}", p.0.simple()));
+        if self.port_serves.load(Ordering::SeqCst) {
+            return self.run(p.0, sql, params).await;
+        }
         loop {
             let notified = self.cancelled.notified();
             if *self.is_cancelled.lock().unwrap() {
@@ -499,6 +525,17 @@ impl TrackedQueryPort for FakeEngine {
     async fn cancel_query(&self, id: &str) -> Result<(), Error> {
         QueryControl::cancel_query(self, id).await.unwrap();
         Ok(())
+    }
+
+    async fn query_progress(&self, id: &str) -> Result<Option<f32>, Error> {
+        self.progress_calls.fetch_add(1, Ordering::SeqCst);
+        self.progress_ids.lock().unwrap().push(id.to_string());
+        let mut script = self.progress_script.lock().unwrap();
+        Ok(if script.len() > 1 {
+            script.remove(0)
+        } else {
+            script.first().copied().flatten()
+        })
     }
 }
 
@@ -915,6 +952,58 @@ async fn an_engine_out_of_memory_build_is_a_clear_503() {
 }
 
 #[tokio::test]
+async fn an_engine_failure_on_the_window_statement_leaks_no_engine_text() {
+    const SECRET: &str = "line 1:15: Table 'finance.salaries.q4' does not exist";
+    let f = fixture().await;
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    // Index first, so a deep window's own statement is what fails.
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 600_000, 5).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    *f.engine.window_fail.lock().unwrap() = Some(SECRET.into());
+    for offset in [0u64, 600_000] {
+        let (s, _, v) = f.window(wb, &f.owner_tok, &session, offset, 5).await;
+        assert!(s.is_server_error(), "offset {offset}: {s} {v}");
+        let body = v.to_string();
+        assert!(!body.contains("finance"), "offset {offset}: {body}");
+        assert!(!body.contains("salaries"), "offset {offset}: {body}");
+        assert!(!body.contains("line 1:15"), "offset {offset}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn an_engine_failure_on_the_first_screen_leaks_no_engine_text() {
+    const SECRET: &str = "line 1:15: Table 'finance.salaries.q4' does not exist";
+    let f = fixture().await;
+    // No sort, no filters, offset 0: the plain first-screen statement.
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    *f.engine.window_fail.lock().unwrap() = Some(SECRET.into());
+    let (s, _, v) = f.window(wb, &f.owner_tok, &session, 0, 5).await;
+    assert!(s.is_server_error(), "{s} {v}");
+    let body = v.to_string();
+    for needle in ["finance", "salaries", "line 1:15", "does not exist"] {
+        assert!(!body.contains(needle), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_microsecond_sort_key_is_read_back_as_text_by_the_boundary_build() {
+    let f = fixture().await;
+    f.engine.ts_id.store(true, Ordering::SeqCst);
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    // The answer does not matter here (the fake's rows are integers); the
+    // build statement must not hand a timestamp(6) key to a client that rounds it.
+    let _ = f.window_ready(wb, &f.owner_tok, &session, 500_000, 3).await;
+    let build = &f.engine.boundary_calls()[0].1;
+    assert!(
+        build.starts_with("SELECT CAST(\"id\" AS varchar) AS \"id\""),
+        "{build}"
+    );
+}
+
+#[tokio::test]
 async fn boundary_rows_in_any_order_still_seek_exactly() {
     let f = fixture().await;
     f.engine.boundaries_unordered.store(true, Ordering::SeqCst);
@@ -1082,6 +1171,97 @@ async fn a_slow_build_answers_202_then_200() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(ids(&v)[0], N - 1 - 600_000);
     assert_eq!(f.engine.boundary_calls().len(), 1);
+}
+
+// ── real build progress (B8) ────────────────────────────────────────────────
+
+/// Window the build once and return the `progress` of a 202, or 1.0 for a 200.
+async fn progress_now(f: &Fixture, wb: Uuid, tok: &str, session: &Option<String>) -> f64 {
+    let (s, _, v) = f.window(wb, tok, session, 600_000, 5).await;
+    match s {
+        StatusCode::ACCEPTED => v["progress"].as_f64().unwrap(),
+        StatusCode::OK => 1.0,
+        other => panic!("{other}: {v}"),
+    }
+}
+
+#[tokio::test]
+async fn building_progress_rises_monotonically_from_engine_stats_before_the_200() {
+    let f = fixture_with(Builds::Port).await;
+    f.engine.port_serves.store(true, Ordering::SeqCst);
+    // The engine's fraction dips once (0.5 -> 0.3): the answer must not.
+    *f.engine.progress_script.lock().unwrap() = vec![Some(0.25), Some(0.5), Some(0.3), Some(0.8)];
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    f.engine.gate.close();
+
+    let started = std::time::Instant::now();
+    let mut seen = vec![progress_now(&f, wb, &f.owner_tok, &session).await];
+    assert_eq!(seen[0], 0.0, "no stats read yet");
+    while seen.last().copied().unwrap() < 0.8 && started.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        seen.push(progress_now(&f, wb, &f.owner_tok, &session).await);
+    }
+    assert!(
+        seen.windows(2).all(|w| w[0] <= w[1]),
+        "not monotonic: {seen:?}"
+    );
+    assert!(seen.contains(&0.5), "{seen:?}");
+    assert!(!seen.contains(&0.3), "{seen:?}");
+    assert_eq!(*seen.last().unwrap(), 0.8, "{seen:?}");
+
+    // Stats are read for the build's own engine query, at most once a second.
+    let elapsed = started.elapsed().as_secs() as usize;
+    let calls = f.engine.progress_calls.load(Ordering::SeqCst);
+    assert!(calls <= elapsed + 1, "{calls} stats calls in {elapsed}s");
+    let owner_query = format!("q_port_{}", f.owner.simple());
+    assert!(f
+        .engine
+        .progress_ids
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|id| *id == owner_query));
+
+    // Progress went up before the 200, and the build still finishes normally.
+    f.engine.gate.release();
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 600_000, 5).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn many_waiters_share_one_stats_call_per_second() {
+    let f = fixture_with(Builds::Port).await;
+    f.engine.port_serves.store(true, Ordering::SeqCst);
+    *f.engine.progress_script.lock().unwrap() = vec![Some(0.4)];
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    f.engine.gate.close();
+    let started = std::time::Instant::now();
+    for _ in 0..30 {
+        let _ = progress_now(&f, wb, &f.owner_tok, &session).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let elapsed = started.elapsed().as_secs() as usize;
+    let calls = f.engine.progress_calls.load(Ordering::SeqCst);
+    assert!(calls <= elapsed + 1, "{calls} stats calls in {elapsed}s");
+    f.engine.gate.release();
+}
+
+#[tokio::test]
+async fn an_engine_without_stats_keeps_progress_at_zero() {
+    let f = fixture_with(Builds::Port).await;
+    f.engine.port_serves.store(true, Ordering::SeqCst);
+    // Empty script: `query_progress` answers None, as StarRocks does.
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    f.engine.gate.close();
+    for _ in 0..8 {
+        assert_eq!(progress_now(&f, wb, &f.owner_tok, &session).await, 0.0);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(f.engine.progress_calls.load(Ordering::SeqCst) >= 1);
+    f.engine.gate.release();
 }
 
 // ── per-viewer index ────────────────────────────────────────────────────────
@@ -1477,4 +1657,33 @@ async fn a_tab_on_another_database_does_not_reuse_the_index() {
         2,
         "a new database, a new index"
     );
+}
+
+#[tokio::test]
+async fn out_of_range_limit_or_offset_is_a_400_naming_the_field() {
+    let f = fixture().await;
+    let wb = f.workbook(json!([]), json!([])).await;
+    // Default workspace `window_max_rows` is 500.
+    let cases = [
+        (json!({ "offset": 0, "limit": -1 }), "limit"),
+        (json!({ "offset": -1, "limit": 10 }), "offset"),
+        (json!({ "offset": 0, "limit": 0 }), "limit"),
+        (json!({ "offset": 0, "limit": 4_294_967_296_u64 }), "limit"),
+        (json!({ "offset": 0, "limit": 501 }), "limit"),
+    ];
+    for (body, field) in cases {
+        let (s, _, v) = f
+            .call(
+                "POST",
+                &format!("/{wb}/tabs/t1/window"),
+                &f.owner_tok,
+                Some(body.clone()),
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}: {v}");
+        assert_eq!(v["code"], json!("invalid_input"), "{body}: {v}");
+        assert_eq!(v["details"]["field"], json!(field), "{body}: {v}");
+    }
+    assert!(f.engine.window_calls().is_empty());
+    assert!(f.engine.boundary_calls().is_empty());
 }

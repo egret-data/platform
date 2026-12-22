@@ -151,6 +151,12 @@ pub trait Connector: Send + Sync {
         ))
     }
 
+    /// Fraction 0..=1 of `query_id`'s work done, when the engine reports it.
+    /// Default: no stats.
+    async fn query_progress(&self, _query_id: &str) -> Result<Option<f32>, EngineError> {
+        Ok(None)
+    }
+
     /// Ask the engine to cancel `query_id`. Default: unsupported.
     async fn cancel_query(&self, _query_id: &str) -> Result<(), EngineError> {
         Err(EngineError::Engine(

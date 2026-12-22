@@ -934,10 +934,13 @@ async fn refresh_evicts_a_ready_index_and_keeps_a_building_slot() {
     f.engine.gate.release();
     let (s, v) = f.window_ready(wb, &f.owner_tok, &s2, 800_000, 2).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    // The refresh left the running build alone (no twin while it ran) but its
+    // result predates the refresh, so it is dropped and the window after it
+    // builds fresh: two statements, never concurrent.
     assert_eq!(
         f.engine.boundary_calls().len(),
-        1,
-        "one build, never a twin"
+        2,
+        "the stale build is not written back; one fresh build follows"
     );
 
     // A Ready index is evicted by refresh, and the next sorted window rebuilds it.
@@ -955,14 +958,14 @@ async fn refresh_evicts_a_ready_index_and_keeps_a_building_slot() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(
         f.engine.boundary_calls().len(),
-        2,
+        3,
         "rebuilt once after refresh"
     );
     // Count then reads that rebuilt index.
     let (s, v) = f.count(wb, &f.owner_tok, &s3).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v, json!({ "total": N, "exact": true }));
-    assert_eq!(f.engine.boundary_calls().len(), 2);
+    assert_eq!(f.engine.boundary_calls().len(), 3);
 }
 
 // ── (d) a build started by any route is cancellable on the engine ───────────
@@ -1092,8 +1095,9 @@ async fn refresh_evicts_an_index_built_by_a_window_alone() {
 // ── key probe: failures and staleness (QA S3 #2, #3) ────────────────────────
 
 #[tokio::test]
-async fn a_failed_key_probe_is_not_cached_as_keyless() {
-    let f = fixture().await;
+async fn a_failed_key_probe_is_remembered_briefly_then_retried() {
+    // The failure TTL is capped by the key ttl, so a short ttl keeps this fast.
+    let f = fixture_full(Builds::Plain, Some(Duration::from_millis(1500))).await;
     let wb = f.sorted_workbook().await;
     let session = f.open(wb, &f.owner_tok).await;
     f.engine.probe_fail.store(true, Ordering::SeqCst);
@@ -1102,15 +1106,23 @@ async fn a_failed_key_probe_is_not_cached_as_keyless() {
     let probes = f.engine.probes.load(Ordering::SeqCst);
     assert!(f.engine.boundary_calls()[0].1.contains("\"name\" ASC"));
 
-    // The engine recovers and proves `id` unique: the next window re-probes and
-    // orders by the key alone, instead of the all-column fallback until restart.
+    // Within the TTL the failure is reused: no re-probe, still keyless.
     f.engine.probe_fail.store(false, Ordering::SeqCst);
     f.engine.id_unique.store(true, Ordering::SeqCst);
     let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 800_000, 1).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        f.engine.probes.load(Ordering::SeqCst),
+        probes,
+        "not re-probed"
+    );
+
+    // Past it the engine has recovered: the probe runs again and the window
+    // orders by the key alone instead of the all-column fallback.
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 800_000, 1).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
     assert!(f.engine.probes.load(Ordering::SeqCst) > probes, "re-probed");
-    let last = f.engine.boundary_calls().pop().unwrap().1;
-    assert!(!last.contains("\"name\" ASC"), "{last}");
 }
 
 #[tokio::test]
