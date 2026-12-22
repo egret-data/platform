@@ -50,7 +50,7 @@ export default function Sheets() {
   const canManage = can("sheet:manage");
   // Same rule as the workbook top bar and F3: owner or sheet:manage may trash, restore and delete.
   const { me } = useAuth();
-  const canManageItem = (w: { created_by: string }) => canManageWorkbook(w, me, canManage);
+  const canManageItem = useCallback((w: { created_by: string }) => canManageWorkbook(w, me, canManage), [me, canManage]);
   const [searchParams, setSearchParams] = useSearchParams();
   const linked = useMemo(() => initialFromParams(searchParams), [searchParams]);
 
