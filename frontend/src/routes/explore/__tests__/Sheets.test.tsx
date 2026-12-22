@@ -14,6 +14,8 @@ const h = vi.hoisted(() => ({
   userId: "u-me",
   calls: [] as { method: string; path: string; body?: unknown }[],
   reply: (_path: string, _init?: RequestInit): unknown => undefined,
+  /** Send the trash list as the test wrote it, without the server's own filter (owner or sheet:manage). */
+  rawTrash: false,
 }));
 vi.mock("@/hooks/useWorkspaceFeatures", () => ({
   useWorkspacePermission: () => (p: string | readonly string[] | undefined) =>
@@ -27,9 +29,16 @@ vi.mock("@/api/client", async (orig) => ({
     h.calls.push({ method: init?.method ?? "GET", path, body });
     const r = h.reply(path, init);
     if (r instanceof Error) throw r;
-    return r;
+    return h.rawTrash ? r : serverTrashFilter(path, init, r);
   }),
 }));
+
+/** Like the server: GET ?trash=true lists only workbooks the caller created or has sheet:manage on. */
+function serverTrashFilter(path: string, init: RequestInit | undefined, reply: unknown): unknown {
+  if ((init?.method ?? "GET") !== "GET" || !path.includes("trash=true") || h.perms.has("sheet:manage")) return reply;
+  const items = (reply as { items?: { created_by: string }[] } | undefined)?.items;
+  return items === undefined ? reply : { ...(reply as object), items: items.filter((w) => w.created_by === h.userId) };
+}
 
 const LIVE = [workbook(), workbook({ id: "w2", name: "Churn cohort" })];
 const TRASHED = [workbook({ id: "w9", name: "Old export", deleted_at: "2026-12-21T10:00:00Z" })];
@@ -73,6 +82,7 @@ const posts = () => h.calls.filter((c) => c.method === "POST");
 beforeEach(() => {
   h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
   h.userId = "u-me";
+  h.rawTrash = false;
   h.calls = [];
   h.reply = defaultReply;
 });
@@ -333,13 +343,14 @@ describe("Trash view actions (Restore, Delete permanently: owner or sheet:manage
     return items;
   }
 
-  it("an editor without sheet:manage sees only their own trashed workbook in the Trash, with both actions", async () => {
+  it("the Trash lists exactly what the server returns, each with both actions: the server already filters it, the page does not filter again", async () => {
+    // The server lists only workbooks the caller created or has sheet:manage on; whatever it sends is the caller's to act on.
     h.perms = new Set(["sheet:read", "sheet:write"]);
+    h.rawTrash = true;
     await openTrash();
+    expect(screen.getAllByRole("row")).toHaveLength(3); // header + Mine + Theirs
     expect(await trashActionsFor("Mine")).toEqual(["Restore", "Delete permanently"]);
-    // Someone else's trashed workbook is not listed at all, not listed without actions.
-    expect(screen.queryByText("Theirs")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("row")).toHaveLength(2); // header + Mine
+    expect(await trashActionsFor("Theirs")).toEqual(["Restore", "Delete permanently"]);
   });
 
   it("gives an editor no Trash button when it only holds other people's workbooks", async () => {
