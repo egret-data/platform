@@ -1,9 +1,9 @@
 //! HTTP routes for Egret Sheets (`/api/v1/ws/{ws}/sheets…`).
 //!
 //! Task B3 implements workbook CRUD, versions, trash and audit; B4 open, refresh
-//! and the first-screen window. Count, summary, edge and window-build cancel stay
-//! `501 not_implemented` until B5/B6, as do windows past the first screen or over
-//! a sorted/filtered tab (B5).
+//! and the first-screen window; B6 count, summary, edge and the index eviction on
+//! refresh. Window-build cancel stays `501 not_implemented` until B5, as do windows
+//! past the first screen or over a sorted/filtered tab.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -22,10 +22,17 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::dto::*;
+use crate::index::{
+    ensure_boundary_index, BoundaryIndex, BoundaryIndexCache, BuildOutcome, CacheStatus,
+    IndexScope, BOUNDARY_STEP, BUILD_BUDGET,
+};
+use crate::resolved::TabQueryError;
 use crate::session::{SessionClaims, SessionError, SessionSigner};
 use crate::source::{self, ResolvedSource, SourceError};
+use crate::tab::{ViewerBoundaryFetcher, ViewerExec};
 use crate::window::{self, FIRST_SCREEN_ROWS};
 use crate::{audit, doc, store};
+use crate::{count, edge, seek, summary, tab};
 use egret_query_api::{Limits, QueryExecPort};
 use std::collections::BTreeMap;
 
@@ -46,6 +53,8 @@ pub struct SheetsApiState {
     pub exec: Arc<dyn QueryExecPort>,
     /// Signs and checks open/window session tokens (key derived from `security.secret_key`).
     pub signer: SessionSigner,
+    /// Per-viewer boundary indexes (spec S1-5); refresh evicts the viewer's.
+    pub index_cache: Arc<BoundaryIndexCache>,
 }
 
 impl Default for SheetsApiState {
@@ -65,6 +74,7 @@ impl Default for SheetsApiState {
             audit,
             exec: Arc::new(NoEngine),
             signer: SessionSigner::from_key(rand_key()),
+            index_cache: Arc::new(BoundaryIndexCache::new()),
             db,
         }
     }
@@ -1189,8 +1199,25 @@ async fn cancel_window_build(WsContext(_ctx): WsContext) -> SheetsResult<StatusC
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
-async fn count_rows(WsContext(_ctx): WsContext) -> SheetsResult<Json<CountResponse>> {
-    Err(not_implemented())
+async fn count_rows(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Json<CountResponse>> {
+    let req: CountRequest = parse_body(body)?;
+    let tc = tab_context(&st, &ctx, id, &tab_key, req.session.as_deref()).await?;
+    // A built boundary index already holds the exact filtered total.
+    if let CacheStatus::Ready(index) = st.index_cache.status(&tc.cache_key) {
+        return Ok(Json(CountResponse {
+            total: index.total,
+            exact: true,
+        }));
+    }
+    count::count(&tc.plan.resolved, &tc.exec)
+        .await
+        .map(Json)
+        .map_err(|e| tab_error(e, &tc.src))
 }
 
 #[utoipa::path(
@@ -1215,8 +1242,40 @@ async fn count_rows(WsContext(_ctx): WsContext) -> SheetsResult<Json<CountRespon
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
-async fn summarize_column(WsContext(_ctx): WsContext) -> SheetsResult<Json<SummaryResponse>> {
-    Err(not_implemented())
+async fn summarize_column(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Response> {
+    let req: SummaryRequest = parse_body(body)?;
+    let tc = tab_context(&st, &ctx, id, &tab_key, req.session.as_deref()).await?;
+    // Fail fast on a bad column before any index build.
+    tc.plan.resolved.column_type("column", &req.column)?;
+    if let SummaryRows::Range(range) = &req.rows {
+        if range.to < range.from {
+            return Err(
+                ValidationError::new("rows", "rows.to must not be less than rows.from").into(),
+            );
+        }
+    }
+    let index = match &req.rows {
+        SummaryRows::All(_) => None,
+        SummaryRows::Range(_) => match ensure_index(&st, &tc).await? {
+            Ok(index) => Some(index),
+            Err(progress) => return Ok(building(progress)),
+        },
+    };
+    summary::summary(
+        &tc.plan.resolved,
+        &tc.exec,
+        &req.column,
+        &req.rows,
+        index.as_deref(),
+    )
+    .await
+    .map(|r| Json(r).into_response())
+    .map_err(|e| tab_error(e, &tc.src))
 }
 
 #[utoipa::path(
@@ -1241,8 +1300,31 @@ async fn summarize_column(WsContext(_ctx): WsContext) -> SheetsResult<Json<Summa
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
-async fn find_edge(WsContext(_ctx): WsContext) -> SheetsResult<Json<EdgeResponse>> {
-    Err(not_implemented())
+async fn find_edge(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Response> {
+    let req: EdgeRequest = parse_body(body)?;
+    let tc = tab_context(&st, &ctx, id, &tab_key, req.session.as_deref()).await?;
+    tc.plan.resolved.column_type("column", &req.column)?;
+    let index = match ensure_index(&st, &tc).await? {
+        Ok(index) => index,
+        Err(progress) => return Ok(building(progress)),
+    };
+    edge::edge(
+        &tc.plan.resolved,
+        &tc.exec,
+        &index,
+        &req.column,
+        req.from_row,
+        req.dir,
+        edge::EdgeLimits::default(),
+    )
+    .await
+    .map(|r| Json(r).into_response())
+    .map_err(|e| tab_error(e, &tc.src))
 }
 
 #[utoipa::path(
@@ -1269,9 +1351,145 @@ async fn refresh_tab(
     WsContext(ctx): WsContext,
     Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
 ) -> SheetsResult<Json<OpenTabResponse>> {
-    open_or_refresh(&st, &ctx, id, &tab, audit::REFRESH)
+    let opened = open_or_refresh(&st, &ctx, id, &tab, audit::REFRESH).await?;
+    // The old session's indexes (any pin, sort, filter) are this viewer's only.
+    st.index_cache.evict_scope(&IndexScope {
+        workbook_id: id,
+        tab,
+        viewer: ctx.principal.user_id.0,
+    });
+    Ok(Json(opened))
+}
+
+// ── count / summary / edge plumbing (B6) ────────────────────────────────────
+
+/// Seconds a client waits before polling a building index again.
+const BUILDING_RETRY_AFTER_SECS: &str = "2";
+/// A boundary index build gets as long as a sorted window may take (S1-6).
+const BOUNDARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// One tab of one session, resolved for the caller.
+struct TabContext {
+    src: ResolvedSource,
+    plan: tab::TabPlan,
+    exec: ViewerExec,
+    index_key: crate::index::BoundaryIndexKey,
+    cache_key: String,
+}
+
+fn parse_body<T: serde::de::DeserializeOwned>(
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<T> {
+    let raw = read_json(body)?;
+    serde_json::from_value(raw).map_err(|e| ValidationError::new("body", e.to_string()).into())
+}
+
+/// Resolve the session (or, without one, the live current version) into the
+/// tab's pinned source, column types, sort keys and bound filters.
+async fn tab_context(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    tab_key: &str,
+    session: Option<&str>,
+) -> SheetsResult<TabContext> {
+    let wb = readable_workbook(st, ctx, id).await?;
+    let viewer = ctx.principal.user_id.0;
+    let (doc, pins) = match session {
+        Some(token) => {
+            let claims = st
+                .signer
+                .validate(token, wb.id, tab_key, viewer, chrono::Utc::now())
+                .map_err(session_error)?;
+            let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
+                .await?
+                .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
+            (doc, claims.snaps)
+        }
+        None => (wb.doc.clone(), BTreeMap::new()),
+    };
+    let tab = find_tab(&doc, tab_key)?.clone();
+    let src = source::resolve(&st.db, &*st.pdp, ctx, &tab.source)
         .await
-        .map(Json)
+        .map_err(source_error)?;
+    let columns = describe(st, ctx, &src, &pins).await?;
+    let source_sql = src.from_clause(&pins);
+    let plan = tab::plan_tab(&tab, source_sql.clone(), &columns)?;
+    let index_key = tab::index_key(wb.id, &tab, viewer, &source_sql, &pins, chrono::Utc::now());
+    let cache_key = index_key.cache_key();
+    let exec = ViewerExec {
+        exec: st.exec.clone(),
+        ws: ctx.workspace_id.0,
+        database_id: src.database_id,
+        viewer: ctx.principal.user_id,
+    };
+    Ok(TabContext {
+        src,
+        plan,
+        exec,
+        index_key,
+        cache_key,
+    })
+}
+
+/// The viewer's boundary index, or `Err(progress)` while it is still building
+/// past the budget (the caller answers `202`).
+async fn ensure_index(
+    st: &SheetsApiState,
+    tc: &TabContext,
+) -> SheetsResult<Result<Arc<BoundaryIndex>, f32>> {
+    let resolved = &tc.plan.resolved;
+    let sql = seek::boundary_index_sql(
+        &resolved.source_sql,
+        &resolved.keys,
+        BOUNDARY_STEP,
+        resolved.filter_sql(),
+    )
+    .map_err(|e| Error::Internal(anyhow::anyhow!("boundary index sql: {e}")))?;
+    st.index_cache.tag(&tc.cache_key, tc.index_key.scope());
+    let fetcher = Arc::new(ViewerBoundaryFetcher {
+        exec: tc.exec.clone(),
+        key_types: tc.plan.key_types.clone(),
+        step: BOUNDARY_STEP,
+        timeout: BOUNDARY_TIMEOUT,
+    });
+    match ensure_boundary_index(
+        st.index_cache.clone(),
+        fetcher,
+        tc.cache_key.clone(),
+        sql,
+        resolved.filters.params.clone(),
+        BUILD_BUDGET,
+    )
+    .await
+    {
+        Ok(BuildOutcome::Ready(index)) => Ok(Ok(index)),
+        Ok(BuildOutcome::Building { progress }) => Ok(Err(progress)),
+        Err(message) => Err(Error::Internal(anyhow::anyhow!("{message}")).into()),
+    }
+}
+
+/// `202 { building: true, progress }` with `Retry-After` (decision S1-6).
+fn building(progress: f32) -> Response {
+    (
+        StatusCode::ACCEPTED,
+        [(axum::http::header::RETRY_AFTER, BUILDING_RETRY_AFTER_SECS)],
+        Json(WindowBuilding {
+            building: true,
+            progress,
+        }),
+    )
+        .into_response()
+}
+
+/// Map a count/summary/edge failure. `IndexRequired` cannot happen here (the
+/// routes ensure the index first) and is a server fault if it ever does.
+fn tab_error(e: TabQueryError, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+    match e {
+        TabQueryError::Invalid(v) => v.into(),
+        TabQueryError::Engine(e) => engine_error(e, src),
+        other => Error::Internal(anyhow::anyhow!("{other}")).into(),
+    }
 }
 
 const WINDOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);

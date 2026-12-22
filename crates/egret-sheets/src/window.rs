@@ -41,7 +41,7 @@ pub fn first_window_sql(
     sql
 }
 
-fn base_type(engine_type: &str) -> String {
+pub(crate) fn base_type(engine_type: &str) -> String {
     let t = engine_type.trim().to_ascii_lowercase();
     match t.find('(') {
         Some(i) => {

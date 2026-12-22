@@ -109,6 +109,24 @@ impl BoundaryIndexKey {
         let canonical = serde_json::to_vec(self).expect("boundary index key serialises");
         hex::encode(Sha256::digest(canonical))
     }
+
+    /// The workbook, tab and viewer this index belongs to (refresh evicts by it).
+    pub fn scope(&self) -> IndexScope {
+        IndexScope {
+            workbook_id: self.workbook_id,
+            tab: self.tab.clone(),
+            viewer: self.viewer,
+        }
+    }
+}
+
+/// One viewer's view of one tab: every cached index for it, whatever the
+/// source pin, sort, filters or policy bucket, is dropped on refresh.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct IndexScope {
+    pub workbook_id: Uuid,
+    pub tab: String,
+    pub viewer: Uuid,
 }
 
 /// One built boundary index: the sort-key values every [`BOUNDARY_STEP`] rows
@@ -179,6 +197,9 @@ enum Slot {
 /// In-memory boundary-index cache, keyed by [`BoundaryIndexKey::cache_key`].
 pub struct BoundaryIndexCache {
     inner: Mutex<HashMap<String, Slot>>,
+    /// Cache key → owner scope, for [`BoundaryIndexCache::evict_scope`]. Always
+    /// locked after `inner`.
+    scopes: Mutex<HashMap<String, IndexScope>>,
     limits: CacheLimits,
     next_seq: AtomicU64,
 }
@@ -204,6 +225,7 @@ impl BoundaryIndexCache {
     pub fn with_limits(limits: CacheLimits) -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
+            scopes: Mutex::new(HashMap::new()),
             limits,
             next_seq: AtomicU64::new(0),
         }
@@ -236,12 +258,41 @@ impl BoundaryIndexCache {
         }
     }
 
-    /// Drop a cached entry (e.g. on refresh).
+    /// Drop a cached entry. A build still running for it is discarded when it
+    /// completes, so it cannot bring the evicted index back.
     pub fn evict(&self, cache_key: &str) {
-        self.inner
+        let mut map = self.inner.lock().expect("boundary index cache poisoned");
+        map.remove(cache_key);
+        self.scopes
             .lock()
-            .expect("boundary index cache poisoned")
+            .expect("boundary index scopes poisoned")
             .remove(cache_key);
+    }
+
+    /// Record which workbook, tab and viewer `cache_key` belongs to.
+    pub fn tag(&self, cache_key: &str, scope: IndexScope) {
+        let _map = self.inner.lock().expect("boundary index cache poisoned");
+        self.scopes
+            .lock()
+            .expect("boundary index scopes poisoned")
+            .insert(cache_key.to_string(), scope);
+    }
+
+    /// Drop every entry tagged with `scope` (refresh: the viewer's indexes for
+    /// that tab). Returns how many entries were dropped.
+    pub fn evict_scope(&self, scope: &IndexScope) -> usize {
+        let mut map = self.inner.lock().expect("boundary index cache poisoned");
+        let mut scopes = self.scopes.lock().expect("boundary index scopes poisoned");
+        let keys: Vec<String> = scopes
+            .iter()
+            .filter(|(_, owner)| *owner == scope)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &keys {
+            scopes.remove(key);
+            map.remove(key);
+        }
+        keys.len()
     }
 
     fn next_seq(&self) -> u64 {
@@ -267,8 +318,17 @@ impl BoundaryIndexCache {
         decision
     }
 
-    fn complete(&self, cache_key: &str, result: Result<BoundaryIndex, String>) {
+    fn complete(
+        &self,
+        cache_key: &str,
+        build: &Arc<AtomicU8>,
+        result: Result<BoundaryIndex, String>,
+    ) {
         let mut map = self.inner.lock().expect("boundary index cache poisoned");
+        // Evicted (refresh) or replaced while building: drop the result.
+        if !matches!(map.get(cache_key), Some(Slot::Building(p)) if Arc::ptr_eq(p, build)) {
+            return;
+        }
         let slot = match result {
             Ok(index) => Slot::Ready {
                 index: Arc::new(index),
@@ -299,6 +359,10 @@ impl BoundaryIndexCache {
             match victim {
                 Some(key) => {
                     map.remove(&key);
+                    self.scopes
+                        .lock()
+                        .expect("boundary index scopes poisoned")
+                        .remove(&key);
                 }
                 None => break,
             }
@@ -328,6 +392,7 @@ pub async fn ensure_boundary_index(
             let cache = Arc::clone(&cache);
             let key = cache_key.clone();
             let build_progress = Arc::clone(&progress);
+            let slot = Arc::clone(&progress);
             tokio::spawn(async move {
                 let deadline = cache.limits.build_deadline;
                 let mut build = tokio::spawn(async move {
@@ -343,7 +408,7 @@ pub async fn ensure_boundary_index(
                         Err("boundary index build timed out".to_string())
                     }
                 };
-                cache.complete(&key, result);
+                cache.complete(&key, &slot, result);
             });
             progress
         }
@@ -765,6 +830,93 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         assert!(cache.status("k").is_ready());
+    }
+
+    fn scope(viewer: u128, tab: &str) -> IndexScope {
+        IndexScope {
+            workbook_id: Uuid::from_u128(1),
+            tab: tab.to_string(),
+            viewer: Uuid::from_u128(viewer),
+        }
+    }
+
+    async fn build_ready(cache: &Arc<BoundaryIndexCache>, key: &str, owner: IndexScope) {
+        cache.tag(key, owner);
+        let outcome = ensure_boundary_index(
+            cache.clone(),
+            Arc::new(FastFetcher),
+            key.to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            BUILD_BUDGET,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, BuildOutcome::Ready(_)));
+    }
+
+    #[test]
+    fn key_scope_is_workbook_tab_and_viewer() {
+        let key = base_key();
+        assert_eq!(
+            key.scope(),
+            IndexScope {
+                workbook_id: key.workbook_id,
+                tab: key.tab.clone(),
+                viewer: key.viewer,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn evict_scope_drops_only_that_viewers_tab() {
+        let cache = Arc::new(BoundaryIndexCache::new());
+        // Two pins of the same tab for viewer 2, one other viewer, one other tab.
+        build_ready(&cache, "a1", scope(2, "t1")).await;
+        build_ready(&cache, "a2", scope(2, "t1")).await;
+        build_ready(&cache, "b", scope(3, "t1")).await;
+        build_ready(&cache, "c", scope(2, "t2")).await;
+        assert_eq!(cache.evict_scope(&scope(2, "t1")), 2);
+        assert_eq!(cache.status("a1"), CacheStatus::Missing);
+        assert_eq!(cache.status("a2"), CacheStatus::Missing);
+        assert!(
+            cache.status("b").is_ready(),
+            "another viewer keeps its index"
+        );
+        assert!(cache.status("c").is_ready(), "another tab keeps its index");
+        assert_eq!(cache.evict_scope(&scope(2, "t1")), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_build_evicted_while_running_does_not_come_back() {
+        let cache = Arc::new(BoundaryIndexCache::new());
+        let fetcher = Arc::new(SlowFetcher::new());
+        cache.tag("k", scope(2, "t1"));
+        let outcome = ensure_boundary_index(
+            cache.clone(),
+            fetcher.clone(),
+            "k".to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            BUILD_BUDGET,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, BuildOutcome::Building { .. }));
+        assert_eq!(cache.evict_scope(&scope(2, "t1")), 1);
+        fetcher.release.notify_one();
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(cache.status("k"), CacheStatus::Missing);
+    }
+
+    #[test]
+    fn evict_also_forgets_the_scope_tag() {
+        let cache = BoundaryIndexCache::new();
+        cache.tag("k", scope(2, "t1"));
+        cache.evict("k");
+        assert_eq!(cache.evict_scope(&scope(2, "t1")), 0);
     }
 
     #[tokio::test(start_paused = true)]

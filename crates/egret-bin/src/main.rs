@@ -3983,6 +3983,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         exec: query_port.clone(),
         // Session tokens: a key derived (domain-labelled) from security.secret_key.
         signer: egret_sheets::session::SessionSigner::new(config.security.secret_key.as_bytes()),
+        // Per-viewer boundary indexes, in memory for this process.
+        index_cache: std::sync::Arc::new(egret_sheets::index::BoundaryIndexCache::new()),
     });
 
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.

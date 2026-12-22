@@ -300,6 +300,7 @@ async fn fixture() -> Fixture {
         audit: sink,
         exec: engine.clone(),
         signer: signer.clone(),
+        index_cache: Arc::new(egret_sheets::index::BoundaryIndexCache::new()),
     };
     Fixture {
         owner_tok: token_for(&sessions, owner).await,

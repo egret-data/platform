@@ -29,6 +29,7 @@ pub mod session;
 pub mod source;
 pub mod store;
 pub mod summary;
+pub mod tab;
 pub mod window;
 
 pub use dto::*;
