@@ -148,7 +148,10 @@ mod tests {
         assert_eq!(profile_masks(&masked(None)), None);
         assert_eq!(profile_masks(&masked(Some("MASK_NONE"))), Some(false));
         assert_eq!(profile_masks(&masked(Some("MASK_HASH"))), Some(true));
-        assert_eq!(profile_masks(&ranger(WireMaskDecision::NoMask)), Some(false));
+        assert_eq!(
+            profile_masks(&ranger(WireMaskDecision::NoMask)),
+            Some(false)
+        );
     }
 
     /// Two profiles that disagree cannot be one flag.
@@ -169,7 +172,10 @@ mod tests {
         assert_eq!(profile_masks(&opa(Some("'***'"))), Some(true));
         assert_eq!(profile_masks(&opa(None)), Some(false));
         assert_eq!(profile_masks(&profile(WireMechanism::Opa)), None);
-        assert_eq!(agreed(&[opa(Some("x")), masked(Some("MASK_HASH"))]), Some(true));
+        assert_eq!(
+            agreed(&[opa(Some("x")), masked(Some("MASK_HASH"))]),
+            Some(true)
+        );
         assert_eq!(agreed(&[opa(None), masked(Some("MASK_HASH"))]), None);
     }
 }
