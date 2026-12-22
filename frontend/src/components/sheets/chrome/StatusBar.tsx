@@ -105,8 +105,19 @@ export function StatusBar({ selection, rowCount, summarize, onGoToRow }: StatusB
       <span className="whitespace-nowrap text-muted-foreground tabular-nums">
         {rowCount === null ? "Counting rows…" : `${rowCount.toLocaleString("en-US")} rows`}
       </span>
-      <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onGoToRow}>
-        <CornerDownRight aria-hidden className="mr-1 h-3.5 w-3.5" /> Go to row
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        aria-label="Go to row"
+        aria-keyshortcuts="Control+G"
+        className="h-6 gap-1 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+        onClick={onGoToRow}
+      >
+        <CornerDownRight aria-hidden className="h-3.5 w-3.5" /> Go to row
+        <kbd aria-hidden className="ml-1 rounded border bg-background px-1 font-sans text-xs leading-4 text-muted-foreground">
+          Ctrl+G
+        </kbd>
       </Button>
       <div role="group" aria-live="polite" aria-label="Selection summary" className="ml-auto flex min-w-0 items-center gap-3 overflow-hidden">
         {body}

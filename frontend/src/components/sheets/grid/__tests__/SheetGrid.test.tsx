@@ -150,6 +150,11 @@ describe("SheetGrid with the real Glide grid", () => {
     expect(frame.contains(document.activeElement)).toBe(true);
   });
 
+  it("unsets the page's letter-spacing for its canvas text, which dark mode would otherwise widen", () => {
+    const { container } = mount(new FakeSheetsServer());
+    expect(container.querySelector<HTMLElement>('[data-name="sheet-grid"]')!.style.letterSpacing).toBe("0px");
+  });
+
   it("draws the freeze boundary as a solid 3 px line after the gutter and the frozen columns, only when columns are frozen", async () => {
     const server = new FakeSheetsServer();
     const { unmount } = mount(server, { frozen: 0 });

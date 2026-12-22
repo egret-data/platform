@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { GoToRowDialog } from "../GoToRowDialog";
 
@@ -45,5 +46,17 @@ describe("GoToRowDialog", () => {
     const { onGo, u } = setup(null);
     await u.type(screen.getByRole("textbox", { name: "Row number" }), "42{Enter}");
     expect(onGo).toHaveBeenCalledWith(41);
+  });
+
+  it.each([["Go", "500{Enter}"], ["Escape", "{Escape}"]])("hands focus to the grid, not the page, after it closes (%s)", async (_, keys) => {
+    const onCloseFocus = vi.fn();
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return <GoToRowDialog open={open} total={1_000_000} onGo={() => {}} onOpenChange={setOpen} onCloseFocus={onCloseFocus} />;
+    }
+    render(<Harness />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Row number" }), keys);
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(onCloseFocus).toHaveBeenCalledTimes(1);
   });
 });

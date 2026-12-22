@@ -370,6 +370,9 @@ export function SheetGrid({
       ref={frameRef}
       data-name="sheet-grid"
       className="relative h-full min-h-[240px] w-full overflow-hidden bg-background"
+      // Chromium draws canvas text with the canvas element's inherited letter-spacing, and dark mode sets 0.025em on
+      // <body>: cells came out ~5% wider than the widths fitted for them. The grid's text is unspaced in both modes.
+      style={{ letterSpacing: 0 }}
       onClick={onFrameClick}
     >
       {size.width > 0 && size.height > 0 && (

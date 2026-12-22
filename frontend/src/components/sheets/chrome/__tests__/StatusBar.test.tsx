@@ -94,6 +94,15 @@ describe("StatusBar", () => {
     expect(server.summaries).toHaveLength(0);
   });
 
+  it("Go to row is named plainly and announces its Ctrl+G shortcut", async () => {
+    const { onGoToRow } = setup(null);
+    const button = screen.getByRole("button", { name: "Go to row" });
+    expect(button).toHaveAttribute("aria-keyshortcuts", "Control+G");
+    expect(button).toHaveTextContent(/Ctrl\+G/);
+    await userEvent.click(button);
+    expect(onGoToRow).toHaveBeenCalledTimes(1);
+  });
+
   it("drops a stale reply: only the latest selection's figures show", async () => {
     const server = new FakeSheetsServer();
     server.onSummary = (_call, request) =>

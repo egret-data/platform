@@ -1,6 +1,6 @@
 import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Columns3, History as HistoryIcon, Redo2, Sheet, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, Clock3, Columns3, History as HistoryIcon, Redo2, Sheet, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
@@ -292,7 +292,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const writable = canWrite && status !== "readonly";
 
   return (
-    <PageContainer>
+    // A full-height column inside <main>: the grid takes whatever the header, tabs and chips leave, so the status bar
+    // stays on screen at any window height (a fixed calc() of the viewport ran past the footer at 1440×900).
+    <PageContainer className="flex h-full min-h-0 flex-col">
       <BackLink ws={ws} />
       <div className="flex flex-wrap items-center gap-2">
         <Sheet aria-hidden className="h-5 w-5 text-primary" />
@@ -372,7 +374,12 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         onDelete={key => edit(c => ({ ...c, doc: removeTab(c.doc, key) }))}
         trailing={
           current?.asOf != null && (
-            <span className="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground tabular-nums" title={current.asOf}>
+            <span
+              data-name="data-as-of"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border bg-background px-2 py-0.5 text-xs text-muted-foreground tabular-nums"
+              title={current.asOf}
+            >
+              <Clock3 aria-hidden className="h-3 w-3" />
               Data as of {formatUtc(current.asOf)}
             </span>
           )
@@ -383,7 +390,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
-      <div className="mt-2 flex min-h-[320px] gap-0 rounded-md border" data-name="workbook-grid-area" style={{ height: "calc(100vh - 13rem)" }}>
+      <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area">
         <div ref={gridArea} className="flex min-w-0 flex-1 flex-col">
           {forbidden !== null ? (
             <div className="p-4">
@@ -434,7 +441,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                 />
               </div>
               <StatusBar selection={sheetSelection} rowCount={rowCount} summarize={summarize} onGoToRow={() => setGoToOpen(true)} />
-              <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} />
+              <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
             </>
           )}
         </div>

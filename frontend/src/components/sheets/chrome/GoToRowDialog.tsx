@@ -12,6 +12,8 @@ export interface GoToRowDialogProps {
   /** The 0-based row index to land on. */
   onGo: (row: number) => void;
   onOpenChange: (open: boolean) => void;
+  /** Where focus goes once the dialog has closed (the grid's active cell); Radix's own return is skipped. */
+  onCloseFocus?: () => void;
 }
 
 /** A 1-based row number typed with optional thousands separators; null when it is not a safe positive integer. */
@@ -23,7 +25,7 @@ export function parseRowNumber(text: string): number | null {
 }
 
 /** Go to row N (spec §2 "go to row"): the grid scrolls to it and selects its cell in the current column. */
-export function GoToRowDialog({ open, total, onGo, onOpenChange }: GoToRowDialogProps) {
+export function GoToRowDialog({ open, total, onGo, onOpenChange, onCloseFocus }: GoToRowDialogProps) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -48,7 +50,14 @@ export function GoToRowDialog({ open, total, onGo, onOpenChange }: GoToRowDialog
         onOpenChange(next);
       }}
     >
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent
+        className="sm:max-w-sm"
+        onCloseAutoFocus={event => {
+          if (onCloseFocus === undefined) return;
+          event.preventDefault();
+          onCloseFocus();
+        }}
+      >
         <form onSubmit={submit} noValidate>
           <DialogHeader>
             <DialogTitle>Go to row</DialogTitle>
