@@ -55,6 +55,11 @@ pub struct WorkbookSummary {
     pub name: String,
     pub folder_id: Option<Uuid>,
     pub created_by: Uuid,
+    /// The creator's display name (`users.name`), so a reader without
+    /// `workspace:manage_members` can show an owner. `null` when the creator
+    /// is deleted or has no name; never an email or an id.
+    #[schema(required = true)]
+    pub created_by_name: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// Current history version number (the `ETag` is the workbook `rev`, not this).

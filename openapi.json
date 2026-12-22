@@ -22391,7 +22391,7 @@
           {
             "name": "trash",
             "in": "query",
-            "description": "List the trash bin instead of live workbooks when true",
+            "description": "List the trash bin instead of live workbooks when true; the bin holds only workbooks the caller created or has `sheet:manage` on",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -119316,6 +119316,7 @@
           "id",
           "name",
           "created_by",
+          "created_by_name",
           "created_at",
           "updated_at",
           "version"
@@ -119338,6 +119339,13 @@
           "created_by": {
             "type": "string",
             "format": "uuid"
+          },
+          "created_by_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The creator's display name (`users.name`), so a reader without\n`workspace:manage_members` can show an owner. `null` when the creator\nis deleted or has no name; never an email or an id."
           },
           "created_at": {
             "type": "string",

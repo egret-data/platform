@@ -1408,3 +1408,118 @@ async fn trash_list_shows_only_workbooks_the_caller_created_or_can_manage() {
         assert_eq!(ids, vec![id.to_string().as_str()], "{who} sees it");
     }
 }
+
+#[tokio::test]
+async fn the_list_names_the_creator_for_readers_without_manage_members() {
+    let f = fixture().await;
+    let display = format!("Owner Name {}", Uuid::new_v4().simple());
+    sqlx::query("UPDATE users SET name = $2 WHERE id = $1")
+        .bind(f.owner)
+        .bind(&display)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let email: String = sqlx::query_scalar("SELECT email::text FROM users WHERE id = $1")
+        .bind(f.owner)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    let (s, wb) = create_workbook(&f, &f.owner_tok, "Named", minimal_doc()).await;
+    assert_eq!(s, StatusCode::CREATED, "{wb}");
+
+    // ws_viewer has no workspace:manage_members.
+    let (s, _, body) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets", f.slug),
+        Some(&f.viewer_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["items"][0]["created_by_name"],
+        json!(display),
+        "{body}"
+    );
+    assert!(!body.to_string().contains(&email), "never an email: {body}");
+
+    // The trash list carries it too.
+    let id = wb["id"].as_str().unwrap();
+    send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/trash", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    let (s, _, body) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets?trash=true", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["items"][0]["created_by_name"],
+        json!(display),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_or_unnamed_creator_is_a_null_name_never_an_email_or_id() {
+    let f = fixture().await;
+    let gone = seed_user(&f.db).await;
+    let unnamed = seed_user(&f.db).await;
+    let doc = doc::parse(minimal_doc()).unwrap();
+    let ws = egret_core::ids::WorkspaceId(f.ws);
+    let a = store::create(&f.db, ws, egret_core::ids::UserId(gone), "Gone", None, &doc)
+        .await
+        .unwrap();
+    let b = store::create(
+        &f.db,
+        ws,
+        egret_core::ids::UserId(unnamed),
+        "Unnamed",
+        None,
+        &doc,
+    )
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(gone)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    let (s, _, body) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets", f.slug),
+        Some(&f.viewer_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().unwrap();
+    for (id, who) in [(a.id, "deleted"), (b.id, "unnamed")] {
+        let item = items
+            .iter()
+            .find(|i| i["id"] == json!(id.to_string()))
+            .unwrap_or_else(|| panic!("{who} listed: {body}"));
+        let obj = item.as_object().unwrap();
+        assert!(
+            obj.contains_key("created_by_name"),
+            "{who}: field present: {item}"
+        );
+        assert_eq!(item["created_by_name"], Value::Null, "{who}: {item}");
+    }
+}
