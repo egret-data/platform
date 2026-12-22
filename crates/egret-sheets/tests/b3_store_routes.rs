@@ -713,7 +713,7 @@ async fn trash_restore_delete_rules_and_list_filters() {
     let list = |trash: bool| {
         let app = f.app.clone();
         let uri = format!("/v1/ws/{}/sheets?trash={trash}", f.slug);
-        let tok = f.viewer_tok.clone();
+        let tok = f.owner_tok.clone(); // the trash bin is owner/manager-only
         async move { send(&app, "GET", &uri, Some(&tok), &[], None).await }
     };
     let (status, _, body) = list(false).await;
@@ -1348,4 +1348,63 @@ async fn etag_is_rev_not_version_on_get_put_and_restore_when_they_differ() {
         "\"3\"",
         "restore ETag is not version"
     );
+}
+
+#[tokio::test]
+async fn trash_list_shows_only_workbooks_the_caller_created_or_can_manage() {
+    let f = fixture().await;
+    let secret = format!("SecretPlan-{}", Uuid::new_v4().simple());
+    let (s, wb) = create_workbook(&f, &f.owner_tok, &secret, minimal_doc()).await;
+    assert_eq!(s, StatusCode::CREATED, "{wb}");
+    let id = Uuid::parse_str(wb["id"].as_str().unwrap()).unwrap();
+    // An outsider with an object-level viewer grant takes the guest path.
+    grant_object(&f.db, id, f.outsider, "ws_viewer").await;
+    let (s, _, _) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/trash", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    let admin = seed_user(&f.db).await;
+    add_member(&f.db, f.ws, admin, "ws_admin").await;
+    let sessions = SessionService::new(
+        f.db.clone(),
+        chrono::Duration::hours(24),
+        chrono::Duration::minutes(60),
+    );
+    let admin_tok = token_for(&sessions, admin).await;
+
+    let uri = format!("/v1/ws/{}/sheets?trash=true", f.slug);
+    let owner_id = f.owner.to_string();
+    for (who, tok) in [
+        ("viewer", &f.viewer_tok),
+        ("editor", &f.editor_tok),
+        ("object-grant guest", &f.outsider_tok),
+    ] {
+        let (s, _, body) = send(&f.app, "GET", &uri, Some(tok), &[], None).await;
+        assert_eq!(s, StatusCode::OK, "{who}: {body}");
+        let raw = body.to_string();
+        assert!(!raw.contains(&secret), "{who} sees the trashed name: {raw}");
+        assert!(
+            !raw.contains(&owner_id),
+            "{who} sees the trashed created_by: {raw}"
+        );
+        assert_eq!(body["items"], json!([]), "{who}");
+    }
+    for (who, tok) in [("owner", &f.owner_tok), ("admin", &admin_tok)] {
+        let (s, _, body) = send(&f.app, "GET", &uri, Some(tok), &[], None).await;
+        assert_eq!(s, StatusCode::OK, "{who}: {body}");
+        let ids: Vec<&str> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec![id.to_string().as_str()], "{who} sees it");
+    }
 }

@@ -574,6 +574,31 @@ async fn object_allowed(
     }
 }
 
+/// The trash bin shows a workbook only to its creator or to a caller with
+/// `sheet:manage` on it: the same rule as restore and permanent delete, so a
+/// reader never learns another user's trashed names or ids.
+async fn manageable_only(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    items: Vec<WorkbookSummary>,
+) -> SheetsResult<Vec<WorkbookSummary>> {
+    let mut out = Vec::with_capacity(items.len());
+    for row in items {
+        let obj = ObjectRef {
+            kind: "sheet".into(),
+            id: row.id,
+            folder_id: row.folder_id,
+            workspace_id: ctx.workspace_id,
+        };
+        if row.created_by == ctx.principal.user_id.0
+            || object_allowed(st, ctx, PERM_MANAGE, obj).await?
+        {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
 async fn reads_workspace(st: &SheetsApiState, ctx: &WorkspaceContext) -> SheetsResult<bool> {
     match require(&*st.pdp, ctx, PERM_READ).await {
         Ok(()) => Ok(true),
@@ -620,7 +645,7 @@ async fn require_owner_or_manage(
         ("ws" = String, Path, description = "Workspace id or slug"),
         ("q" = Option<String>, Query, description = "Name search"),
         ("folder_id" = Option<Uuid>, Query, description = "Restrict to a folder"),
-        ("trash" = Option<bool>, Query, description = "List the trash bin instead of live workbooks when true"),
+        ("trash" = Option<bool>, Query, description = "List the trash bin instead of live workbooks when true; the bin holds only workbooks the caller created or has `sheet:manage` on"),
     ),
     responses(
         (status = 200, description = "Workbooks the caller can read", body = WorkbookList),
@@ -670,6 +695,11 @@ async fn list_workbooks(
             return Err(Error::Forbidden.into());
         }
         shared
+    };
+    let items = if q.trash {
+        manageable_only(&st, &ctx, items).await?
+    } else {
+        items
     };
     Ok(Json(WorkbookList { items }))
 }
