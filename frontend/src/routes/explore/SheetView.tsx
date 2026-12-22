@@ -13,6 +13,7 @@ import { selectionFromGrid } from "@/components/sheets/chrome/selection";
 import { isUnsupportedEngine, StatusBar } from "@/components/sheets/chrome/StatusBar";
 import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
 import { ColumnsPanel, FilterChips, type ColumnActions } from "@/components/sheets/ColumnsPanel";
+import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import { TabStrip } from "@/components/sheets/TabStrip";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
@@ -20,8 +21,13 @@ import { VersionHistory } from "@/components/sheets/VersionHistory";
 import { copyNotice, type CopyNotice } from "@/components/sheets/copyNotice";
 import {
   addFilter,
+  addTab,
   columnTitle,
+  duplicateTab,
   moveColumn,
+  moveTab,
+  newSheetTab,
+  newTabKey,
   patchTab,
   removeFilter,
   removeTab,
@@ -30,6 +36,8 @@ import {
   setSort,
   sortFilterKey,
   tabByKey,
+  tabKind,
+  uniqueTabName,
   viewColumns,
 } from "@/components/sheets/doc/docOps";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
@@ -214,6 +222,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const activeKey = value.doc.active_tab ?? value.doc.tabs?.[0]?.key ?? "";
   const tab = tabByKey(value.doc, activeKey);
   const savedTab = tabByKey(saved.doc, activeKey);
+  // A sheet tab has no source to open a session on; its grid comes with F3 (spec §9).
+  const sheetTab = tab !== undefined && tabKind(tab) === "sheet";
+  const [newDataTabOpen, setNewDataTabOpen] = useState(false);
   // The server reads sort and filters from the saved tab: a different key is a different session.
   const sessionKey = sortFilterKey(savedTab);
 
@@ -224,6 +235,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   );
   const [open, setOpen] = useState<OpenState>({ source, meta: null, asOf: null, error: null });
   useEffect(() => {
+    if (sheetTab) return;
     let live = true;
     source
       .open()
@@ -236,7 +248,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     return () => {
       live = false;
     };
-  }, [source]);
+  }, [source, sheetTab]);
   const loadError = failedLoad?.source === source ? failedLoad.error : null;
   const setLoadError = useCallback((error: unknown) => setFailedLoad({ source, error }), [source]);
   const current = open.source === source ? open : null;
@@ -515,6 +527,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
         onRename={(key, name) => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }))}
         onDelete={key => edit(c => ({ ...c, doc: removeTab(c.doc, key) }))}
+        onDuplicate={key => edit(c => ({ ...c, doc: duplicateTab(c.doc, key) }))}
+        onMove={(key, toIndex) => edit(c => ({ ...c, doc: moveTab(c.doc, key, toIndex) }))}
+        onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
+        onNewDataTab={() => setNewDataTabOpen(true)}
         trailing={
           current?.asOf != null && (
             <span
@@ -535,7 +551,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area">
         <div ref={gridArea} className="flex min-w-0 flex-1 flex-col">
-          {forbidden !== null ? (
+          {sheetTab ? (
+            <p className="p-4 text-sm text-muted-foreground" data-name="sheet-tab-pending">
+              This is a sheet tab. Editing its cells is not available yet.
+            </p>
+          ) : forbidden !== null ? (
             <div className="p-4">
               <SourceForbidden ws={ws} object={forbidden} />
             </div>
@@ -639,6 +659,20 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               if (menuFromGrid.current && pickChangesSession.current) refocusClaim.current = true;
               setTimeout(giveFocusToGrid, 0);
             }}
+          />
+        )}
+        {writable && (
+          <OpenSourceDialog
+            ws={ws}
+            open={newDataTabOpen}
+            onOpenChange={setNewDataTabOpen}
+            onCreated={() => undefined}
+            onPicked={(picked, name) =>
+              edit(c => ({
+                ...c,
+                doc: addTab(c.doc, { key: newTabKey(c.doc), name: uniqueTabName(name, c.doc.tabs ?? []), kind: "data", source: picked }),
+              }))
+            }
           />
         )}
         {historyOpen && (

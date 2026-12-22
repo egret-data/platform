@@ -151,3 +151,108 @@ export function removeFilter(tab: SheetTab, column: string): SheetTab {
 export function sortFilterKey(tab: SheetTab | undefined): string {
   return JSON.stringify([tab?.sort ?? [], tab?.filters ?? []]);
 }
+
+// ---- Tabs: names, kinds, add / duplicate / move (spec §4.1, §5, §7.2) ----
+
+/** TODO(B1): generated type. Spec §7.2: a tab is a data tab (reads a source) or a sheet tab (cells of its own). */
+export type TabKindName = "data" | "sheet";
+
+/**
+ * TODO(B1): generated type. A new sheet tab as the client sends it: no `source`, no `content` (the server gives it the
+ * empty-content hash on save, spec §5).
+ */
+export interface NewSheetTab {
+  key: string;
+  name: string;
+  kind: "sheet";
+}
+
+/** The longest tab name, in letters as a person sees them (spec §4.1). */
+export const MAX_TAB_NAME = 31;
+const FORBIDDEN_TAB_CHARS = /[[\]:*?/\\]/;
+
+/** Letters as a person sees them: a composed Vietnamese "ệ" and its decomposed form both count once. */
+function letters(name: string): number {
+  return [...name.normalize("NFC")].length;
+}
+
+/** Tab names are unique without regard to case (spec §4.1). */
+function sameName(a: string, b: string): boolean {
+  return a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
+}
+
+/** `"data"` unless the tab says it is a sheet tab; S1 documents have only data tabs. */
+export function tabKind(tab: { kind?: string }): TabKindName {
+  return tab.kind === "sheet" ? "sheet" : "data";
+}
+
+/**
+ * Why `name` cannot be a tab's name, in plain words, or `null` when it can. `selfKey` is the tab being renamed: it
+ * may keep its own name in another case.
+ */
+export function validateTabName(name: string, tabs: readonly { key: string; name: string }[], selfKey: string | null): string | null {
+  const trimmed = name.trim();
+  if (trimmed === "") return "Type a name for the tab.";
+  if (letters(trimmed) > MAX_TAB_NAME) return `A tab name can be at most ${MAX_TAB_NAME} characters.`;
+  if (FORBIDDEN_TAB_CHARS.test(trimmed)) return "A tab name can't contain any of these characters: [ ] : * ? / \\";
+  if (trimmed.startsWith("__")) return "A tab name can't start with two underscores (__).";
+  const other = tabs.find(t => t.key !== selfKey && sameName(t.name, trimmed));
+  if (other !== undefined) return `Another tab is already called “${other.name}”. Choose a different name.`;
+  return null;
+}
+
+/** `base` when no tab has it, else `base (2)`, `base (3)`, …, with `base` shortened so the result fits 31 letters. */
+export function uniqueTabName(base: string, tabs: readonly { name: string }[]): string {
+  const taken = (name: string) => tabs.some(t => sameName(t.name, name));
+  const fit = (text: string, room: number) => [...text.normalize("NFC")].slice(0, room).join("");
+  const trimmed = fit(base.trim(), MAX_TAB_NAME);
+  if (!taken(trimmed)) return trimmed;
+  for (let n = 2; ; n++) {
+    const suffix = ` (${n})`;
+    const name = `${fit(trimmed, MAX_TAB_NAME - suffix.length).trimEnd()}${suffix}`;
+    if (!taken(name)) return name;
+  }
+}
+
+/** A key no tab of the document uses, `[a-z0-9]{1,16}`. */
+export function newTabKey(doc: WorkbookDoc): string {
+  const used = new Set((doc.tabs ?? []).map(t => t.key));
+  for (let n = (doc.tabs?.length ?? 0) + 1; ; n++) {
+    const key = `t${n}`;
+    if (!used.has(key)) return key;
+  }
+}
+
+/** An empty sheet tab named after the first free `SheetN`. */
+export function newSheetTab(doc: WorkbookDoc): NewSheetTab {
+  const tabs = doc.tabs ?? [];
+  let n = 1;
+  while (tabs.some(t => sameName(t.name, `Sheet${n}`))) n++;
+  return { key: newTabKey(doc), name: `Sheet${n}`, kind: "sheet" };
+}
+
+/** `tab` appended to the document and made the active tab. */
+export function addTab(doc: WorkbookDoc, tab: SheetTab | NewSheetTab): WorkbookDoc {
+  // TODO(B1): generated type. The generated `SheetTab` still requires `source` and knows only `kind: "data"`.
+  return { ...doc, tabs: [...(doc.tabs ?? []), tab as SheetTab], active_tab: tab.key };
+}
+
+/** A copy of the tab right after it, under a unique name and a new key, made active. */
+export function duplicateTab(doc: WorkbookDoc, key: string): WorkbookDoc {
+  const tabs = doc.tabs ?? [];
+  const at = tabs.findIndex(t => t.key === key);
+  if (at < 0) return doc;
+  const copy: SheetTab = { ...structuredClone(tabs[at]!), key: newTabKey(doc), name: uniqueTabName(tabs[at]!.name, tabs) };
+  return { ...doc, tabs: [...tabs.slice(0, at + 1), copy, ...tabs.slice(at + 1)], active_tab: copy.key };
+}
+
+/** The tab moved to position `toIndex` (clamped); the same document when nothing moves. */
+export function moveTab(doc: WorkbookDoc, key: string, toIndex: number): WorkbookDoc {
+  const tabs = [...(doc.tabs ?? [])];
+  const from = tabs.findIndex(t => t.key === key);
+  const to = Math.max(0, Math.min(tabs.length - 1, Math.floor(toIndex)));
+  if (from < 0 || from === to) return doc;
+  const [moved] = tabs.splice(from, 1);
+  tabs.splice(to, 0, moved!);
+  return { ...doc, tabs };
+}

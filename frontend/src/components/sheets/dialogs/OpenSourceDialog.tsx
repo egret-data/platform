@@ -56,11 +56,13 @@ function SourceForm({
   ws,
   onOpenChange,
   onCreated,
+  onPicked,
   initial,
 }: {
   ws: string;
   onOpenChange: (open: boolean) => void;
   onCreated: (id: string) => void;
+  onPicked?: (source: TabSource, name: string) => void;
   initial?: OpenSourceInitial;
 }) {
   const [type, setType] = useState<SourceType>(initial?.type ?? "table");
@@ -103,6 +105,12 @@ function SourceForm({
   async function submit() {
     if (!source || !name.trim()) return;
     setForbidden(null);
+    if (onPicked) {
+      // A new data tab: the workbook's own save checks the source, so nothing is created here.
+      onOpenChange(false);
+      onPicked(source, name.trim());
+      return;
+    }
     try {
       const w = await create.mutateAsync({ name: name.trim(), source });
       onOpenChange(false);
@@ -159,7 +167,7 @@ function SourceForm({
           )}
 
           <label className={FIELD}>
-            Workbook name
+            {onPicked ? "Tab name" : "Workbook name"}
             <Input value={shownName} placeholder={type === "sql" ? "SQL query" : undefined} onChange={(e) => setTypedName(e.target.value)} />
           </label>
 
@@ -168,7 +176,7 @@ function SourceForm({
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
             <Button type="submit" disabled={!source || !name.trim() || create.isPending}>
-              {create.isPending ? "Creating…" : "Create"}
+              {onPicked ? "Add tab" : create.isPending ? "Creating…" : "Create"}
             </Button>
           </div>
         </form>
@@ -186,22 +194,27 @@ export function OpenSourceDialog({
   open,
   onOpenChange,
   onCreated,
+  onPicked,
   initial,
 }: {
   ws: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (id: string) => void;
+  /** Given: the dialog picks a source for a new data tab of an open workbook (S2 + menu) instead of creating a workbook. */
+  onPicked?: (source: TabSource, name: string) => void;
   initial?: OpenSourceInitial;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>New workbook</DialogTitle>
-          <DialogDescription>Choose the data the first tab shows. It stays read-only and follows its source.</DialogDescription>
+          <DialogTitle>{onPicked ? "New data tab" : "New workbook"}</DialogTitle>
+          <DialogDescription>
+            {onPicked ? "Choose the data the new tab shows." : "Choose the data the first tab shows."} It stays read-only and follows its source.
+          </DialogDescription>
         </DialogHeader>
-        <SourceForm ws={ws} onOpenChange={onOpenChange} onCreated={onCreated} initial={initial} />
+        <SourceForm ws={ws} onOpenChange={onOpenChange} onCreated={onCreated} onPicked={onPicked} initial={initial} />
       </DialogContent>
     </Dialog>
   );

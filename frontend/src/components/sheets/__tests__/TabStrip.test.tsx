@@ -1,15 +1,27 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { TabStrip } from "../TabStrip";
 
 const tabs = [
-  { key: "t1", name: "Orders" },
-  { key: "t2", name: "Customers" },
+  { key: "t1", name: "Orders", kind: "data" as const },
+  { key: "t2", name: "Customers", kind: "data" as const },
 ];
 
 function setup(over: Partial<React.ComponentProps<typeof TabStrip>> = {}) {
-  const props = { tabs, activeKey: "t1", writable: true, ...over, onSelect: vi.fn(), onRename: vi.fn(), onDelete: vi.fn() };
+  const props = {
+    tabs,
+    activeKey: "t1",
+    writable: true,
+    ...over,
+    onSelect: vi.fn(),
+    onRename: vi.fn(),
+    onDelete: vi.fn(),
+    onDuplicate: vi.fn(),
+    onMove: vi.fn(),
+    onNewSheetTab: vi.fn(),
+    onNewDataTab: vi.fn(),
+  };
   render(<TabStrip {...props} />);
   return { ...props, u: userEvent.setup() };
 }
@@ -114,6 +126,165 @@ describe("TabStrip", () => {
     await screen.findByRole("menu", { name: "Tab Customers" });
     await u.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("tab", { name: "Customers" })).toHaveFocus();
+  });
+
+  it("the + menu adds a sheet tab or opens the data-tab source picker", async () => {
+    const { u, onNewSheetTab, onNewDataTab } = setup();
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    const menu = await screen.findByRole("menu");
+    await u.click(within(menu).getByRole("menuitem", { name: "New sheet tab" }));
+    expect(onNewSheetTab).toHaveBeenCalledTimes(1);
+    expect(onNewDataTab).not.toHaveBeenCalled();
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(await screen.findByRole("menuitem", { name: "New data tab…" }));
+    expect(onNewDataTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("a viewer has no + button", () => {
+    setup({ writable: false });
+    expect(screen.queryByRole("button", { name: "Add tab" })).toBeNull();
+  });
+
+  it("shows the kind of each tab with an icon a screen reader can name", () => {
+    setup({ tabs: [tabs[0]!, { key: "s1", name: "Plan", kind: "sheet" }] });
+    expect(screen.getByRole("tab", { name: "Orders" })).toHaveAccessibleDescription("Data tab");
+    expect(screen.getByRole("tab", { name: "Plan" })).toHaveAccessibleDescription("Sheet tab");
+    expect(within(screen.getByRole("tab", { name: "Orders" })).getByRole("img", { name: "Data tab" })).toHaveAttribute("data-kind", "data");
+    expect(within(screen.getByRole("tab", { name: "Plan" })).getByRole("img", { name: "Sheet tab" })).toHaveAttribute("data-kind", "sheet");
+  });
+
+  describe("rename validation (spec §4.1)", () => {
+    async function rename(u: ReturnType<typeof userEvent.setup>, from: string, to: string) {
+      await u.dblClick(screen.getByRole("tab", { name: from }));
+      const field = screen.getByRole("textbox", { name: "Tab name" });
+      await u.clear(field);
+      if (to !== "") await u.type(field, to);
+      await u.keyboard("{Enter}");
+      return field;
+    }
+
+    it("refuses another tab's name in a different case, says why, and keeps the field open", async () => {
+      const { u, onRename } = setup();
+      const field = await rename(u, "Customers", "orders");
+      expect(onRename).not.toHaveBeenCalled();
+      expect(field).toHaveFocus();
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveAccessibleDescription("Another tab is already called “Orders”. Choose a different name.");
+      expect(screen.getByRole("alert")).toHaveTextContent("Another tab is already called “Orders”.");
+      // Escape gives up: the old name stays and nothing is saved.
+      await u.keyboard("{Escape}");
+      expect(onRename).not.toHaveBeenCalled();
+      expect(screen.getByRole("tab", { name: "Customers" })).toBeInTheDocument();
+    });
+
+    it("refuses 32 characters, forbidden characters, a __ prefix and a blank name", async () => {
+      const { u, onRename } = setup();
+      await rename(u, "Customers", "a".repeat(32));
+      expect(screen.getByRole("alert")).toHaveTextContent("A tab name can be at most 31 characters.");
+      await u.keyboard("{Escape}");
+      await rename(u, "Customers", "Q1/Q2");
+      expect(screen.getByRole("alert")).toHaveTextContent("can't contain any of these characters");
+      await u.keyboard("{Escape}");
+      await rename(u, "Customers", "__hidden");
+      expect(screen.getByRole("alert")).toHaveTextContent("can't start with two underscores");
+      await u.keyboard("{Escape}");
+      await rename(u, "Customers", "   ");
+      expect(screen.getByRole("alert")).toHaveTextContent("Type a name for the tab.");
+      await u.keyboard("{Escape}");
+      expect(onRename).not.toHaveBeenCalled();
+    });
+
+    it("accepts 31 characters, a Vietnamese name, and the tab's own name in another case", async () => {
+      const { u, onRename } = setup();
+      await rename(u, "Customers", "a".repeat(31));
+      expect(onRename).toHaveBeenLastCalledWith("t2", "a".repeat(31));
+      await rename(u, "Customers", "Khách hàng Đà Nẵng");
+      expect(onRename).toHaveBeenLastCalledWith("t2", "Khách hàng Đà Nẵng");
+      await rename(u, "Customers", "CUSTOMERS");
+      expect(onRename).toHaveBeenLastCalledWith("t2", "CUSTOMERS");
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("clicking away from a refused name drops it without saving", async () => {
+      const { u, onRename } = setup();
+      await u.dblClick(screen.getByRole("tab", { name: "Customers" }));
+      const field = screen.getByRole("textbox", { name: "Tab name" });
+      await u.clear(field);
+      await u.type(field, "Orders");
+      await u.click(document.body);
+      expect(onRename).not.toHaveBeenCalled();
+      expect(screen.getByRole("tab", { name: "Customers" })).toBeInTheDocument();
+    });
+  });
+
+  it("the tab menu duplicates a tab and moves it left or right", async () => {
+    const { u, onDuplicate, onMove } = setup({ tabs: [...tabs, { key: "t3", name: "Plan", kind: "sheet" }] });
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Customers" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+    expect(onDuplicate).toHaveBeenCalledWith("t2");
+
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Customers" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Move left" }));
+    expect(onMove).toHaveBeenLastCalledWith("t2", 0);
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Customers" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Move right" }));
+    expect(onMove).toHaveBeenLastCalledWith("t2", 2);
+
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+    expect(await screen.findByRole("menuitem", { name: "Move left" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("dragging a tab onto another moves it to that place", () => {
+    const { onMove } = setup({ tabs: [...tabs, { key: "t3", name: "Plan", kind: "sheet" }] });
+    const store = new Map<string, string>();
+    const dataTransfer = {
+      setData: (k: string, v: string) => store.set(k, v),
+      getData: (k: string) => store.get(k) ?? "",
+      effectAllowed: "",
+      dropEffect: "",
+      types: ["text/x-egret-tab"],
+    };
+    const orders = screen.getByRole("tab", { name: "Orders" });
+    const plan = screen.getByRole("tab", { name: "Plan" });
+    expect(orders).toHaveAttribute("draggable", "true");
+    fireEvent.dragStart(orders, { dataTransfer });
+    fireEvent.dragOver(plan, { dataTransfer });
+    fireEvent.drop(plan, { dataTransfer });
+    expect(onMove).toHaveBeenCalledWith("t1", 2);
+  });
+
+  it("a viewer cannot drag tabs", () => {
+    setup({ writable: false });
+    expect(screen.getByRole("tab", { name: "Orders" })).toHaveAttribute("draggable", "false");
+  });
+
+  it("Ctrl+PgDn/PgUp and Alt+Down/Up switch tabs and keep focus on the strip", async () => {
+    const three = [...tabs, { key: "t3", name: "Plan", kind: "sheet" as const }];
+    const { u, onSelect } = setup({ tabs: three, activeKey: "t1" });
+    screen.getByRole("tab", { name: "Orders" }).focus();
+    await u.keyboard("{Control>}{PageDown}{/Control}");
+    expect(onSelect).toHaveBeenLastCalledWith("t2");
+    expect(screen.getByRole("tab", { name: "Customers" })).toHaveFocus();
+    await u.keyboard("{Alt>}{ArrowDown}{/Alt}");
+    expect(onSelect).toHaveBeenLastCalledWith("t3");
+    expect(screen.getByRole("tab", { name: "Plan" })).toHaveFocus();
+    await u.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(onSelect).toHaveBeenLastCalledWith("t2");
+    expect(screen.getByRole("tab", { name: "Customers" })).toHaveFocus();
+    await u.keyboard("{Control>}{PageUp}{/Control}");
+    expect(onSelect).toHaveBeenLastCalledWith("t1");
+    expect(screen.getByRole("tab", { name: "Orders" })).toHaveFocus();
+    // Chrome keeps Ctrl+PgDn for its own tabs; Ctrl+Shift+PgDn is the way there, as in Google Sheets.
+    await u.keyboard("{Control>}{Shift>}{PageDown}{/Shift}{/Control}");
+    expect(onSelect).toHaveBeenLastCalledWith("t2");
+  });
+
+  it("the tab shortcuts stop at the first and the last tab", async () => {
+    const { u, onSelect } = setup({ activeKey: "t2" });
+    screen.getByRole("tab", { name: "Customers" }).focus();
+    await u.keyboard("{Alt>}{ArrowDown}{/Alt}");
+    expect(onSelect).not.toHaveBeenCalled();
     expect(screen.getByRole("tab", { name: "Customers" })).toHaveFocus();
   });
 });

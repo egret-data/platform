@@ -938,3 +938,65 @@ describe("workbook screen: copy progress and build progress", () => {
     expect(await screen.findByText("1,000 rows")).toBeInTheDocument();
   });
 });
+
+describe("workbook screen: tab strip (S2 F4)", () => {
+  it("+ New sheet tab saves a sheet tab with no content or source and opens no data session for it", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.opens).toBe(1));
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
+    const added = screen.getByRole("tab", { name: "Sheet1" });
+    expect(added).toHaveAttribute("aria-selected", "true");
+    expect(added).toHaveAccessibleDescription("Sheet tab");
+    expect(await screen.findByText("This is a sheet tab. Editing its cells is not available yet.")).toBeInTheDocument();
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const doc = lastPut().doc;
+    const sheet = doc.tabs!.find(t => t.name === "Sheet1")!;
+    expect(sheet).toEqual({ key: expect.any(String), name: "Sheet1", kind: "sheet" });
+    expect(doc.active_tab).toBe(sheet.key);
+    expect(server.opens).toBe(1);
+  });
+
+  it("+ New data tab opens the source picker; Add tab saves a data tab with that source", async () => {
+    const u = user();
+    renderScreen();
+    // The picker lists the workspace's databases, which the fake sheets server does not serve.
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
+      new URL(String(input), "http://x").pathname.endsWith("/databases")
+        ? new Response(JSON.stringify([{ id: "db1", name: "Warehouse" }]), { status: 200, headers: { "content-type": "application/json" } })
+        : inner(input, init),
+    );
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(await screen.findByRole("menuitem", { name: "New data tab…" }));
+    const dialog = await screen.findByRole("dialog", { name: "New data tab" });
+    await u.click(within(dialog).getByRole("tab", { name: "SQL" }));
+    await pick(u, "Database", "Warehouse");
+    await u.type(within(dialog).getByRole("textbox", { name: "SQL" }), "select 1");
+    const name = within(dialog).getByRole("textbox", { name: "Tab name" });
+    await u.clear(name);
+    await u.type(name, "orders");
+    await u.click(within(dialog).getByRole("button", { name: "Add tab" }));
+    // "Orders" is taken (case-insensitively), so the new tab gets a suffix.
+    expect(await screen.findByRole("tab", { name: "orders (2)" })).toHaveAttribute("aria-selected", "true");
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const tab = lastPut().doc.tabs!.find(t => t.name === "orders (2)")!;
+    expect(tab).toMatchObject({ kind: "data", source: { type: "sql", database_id: "db1", sql: "select 1" } });
+  });
+
+  it("Duplicate from the tab menu saves a copy right after the tab", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(lastPut().doc.tabs!.map(t => t.name)).toEqual(["Orders", "Orders (2)"]);
+  });
+});

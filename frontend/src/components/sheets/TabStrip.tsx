@@ -1,5 +1,5 @@
-import { Pencil, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowLeft, ArrowRight, Copy, Grid3x3, Pencil, Plus, Table2, Trash2 } from "lucide-react";
+import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import {
   AlertDialog,
@@ -11,27 +11,76 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { tabKind, validateTabName, type TabKindName } from "@/components/sheets/doc/docOps";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
+/** The drag payload type, so a drop of anything else (a file, text) is ignored. */
+const TAB_DRAG_TYPE = "text/x-egret-tab";
+
+const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Sheet tab" };
+
 interface TabStripProps {
-  tabs: readonly { key: string; name: string }[];
+  // TODO(B1): generated type. `kind` is spec §7.2's "data" | "sheet"; a tab without one is a data tab.
+  tabs: readonly { key: string; name: string; kind?: string }[];
   activeKey: string;
   writable: boolean;
   onSelect: (key: string) => void;
   onRename: (key: string, name: string) => void;
   onDelete: (key: string) => void;
+  onDuplicate: (key: string) => void;
+  /** Moves the tab to this position among all tabs. */
+  onMove: (key: string, toIndex: number) => void;
+  onNewSheetTab: () => void;
+  /** Opens the source picker; the tab is added once a source is chosen. */
+  onNewDataTab: () => void;
   /** Right-aligned content, such as the "Data as of" chip. */
   trailing?: ReactNode;
 }
 
+/** The tab kind's icon, named for screen readers, and the same words as the tab's description (`id`). */
+function KindIcon({ kind, id }: { kind: TabKindName; id: string }) {
+  const Icon = kind === "sheet" ? Grid3x3 : Table2;
+  return (
+    <>
+      <Icon role="img" aria-label={KIND_LABEL[kind]} data-kind={kind} className="mr-1.5 h-3.5 w-3.5 shrink-0" />
+      <span id={id} className="sr-only">
+        {KIND_LABEL[kind]}
+      </span>
+    </>
+  );
+}
+
 /**
- * The tab strip: click to switch, double-click or the right-click menu to rename, the menu to delete.
+ * The tab strip: click to switch, double-click or the right-click menu to rename, the menu to duplicate, move or
+ * delete, drag to reorder, + to add a sheet or data tab. Ctrl+PgDn/PgUp (also with Shift) and Alt+Down/Up switch tabs.
  * No control of its own looks like a tab.
  */
-export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDelete, trailing }: TabStripProps) {
+export function TabStrip({
+  tabs,
+  activeKey,
+  writable,
+  onSelect,
+  onRename,
+  onDelete,
+  onDuplicate,
+  onMove,
+  onNewSheetTab,
+  onNewDataTab,
+  trailing,
+}: TabStripProps) {
+  const idBase = useId();
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<{ key: string; x: number; y: number } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const strip = useRef<HTMLDivElement | null>(null);
@@ -43,8 +92,23 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
     refocus.current = null;
   }, [renaming, menuFor]);
 
+  const focusTab = (key: string) => strip.current?.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(key)}"]`)?.focus();
+
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, key: string) => {
     const at = tabs.findIndex(t => t.key === key);
+    // Next/previous tab: switches and keeps focus on the strip; stops at either end, as spreadsheets do.
+    const step =
+      (event.ctrlKey && !event.altKey && event.key === "PageDown") || (event.altKey && !event.ctrlKey && event.key === "ArrowDown") ? 1
+      : (event.ctrlKey && !event.altKey && event.key === "PageUp") || (event.altKey && !event.ctrlKey && event.key === "ArrowUp") ? -1
+      : 0;
+    if (step !== 0) {
+      event.preventDefault();
+      const next = tabs[at + step];
+      if (next === undefined) return;
+      onSelect(next.key);
+      focusTab(next.key);
+      return;
+    }
     const to =
       event.key === "ArrowRight" ? (at + 1) % tabs.length
       : event.key === "ArrowLeft" ? (at - 1 + tabs.length) % tabs.length
@@ -53,7 +117,7 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
       : null;
     if (to !== null) {
       event.preventDefault();
-      strip.current?.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(tabs[to]!.key)}"]`)?.focus();
+      focusTab(tabs[to]!.key);
     } else if (event.key === "F2" && writable) {
       event.preventDefault();
       setRenaming(key);
@@ -66,30 +130,68 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
   };
 
   const menuTab = tabs.find(t => t.key === menuFor?.key);
+  const menuIndex = tabs.findIndex(t => t.key === menuFor?.key);
+
+  const endRename = (key: string) => {
+    setRenaming(null);
+    setRenameError(null);
+    refocus.current = key;
+  };
+
+  const onDrop = (event: DragEvent<HTMLButtonElement>, key: string) => {
+    const from = event.dataTransfer.getData(TAB_DRAG_TYPE);
+    setDragging(null);
+    if (!writable || from === "" || from === key) return;
+    event.preventDefault();
+    onMove(from, tabs.findIndex(t => t.key === key));
+  };
+  const errorId = `${idBase}-rename-error`;
   const deletingTab = tabs.find(t => t.key === deleting);
 
   return (
     <div ref={strip} role="tablist" aria-label="Workbook tabs" className="mt-3 flex items-end gap-0.5 border-b">
       {tabs.map(t =>
         renaming === t.key ? (
-          <Input
-            key={t.key}
-            autoFocus
-            aria-label="Tab name"
-            defaultValue={t.name}
-            className="mb-0.5 h-7 w-40"
-            onFocus={event => event.currentTarget.select()}
-            onBlur={event => {
-              const name = event.target.value.trim();
-              setRenaming(null);
-              refocus.current = t.key;
-              if (name !== "" && name !== t.name && event.target.dataset.cancelled !== "1") onRename(t.key, name);
-            }}
-            onKeyDown={event => {
-              if (event.key === "Escape") event.currentTarget.dataset.cancelled = "1";
-              if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
-            }}
-          />
+          <span key={t.key} className="relative mb-0.5 inline-flex">
+            <Input
+              autoFocus
+              aria-label="Tab name"
+              aria-invalid={renameError !== null}
+              aria-describedby={renameError !== null ? errorId : undefined}
+              defaultValue={t.name}
+              className="h-7 w-48"
+              onFocus={event => event.currentTarget.select()}
+              onChange={() => setRenameError(null)}
+              onBlur={event => {
+                // Leaving the field saves a valid new name and drops anything else.
+                const name = event.target.value.trim();
+                const cancelled = event.target.dataset.cancelled === "1";
+                endRename(t.key);
+                if (cancelled || name === t.name || validateTabName(name, tabs, t.key) !== null) return;
+                onRename(t.key, name);
+              }}
+              onKeyDown={event => {
+                if (event.key === "Escape") {
+                  event.currentTarget.dataset.cancelled = "1";
+                  event.currentTarget.blur();
+                } else if (event.key === "Enter") {
+                  event.preventDefault();
+                  const error = validateTabName(event.currentTarget.value, tabs, t.key);
+                  if (error !== null) setRenameError(error);
+                  else event.currentTarget.blur();
+                }
+              }}
+            />
+            {renameError !== null && (
+              <span
+                id={errorId}
+                role="alert"
+                className="absolute left-0 top-full z-30 mt-1 w-72 rounded-md border border-destructive/50 bg-background px-2 py-1 text-xs text-destructive shadow-md"
+              >
+                {renameError}
+              </span>
+            )}
+          </span>
         ) : (
           <button
             key={t.key}
@@ -97,7 +199,22 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
             role="tab"
             aria-selected={t.key === activeKey}
             data-tab-key={t.key}
+            aria-label={t.name}
+            aria-describedby={`${idBase}-kind-${t.key}`}
             tabIndex={t.key === activeKey ? 0 : -1}
+            draggable={writable}
+            onDragStart={event => {
+              event.dataTransfer.setData(TAB_DRAG_TYPE, t.key);
+              event.dataTransfer.effectAllowed = "move";
+              setDragging(t.key);
+            }}
+            onDragEnd={() => setDragging(null)}
+            onDragOver={event => {
+              if (!writable || !event.dataTransfer.types.includes(TAB_DRAG_TYPE)) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "move";
+            }}
+            onDrop={event => onDrop(event, t.key)}
             onKeyDown={event => onTabKeyDown(event, t.key)}
             onClick={() => onSelect(t.key)}
             onDoubleClick={() => writable && setRenaming(t.key)}
@@ -106,13 +223,32 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
               if (writable) setMenuFor({ key: t.key, x: event.clientX, y: event.clientY });
             }}
             className={cn(
-              "-mb-px rounded-t-md border-b-2 px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "-mb-px inline-flex items-center rounded-t-md border-b-2 px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              dragging === t.key && "opacity-50",
               t.key === activeKey ? "border-primary bg-muted/60 font-medium text-foreground" : "border-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground",
             )}
           >
+            <KindIcon kind={tabKind(t)} id={`${idBase}-kind-${t.key}`} />
             {t.name}
           </button>
         ),
+      )}
+      {writable && (
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="ghost" size="sm" aria-label="Add tab" title="Add tab" className="mb-0.5 h-7 w-7 p-0">
+              <Plus aria-hidden className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuItem onSelect={onNewSheetTab}>
+              <Grid3x3 aria-hidden className="mr-2 h-4 w-4" /> New sheet tab
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={onNewDataTab}>
+              <Table2 aria-hidden className="mr-2 h-4 w-4" /> New data tab…
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
       {trailing !== undefined && <div className="mb-1 ml-auto">{trailing}</div>}
 
@@ -134,6 +270,16 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
             >
               <Pencil aria-hidden className="mr-2 h-4 w-4" /> Rename
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onDuplicate(menuTab.key)}>
+              <Copy aria-hidden className="mr-2 h-4 w-4" /> Duplicate
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={menuIndex <= 0} onSelect={() => onMove(menuTab.key, menuIndex - 1)}>
+              <ArrowLeft aria-hidden className="mr-2 h-4 w-4" /> Move left
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={menuIndex >= tabs.length - 1} onSelect={() => onMove(menuTab.key, menuIndex + 1)}>
+              <ArrowRight aria-hidden className="mr-2 h-4 w-4" /> Move right
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
             <DropdownMenuItem
               disabled={tabs.length <= 1}
               onSelect={() => {
