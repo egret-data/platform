@@ -15,7 +15,7 @@ import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
 import { ColumnsPanel, FilterChips, type ColumnActions } from "@/components/sheets/ColumnsPanel";
 import { TabStrip } from "@/components/sheets/TabStrip";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
-import { isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText } from "@/components/sheets/sheetErrors";
+import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
 import { VersionHistory } from "@/components/sheets/VersionHistory";
 import {
   addFilter,
@@ -48,6 +48,7 @@ import { cn } from "@/lib/utils";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 
 const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
+  too_large: WORKBOOK_TOO_LARGE_TEXT,
   saved: "Saved",
   dirty: "Unsaved changes",
   saving: "Saving…",
@@ -160,7 +161,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     onSaved: () => void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) }),
   });
   const { value, saved, edit } = editor;
-  useUnsavedChangesWarning(editor.status === "dirty" || editor.status === "saving" || editor.status === "offline" || editor.status === "conflict");
+  useUnsavedChangesWarning(editor.status === "dirty" || editor.status === "saving" || editor.status === "offline" || editor.status === "conflict" || editor.status === "too_large");
 
   const gridHandle = useRef<SheetGridHandle | null>(null);
   // When the menu or a dialog closes, focus goes back to the grid at once. A pick that changes the session (sort, filter) also
@@ -427,7 +428,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           onChange={event => edit(c => ({ ...c, name: event.target.value }), { coalesce: "name" })}
           className="h-9 w-72 text-base font-semibold"
         />
-        <div role="status" className={cn("text-xs", status === "offline" || status === "conflict" ? "text-destructive" : "text-muted-foreground")}>
+        <div role="status" className={cn("text-xs", status === "offline" || status === "conflict" || status === "too_large" ? "text-destructive" : "text-muted-foreground")}>
           {status === "conflict" ? (
             <span className="inline-flex items-center gap-2">
               This workbook changed elsewhere. Your edit is kept as an unsaved copy.
@@ -535,7 +536,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               {loadError !== null && refusal?.kind !== "column" && (
                 <p role="alert" className="flex items-center gap-2 border-b px-3 py-1 text-sm text-destructive">
                   {refusal?.kind === "nothing_orderable" ? NOTHING_ORDERABLE_TEXT : sheetErrorText(loadError, "Failed to load rows.")}
-                  {isWindowUnavailable(loadError) && <RetryButton onClick={retry} />}
+                  {(isWindowUnavailable(loadError) || isWindowLimit(loadError)) && <RetryButton onClick={retry} />}
                 </p>
               )}
               {edgeError !== null && (

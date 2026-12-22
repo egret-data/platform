@@ -306,3 +306,69 @@ describe("ServerWindowSource: subscription", () => {
     expect(onChange).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("ServerWindowSource: window_max_rows (KI-467)", () => {
+  it("clamps every window to a workspace window_max_rows below 500", async () => {
+    const server = new FakeSheetsServer();
+    server.windowMaxRows = 200;
+    const source = newSource(server);
+
+    await source.ensure(0, 500);
+
+    expect(server.windows.map(w => [w.offset, w.limit])).toEqual([[0, 200], [200, 200], [400, 100]]);
+    expect(source.peek(499, 0)).toEqual(server.cellAt(499, 0));
+  });
+
+  it("keeps 500-row windows when the workspace setting is the default", async () => {
+    const server = new FakeSheetsServer();
+    const source = newSource(server);
+
+    await source.ensure(0, 1000);
+
+    expect(server.windows.map(w => [w.offset, w.limit])).toEqual([[0, 500], [500, 500]]);
+  });
+
+  it("keeps 500 when the settings cannot be read, and never goes above 500 for a larger setting", async () => {
+    const down = new FakeSheetsServer();
+    down.settingsOverride = { status: 503, body: { error: "off", code: "sheets_not_enabled" } };
+    await newSource(down).ensure(0, 600);
+    expect(down.windows.map(w => w.limit)).toEqual([500, 100]);
+    vi.unstubAllGlobals();
+
+    const big = new FakeSheetsServer();
+    big.windowMaxRows = 5000;
+    big.settingsOverride = { status: 200, body: { max_tabs: 20, window_max_rows: 5000, copy_max_cells: 1 } };
+    await newSource(big).ensure(0, 600);
+    expect(big.windows.map(w => w.limit)).toEqual([500, 100]);
+  });
+
+  it("rejects a 400 on limit instead of retrying it forever", async () => {
+    const server = new FakeSheetsServer();
+    server.settingsOverride = { status: 503, body: { error: "off", code: "sheets_not_enabled" } };
+    server.windowMaxRows = 100; // the setting could not be read, so the source still asks for 500
+    const source = newSource(server);
+
+    await expect(source.ensure(0, 500)).rejects.toMatchObject({ status: 400 });
+    expect(server.windows.length).toBeLessThanOrEqual(2);
+  });
+
+  it("re-reads the setting after a 400 on limit and retries once within it", async () => {
+    const server = new FakeSheetsServer();
+    server.windowMaxRows = 100;
+    let reads = 0;
+    const handle = server.handle.bind(server);
+    server.handle = (method, url, body, headers) => {
+      if (method === "GET" && url.endsWith("/sheets/settings")) {
+        reads += 1;
+        if (reads === 1) return { status: 200, body: { max_tabs: 20, window_max_rows: 500, copy_max_cells: 1 } }; // stale
+      }
+      return handle(method, url, body, headers);
+    };
+    const source = newSource(server);
+
+    await source.ensure(0, 250);
+
+    expect(server.windows.map(w => w.limit)).toEqual([250, 100, 100, 50]);
+    expect(source.peek(249, 0)).toEqual(server.cellAt(249, 0));
+  });
+});

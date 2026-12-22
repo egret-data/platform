@@ -18,7 +18,7 @@ export interface EditorDoc {
   doc: WorkbookDoc;
 }
 
-export type SaveStatus = "saved" | "dirty" | "saving" | "offline" | "conflict" | "readonly";
+export type SaveStatus = "saved" | "dirty" | "saving" | "offline" | "too_large" | "conflict" | "readonly";
 
 /** A local edit that lost a version conflict; kept in memory so it can be previewed or reapplied. */
 export interface UnsavedCopy {
@@ -178,6 +178,9 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
         setStatusBoth("readonly");
         setRefused(true);
         writableRef.current = false;
+      } else if (error instanceof ApiError && error.status === 413) {
+        // Resending the same body cannot succeed: no retry timer; the next edit tries again.
+        setStatusBoth("too_large");
       } else if (isNetworkTrouble(error)) {
         setStatusBoth("offline");
         timer.current = setTimeout(() => void flushRef.current(), RETRY_MS);

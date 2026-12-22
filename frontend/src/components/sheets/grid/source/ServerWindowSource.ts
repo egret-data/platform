@@ -1,5 +1,5 @@
 import { ApiError } from "@/api/client";
-import { sheetsFindEdge, sheetsOpenTab, sheetsReadWindow, sheetsSummarizeColumn } from "@/api/generated/sheets/sheets";
+import { sheetsFindEdge, sheetsGetSettings, sheetsOpenTab, sheetsReadWindow, sheetsSummarizeColumn } from "@/api/generated/sheets/sheets";
 import type {
   ColumnType,
   EdgeDir,
@@ -13,7 +13,7 @@ import type {
 } from "@/api/generated/model";
 import type { Cell, CellSource } from "./CellSource.js";
 
-/** Spec §6: one window request reads at most this many rows. */
+/** Spec §6: one window request reads at most this many rows (the workspace's `window_max_rows` can only lower it). */
 export const MAX_WINDOW_ROWS = 500;
 
 /** Waited before retrying a `202 building` window that sends no `Retry-After`. */
@@ -67,11 +67,18 @@ function abortError(): Error {
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
 
 function isSessionExpired(error: unknown): boolean {
   return error instanceof ApiError && error.status === 410 && error.code === "session_expired";
+}
+
+/** A 400 `invalid_input` on `limit`: the window asked for more rows than the workspace allows. */
+function isLimitRefusal(error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.status !== 400 || error.code !== "invalid_input") return false;
+  const details = (error.body as { details?: { field?: unknown } | null } | undefined)?.details;
+  return details?.field === "limit";
 }
 
 /** `Retry-After` is either a delay in seconds or an HTTP date; never less than `MIN_RETRY_AFTER_MS`. */
@@ -149,10 +156,11 @@ export class ServerWindowSource implements CellSource {
   private readonly onOpen: ((opened: OpenTabResponse) => void) | undefined;
   private readonly cache = new Map<number, Cell[]>();
   private readonly listeners = new Set<Listener>();
-  private readonly maxRows = MAX_WINDOW_ROWS;
+  private maxRows = MAX_WINDOW_ROWS;
   private batch: PendingRequest[] = [];
   private flushScheduled = false;
   private opening: Promise<OpenTabResponse> | null = null;
+  private windowLimit: Promise<void> | null = null;
   private sessionToken: string | null = null;
   private dataAsOfValue: string | null = null;
   private total: number | null = null;
@@ -245,16 +253,32 @@ export class ServerWindowSource implements CellSource {
       else live.push(request);
     }
     if (live.length === 0) return;
-    void this.loadAll(planWindows(live, this.maxRows), live);
+    void this.loadAll(live);
   }
 
-  private async loadAll(windows: PlannedWindow[], requests: PendingRequest[]): Promise<void> {
+  /**
+   * Takes the workspace's `window_max_rows` as the window size, never above `MAX_WINDOW_ROWS`. A setting that cannot be
+   * read leaves the size as it was: the server's 400 on `limit` is then handled by `readWindow`.
+   */
+  private async readWindowLimit(): Promise<void> {
     try {
-      await this.open();
+      const response = await sheetsGetSettings(this.ws);
+      const max = response.status === 200 ? response.data.window_max_rows : null;
+      if (typeof max === "number" && Number.isInteger(max) && max >= 1) this.maxRows = Math.min(MAX_WINDOW_ROWS, max);
+    } catch {
+      // Keep the current size.
+    }
+  }
+
+  private async loadAll(requests: PendingRequest[]): Promise<void> {
+    try {
+      this.windowLimit ??= this.readWindowLimit();
+      await Promise.all([this.open(), this.windowLimit]);
     } catch (error) {
       for (const request of requests) this.settle(request, error);
       return;
     }
+    const windows = planWindows(requests, this.maxRows);
     const failures = new Map<PendingRequest, unknown>();
     for (const window of windows) {
       await this.loadWindow(window, failures);
@@ -301,12 +325,25 @@ export class ServerWindowSource implements CellSource {
   }
 
   private async readWindow(from: number, limit: number, signal: AbortSignal): Promise<void> {
-    const window = await this.call<WindowResponse>(
-      "window",
-      // The generated fetcher, not a hook: one abort signal per window request (FE-DATA-2 exception).
-      session => sheetsReadWindow(this.ws, this.workbookId, this.tab, { offset: from, limit, session }, { signal }),
-      signal,
-    );
+    let window: WindowResponse;
+    try {
+      window = await this.call<WindowResponse>(
+        "window",
+        // The generated fetcher, not a hook: one abort signal per window request (FE-DATA-2 exception).
+        session => sheetsReadWindow(this.ws, this.workbookId, this.tab, { offset: from, limit, session }, { signal }),
+        signal,
+      );
+    } catch (error) {
+      if (!isLimitRefusal(error)) throw error;
+      // The setting was out of reach or has dropped since: read it again once, then read the same rows in smaller windows.
+      await this.readWindowLimit();
+      if (this.maxRows >= limit) throw error;
+      const end = from + limit;
+      for (let next = from; next < end; next += this.maxRows) {
+        await this.readWindow(next, Math.min(this.maxRows, end - next), signal);
+      }
+      return;
+    }
     this.applyWindow(window);
   }
 

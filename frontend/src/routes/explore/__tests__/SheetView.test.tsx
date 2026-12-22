@@ -7,7 +7,7 @@ import { AuthContext } from "@/auth/useAuth";
 import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeSheetsServer, TAB, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
-import { NOTHING_ORDERABLE_TEXT, TOO_LARGE_TEXT, UNAVAILABLE_TEXT } from "@/components/sheets/sheetErrors";
+import { NOTHING_ORDERABLE_TEXT, TOO_LARGE_TEXT, UNAVAILABLE_TEXT, WINDOW_LIMIT_TEXT, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
 import SheetView from "../SheetView";
 
 const h = vi.hoisted(() => ({ perms: new Set<string>() }));
@@ -142,6 +142,20 @@ describe("workbook screen: autosave", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
     await u.click(screen.getByRole("button", { name: "Version history" }));
     expect(await screen.findByText("Unsaved copy")).toBeInTheDocument();
+  });
+
+  it("413 payload_too_large says the workbook is too large to save and does not retry", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    server.putOverride = () => ({ status: 413, body: { error: "too big", code: "payload_too_large" } });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await pastDebounce();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(WORKBOOK_TOO_LARGE_TEXT));
+    const puts = server.puts.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(server.puts).toHaveLength(puts);
   });
 
   it("retries after a network error and says Not saved: reconnecting", async () => {
@@ -745,6 +759,21 @@ describe("workbook screen: window index and sort errors", () => {
     expect(await screen.findByText(TOO_LARGE_TEXT)).toBeInTheDocument();
     expect(screen.queryByText(/internal error|503|Something went wrong/i)).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("a workspace window_max_rows of 100 still loads the rows", async () => {
+    server.windowMaxRows = 100;
+    renderScreen();
+    expect(await screen.findByText("1,000 rows")).toBeInTheDocument();
+    expect(server.windows.every(w => w.limit <= 100)).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a 400 on limit that a smaller read cannot cure says so with a Retry, not a blank grid", async () => {
+    server.onWindow = () => ({ status: 400, body: { error: "limit must be between 1 and 10", code: "invalid_input", details: { field: "limit" } } });
+    renderScreen();
+    expect(await screen.findByText(WINDOW_LIMIT_TEXT)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
   it("503 window_build_unavailable on /window offers Retry, which reads the rows again and clears the message", async () => {

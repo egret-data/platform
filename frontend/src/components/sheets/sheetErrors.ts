@@ -8,6 +8,12 @@ export const TOO_LARGE_TEXT = "This view is too large to sort or scroll deeply. 
 /** Said when the row index could not be built this time (503 `window_build_unavailable`); a Retry sits next to it. */
 export const UNAVAILABLE_TEXT = "The rows could not be prepared right now. Try again in a moment.";
 
+/** Said when a window asked for more rows than the workspace allows (400 `invalid_input` on `limit`) and a smaller read did not help; a Retry sits next to it. */
+export const WINDOW_LIMIT_TEXT = "The rows could not be read: this workspace allows smaller reads than the grid asked for. Retry to read the limit again.";
+
+/** Said when the server refuses to save the workbook because it is too big (413 `payload_too_large`). */
+export const WORKBOOK_TOO_LARGE_TEXT = "Not saved: this workbook is too large to save. Remove some content, then try again.";
+
 /** Said when the source has no column the server can order rows by (400 `invalid_input` on `sort`). */
 export const NOTHING_ORDERABLE_TEXT = "This source has no column that can be sorted, so its rows cannot be paged.";
 
@@ -21,6 +27,11 @@ export function isWindowTooLarge(error: unknown): boolean {
 
 export function isWindowUnavailable(error: unknown): boolean {
   return isCode(error, 503, "window_build_unavailable");
+}
+
+/** A 400 `invalid_input` on `limit`: the window was larger than the workspace's `window_max_rows`. */
+export function isWindowLimit(error: unknown): boolean {
+  return invalidField(error) === "limit";
 }
 
 /** The `details.field` of a 400 `invalid_input`, or `null`. */
@@ -50,6 +61,7 @@ export function sortRefusal(error: unknown, sort: readonly SortSpec[]): SortRefu
 export function sheetErrorText(error: unknown, fallback: string): string {
   if (isWindowTooLarge(error)) return TOO_LARGE_TEXT;
   if (isWindowUnavailable(error)) return UNAVAILABLE_TEXT;
+  if (isWindowLimit(error)) return WINDOW_LIMIT_TEXT;
   return errorText(error, fallback);
 }
 

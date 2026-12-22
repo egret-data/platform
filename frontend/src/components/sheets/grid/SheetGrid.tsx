@@ -86,7 +86,8 @@ interface VirtualScrollHandle {
 }
 
 function isAbort(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
+  // Not `instanceof Error`: a DOMException from another realm (jsdom, an iframe) is not one.
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
 
 /**

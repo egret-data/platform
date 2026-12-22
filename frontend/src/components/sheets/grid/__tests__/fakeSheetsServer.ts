@@ -20,6 +20,7 @@ import type {
 export const WS = "acme";
 export const WORKBOOK = "wb1";
 export const TAB = "t1";
+export const SETTINGS_URL = `/api/v1/ws/${WS}/sheets/settings`;
 export const WB_URL = `/api/v1/ws/${WS}/sheets/${WORKBOOK}`;
 export const BASE = `${WB_URL}/tabs/${TAB}`;
 
@@ -77,6 +78,10 @@ export class FakeSheetsServer {
   opens = 0;
   /** Every window body the source sent, in order. */
   windows: WindowRequest[] = [];
+  /** The workspace's `window_max_rows`: a larger `limit` is a 400 `invalid_input` on `limit`, and the settings route reports it. */
+  windowMaxRows = 500;
+  /** Answers the settings route with this reply instead of the limits; `null` keeps the default. */
+  settingsOverride: Reply | null = null;
   /** Every request the generated client made, with the signal `apiFetch` received. */
   requests: IssuedRequest[] = [];
   /** Awaited before a window reply, for the in-flight abort test. */
@@ -225,6 +230,9 @@ export class FakeSheetsServer {
       if (this.getWorkbookOverride) return this.getWorkbookOverride;
       return { status: 200, body: this.workbook, headers: this.etag() };
     }
+    if (path === SETTINGS_URL && method === "GET") {
+      return this.settingsOverride ?? { status: 200, body: { max_tabs: 20, window_max_rows: this.windowMaxRows, copy_max_cells: 100000 } };
+    }
     if (path === WB_URL && method === "PUT") {
       const input = body as { name?: string | null; doc: WorkbookDoc };
       const ifMatch = headers.get("if-match");
@@ -278,8 +286,11 @@ export class FakeSheetsServer {
       }
       const override = this.onWindow?.(this.windows.length, request) ?? null;
       if (override) return override;
-      if (!Number.isInteger(request.limit) || request.limit < 1 || request.limit > 500) {
-        return { status: 400, body: { error: "limit must be between 1 and 500", code: "invalid_input" } };
+      if (!Number.isInteger(request.limit) || request.limit < 1 || request.limit > this.windowMaxRows) {
+        return {
+          status: 400,
+          body: { error: `limit must be between 1 and ${this.windowMaxRows}`, code: "invalid_input", details: { field: "limit" } },
+        };
       }
       const offset = Math.max(0, request.offset);
       const end = Math.min(offset + request.limit, this.total ?? offset + request.limit);
