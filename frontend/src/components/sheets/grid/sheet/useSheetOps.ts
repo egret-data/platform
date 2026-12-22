@@ -27,13 +27,17 @@ export interface UseSheetOpsOptions {
   tab: string;
   /** `null` for a live view. */
   session: string | null;
-  /** The revision the tab was opened at; every reply moves it on. */
-  rev: number;
+  /** The revision the tab was opened at, `null` when unknown; every reply moves it on. */
+  rev: number | null;
   source: SheetCellSource;
   /** The workbook revision to send as `If-Match` right now, when the document editor owns it (a document save moves it too); `null`: this hook's own count. */
   currentRev?: () => number | null;
-  /** Every reply moved the workbook revision on. */
+  /** Every reply moved the workbook revision on, and so does a 409 (it reports the revision now current). */
   onRev?: (rev: number) => void;
+  /** Re-reads the workbook's revision from the server; used when none is known and before a Reload re-opens the tab. */
+  refreshRev?: () => Promise<number | null>;
+  /** Runs one workbook write at a time, shared with the document's autosave: both move the same `If-Match`. */
+  exclusive?: <T>(write: () => Promise<T>) => Promise<T>;
   /** The server asked for a re-open (`reload: true`, or the user chose Reload after a conflict). */
   onReload: () => void;
   /** The top of the mixed undo stack is a doc change: the workbook editor applies it. */
@@ -138,6 +142,15 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     queue.current = [];
     source.clearPending();
     const conflict = error instanceof ApiError && error.status === 409;
+    if (conflict) {
+      // The write that beat ours moved the workbook on: its revision is what the next op must send.
+      const current = (error.body as { details?: { current_version?: unknown } } | undefined)?.details?.current_version;
+      const rev = typeof current === "number" ? current : typeof current === "string" ? Number.parseInt(current.replace(/[^0-9]/g, ""), 10) : Number.NaN;
+      if (Number.isFinite(rev)) {
+        revRef.current = Math.max(revRef.current ?? rev, rev);
+        optionsRef.current.onRev?.(rev);
+      }
+    }
     const next: SheetOpsProblem = {
       kind: conflict ? "conflict" : "error",
       message: pasteProblemText(error instanceof ApiError ? error.code : undefined) ?? sheetOpsErrorText(error, "The change did not save."),
@@ -150,16 +163,23 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   }, []);
 
   const postOne = useCallback(async (ops: CellOp[]): Promise<ApplyOpsResponse> => {
-    const { ws, workbookId, tab, session } = optionsRef.current;
+    const { ws, workbookId, tab, session, exclusive } = optionsRef.current;
     const path = `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(workbookId)}/tabs/${encodeURIComponent(tab)}/cells`;
-    const res = await apiFetch(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "If-Match": String(optionsRef.current.currentRev?.() ?? revRef.current) },
-      body: JSON.stringify({ session, ops }),
-    });
-    const reply = (await res.json()) as ApplyOpsResponse;
-    revRef.current = reply.rev;
-    optionsRef.current.onRev?.(reply.rev);
+    const send = async (): Promise<ApplyOpsResponse> => {
+      const { currentRev, refreshRev } = optionsRef.current;
+      let rev = currentRev?.() ?? revRef.current;
+      if (rev === null && refreshRev !== undefined) rev = await refreshRev();
+      const res = await apiFetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "If-Match": String(rev) },
+        body: JSON.stringify({ session, ops }),
+      });
+      const body = (await res.json()) as ApplyOpsResponse;
+      revRef.current = body.rev;
+      optionsRef.current.onRev?.(body.rev);
+      return body;
+    };
+    const reply = await (exclusive === undefined ? send() : exclusive(send));
     return reply;
   }, []);
 
@@ -317,7 +337,10 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     problemRef.current = null;
     setProblem(null);
     if (kept.length > 0) setUnsavedCopy(kept);
-    optionsRef.current.onReload();
+    // Read the revision again first, so the ops after the re-open send the token the server holds now.
+    const { refreshRev, onReload } = optionsRef.current;
+    if (refreshRev === undefined) onReload();
+    else void refreshRev().then(onReload, onReload);
   }, []);
 
   const dismissProblem = useCallback(() => {

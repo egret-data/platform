@@ -707,8 +707,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               functions={formulaTools.functions}
               check={formulaTools.check}
               currentRev={editor.currentRev}
-              fallbackRev={editor.version}
               onRev={editor.adoptRev}
+              refreshRev={editor.refreshRev}
+              exclusive={editor.exclusive}
               onDocStep={onDocStep}
               onOps={onOps}
             />

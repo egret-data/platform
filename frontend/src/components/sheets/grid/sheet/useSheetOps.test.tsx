@@ -390,3 +390,40 @@ describe("useSheetOps: one stack for doc and cell steps", () => {
     await waitFor(() => expect(onDocStep).toHaveBeenCalledWith("redo", expect.objectContaining({ kind: "doc", after: { doc: "after" } })));
   });
 });
+
+describe("useSheetOps: the workbook revision", () => {
+  it("with no revision known, reads it from the server before the first write instead of guessing", async () => {
+    const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+    const refreshRev = vi.fn().mockResolvedValue(8);
+    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "s", rev: null, source, refreshRev, onReload: vi.fn() }));
+    act(() => void hook.result.current.submit([set(0, 0, "x")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(refreshRev).toHaveBeenCalledTimes(1);
+    expect(headerOf(0, "If-Match")).toBe("8");
+  });
+
+  it("a 409 adopts details.current_version, and the next op sends it", async () => {
+    const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+    const onRev = vi.fn();
+    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "s", rev: 5, source, onRev, onReload: vi.fn() }));
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(new ApiError(409, "changed", "version_conflict", { details: { current_version: 9 } })));
+    expect(onRev).toHaveBeenCalledWith(9);
+    act(() => hook.result.current.dismissProblem());
+    act(() => void hook.result.current.submit([set(0, 0, "b")]));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(headerOf(1, "If-Match")).toBe("9");
+  });
+
+  it("Reload re-reads the revision first and re-opens the tab after", async () => {
+    const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+    const order: string[] = [];
+    const refreshRev = vi.fn(async () => { order.push("refresh"); return 9; });
+    const onReload = vi.fn(() => { order.push("reload"); });
+    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "s", rev: 5, source, refreshRev, onReload }));
+    act(() => hook.result.current.reload());
+    await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(["refresh", "reload"]);
+  });
+});

@@ -21,8 +21,11 @@ export interface SheetTabPaneProps {
   check?: FormulaCheckFn;
   /** The workbook revision the document editor holds, and the way to tell it about a newer one (cell ops share the revision). */
   currentRev: () => number | null;
-  fallbackRev: number;
   onRev: (rev: number) => void;
+  /** Re-reads the workbook's revision (ETag) from the server. */
+  refreshRev?: () => Promise<number | null>;
+  /** The workbook editor's write turn, shared with the document autosave. */
+  exclusive?: UseSheetOpsOptions["exclusive"];
   /** The mixed undo stack's doc side: the workbook screen applies a doc step the stack hands back. */
   onDocStep?: UseSheetOpsOptions["onDocStep"];
   /** The open tab's ops (undo, redo, flush, doc steps) for the screen around it; null when the tab closes. */
@@ -74,7 +77,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, fallbackRev, onRev, onDocStep, onOps, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, refreshRev, exclusive, onDocStep, onOps, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
@@ -92,7 +95,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev() ?? fallbackRev, source, currentRev, onRev, onReload: onReopen, onDocStep });
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, refreshRev, exclusive, onReload: onReopen, onDocStep });
   const { canUndo, canRedo, undo, redo, idle, recordDocStep } = ops;
   useEffect(() => {
     onOps?.({ ...ops });

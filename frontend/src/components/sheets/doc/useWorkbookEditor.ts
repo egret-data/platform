@@ -44,6 +44,10 @@ export interface WorkbookEditor {
   currentRev: () => number | null;
   /** A cell-ops reply moved the workbook revision: the next document save must send the new one. */
   adoptRev: (rev: number) => void;
+  /** Re-reads the workbook's ETag from the server (after a conflict, or when none is known) and holds it for the next write. */
+  refreshRev: () => Promise<number | null>;
+  /** Runs one write to the workbook at a time (a document save or a cell-ops request), in the order asked, so none sends a token another is about to move. */
+  exclusive: <T>(write: () => Promise<T>) => Promise<T>;
   restoreVersion: (version: number) => Promise<void>;
   unsavedCopies: UnsavedCopy[];
   applyCopy: (id: number) => void;
@@ -112,6 +116,8 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
   const lastCoalesce = useRef<{ key: string; at: number } | null>(null);
   // The save timers call through this ref, so `flush` can re-arm itself without referring to itself.
   const flushRef = useRef<() => Promise<void>>(async () => {});
+  // The tail of the write queue: a document save and a cell-ops request both move the ETag, so they take turns.
+  const writeTail = useRef<Promise<unknown>>(Promise.resolve());
   const onSavedRef = useRef(onSaved);
   useEffect(() => {
     onSavedRef.current = onSaved;
@@ -142,6 +148,12 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     return response.headers?.get("etag") ?? conflictTagRef.current ?? `"${fresh.version}"`;
   }, [id, ws]);
 
+  const exclusive = useCallback(<T,>(write: () => Promise<T>): Promise<T> => {
+    const run = writeTail.current.then(write, write);
+    writeTail.current = run.catch(() => undefined);
+    return run;
+  }, []);
+
   const flush = useCallback(async (): Promise<void> => {
     clearTimer();
     if (!writableRef.current || inFlight.current) return;
@@ -156,11 +168,15 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     saveNowRef.current = false;
     setStatusBoth("saving");
     try {
-      const tag = etagRef.current ?? (await fetchEtag());
-      // Generated fetcher, called directly: the `If-Match` header is per request, not per hook (FE-DATA-2 exception).
-      const response = await sheetsUpdateWorkbook(ws, id, { name: sending.name, doc: sending.doc }, { headers: { "If-Match": tag } });
+      // The token is read inside the turn: a cell-ops request ahead of this one may have moved it.
+      const response = await exclusive(async () => {
+        const tag = etagRef.current ?? (await fetchEtag());
+        // Generated fetcher, called directly: the `If-Match` header is per request, not per hook (FE-DATA-2 exception).
+        const sent = await sheetsUpdateWorkbook(ws, id, { name: sending.name, doc: sending.doc }, { headers: { "If-Match": tag } });
+        etagRef.current = sent.headers?.get("etag") ?? null;
+        return sent;
+      });
       const next = response.data as Workbook;
-      etagRef.current = response.headers?.get("etag") ?? null;
       savedRef.current = sending;
       versionRef.current = next.version;
       setSaved(sending);
@@ -193,7 +209,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
         setStatusBoth("offline");
       }
     }
-  }, [clearTimer, fetchEtag, id, setStatusBoth, ws]);
+  }, [clearTimer, exclusive, fetchEtag, id, setStatusBoth, ws]);
 
   useEffect(() => {
     flushRef.current = flush;
@@ -246,9 +262,18 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     const n = Number.parseInt((etagRef.current ?? "").replace(/[^0-9]/g, ""), 10);
     return Number.isFinite(n) ? n : null;
   }, []);
+  // Monotonic: a late or garbled report never moves the token back or to nothing.
   const adoptRev = useCallback((rev: number) => {
+    if (typeof rev !== "number" || !Number.isFinite(rev)) return;
+    const known = Number.parseInt((etagRef.current ?? "").replace(/[^0-9]/g, ""), 10);
+    if (Number.isFinite(known) && rev <= known) return;
     etagRef.current = `"${rev}"`;
   }, []);
+  const refreshRev = useCallback(async (): Promise<number | null> => {
+    etagRef.current = await fetchEtag();
+    const n = Number.parseInt(etagRef.current.replace(/[^0-9]/g, ""), 10);
+    return Number.isFinite(n) ? n : null;
+  }, [fetchEtag]);
 
   const undo = useCallback(() => stepHistory(undoHistory), [stepHistory]);
   const redo = useCallback(() => stepHistory(redoHistory), [stepHistory]);
@@ -330,10 +355,12 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
       reload,
       currentRev,
       adoptRev,
+      refreshRev,
+      exclusive,
       restoreVersion,
       unsavedCopies: copies,
       applyCopy,
     }),
-    [adoptRev, applyCopy, copies, currentRev, edit, history, redo, reload, restoreVersion, saved, shown, undo, version],
+    [adoptRev, applyCopy, copies, currentRev, edit, exclusive, history, redo, refreshRev, reload, restoreVersion, saved, shown, undo, version],
   );
 }

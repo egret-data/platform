@@ -155,6 +155,10 @@ export class FakeSheetsServer {
   openedTabs: string[] = [];
   /** Every `POST …/tabs/{tab}/cells` (a sheet tab's ops), in order. */
   sheetOps: { tab: string; ifMatch: string | null; body: unknown }[] = [];
+  /** Cell ops check `If-Match` against `rev` like the real route (409 `version_conflict`) and move `rev` on success. */
+  strictCellRev = false;
+  /** With `strictCellRev`: a 409 that does not say which revision is current. */
+  sheetOpsOverride409WithoutVersion = false;
 
   constructor() {
     const v1 = baseDoc();
@@ -296,6 +300,13 @@ export class FakeSheetsServer {
     if (method === "POST" && routeTab !== null && tabRoute![1] === "cells") {
       // A sheet tab's cell ops: recorded, answered with the next workbook rev.
       this.sheetOps.push({ tab: routeTab, ifMatch: headers?.get("If-Match") ?? null, body });
+      if (this.strictCellRev) {
+        if ((headers?.get("If-Match") ?? "").replace(/"/g, "") !== String(this.rev)) {
+          return { status: 409, body: { error: "The workbook changed", code: "version_conflict", ...(this.sheetOpsOverride409WithoutVersion ? {} : { details: { current_version: this.rev } }) } };
+        }
+        this.rev += 1;
+        return { status: 200, body: { rev: this.rev, version: this.workbook.version, changed: [], styles: [], inverse: [], rows: 100, cols: 26, reload: false }, headers: this.etag() };
+      }
       return { status: 200, body: { rev: 100 + this.sheetOps.length, version: this.workbook.version, changed: [], styles: [], inverse: [], rows: 100, cols: 26, reload: false } };
     }
     if (method === "POST" && routeTab !== null && tabRoute![1] === "window") {

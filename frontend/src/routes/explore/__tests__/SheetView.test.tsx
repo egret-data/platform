@@ -962,6 +962,24 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     expect(server.opens).toBe(2); // the data tab's session and the sheet tab's own
   });
 
+  it("tab keys from the grid area switch tabs, but not while typing in the formula bar", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
+    const added = screen.getByRole("tab", { name: "Sheet1" });
+    await waitFor(() => expect(document.querySelector("[data-name='sheet-formula-bar']")).not.toBeNull());
+    const typing = document.querySelector("[data-name='sheet-formula-bar'] [contenteditable], [data-name='sheet-formula-bar'] textarea, [data-name='sheet-formula-bar'] input") as HTMLElement;
+    expect(typing).not.toBeNull();
+    typing.focus();
+    fireEvent.keyDown(typing, { key: "PageUp", ctrlKey: true });
+    expect(added).toHaveAttribute("aria-selected", "true");
+    const canvas = document.querySelector("[data-name='workbook-grid-area'] canvas[data-testid='data-grid-canvas']") as HTMLElement;
+    fireEvent.keyDown(canvas, { key: "PageUp", ctrlKey: true });
+    expect(added).toHaveAttribute("aria-selected", "false");
+  });
+
   /** Serves the picker's database list, which the fake sheets server does not, then opens + New data tab. */
   async function openNewDataTab(u: ReturnType<typeof user>) {
     const inner = globalThis.fetch;

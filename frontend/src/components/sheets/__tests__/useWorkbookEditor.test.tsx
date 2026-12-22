@@ -150,3 +150,52 @@ describe("useWorkbookEditor: restoreVersion", () => {
     expect(r.result.current.unsavedCopies.map(c => c.value.name)).toEqual(["typed during restore"]);
   });
 });
+
+describe("useWorkbookEditor: adoptRev, refreshRev and exclusive", () => {
+  it("adoptRev only moves the revision forward and ignores NaN and undefined", () => {
+    const r = mount();
+    act(() => r.result.current.adoptRev(9));
+    expect(r.result.current.currentRev()).toBe(9);
+    act(() => r.result.current.adoptRev(5));
+    expect(r.result.current.currentRev()).toBe(9);
+    act(() => r.result.current.adoptRev(Number.NaN));
+    act(() => r.result.current.adoptRev(undefined as unknown as number));
+    act(() => r.result.current.adoptRev(Number.POSITIVE_INFINITY));
+    expect(r.result.current.currentRev()).toBe(9);
+  });
+
+  it("refreshRev reads the server's ETag, even a lower one, and the next save sends it", async () => {
+    const r = mount();
+    act(() => r.result.current.adoptRev(50));
+    server.rev = 8;
+    await act(async () => { expect(await r.result.current.refreshRev()).toBe(8); });
+    expect(r.result.current.currentRev()).toBe(8);
+  });
+
+  it("a document save waits for a cell-ops write in flight and then sends the revision that write left", async () => {
+    const r = mount();
+    const held = gate();
+    let cell!: Promise<void>;
+    act(() => {
+      cell = r.result.current.exclusive(async () => {
+        await held.wait;
+        r.result.current.adoptRev(4);
+        server.rev = 4;
+      });
+    });
+    rename(r, "A", true);
+    await advance(50);
+    expect(server.puts).toHaveLength(0);
+    held.release();
+    await act(async () => { await cell; });
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0]!.ifMatch).toBe('"4"');
+    await waitFor(() => expect(r.result.current.status).toBe("saved"));
+  });
+
+  it("a failed write does not block the next one in the queue", async () => {
+    const r = mount();
+    await act(async () => { await r.result.current.exclusive(async () => { throw new Error("x"); }).catch(() => undefined); });
+    await act(async () => { expect(await r.result.current.exclusive(async () => 7)).toBe(7); });
+  });
+});
