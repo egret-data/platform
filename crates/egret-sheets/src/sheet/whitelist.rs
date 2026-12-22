@@ -690,6 +690,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_pre_check_catches_panicking_input_before_ironcalc_parses_it() {
+        for input in PANICS_IN_IRONCALC {
+            let (body, _) = formula_of(input).unwrap();
+            assert!(qualified_call_or_long_column(body), "{input}");
+        }
+        for body in [
+            "Sheet1!XFD1",
+            "SUM(Sheet1!A1:B2)",
+            "\"Sheet1!INDIRECT(1)\"",
+            "'a!INDIRECT(1)'!A1",
+            "INDIRECT(\"A1\")",
+        ] {
+            assert!(!qualified_call_or_long_column(body), "{body}");
+        }
+    }
+
     fn one_sheet(sheets: &[String]) -> Context<'_> {
         Context {
             sheets,
