@@ -167,6 +167,7 @@ async fn migration_0303_creates_the_sheets_schema_tables_and_defaults() {
             "created_at",
             "updated_at",
             "version",
+            "rev",
             "deleted_at",
         ],
         "sheets.workbooks columns must match spec §4"
