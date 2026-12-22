@@ -123,4 +123,55 @@ test.describe("Tab strip for two kinds, mock API", () => {
     await page.keyboard.press("Alt+ArrowUp");
     await expect(page.getByRole("tab", { name: "Customers" })).toBeFocused();
   });
+  test("at the workspace's max_tabs the + menu and Duplicate are off and say why", async ({ page }) => {
+    const server = seed();
+    server.settingsOverride = { status: 200, body: { max_tabs: 3, window_max_rows: 500, copy_max_cells: 100000 } };
+    await openScreen(page, server);
+    await page.getByRole("button", { name: "Add tab" }).click();
+    const why = "This workbook already has the most tabs allowed (3).";
+    for (const name of ["New sheet tab", "New data tab…"]) {
+      const item = page.getByRole("menuitem", { name });
+      await expect(item).toHaveAttribute("aria-disabled", "true");
+      await expect(item).toHaveAccessibleDescription(why);
+    }
+    await page.waitForTimeout(300);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/tabstrip-max-tabs-light.png`, clip: { x: 0, y: 0, width: 1440, height: 420 } });
+    await page.keyboard.press("Escape");
+    await page.getByRole("tab", { name: "Orders" }).click({ button: "right" });
+    await expect(page.getByRole("menuitem", { name: "Duplicate" })).toHaveAccessibleDescription(why);
+  });
+
+  test("Duplicate on a sheet tab is off and says it is coming soon", async ({ page }) => {
+    await openScreen(page, seed());
+    await page.getByRole("tab", { name: "Plan" }).click({ button: "right" });
+    const item = page.getByRole("menuitem", { name: "Duplicate" });
+    await expect(item).toHaveAttribute("aria-disabled", "true");
+    await expect(item).toHaveAccessibleDescription("Duplicating sheet tabs is coming soon.");
+    await page.waitForTimeout(300);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/tabstrip-sheet-duplicate-light.png`, clip: { x: 0, y: 0, width: 1440, height: 420 } });
+  });
+
+  test("a new data tab's typed name is checked as a rename is", async ({ page }) => {
+    await openScreen(page, seed());
+    await page.getByRole("button", { name: "Add tab" }).click();
+    await page.getByRole("menuitem", { name: "New data tab…" }).click();
+    const dialog = page.getByRole("dialog", { name: "New data tab" });
+    const field = dialog.getByRole("textbox", { name: "Tab name" });
+    await field.fill("Q1:Q2");
+    await expect(dialog.getByRole("alert")).toHaveText("A tab name can't contain any of these characters: [ ] : * ? / \\");
+    await expect(field).toHaveAttribute("aria-invalid", "true");
+    await expect(dialog.getByRole("button", { name: "Add tab" })).toBeDisabled();
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/tabstrip-new-data-tab-name-error-light.png` });
+  });
+
+  test("a refused rename left by clicking away keeps the old name and says why", async ({ page }) => {
+    const server = seed();
+    await openScreen(page, server);
+    await page.getByRole("tab", { name: "Plan" }).dblclick();
+    await page.getByRole("textbox", { name: "Tab name" }).fill("a/b");
+    await page.getByRole("textbox", { name: "Workbook name" }).click();
+    await expect(page.getByRole("tab", { name: "Plan" })).toBeVisible();
+    await expect(page.getByText("“a/b” was not saved: A tab name can't contain any of these characters")).toBeVisible();
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/tabstrip-rename-blur-refused-light.png`, clip: { x: 0, y: 0, width: 1440, height: 300 } });
+  });
 });

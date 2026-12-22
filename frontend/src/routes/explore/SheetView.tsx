@@ -4,7 +4,7 @@ import { ArrowLeft, Clock3, Columns3, History as HistoryIcon, Redo2, Sheet, Tras
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
-import { isSheetsNotEnabled, sourceForbiddenObject, useWorkbookMutations } from "@/api/sheets";
+import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
 import type { EdgeDir, OpenTabResponse, SheetColumnMeta, SortSpec, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -445,6 +445,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
   const status = editor.status;
   const writable = canWrite && status !== "readonly";
+  const maxTabs = useSheetsMaxTabs(ws);
 
   return (
     // A full-height column inside <main>: the grid takes whatever the header, tabs and chips leave, so the status bar
@@ -531,6 +532,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         onMove={(key, toIndex) => edit(c => ({ ...c, doc: moveTab(c.doc, key, toIndex) }))}
         onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
         onNewDataTab={() => setNewDataTabOpen(true)}
+        maxTabs={maxTabs}
         trailing={
           current?.asOf != null && (
             <span
@@ -667,6 +669,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
             open={newDataTabOpen}
             onOpenChange={setNewDataTabOpen}
             onCreated={() => undefined}
+            tabs={value.doc.tabs ?? []}
             onPicked={(picked, name) =>
               edit(c => ({
                 ...c,

@@ -11,6 +11,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { DEFAULT_MAX_TABS } from "@/api/sheets";
 import { tabKind, validateTabName, type TabKindName } from "@/components/sheets/doc/docOps";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,6 +29,9 @@ const TAB_DRAG_TYPE = "text/x-egret-tab";
 
 const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Sheet tab" };
 
+
+const SHEET_DUPLICATE_SOON = "Duplicating sheet tabs is coming soon.";
+
 interface TabStripProps {
   // TODO(B1): generated type. `kind` is spec §7.2's "data" | "sheet"; a tab without one is a data tab.
   tabs: readonly { key: string; name: string; kind?: string }[];
@@ -42,8 +46,34 @@ interface TabStripProps {
   onNewSheetTab: () => void;
   /** Opens the source picker; the tab is added once a source is chosen. */
   onNewDataTab: () => void;
+  /** The workspace's `max_tabs`: at this many tabs nothing adds another. */
+  maxTabs?: number;
   /** Right-aligned content, such as the "Data as of" chip. */
   trailing?: ReactNode;
+}
+
+/** A menu item whose name is `label` and whose description, when it is off, says why. */
+function ExplainedItem({ icon, label, why, onSelect }: { icon: ReactNode; label: string; why: string | null; onSelect: () => void }) {
+  const id = useId();
+  return (
+    <DropdownMenuItem
+      disabled={why !== null}
+      aria-labelledby={`${id}-label`}
+      aria-describedby={why !== null ? `${id}-why` : undefined}
+      onSelect={onSelect}
+      className="items-start"
+    >
+      {icon}
+      <span className="flex flex-col">
+        <span id={`${id}-label`}>{label}</span>
+        {why !== null && (
+          <span id={`${id}-why`} className="max-w-56 text-xs text-muted-foreground">
+            {why}
+          </span>
+        )}
+      </span>
+    </DropdownMenuItem>
+  );
 }
 
 /** The tab kind's icon, named for screen readers, and the same words as the tab's description (`id`). */
@@ -75,11 +105,16 @@ export function TabStrip({
   onMove,
   onNewSheetTab,
   onNewDataTab,
+  maxTabs = DEFAULT_MAX_TABS,
   trailing,
 }: TabStripProps) {
+  const atLimit = tabs.length >= maxTabs;
+  const limitWhy = atLimit ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
   const idBase = useId();
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameError, setRenameError] = useState<string | null>(null);
+  // Why a name typed and then left by clicking away was not saved; cleared when the next rename starts.
+  const [notSaved, setNotSaved] = useState("");
   const [dragging, setDragging] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<{ key: string; x: number; y: number } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -120,7 +155,7 @@ export function TabStrip({
       focusTab(tabs[to]!.key);
     } else if (event.key === "F2" && writable) {
       event.preventDefault();
-      setRenaming(key);
+      startRename(key);
     } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       event.preventDefault();
       if (!writable) return;
@@ -131,6 +166,11 @@ export function TabStrip({
 
   const menuTab = tabs.find(t => t.key === menuFor?.key);
   const menuIndex = tabs.findIndex(t => t.key === menuFor?.key);
+
+  const startRename = (key: string) => {
+    setNotSaved("");
+    setRenaming(key);
+  };
 
   const endRename = (key: string) => {
     setRenaming(null);
@@ -149,7 +189,8 @@ export function TabStrip({
   const deletingTab = tabs.find(t => t.key === deleting);
 
   return (
-    <div ref={strip} role="tablist" aria-label="Workbook tabs" className="mt-3 flex items-end gap-0.5 border-b">
+    <div className="mt-3 flex items-end gap-0.5 border-b">
+      <div ref={strip} role="tablist" aria-label="Workbook tabs" className="flex min-w-0 items-end gap-0.5">
       {tabs.map(t =>
         renaming === t.key ? (
           <span key={t.key} className="relative mb-0.5 inline-flex">
@@ -163,11 +204,16 @@ export function TabStrip({
               onFocus={event => event.currentTarget.select()}
               onChange={() => setRenameError(null)}
               onBlur={event => {
-                // Leaving the field saves a valid new name and drops anything else.
+                // Leaving the field saves a valid new name; a refused one keeps the old name and says why.
                 const name = event.target.value.trim();
                 const cancelled = event.target.dataset.cancelled === "1";
                 endRename(t.key);
-                if (cancelled || name === t.name || validateTabName(name, tabs, t.key) !== null) return;
+                if (cancelled || name === t.name) return;
+                const refusal = validateTabName(name, tabs, t.key);
+                if (refusal !== null) {
+                  setNotSaved(`“${name}” was not saved: ${refusal}`);
+                  return;
+                }
                 onRename(t.key, name);
               }}
               onKeyDown={event => {
@@ -217,7 +263,7 @@ export function TabStrip({
             onDrop={event => onDrop(event, t.key)}
             onKeyDown={event => onTabKeyDown(event, t.key)}
             onClick={() => onSelect(t.key)}
-            onDoubleClick={() => writable && setRenaming(t.key)}
+            onDoubleClick={() => writable && startRename(t.key)}
             onContextMenu={event => {
               event.preventDefault();
               if (writable) setMenuFor({ key: t.key, x: event.clientX, y: event.clientY });
@@ -233,6 +279,7 @@ export function TabStrip({
           </button>
         ),
       )}
+      </div>
       {writable && (
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
@@ -241,14 +288,15 @@ export function TabStrip({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
-            <DropdownMenuItem onSelect={onNewSheetTab}>
-              <Grid3x3 aria-hidden className="mr-2 h-4 w-4" /> New sheet tab
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={onNewDataTab}>
-              <Table2 aria-hidden className="mr-2 h-4 w-4" /> New data tab…
-            </DropdownMenuItem>
+            <ExplainedItem icon={<Grid3x3 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="New sheet tab" why={limitWhy} onSelect={onNewSheetTab} />
+            <ExplainedItem icon={<Table2 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="New data tab…" why={limitWhy} onSelect={onNewDataTab} />
           </DropdownMenuContent>
         </DropdownMenu>
+      )}
+      {notSaved !== "" && (
+        <span role="status" className="mb-1.5 ml-2 min-w-0 truncate text-xs text-destructive">
+          {notSaved}
+        </span>
       )}
       {trailing !== undefined && <div className="mb-1 ml-auto">{trailing}</div>}
 
@@ -264,15 +312,19 @@ export function TabStrip({
           <DropdownMenuContent align="start" aria-label={`Tab ${menuTab.name}`} aria-labelledby={undefined} onCloseAutoFocus={event => event.preventDefault()}>
             <DropdownMenuItem
               onSelect={() => {
-                setRenaming(menuTab.key);
+                startRename(menuTab.key);
                 setMenuFor(null);
               }}
             >
               <Pencil aria-hidden className="mr-2 h-4 w-4" /> Rename
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onDuplicate(menuTab.key)}>
-              <Copy aria-hidden className="mr-2 h-4 w-4" /> Duplicate
-            </DropdownMenuItem>
+            <ExplainedItem
+              icon={<Copy aria-hidden className="mr-2 mt-0.5 h-4 w-4" />}
+              label="Duplicate"
+              // TODO(B6): duplicate sheet tabs once B6 settles how the server copies a sheet tab's content.
+              why={tabKind(menuTab) === "sheet" ? SHEET_DUPLICATE_SOON : limitWhy}
+              onSelect={() => onDuplicate(menuTab.key)}
+            />
             <DropdownMenuItem disabled={menuIndex <= 0} onSelect={() => onMove(menuTab.key, menuIndex - 1)}>
               <ArrowLeft aria-hidden className="mr-2 h-4 w-4" /> Move left
             </DropdownMenuItem>

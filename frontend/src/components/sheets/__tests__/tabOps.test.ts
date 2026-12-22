@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SheetTab, WorkbookDoc } from "@/api/generated/model";
-import { addTab, duplicateTab, moveTab, newSheetTab, tabKind, uniqueTabName, validateTabName } from "../doc/docOps";
+import { addTab, defaultTabName, duplicateTab, moveTab, newSheetTab, tabKind, uniqueTabName, validateTabName } from "../doc/docOps";
 
 const SOURCE = { type: "dataset" as const, dataset_id: "x" };
 const data = (key: string, name: string): SheetTab => ({ key, name, kind: "data", source: SOURCE });
@@ -104,8 +104,27 @@ describe("moveTab", () => {
     expect(moveTab(base, "c", 0).tabs?.map(t => t.key)).toEqual(["c", "a", "b"]);
     expect(moveTab(base, "b", 99).tabs?.map(t => t.key)).toEqual(["a", "c", "b"]);
   });
+  it("clamps a negative index to the first place", () => {
+    expect(moveTab(base, "c", -1).tabs?.map(t => t.key)).toEqual(["c", "a", "b"]);
+    expect(moveTab(base, "b", -5).tabs?.map(t => t.key)).toEqual(["b", "a", "c"]);
+  });
   it("returns the same document for no move or an unknown key", () => {
     expect(moveTab(base, "a", 0)).toBe(base);
     expect(moveTab(base, "zzz", 1)).toBe(base);
+  });
+});
+
+describe("defaultTabName", () => {
+  it("turns a name the user did not type into a valid, unique tab name", () => {
+    const tabs = [{ key: "t1", name: "Orders" }];
+    for (const base of ["a/b", "Q1:Q2", "__x", "[*?]", "___", "", "Orders", "x".repeat(40)]) {
+      const name = defaultTabName(base, tabs);
+      expect(validateTabName(name, tabs, null), `${base} -> ${name}`).toBeNull();
+    }
+    expect(defaultTabName("a/b", tabs)).toBe("a b");
+    expect(defaultTabName("__x", tabs)).toBe("x");
+    expect(defaultTabName("___", tabs)).toBe("Data");
+    expect(defaultTabName("orders", tabs)).toBe("orders (2)");
+    expect(defaultTabName("Plan", tabs)).toBe("Plan");
   });
 });

@@ -206,7 +206,7 @@ describe("TabStrip", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
-    it("clicking away from a refused name drops it without saving", async () => {
+    it("clicking away from a refused name keeps the old name and says why it was not saved", async () => {
       const { u, onRename } = setup();
       await u.dblClick(screen.getByRole("tab", { name: "Customers" }));
       const field = screen.getByRole("textbox", { name: "Tab name" });
@@ -215,6 +215,12 @@ describe("TabStrip", () => {
       await u.click(document.body);
       expect(onRename).not.toHaveBeenCalled();
       expect(screen.getByRole("tab", { name: "Customers" })).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "“Orders” was not saved: Another tab is already called “Orders”. Choose a different name.",
+      );
+      // The next rename starts clean.
+      await u.dblClick(screen.getByRole("tab", { name: "Customers" }));
+      expect(screen.queryByRole("status")).toBeNull();
     });
   });
 
@@ -233,6 +239,73 @@ describe("TabStrip", () => {
 
     await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
     expect(await screen.findByRole("menuitem", { name: "Move left" })).toHaveAttribute("aria-disabled", "true");
+    await u.keyboard("{Escape}");
+
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    expect(await screen.findByRole("menuitem", { name: "Move right" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("menuitem", { name: "Move left" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("Duplicate is off for a sheet tab and says why; a data tab keeps it", async () => {
+    const { u, onDuplicate } = setup({ tabs: [...tabs, { key: "t3", name: "Plan", kind: "sheet" }] });
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    const item = await screen.findByRole("menuitem", { name: "Duplicate" });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription("Duplicating sheet tabs is coming soon.");
+    await u.click(item);
+    expect(onDuplicate).not.toHaveBeenCalled();
+    await u.keyboard("{Escape}");
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+    expect(await screen.findByRole("menuitem", { name: "Duplicate" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  describe("max_tabs", () => {
+    const LIMIT = "This workbook already has the most tabs allowed (2).";
+    it("at the limit, New sheet tab, New data tab and Duplicate are off and say why", async () => {
+      const { u, onNewSheetTab, onNewDataTab, onDuplicate } = setup({ maxTabs: 2 });
+      await u.click(screen.getByRole("button", { name: "Add tab" }));
+      const sheet = await screen.findByRole("menuitem", { name: "New sheet tab" });
+      const data = screen.getByRole("menuitem", { name: "New data tab…" });
+      for (const item of [sheet, data]) {
+        expect(item).toHaveAttribute("aria-disabled", "true");
+        expect(item).toHaveAccessibleDescription(LIMIT);
+      }
+      await u.click(sheet);
+      await u.click(data);
+      expect(onNewSheetTab).not.toHaveBeenCalled();
+      expect(onNewDataTab).not.toHaveBeenCalled();
+      await u.keyboard("{Escape}");
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+      const duplicate = await screen.findByRole("menuitem", { name: "Duplicate" });
+      expect(duplicate).toHaveAttribute("aria-disabled", "true");
+      expect(duplicate).toHaveAccessibleDescription(LIMIT);
+      await u.click(duplicate);
+      expect(onDuplicate).not.toHaveBeenCalled();
+    });
+
+    it("below the limit, all three stay on", async () => {
+      const { u } = setup({ maxTabs: 3 });
+      await u.click(screen.getByRole("button", { name: "Add tab" }));
+      expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).not.toHaveAttribute("aria-disabled");
+      expect(screen.getByRole("menuitem", { name: "New data tab…" })).not.toHaveAttribute("aria-disabled");
+    });
+
+    it("defaults to 20 tabs when no limit is given", async () => {
+      const many = Array.from({ length: 20 }, (_, i) => ({ key: `k${i}`, name: `T${i}`, kind: "data" as const }));
+      const { u } = setup({ tabs: many, activeKey: "k0" });
+      await u.click(screen.getByRole("button", { name: "Add tab" }));
+      expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).toHaveAttribute("aria-disabled", "true");
+    });
+  });
+
+  it("the tablist holds only tabs: + and the trailing chip sit outside it", () => {
+    setup({ trailing: <span>Data as of today</span> });
+    const list = screen.getByRole("tablist", { name: "Workbook tabs" });
+    expect(within(list).queryByRole("button", { name: "Add tab" })).toBeNull();
+    expect(within(list).queryByText("Data as of today")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add tab" })).toBeInTheDocument();
+    expect(screen.getByText("Data as of today")).toBeInTheDocument();
+    for (const child of list.children) expect(child).toHaveAttribute("role", "tab");
   });
 
   it("dragging a tab onto another moves it to that place", () => {

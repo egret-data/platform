@@ -214,6 +214,15 @@ export function uniqueTabName(base: string, tabs: readonly { name: string }[]): 
   }
 }
 
+/**
+ * A name the user did not type (a table's or dataset's name) made into a valid tab name: forbidden characters become
+ * spaces, leading underscores go, an empty result is "Data", and `uniqueTabName` makes it free and short enough.
+ */
+export function defaultTabName(base: string, tabs: readonly { name: string }[]): string {
+  const cleaned = base.replace(new RegExp(FORBIDDEN_TAB_CHARS.source, "g"), " ").replace(/\s+/g, " ").trim().replace(/^_+/, "").trim();
+  return uniqueTabName(cleaned === "" ? "Data" : cleaned, tabs);
+}
+
 /** A key no tab of the document uses, `[a-z0-9]{1,16}`. */
 export function newTabKey(doc: WorkbookDoc): string {
   const used = new Set((doc.tabs ?? []).map(t => t.key));

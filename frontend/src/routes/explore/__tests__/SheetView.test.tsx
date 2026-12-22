@@ -960,10 +960,8 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     expect(server.opens).toBe(1);
   });
 
-  it("+ New data tab opens the source picker; Add tab saves a data tab with that source", async () => {
-    const u = user();
-    renderScreen();
-    // The picker lists the workspace's databases, which the fake sheets server does not serve.
+  /** Serves the picker's database list, which the fake sheets server does not, then opens + New data tab. */
+  async function openNewDataTab(u: ReturnType<typeof user>) {
     const inner = globalThis.fetch;
     vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
       new URL(String(input), "http://x").pathname.endsWith("/databases")
@@ -973,20 +971,96 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     await screen.findByRole("textbox", { name: "Workbook name" });
     await u.click(screen.getByRole("button", { name: "Add tab" }));
     await u.click(await screen.findByRole("menuitem", { name: "New data tab…" }));
-    const dialog = await screen.findByRole("dialog", { name: "New data tab" });
+    return screen.findByRole("dialog", { name: "New data tab" });
+  }
+
+  it("+ New data tab opens the source picker; Add tab saves a data tab with that source", async () => {
+    const u = user();
+    renderScreen();
+    const dialog = await openNewDataTab(u);
     await u.click(within(dialog).getByRole("tab", { name: "SQL" }));
     await pick(u, "Database", "Warehouse");
     await u.type(within(dialog).getByRole("textbox", { name: "SQL" }), "select 1");
     const name = within(dialog).getByRole("textbox", { name: "Tab name" });
     await u.clear(name);
-    await u.type(name, "orders");
+    await u.type(name, "Q4 orders");
     await u.click(within(dialog).getByRole("button", { name: "Add tab" }));
-    // "Orders" is taken (case-insensitively), so the new tab gets a suffix.
-    expect(await screen.findByRole("tab", { name: "orders (2)" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("tab", { name: "Q4 orders" })).toHaveAttribute("aria-selected", "true");
     await pastDebounce();
     await waitFor(() => expect(server.puts).toHaveLength(1));
-    const tab = lastPut().doc.tabs!.find(t => t.name === "orders (2)")!;
+    const tab = lastPut().doc.tabs!.find(t => t.name === "Q4 orders")!;
     expect(tab).toMatchObject({ kind: "data", source: { type: "sql", database_id: "db1", sql: "select 1" } });
+  });
+
+  it("a typed tab name spec §4.1 refuses shows the rename error and keeps Add tab off", async () => {
+    const u = user();
+    renderScreen();
+    const dialog = await openNewDataTab(u);
+    await u.click(within(dialog).getByRole("tab", { name: "SQL" }));
+    await pick(u, "Database", "Warehouse");
+    await u.type(within(dialog).getByRole("textbox", { name: "SQL" }), "select 1");
+    const name = within(dialog).getByRole("textbox", { name: "Tab name" });
+    const add = within(dialog).getByRole("button", { name: "Add tab" });
+    for (const [typed, why] of [
+      ["a/b", "A tab name can't contain any of these characters: [ ] : * ? / \\"],
+      ["Q1:Q2", "A tab name can't contain any of these characters: [ ] : * ? / \\"],
+      ["__x", "A tab name can't start with two underscores (__)."],
+      ["orders", "Another tab is already called “Orders”. Choose a different name."],
+    ] as const) {
+      await u.clear(name);
+      await u.type(name, typed);
+      expect(name).toHaveAttribute("aria-invalid", "true");
+      expect(name).toHaveAccessibleDescription(why);
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(why);
+      expect(add).toBeDisabled();
+    }
+    await u.clear(name);
+    await u.type(name, "Fine");
+    expect(name).toHaveAttribute("aria-invalid", "false");
+    expect(add).toBeEnabled();
+  });
+
+  it("a default tab name taken from the source is made valid and unique", async () => {
+    const u = user();
+    renderScreen();
+    const dialog = await openNewDataTab(u);
+    await pick(u, "Database", "Warehouse");
+    await u.type(within(dialog).getByRole("textbox", { name: "Catalog" }), "c");
+    await u.type(within(dialog).getByRole("textbox", { name: "Schema" }), "s");
+    await u.type(within(dialog).getByRole("textbox", { name: "Table" }), "__orders");
+    expect(within(dialog).getByRole("textbox", { name: "Tab name" })).toHaveValue("orders (2)");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    await u.click(within(dialog).getByRole("button", { name: "Add tab" }));
+    expect(await screen.findByRole("tab", { name: "orders (2)" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("the workspace's max_tabs turns off adding a tab once the workbook has that many", async () => {
+    server.settingsOverride = { status: 200, body: { max_tabs: 1, window_max_rows: 500, copy_max_cells: 100000 } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.requests.some(r => r.path.endsWith("/sheets/settings"))).toBe(true));
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    const item = await screen.findByRole("menuitem", { name: "New sheet tab" });
+    await waitFor(() => expect(item).toHaveAttribute("aria-disabled", "true"));
+    expect(item).toHaveAccessibleDescription("This workbook already has the most tabs allowed (1).");
+  });
+
+  it("settings that cannot be read fall back to 20 tabs", async () => {
+    server.settingsOverride = { status: 500, body: { error: "boom", code: "internal" } };
+    const doc = server.workbook.doc;
+    const first = doc.tabs![0]!;
+    server.workbook = {
+      ...server.workbook,
+      doc: { ...doc, tabs: [first, ...Array.from({ length: 19 }, (_, i) => ({ ...first, key: `x${i}`, name: `Extra ${i}` }))] },
+    };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.requests.some(r => r.path.endsWith("/sheets/settings"))).toBe(true));
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("menuitem", { name: "New sheet tab" })).toHaveAccessibleDescription("This workbook already has the most tabs allowed (20).");
   });
 
   it("Duplicate from the tab menu saves a copy right after the tab", async () => {
