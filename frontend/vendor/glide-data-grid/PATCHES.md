@@ -19,3 +19,11 @@ is listed here; no generated `dist/` files or other package files are edited.
 | `src/common/utils.tsx` | `useDebouncedMemo` re-arms `mountedRef.current = true` inside the mount effect before its cleanup sets it to `false` | Fixes upstream #1198: StrictMode mount/unmount/mount left `mountedRef` false, so the accessibility tree never rendered |
 | `src/cells/number-cell.tsx` | Replace the `React.lazy(() => import(NumberOverlayEditor))` const with a static import of `NumberOverlayEditor` | Same upstream #1202 lazy-overlay pattern for number cells |
 | `build.sh` | Deleted | Upstream's rollup build sources `../../config/build-util.sh`, which only exists in the upstream repo root; the app builds `src/` through Vite, so the script was dead (and failed if run) here |
+
+## Toolchain note: `@linaria/react` stays on ^5
+
+The fork's own `package.json` declares `@linaria/react` ^6.3.0, but the app pins `@linaria/react` ^5.0.3 next to
+`@linaria/vite` 5.0.4. Linaria 6 needs the `@wyw-in-js` toolchain; with `@linaria/vite` 5.0.4 the vendored grid's CSS is
+not extracted (a probe bundle gave 0.10 kB of CSS instead of ~7.9 kB, `.dvn-scroller {` stayed in the JS, and the 6.x
+runtime `styled` throws). `src/components/sheets/grid/__tests__/gridMount.test.tsx` mounts the grid and fails when the
+container has no compiled class or size custom properties. Moving to `@wyw-in-js/vite` is a separate change.
