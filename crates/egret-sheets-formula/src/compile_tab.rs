@@ -420,6 +420,11 @@ impl Compiler<'_> {
     // -------------------------------------------------------------------------------------------------------
 
     /// One aggregate over a range. Own tab: a window over the layer below. Another tab: a one-row join.
+    fn tab_has_ord(&self) -> bool {
+        let ctx = self.tab.expect("tab context");
+        ctx.input.schema.find(crate::ORD_COLUMN).is_some()
+    }
+
     fn column_agg(&self, r: &Range, kind: &'static str, arg: impl Fn(&str) -> Frag) -> Frag {
         let ctx = self.tab.expect("tab context");
         if r.own {
@@ -484,9 +489,25 @@ impl Compiler<'_> {
                 };
                 match name {
                     "COUNT" => counts.push(cnt),
+                    // An error cell is not empty: COUNTA counts it.
                     "COUNTA" => counts.push(sql![
                         "CAST(",
-                        self.column_agg(&r, "COUNT", cell),
+                        match &r.col.error_column {
+                            Some(ec) => {
+                                let ec = ec.clone();
+                                let name = r.col.sql_name().to_string();
+                                self.column_agg(&r, "COUNT", move |al| {
+                                    sql![
+                                        "CASE WHEN ",
+                                        qa(al, &name),
+                                        " IS NOT NULL OR ",
+                                        qa(al, &ec),
+                                        " IS NOT NULL THEN 1 END"
+                                    ]
+                                })
+                            }
+                            None => self.column_agg(&r, "COUNT", cell),
+                        },
                         " AS BIGINT)"
                     ]),
                     "SUM" => sums.push(sum),
@@ -506,7 +527,21 @@ impl Compiler<'_> {
                 }
                 if matches!(name, "SUM" | "AVERAGE" | "MIN" | "MAX") && r.own {
                     if let Some(ec) = &r.col.error_column {
-                        errs.push(Some(self.column_agg(&r, "MIN", |al| qa(al, ec))));
+                        // The first error in row order (`__ord`), as Excel reports it, not the smallest text.
+                        let e = qa("t", ec);
+                        errs.push(Some(if self.tab_has_ord() {
+                            sql![
+                                "MIN_BY(",
+                                e.clone(),
+                                ", CASE WHEN ",
+                                e,
+                                " IS NOT NULL THEN ",
+                                qa("t", crate::ORD_COLUMN),
+                                " END) OVER ()"
+                            ]
+                        } else {
+                            self.column_agg(&r, "MIN", |al| qa(al, ec))
+                        }));
                     }
                 }
             } else {
@@ -523,13 +558,21 @@ impl Compiler<'_> {
                         let (n, own) = num(&x);
                         errs.push(x.e.clone());
                         errs.push(own);
+                        // A blank scalar is skipped by AVERAGE/MIN/MAX (a NULL candidate), not read as 0.
+                        let skip_blank = |n: Frag| {
+                            sql!["CASE WHEN (", &x.v, ") IS NULL THEN NULL ELSE ", n, " END"]
+                        };
                         match name {
                             "SUM" => sums.push(n),
                             "AVERAGE" => {
                                 sums.push(n);
-                                counts.push(Frag::lit("1"));
+                                counts.push(sql![
+                                    "CASE WHEN (",
+                                    &x.v,
+                                    ") IS NULL THEN 0 ELSE 1 END"
+                                ]);
                             }
-                            _ => scalar_cands.push(n),
+                            _ => scalar_cands.push(skip_blank(sql!["CAST(", n, " AS DOUBLE)"])),
                         }
                     }
                 }
@@ -579,25 +622,25 @@ impl Compiler<'_> {
                 })
             }
             _ => {
-                let pick = if name == "MIN" { "LEAST" } else { "GREATEST" };
-                // An empty column is skipped: it falls back to a candidate that is in the set anyway.
-                let mut fallback: Vec<Frag> = cands.clone();
-                fallback.extend(scalar_cands.iter().cloned());
-                fallback.push(Frag::lit("0.0"));
-                let fb = sql!["COALESCE(", Frag::join(&fallback, ", "), ")"];
+                let pick = if name == "MIN" {
+                    "ARRAY_MIN"
+                } else {
+                    "ARRAY_MAX"
+                };
+                // Blank scalars and empty columns are NULL candidates and are skipped; nothing left gives 0.
                 let mut all: Vec<Frag> = scalar_cands;
-                all.extend(
-                    cands
-                        .iter()
-                        .map(|c| sql!["COALESCE(", c, ", ", fb.clone(), ")"]),
-                );
+                all.extend(cands.iter().map(|c| sql!["CAST(", c, " AS DOUBLE)"]));
                 let v = if all.is_empty() {
                     // Only text columns: nothing numeric to pick from, Excel gives 0.
                     Frag::lit("0.0")
-                } else if all.len() == 1 {
-                    all.remove(0)
                 } else {
-                    sql![pick, "(", Frag::join(&all, ", "), ")"]
+                    sql![
+                        "COALESCE(",
+                        pick,
+                        "(FILTER(ARRAY[",
+                        Frag::join(&all, ", "),
+                        "], x -> x IS NOT NULL)), 0.0)"
+                    ]
                 };
                 Ok(Val {
                     v,

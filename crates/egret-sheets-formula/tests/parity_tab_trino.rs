@@ -335,3 +335,56 @@ fn a_blank_text_criterion_counts_empty_strings_and_nulls() {
         "1|"
     );
 }
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn whole_column_aggregates_count_error_cells_report_the_first_error_and_skip_blank_scalars() {
+    let src = "SELECT * FROM (VALUES (CAST(6 AS DOUBLE), CAST(2 AS DOUBLE), CAST(1 AS BIGINT)), (5, 0, 2), (NULL, 1, 3), (4, 0, 4)) x(\"Rev\", \"Qty\", \"__ord\")";
+    let s = ColumnSchema::new(vec![
+        Column::new("Rev", SqlType::Double),
+        Column::new("Qty", SqlType::Double),
+        Column::new("__ord", SqlType::Bigint),
+    ]);
+    let d = |id: &str, f: &str| CalcColumnDef {
+        id: id.into(),
+        name: id.to_uppercase(),
+        formula: f.into(),
+    };
+    let defs = [
+        d("c0", "=IF([@Qty]=0,IF([@Rev]=5,[@Rev]*\"x\",1/0),[@Rev])"),
+        d("c1", "=COUNTA(Sales[C0])"),
+        d("c2", "=SUM(Sales[C0])"),
+        d("c3", "=MIN([@Rev],3)"),
+        d("c4", "=AVERAGE([@Rev],3)"),
+        d("c5", "=MAX([@Rev],-3)"),
+    ];
+    let t = egret_sheets_formula::compile_tab(
+        &TabInput {
+            tab_name: "Sales",
+            database: "main",
+            source_sql: src,
+            schema: &s,
+            calculated: &defs,
+            lookups: &[],
+            now: NowContext {
+                local_now: "2026-12-22 10:00:00".into(),
+            },
+        },
+        Dialect::Trino,
+    );
+    assert!(t.broken.is_empty(), "{:?}", t.broken);
+    let sql = format!(
+        "SELECT \"c1__v\", COALESCE(\"c2__e\", ''), \"c3__v\", \"c4__v\", \"c5__v\" FROM ({}) ORDER BY \"__ord\"",
+        inline(&t.sql, &t.params)
+    );
+    let rows = run(&sql);
+    // COUNTA: value 6, two error cells, one blank.
+    assert_eq!(rows[0][0], "3", "{rows:?}");
+    // The first error by row order is #VALUE! (row 2), not the smaller text #DIV/0! (row 4).
+    assert!(rows[0][1].starts_with("#VALUE!"), "{rows:?}");
+    // A blank scalar is skipped: MIN(blank,3)=3, AVERAGE(blank,3)=3, MAX(blank,-3)=-3.
+    let n = |s: &str| s.parse::<f64>().unwrap();
+    assert_eq!(n(&rows[2][2]), 3.0, "{rows:?}");
+    assert_eq!(n(&rows[2][3]), 3.0, "{rows:?}");
+    assert_eq!(n(&rows[2][4]), -3.0, "{rows:?}");
+}
