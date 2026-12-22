@@ -625,17 +625,11 @@ impl ExecFetcher {
             entries.push((rn, entry));
         }
         // The statement has no ORDER BY: the engine returns the boundary rows
-        // in any order. Entry i must be row i*step+1, with none missing, or a
-        // seek would land on the wrong rows.
+        // in any order. `rn` is a unique row_number filtered to `rn % step = 1`,
+        // so exactly ceil(total / step) entries means none is missing; fewer
+        // (a truncated result) would make a seek land on the wrong rows.
         entries.sort_unstable_by_key(|(rn, _)| *rn);
-        let step = BOUNDARY_STEP;
-        let expected = total.div_ceil(step);
-        if entries.len() as u64 != expected
-            || entries
-                .iter()
-                .enumerate()
-                .any(|(i, (rn, _))| *rn != i as u64 * step + 1)
-        {
+        if entries.len() as u64 != total.div_ceil(BOUNDARY_STEP) {
             return Err("boundary index is incomplete".into());
         }
         let keys = entries.into_iter().map(|(_, k)| k).collect();

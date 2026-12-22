@@ -80,8 +80,10 @@ struct FakeEngine {
     /// Boundary rows come back in no particular order, as from a real engine
     /// (the statement has no ORDER BY).
     boundaries_unordered: AtomicBool,
-    /// One boundary row is missing (a truncated result).
+    /// One boundary row in the middle is missing.
     boundary_gap: AtomicBool,
+    /// The last boundary rows are missing (a truncated result).
+    boundary_truncated: AtomicBool,
 }
 
 fn col(name: &str, ty: &str) -> ColumnMeta {
@@ -157,6 +159,9 @@ impl FakeEngine {
         }
         if self.boundary_gap.load(Ordering::SeqCst) {
             rows.remove(40);
+        }
+        if self.boundary_truncated.load(Ordering::SeqCst) {
+            rows.truncate(70);
         }
         let mut cols = vec![col("id", "bigint")];
         if with_name {
@@ -812,6 +817,18 @@ async fn boundary_rows_in_any_order_still_seek_exactly() {
 async fn a_boundary_index_with_a_gap_is_refused_not_seeked() {
     let f = fixture().await;
     f.engine.boundary_gap.store(true, Ordering::SeqCst);
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 5).await;
+    // The existing "index could not be built" answer, never wrong rows.
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    assert!(v.get("rows").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn a_truncated_boundary_index_is_refused_not_seeked() {
+    let f = fixture().await;
+    f.engine.boundary_truncated.store(true, Ordering::SeqCst);
     let wb = f.sorted_workbook().await;
     let session = f.open(wb, &f.owner_tok).await;
     let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 5).await;
