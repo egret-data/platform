@@ -312,4 +312,53 @@ describe("useSheetOps: B6 contract", () => {
     await waitFor(() => expect(calls).toHaveLength(5));
     expect(bodyOf(4).ops).toEqual([set(902, 0, "r3"), set(901, 0, "r2"), set(900, 0, "r1")]);
   });
+  it("a chunked edit whose second chunk fails keeps the applied chunk as an undo step and lists only the unapplied ops as unsaved", async () => {
+    const { hook } = setup();
+    const ops: CellOp[] = Array.from({ length: 1200 }, (_, i) => set(i, 0, `v${i}`));
+    act(() => void hook.result.current.submit(ops));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [set(0, 0, "old0")] })));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.reject(new ApiError(413, "too big", "sheet_too_large")));
+    expect(hook.result.current.canUndo).toBe(true);
+    expect(hook.result.current.problem?.unsent).toEqual([ops.slice(500)]);
+    hook.result.current.dismissProblem();
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(bodyOf(2).ops).toEqual([set(0, 0, "old0")]);
+  });
+
+  it("a chunked undo that fails at its second chunk keeps only the unapplied inverse for the next try", async () => {
+    const { hook } = setup();
+    const inverse: CellOp[] = Array.from({ length: 700 }, (_, i) => set(i, 0, `v${i}`));
+    act(() => void hook.result.current.submit([set(0, 0, "x")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse })));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: [set(0, 0, "r")] })));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    await act(async () => calls[2]!.reject(new ApiError(500, "boom")));
+    expect(hook.result.current.problem?.unsent).toEqual([inverse.slice(500)]);
+    hook.result.current.dismissProblem();
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(4));
+    expect(bodyOf(3).ops).toEqual(inverse.slice(500));
+  });
+});
+
+describe("useSheetOps: idle", () => {
+  it("resolves once the queued batches are answered, and at once when nothing is queued", async () => {
+    const { hook } = setup();
+    await hook.result.current.idle();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    let done = false;
+    const waiting = hook.result.current.idle().then(() => (done = true));
+    await Promise.resolve();
+    expect(done).toBe(false);
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    await waiting;
+    expect(done).toBe(true);
+  });
 });

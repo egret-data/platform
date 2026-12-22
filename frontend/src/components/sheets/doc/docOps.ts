@@ -251,13 +251,15 @@ export function addTab(doc: WorkbookDoc, tab: SheetTab): WorkbookDoc {
 /**
  * A copy of the tab right after it, under a unique name and a new key, made active. A sheet tab's copy keeps the source
  * tab's `content` ref: the server keeps it when that content is stored for this workbook (B6), so the two share content
- * until one is edited. No existing tab's `content` is touched.
+ * until one is edited. `content` overrides the copied ref (the client's own may be stale after cell ops). No existing tab's `content` is touched.
  */
-export function duplicateTab(doc: WorkbookDoc, key: string): WorkbookDoc {
+export function duplicateTab(doc: WorkbookDoc, key: string, content?: string | null): WorkbookDoc {
   const tabs = doc.tabs ?? [];
   const at = tabs.findIndex(t => t.key === key);
   if (at < 0) return doc;
   const copy: SheetTab = { ...structuredClone(tabs[at]!), key: newTabKey(doc), name: uniqueTabName(tabs[at]!.name, tabs) };
+  // The copy takes `content` (the source tab's latest ref, read after its cell ops) when given; the source tab is not touched.
+  if (content !== undefined && content !== null) copy.content = content;
   return { ...doc, tabs: [...tabs.slice(0, at + 1), copy, ...tabs.slice(at + 1)], active_tab: copy.key };
 }
 

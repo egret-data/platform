@@ -320,3 +320,37 @@ describe("FormulaEditor: reference colours and keys", () => {
     expect(props.onCommit).toHaveBeenCalledWith("5", { dRow: 0, dCol: 1 });
   });
 });
+
+describe("FormulaEditor: cell editor keys", () => {
+  it("Ctrl+Enter and Cmd+Enter hand the text to onFill and do not commit or move", () => {
+    const onFill = vi.fn();
+    const { props, box } = setup({ initialValue: "x", onFill });
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    expect(onFill).toHaveBeenCalledTimes(2);
+    expect(onFill).toHaveBeenCalledWith("x");
+    expect(props.onCommit).not.toHaveBeenCalled();
+  });
+
+  it("without onFill (formula bar, add dialog) Ctrl+Enter does nothing", () => {
+    const { props, box } = setup({ initialValue: "x" });
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    expect(props.onCommit).not.toHaveBeenCalled();
+  });
+
+  it("Alt+Enter inserts a newline at the caret when the editor is multiline, and does not commit", () => {
+    const { props, box } = setup({ initialValue: "ab", multiline: true });
+    box.setSelectionRange(1, 1);
+    // jsdom raises the `select` event for that call as a task: let it run before the key, or it reads the old text afterwards.
+    act(() => void vi.advanceTimersByTime(1));
+    fireEvent.keyDown(box, { key: "Enter", altKey: true });
+    expect(box.value).toBe("a\nb");
+    expect(props.onCommit).not.toHaveBeenCalled();
+  });
+
+  it("Alt+Enter is ignored when the editor is not multiline", () => {
+    const { box } = setup({ initialValue: "ab" });
+    fireEvent.keyDown(box, { key: "Enter", altKey: true });
+    expect(box.value).toBe("ab");
+  });
+});

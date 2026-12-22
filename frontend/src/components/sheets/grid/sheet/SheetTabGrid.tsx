@@ -208,6 +208,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
 
   const startEditing = useCallback((row: number, col: number, value: string, kind: "enter" | "edit") => {
     if (!canWrite) return;
+    // The editor mounts with this very keystroke (it takes focus in its mount effect), so keys typed right after the first
+    // are not lost to the canvas. Its place is the cell's box when the grid can say it now, else it is measured next frame.
+    const bounds = gridRef.current?.getBounds(col, row);
+    const frame = frameRef.current?.getBoundingClientRect();
+    const known = bounds !== undefined && frame !== undefined && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && bounds.width > 0;
+    setAnchorBounds(known ? { x: bounds.x - frame.left, y: bounds.y - frame.top, width: bounds.width, height: bounds.height } : null);
     setEditing({ row, col, value, mode: kind });
   }, [canWrite]);
 
@@ -243,6 +249,8 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       const printable = event.key.length === 1;
       if (printable || event.key === "Backspace" || event.key === "F2") {
         event.cancel();
+        // The editor takes focus before the browser inserts the key: stop the insert, the key is already the editor's start value.
+        event.preventDefault();
         const next = reduceEditKey(base, { key: event.key });
         edit.current = next;
         startEditing(activeCell.row, activeCell.col, next.mode === "enter" ? event.key : next.buffer, next.mode === "enter" ? "enter" : "edit");
@@ -357,8 +365,13 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           {errorLine}
         </div>
       )}
-      {editing !== null && anchorBounds !== null && (
-        <div data-name="cell-editor" className="absolute z-20" style={{ left: anchorBounds.x, top: anchorBounds.y, minWidth: Math.max(anchorBounds.width, 160) }}>
+      {editing !== null && (
+        // Not `hidden`: a hidden box cannot take focus. Until the cell's box is known the editor is invisible, but mounted and focused.
+        <div
+          data-name="cell-editor"
+          className="absolute z-20"
+          style={{ left: anchorBounds?.x ?? 0, top: anchorBounds?.y ?? HEADER_HEIGHT, minWidth: Math.max(anchorBounds?.width ?? 0, 160), opacity: anchorBounds === null ? 0 : 1 }}
+        >
           <FormulaEditor
             initialValue={editing.value}
             startMode={editing.mode}
@@ -368,6 +381,15 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
             functions={functions}
             check={check}
             onCommit={commit}
+            multiline
+            onFill={value => {
+              const range = rangeNow.current;
+              setEditing(null);
+              setRefs([]);
+              clip.edited();
+              send([{ op: "set_all", range, input: value }]);
+              gridRef.current?.focus();
+            }}
             onCancel={() => {
               setEditing(null);
               setRefs([]);

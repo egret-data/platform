@@ -8,7 +8,7 @@ import {
   type Item,
   type Rectangle,
 } from "@glide-grid";
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
 import type { FilterSpec, SortSpec } from "@/api/generated/model";
 import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
@@ -372,6 +372,24 @@ export function SheetGrid({
     [columns, fitted],
   );
 
+  // The active cell's error sentence, said in the DOM as well as on hover: the keyboard reaches it (aria-describedby on the frame).
+  const errorLineId = useId();
+  const [, bumpErrorLine] = useState(0);
+  const activeCell = copySource?.current?.cell;
+  const activeError = (() => {
+    if (activeCell === undefined) return null;
+    const view = shown[activeCell[0]];
+    return view === undefined ? null : errorTipText(source.peek(activeCell[1], view.index), activeCell[1], undefined);
+  })();
+  const activeRowForError = activeCell?.[1];
+  useEffect(
+    () =>
+      source.subscribe(({ from, to }) => {
+        if (activeRowForError !== undefined && activeRowForError >= from && activeRowForError < to) bumpErrorLine(n => n + 1);
+      }),
+    [source, activeRowForError],
+  );
+
   const fitOf = useCallback(
     (view: ViewColumn): number | null => {
       const samples: string[] = [];
@@ -520,6 +538,7 @@ export function SheetGrid({
     <div
       ref={frameRef}
       data-name="sheet-grid"
+      aria-describedby={activeError === null ? undefined : errorLineId}
       className="relative h-full min-h-[240px] w-full overflow-hidden bg-background"
       // Chromium draws canvas text with the canvas element's inherited letter-spacing, and dark mode sets 0.025em on
       // <body>: cells came out ~5% wider than the widths fitted for them. The grid's text is unspaced in both modes.
@@ -617,6 +636,17 @@ export function SheetGrid({
         />
       )}
       <MaskedColumnsA11y columns={columns} />
+      {activeError !== null && (
+        <div
+          id={errorLineId}
+          role="status"
+          aria-label="Active cell error"
+          data-name="active-cell-error"
+          className="absolute bottom-1 left-1 z-10 max-w-[480px] rounded border bg-background px-2 py-0.5 text-xs text-destructive shadow"
+        >
+          {activeError}
+        </div>
+      )}
       {hoverError !== null && (
         <div
           role="tooltip"

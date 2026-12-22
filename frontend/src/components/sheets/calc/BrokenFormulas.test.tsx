@@ -28,6 +28,13 @@ describe("BrokenFormulas", () => {
     expect(within(list).queryByText("Net")).toBeNull();
   });
 
+  it("a source column that carries an error is not listed as a broken formula", () => {
+    const sourceWithError = { ...META_WITH_NET[0]!, error: { code: "#REF!", message: "The source column is unavailable." } };
+    const cols = viewColumns(dataTab(), [sourceWithError, ...META_WITH_NET.slice(1)]);
+    const { container } = render(<BrokenFormulas columns={cols} onFix={vi.fn()} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it("Fix asks the host to focus the formula bar on that column", async () => {
     const onFix = vi.fn();
     render(<BrokenFormulas columns={columns()} onFix={onFix} />);

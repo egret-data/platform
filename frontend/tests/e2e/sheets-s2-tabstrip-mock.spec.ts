@@ -100,9 +100,8 @@ test.describe("Tab strip for two kinds, mock API", () => {
     // A1: right of the 46px row gutter and under the 24px column header.
     await page.mouse.click(box.x + 46 + 40, box.y + 24 + 10);
     // Enter opens the cell editor; the formula editor takes focus before the text goes in.
-    // Typing starts the editor; a human pace lets the formula editor take focus after the first key.
-    await page.keyboard.type("=1+2", { delay: 80 });
-    await page.waitForTimeout(150);
+    // Typing starts the editor; no delay between keys: the keys after the first must not be lost while the editor takes focus.
+    await page.keyboard.type("=1+2");
     await page.keyboard.press("Enter");
     await expect.poll(() => server.sheetOps.length, { timeout: 8000 }).toBe(1);
     expect(server.sheetOps[0]!.tab).toBe(key);

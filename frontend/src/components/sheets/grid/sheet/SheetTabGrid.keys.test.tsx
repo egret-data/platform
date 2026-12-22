@@ -103,6 +103,17 @@ describe("SheetTabGrid: typing runs through the real handlers", () => {
   });
 });
 
+describe("SheetTabGrid: Ctrl+Enter and Alt+Enter in the cell editor", () => {
+  it("Ctrl+Enter fills the selection with the typed input as one set_all and closes the editor", async () => {
+    const { ops, canvas } = await mount();
+    press(canvas, "a");
+    const box = await screen.findByRole("textbox", { name: "Formula" });
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    expect(ops.submit).toHaveBeenCalledWith([{ op: "set_all", range: { r0: 4, c0: 2, r1: 4, c1: 2 }, input: "a" }]);
+    expect(screen.queryByRole("textbox", { name: "Formula" })).toBeNull();
+  });
+});
+
 describe("SheetTabGrid: states the user must see", () => {
   it("shows the ops problem with Reload", async () => {
     await mount(snapshot, { problem: { kind: "conflict", message: "changed", unsent: [] } });

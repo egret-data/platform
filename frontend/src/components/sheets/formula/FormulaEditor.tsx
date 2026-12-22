@@ -36,6 +36,10 @@ export interface FormulaEditorProps {
   /** `POST /formula/check`. Absent: no underline. A rejected call shows nothing and leaves the editor usable. */
   check?: FormulaCheckFn;
   onCommit: (value: string, move: CommitMove) => void;
+  /** Ctrl/Cmd+Enter: put the text into every selected cell. Absent: the key does nothing (formula bar, add dialog). */
+  onFill?: (value: string) => void;
+  /** A cell editor: Alt+Enter puts a newline at the caret. */
+  multiline?: boolean;
   onCancel: () => void;
   /** Called whenever the references in the text change; the grid draws one coloured border per entry. */
   onRefsChange?: (refs: EditorRef[]) => void;
@@ -100,7 +104,7 @@ function tokenClass(t: Token): string {
   }
 }
 
-export function FormulaEditor({ initialValue, startMode, tab, at, grid, functions, check, onCommit, onCancel, onRefsChange, handleRef, className, onChange, autoFocus = true }: FormulaEditorProps) {
+export function FormulaEditor({ initialValue, startMode, tab, at, grid, functions, check, onCommit, onFill, multiline = false, onCancel, onRefsChange, handleRef, className, onChange, autoFocus = true }: FormulaEditorProps) {
   const uid = useId();
   const boxRef = useRef<HTMLTextAreaElement | null>(null);
   const [ps, setPs] = useState<PointState>(() =>
@@ -127,7 +131,12 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
 
   const focus = useCallback(() => boxRef.current?.focus(), []);
   useEffect(() => {
-    if (autoFocus) focus();
+    if (!autoFocus) return;
+    focus();
+    // A textarea mounted with a value keeps its caret at 0 in Chromium; put it where the reducer has it (the end), or the
+    // keys typed right after the first land in front of it.
+    const el = boxRef.current;
+    if (el !== null) el.setSelectionRange(psRef.current.caret, psRef.current.caret);
   }, [autoFocus, focus]);
   const onChangeRef = useRef(onChange);
   useLayoutEffect(() => {
@@ -242,6 +251,19 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
     if (key === "Escape") {
       e.preventDefault();
       onCancel();
+      return;
+    }
+    if (key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      e.preventDefault();
+      onFill?.(psRef.current.buffer);
+      return;
+    }
+    if (key === "Enter" && e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      if (multiline) {
+        const { buffer, caret } = cur;
+        apply({ ...cur, buffer: `${buffer.slice(0, caret)}\n${buffer.slice(caret)}`, caret: caret + 1, pointing: false, ref: null, headerRef: undefined, commit: null });
+      }
       return;
     }
     if (key === "Enter" && !e.altKey && !e.ctrlKey && !e.metaKey) {

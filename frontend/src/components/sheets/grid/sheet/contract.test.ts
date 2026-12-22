@@ -105,5 +105,7 @@ describe("S3: cells/read, ensure, hide/show, context menu, paint", () => {
     drawUnderline(ctx as never, { x: 10, y: 0, width: 100, height: 21 }, "hello", "left", "#000");
     expect(ctx.moveTo).toHaveBeenCalledWith(18, expect.any(Number));
     expect(ctx.lineTo).toHaveBeenCalledWith(58, expect.any(Number));
+    expect(ctx.stroke).toHaveBeenCalledTimes(1);
+    expect(ctx.strokeStyle).toBe("#000");
   });
 });

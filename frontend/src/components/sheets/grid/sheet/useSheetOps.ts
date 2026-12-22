@@ -55,8 +55,29 @@ export interface SheetOps {
   /** After Reload: what the user typed that never reached the server, kept for them to bring back. */
   unsavedCopy: CellOp[][] | null;
   reload: () => void;
+  /** Resolves once every queued batch has been answered (or the queue stopped on a problem): what must wait for the server's latest state. */
+  idle: () => Promise<void>;
   dismissProblem: () => void;
   dismissUnsavedCopy: () => void;
+}
+
+/** A chunk failed after earlier chunks of the same batch were applied: carries their replies. */
+class ChunkFailure {
+  constructor(
+    readonly cause: unknown,
+    readonly replies: ApplyOpsResponse[],
+  ) {}
+}
+
+function combine(replies: ApplyOpsResponse[]): ApplyOpsResponse {
+  const last = replies[replies.length - 1]!;
+  return {
+    ...last,
+    changed: replies.flatMap(r => r.changed),
+    styles: replies.flatMap(r => r.styles),
+    inverse: [...replies].reverse().flatMap(r => r.inverse),
+    reload: replies.some(r => r.reload),
+  };
 }
 
 function cellsOf(op: CellOp): { r: number; c: number; input: string }[] {
@@ -87,6 +108,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const busy = useRef(false);
   const steps = useRef<StepHistory<unknown, CellOp>>(createSteps());
   const problemRef = useRef<SheetOpsProblem | null>(null);
+  const idleWaiters = useRef<(() => void)[]>([]);
   const [pending, setPending] = useState(0);
   const [problem, setProblem] = useState<SheetOpsProblem | null>(null);
   const [unsavedCopy, setUnsavedCopy] = useState<CellOp[][] | null>(null);
@@ -144,18 +166,36 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     async (ops: CellOp[]): Promise<ApplyOpsResponse> => {
       if (ops.length <= MAX_OPS_PER_REQUEST) return postOne(ops);
       const replies: ApplyOpsResponse[] = [];
-      for (let i = 0; i < ops.length; i += MAX_OPS_PER_REQUEST) replies.push(await postOne(ops.slice(i, i + MAX_OPS_PER_REQUEST)));
-      const last = replies[replies.length - 1]!;
-      return {
-        ...last,
-        changed: replies.flatMap(r => r.changed),
-        styles: replies.flatMap(r => r.styles),
-        inverse: [...replies].reverse().flatMap(r => r.inverse),
-        reload: replies.some(r => r.reload),
-      };
+      try {
+        for (let i = 0; i < ops.length; i += MAX_OPS_PER_REQUEST) replies.push(await postOne(ops.slice(i, i + MAX_OPS_PER_REQUEST)));
+      } catch (error) {
+        throw new ChunkFailure(error, replies);
+      }
+      return combine(replies);
     },
     [postOne],
   );
+
+  /** Earlier chunks of a failed batch are applied on the server: show them, give them an undo step, and leave only the rest unsent. */
+  const keepApplied = useCallback((batch: Batch, ops: CellOp[], done: ApplyOpsResponse[]) => {
+    if (done.length === 0) return;
+    const { source } = optionsRef.current;
+    const appliedOps = ops.slice(0, done.length * MAX_OPS_PER_REQUEST);
+    const rest = ops.slice(done.length * MAX_OPS_PER_REQUEST);
+    const combined = combine(done);
+    source.merge(combined);
+    source.applyLayout(appliedOps);
+    if (batch.kind === "edit") {
+      setSteps(pushStep(steps.current, { kind: "cells", undo: combined.inverse, redo: appliedOps }));
+      queue.current[0] = { kind: "edit", ops: rest };
+    } else if (batch.kind === "undo") {
+      const top = steps.current.undo.at(-1);
+      if (top?.kind === "cells") setSteps({ ...steps.current, undo: [...steps.current.undo.slice(0, -1), { ...top, undo: rest }] });
+    } else {
+      const top = steps.current.redo[0];
+      if (top?.kind === "cells") setSteps({ ...steps.current, redo: [{ ...top, redo: rest }, ...steps.current.redo.slice(1)] });
+    }
+  }, []);
 
   const pump = useCallback(async (): Promise<void> => {
     if (busy.current) return;
@@ -186,7 +226,10 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         try {
           response = await post(ops);
         } catch (error) {
-          fail(error);
+          if (error instanceof ChunkFailure) {
+            keepApplied(batch, ops, error.replies);
+            fail(error.cause);
+          } else fail(error);
           return;
         }
         queue.current.shift();
@@ -219,8 +262,23 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       }
     } finally {
       busy.current = false;
+      if (queue.current.length === 0 || problemRef.current !== null) {
+        const waiters = idleWaiters.current;
+        idleWaiters.current = [];
+        for (const resolve of waiters) resolve();
+      }
     }
-  }, [fail, post]);
+  }, [fail, keepApplied, post]);
+
+  const idle = useCallback(
+    () =>
+      busy.current || (queue.current.length > 0 && problemRef.current === null)
+        ? new Promise<void>(resolve => {
+            idleWaiters.current.push(resolve);
+          })
+        : Promise.resolve(),
+    [],
+  );
 
   const submit = useCallback(
     async (ops: CellOp[]) => {
@@ -272,6 +330,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     problem,
     unsavedCopy,
     reload,
+    idle,
     dismissProblem,
     dismissUnsavedCopy,
   };
