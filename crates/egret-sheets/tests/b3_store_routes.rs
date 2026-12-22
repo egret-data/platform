@@ -1349,3 +1349,100 @@ async fn etag_is_rev_not_version_on_get_put_and_restore_when_they_differ() {
         "restore ETag is not version"
     );
 }
+
+/// A one-tab document whose size grows one byte per `pad` (ASCII in the table name, no escaping).
+fn padded_doc(pad: usize) -> Value {
+    doc_with_tabs(vec![json!({
+        "key": "t1",
+        "name": "Padded",
+        "kind": "data",
+        "source": {
+            "type": "table",
+            "database_id": "00000000-0000-0000-0000-000000000001",
+            "catalog": "iceberg",
+            "schema": "sales",
+            "table": format!("o{}", "x".repeat(pad))
+        }
+    })])
+}
+
+/// Size of the document as the validator measures it (the typed, re-serialised doc).
+fn stored_doc_len(v: &Value) -> usize {
+    serde_json::to_vec(&doc::parse(v.clone()).expect("valid doc"))
+        .expect("serialise doc")
+        .len()
+}
+
+/// Size of the PUT body `{"doc": ...}` exactly as `put_workbook` sends it.
+fn put_body_len(v: &Value) -> usize {
+    serde_json::to_vec(&json!({ "doc": v }))
+        .expect("serialise body")
+        .len()
+}
+
+#[tokio::test]
+async fn put_over_the_body_limit_is_413_payload_too_large_and_leaves_the_workbook_unchanged() {
+    use egret_sheets::routes::SHEETS_BODY_LIMIT_BYTES;
+
+    let f = fixture().await;
+    let (status, created) = create_workbook(&f, &f.owner_tok, "Limits", minimal_doc()).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let id = Uuid::parse_str(created["id"].as_str().expect("id")).unwrap();
+    let get = || async {
+        send(
+            &f.app,
+            "GET",
+            &format!("/v1/ws/{}/sheets/{id}", f.slug),
+            Some(&f.owner_tok),
+            &[],
+            None,
+        )
+        .await
+    };
+    let (s, h0, before) = get().await;
+    assert_eq!(s, StatusCode::OK, "{before}");
+    let etag0 = h0.get("ETag").expect("etag").to_str().unwrap().to_string();
+
+    // Body one byte over the sheets body limit: 413 `payload_too_large`, nothing stored.
+    let base = put_body_len(&padded_doc(0));
+    let over = padded_doc(SHEETS_BODY_LIMIT_BYTES + 1 - base);
+    assert_eq!(put_body_len(&over), SHEETS_BODY_LIMIT_BYTES + 1);
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&etag0), None, over).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{b}");
+    assert_eq!(b["code"], "payload_too_large", "{b}");
+
+    let (s, h, after) = get().await;
+    assert_eq!(s, StatusCode::OK, "{after}");
+    assert_eq!(h.get("ETag").unwrap().to_str().unwrap(), etag0);
+    assert_eq!(after["version"], before["version"]);
+    assert_eq!(after["doc"], before["doc"]);
+
+    // Body exactly at the body limit is read (not 413); its doc is over the 1 MiB doc cap → 400 `doc`.
+    let at_body = padded_doc(SHEETS_BODY_LIMIT_BYTES - base);
+    assert_eq!(put_body_len(&at_body), SHEETS_BODY_LIMIT_BYTES);
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&etag0), None, at_body).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(b["details"]["field"], "doc", "{b}");
+
+    // Doc one byte over the doc cap → 400 `doc`; still nothing stored.
+    let doc_base = stored_doc_len(&padded_doc(0));
+    let doc_over = padded_doc(doc::MAX_DOC_BYTES + 1 - doc_base);
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&etag0), None, doc_over).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(b["details"]["field"], "doc", "{b}");
+    let (_, h, after) = get().await;
+    assert_eq!(h.get("ETag").unwrap().to_str().unwrap(), etag0);
+    assert_eq!(after["doc"], before["doc"]);
+
+    // Doc exactly at the doc cap → 200, saved as a new rev.
+    let at_doc = padded_doc(doc::MAX_DOC_BYTES - doc_base);
+    assert_eq!(stored_doc_len(&at_doc), doc::MAX_DOC_BYTES);
+    let (s, h, b) = put_workbook(&f, &f.owner_tok, id, Some(&etag0), None, at_doc.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{}", b["message"]);
+    assert_ne!(h.get("ETag").unwrap().to_str().unwrap(), etag0);
+    let (_, _, after) = get().await;
+    assert_eq!(
+        after["doc"]["tabs"][0]["source"]["table"],
+        at_doc["tabs"][0]["source"]["table"]
+    );
+}
