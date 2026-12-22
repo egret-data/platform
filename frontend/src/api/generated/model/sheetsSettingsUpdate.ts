@@ -11,18 +11,18 @@
  */
 export interface SheetsSettingsUpdate {
   /**
-     * @minimum 0
-     * @nullable
+     * Tabs one workbook may hold (1–20). Omit to keep; `null` is refused.
+     * @minimum 1
      */
-  max_tabs?: number | null;
+  max_tabs?: number;
   /**
-     * @minimum 0
-     * @nullable
+     * Largest `limit` of one window request (1–500). Omit to keep; `null` is refused.
+     * @minimum 1
      */
-  window_max_rows?: number | null;
+  window_max_rows?: number;
   /**
-     * @minimum 0
-     * @nullable
+     * Cells one clipboard copy may carry (1–1,000,000). Omit to keep; `null` is refused.
+     * @minimum 1
      */
-  copy_max_cells?: number | null;
+  copy_max_cells?: number;
 }

@@ -757,6 +757,11 @@ export type sheetsUpdateWorkbookResponse409 = {
   status: 409
 }
 
+export type sheetsUpdateWorkbookResponse413 = {
+  data: ErrorBody
+  status: 413
+}
+
 export type sheetsUpdateWorkbookResponse428 = {
   data: ErrorBody
   status: 428
@@ -775,7 +780,7 @@ export type sheetsUpdateWorkbookResponse503 = {
 export type sheetsUpdateWorkbookResponseSuccess = (sheetsUpdateWorkbookResponse200) & {
   headers: Headers;
 };
-export type sheetsUpdateWorkbookResponseError = (sheetsUpdateWorkbookResponse400 | sheetsUpdateWorkbookResponse401 | sheetsUpdateWorkbookResponse403 | sheetsUpdateWorkbookResponse404 | sheetsUpdateWorkbookResponse409 | sheetsUpdateWorkbookResponse428 | sheetsUpdateWorkbookResponse500 | sheetsUpdateWorkbookResponse503) & {
+export type sheetsUpdateWorkbookResponseError = (sheetsUpdateWorkbookResponse400 | sheetsUpdateWorkbookResponse401 | sheetsUpdateWorkbookResponse403 | sheetsUpdateWorkbookResponse404 | sheetsUpdateWorkbookResponse409 | sheetsUpdateWorkbookResponse413 | sheetsUpdateWorkbookResponse428 | sheetsUpdateWorkbookResponse500 | sheetsUpdateWorkbookResponse503) & {
   headers: Headers;
 };
 

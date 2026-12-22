@@ -752,3 +752,68 @@ async fn concurrent_puts_of_different_keys_both_survive() {
             .expect("row");
     assert_eq!(stored, json!({ "max_tabs": 7, "copy_max_cells": 1234 }));
 }
+
+/// Plan B4: the `/window` handler enforces the workspace `window_max_rows`
+/// over HTTP, not just in `WindowRequest::validate_with`.
+#[tokio::test]
+async fn window_route_enforces_the_workspace_window_max_rows() {
+    let f = fixture().await;
+    let (status, _, wb) = create(&f, "rows", 1).await;
+    assert_eq!(status, StatusCode::CREATED, "{wb}");
+    let id = wb["id"].as_str().expect("workbook id").to_string();
+    let uri = format!("/v1/ws/{}/sheets/{id}/tabs/t0/window", f.slug);
+    let window = |limit: u32| {
+        send(
+            &f.app,
+            "POST",
+            &uri,
+            Some(&f.owner_tok),
+            &[],
+            Some(json!({ "offset": 0, "limit": limit, "session": "not-a-session" })),
+        )
+    };
+    let names_limit = |body: &Value| body["details"]["field"] == "limit";
+
+    // Default (500): 200 rows is within the limit, so the request gets past
+    // the limit check and fails later on the bogus session instead.
+    let (status, _, body) = window(200).await;
+    assert!(!names_limit(&body), "200 <= default 500: {status} {body}");
+
+    put_settings(&f, json!({ "window_max_rows": 100 })).await;
+
+    let (status, _, body) = window(200).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(names_limit(&body), "must name `limit`: {body}");
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("100"),
+        "must state the workspace limit: {body}"
+    );
+
+    let (status, _, body) = window(101).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(names_limit(&body), "101 > 100: {body}");
+
+    // Exactly the workspace limit is allowed.
+    let (status, _, body) = window(100).await;
+    assert!(!names_limit(&body), "100 == limit: {status} {body}");
+}
+
+/// The OpenAPI schema marks `SheetsSettingsUpdate` fields non-nullable; the
+/// route must agree and refuse an explicit `null` instead of ignoring it.
+#[tokio::test]
+async fn put_settings_refuses_null_naming_the_field() {
+    let f = fixture().await;
+    for field in ["max_tabs", "window_max_rows", "copy_max_cells"] {
+        let (status, _, resp) = send(
+            &f.app,
+            "PUT",
+            &settings_uri(&f),
+            Some(&f.admin_tok),
+            &[],
+            Some(json!({ field: null })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {resp}");
+        assert_eq!(resp["details"]["field"], field, "{resp}");
+    }
+}

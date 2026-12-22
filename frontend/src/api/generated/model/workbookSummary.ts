@@ -17,7 +17,7 @@ export interface WorkbookSummary {
   created_by: string;
   created_at: string;
   updated_at: string;
-  /** Current version number; also the `ETag` / `If-Match` value. */
+  /** Current history version number (the `ETag` is the workbook `rev`, not this). */
   version: number;
   /**
      * Set while the workbook is in the trash.

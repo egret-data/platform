@@ -57,7 +57,7 @@ pub struct WorkbookSummary {
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-    /// Current version number; also the `ETag` / `If-Match` value.
+    /// Current history version number (the `ETag` is the workbook `rev`, not this).
     pub version: i64,
     /// Set while the workbook is in the trash.
     pub deleted_at: Option<DateTime<Utc>>,
@@ -77,11 +77,17 @@ pub struct SheetsSettingsResponse {
 /// Partial update of the workspace limits; absent fields are unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SheetsSettingsUpdate {
+    /// Tabs one workbook may hold (1–20). Omit to keep; `null` is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1)]
     pub max_tabs: Option<u32>,
+    /// Largest `limit` of one window request (1–500). Omit to keep; `null` is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1)]
     pub window_max_rows: Option<u32>,
+    /// Cells one clipboard copy may carry (1–1,000,000). Omit to keep; `null` is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1)]
     pub copy_max_cells: Option<u32>,
 }
 
@@ -364,9 +370,8 @@ impl WindowRequest {
     /// (`settings::SheetsSettings::window_max_rows`, at most the API maximum),
     /// so a tighter limit is refused before the engine is asked for a window.
     ///
-    /// **The one entry point the window handler (B4) must call** with the
-    /// workspace's setting: `read_window` is still a 501 stub, so nothing
-    /// enforces the limit over HTTP until B4 wires this in.
+    /// The window handler (`read_window`) calls this with the workspace's
+    /// setting, so the limit is enforced over HTTP.
     pub fn validate_with(&self, max_rows: u32) -> Result<(), ValidationError> {
         if self.limit == 0 {
             return Err(ValidationError::new("limit", "limit must be at least 1"));

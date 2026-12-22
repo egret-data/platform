@@ -721,7 +721,7 @@ async fn create_workbook(
     ),
     responses(
         (status = 200, description = "Workbook with its current document and version", body = Workbook,
-         headers(("ETag" = String, description = "Quoted current version, e.g. \"3\""))),
+         headers(("ETag" = String, description = "Quoted workbook rev (concurrency token, not the history version), e.g. \"3\""))),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
@@ -747,17 +747,18 @@ async fn get_workbook(
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
         ("id" = Uuid, Path, description = "Workbook id"),
-        ("If-Match" = String, Header, description = "Current workbook version, quoted or bare"),
+        ("If-Match" = String, Header, description = "The workbook rev from the last ETag, quoted or bare"),
     ),
     request_body = WorkbookUpdate,
     responses(
         (status = 200, description = "Saved as a new version", body = Workbook,
-         headers(("ETag" = String, description = "Quoted new version"))),
+         headers(("ETag" = String, description = "Quoted new workbook rev"))),
         (status = 400, description = "Invalid name or workbook document", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
         (status = 409, description = "Stale version (`version_conflict`)", body = ErrorBody),
+        (status = 413, description = "Request body over the sheets body limit (`payload_too_large`)", body = ErrorBody),
         (status = 428, description = "If-Match is missing", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
@@ -1139,7 +1140,8 @@ async fn get_version(
         ("v" = i64, Path, description = "Version to restore as a new version"),
     ),
     responses(
-        (status = 200, description = "Restored as a new version labelled \"Restored from v{v}\"", body = Workbook),
+        (status = 200, description = "Restored as a new version labelled \"Restored from v{v}\"", body = Workbook,
+         headers(("ETag" = String, description = "Quoted new workbook rev"))),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook or version", body = ErrorBody),
@@ -1227,13 +1229,15 @@ async fn open_tab(
 async fn read_window(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Response> {
     let raw = read_json(body)?;
     let req: WindowRequest =
         serde_json::from_value(raw).map_err(|e| ValidationError::new("body", e.to_string()))?;
-    req.validate()?;
+    // The workspace's `window_max_rows`, capped at the API maximum (plan B4).
+    req.validate_with(limits.window_max_rows)?;
     let wb = readable_workbook(&st, &ctx, id).await?;
     let (doc, pins, data_as_of) = match &req.session {
         Some(token) => {
