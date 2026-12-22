@@ -47,6 +47,7 @@ describe("useWorkspaceFeatures", () => {
       "datasets",
       "charts",
       "dashboards",
+      "sheets",
       "apps",
       "alerts",
       "data_api",
