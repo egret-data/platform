@@ -1,13 +1,12 @@
 import { test, expect } from "@playwright/test";
 import { loginLocalAdmin } from "./helpers";
-import { Api, ADMIN, USERS, S2_ENABLED, WS, WS as _ws, ordersSource, cellAt, type Json } from "./sheetsS2Real";
+import { Api, ADMIN, USERS, S2_ENABLED, WS, ordersSource, cellAt, type Json } from "./sheetsS2Real";
 
 /**
  * S2 Sheets against a REAL server and the demo Trino (E1). Opt-in: EGRET_E2E_SHEETS_S2=1 on a stack seeded with
  * `deploy/demo/sheets-e2e/seed.sh` (table demo_warehouse.sheets_e2e.orders, users sheet_east / sheet_west / sheet_none).
  * Each test makes its own workbook through the API and moves it to the trash afterwards.
  */
-void _ws;
 test.describe.configure({ mode: "serial" });
 test.describe("Sheets S2 (real stack)", () => {
   test.skip(!S2_ENABLED, "opt-in: EGRET_E2E_SHEETS_S2=1");
@@ -90,7 +89,6 @@ test.describe("Sheets S2 (real stack)", () => {
     const id = await make(admin, "s2 sheet", [sheetTab("ta", "Calc"), sheetTab("tb", "Other")]);
     const oa = await admin.open(id, "ta");
     expect(oa.body.kind).toBe("sheet");
-    const set = (tab: string, r: number, c: number, f: string) => ({ op: "set", tab, r, c, input: f });
     const r1 = await admin.ops(id, "ta", oa.body.session, [{ op: "set", r: 0, c: 0, input: "10" }, { op: "set", r: 1, c: 0, input: "=A1*2" }]);
     expect(r1.status, JSON.stringify(r1.body)).toBe(200);
     const ob = await admin.open(id, "tb");
@@ -107,7 +105,6 @@ test.describe("Sheets S2 (real stack)", () => {
     const read = await admin.read(id, "ta", oa.body.session, { r0: 0, c0: 0, r1: 1, c1: 0 });
     expect(cellAt(read.body.cells, 0, 0)?.v).toMatchObject({ v: "10" });
     expect(cellAt(read.body.cells, 1, 0)?.v).toMatchObject({ v: "20" });
-    void set;
   });
 
   test("(c) a sheet formula reading a data tab: two users, different rows (row filter + mask)", async () => {
@@ -126,13 +123,12 @@ test.describe("Sheets S2 (real stack)", () => {
       expect((await value(west, "=COUNT(Orders[id])")).v).toBe("200000");
       expect(Number((await value(east, "=SUM(Orders[amount])")).v)).toBeCloseTo(149996000, 0);
       expect(Number((await value(west, "=SUM(Orders[amount])")).v)).toBeCloseTo(99999000, 0);
-      // east has a mask on customer_email: the formula does not read it
+      // east has a mask on customer_email: the formula does not read it (lift.rs: #VALUE! + sentence)
       const masked = await value(east, "=COUNTA(Orders[customer_email])");
-      expect(masked.t).toBe("e");
-      expect(JSON.stringify(masked)).toMatch(/mask/i);
-      // no row-access: the data is refused
+      expect(masked).toEqual({ t: "e", v: "#VALUE!", m: "The column customer_email is masked for you" });
+      // denied read on the table: the data is refused (lift.rs: #REF! + "You do not have access to <catalog.schema.table>")
       const denied = await value(none, "=COUNT(Orders[id])");
-      expect(denied.t).toBe("e");
+      expect(denied).toEqual({ t: "e", v: "#REF!", m: "You do not have access to demo_warehouse.sheets_e2e.orders" });
     } finally {
       await Promise.all([east.dispose(), west.dispose(), none.dispose()]);
     }
@@ -168,7 +164,10 @@ test.describe("Sheets S2 (real stack)", () => {
       expect((await admin.putSettings({ ...before.body, max_cells: 5 })).status).toBe(200);
       const r = await admin.ops(id, "ta", o.body.session, [{ op: "set_range", r: 0, c: 0, inputs: [["1", "1", "1"], ["1", "1", "1"], ["1", "1", "1"]] }]);
       expect(r.status, JSON.stringify(r.body)).toBe(413);
-      expect(r.body.error?.code ?? r.body.code).toBe("sheet_too_large");
+      // ErrorBody (egret-core http.rs): `error` is the sentence, `code` the discriminant, `details` the limit
+      expect(typeof r.body.error).toBe("string");
+      expect(r.body.code).toBe("sheet_too_large");
+      expect(r.body.details).toMatchObject({ kind: "filled", limit: 5 });
       // nothing was written
       const read = await admin.read(id, "ta", o.body.session, { r0: 0, c0: 0, r1: 2, c1: 2 });
       expect(read.body.cells.filter((c: Json) => c.v && c.v.t !== "null").length).toBe(0);
