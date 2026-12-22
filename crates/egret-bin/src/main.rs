@@ -3970,6 +3970,17 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ticket_ttl: std::time::Duration::from_secs(config.apps.ticket_ttl_secs),
     });
 
+    // Egret Sheets API (`/api/v1/ws/{ws}/sheets…`): the shared session service,
+    // workspace repo, authorizer, PDP, audit sink and Db every other seam uses.
+    let sheets_api = Some(egret_sheets::SheetsApiState {
+        db: db.clone(),
+        sessions: sessions.clone(),
+        workspaces: WorkspaceRepo::new(db.clone()),
+        authz: Authorizer::new(db.clone()),
+        pdp: pdp.clone(),
+        audit: audit_sink.clone(),
+    });
+
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.
     let apps_pod = Some(egret_apps::PodApiState {
         db: db.clone(),
@@ -4582,7 +4593,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         workflow_webhooks_enabled: config.workflow.webhooks_enabled,
         apps,
         apps_api,
-        sheets_api: Some(Default::default()),
+        sheets_api,
         apps_pod,
         dbt,
     };

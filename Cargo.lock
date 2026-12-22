@@ -3245,6 +3245,7 @@ dependencies = [
  "egret-query-api",
  "egret-secrets",
  "egret-server",
+ "egret-sheets",
  "egret-storage",
  "egret-test-db",
  "egret-workflow",
@@ -3991,11 +3992,23 @@ dependencies = [
 name = "egret-sheets"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "async-trait",
  "axum",
  "chrono",
+ "egret-audit",
+ "egret-auth",
  "egret-core",
+ "egret-events",
+ "egret-metastore",
+ "egret-test-db",
+ "egret-workspace",
  "serde",
  "serde_json",
+ "sqlx",
+ "tokio",
+ "tower",
+ "tracing",
  "utoipa",
  "uuid",
 ]

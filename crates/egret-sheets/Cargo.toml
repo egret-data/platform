@@ -6,9 +6,23 @@ license.workspace = true
 
 [dependencies]
 egret-core = { workspace = true, features = ["http"] }
+egret-metastore.workspace = true
+egret-auth.workspace = true
+egret-workspace.workspace = true
+egret-audit.workspace = true
 axum.workspace = true
+sqlx.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+egret-test-db.workspace = true
+egret-events.workspace = true
+tower.workspace = true
+tokio.workspace = true
