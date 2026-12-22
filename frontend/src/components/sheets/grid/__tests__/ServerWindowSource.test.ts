@@ -1,0 +1,201 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ServerWindowSource } from "../source/ServerWindowSource.js";
+import { COLUMNS, FakeSheetsServer, TAB, WORKBOOK, WS } from "./fakeSheetsServer.js";
+
+function newSource(server: FakeSheetsServer, overrides: Partial<ConstructorParameters<typeof ServerWindowSource>[0]> = {}) {
+  server.installFetch(vi.stubGlobal);
+  return new ServerWindowSource({ ws: WS, workbookId: WORKBOOK, tab: TAB, ...overrides });
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("ServerWindowSource: columns and totals", () => {
+  it("takes its columns, total and data-as-of from the open and window replies", async () => {
+    const server = new FakeSheetsServer();
+    const source = newSource(server);
+
+    expect(source.columns).toEqual([]);
+    expect(source.rowCount()).toBeNull();
+
+    await source.ensure(0, 20);
+
+    expect(server.opens).toBe(1);
+    expect(source.columns.map(c => c.id)).toEqual(COLUMNS.map(c => c.id));
+    expect(source.columns.every(c => c.title.length > 0 && c.width > 0)).toBe(true);
+    expect(source.rowCount()).toBe(1000);
+    expect(source.dataAsOf()).toBe(server.dataAsOf);
+    expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
+    expect(source.peek(20, 0)).toBeUndefined();
+  });
+
+  it("leaves the row count unknown while the server is still counting", async () => {
+    const server = new FakeSheetsServer();
+    server.total = null;
+    const source = newSource(server);
+    await source.ensure(0, 10);
+    expect(source.rowCount()).toBeNull();
+    expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
+  });
+});
+
+describe("ServerWindowSource: batching", () => {
+  it("merges contiguous requests into one window", async () => {
+    const server = new FakeSheetsServer();
+    const source = newSource(server);
+
+    await Promise.all([source.ensure(0, 200), source.ensure(200, 200)]);
+
+    expect(server.windows).toHaveLength(1);
+    expect(server.windows[0]).toMatchObject({ offset: 0, limit: 400 });
+    expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
+    expect(source.peek(399, 0)).toEqual(server.cellAt(399, 0));
+  });
+
+  it("keeps a gap between requests as two windows", async () => {
+    const server = new FakeSheetsServer();
+    const source = newSource(server);
+
+    await Promise.all([source.ensure(0, 100), source.ensure(600, 100)]);
+
+    expect(server.windows.map(w => [w.offset, w.limit])).toEqual([[0, 100], [600, 100]]);
+    expect(source.peek(50, 0)).toEqual(server.cellAt(50, 0));
+    expect(source.peek(650, 0)).toEqual(server.cellAt(650, 0));
+    expect(source.peek(300, 0)).toBeUndefined();
+  });
+
+  it("never asks for more than 500 rows in one window", async () => {
+    const server = new FakeSheetsServer();
+    server.total = 5000;
+    const source = newSource(server);
+
+    await source.ensure(0, 1200);
+
+    expect(server.windows.length).toBeGreaterThan(1);
+    expect(server.windows.every(w => w.limit <= 500)).toBe(true);
+    expect(server.windows.reduce((sum, w) => sum + w.limit, 0)).toBe(1200);
+    expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
+    expect(source.peek(1199, 0)).toEqual(server.cellAt(1199, 0));
+  });
+});
+
+describe("ServerWindowSource: cells", () => {
+  it("keeps a numeric cell a decimal string, never a double", async () => {
+    const server = new FakeSheetsServer();
+    const source = newSource(server);
+
+    await source.ensure(0, 10);
+
+    const cell = source.peek(0, 0);
+    expect(cell).toEqual({ t: "n", v: "12345678901234567890.10" });
+    expect(typeof (cell as { v: unknown }).v).toBe("string");
+  });
+});
+
+describe("ServerWindowSource: building windows", () => {
+  it("honours Retry-After and reports progress while a window builds", async () => {
+    const server = new FakeSheetsServer();
+    server.onWindow = (call) => call === 1
+      ? { status: 202, body: { building: true, progress: 0.42 }, headers: { "retry-after": "1" } }
+      : null;
+    const sleeps: number[] = [];
+    const progress = vi.fn();
+    const source = newSource(server, {
+      sleep: async (ms) => { sleeps.push(ms); },
+      onProgress: progress,
+    });
+
+    await source.ensure(0, 100);
+
+    expect(progress).toHaveBeenCalledWith({ building: true, progress: 0.42 });
+    expect(sleeps).toEqual([1000]);
+    expect(server.windows).toHaveLength(2);
+    expect(server.windows[1]).toMatchObject({ offset: 0, limit: 100 });
+    expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
+  });
+});
+
+describe("ServerWindowSource: an expired session", () => {
+  it("re-opens once and retries the window with the new session", async () => {
+    const server = new FakeSheetsServer();
+    server.maxWindowCalls = 4;
+    server.onWindow = (call) => call === 1
+      ? { status: 410, body: { error: "the session expired", code: "session_expired" } }
+      : null;
+    const source = newSource(server);
+
+    await source.ensure(0, 200);
+
+    expect(server.opens).toBe(2);
+    expect(server.windows).toHaveLength(2);
+    expect(server.windows[0]!.session).toBe(server.sessions[0]);
+    expect(server.windows[1]!.session).toBe(server.sessions[1]);
+    expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
+  });
+
+  it("fails after the second 410 instead of reopening forever", async () => {
+    const server = new FakeSheetsServer();
+    server.maxWindowCalls = 4;
+    server.onWindow = () => ({ status: 410, body: { error: "the session expired", code: "session_expired" } });
+    const source = newSource(server);
+
+    await expect(source.ensure(0, 10)).rejects.toMatchObject({ status: 410, code: "session_expired" });
+    expect(server.opens).toBe(2);
+    expect(server.windows).toHaveLength(2);
+    expect(source.peek(0, 0)).toBeUndefined();
+  });
+});
+
+describe("ServerWindowSource: aborting", () => {
+  it("rejects an already-aborted ensure without opening or asking", async () => {
+    const server = new FakeSheetsServer();
+    const source = newSource(server);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(source.ensure(0, 10, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(server.opens).toBe(0);
+    expect(server.windows).toHaveLength(0);
+  });
+
+  it("passes the signal down, rejects, and never writes an aborted window into the cache", async () => {
+    const server = new FakeSheetsServer();
+    let release!: () => void;
+    server.windowReplyDelay = () => new Promise<void>((resolve) => { release = resolve; });
+    const source = newSource(server);
+    const onChange = vi.fn();
+    source.subscribe(onChange);
+
+    const controller = new AbortController();
+    const pending = source.ensure(0, 200, controller.signal);
+    await vi.waitFor(() => expect(server.windows).toHaveLength(1));
+    const windowRequest = server.requests.find(r => r.path.endsWith("/window"));
+    const requestSignal = windowRequest?.signal ?? null;
+    expect(requestSignal).not.toBeNull();
+
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(requestSignal?.aborted).toBe(true);
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(source.peek(0, 0)).toBeUndefined();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("ServerWindowSource: subscription", () => {
+  it("notifies the rows a window landed and stops after unsubscribe", async () => {
+    const server = new FakeSheetsServer();
+    const source = newSource(server);
+    const onChange = vi.fn();
+    const unsubscribe = source.subscribe(onChange);
+
+    await source.ensure(100, 200);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith({ from: 100, to: 300 });
+
+    unsubscribe();
+    await source.ensure(600, 100);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+});
