@@ -820,8 +820,9 @@ async fn a_boundary_index_with_a_gap_is_refused_not_seeked() {
     let wb = f.sorted_workbook().await;
     let session = f.open(wb, &f.owner_tok).await;
     let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 5).await;
-    // The existing "index could not be built" answer, never wrong rows.
-    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    // A 503 `window_build_unavailable`, never wrong rows.
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["code"], "window_build_unavailable", "{v}");
     assert!(v.get("rows").is_none(), "{v}");
 }
 
@@ -832,8 +833,9 @@ async fn a_truncated_boundary_index_is_refused_not_seeked() {
     let wb = f.sorted_workbook().await;
     let session = f.open(wb, &f.owner_tok).await;
     let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 5).await;
-    // The existing "index could not be built" answer, never wrong rows.
-    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    // A 503 `window_build_unavailable`, never wrong rows.
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["code"], "window_build_unavailable", "{v}");
     assert!(v.get("rows").is_none(), "{v}");
 }
 
