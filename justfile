@@ -238,6 +238,13 @@ check:
 test-golden:
     {{ no_db_skip }} DATABASE_URL={{ test_database_url }} cargo test -p egret-perm-compile --features harness --test golden_compile
 
+# Egret Sheets: no LibreOffice on the host; network only for `docker build`. Edit
+# crates/egret-sheets-formula/tests/golden/*.src.tsv first. CI never runs this, only the committed
+# goldens through `cargo test -p egret-sheets-formula`. KEEP_IMAGE=1 keeps the image.
+# Regenerate the Sheets formula goldens with the pinned LibreOffice in Docker
+sheets-golden:
+    tools/sheets-golden/recalc.sh
+
 # The two gates whose other side is Apache Ranger ITSELF rather than this repository's
 # reading of the jars: the enforcement gate (`crates/egret-policy`) and the differential
 # corpus (`crates/egret-ranger-eval`, ~4000 generated cases at plugin versions 2.8.0
