@@ -19,6 +19,7 @@ import { addCalcColumn, calcNameError, canAddCalc, deleteCalcColumn, renameCalcC
 import { useFormulaTools } from "@/components/sheets/calc/formulaTools";
 import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
+import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import { TabStrip } from "@/components/sheets/TabStrip";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
@@ -228,7 +229,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const tab = tabByKey(value.doc, activeKey);
   const copyOrigin = useMemo(() => ({ ws, workbook: id, tab: activeKey, kind: "data" as const }), [ws, id, activeKey]);
   const savedTab = tabByKey(saved.doc, activeKey);
-  // A sheet tab has no source to open a session on; its grid comes with F3 (spec §9).
+  // A sheet tab has no source to open a session on: SheetTabPane opens it and mounts its cell grid (spec §9).
   const sheetTab = tab !== undefined && tabKind(tab) === "sheet";
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
   // The server reads sort and filters from the saved tab: a different key is a different session.
@@ -582,7 +583,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         }
       />
 
-      {tab !== undefined && (
+      {tab !== undefined && !sheetTab && (
         <div className="mt-2">
           <BrokenFormulas columns={columns} onFix={focusFormula} canWrite={writable} />
           <FormulaBar
@@ -604,10 +605,22 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area">
         <div ref={gridArea} className="flex min-w-0 flex-1 flex-col">
-          {sheetTab ? (
-            <p className="p-4 text-sm text-muted-foreground" data-name="sheet-tab-pending">
-              This is a sheet tab. Editing its cells is not available yet.
-            </p>
+          {sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
+            // The server opens a tab from the saved document: a sheet tab added a moment ago waits for its first save.
+            <Skeleton className="h-full w-full" data-name="sheet-tab-saving" />
+          ) : sheetTab ? (
+            <SheetTabPane
+              ws={ws}
+              workbookId={id}
+              tab={activeKey}
+              mode={prefersDark(theme) ? "dark" : "light"}
+              canWrite={writable}
+              functions={formulaTools.functions}
+              check={formulaTools.check}
+              currentRev={editor.currentRev}
+              fallbackRev={editor.version}
+              onRev={editor.adoptRev}
+            />
           ) : forbidden !== null ? (
             <div className="p-4">
               <SourceForbidden ws={ws} object={forbidden} />

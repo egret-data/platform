@@ -153,6 +153,8 @@ export class FakeSheetsServer {
   sessionTabs = new Map<string, string>();
   /** Tab keys of every `open` call, in order: a test asserts a re-open for the tab it switched back to. */
   openedTabs: string[] = [];
+  /** Every `POST …/tabs/{tab}/cells` (a sheet tab's ops), in order. */
+  sheetOps: { tab: string; ifMatch: string | null; body: unknown }[] = [];
 
   constructor() {
     const v1 = baseDoc();
@@ -273,10 +275,28 @@ export class FakeSheetsServer {
       this.sessionTabs.set(session, routeTab);
       const override = this.onOpen?.(this.opens) ?? null;
       if (override) return override;
+      if (this.workbook.doc.tabs?.find(t => t.key === routeTab)?.kind === "sheet") {
+        return {
+          status: 200,
+          body: {
+            kind: "sheet",
+            session,
+            columns: [],
+            data_as_of: this.dataAsOf,
+            pinned: false,
+            sheet: { rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false },
+          },
+        };
+      }
       return {
         status: 200,
         body: { session, columns: this.columns, data_as_of: this.dataAsOf, pinned: true },
       };
+    }
+    if (method === "POST" && routeTab !== null && tabRoute![1] === "cells") {
+      // A sheet tab's cell ops: recorded, answered with the next workbook rev.
+      this.sheetOps.push({ tab: routeTab, ifMatch: headers?.get("If-Match") ?? null, body });
+      return { status: 200, body: { rev: 100 + this.sheetOps.length, version: this.workbook.version, changed: [], styles: [], inverse: [], rows: 100, cols: 26, reload: false } };
     }
     if (method === "POST" && routeTab !== null && tabRoute![1] === "window") {
       const request = body as WindowRequest;

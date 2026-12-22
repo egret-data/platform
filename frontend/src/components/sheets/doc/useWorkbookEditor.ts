@@ -40,6 +40,10 @@ export interface WorkbookEditor {
   undo: () => void;
   redo: () => void;
   reload: () => Promise<void>;
+  /** The workbook revision the next save sends, from the last `ETag`; null when unknown. Cell ops share this revision. */
+  currentRev: () => number | null;
+  /** A cell-ops reply moved the workbook revision: the next document save must send the new one. */
+  adoptRev: (rev: number) => void;
   restoreVersion: (version: number) => Promise<void>;
   unsavedCopies: UnsavedCopy[];
   applyCopy: (id: number) => void;
@@ -238,6 +242,14 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     [history, schedule],
   );
 
+  const currentRev = useCallback((): number | null => {
+    const n = Number.parseInt((etagRef.current ?? "").replace(/[^0-9]/g, ""), 10);
+    return Number.isFinite(n) ? n : null;
+  }, []);
+  const adoptRev = useCallback((rev: number) => {
+    etagRef.current = `"${rev}"`;
+  }, []);
+
   const undo = useCallback(() => stepHistory(undoHistory), [stepHistory]);
   const redo = useCallback(() => stepHistory(redoHistory), [stepHistory]);
 
@@ -316,10 +328,12 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
       undo,
       redo,
       reload,
+      currentRev,
+      adoptRev,
       restoreVersion,
       unsavedCopies: copies,
       applyCopy,
     }),
-    [applyCopy, copies, edit, history, redo, reload, restoreVersion, saved, shown, undo, version],
+    [adoptRev, applyCopy, copies, currentRev, edit, history, redo, reload, restoreVersion, saved, shown, undo, version],
   );
 }

@@ -940,7 +940,7 @@ describe("workbook screen: copy progress and build progress", () => {
 });
 
 describe("workbook screen: tab strip (S2 F4)", () => {
-  it("+ New sheet tab saves a sheet tab with no content or source and opens no data session for it", async () => {
+  it("+ New sheet tab saves a sheet tab with no content or source and mounts its cell grid on its own session", async () => {
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
@@ -950,14 +950,16 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     const added = screen.getByRole("tab", { name: "Sheet1" });
     expect(added).toHaveAttribute("aria-selected", "true");
     expect(added).toHaveAccessibleDescription("Sheet tab");
-    expect(await screen.findByText("This is a sheet tab. Editing its cells is not available yet.")).toBeInTheDocument();
+    // The sheet tab is opened on its own session and its cell grid mounts in the grid area.
+    await waitFor(() => expect(document.querySelector("[data-name='workbook-grid-area'] canvas[data-testid='data-grid-canvas']")).not.toBeNull());
     await pastDebounce();
     await waitFor(() => expect(server.puts).toHaveLength(1));
     const doc = lastPut().doc;
     const sheet = doc.tabs!.find(t => t.name === "Sheet1")!;
     expect(sheet).toEqual({ key: expect.any(String), name: "Sheet1", kind: "sheet" });
     expect(doc.active_tab).toBe(sheet.key);
-    expect(server.opens).toBe(1);
+    expect(server.openedTabs[server.openedTabs.length - 1]).toBe(sheet.key);
+    expect(server.opens).toBe(2); // the data tab's session and the sheet tab's own
   });
 
   /** Serves the picker's database list, which the fake sheets server does not, then opens + New data tab. */
@@ -1076,8 +1078,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
 
   it("Duplicate on a sheet tab saves a new key with the source tab's content ref and leaves the source alone", async () => {
     const doc = server.workbook.doc;
-    // TODO(B1): generated type. A sheet tab has `content` and no `source`.
-    const plan = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" } as unknown as import("@/api/generated/model").SheetTab;
+    const plan: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" };
     server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!, plan] } };
     const u = user();
     renderScreen();

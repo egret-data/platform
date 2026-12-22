@@ -7,6 +7,7 @@ import type {
   SheetTab,
   SortDir,
   TabColumn,
+  TabKind,
   WorkbookDoc,
 } from "@/api/generated/model";
 
@@ -165,18 +166,8 @@ export function sortFilterKey(tab: SheetTab | undefined): string {
 
 // ---- Tabs: names, kinds, add / duplicate / move (spec §4.1, §5, §7.2) ----
 
-/** TODO(B1): generated type. Spec §7.2: a tab is a data tab (reads a source) or a sheet tab (cells of its own). */
-export type TabKindName = "data" | "sheet";
-
-/**
- * TODO(B1): generated type. A new sheet tab as the client sends it: no `source`, no `content` (the server gives it the
- * empty-content hash on save, spec §5).
- */
-export interface NewSheetTab {
-  key: string;
-  name: string;
-  kind: "sheet";
-}
+/** Spec §7.2: a tab is a data tab (reads a source) or a sheet tab (cells of its own). */
+export type TabKindName = TabKind;
 
 /** The longest tab name, in letters as a person sees them (spec §4.1). */
 export const MAX_TAB_NAME = 31;
@@ -244,7 +235,8 @@ export function newTabKey(doc: WorkbookDoc): string {
 }
 
 /** An empty sheet tab named after the first free `SheetN`. */
-export function newSheetTab(doc: WorkbookDoc): NewSheetTab {
+/** A new sheet tab as the client sends it: no `source`, no `content` (the server gives it the empty-content hash on save, spec §5). */
+export function newSheetTab(doc: WorkbookDoc): SheetTab {
   const tabs = doc.tabs ?? [];
   let n = 1;
   while (tabs.some(t => sameName(t.name, `Sheet${n}`))) n++;
@@ -252,9 +244,8 @@ export function newSheetTab(doc: WorkbookDoc): NewSheetTab {
 }
 
 /** `tab` appended to the document and made the active tab. */
-export function addTab(doc: WorkbookDoc, tab: SheetTab | NewSheetTab): WorkbookDoc {
-  // TODO(B1): generated type. The generated `SheetTab` still requires `source` and knows only `kind: "data"`.
-  return { ...doc, tabs: [...(doc.tabs ?? []), tab as SheetTab], active_tab: tab.key };
+export function addTab(doc: WorkbookDoc, tab: SheetTab): WorkbookDoc {
+  return { ...doc, tabs: [...(doc.tabs ?? []), tab], active_tab: tab.key };
 }
 
 /**

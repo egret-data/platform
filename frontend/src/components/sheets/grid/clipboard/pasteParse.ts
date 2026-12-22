@@ -144,7 +144,6 @@ export function planPaste(payload: { html?: string; text?: string }, ctx: PasteC
     inputs.push(row);
   }
   const fromDataTab = trust === "data_tab" && origin !== null ? origin.tab : null;
-  // TODO(B1): generated type — `from_data_tab` is on `set_range` in the B1 contract.
   const set: CellOp = fromDataTab === null ? { op: "set_range", r: dst.r0, c: dst.c0, inputs } : { op: "set_range", r: dst.r0, c: dst.c0, inputs, from_data_tab: fromDataTab };
   const ops: CellOp[] = [set, ...(ctx.valuesOnly ? [] : formatOps(grid, dst))];
   return { kind: "ops", ops, cells, dst, fromDataTab, usedCut: false };

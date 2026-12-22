@@ -46,6 +46,18 @@ describe("useSheetOps: sending", () => {
     expect(bodyOf(0)).toEqual({ session: "sess", ops: [set(0, 0, "hi")] });
   });
 
+  it("sends the revision the document editor holds when it owns one, and reports each reply's revision", async () => {
+    const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+    const onRev = vi.fn();
+    // A document save moved the workbook to rev 9 after this hook last heard of rev 5.
+    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "sess", rev: 5, source, currentRev: () => 9, onRev, onReload: vi.fn() }));
+    act(() => void hook.result.current.submit([set(0, 0, "x")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(headerOf(0, "If-Match")).toBe("9");
+    await act(async () => calls[0]!.resolve(reply({ rev: 10 })));
+    expect(onRev).toHaveBeenCalledWith(10);
+  });
+
   it("shows the typed text at once and the server's value when the response lands", async () => {
     const { hook, source } = setup();
     act(() => void hook.result.current.submit([set(0, 0, "=1+1")]));

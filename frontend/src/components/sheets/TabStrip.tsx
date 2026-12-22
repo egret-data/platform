@@ -31,7 +31,7 @@ const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Shee
 
 
 interface TabStripProps {
-  // TODO(B1): generated type. `kind` is spec §7.2's "data" | "sheet"; a tab without one is a data tab.
+  /** `kind` is spec §7.2's "data" | "sheet"; a tab without one is a data tab. */
   tabs: readonly { key: string; name: string; kind?: string }[];
   activeKey: string;
   writable: boolean;

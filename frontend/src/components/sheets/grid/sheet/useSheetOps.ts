@@ -30,6 +30,10 @@ export interface UseSheetOpsOptions {
   /** The revision the tab was opened at; every reply moves it on. */
   rev: number;
   source: SheetCellSource;
+  /** The workbook revision to send as `If-Match` right now, when the document editor owns it (a document save moves it too); `null`: this hook's own count. */
+  currentRev?: () => number | null;
+  /** Every reply moved the workbook revision on. */
+  onRev?: (rev: number) => void;
   /** The server asked for a re-open (`reload: true`, or the user chose Reload after a conflict). */
   onReload: () => void;
   /** The top of the mixed undo stack is a doc change: the workbook editor applies it. */
@@ -126,11 +130,12 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     const path = `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(workbookId)}/tabs/${encodeURIComponent(tab)}/cells`;
     const res = await apiFetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "If-Match": String(revRef.current) },
+      headers: { "Content-Type": "application/json", "If-Match": String(optionsRef.current.currentRev?.() ?? revRef.current) },
       body: JSON.stringify({ session, ops }),
     });
     const reply = (await res.json()) as ApplyOpsResponse;
     revRef.current = reply.rev;
+    optionsRef.current.onRev?.(reply.rev);
     return reply;
   }, []);
 

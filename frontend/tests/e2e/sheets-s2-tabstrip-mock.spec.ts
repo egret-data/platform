@@ -43,8 +43,7 @@ function seed(): FakeSheetsServer {
   server.dataAsOf = "2026-12-20T07:45:00Z";
   const tab = server.workbook.doc.tabs![0]!;
   server.workbook.doc.tabs!.push({ ...tab, key: "t2", name: "Customers" });
-  // TODO(B1): generated type. A sheet tab has no source.
-  server.workbook.doc.tabs!.push({ key: "t3", name: "Plan", kind: "sheet" } as unknown as SheetTab);
+  server.workbook.doc.tabs!.push({ key: "t3", name: "Plan", kind: "sheet" } satisfies SheetTab);
   return server;
 }
 
@@ -80,10 +79,34 @@ test.describe("Tab strip for two kinds, mock API", () => {
     await page.getByRole("button", { name: "Add tab" }).click();
     await page.getByRole("menuitem", { name: "New sheet tab" }).click();
     await expect(page.getByRole("tab", { name: "Sheet1" })).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByText("This is a sheet tab. Editing its cells is not available yet.")).toBeVisible();
+    await expect(page.locator('[data-name="sheet-tab-grid"] canvas').first()).toBeVisible();
     await expect.poll(() => server.puts.length, { timeout: 8000 }).toBe(1);
     const added = server.puts[0]!.doc.tabs!.find((t) => t.name === "Sheet1") as unknown as Record<string, unknown>;
     expect(added).toEqual({ key: expect.any(String), name: "Sheet1", kind: "sheet" });
+  });
+
+  test("a new sheet tab takes a typed formula: A1 =1+2, Enter sends a set op to the tab's cells endpoint", async ({ page }) => {
+    const server = seed();
+    await openScreen(page, server);
+    await page.getByRole("button", { name: "Add tab" }).click();
+    await page.getByRole("menuitem", { name: "New sheet tab" }).click();
+    // The sheet tab is opened once its first save has landed.
+    await expect.poll(() => server.puts.length, { timeout: 8000 }).toBe(1);
+    const grid = page.locator('[data-name="sheet-tab-grid"]');
+    await expect(grid.locator("canvas").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    const box = (await grid.boundingBox())!;
+    const key = server.puts[0]!.doc.active_tab!;
+    // A1: right of the 46px row gutter and under the 24px column header.
+    await page.mouse.click(box.x + 46 + 40, box.y + 24 + 10);
+    // Enter opens the cell editor; the formula editor takes focus before the text goes in.
+    // Typing starts the editor; a human pace lets the formula editor take focus after the first key.
+    await page.keyboard.type("=1+2", { delay: 80 });
+    await page.waitForTimeout(150);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => server.sheetOps.length, { timeout: 8000 }).toBe(1);
+    expect(server.sheetOps[0]!.tab).toBe(key);
+    expect(server.sheetOps[0]!.body).toEqual({ session: expect.any(String), ops: [{ op: "set", r: 0, c: 0, input: "=1+2" }] });
   });
 
   test("a duplicate name in another case is refused in plain words", async ({ page }) => {

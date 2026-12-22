@@ -59,6 +59,18 @@ describe("useWorkbookEditor: If-Match is the ETag, not the version", () => {
     await waitFor(() => expect(r.result.current.status).toBe("saved"));
   });
 
+  it("a cell-ops revision adopted by the sheet tab is the one the next save sends, and currentRev reads it back", async () => {
+    const r = mount();
+    expect(r.result.current.currentRev()).toBe(3);
+    server.rev = 12; // cell ops saved the workbook behind the editor's back
+    act(() => r.result.current.adoptRev(12));
+    expect(r.result.current.currentRev()).toBe(12);
+    rename(r, "after ops");
+    await advance(1600);
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0]!.ifMatch).toBe('"12"');
+  });
+
   it("a restore reply without an ETag makes the editor refetch the workbook to get one", async () => {
     const r = mount();
     server.restoreSendsEtag = false;

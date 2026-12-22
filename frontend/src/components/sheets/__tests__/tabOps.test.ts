@@ -92,9 +92,8 @@ describe("duplicateTab", () => {
   });
 
   it("a sheet tab's copy carries the source tab's content ref under a new key; no existing tab's content changes", () => {
-    // TODO(B1): generated type. A sheet tab has `content` and no `source`.
-    const sheet = { key: "t2", name: "Plan", kind: "sheet", content: "c-plan" } as unknown as SheetTab;
-    const other = { key: "t3", name: "Notes", kind: "sheet", content: "c-notes" } as unknown as SheetTab;
+    const sheet: SheetTab = { key: "t2", name: "Plan", kind: "sheet", content: "c-plan" };
+    const other: SheetTab = { key: "t3", name: "Notes", kind: "sheet", content: "c-notes" };
     const base = doc(data("t1", "Orders"), sheet, other);
     const next = duplicateTab(base, "t2");
     const copy = next.tabs![2] as unknown as Record<string, unknown>;
