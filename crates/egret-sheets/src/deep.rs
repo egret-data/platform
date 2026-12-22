@@ -157,6 +157,20 @@ struct BuildRun {
     query_id: Mutex<Option<String>>,
 }
 
+/// Drops a key's singleflight entry when the probing future ends or is dropped.
+struct ProbeEntry {
+    map: ProbeLocks,
+    key: String,
+}
+
+impl Drop for ProbeEntry {
+    fn drop(&mut self) {
+        if let Ok(mut m) = self.map.lock() {
+            m.remove(&self.key);
+        }
+    }
+}
+
 /// Window-building state shared by every request (cloned into the router state).
 #[derive(Clone)]
 pub struct WindowService {
@@ -425,8 +439,6 @@ impl WindowService {
                 snapshot_ids: call.pins.values().copied().collect(),
                 order: keys.iter().map(|k| k.column.clone()).collect(),
             };
-            let sql = seek::boundary_index_sql(call.source_sql, &keys, BOUNDARY_STEP, filter_sql)
-                .map_err(|e| DeepError::Build(e.to_string()))?;
             let key_types: Vec<String> = keys
                 .iter()
                 .map(|k| {
@@ -437,6 +449,14 @@ impl WindowService {
                         .unwrap_or_default()
                 })
                 .collect();
+            let sql = seek::boundary_index_sql_typed(
+                call.source_sql,
+                &keys,
+                &key_types,
+                BOUNDARY_STEP,
+                filter_sql,
+            )
+            .map_err(|e| DeepError::Build(e.to_string()))?;
             match self
                 .ensure_index(
                     &exec,
@@ -575,6 +595,12 @@ impl WindowService {
             .entry(cache_key.clone())
             .or_default()
             .clone();
+        // Removes the entry however this future ends: a cache hit after the
+        // wait, a finished probe, or the caller dropping it (client disconnect).
+        let _entry = ProbeEntry {
+            map: self.probing.clone(),
+            key: cache_key.clone(),
+        };
         let _flight = lock.lock().await;
         // The probe we waited on has stored its answer.
         if let Some(hit) = self.cached_key(&cache_key) {
@@ -616,10 +642,6 @@ impl WindowService {
             }
             cache.insert(cache_key.clone(), (found.clone(), Instant::now() + ttl));
         }
-        self.probing
-            .lock()
-            .expect("probe locks poisoned")
-            .remove(&cache_key);
         found
     }
 
@@ -1001,6 +1023,16 @@ mod tests {
             "after the short TTL the probe runs again and can succeed"
         );
         assert_eq!(exec.calls(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_probe_leaves_no_singleflight_entry() {
+        let svc = WindowService::default();
+        let exec = ProbeExec::new(false, Duration::from_secs(10));
+        // The client disconnects mid-probe: the future is dropped at the timeout.
+        let r = tokio::time::timeout(Duration::from_secs(1), probe(&svc, &exec)).await;
+        assert!(r.is_err(), "probe was still running");
+        assert!(svc.probing.lock().unwrap().is_empty(), "entry leaked");
     }
 
     #[test]

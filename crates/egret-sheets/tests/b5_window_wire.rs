@@ -101,6 +101,8 @@ struct FakeEngine {
     progress_script: StdMutex<Vec<Option<f32>>>,
     progress_calls: AtomicUsize,
     progress_ids: StdMutex<Vec<String>>,
+    /// `id` is described as `timestamp(6)` (a sort key the wire may round).
+    ts_id: AtomicBool,
 }
 
 /// The semantic table: `v` ascending (duplicates allowed), plus an unorderable `m`.
@@ -361,11 +363,15 @@ impl FakeEngine {
             }
             return Ok(self.boundary_result(sql));
         }
-        if sql.starts_with("SELECT * FROM") {
+        // The first screen is a plain projection with no seek: `SELECT "id", … FROM … LIMIT n`.
+        let first_screen = sql.starts_with("SELECT \"") && sql.contains("\nLIMIT ");
+        if sql.starts_with("SELECT * FROM") || first_screen {
             if let Some(text) = self.window_fail.lock().unwrap().clone() {
                 return Err(Error::InvalidInput(text));
             }
-            return Ok(self.window_result(sql));
+            if !first_screen {
+                return Ok(self.window_result(sql));
+            }
         }
         Ok(TabularResult {
             columns: columns(),
@@ -390,6 +396,9 @@ impl QueryExecPort for FakeEngine {
         }
         if self.only_map.load(Ordering::SeqCst) {
             return Ok(vec![col("m", "map(integer, integer)")]);
+        }
+        if self.ts_id.load(Ordering::SeqCst) {
+            return Ok(vec![col("id", "timestamp(6)"), col("name", "varchar")]);
         }
         Ok(columns())
     }
@@ -960,6 +969,38 @@ async fn an_engine_failure_on_the_window_statement_leaks_no_engine_text() {
         assert!(!body.contains("salaries"), "offset {offset}: {body}");
         assert!(!body.contains("line 1:15"), "offset {offset}: {body}");
     }
+}
+
+#[tokio::test]
+async fn an_engine_failure_on_the_first_screen_leaks_no_engine_text() {
+    const SECRET: &str = "line 1:15: Table 'finance.salaries.q4' does not exist";
+    let f = fixture().await;
+    // No sort, no filters, offset 0: the plain first-screen statement.
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    *f.engine.window_fail.lock().unwrap() = Some(SECRET.into());
+    let (s, _, v) = f.window(wb, &f.owner_tok, &session, 0, 5).await;
+    assert!(s.is_server_error(), "{s} {v}");
+    let body = v.to_string();
+    for needle in ["finance", "salaries", "line 1:15", "does not exist"] {
+        assert!(!body.contains(needle), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_microsecond_sort_key_is_read_back_as_text_by_the_boundary_build() {
+    let f = fixture().await;
+    f.engine.ts_id.store(true, Ordering::SeqCst);
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    // The answer does not matter here (the fake's rows are integers); the
+    // build statement must not hand a timestamp(6) key to a client that rounds it.
+    let _ = f.window_ready(wb, &f.owner_tok, &session, 500_000, 3).await;
+    let build = &f.engine.boundary_calls()[0].1;
+    assert!(
+        build.starts_with("SELECT CAST(\"id\" AS varchar) AS \"id\""),
+        "{build}"
+    );
 }
 
 #[tokio::test]

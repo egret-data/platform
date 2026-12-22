@@ -1174,7 +1174,7 @@ async fn read_window(
             },
         )
         .await
-        .map_err(|e| engine_error(e, &src))?;
+        .map_err(|e| scrubbed_engine_error(e, &src))?;
     let tag_columns = if result.columns.is_empty() {
         &columns
     } else {
@@ -1636,9 +1636,10 @@ async fn ensure_index(
     tc: &TabContext,
 ) -> SheetsResult<Result<Arc<BoundaryIndex>, f32>> {
     let resolved = &tc.plan.resolved;
-    let sql = seek::boundary_index_sql(
+    let sql = seek::boundary_index_sql_typed(
         &resolved.source_sql,
         &resolved.keys,
+        &tc.plan.key_types,
         BOUNDARY_STEP,
         resolved.filter_sql(),
     )
@@ -1745,16 +1746,6 @@ fn source_error(e: SourceError) -> ApiError<SheetsHttpError> {
     }
 }
 
-/// Engine failures: a policy denial names the source (`source_forbidden`).
-fn engine_error(e: Error, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
-    match e {
-        Error::Forbidden => domain(SheetsHttpError::SourceForbidden {
-            object: src.object.clone(),
-        }),
-        other => other.into(),
-    }
-}
-
 async fn describe(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -1769,7 +1760,7 @@ async fn describe(
             &src.describe_sql(pins),
         )
         .await
-        .map_err(|e| engine_error(e, src))
+        .map_err(|e| scrubbed_engine_error(e, src))
 }
 
 fn snapshot_id(v: &Value) -> Option<i64> {
