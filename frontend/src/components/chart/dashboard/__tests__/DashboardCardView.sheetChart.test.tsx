@@ -70,6 +70,18 @@ describe("sheet chart tile", () => {
     expect(savedChartData).not.toHaveBeenCalled();
   });
 
+  it("draws a viewer who cannot read the workbook (names null): neutral title, rows drawn, no Open in Sheets link, no blank label", async () => {
+    cardRun.mockResolvedValue(ok({ sheet_chart: { ...info, workbook_name: null, tab_name: null } }));
+    const { container } = renderTile();
+    expect((await screen.findByTestId("chart")).dataset.viz).toBe("bar");
+    expect((renderer.mock.calls.at(-1)![0] as { rows: unknown }).rows).toEqual([["EU", 5], ["US", 7]]);
+    expect(screen.getByRole("heading", { name: "Chart from Sheets" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open in Sheets" })).toBeNull();
+    expect(screen.queryByText("Open in Sheets")).toBeNull();
+    expect(container.querySelector("span.truncate")).toBeNull();
+    expect(container.textContent).not.toMatch(/\s\/\s|·/);
+  });
+
   it("titles the tile with the tab name and links the workbook name to Sheets", async () => {
     cardRun.mockResolvedValue(ok());
     renderTile();
@@ -102,18 +114,19 @@ describe("sheet chart tile", () => {
     expect(screen.getByRole("menuitem", { name: "Open in Sheets" })).toBeInTheDocument();
   });
 
-  it("410 sheet_chart_gone shows the server's sentence naming the workbook, and no chart", async () => {
+  it("410 sheet_chart_gone shows a fixed sentence, never the server's text (it names the workbook), and no chart", async () => {
     cardRun.mockRejectedValue(new ApiError(410, "This chart was removed from the workbook Sales plan", "sheet_chart_gone"));
     renderTile();
-    expect(await screen.findByText("This chart was removed from the workbook Sales plan")).toBeInTheDocument();
+    expect(await screen.findByText("This chart's workbook or tab was deleted.")).toBeInTheDocument();
+    expect(screen.queryByText(/Sales plan/)).toBeNull();
     expect(screen.queryByTestId("chart")).toBeNull();
     expect(screen.queryByText("Loading…")).toBeNull();
   });
 
-  it("410 without a readable sentence still says the chart was removed", async () => {
+  it("410 without a readable sentence says the same fixed sentence", async () => {
     cardRun.mockRejectedValue(new ApiError(410, "Gone", "sheet_chart_gone"));
     renderTile();
-    expect(await screen.findByText("This chart was removed from its workbook.")).toBeInTheDocument();
+    expect(await screen.findByText("This chart's workbook or tab was deleted.")).toBeInTheDocument();
   });
 
   it("403 source_forbidden shows the Ask-for-access panel naming the source", async () => {

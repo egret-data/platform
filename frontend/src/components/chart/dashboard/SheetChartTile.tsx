@@ -19,19 +19,14 @@ import {
 import { errorStatus, errorCode } from "@/lib/httpStatus";
 import { errorText } from "@/lib/errorText";
 
-export const SHEET_CHART_GONE_TEXT = "This chart was removed from its workbook.";
+export const SHEET_CHART_GONE_TEXT = "This chart's workbook or tab was deleted.";
 export const SHEET_CHART_FORBIDDEN_TEXT = "You do not have access to the data behind this chart.";
 export const SHEET_CHART_NO_INFO_TEXT = "This chart could not be drawn. Try again.";
+export const SHEET_CHART_NEUTRAL_TITLE = "Chart from Sheets";
 export const NOT_LINKED_TEXT = "Not linked to dashboard filters";
 
 function asString(v: unknown): string | undefined {
   return typeof v === "string" ? v : undefined;
-}
-
-/** The sentence a failed sheet tile shows: the server's own sentence for `410 sheet_chart_gone` (it names the
- *  workbook), a fixed one when that is missing or raw, and the shared plain wording for anything else. */
-function goneText(err: unknown): string {
-  return errorText(err, SHEET_CHART_GONE_TEXT);
 }
 
 /**
@@ -55,8 +50,12 @@ export function SheetChartTile({ ws, dashboardId, card, refreshNonce, blocked, e
   });
   const info: SheetChartInfo | null | undefined = q.data?.sheet_chart;
   const titleOverride = asString(card.options.title);
-  const title = titleOverride || info?.tab_name || "";
-  const sheetHref = workbookId !== "" ? `/explore/${ws}/sheets/${workbookId}` : undefined;
+  // A viewer who cannot read the workbook gets no names (null or absent): a neutral title, no link (it would 403).
+  const workbookName = (info?.workbook_name as string | null | undefined) ?? "";
+  const tabName = (info?.tab_name as string | null | undefined) ?? "";
+  const canOpen = workbookName !== "";
+  const title = titleOverride || tabName || (info ? SHEET_CHART_NEUTRAL_TITLE : "");
+  const sheetHref = canOpen && workbookId !== "" ? `/explore/${ws}/sheets/${workbookId}` : undefined;
   const columns = q.data?.columns ?? [];
   const rows = (q.data?.rows ?? []) as unknown[][];
   const params = (info?.params ?? {}) as unknown as AnyChartParams;
@@ -67,7 +66,7 @@ export function SheetChartTile({ ws, dashboardId, card, refreshNonce, blocked, e
     const status = errorStatus(q.error);
     const forbiddenObject = sourceForbiddenObject(q.error);
     if (status === 410 || errorCode(q.error) === "sheet_chart_gone") {
-      body = <p className="text-sm text-muted-foreground">{goneText(q.error)}</p>;
+      body = <p className="text-sm text-muted-foreground">{SHEET_CHART_GONE_TEXT}</p>;
     } else if (forbiddenObject !== null) {
       body = <SourceForbidden ws={ws} object={forbiddenObject} />;
     } else if (status === 403) {
@@ -127,11 +126,15 @@ export function SheetChartTile({ ws, dashboardId, card, refreshNonce, blocked, e
           {title !== "" && <h3 className="truncate text-sm font-semibold text-foreground">{title}</h3>}
           {info && (
             <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-              <Table2 aria-hidden className="h-3 w-3 shrink-0" />
-              <span className="truncate">{info.workbook_name}</span>
+              {workbookName !== "" && (
+                <>
+                  <Table2 aria-hidden className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{workbookName}</span>
+                </>
+              )}
               {sheetHref !== undefined && (
                 <>
-                  <span aria-hidden>·</span>
+                  {workbookName !== "" && <span aria-hidden>·</span>}
                   <Link className="shrink-0 font-medium text-primary underline-offset-2 hover:underline" to={sheetHref}>Open in Sheets</Link>
                 </>
               )}
