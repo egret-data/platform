@@ -1,6 +1,6 @@
 import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Clock3, Columns3, History as HistoryIcon, Redo2, Sheet, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, Clock3, Columns3, History as HistoryIcon, Redo2, RefreshCw, Sheet, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
@@ -691,6 +691,14 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           <Button type="button" variant="ghost" size="sm" aria-label="Redo" disabled={!editor.canRedo && !sheetUndo.canRedo} onClick={redoAny}>
             <Redo2 aria-hidden className="h-4 w-4" />
           </Button>
+          {tab !== undefined && !sheetTab && !vizTab && (
+            // Refresh of the data tab: its grid opens a new session, and that open is handed to the pivots and charts reading
+            // this tab (seedSource), so they re-run on it; no other tab is opened. Not refreshSource here: it would open the
+            // tab a second time (a second audit row) and leave the grid and its pivots on different sessions (spec S3-7).
+            <Button type="button" variant="outline" size="sm" aria-label="Refresh data" disabled={current === null} onClick={retry}>
+              <RefreshCw aria-hidden className="mr-1 h-4 w-4" /> Refresh
+            </Button>
+          )}
           <div className="relative">
             <Button
               type="button"

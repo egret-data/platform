@@ -217,5 +217,61 @@ describe("workbook screen: refresh linking", () => {
     expect(viz.runs.at(-1)!.body.session).not.toBe(first);
     expect(server.openedTabs.filter(t => t === TAB).length).toBeGreaterThan(1);
   });
-});
 
+  it("Refresh on a data tab opens it again; its pivot and the chart on that pivot re-run on the new session, the other data tab is not opened", async () => {
+    seedDoc("t2");
+    const u = user();
+    renderScreen();
+    const strip = () => screen.getByRole("tablist");
+    const go = async (name: RegExp) => { await u.click(within(strip()).getByRole("tab", { name })); };
+    await waitFor(() => expect(server.openedTabs).toContain("t2"));
+    await go(/Revenue by region/);
+    await waitFor(() => expect(viz.runs.some(r => r.tab === "p1")).toBe(true));
+    const opensBeforeGrid = server.openedTabs.filter(t => t === TAB).length;
+    await go(/^Orders/);
+    await waitFor(() => expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(opensBeforeGrid + 1));
+    const ordersOpens = opensBeforeGrid + 1;
+    const before = server.sessions.at(-1)!;
+    const costsOpens = server.openedTabs.filter(t => t === "t2").length;
+
+    await u.click(await screen.findByRole("button", { name: "Refresh data" }));
+    await waitFor(() => expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(ordersOpens + 1));
+    const fresh = server.sessions.at(-1)!;
+    expect(fresh).not.toBe(before);
+
+    const runsBefore = viz.runs.length;
+    await go(/Revenue by region/);
+    await waitFor(() => expect(viz.runs.slice(runsBefore).some(r => r.tab === "p1" && r.body.session === fresh)).toBe(true));
+    await go(/Revenue chart/);
+    await waitFor(() => expect(viz.runs.slice(runsBefore).some(r => r.tab === "c1" && r.body.session === fresh)).toBe(true));
+    // The refresh opened its own tab only: every open writes an audit row, and the Costs tab reads nothing that changed.
+    expect(server.openedTabs.filter(t => t === "t2")).toHaveLength(costsOpens);
+    expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(ordersOpens + 1);
+  });
+
+  it("Refresh is a data tab's action: a pivot or chart tab has none", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    await screen.findByTestId("pivot-result");
+    expect(screen.queryByRole("button", { name: "Refresh data" })).toBeNull();
+    await u.click(within(screen.getByRole("tablist")).getByRole("tab", { name: /Revenue chart/ }));
+    await waitFor(() => expect(within(screen.getByRole("tablist")).getByRole("tab", { name: /Revenue chart/ })).toHaveAttribute("aria-selected", "true"));
+    expect(screen.queryByRole("button", { name: "Refresh data" })).toBeNull();
+    await u.click(within(screen.getByRole("tablist")).getByRole("tab", { name: /^Orders/ }));
+    expect(await screen.findByRole("button", { name: "Refresh data" })).toBeEnabled();
+  });
+
+  it("a viewer who can only read can still refresh a data tab: it changes no workbook", async () => {
+    seedDoc(TAB);
+    h.perms = new Set(["sheet:read"]);
+    const u = user();
+    renderScreen();
+    const refresh = await screen.findByRole("button", { name: "Refresh data" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    const opens = server.openedTabs.filter(t => t === TAB).length;
+    await u.click(refresh);
+    await waitFor(() => expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(opens + 1));
+    expect(server.puts).toHaveLength(0);
+  });
+});
