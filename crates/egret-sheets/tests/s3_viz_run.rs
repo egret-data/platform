@@ -694,6 +694,65 @@ async fn a_session_for_another_tab_is_refused() {
     assert_eq!(v["code"], "session_forbidden");
 }
 
+/// A pivot by `name` and month of `order_date`, and a chart on it whose dimension is `dim`.
+async fn month_pivot_with_chart(f: &Fixture, dim: &str) -> Uuid {
+    *f.engine.describe_cols.lock().unwrap() = vec![
+        col("amount", "decimal(12, 2)"),
+        col("name", "varchar"),
+        col("order_date", "date"),
+    ];
+    let mut pivot_spec = spec(json!(["sum:amount"]), json!(["name", "order_date"]));
+    pivot_spec["temporal_units"] = json!({ "order_date": "month" });
+    f.workbook(
+        vec![f.data_tab("t1", "Orders", f.database, json!([]), json!([]))],
+        vec![
+            Fixture::viz_tab(
+                "t2",
+                "By month",
+                "pivot",
+                viz_json(json!({ "tab": "t1" }), "pivot_table", pivot_spec, json!([])),
+            ),
+            Fixture::viz_tab(
+                "t3",
+                "Chart",
+                "chart",
+                viz_json(
+                    json!({ "pivot": "t2" }),
+                    "bar",
+                    spec(json!(["sum:amount"]), json!([dim])),
+                    json!([]),
+                ),
+            ),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_chart_on_a_pivot_inherits_only_the_units_of_the_fields_it_uses() {
+    let f = fixture().await;
+    let wb = month_pivot_with_chart(&f, "name").await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    // The pivot groups by month of order_date; the chart shows only `name`: no unit to apply.
+    let (s, v) = f.run_saved(wb, "t3", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sql = &f.engine.viz_calls()[0].sql;
+    assert!(!sql.contains("date_trunc"), "{sql}");
+}
+
+#[tokio::test]
+async fn a_chart_on_a_pivot_still_inherits_the_unit_of_a_date_field_it_uses() {
+    let f = fixture().await;
+    let wb = month_pivot_with_chart(&f, "order_date").await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t3", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sql = &f.engine.viz_calls()[0].sql;
+    assert!(sql.contains("date_trunc('month'"), "{sql}");
+}
+
 #[tokio::test]
 async fn a_tab_that_is_not_pivot_or_chart_is_invalid_input() {
     let f = fixture().await;
