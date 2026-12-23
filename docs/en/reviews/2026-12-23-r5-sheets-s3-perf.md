@@ -115,6 +115,45 @@ Two findings:
 One open, one run of the §11 draft (1,380 ms), then 40 re-runs of the same draft: p50 40 ms,
 p95 50 ms, max 51 ms, min 28 ms. 20 × `GET workbook` (no engine): p50 16 ms, p95 25 ms.
 
+## Re-measure after the L1 fixes (14:22–14:27)
+
+Code: branch `fix/r5-sheets-s3-l1` at `c146eb338` (from `feat/r5-sheets-s3-be` `ce32e5d53`, with
+bug A fixed in `34b71d5d3`): a re-run is served before the column probes, and an engine resource
+refusal answers `422 viz_too_heavy`. Same scripts, same fixture (engine `sheets-perf-s3`, Trino 483,
+2 GiB, 2 CPU, re-seeded at 14:18), warm, 20 rounds, twice.
+
+The shared demo server runs older code and was not restarted (another bot was running E1 on it), so
+this branch ran as a second egret server: the release binary of `c146eb338` in a container on the
+demo network (port 18089), on a copy of the demo database (`egret_ds2_l1perf`), with engine
+provisioning, Ranger, OIDC, the Iceberg catalog, automations and the workflow worker and scheduler
+off. It reached the same `sheets-perf-s3` engine; nothing else on the demo stack was touched.
+
+| Case | Pass A (load 16 → 9) p50 / p95 / max ms | Pass B (load 8 → 5) p50 / p95 / max ms | Run 1 warm p50 / p95 ms | §11 |
+|---|---|---|---|---|
+| pivot_rerun_cache | 23 / 188 / 474, 0 engine queries | 20 / **29** / 68 | 190 / 674 | < 100 ms: **yes** (pass B); tail under load in pass A |
+| pivot_3metrics_distinct | 20 × **422 `viz_too_heavy`** in 430–1,065 ms | 20 × 422 | 20 × 500 | 4xx: **yes** |
+| chart (t3, on the pivot) | 27 / 55 / 296 | 19 / 464 / 704 | t4 only (t3 was 400, bug A) | — |
+| chart_after_refresh (t3) | 149 / 202 / 223 | 134 / 152 / 304 | t4: 139 / 297 (run 2) | — |
+| refresh_then_chart (t3) | 198 / 368 / 394 | 181 / 342 / 376 | t4: 251 / 827 | < 5 s: **yes** |
+| pivot_2r1c_month_2v | 1,452 / 1,604 / 1,707 | 1,392 / 1,489 / 2,521 | 1,380 / 1,550 | < 5 s: **yes** |
+
+- **Cache re-run.** A hit makes no engine call any more (the column probes are gone from the hit
+  path; the engine part was ~20–25 ms in run 1). What is left is the database work that keeps
+  permission and masks checked on every hit (workbook read, session, `source::resolve`, the
+  viewer's mask flags, `viz_max_rows`). Pass B's one engine query per re-run in the summary is the
+  next step's describe: the script attributes queries within ±50 ms of a step, and the re-runs took
+  10–13 ms, less than that 11.8 ms query. The tail in pass A (188, 474 ms) came with the host at
+  load 9–16 from other work on the same machine.
+- **Count distinct.** The same pivot still does not fit the 2 GiB node (Trino
+  `EXCEEDED_LOCAL_MEMORY_LIMIT`), but it now answers `422` with code `viz_too_heavy` and the fixed
+  sentence "This pivot needs more memory than the engine allows. Remove a count distinct or add a
+  filter." No engine text reaches the client.
+- **t3.** The chart on the pivot runs: 20/20 in both passes, 1 engine query.
+
+Raw: `/tmp/egret-lead-share/r5-s3/run2/l1-perf-raw-20261223-142216.jsonl` (pass A),
+`/tmp/egret-lead-share/r5-s3/run2/l1-perf-raw-20261223-142453.jsonl` (pass B), and their
+`l1-perf-summary-*.md`.
+
 ## Raw numbers
 
 Per-sample JSONL (status, ms, engine ms, engine SQL heads) and the summaries:
