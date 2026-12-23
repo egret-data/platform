@@ -234,7 +234,7 @@ describe("workbook screen: refresh linking", () => {
     const before = server.sessions.at(-1)!;
     const costsOpens = server.openedTabs.filter(t => t === "t2").length;
 
-    await u.click(await screen.findByRole("button", { name: "Refresh data" }));
+    await u.click(await screen.findByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(ordersOpens + 1));
     const fresh = server.sessions.at(-1)!;
     expect(fresh).not.toBe(before);
@@ -249,17 +249,17 @@ describe("workbook screen: refresh linking", () => {
     expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(ordersOpens + 1);
   });
 
-  it("Refresh is a data tab's action: a pivot or chart tab has none", async () => {
+  it("Refresh is a data tab's action: a pivot or chart tab has it disabled", async () => {
     seedDoc("p1");
     const u = user();
     renderScreen();
     await screen.findByTestId("pivot-result");
-    expect(screen.queryByRole("button", { name: "Refresh data" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveAttribute("aria-disabled", "true");
     await u.click(within(screen.getByRole("tablist")).getByRole("tab", { name: /Revenue chart/ }));
     await waitFor(() => expect(within(screen.getByRole("tablist")).getByRole("tab", { name: /Revenue chart/ })).toHaveAttribute("aria-selected", "true"));
-    expect(screen.queryByRole("button", { name: "Refresh data" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveAttribute("aria-disabled", "true");
     await u.click(within(screen.getByRole("tablist")).getByRole("tab", { name: /^Orders/ }));
-    expect(await screen.findByRole("button", { name: "Refresh data" })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).not.toHaveAttribute("aria-disabled", "true"));
   });
 
   it("a viewer who can only read can still refresh a data tab: it changes no workbook", async () => {
@@ -267,8 +267,8 @@ describe("workbook screen: refresh linking", () => {
     h.perms = new Set(["sheet:read"]);
     const u = user();
     renderScreen();
-    const refresh = await screen.findByRole("button", { name: "Refresh data" });
-    await waitFor(() => expect(refresh).toBeEnabled());
+    const refresh = await screen.findByRole("button", { name: "Refresh" });
+    await waitFor(() => expect(refresh).not.toHaveAttribute("aria-disabled", "true"));
     const opens = server.openedTabs.filter(t => t === TAB).length;
     await u.click(refresh);
     await waitFor(() => expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(opens + 1));

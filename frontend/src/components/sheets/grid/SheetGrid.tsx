@@ -52,6 +52,8 @@ const PREFETCH_ROWS = 60;
 const KEYBINDINGS = { copy: false } as const;
 
 export interface SheetGridProps {
+  /** False hides the grid lines (View > Gridlines). */
+  gridlines?: boolean;
   source: CellSource;
   /** Visible columns, in display order. */
   columns: readonly ViewColumn[];
@@ -124,6 +126,7 @@ function isAbort(error: unknown): boolean {
  */
 export function SheetGrid({
   source,
+  gridlines,
   columns,
   frozen,
   sort,
@@ -273,7 +276,10 @@ export function SheetGrid({
   );
 
   const tokens = useSheetTokens(mode);
-  const theme = useMemo(() => sheetTheme(mode, tokens), [mode, tokens]);
+  const theme = useMemo(() => {
+    const base = sheetTheme(mode, tokens);
+    return gridlines === false ? { ...base, borderColor: "transparent", horizontalBorderColor: "transparent" } : base;
+  }, [mode, tokens, gridlines]);
   const rowMarkers = useMemo(() => rowGutterOptions(theme), [theme]);
 
   useLayoutEffect(() => {

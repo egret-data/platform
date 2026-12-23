@@ -1,0 +1,76 @@
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { MAX_FORMAT_CODE } from "../grid/sheet/formats";
+import { SHORTCUT_TABLE } from "./shortcuts";
+
+/** Format > Custom format…: a number format code for the selection; empty resets to Automatic. */
+export function CustomFormatDialog({ open, initial, onApply, onOpenChange }: { open: boolean; initial: string; onApply: (code: string | null) => void; onOpenChange: (open: boolean) => void }) {
+  // The field starts from the active cell's code each time the dialog opens.
+  const [code, setCode] = useState(initial);
+  const [seen, setSeen] = useState(open);
+  if (open !== seen) {
+    setSeen(open);
+    if (open) setCode(initial);
+  }
+  const tooLong = code.length > MAX_FORMAT_CODE;
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Custom number format</DialogTitle>
+        </DialogHeader>
+        <Input aria-label="Custom number format" value={code} onChange={e => setCode(e.target.value)} placeholder="#,##0.00;[Red]-#,##0.00" aria-invalid={tooLong} />
+        {tooLong && (
+          <p role="alert" className="text-xs text-destructive">
+            A format code can have at most {MAX_FORMAT_CODE} characters.
+          </p>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={tooLong}
+            onClick={() => {
+              onApply(code.trim() === "" ? null : code.trim());
+              onOpenChange(false);
+            }}
+          >
+            Apply
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Help > Keyboard shortcuts: the action table's shortcuts, one row each. */
+export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Keyboard shortcuts</DialogTitle>
+          <DialogDescription>Shortcuts work on the grid, and not while you are typing in a cell or a field.</DialogDescription>
+        </DialogHeader>
+        <table className="w-full text-sm">
+          <tbody>
+            {SHORTCUT_TABLE.map(row => (
+              <tr key={row.id} className="border-b last:border-0">
+                <th scope="row" className="py-1.5 pr-4 text-left font-normal">
+                  {row.label}
+                </th>
+                <td className="py-1.5 text-right text-muted-foreground">
+                  <kbd>{row.keys}</kbd>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </DialogContent>
+    </Dialog>
+  );
+}

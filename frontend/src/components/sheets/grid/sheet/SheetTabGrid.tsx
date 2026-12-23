@@ -11,7 +11,7 @@ import { createEditState, reduceEditKey, setSelection, syncCell, type EditState 
 import { cellFontStyle, contextTarget, drawUnderline } from "./cellPaint";
 import { formatShortcut } from "./formats";
 import { HeaderMenu } from "./HeaderMenus";
-import { FormatMenu } from "../../chrome/FormatMenu";
+import type { SheetGridApi } from "../../shell/gridApi";
 import { SheetFormulaBar } from "./SheetFormulaBar";
 import { autofitWidths, clampSize, resizeOp } from "./headerOps";
 import { useFillHandle } from "./fillWiring";
@@ -41,6 +41,10 @@ export interface SheetTabGridProps {
   onRange?: (range: CellRange | null) => void;
   /** Count, sum and average of the selection for the status bar; null when the tab closes. */
   onStats?: (stats: SelectionStats | null) => void;
+  /** The format, clear and clipboard calls for the menu bar and toolbar; null when the tab closes. */
+  onApi?: (api: SheetGridApi | null) => void;
+  /** False hides the grid lines (View > Gridlines). */
+  gridlines?: boolean;
   /** Tests and screenshots: start with this cell selected (jsdom cannot click the canvas). */
   initialCell?: { row: number; col: number };
 }
@@ -62,7 +66,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gridlines = true }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -82,7 +86,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const [loadError, setLoadError] = useState<unknown>(null);
   const [topRow, setTopRow] = useState(0);
   const lastRegion = useRef<{ y: number; height: number } | null>(null);
-  const theme = useMemo(() => sheetTheme(mode, readSheetTokens()), [mode]);
+  const theme = useMemo(() => {
+    const base = sheetTheme(mode, readSheetTokens());
+    return gridlines ? base : { ...base, borderColor: "transparent", horizontalBorderColor: "transparent" };
+  }, [mode, gridlines]);
 
   useEffect(() => source.subscribe(() => tick(n => n + 1)), [source]);
   useEffect(() => {
@@ -224,6 +231,38 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     return source.subscribe(send);
   }, [onStats, source, r0, c0, r1, c1]);
   useEffect(() => () => onStats?.(null), [onStats]);
+  // The menu bar and toolbar act on the selection through this; the style is the active cell's.
+  const activeStyle = source.style(activeRow, activeCol);
+  const styleKey = JSON.stringify(activeStyle);
+  // `send` changes whenever the ops object does; the handle reads it through a ref so the shell is not re-rendered for that.
+  const sendNow = useRef(send);
+  useEffect(() => {
+    sendNow.current = send;
+  });
+  const api = useMemo<SheetGridApi>(
+    () => ({
+      style: JSON.parse(styleKey) as SheetGridApi["style"],
+      canWrite,
+      format: patch => {
+        sendNow.current([{ op: "format", range: rangeNow.current, style: patch }]);
+        gridRef.current?.focus();
+      },
+      clear: what => {
+        sendNow.current([{ op: "clear", range: rangeNow.current, what }]);
+        gridRef.current?.focus();
+      },
+      exec: kind => {
+        gridRef.current?.focus();
+        document.execCommand(kind);
+      },
+      focus: () => gridRef.current?.focus(),
+    }),
+    [styleKey, canWrite],
+  );
+  useEffect(() => {
+    onApi?.(api);
+  }, [onApi, api]);
+  useEffect(() => () => onApi?.(null), [onApi]);
   const selectRange = useCallback((r: CellRange) => {
     setSel({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [r.c0, r.r0], range: { x: r.c0, y: r.r0, width: r.c1 - r.c0 + 1, height: r.r1 - r.r0 + 1 }, rangeStack: [] } });
   }, []);
@@ -340,18 +379,6 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   return (
     <div className="flex h-full min-h-[240px] w-full flex-col">
     <div className="flex items-start border-b bg-background">
-      <FormatMenu
-        style={source.style(activeRow, activeCol)}
-        canWrite={canWrite}
-        onFormat={patch => {
-          send([{ op: "format", range: rangeNow.current, style: patch }]);
-          gridRef.current?.focus();
-        }}
-        onClear={what => {
-          send([{ op: "clear", range: rangeNow.current, what }]);
-          gridRef.current?.focus();
-        }}
-      />
       <div className="min-w-0 flex-1">
         <SheetFormulaBar
           address={`${columnLetter(activeCol)}${activeRow + 1}`}
