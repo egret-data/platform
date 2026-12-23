@@ -907,3 +907,21 @@ fn safe_file_name_never_ends_the_stem_in_a_dot_or_space_and_is_never_empty() {
     assert_eq!(safe_file_name("", "", "csv"), "export.csv");
     assert_eq!(safe_file_name("Sales.", "Q1 ", "csv"), "Sales. - Q1.csv");
 }
+
+#[test]
+fn safe_file_name_drops_line_separators_zero_width_characters_and_the_bom() {
+    // QA S4 on B9: U+2028/2029 break a header line, U+200B–U+200D and U+FEFF hide characters.
+    assert_eq!(
+        safe_file_name(
+            "Sa\u{2028}les\u{2029}",
+            "\u{200B}Q\u{200C}1\u{200D}\u{FEFF}",
+            "c\u{FEFF}sv"
+        ),
+        "Sales - Q1.csv"
+    );
+    // A name of nothing but these is empty: the stem falls back.
+    assert_eq!(
+        safe_file_name("\u{200B}\u{2028}", "\u{FEFF}", "xlsx"),
+        "export.xlsx"
+    );
+}

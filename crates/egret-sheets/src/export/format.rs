@@ -243,13 +243,14 @@ pub(crate) fn needs_csv_guard(text: &str) -> bool {
 /// characters; the stem never ends in a space or a dot and is never empty (`export`).
 ///
 /// Bidi controls are dropped, so a name cannot display a different extension than it has
-/// (`invoice\u{202E}fdp.exe`), and a stem Windows reserves (`CON`, `PRN`, `AUX`, `NUL`,
+/// (`invoice\u{202E}fdp.exe`); so are the line and paragraph separators, the zero-width
+/// space/joiners and the BOM (QA S4 on B9), and a stem Windows reserves (`CON`, `PRN`, `AUX`, `NUL`,
 /// `COM1`–`COM9`, `LPT1`–`LPT9`, any case, with or without a further extension) gets a leading
 /// `_` (QA S4 on B8, note b).
 pub fn safe_file_name(workbook: &str, tab: &str, ext: &str) -> String {
     let clean = |s: &str| -> String {
         s.chars()
-            .filter(|c| !is_bidi_control(*c))
+            .filter(|c| !is_bidi_control(*c) && !is_invisible(*c))
             .map(|c| {
                 if c.is_control()
                     || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
@@ -283,6 +284,14 @@ pub fn safe_file_name(workbook: &str, tab: &str, ext: &str) -> String {
 /// LRM, RLM, ALM and the embedding, override and isolate controls.
 fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// U+2028/U+2029 (a line break in a `Content-Disposition` reader), U+200B–U+200D and U+FEFF.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2028}' | '\u{2029}' | '\u{200B}'..='\u{200D}' | '\u{FEFF}'
+    )
 }
 
 /// A device name Windows refuses as a file name, whatever follows its first dot.
