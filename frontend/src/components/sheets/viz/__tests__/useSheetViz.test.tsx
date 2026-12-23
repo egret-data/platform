@@ -197,6 +197,20 @@ describe("useSheetViz", () => {
       expect(sheetsProblem(new ApiError(400, "x", "viz_source_missing", {}), "chart").message).toBe("The data tab this chart uses was deleted.");
     });
 
+    it("a chart tab never says pivot: too_many_runs and the generic fallback follow the noun (as viz/port.rs)", () => {
+      const busy = new ApiError(429, "Too Many Requests", "too_many_runs", {});
+      const blank = new ApiError(400, "", "something_new", {});
+      expect(sheetsProblem(busy, "chart").message).toBe("Too many charts are calculating at once. Try again in a moment.");
+      expect(sheetsProblem(blank, "chart").message).toBe("This chart could not be calculated. Try again in a moment.");
+      expect(sheetsProblem(new Error(""), "chart").message).toBe("This chart could not be calculated. Try again in a moment.");
+      expect(sheetsProblem(busy).message).toBe("Too many pivots are calculating at once. Try again in a moment.");
+      expect(sheetsProblem(blank, "pivot").message).toBe("The pivot could not be calculated. Try again; if it keeps failing, contact your admin.");
+      expect(sheetsProblem(new Error("")).message).toBe("The pivot could not be calculated. Try again; if it keeps failing, contact your admin.");
+      for (const code of ["too_many_runs", "viz_timeout", "viz_too_heavy", "unsupported_engine", "viz_source_missing", "something_new"]) {
+        expect(sheetsProblem(new ApiError(400, "", code, {}), "chart").message).not.toMatch(/pivot(?!s and charts)/i);
+      }
+    });
+
     it("400 unsupported_engine and viz_source_missing", async () => {
       expect((await fail(new ApiError(400, "x", "unsupported_engine", {}))).message).toBe("Pivots and charts need a Trino connection.");
       h.calls.length = 0;
