@@ -469,6 +469,120 @@ fn a_pivot_field_gone_from_the_source_is_field_missing_with_its_sentence() {
     );
 }
 
+/// A pivot like `std_doc`'s whose own filters are `filters`, and the source tab's are `src`.
+fn doc_with_filters(filters: Value, src: Value) -> WorkbookDoc {
+    let mut data = data_tab();
+    data["filters"] = src;
+    let mut p = pivot(&["region"], json!({}));
+    p["viz"]["filters"] = filters;
+    doc_with(vec![data, p])
+}
+
+#[test]
+fn a_pivot_filter_on_a_dropped_column_is_field_missing_not_a_wider_drill() {
+    // QA S3 (S4 B2): the drill tab goes through `plan_tab`, which skips stale filters, so a
+    // copied pivot filter on a dropped column would open more rows than the pivot cell counts.
+    let mut c = cols();
+    c.retain(|c| c.id != "status");
+    let err = drill_tab(
+        &std_doc_region_only(),
+        "p1",
+        &cell(json!({ "region": "North" })),
+        &c,
+        utc(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        DrillError::Viz(VizError::FieldMissing(vec!["status".into()]))
+    );
+    assert_eq!(err.code(), "viz_field_missing");
+    assert_eq!(
+        err.message(&c, "Sales"),
+        "This pivot uses status, which is no longer in Sales. Remove it or pick another field."
+    );
+    // A cell key gone too: both are named, the key first.
+    c.retain(|c| c.id != "region");
+    let err = drill_tab(
+        &std_doc_region_only(),
+        "p1",
+        &cell(json!({ "region": "North" })),
+        &c,
+        utc(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        DrillError::Viz(VizError::FieldMissing(vec![
+            "region".into(),
+            "status".into()
+        ]))
+    );
+}
+
+fn std_doc_region_only() -> WorkbookDoc {
+    doc_with_filters(
+        json!([{ "column": "status", "op": "eq", "values": ["paid"] }]),
+        json!([]),
+    )
+}
+
+#[test]
+fn a_pivot_filter_on_a_broken_calculated_column_is_field_missing() {
+    let mut c = cols();
+    for col in c.iter_mut().filter(|c| c.id == "c_net") {
+        col.error = Some(egret_sheets::dto::ColumnError {
+            code: "ref".into(),
+            message: "broken".into(),
+        });
+    }
+    let doc = doc_with_filters(
+        json!([{ "column": "c_net", "op": "gt", "values": ["10"] }]),
+        json!([]),
+    );
+    let err = drill_tab(&doc, "p1", &cell(json!({ "region": "N" })), &c, utc()).unwrap_err();
+    assert_eq!(
+        err,
+        DrillError::Viz(VizError::FieldMissing(vec!["c_net".into()]))
+    );
+}
+
+#[test]
+fn a_pivot_filter_is_compiled_strictly_a_bad_value_is_invalid_input() {
+    let doc = doc_with_filters(
+        json!([{ "column": "revenue", "op": "gt", "values": ["lots"] }]),
+        json!([]),
+    );
+    let err = drill(&doc, json!({ "region": "N" })).unwrap_err();
+    assert!(
+        matches!(err, DrillError::Viz(VizError::Unsupported(_))),
+        "{err:?}"
+    );
+    assert_eq!(err.code(), "invalid_input");
+}
+
+#[test]
+fn live_pivot_filters_still_copy_and_a_source_tabs_own_stale_filter_stays_skipped() {
+    // The source tab's filter names a dropped column: the open path skips it (S4 §4.7) and the
+    // drill never copies source filters, so it does not refuse.
+    let doc = doc_with_filters(
+        json!([
+            { "column": "status", "op": "eq", "values": ["paid"] },
+            { "column": "c_net", "op": "gt", "values": ["10"] }
+        ]),
+        json!([{ "column": "gone", "op": "eq", "values": ["x"] }]),
+    );
+    let tab = drill(&doc, json!({ "region": "N" })).unwrap();
+    assert_eq!(
+        tab.filters,
+        vec![
+            paid(),
+            f("c_net", FilterOp::Gt, &["10"]),
+            f("region", FilterOp::Eq, &["N"]),
+        ]
+    );
+}
+
 #[test]
 fn not_a_pivot_and_source_missing() {
     let doc = std_doc();
@@ -1123,6 +1237,38 @@ mod route {
             )
             .await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    }
+
+    /// QA S3 (S4 B2): a pivot filter naming a column the source no longer has answers the
+    /// pivot's own 400 `viz_field_missing`; no drill tab comes back to open wider than the cell.
+    #[tokio::test]
+    async fn a_pivot_filter_on_a_dropped_column_is_400_and_no_tab() {
+        let f = fixture().await;
+        let wb = f.workbook().await;
+        let mut doc = f.doc();
+        doc["tabs"][1]["viz"]["filters"] =
+            json!([{ "column": "dropped_col", "op": "eq", "values": ["paid"] }]);
+        sqlx::query(
+            "UPDATE sheets.workbook_versions SET doc = $2 WHERE workbook_id = $1 AND version = 1",
+        )
+        .bind(wb)
+        .bind(&doc)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+        let session = f.open(wb, &f.viewer_tok).await;
+        let (s, v) = f
+            .drill(
+                wb,
+                "p1",
+                &f.viewer_tok,
+                json!({ "session": session, "cell": { "region": "North" } }),
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["code"], json!("viz_field_missing"), "{v}");
+        assert_eq!(v["details"]["fields"], json!(["dropped_col"]), "{v}");
+        assert!(v.get("tab").is_none(), "{v}");
     }
 
     #[tokio::test]

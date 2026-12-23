@@ -2553,6 +2553,7 @@ async fn open_data(
         now,
         max_calc_columns,
     );
+    let (stale, warnings) = collect_stale(tab, &columns, &plan);
     Ok(OpenTabResponse {
         kind: TabKind::Data,
         session,
@@ -2561,12 +2562,24 @@ async fn open_data(
         pinned,
         sheet: None,
         viz_source: None,
-        // S4 B1: the contract only; B2 fills `stale`, B3 the refresh mode and point.
-        stale: Vec::new(),
-        warnings: Vec::new(),
+        stale,
+        warnings,
+        // S4 B1: the contract only; B3 fills the refresh mode and point.
         refresh_mode: RefreshMode::OnOpen,
         point_at: None,
     })
+}
+
+/// The stale references of data tab `tab` for this viewer and their `stale_refs` warning
+/// (S4 spec §4.7). Reads skip them; the doc is never changed here.
+fn collect_stale(
+    tab: &SheetTab,
+    columns: &[egret_core::ColumnMeta],
+    plan: &calc::CalcPlan,
+) -> (Vec<crate::dto::StaleRef>, Vec<crate::dto::TabWarning>) {
+    let stale = crate::stale::collect_stale(tab, columns, plan);
+    let warnings = crate::stale::warning(tab, &stale).into_iter().collect();
+    (stale, warnings)
 }
 
 #[cfg(test)]

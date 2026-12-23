@@ -1107,25 +1107,30 @@ async fn filter_values_are_bound_parameters_on_every_statement() {
 }
 
 #[tokio::test]
-async fn unknown_sort_or_filter_column_is_invalid_input() {
+async fn unknown_sort_or_filter_column_is_skipped_not_invalid() {
+    // S4 spec §4.7 (S4-9) supersedes S1's 400: a sort key or filter naming a column the
+    // source no longer has is skipped, and no statement names it.
     let f = fixture().await;
     let wb = f
         .workbook(json!([{ "column": "nope", "dir": "asc" }]), json!([]))
         .await;
     for offset in [0, 600_000] {
         let (s, _, v) = f.window(wb, &f.owner_tok, &None, offset, 3).await;
-        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
-        assert_eq!(v["code"], json!("invalid_input"));
-        assert_eq!(v["details"]["field"], json!("sort[0].column"));
+        assert!(
+            s == StatusCode::OK || s == StatusCode::ACCEPTED,
+            "{offset}: {s} {v}"
+        );
     }
     let wb = f
         .workbook(json!([]), json!([{ "column": "ghost", "op": "is_null" }]))
         .await;
     let (s, _, v) = f.window(wb, &f.owner_tok, &None, 0, 3).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
-    assert_eq!(v["details"]["field"], json!("filters[0].column"));
-    assert!(f.engine.boundary_calls().is_empty());
-    assert!(f.engine.window_calls().is_empty());
+    assert!(s == StatusCode::OK || s == StatusCode::ACCEPTED, "{s} {v}");
+    let calls = [f.engine.boundary_calls(), f.engine.window_calls()].concat();
+    assert!(!calls.is_empty());
+    for (_, sql, _) in calls {
+        assert!(!sql.contains("nope") && !sql.contains("ghost"), "{sql}");
+    }
 }
 
 #[tokio::test]

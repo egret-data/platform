@@ -751,11 +751,12 @@ async fn sort_and_filter_on_a_calc_column_use_its_value_and_error() {
         c.sql
     );
 
-    // A calc id that is not on the tab is still unknown.
+    // A calc id that is not on the tab is stale: skipped and listed, not a 400 (S4 spec §4.7).
     let mut tab = f.data_tab("t1", "Orders", net());
     tab["filters"] = json!([{ "column": "c_zz", "op": "is_error" }]);
     let (wb, _) = f.workbook(json!([tab])).await;
     let open = f.open(wb, "t1").await;
+    assert_eq!(open["stale"][0]["column"], json!("c_zz"), "{open}");
     let (s, v) = f
         .post(
             &format!("/{wb}/tabs/t1/count"),
@@ -763,7 +764,9 @@ async fn sort_and_filter_on_a_calc_column_use_its_value_and_error() {
             Some(json!({ "session": open["session"] })),
         )
         .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let c = f.engine.executed().pop().unwrap();
+    assert!(!c.sql.contains("c_zz"), "{}", c.sql);
 }
 
 #[tokio::test]

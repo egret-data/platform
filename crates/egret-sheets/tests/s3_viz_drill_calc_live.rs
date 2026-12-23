@@ -206,8 +206,9 @@ fn a_drilled_blank_calculated_cell_counts_the_rows_the_pivot_put_there() {
         blank_cells += usize::from(cell.values().any(Value::is_null));
         let want: i64 = row["count:*"].parse().unwrap();
         let tab = drill_tab(&doc, "p1", &cell, &columns, chrono_tz::UTC).unwrap();
-        let clause =
-            filters::compile_with_calc(&tab.filters, &source_types, &calc.calc_types()).unwrap();
+        let clause = filters::compile_with_calc(&tab.filters, &source_types, &calc.calc_types())
+            .unwrap()
+            .value;
         let sql = if clause.is_empty() {
             format!("SELECT count(*) AS n FROM {}", relation())
         } else {

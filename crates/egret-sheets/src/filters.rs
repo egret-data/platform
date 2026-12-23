@@ -12,8 +12,9 @@ use std::collections::HashMap;
 
 use egret_query_api::Param;
 
-use crate::dto::{ColumnType, FilterOp, FilterSpec, ValidationError};
+use crate::dto::{ColumnType, FilterOp, FilterSpec, StaleKind, ValidationError};
 use crate::seek::quote_ident;
+use crate::stale::{skipped, Compiled};
 
 /// A compiled filter fragment and the values bound to its placeholders.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -35,12 +36,13 @@ impl FilterClause {
 ///
 /// `columns` maps a source column id to its [`ColumnType`]. An unknown column,
 /// a wrong value count, or a value that does not parse for the column type is a
-/// 400 `invalid_input` naming the filter field.
+/// 400 `invalid_input` naming the filter field (strict: a tab's read path uses
+/// [`compile_with_calc`], which skips unknown columns).
 pub fn compile(
     filters: &[FilterSpec],
     columns: &HashMap<String, ColumnType>,
 ) -> Result<FilterClause, ValidationError> {
-    compile_with_calc(filters, columns, &HashMap::new())
+    compile_strict_with_calc(filters, columns, &HashMap::new())
 }
 
 /// What a filter reads: a source column, or a calculated column's value, rank and error
@@ -55,18 +57,46 @@ enum Target<'a> {
 /// A source column of the same name wins. On a calculated column, value operators read the
 /// value, `is_null`/`not_null` mean a blank cell (no value and no error) and `is_error` reads
 /// the error (spec §4.3).
+///
+/// A filter naming neither a source nor a calculated column is **skipped** and reported in
+/// `stale` (S4 spec §4.7): rows are not filtered by it and no SQL names its column. A wrong
+/// value count or a value that does not parse is still a 400.
 pub fn compile_with_calc(
     filters: &[FilterSpec],
     columns: &HashMap<String, ColumnType>,
     calc: &HashMap<String, ColumnType>,
+) -> Result<Compiled<FilterClause>, ValidationError> {
+    compile_inner(filters, columns, calc, true)
+}
+
+/// [`compile_with_calc`] that refuses an unknown column with a 400 naming `filters[i].column`
+/// instead of skipping it: a viz's own filters keep the S3 behaviour.
+pub fn compile_strict_with_calc(
+    filters: &[FilterSpec],
+    columns: &HashMap<String, ColumnType>,
+    calc: &HashMap<String, ColumnType>,
 ) -> Result<FilterClause, ValidationError> {
+    compile_inner(filters, columns, calc, false).map(|c| c.value)
+}
+
+fn compile_inner(
+    filters: &[FilterSpec],
+    columns: &HashMap<String, ColumnType>,
+    calc: &HashMap<String, ColumnType>,
+    skip_unknown: bool,
+) -> Result<Compiled<FilterClause>, ValidationError> {
     let mut clauses = Vec::with_capacity(filters.len());
     let mut params = Vec::new();
+    let mut stale = Vec::new();
     for (index, filter) in filters.iter().enumerate() {
         let (target, ty) = match columns.get(&filter.column) {
             Some(ty) => (Target::Source(&filter.column), *ty),
             None => match calc.get(&filter.column) {
                 Some(ty) => (Target::Calc(&filter.column), *ty),
+                None if skip_unknown => {
+                    stale.push(skipped(StaleKind::Filter, &filter.column, index));
+                    continue;
+                }
                 None => {
                     return Err(ValidationError::new(
                         format!("filters[{index}].column"),
@@ -79,9 +109,12 @@ pub fn compile_with_calc(
         clauses.push(sql);
         params.append(&mut bound);
     }
-    Ok(FilterClause {
-        sql: clauses.join(" AND "),
-        params,
+    Ok(Compiled {
+        value: FilterClause {
+            sql: clauses.join(" AND "),
+            params,
+        },
+        stale,
     })
 }
 
@@ -278,7 +311,7 @@ mod tests {
         let f = |column: &str| [spec(column, FilterOp::IsBlank, None)];
         assert_eq!(compile(&f("s"), &cols).unwrap().sql, "\"s\" IS NULL");
         // Rank 0 is a value; 1 (error) and 2 (blank) are both the pivot's blank group.
-        let clause = compile_with_calc(&f("c"), &cols, &calc).unwrap();
+        let clause = compile_with_calc(&f("c"), &cols, &calc).unwrap().value;
         assert_eq!(clause.sql, "\"c__s\" <> 0");
         let with_value = [spec("s", FilterOp::IsBlank, Some(&["x"]))];
         assert!(compile(&with_value, &cols).is_err());
@@ -472,6 +505,30 @@ mod tests {
             clause.params,
             vec![Param::Str("'; DROP TABLE x; --".into())]
         );
+    }
+
+    #[test]
+    fn an_unknown_column_is_skipped_and_reported_and_the_rest_still_apply() {
+        let cols = columns(&[("s", ColumnType::S)]);
+        let filters = [
+            spec("region", FilterOp::Eq, Some(&["N"])),
+            spec("s", FilterOp::Eq, Some(&["keep"])),
+        ];
+        let out = compile_with_calc(&filters, &cols, &HashMap::new()).unwrap();
+        assert_eq!(out.value.sql, "\"s\" = ?");
+        assert_eq!(out.value.params, vec![Param::Str("keep".into())]);
+        let stale: Vec<_> = out
+            .stale
+            .iter()
+            .map(|r| (r.kind, r.column.as_str(), r.index))
+            .collect();
+        assert_eq!(stale, vec![(StaleKind::Filter, "region", Some(0))]);
+        // A known column with a bad value is still a 400, never skipped.
+        let bad = [spec("s", FilterOp::Eq, None)];
+        assert!(compile_with_calc(&bad, &cols, &HashMap::new()).is_err());
+        // The strict form keeps refusing the unknown column.
+        let err = compile_strict_with_calc(&filters, &cols, &HashMap::new()).unwrap_err();
+        assert_eq!(err.field, "filters[0].column");
     }
 
     #[test]

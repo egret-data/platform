@@ -27,9 +27,10 @@ use sha2::{Digest, Sha256};
 
 use crate::dto::{
     Cell, ColumnError, ColumnMeta, ColumnType, FormulaCheckResponse, FormulaKind, FormulaRef,
-    RefTarget, SheetTab, SortDir, SortSpec, ValidationError,
+    RefTarget, SheetTab, SortDir, SortSpec, StaleKind, ValidationError,
 };
 use crate::seek::quote_ident;
+use crate::stale::{skipped, Compiled};
 use crate::window::{base_type, cell_for, column_type, is_orderable};
 
 /// Alias of the derived table the calculated relation is read through.
@@ -455,9 +456,15 @@ impl CalcPlan {
     }
 
     /// The tab's sort with each calculated column expanded to `(<id>__s, <id>__v)`; every
-    /// column checked here so errors name the tab's own `sort[i]`.
-    pub fn expand_sort(&self, sort: &[SortSpec]) -> Result<Vec<SortSpec>, ValidationError> {
+    /// column checked here so errors name the tab's own `sort[i]`. A key naming neither a
+    /// source nor a calculated column is skipped and reported in `stale` (S4 spec §4.7); a
+    /// source column whose type has no order is still a 400.
+    pub fn compile_sort(
+        &self,
+        sort: &[SortSpec],
+    ) -> Result<Compiled<Vec<SortSpec>>, ValidationError> {
         let mut out = Vec::with_capacity(sort.len());
+        let mut stale = Vec::new();
         for (i, s) in sort.iter().enumerate() {
             if let Some(src) = self.source_columns().iter().find(|c| c.name == s.column) {
                 if !is_orderable(&src.ty) {
@@ -480,13 +487,10 @@ impl CalcPlan {
                     dir: s.dir,
                 });
             } else {
-                return Err(ValidationError::new(
-                    format!("sort[{i}].column"),
-                    format!("unknown column {:?}", s.column),
-                ));
+                stale.push(skipped(StaleKind::Sort, &s.column, i));
             }
         }
-        Ok(out)
+        Ok(Compiled { value: out, stale })
     }
 
     /// The columns [`crate::index::sort_keys`] may order by: the source columns (the
@@ -1368,7 +1372,7 @@ mod tests {
                 dir: SortDir::Desc,
             },
         ];
-        let out = p.expand_sort(&sort).unwrap();
+        let out = p.compile_sort(&sort).unwrap().value;
         let cols: Vec<(&str, SortDir)> = out.iter().map(|s| (s.column.as_str(), s.dir)).collect();
         assert_eq!(
             cols,
@@ -1385,7 +1389,15 @@ mod tests {
                 dir: SortDir::Asc,
             },
         ];
-        assert_eq!(p.expand_sort(&bad).unwrap_err().field, "sort[1].column");
+        // An unknown key is skipped and reported, not a 400 (S4 spec §4.7).
+        let out = p.compile_sort(&bad).unwrap();
+        assert_eq!(out.value, vec![sort[0].clone()]);
+        let stale: Vec<_> = out
+            .stale
+            .iter()
+            .map(|r| (r.kind, r.column.as_str(), r.index))
+            .collect();
+        assert_eq!(stale, vec![(StaleKind::Sort, "c_zz", Some(1))]);
     }
 
     #[test]

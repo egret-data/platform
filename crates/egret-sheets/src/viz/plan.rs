@@ -234,8 +234,9 @@ pub fn plan(input: &VizInput) -> Result<VizPlan, VizError> {
         .filter(|f| !f.calc)
         .map(|f| (f.id.clone(), f.ty))
         .collect();
-    let clause = filters::compile_with_calc(&viz.filters, &source_types, &input.calc.calc_types())
-        .map_err(|e| VizError::Unsupported(format!("{}: {}", e.field, e.message)))?;
+    let clause =
+        filters::compile_strict_with_calc(&viz.filters, &source_types, &input.calc.calc_types())
+            .map_err(|e| VizError::Unsupported(format!("{}: {}", e.field, e.message)))?;
     let mut select = String::from("SELECT *");
     for f in fs.iter().filter(|f| f.calc) {
         select.push_str(", ");
