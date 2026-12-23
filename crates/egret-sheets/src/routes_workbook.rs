@@ -2379,9 +2379,72 @@ async fn open_or_refresh(
 ) -> SheetsResult<OpenTabResponse> {
     let wb = readable_workbook(st, ctx, id).await?;
     let tab = find_tab(&wb.doc, tab_key)?;
-    if tab.kind == TabKind::Sheet {
-        return crate::routes_cells::open_sheet(st, ctx, &wb, tab, action).await;
+    match tab.kind {
+        TabKind::Sheet => crate::routes_cells::open_sheet(st, ctx, &wb, tab, action).await,
+        TabKind::Data => open_data(st, ctx, &wb, tab, tab, action, max_calc_columns).await,
+        TabKind::Pivot | TabKind::Chart => {
+            open_viz(st, ctx, &wb, tab, action, max_calc_columns).await
+        }
     }
+}
+
+/// `open` of a pivot or chart tab (S3 spec §6.2): the session and columns of the data tab it
+/// reads (through the pivot, for a chart on a pivot), or the S2 sheet session and no columns
+/// for a range chart; `kind` and `viz_source` are the opened tab's own.
+async fn open_viz(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &SheetTab,
+    action: &str,
+    max_calc_columns: usize,
+) -> SheetsResult<OpenTabResponse> {
+    let viz = tab
+        .viz
+        .as_ref()
+        .ok_or_else(|| ValidationError::new("viz", "this tab has no viz"))?;
+    let missing =
+        || ValidationError::new("viz.source", "The data tab this chart uses was deleted.");
+    let resolved = viz_source_tab(&wb.doc, &viz.source).ok_or_else(missing)?;
+    let mut resp = if resolved.kind == TabKind::Sheet {
+        let mut r = crate::routes_cells::open_sheet(st, ctx, wb, resolved, action).await?;
+        // The grid belongs to the sheet tab; a range chart is computed on the server.
+        r.sheet = None;
+        r
+    } else {
+        open_data(st, ctx, wb, resolved, tab, action, max_calc_columns).await?
+    };
+    resp.kind = tab.kind;
+    resp.viz_source = Some(viz.source.clone());
+    Ok(resp)
+}
+
+/// The tab a viz source reads rows from: the data tab of `{tab}`, the data tab under the pivot
+/// of `{pivot}`, or the sheet tab of `{range}`. `None` when it is not in `doc` or is the wrong
+/// kind (a saved doc never has that: `doc::check_viz_tabs`).
+pub(crate) fn viz_source_tab<'a>(doc: &'a WorkbookDoc, source: &VizSource) -> Option<&'a SheetTab> {
+    let tab = |key: &str, kind: TabKind| doc.tabs.iter().find(|t| t.key == key && t.kind == kind);
+    match source {
+        VizSource::Tab(k) => tab(k, TabKind::Data),
+        VizSource::Pivot(k) => match &tab(k, TabKind::Pivot)?.viz.as_ref()?.source {
+            VizSource::Tab(d) => tab(d, TabKind::Data),
+            _ => None,
+        },
+        VizSource::Range(r) => tab(&r.tab, TabKind::Sheet),
+    }
+}
+
+/// `open` of data tab `tab`, audited as an open of `opened` (the tab itself, or the pivot or
+/// chart that reads it). The session is always `tab`'s.
+async fn open_data(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &SheetTab,
+    opened: &SheetTab,
+    action: &str,
+    max_calc_columns: usize,
+) -> SheetsResult<OpenTabResponse> {
     let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(tab)?)
         .await
         .map_err(source_error)?;
@@ -2419,7 +2482,7 @@ async fn open_or_refresh(
         action,
         wb.id,
         wb.version,
-        json!({ "tab": tab.key, "pinned": pinned }),
+        json!({ "tab": opened.key, "pinned": pinned }),
     );
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
