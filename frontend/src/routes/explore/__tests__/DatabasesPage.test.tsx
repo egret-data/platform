@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -402,6 +402,58 @@ describe("DatabasesPage", () => {
   });
 
   // ── Edit dialog ───────────────────────────────────────────────────────────
+
+  // ── Discard guard (#1275) ──────────────────────────────────────────────────
+
+  async function openAddAndType() {
+    fireEvent.click(screen.getByRole("button", { name: /add connection/i }));
+    await waitFor(() => screen.getByText("Add connection", { selector: "h2" }));
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: "draft-db" } });
+  }
+
+  it("closes a clean form on Cancel without asking (#1275)", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderAt();
+    fireEvent.click(screen.getByRole("button", { name: /add connection/i }));
+    await waitFor(() => screen.getByText("Add connection", { selector: "h2" }));
+    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+    await waitFor(() => expect(screen.queryByText("Add connection", { selector: "h2" })).toBeNull());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it("keeps the form and its edits when the discard dialog is cancelled (#1275)", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderAt();
+    await openAddAndType();
+    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Discard unsaved changes?")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByText("Add connection", { selector: "h2" })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^name$/i)).toHaveValue("draft-db");
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it("closes and resets the form only after Discard is confirmed (#1275)", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderAt();
+    await openAddAndType();
+    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Discard changes" }));
+    await waitFor(() => expect(screen.queryByText("Add connection", { selector: "h2" })).toBeNull());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    // Reopening starts blank: the discarded draft is gone.
+    fireEvent.click(screen.getByRole("button", { name: /add connection/i }));
+    await waitFor(() => screen.getByText("Add connection", { selector: "h2" }));
+    expect(screen.getByLabelText(/^name$/i)).toHaveValue("");
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
 
   it("opens the Edit dialog with fields (incl options) prefilled", async () => {
     renderAt();

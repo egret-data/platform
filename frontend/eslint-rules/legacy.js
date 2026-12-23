@@ -30,10 +30,6 @@ export const legacy = {
     "src/routes/control-plane/warehouse-tabs/BrowseTab.tsx",
     "src/routes/explore/SqlLab.tsx",
   ],
-  "egret/no-window-confirm": [
-    "src/routes/explore/DatabasesPage.tsx",
-    "src/routes/explore/DatasetDetail.tsx",
-  ],
   "jsx-a11y/aria-role": [
     "src/routes/control-plane/StarRocksConfigTab.tsx",
     "src/routes/control-plane/config/CoordinatorSection.tsx",

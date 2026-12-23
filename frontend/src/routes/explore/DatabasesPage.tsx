@@ -32,8 +32,18 @@ import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { SummaryStrip } from "@/components/explore/SummaryStrip";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Dialog,
   DialogContent,
@@ -593,14 +603,25 @@ function DatabaseConnDialog({
     onOpenChange(false);
   }
 
+  // Asked in-app before a dirty form is thrown away (#1275).
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+
   function handleOpenChange(next: boolean) {
     if (!next) {
       // Guard in-app closes (Cancel / Esc / overlay) against silent data loss.
-      if (dirty && !window.confirm("Discard unsaved changes?")) return;
+      if (dirty) {
+        setConfirmDiscard(true);
+        return;
+      }
       closeAndReset();
       return;
     }
     onOpenChange(next);
+  }
+
+  function discard() {
+    setConfirmDiscard(false);
+    closeAndReset();
   }
 
   const isPending = createMutation.isPending || updateMutation.isPending;
@@ -867,6 +888,22 @@ function DatabaseConnDialog({
           </DialogFooter>
         </form>
       </DialogContent>
+      <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Your edits to this connection have not been saved.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep editing</AlertDialogCancel>
+            <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={discard}>
+              Discard changes
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Dialog>
   );
 }
