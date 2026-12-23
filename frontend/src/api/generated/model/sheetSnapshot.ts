@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { CellRange } from './cellRange';
 import type { CellStyle } from './cellStyle';
 import type { SheetCell } from './sheetCell';
 import type { SheetFrozen } from './sheetFrozen';
@@ -28,4 +29,6 @@ export interface SheetSnapshot {
   frozen: SheetFrozen;
   /** More cells exist than the snapshot carries; read the rest by range. */
   truncated: boolean;
+  /** Merged areas, sorted by top-left cell; `[]` when none. */
+  merges: CellRange[];
 }

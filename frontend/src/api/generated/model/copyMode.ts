@@ -13,4 +13,5 @@ export const CopyMode = {
   all: 'all',
   values: 'values',
   formulas: 'formulas',
+  formats: 'formats',
 } as const;

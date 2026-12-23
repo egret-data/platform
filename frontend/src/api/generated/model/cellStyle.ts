@@ -5,7 +5,10 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { Borders } from './borders';
 import type { HAlign } from './hAlign';
+import type { VAlign } from './vAlign';
+import type { Wrap } from './wrap';
 
 /**
  * One deduplicated cell style; cells refer to it by `id`.
@@ -19,4 +22,30 @@ export interface CellStyle {
   i: boolean;
   u: boolean;
   h: null | HAlign;
+  /**
+     * Font family (G7a); absent means the grid font (Inter).
+     * @nullable
+     */
+  font?: string | null;
+  /**
+     * Font size in pt, 6–72; absent means 10.
+     * @minimum 6
+     * @maximum 72
+     * @nullable
+     */
+  size?: number | null;
+  /**
+     * Text colour `#rrggbb` (lower-case); absent means the theme text colour.
+     * @nullable
+     */
+  color?: string | null;
+  /**
+     * Fill colour `#rrggbb` (lower-case); absent means no fill.
+     * @nullable
+     */
+  fill?: string | null;
+  strike?: boolean;
+  v?: null | VAlign;
+  wrap?: null | Wrap;
+  borders?: null | Borders;
 }

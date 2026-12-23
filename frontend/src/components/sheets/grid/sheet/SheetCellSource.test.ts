@@ -13,7 +13,7 @@ function snapshot(over: Partial<SheetSnapshot> = {}): SheetSnapshot {
     col_widths: { "0": 140 },
     row_heights: { "4": 32 },
     frozen: { rows: 1, columns: 0 },
-    truncated: false,
+    truncated: false, merges: [],
     ...over,
   };
 }

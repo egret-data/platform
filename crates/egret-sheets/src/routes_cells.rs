@@ -468,6 +468,7 @@ pub(crate) async fn apply_ops(
         rows: extent.0,
         cols: extent.1,
         reload,
+        merges: Vec::new(),
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }

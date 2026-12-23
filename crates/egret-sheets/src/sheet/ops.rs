@@ -41,7 +41,10 @@ pub fn op_tab<'a>(op: &'a CellOp, default_tab: &'a str) -> &'a str {
         | CellOp::InsertCols { tab, .. }
         | CellOp::DeleteCols { tab, .. }
         | CellOp::Resize { tab, .. }
-        | CellOp::Freeze { tab, .. } => tab,
+        | CellOp::Freeze { tab, .. }
+        | CellOp::Borders { tab, .. }
+        | CellOp::Merge { tab, .. }
+        | CellOp::Unmerge { tab, .. } => tab,
     };
     tab.as_deref().unwrap_or(default_tab)
 }
@@ -58,7 +61,10 @@ pub fn cells_touched(ops: &[CellOp]) -> u64 {
             CellOp::SetRange { inputs, .. } => inputs.iter().map(|r| r.len() as u64).sum(),
             CellOp::SetAll { range, .. }
             | CellOp::Clear { range, .. }
-            | CellOp::Format { range, .. } => area(range),
+            | CellOp::Format { range, .. }
+            | CellOp::Borders { range, .. }
+            | CellOp::Merge { range, .. }
+            | CellOp::Unmerge { range, .. } => area(range),
             CellOp::Copy { dst, .. } | CellOp::Fill { dst, .. } => area(dst),
             CellOp::Move { src, .. } => area(&src.range) * 2,
             // One per row or column: the cells they shift are the tab's filled cells, which
@@ -109,13 +115,35 @@ fn check_range(index: usize, r: &CellRange) -> Result<(), OpFailure> {
 }
 
 fn full_patch(s: &StyleAttrs) -> StylePatch {
+    // G7a fields are not patchable yet (T2): a `format` naming one is refused, so nothing
+    // sets them and their restore is a no-op.
     StylePatch {
         num_fmt: Some(s.num_fmt.clone()),
         b: Some(Some(s.b)),
         i: Some(Some(s.i)),
         u: Some(Some(s.u)),
         h: Some(s.halign()),
+        ..StylePatch::default()
     }
+}
+
+/// Reason for an op or field the contract names but this build does not apply yet.
+const NOT_IMPLEMENTED: &str = "is not implemented yet";
+
+/// The first G7a style field a patch names, while they are not applied (T2 adds them).
+fn g7a_field(p: &StylePatch) -> Option<&'static str> {
+    [
+        ("font", p.font.is_some()),
+        ("size", p.size.is_some()),
+        ("color", p.color.is_some()),
+        ("fill", p.fill.is_some()),
+        ("strike", p.strike.is_some()),
+        ("v", p.v.is_some()),
+        ("wrap", p.wrap.is_some()),
+        ("borders", p.borders.is_some()),
+    ]
+    .into_iter()
+    .find_map(|(name, set)| set.then_some(name))
 }
 
 fn apply_patch(s: &mut StyleAttrs, p: &StylePatch) {
@@ -515,6 +543,12 @@ fn one_tab(
             inv
         }
         CellOp::Format { range, style, .. } => {
+            if let Some(field) = g7a_field(style) {
+                return Err(invalid(
+                    index,
+                    format!("Style field `{field}` {NOT_IMPLEMENTED}"),
+                ));
+            }
             check_range(index, range)?;
             let inv = style_restore(&key, grid, range);
             // Existing cells take the patch; empty cells get a style only if it is not default.
@@ -589,6 +623,15 @@ fn one_tab(
                 rows: old.rows,
                 columns: old.columns,
             }]
+        }
+        CellOp::Borders { .. } => {
+            return Err(invalid(index, format!("The borders op {NOT_IMPLEMENTED}")))
+        }
+        CellOp::Merge { .. } => {
+            return Err(invalid(index, format!("The merge op {NOT_IMPLEMENTED}")))
+        }
+        CellOp::Unmerge { .. } => {
+            return Err(invalid(index, format!("The unmerge op {NOT_IMPLEMENTED}")))
         }
         _ => unreachable!("reference-shifting ops are applied by `shifting`"),
     })
@@ -730,6 +773,12 @@ fn shifting(
             Ok(inv)
         }
         CellOp::Copy { src, dst, mode, .. } => {
+            if *mode == CopyMode::Formats {
+                return Err(invalid(
+                    index,
+                    format!("Copy mode formats {NOT_IMPLEMENTED}"),
+                ));
+            }
             let source = source_grid(index, grids, env, &src.tab)?;
             check_range(index, &src.range)?;
             check_range(index, dst)?;
@@ -779,6 +828,7 @@ fn shifting(
                         CopyMode::Formulas => {
                             set_input(grid, r, c, &offset(&cell.input, dr, dc));
                         }
+                        CopyMode::Formats => unreachable!("refused above"),
                         CopyMode::Values => {
                             let v = if cell.input.starts_with('=') {
                                 values

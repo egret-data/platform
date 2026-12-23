@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::dto::{CellStyle, HAlign};
+use crate::dto::{BorderSide, Borders, CellStyle, HAlign, VAlign, Wrap};
 
 /// Grid size shown for a new or small sheet tab.
 pub const DEFAULT_ROWS: u32 = 1000;
@@ -39,11 +39,20 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// One stored style. Fields in alphabetical order (canonical JSON).
+/// One stored style. Fields in alphabetical order (canonical JSON); every field added after S3
+/// is skipped when default, so older content keeps its bytes and its derived style ids.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredStyle {
     #[serde(default, skip_serializing_if = "is_false")]
     pub b: bool,
+    #[serde(default, skip_serializing_if = "StoredBorders::is_empty")]
+    pub borders: StoredBorders,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h: Option<HAlign>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -51,9 +60,50 @@ pub struct StoredStyle {
     pub id: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub num_fmt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u8>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strike: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub u: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v: Option<VAlign>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<Wrap>,
 }
+
+/// Stored border sides of one cell. Fields in alphabetical order; a side without a border is
+/// left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct StoredBorders {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<BorderSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<BorderSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<BorderSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<BorderSide>,
+}
+
+impl StoredBorders {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The API shape; `None` when no side has a border.
+    pub fn api(&self) -> Option<Borders> {
+        (!self.is_empty()).then(|| Borders {
+            top: self.top.clone(),
+            right: self.right.clone(),
+            bottom: self.bottom.clone(),
+            left: self.left.clone(),
+        })
+    }
+}
+
+/// One stored merged area: `[r0, c0, r1, c1]`, zero-based inclusive.
+pub type StoredMerge = [u32; 4];
 
 /// Frozen panes. Fields in alphabetical order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +127,9 @@ pub struct SheetContent {
     pub cols: u32,
     #[serde(default)]
     pub frozen: StoredFrozen,
+    /// Merged areas sorted by `(r0, c0)`; left out when there are none (G7a).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merges: Vec<StoredMerge>,
     #[serde(default)]
     pub row_heights: BTreeMap<String, u32>,
     pub rows: u32,
@@ -99,6 +152,16 @@ pub struct StyleAttrs {
     pub u: bool,
     /// 0 none, 1 left, 2 center, 3 right (so the type can be `Ord`).
     pub h: u8,
+    // G7a fields come after the S2 ones, so the derived `Ord` (collision probing order) of
+    // older styles is unchanged.
+    pub font: Option<String>,
+    pub size: Option<u8>,
+    pub color: Option<String>,
+    pub fill: Option<String>,
+    pub strike: bool,
+    pub v: Option<VAlign>,
+    pub wrap: Option<Wrap>,
+    pub borders: StoredBorders,
 }
 
 impl StyleAttrs {
@@ -131,17 +194,33 @@ impl StyleAttrs {
             i: s.i,
             u: s.u,
             h: Self::h_code(s.h),
+            font: s.font.clone(),
+            size: s.size,
+            color: s.color.clone(),
+            fill: s.fill.clone(),
+            strike: s.strike,
+            v: s.v,
+            wrap: s.wrap,
+            borders: s.borders.clone(),
         }
     }
 
     fn stored(&self, id: u32) -> StoredStyle {
         StoredStyle {
             b: self.b,
+            borders: self.borders.clone(),
+            color: self.color.clone(),
+            fill: self.fill.clone(),
+            font: self.font.clone(),
             h: self.halign(),
             i: self.i,
             id,
             num_fmt: self.num_fmt.clone(),
+            size: self.size,
+            strike: self.strike,
             u: self.u,
+            v: self.v,
+            wrap: self.wrap,
         }
     }
 
@@ -154,6 +233,14 @@ impl StyleAttrs {
             i: self.i,
             u: self.u,
             h: self.halign(),
+            font: self.font.clone(),
+            size: self.size,
+            color: self.color.clone(),
+            fill: self.fill.clone(),
+            strike: self.strike,
+            v: self.v,
+            wrap: self.wrap,
+            borders: self.borders.api(),
         }
     }
 
@@ -345,6 +432,7 @@ impl Grid {
                 .collect(),
             cols,
             frozen: g.frozen,
+            merges: Vec::new(),
             row_heights: g
                 .row_heights
                 .iter()
