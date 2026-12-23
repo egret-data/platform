@@ -1,0 +1,97 @@
+import { useCallback } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useParams } from "react-router-dom";
+
+import { ApiError } from "@/api/client";
+import { sheetsRunViz } from "@/api/generated/sheets/sheets";
+import type { SheetViz, VizRunResponse } from "@/api/generated/model";
+import { errorText } from "@/lib/errorText";
+
+/** A failed viz run, in the words the user reads (spec §6.3). */
+export interface SheetsProblem {
+  /** HTTP status; 0 when the request never reached the server. */
+  status: number;
+  /** The server's machine code (`viz_field_missing`, `too_many_runs`, …), when it sent one. */
+  code: string | null;
+  message: string;
+  /** Source fields the server names (`viz_field_missing`), by column id. */
+  fields: string[];
+}
+
+/** Said for codes whose sentence has no variable part: the same words whatever the engine said (spec §6.3). */
+const FIXED: Record<string, string> = {
+  too_many_runs: "Too many pivots are calculating at once. Try again in a moment.",
+  viz_timeout: "This pivot took more than 60 seconds. Add a filter or remove a field.",
+  unsupported_engine: "Pivots and charts need a Trino connection.",
+  viz_source_missing: "The data tab this chart uses was deleted.",
+};
+const FALLBACK = "The pivot could not be calculated. Try again; if it keeps failing, contact your admin.";
+
+function namedFields(body: unknown): string[] {
+  const root = body as { fields?: unknown; details?: { fields?: unknown } | null } | null | undefined;
+  const raw = root?.details?.fields ?? root?.fields;
+  return Array.isArray(raw) ? raw.filter((f): f is string => typeof f === "string") : [];
+}
+
+/**
+ * The problem a failed run shows. Codes with a fixed sentence say it; `viz_field_missing`,
+ * `viz_aggregate_not_allowed` and `source_forbidden` carry names the server filled in, so its sentence is kept;
+ * anything else goes through `errorText`, which never lets SQL, a path or a stack trace reach the screen.
+ */
+export function sheetsProblem(error: unknown): SheetsProblem {
+  if (!(error instanceof ApiError)) return { status: 0, code: null, message: errorText(error, FALLBACK), fields: [] };
+  const code = error.code ?? null;
+  const fixed = code ? FIXED[code] : undefined;
+  return {
+    status: error.status,
+    code,
+    message: fixed ?? errorText(error, FALLBACK),
+    fields: namedFields(error.body),
+  };
+}
+
+/**
+ * Runs a pivot or chart tab (`POST …/viz/run`) as the viewer: the saved viz, or `draft` (an unsaved edit). The key
+ * holds the session and the draft's JSON, so a refreshed source tab (new session) or an edit re-runs and the answer
+ * of an older key is dropped; the request is aborted when its key goes away or on `cancel()`. The previous result
+ * stays in `data` while a new run is in flight, so the pane can dim it instead of blanking.
+ */
+export function useSheetViz(args: {
+  workbookId: string;
+  tabKey: string;
+  session: string | null;
+  draft: SheetViz | null;
+  enabled: boolean;
+}): { data?: VizRunResponse; error?: SheetsProblem; running: boolean; cancel(): void } {
+  const { workbookId, tabKey, session, draft, enabled } = args;
+  const ws = useParams().workspace ?? "";
+  const queryClient = useQueryClient();
+  const queryKey = ["sheetsRunViz", ws, workbookId, tabKey, session, draft ? JSON.stringify(draft) : null] as const;
+
+  const query = useQuery({
+    queryKey,
+    enabled: enabled && session !== null && ws !== "",
+    retry: false,
+    // A viz answer is a snapshot of the session; re-reading it on focus would spend one of the viewer's four runs.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    staleTime: Infinity,
+    placeholderData: keepPreviousData,
+    queryFn: async ({ signal }) => {
+      const response = await sheetsRunViz(ws, workbookId, tabKey, { session: session!, draft }, { signal });
+      return response.data as VizRunResponse;
+    },
+  });
+
+  const cancel = useCallback(() => {
+    void queryClient.cancelQueries({ queryKey });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryClient, ws, workbookId, tabKey, session, draft]);
+
+  return {
+    data: query.data,
+    error: query.error ? sheetsProblem(query.error) : undefined,
+    running: query.isFetching,
+    cancel,
+  };
+}

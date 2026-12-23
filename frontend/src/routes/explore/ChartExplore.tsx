@@ -236,7 +236,7 @@ export default function ChartExplore() {
   // config has drifted from it. `missingNow`/`specForRun`/`paramsForSave` are function
   // declarations, so this can sit above them.
   const { ranSpec, runNonce, run, isStale, reset: resetRun } = useChartRun({
-    datasetId: datasetId ?? "",
+    runKey: datasetId ?? "",
     autoRun,
     buildSpec: specForRun,
     missing: missingNow,

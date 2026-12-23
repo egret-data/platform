@@ -31,7 +31,7 @@ const TAB_DRAG_TYPE = "text/x-egret-tab";
 /** How long the line saying why a typed tab name was not saved stays up. */
 const NOT_SAVED_MS = 8000;
 
-const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Sheet tab" };
+const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Sheet tab", pivot: "Pivot tab", chart: "Chart tab" };
 
 
 interface TabStripProps {
