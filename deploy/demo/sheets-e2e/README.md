@@ -127,3 +127,12 @@ the spec defines it.
   `information_schema` for both users.
 - Its own engine, so the S3 fixture neither needs nor disturbs the S1 one; teardown removes the engine.
   The schema can stay behind (Lakekeeper's 7-day recycle bin), as for S1.
+
+## S3 perf: 10M rows (L1)
+
+`seed-10m-s3.sh` makes its own engine `sheets-perf-s3`, table
+`demo_warehouse.sheets_perf_s3.s3_perf_10m` (10M rows generated in the engine) and workbook
+"Sheets S3 perf: 10M orders"; it never touches the e2e fixtures. `perf-s3.sh [warm|cold|both] [N]`
+drives the API as the admin and writes raw samples and a summary to `/tmp/egret-lead-share/r5-s3`
+(the cold mode restarts the perf engine's container before each round). `seed-10m-s3.sh
+--teardown` removes all of it. Results: `docs/en/reviews/2026-12-23-r5-sheets-s3-perf.md`.
