@@ -42,6 +42,8 @@ async-trait.workspace = true
 tracing.workspace = true
 # S4 export: `export::write_stream` reads the query port's `RowStream`.
 futures-util.workspace = true
+# S4 export jobs: cancel tokens; export files share the object store above until downloaded.
+tokio-util.workspace = true
 # Sheet-tab evaluation (S2 spec §4.4); same pin as egret-sheets-formula.
 ironcalc_base = "0.9.1"
 # Tab names are counted and compared in NFC, as the F4 tab strip does.
@@ -69,5 +71,5 @@ tower.workspace = true
 futures-util.workspace = true
 rand.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
-# `s4_import_routes.rs` keeps uploads in the in-memory object store.
+# `s4_import_routes.rs` and `s4_export_jobs.rs` keep files in the in-memory object store.
 egret-storage = { workspace = true, features = ["test-util"] }

@@ -1474,8 +1474,8 @@ fn s4_routes_declare_their_statuses() {
                 "{method} {path} must declare {status}: {responses}"
             );
         }
-        // B6 built the import routes: they no longer declare the stub's 501.
-        let built = path.contains("/imports");
+        // B6 built the import routes and B9 the export routes: they no longer declare the stub's 501.
+        let built = path.contains("/imports") || path.contains("/export");
         assert_eq!(
             responses["501"].is_object(),
             !built,

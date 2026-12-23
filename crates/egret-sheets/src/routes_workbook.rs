@@ -216,7 +216,27 @@ pub enum SheetsHttpError {
     RefreshRunning,
     /// 403 `schedules_blocked`: the workspace admin turned new refresh schedules off.
     SchedulesBlocked,
+    /// 403 `export_forbidden`: the caller may read the workbook but lacks `sheet:export`.
+    ExportForbidden,
+    /// 429 `too_many_exports`: the caller already has 2 exports going.
+    TooManyExports,
+    /// 410 `export_gone`: the file was downloaded already or expired.
+    ExportGone,
+    /// 409 `export_not_ready`: the job is not `done` yet.
+    ExportNotReady,
+    /// 503 `export_unavailable`: this server has no object store for export files.
+    ExportUnavailable,
 }
+
+/// `export_forbidden` (S4 spec §6.3).
+pub const EXPORT_FORBIDDEN_MESSAGE: &str = "You can open this workbook but not download its data. \
+Ask a workspace admin for export rights.";
+/// `too_many_exports` (S4 spec §6.3).
+pub const TOO_MANY_EXPORTS_MESSAGE: &str =
+    "You already have 2 downloads in progress. Wait for one to finish.";
+/// `export_gone` (S4 spec §6.3).
+pub const EXPORT_GONE_MESSAGE: &str =
+    "This download has expired or was already used. Export again.";
 
 impl From<ValidationError> for SheetsHttpError {
     fn from(v: ValidationError) -> Self {
@@ -399,6 +419,51 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: "A workspace admin has turned off refresh schedules.".into(),
                     code: Some("schedules_blocked".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::ExportForbidden => (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: EXPORT_FORBIDDEN_MESSAGE.into(),
+                    code: Some("export_forbidden".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::TooManyExports => (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(ErrorBody {
+                    error: TOO_MANY_EXPORTS_MESSAGE.into(),
+                    code: Some("too_many_exports".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::ExportGone => (
+                StatusCode::GONE,
+                Json(ErrorBody {
+                    error: EXPORT_GONE_MESSAGE.into(),
+                    code: Some("export_gone".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::ExportNotReady => (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: "This export is not finished yet.".into(),
+                    code: Some("export_not_ready".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::ExportUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "Downloads are not available on this server.".into(),
+                    code: Some("export_unavailable".into()),
                     details: None,
                 }),
             )
@@ -1119,9 +1184,8 @@ fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
             settings::PasteFromData::Allow => crate::dto::PasteFromDataMode::Allow,
             settings::PasteFromData::Block => crate::dto::PasteFromDataMode::Block,
         },
-        // Stored and enforced from B11; until then the effective values are the S4 defaults.
         import_max_mb: s.import_max_mb,
-        export_max_rows: crate::dto::DEFAULT_EXPORT_MAX_ROWS,
+        export_max_rows: s.export_max_rows,
         refresh_schedules: s.refresh_schedules,
     }
 }
@@ -1970,10 +2034,10 @@ pub(crate) async fn refresh_tab(
 const BUILDING_RETRY_AFTER_SECS: &str = "2";
 
 /// One tab of one session, resolved for the caller.
-struct TabContext {
-    src: ResolvedSource,
-    calc: calc::CalcPlan,
-    plan: tab::TabPlan,
+pub(crate) struct TabContext {
+    pub(crate) src: ResolvedSource,
+    pub(crate) calc: calc::CalcPlan,
+    pub(crate) plan: tab::TabPlan,
     exec: ViewerExec,
     index_key: crate::index::BoundaryIndexKey,
     cache_key: String,
@@ -1988,7 +2052,7 @@ pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(
 
 /// Resolve the session (or, without one, the live current version) into the
 /// tab's pinned source, column types, sort keys and bound filters.
-async fn tab_context(
+pub(crate) async fn tab_context(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     id: Uuid,

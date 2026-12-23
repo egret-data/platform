@@ -4194,6 +4194,7 @@ dependencies = [
  "sqlparser",
  "sqlx",
  "tokio",
+ "tokio-util",
  "tower",
  "tracing",
  "unicode-normalization",

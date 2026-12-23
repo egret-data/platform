@@ -241,9 +241,15 @@ pub(crate) fn needs_csv_guard(text: &str) -> bool {
 /// The download name `<workbook> - <tab>.<ext>` (spec §6.1): `/\:*?"<>|` and control characters
 /// become `_`; at most [`FILE_NAME_MAX_CHARS`] characters with the extension, cut between
 /// characters; the stem never ends in a space or a dot and is never empty (`export`).
+///
+/// Bidi controls are dropped, so a name cannot display a different extension than it has
+/// (`invoice\u{202E}fdp.exe`), and a stem Windows reserves (`CON`, `PRN`, `AUX`, `NUL`,
+/// `COM1`–`COM9`, `LPT1`–`LPT9`, any case, with or without a further extension) gets a leading
+/// `_` (QA S4 on B8, note b).
 pub fn safe_file_name(workbook: &str, tab: &str, ext: &str) -> String {
     let clean = |s: &str| -> String {
         s.chars()
+            .filter(|c| !is_bidi_control(*c))
             .map(|c| {
                 if c.is_control()
                     || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
@@ -267,7 +273,35 @@ pub fn safe_file_name(workbook: &str, tab: &str, ext: &str) -> String {
     let cut: String = joined.chars().take(room).collect();
     let stem = cut.trim_end_matches([' ', '.']).trim_start();
     let stem = if stem.is_empty() { "export" } else { stem };
+    if is_windows_reserved(stem) {
+        let stem: String = stem.chars().take(room.saturating_sub(1)).collect();
+        return format!("_{stem}.{ext}");
+    }
     format!("{stem}.{ext}")
+}
+
+/// LRM, RLM, ALM and the embedding, override and isolate controls.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A device name Windows refuses as a file name, whatever follows its first dot.
+fn is_windows_reserved(stem: &str) -> bool {
+    let base = stem
+        .split('.')
+        .next()
+        .unwrap_or(stem)
+        .trim_end()
+        .to_ascii_uppercase();
+    match base.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" => true,
+        _ => {
+            let b = base.as_bytes();
+            b.len() == 4
+                && (base.starts_with("COM") || base.starts_with("LPT"))
+                && (b'1'..=b'9').contains(&b[3])
+        }
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +321,39 @@ mod tests {
         assert_eq!(significant_digits("1.500"), 2);
         assert_eq!(significant_digits("1.2345e10"), 5);
         assert_eq!(significant_digits("0"), 0);
+    }
+
+    #[test]
+    fn file_names_drop_bidi_controls() {
+        // "invoice\u{202E}fdp.exe" would show as "invoiceexe.pdf".
+        let n = safe_file_name("invoice\u{202E}fdp", "t\u{2066}a\u{2069}b\u{200F}", "csv");
+        assert_eq!(n, "invoicefdp - tab.csv");
+        for c in [
+            '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{2067}', '\u{2068}', '\u{200E}',
+        ] {
+            assert_eq!(
+                safe_file_name(&format!("a{c}b"), "", "csv"),
+                "ab.csv",
+                "{c:?}"
+            );
+        }
+        assert_eq!(
+            safe_file_name("\u{202E}", "\u{2066}", "xlsx"),
+            "export.xlsx"
+        );
+    }
+
+    #[test]
+    fn file_names_avoid_windows_reserved_names() {
+        for r in ["CON", "prn", "Aux", "NUL", "COM1", "com9", "LPT1", "lpt9"] {
+            assert_eq!(safe_file_name(r, "", "csv"), format!("_{r}.csv"), "{r}");
+        }
+        assert_eq!(safe_file_name("nul ", "", "csv"), "_nul.csv");
+        // Only the whole stem is reserved.
+        assert_eq!(safe_file_name("CON", "Orders", "csv"), "CON - Orders.csv");
+        assert_eq!(safe_file_name("CONSOLE", "", "csv"), "CONSOLE.csv");
+        assert_eq!(safe_file_name("COM10", "", "csv"), "COM10.csv");
+        assert_eq!(safe_file_name("COM0", "", "csv"), "COM0.csv");
     }
 
     #[test]

@@ -20,6 +20,9 @@
 
 pub mod csv;
 pub mod format;
+pub mod job;
+pub mod run;
+pub mod sweep;
 pub mod xlsx;
 
 use std::fmt;

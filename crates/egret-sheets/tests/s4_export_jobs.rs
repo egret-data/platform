@@ -1,0 +1,676 @@
+//! S4 B9 — export jobs: the `sheet:export` check, creator-only job routes, the per-user limit,
+//! the one-time download and its 1 h expiry, the sweeper, cancel, restart and timeout, sheet and
+//! pivot tabs, selections (spec §6, §7, §10; plan §B9).
+//! DB-gated on `egret_test`; a real `CedarPdp`, a fake streaming engine, an in-memory store.
+
+mod export_common;
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use egret_core::TabularResult;
+use egret_sheets::export::job;
+use export_common::*;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+fn rows(n: usize) -> Vec<Vec<Value>> {
+    (0..n)
+        .map(|i| vec![json!(i + 1), json!("EU"), json!(format!("s{}", i + 1))])
+        .collect()
+}
+
+const CSV: &str = r#"{ "format": "csv", "scope": "tab" }"#;
+
+fn csv() -> Value {
+    serde_json::from_str(CSV).unwrap()
+}
+
+/// Settle the object deletes the download spawns.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+// ── permission ──────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn without_sheet_export_the_start_is_403_with_no_job_and_no_audit() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    for tok in [&f.limited_tok, &f.viewer_tok] {
+        let r = f.start(wb, "t1", tok, csv()).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.json());
+        assert_eq!(r.code(), "export_forbidden");
+        assert!(
+            r.json()["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("You can open this workbook but not download its data."),
+            "{}",
+            r.json()
+        );
+        // Checked before the workbook: an unknown id answers the same.
+        let r = f.start(Uuid::new_v4(), "t1", tok, csv()).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN);
+        assert_eq!(r.code(), "export_forbidden");
+    }
+    assert_eq!(f.job_rows().await, 0);
+    assert!(f.exports_audited().await.is_empty());
+    assert!(f.engine.calls().is_empty());
+}
+
+#[tokio::test]
+async fn other_user_cannot_read_or_download_job() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    assert_eq!(f.wait(wb, id, &f.a_tok).await["state"], "done");
+    for tok in [&f.b_tok, &f.admin_tok, &f.owner_tok] {
+        assert_eq!(f.job(wb, id, tok).await.status, StatusCode::NOT_FOUND);
+        assert_eq!(f.file(wb, id, tok).await.status, StatusCode::NOT_FOUND);
+        assert_eq!(f.cancel(wb, id, tok).await.status, StatusCode::NOT_FOUND);
+    }
+    // Nothing was spent: the creator still downloads the file.
+    let file = f.file(wb, id, &f.a_tok).await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert_eq!(csv_lines(&file.bytes).len(), 3);
+}
+
+#[tokio::test]
+async fn cross_workspace_ids_are_404() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(1));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    f.wait(wb, id, &f.a_tok).await;
+    let r = f
+        .raw(
+            "POST",
+            &f.other_slug,
+            &format!("/{wb}/tabs/t1/export"),
+            &f.other_tok,
+            &[],
+            Some(csv()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.json());
+    for (m, p) in [
+        ("GET", format!("/{wb}/exports/{id}")),
+        ("GET", format!("/{wb}/exports/{id}/file")),
+        ("DELETE", format!("/{wb}/exports/{id}")),
+    ] {
+        let r = f.raw(m, &f.other_slug, &p, &f.other_tok, &[], None).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{m} {p}");
+    }
+    // The job under another workbook id of the same workspace is not found either.
+    let other_wb = f.workbook("Other", vec![f.data_tab("t1", "Orders")]).await;
+    assert_eq!(
+        f.job(other_wb, id, &f.a_tok).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(f.file(wb, id, &f.a_tok).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn without_an_object_store_the_start_is_503() {
+    let f = fixture_with(Opts {
+        no_store: true,
+        ..Opts::default()
+    })
+    .await;
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let r = f.start(wb, "t1", &f.a_tok, csv()).await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(r.code(), "export_unavailable");
+    assert_eq!(f.job_rows().await, 0);
+}
+
+// ── limits and the one-time download ────────────────────────────────────────
+
+#[tokio::test]
+async fn a_third_running_export_is_429_and_an_unfinished_one_is_409() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2000));
+    f.engine.set_rows(f.b, rows(2000));
+    f.engine.batch.store(100, Ordering::SeqCst);
+    f.engine.stall.store(true, Ordering::SeqCst);
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let one = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    let _two = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    let r = f.start(wb, "t1", &f.a_tok, csv()).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.json());
+    assert_eq!(r.code(), "too_many_exports");
+    assert_eq!(
+        r.json()["error"],
+        "You already have 2 downloads in progress. Wait for one to finish."
+    );
+    // The limit is per user.
+    f.start_ok(wb, "t1", &f.b_tok, csv()).await;
+    let r = f.file(wb, one, &f.a_tok).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.code(), "export_not_ready");
+    // A cancelled one frees its place.
+    assert_eq!(
+        f.cancel(wb, one, &f.a_tok).await.status,
+        StatusCode::NO_CONTENT
+    );
+    f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+}
+
+#[tokio::test]
+async fn the_second_download_is_410_export_gone() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    assert_eq!(f.wait(wb, id, &f.a_tok).await["state"], "done");
+    assert_eq!(f.store.keys().len(), 1);
+    assert_eq!(f.file(wb, id, &f.a_tok).await.status, StatusCode::OK);
+    let r = f.file(wb, id, &f.a_tok).await;
+    assert_eq!(r.status, StatusCode::GONE);
+    assert_eq!(r.code(), "export_gone");
+    assert_eq!(
+        r.json()["error"],
+        "This download has expired or was already used. Export again."
+    );
+    settle().await;
+    assert!(f.store.keys().is_empty(), "downloaded file deleted");
+    assert_eq!(f.job(wb, id, &f.a_tok).await.json()["state"], "expired");
+}
+
+#[tokio::test]
+async fn two_downloads_at_once_send_the_file_once() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    f.wait(wb, id, &f.a_tok).await;
+    let (x, y) = tokio::join!(f.file(wb, id, &f.a_tok), f.file(wb, id, &f.a_tok));
+    let mut got = [x.status, y.status];
+    got.sort();
+    assert_eq!(got, [StatusCode::OK, StatusCode::GONE]);
+}
+
+#[tokio::test]
+async fn a_download_after_an_hour_is_410_and_the_sweeper_deletes_the_file() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    let done = f.wait(wb, id, &f.a_tok).await;
+    let created: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(done["created_at"].clone()).unwrap();
+    let expires: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(done["expires_at"].clone()).unwrap();
+    assert_eq!((expires - created).num_seconds(), 3600);
+    f.clock.store(3601, Ordering::SeqCst);
+    let r = f.file(wb, id, &f.a_tok).await;
+    assert_eq!(r.status, StatusCode::GONE);
+    assert_eq!(r.code(), "export_gone");
+    assert_eq!(
+        f.store.keys().len(),
+        1,
+        "the sweeper deletes it, not the refused read"
+    );
+    // Sweep with the real clock and only this job past its time: the test database is shared.
+    f.clock.store(0, Ordering::SeqCst);
+    sqlx::query(
+        "UPDATE sheets.export_jobs SET expires_at = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let swept = egret_sheets::export::sweep::sweep_expired(&f.db, &f.st.sheets.exports)
+        .await
+        .unwrap();
+    assert!(swept >= 1);
+    assert!(f.store.keys().is_empty());
+    assert_eq!(f.job(wb, id, &f.a_tok).await.json()["state"], "expired");
+}
+
+#[tokio::test]
+async fn the_sweeper_keeps_a_file_still_in_its_hour() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    f.wait(wb, id, &f.a_tok).await;
+    egret_sheets::export::sweep::sweep_expired(&f.db, &f.st.sheets.exports)
+        .await
+        .unwrap();
+    assert_eq!(f.store.keys().len(), 1);
+    assert_eq!(f.file(wb, id, &f.a_tok).await.status, StatusCode::OK);
+}
+
+// ── sessions and scope ──────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_session_of_another_tab_is_session_expired() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2));
+    let wb = f
+        .workbook(
+            "Sales",
+            vec![f.data_tab("t1", "Orders"), f.data_tab("t2", "Returns")],
+        )
+        .await;
+    let s2 = f.open(wb, "t2", &f.a_tok).await;
+    let r = f
+        .start(
+            wb,
+            "t1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "tab", "session": s2 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::GONE, "{}", r.json());
+    assert_eq!(r.code(), "session_expired");
+    // Another viewer's session of the right tab is refused too.
+    let s1 = f.open(wb, "t1", &f.b_tok).await;
+    let r = f
+        .start(
+            wb,
+            "t1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "tab", "session": s1 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.json());
+    assert_eq!(f.job_rows().await, 0);
+    // The viewer's own session reads at its pins.
+    let mine = f.open(wb, "t1", &f.a_tok).await;
+    let id = f
+        .start_ok(
+            wb,
+            "t1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "tab", "session": mine }),
+        )
+        .await;
+    assert_eq!(f.wait(wb, id, &f.a_tok).await["state"], "done");
+    let sql = f.engine.calls().last().unwrap().sql.clone();
+    assert!(sql.contains("FOR VERSION AS OF 7"), "{sql}");
+}
+
+#[tokio::test]
+async fn a_selection_on_a_pivot_tab_is_400() {
+    let f = fixture().await;
+    let wb = f
+        .workbook(
+            "Sales",
+            vec![f.data_tab("t1", "Orders"), Fixture::pivot_tab("p1", "t1")],
+        )
+        .await;
+    let r = f
+        .start(
+            wb,
+            "p1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "selection",
+                    "selection": { "r0": 0, "c0": 0, "r1": 1, "c1": 1 } }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.json());
+    assert_eq!(r.code(), "invalid_input");
+    // A selection scope without a range is refused as well.
+    let r = f
+        .start(
+            wb,
+            "t1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "selection" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(f.job_rows().await, 0);
+}
+
+#[tokio::test]
+async fn selection_rows_past_the_end_are_clipped_and_columns_follow_the_view() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(3));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f
+        .start_ok(
+            wb,
+            "t1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "selection",
+                    "selection": { "r0": 1, "c0": 1, "r1": 100, "c1": 50 } }),
+        )
+        .await;
+    let done = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(done["rows_written"], 2, "{done}");
+    let file = f.file(wb, id, &f.a_tok).await;
+    assert_eq!(csv_lines(&file.bytes), ["region,Secret", "EU,s2", "EU,s3"]);
+    let audited = f.exports_audited().await;
+    assert_eq!(audited[0]["scope"], "selection");
+    assert_eq!(audited[0]["columns"], 2);
+    // A first column past the view is outside the tab.
+    let r = f
+        .start(
+            wb,
+            "t1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "selection",
+                    "selection": { "r0": 0, "c0": 3, "r1": 0, "c1": 4 } }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn hidden_columns_are_left_out_and_order_is_kept() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(1));
+    let mut tab = f.data_tab("t1", "Orders");
+    tab["columns"] = json!([
+        { "id": "region", "label": null, "hidden": true, "width": 80, "format": { "kind": "general" } },
+        { "id": "secret", "label": "Secret", "hidden": false, "width": 80, "format": { "kind": "general" } }
+    ]);
+    tab["order"] = json!(["secret", "id", "region"]);
+    let wb = f.workbook("Sales", vec![tab]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    f.wait(wb, id, &f.a_tok).await;
+    let file = f.file(wb, id, &f.a_tok).await;
+    assert_eq!(csv_lines(&file.bytes), ["Secret,id", "s1,1"]);
+}
+
+// ── sheet and pivot tabs ────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_sheet_tab_exports_its_evaluated_values_for_the_used_range() {
+    let f = fixture().await;
+    let wb = f
+        .workbook(
+            "Plan",
+            vec![
+                f.data_tab("t1", "Orders"),
+                Fixture::sheet_tab("s1", "Budget"),
+            ],
+        )
+        .await;
+    f.ops(
+        wb,
+        "s1",
+        json!([{ "op": "set_range", "r": 0, "c": 0,
+                 "inputs": [["1", "2"], ["=A1+B1", "x"], ["", "=1/0"]] }]),
+    )
+    .await;
+    let id = f.start_ok(wb, "s1", &f.a_tok, csv()).await;
+    let done = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["file_name"], "Plan - Budget.csv");
+    let file = f.file(wb, id, &f.a_tok).await;
+    assert_eq!(csv_lines(&file.bytes), ["A,B", "1,2", "3,x", ",#DIV/0!"]);
+    // A selection reads exactly its range.
+    let id = f
+        .start_ok(
+            wb,
+            "s1",
+            &f.a_tok,
+            json!({ "format": "xlsx", "scope": "selection",
+                    "selection": { "r0": 1, "c0": 0, "r1": 1, "c1": 2 } }),
+        )
+        .await;
+    f.wait(wb, id, &f.a_tok).await;
+    let sheet = xlsx_rows(&f.file(wb, id, &f.a_tok).await.bytes);
+    assert_eq!(sheet, [vec!["A", "B", "C"], vec!["3", "x", ""]]);
+    let audited = f.exports_audited().await;
+    assert_eq!(audited[0]["kind"], "sheet");
+    assert_eq!(audited[0]["rows"], 3);
+}
+
+#[tokio::test]
+async fn a_pivot_exports_its_flat_result_with_totals_labelled() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(3));
+    *f.engine.viz.lock().unwrap() = Some(TabularResult {
+        columns: vec![
+            col("region", "varchar"),
+            col("sum:id", "bigint"),
+            col("__grp_0", "integer"),
+        ],
+        rows: vec![
+            vec![json!("EU"), json!(3), json!(0)],
+            vec![json!("US"), json!(2), json!(0)],
+            vec![json!(null), json!(5), json!(1)],
+        ],
+        row_count: 3,
+        ..Default::default()
+    });
+    let wb = f
+        .workbook(
+            "Sales",
+            vec![f.data_tab("t1", "Orders"), Fixture::pivot_tab("p1", "t1")],
+        )
+        .await;
+    let session = f.open(wb, "t1", &f.a_tok).await;
+    let id = f
+        .start_ok(
+            wb,
+            "p1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "tab", "session": session }),
+        )
+        .await;
+    let done = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(done["state"], "done", "{done}");
+    let file = f.file(wb, id, &f.a_tok).await;
+    assert_eq!(
+        csv_lines(&file.bytes),
+        ["region,sum:id", "EU,3", "US,2", "Total,5"]
+    );
+    let audited = f.exports_audited().await;
+    assert_eq!(audited[0]["kind"], "pivot");
+    // Without a session there is nothing to run.
+    let r = f.start(wb, "p1", &f.a_tok, csv()).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
+// ── cancel, restart, timeout, engine errors ─────────────────────────────────
+
+#[tokio::test]
+async fn cancel_mid_stream_drops_the_stream_and_leaves_no_file() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(1000));
+    f.engine.batch.store(100, Ordering::SeqCst);
+    f.engine.stall.store(true, Ordering::SeqCst);
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    f.wait_for(id, |v| v["state"] == "running").await;
+    for _ in 0..200 {
+        if f.engine.started.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        f.cancel(wb, id, &f.a_tok).await.status,
+        StatusCode::NO_CONTENT
+    );
+    let v = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(v["state"], "cancelled");
+    for _ in 0..200 {
+        if f.engine.dropped_early.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        f.engine.dropped_early.load(Ordering::SeqCst),
+        1,
+        "stream dropped"
+    );
+    settle().await;
+    assert!(f.store.keys().is_empty());
+    let left: Vec<_> = std::fs::read_dir(&f.st.sheets.exports.temp_dir)
+        .unwrap()
+        .collect();
+    assert!(left.is_empty(), "partial file deleted: {left:?}");
+    assert!(f.exports_audited().await.is_empty());
+    assert_eq!(f.file(wb, id, &f.a_tok).await.status, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn deleting_a_finished_job_deletes_its_file() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(
+        f.cancel(wb, id, &f.a_tok).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert!(f.store.keys().is_empty());
+    assert_eq!(f.file(wb, id, &f.a_tok).await.status, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn a_restart_fails_unfinished_jobs_with_the_restart_sentence() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(1000));
+    f.engine.batch.store(100, Ordering::SeqCst);
+    f.engine.stall.store(true, Ordering::SeqCst);
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    f.wait_for(id, |v| v["state"] == "running").await;
+    // As if the job came from a process that stopped an hour ago (the database is shared).
+    sqlx::query(
+        "UPDATE sheets.export_jobs SET created_at = now() - interval '2 hours' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let n =
+        job::mark_running_failed_on_start(&f.db, chrono::Utc::now() - chrono::Duration::hours(1))
+            .await
+            .unwrap();
+    assert!(n >= 1);
+    let v = f.job(wb, id, &f.a_tok).await.json();
+    assert_eq!(v["state"], "failed");
+    assert_eq!(v["error"]["code"], "export_interrupted");
+    assert_eq!(v["error"]["message"], job::RESTART_MESSAGE);
+    // A job started since the cut-off is never touched.
+    f.engine.set_rows(f.b, rows(1000));
+    let fresh = f.start_ok(wb, "t1", &f.b_tok, csv()).await;
+    job::mark_running_failed_on_start(&f.db, chrono::Utc::now() - chrono::Duration::hours(1))
+        .await
+        .unwrap();
+    let v = f.job(wb, fresh, &f.b_tok).await.json();
+    assert!(v["state"] == "queued" || v["state"] == "running", "{v}");
+    f.cancel(wb, fresh, &f.b_tok).await;
+}
+
+#[tokio::test]
+async fn a_job_past_its_time_fails_with_export_timeout() {
+    let f = fixture_with(Opts {
+        timeout: Duration::from_millis(300),
+        ..Opts::default()
+    })
+    .await;
+    f.engine.set_rows(f.a, rows(1000));
+    f.engine.batch.store(100, Ordering::SeqCst);
+    f.engine.stall.store(true, Ordering::SeqCst);
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    let v = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(v["state"], "failed", "{v}");
+    assert_eq!(v["error"]["code"], "export_timeout");
+    assert_eq!(v["error"]["message"], job::TIMEOUT_MESSAGE);
+    assert_eq!(f.engine.dropped_early.load(Ordering::SeqCst), 1);
+    assert!(f.store.keys().is_empty());
+}
+
+#[tokio::test]
+async fn an_engine_error_fails_the_job_without_the_engines_words() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(1000));
+    f.engine.batch.store(100, Ordering::SeqCst);
+    *f.engine.fail_with.lock().unwrap() = Some("Table iceberg.secret_schema.t: boom".into());
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    let v = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(v["state"], "failed", "{v}");
+    assert!(!v.to_string().contains("secret_schema"), "{v}");
+    assert!(f.store.keys().is_empty());
+    assert!(f.exports_audited().await.is_empty());
+}
+
+// ── edge cases ──────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn without_a_streaming_engine_the_port_default_caps_at_100k() {
+    let f = fixture_with(Opts {
+        plain: true,
+        ..Opts::default()
+    })
+    .await;
+    f.engine.set_rows(f.a, rows(100_001));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    let mut v = Value::Null;
+    for _ in 0..3000 {
+        v = f.job(wb, id, &f.a_tok).await.json();
+        if v["state"] != "queued" && v["state"] != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(v["state"], "done", "{v}");
+    assert_eq!(
+        v["rows_written"],
+        egret_query_api::port::STREAM_DEFAULT_MAX_ROWS
+    );
+    assert_eq!(v["truncated"], true);
+}
+
+#[tokio::test]
+async fn a_workbook_trashed_during_the_job_still_downloads_for_its_hour() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(500));
+    f.engine.batch.store(50, Ordering::SeqCst);
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    let r = f
+        .call("POST", &format!("/{wb}/trash"), &f.owner_tok, None)
+        .await;
+    assert!(r.status.is_success(), "{}", r.json());
+    let v = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(v["state"], "done", "{v}");
+    let file = f.file(wb, id, &f.a_tok).await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert_eq!(csv_lines(&file.bytes).len(), 501);
+    assert_eq!(f.exports_audited().await.len(), 1);
+    // A new export of a trashed workbook is refused.
+    assert_eq!(
+        f.start(wb, "t1", &f.a_tok, csv()).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn the_export_reads_the_window_relation_as_the_viewer_with_bound_filters() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2));
+    let mut tab = f.data_tab("t1", "Orders");
+    tab["filters"] = json!([{ "column": "region", "op": "eq", "values": ["EU"] }]);
+    tab["sort"] = json!([{ "column": "id", "dir": "desc" }]);
+    let wb = f.workbook("Sales", vec![tab]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    assert_eq!(f.wait(wb, id, &f.a_tok).await["state"], "done");
+    let call = f.engine.calls().last().unwrap().clone();
+    assert_eq!(call.viewer, f.a);
+    assert!(call.sql.contains("WHERE"), "{}", call.sql);
+    assert!(call.sql.contains("ORDER BY"), "{}", call.sql);
+    assert!(!call.sql.contains("'EU'"), "values are bound: {}", call.sql);
+    assert_eq!(call.sql.matches('?').count(), call.params.len());
+    assert!(!call.params.is_empty());
+}

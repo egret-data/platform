@@ -4022,6 +4022,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                     transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
                 },
             ));
+            // CSV/XLSX export files: the platform object store, one-time download, 1 h.
+            svc.exports = egret_sheets::export::job::ExportService::new(
+                apps_storage.clone(),
+                config.storage.bucket.clone(),
+            );
             svc
         },
     });
@@ -4036,6 +4041,18 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // Expired import uploads: their objects and rows go every 5 minutes.
     if let Some(api) = &sheets_api {
         egret_sheets::import::store::spawn_sweeper(db.clone(), api.sheets.imports.clone());
+    }
+    if let Some(api) = &sheets_api {
+        // A job this process was running when it stopped cannot resume (S4 spec §6.2).
+        match egret_sheets::export::job::mark_running_failed_on_start(&db, chrono::Utc::now()).await
+        {
+            Ok(n) if n > 0 => {
+                tracing::info!(jobs = n, "sheets export: failed jobs cut by a restart")
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "sheets export: failing interrupted jobs failed"),
+        }
+        egret_sheets::export::sweep::spawn_sweeper(db.clone(), api.sheets.exports.clone());
     }
 
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.

@@ -1557,11 +1557,6 @@ export type sheetsGetExportResponse500 = {
   status: 500
 }
 
-export type sheetsGetExportResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsGetExportResponse503 = {
   data: ErrorBody
   status: 503
@@ -1570,7 +1565,7 @@ export type sheetsGetExportResponse503 = {
 export type sheetsGetExportResponseSuccess = (sheetsGetExportResponse200) & {
   headers: Headers;
 };
-export type sheetsGetExportResponseError = (sheetsGetExportResponse401 | sheetsGetExportResponse404 | sheetsGetExportResponse500 | sheetsGetExportResponse501 | sheetsGetExportResponse503) & {
+export type sheetsGetExportResponseError = (sheetsGetExportResponse401 | sheetsGetExportResponse404 | sheetsGetExportResponse500 | sheetsGetExportResponse503) & {
   headers: Headers;
 };
 
@@ -1713,11 +1708,6 @@ export type sheetsCancelExportResponse500 = {
   status: 500
 }
 
-export type sheetsCancelExportResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsCancelExportResponse503 = {
   data: ErrorBody
   status: 503
@@ -1726,7 +1716,7 @@ export type sheetsCancelExportResponse503 = {
 export type sheetsCancelExportResponseSuccess = (sheetsCancelExportResponse204) & {
   headers: Headers;
 };
-export type sheetsCancelExportResponseError = (sheetsCancelExportResponse401 | sheetsCancelExportResponse404 | sheetsCancelExportResponse500 | sheetsCancelExportResponse501 | sheetsCancelExportResponse503) & {
+export type sheetsCancelExportResponseError = (sheetsCancelExportResponse401 | sheetsCancelExportResponse404 | sheetsCancelExportResponse500 | sheetsCancelExportResponse503) & {
   headers: Headers;
 };
 
@@ -1842,11 +1832,6 @@ export type sheetsDownloadExportResponse500 = {
   status: 500
 }
 
-export type sheetsDownloadExportResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsDownloadExportResponse503 = {
   data: ErrorBody
   status: 503
@@ -1855,7 +1840,7 @@ export type sheetsDownloadExportResponse503 = {
 export type sheetsDownloadExportResponseSuccess = (sheetsDownloadExportResponse200TextCsv | sheetsDownloadExportResponse200ApplicationVndOpenxmlformatsOfficedocumentSpreadsheetmlSheet) & {
   headers: Headers;
 };
-export type sheetsDownloadExportResponseError = (sheetsDownloadExportResponse401 | sheetsDownloadExportResponse404 | sheetsDownloadExportResponse409 | sheetsDownloadExportResponse410 | sheetsDownloadExportResponse500 | sheetsDownloadExportResponse501 | sheetsDownloadExportResponse503) & {
+export type sheetsDownloadExportResponseError = (sheetsDownloadExportResponse401 | sheetsDownloadExportResponse404 | sheetsDownloadExportResponse409 | sheetsDownloadExportResponse410 | sheetsDownloadExportResponse500 | sheetsDownloadExportResponse503) & {
   headers: Headers;
 };
 
@@ -3687,11 +3672,6 @@ export type sheetsStartExportResponse500 = {
   status: 500
 }
 
-export type sheetsStartExportResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsStartExportResponse503 = {
   data: ErrorBody
   status: 503
@@ -3700,7 +3680,7 @@ export type sheetsStartExportResponse503 = {
 export type sheetsStartExportResponseSuccess = (sheetsStartExportResponse202) & {
   headers: Headers;
 };
-export type sheetsStartExportResponseError = (sheetsStartExportResponse400 | sheetsStartExportResponse401 | sheetsStartExportResponse403 | sheetsStartExportResponse404 | sheetsStartExportResponse410 | sheetsStartExportResponse429 | sheetsStartExportResponse500 | sheetsStartExportResponse501 | sheetsStartExportResponse503) & {
+export type sheetsStartExportResponseError = (sheetsStartExportResponse400 | sheetsStartExportResponse401 | sheetsStartExportResponse403 | sheetsStartExportResponse404 | sheetsStartExportResponse410 | sheetsStartExportResponse429 | sheetsStartExportResponse500 | sheetsStartExportResponse503) & {
   headers: Headers;
 };
 

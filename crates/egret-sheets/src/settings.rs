@@ -195,6 +195,17 @@ pub const SETTINGS: &[SettingSpec] = &[
             choices: &[SCHEDULES_ALLOW, SCHEDULES_BLOCK],
         },
     },
+    SettingSpec {
+        key: "export_max_rows",
+        label: "Maximum rows in one export",
+        description: "Rows one CSV or XLSX export writes; a larger tab is cut and flagged \
+                      `truncated` (S4 spec §7.5).",
+        kind: SettingKind::Int {
+            default: crate::dto::DEFAULT_EXPORT_MAX_ROWS as i64,
+            min: 1,
+            max: crate::dto::DEFAULT_EXPORT_MAX_ROWS as i64,
+        },
+    },
 ];
 
 /// True if `key` names a setting this build knows.
@@ -283,6 +294,8 @@ pub struct SheetsSettings {
     pub paste_from_data: PasteFromData,
     /// `block` refuses new schedules (`403 schedules_blocked`).
     pub refresh_schedules: crate::dto::RefreshSchedulesMode,
+    /// Rows one export writes (1…1,000,000).
+    pub export_max_rows: u32,
 }
 
 impl Default for SheetsSettings {
@@ -298,6 +311,7 @@ impl Default for SheetsSettings {
             import_max_mb: int_default("import_max_mb") as u32,
             paste_from_data: PasteFromData::default(),
             refresh_schedules: crate::dto::RefreshSchedulesMode::default(),
+            export_max_rows: int_default("export_max_rows") as u32,
         }
     }
 }
@@ -326,6 +340,7 @@ impl SheetsSettings {
                 "max_sheet_rows" => out.max_sheet_rows = n as u32,
                 "viz_max_rows" => out.viz_max_rows = n as u32,
                 "import_max_mb" => out.import_max_mb = n as u32,
+                "export_max_rows" => out.export_max_rows = n as u32,
                 "paste_from_data" => {
                     out.paste_from_data = if v.as_str() == Some(PASTE_BLOCK) {
                         PasteFromData::Block
