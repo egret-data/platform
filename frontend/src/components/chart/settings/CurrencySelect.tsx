@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { ChevronsUpDown, Check } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { CURRENCIES } from "../currencies";
@@ -44,6 +44,9 @@ export function CurrencySelect({ value, onChange, id }: {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  // Per-instance ids, so two pickers on one page never share a listbox or option id.
+  const listboxId = useId();
+  const optionId = (i: number) => `${listboxId}-opt-${i}`;
 
   const code = value ?? "USD";
   // An unknown stored code — a chart saved through the old free-text box, or hand-edited JSON —
@@ -72,7 +75,7 @@ export function CurrencySelect({ value, onChange, id }: {
     const next = Math.min(matches.length - 1, Math.max(0, activeIndex + delta));
     setActiveIndex(next);
     // The list scrolls; an arrow key that highlights a row nobody can see is not a keyboard path.
-    listRef.current?.querySelector(`#currency-opt-${next}`)?.scrollIntoView({ block: "nearest" });
+    document.getElementById(optionId(next))?.scrollIntoView({ block: "nearest" });
   };
 
   return (
@@ -91,7 +94,7 @@ export function CurrencySelect({ value, onChange, id }: {
           id={id}
           role="combobox"
           aria-expanded={open}
-          aria-controls="currency-listbox"
+          aria-controls={listboxId}
           aria-label="Currency"
           // The focus ring is `SelectTrigger`'s, copied class for class, and NOT shadcn's default
           // `focus:ring-2 ring-offset-2`. `src/__tests__/focusIndicatorContrast.test.ts` rejects
@@ -110,8 +113,8 @@ export function CurrencySelect({ value, onChange, id }: {
           type="text"
           autoFocus
           aria-label="Search currencies"
-          aria-controls="currency-listbox"
-          aria-activedescendant={matches.length ? `currency-opt-${activeIndex}` : undefined}
+          aria-controls={listboxId}
+          aria-activedescendant={matches.length ? optionId(activeIndex) : undefined}
           className="mb-1 w-full rounded-md border border-input bg-transparent px-2 text-sm outline-none placeholder:text-muted-foreground"
           placeholder="Search…"
           value={query}
@@ -127,7 +130,7 @@ export function CurrencySelect({ value, onChange, id }: {
         />
         <div
           ref={listRef}
-          id="currency-listbox"
+          id={listboxId}
           role="listbox"
           aria-label="Currency"
           className="max-h-56 overflow-y-auto"
@@ -135,7 +138,7 @@ export function CurrencySelect({ value, onChange, id }: {
           {matches.map((c, i) => (
             <button
               key={c.code}
-              id={`currency-opt-${i}`}
+              id={optionId(i)}
               type="button"
               role="option"
               aria-selected={c.code === code}

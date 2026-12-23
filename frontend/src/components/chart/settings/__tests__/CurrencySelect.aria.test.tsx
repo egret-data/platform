@@ -21,4 +21,27 @@ describe("CurrencySelect combobox ARIA", () => {
     await user.keyboard("{Escape}");
     expect(trigger).toHaveAttribute("aria-expanded", "false");
   });
+
+  it("gives each picker its own listbox id, and each trigger controls its own listbox", async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <CurrencySelect value="USD" onChange={vi.fn()} />
+        <CurrencySelect value="EUR" onChange={vi.fn()} />
+      </>,
+    );
+    const [first, second] = screen.getAllByRole("combobox", { name: "Currency" });
+    const firstId = first.getAttribute("aria-controls");
+    const secondId = second.getAttribute("aria-controls");
+    expect(firstId).toBeTruthy();
+    expect(secondId).toBeTruthy();
+    expect(firstId).not.toBe(secondId);
+
+    for (const [trigger, listboxId] of [[first, firstId], [second, secondId]] as const) {
+      await user.click(trigger);
+      const listbox = screen.getByRole("listbox", { name: "Currency" });
+      expect(listbox.id).toBe(listboxId);
+      await user.keyboard("{Escape}");
+    }
+  });
 });
