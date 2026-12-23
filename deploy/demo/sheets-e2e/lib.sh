@@ -8,6 +8,9 @@ cd "$REPO"
 CALLER_PORT="${DEMO_PORT:-}"
 set -a; . deploy/demo/demo.env; set +a
 [ -z "$CALLER_PORT" ] || DEMO_PORT="$CALLER_PORT"
+# A second egret server on a copy of the demo database (BASE pointing at it): name that copy, so
+# the psql checks (check-no-values-s3.sh, the delegator secret) read what that server wrote.
+[ -z "${SHEETS_E2E_PGDB:-}" ] || POSTGRES_DB="$SHEETS_E2E_PGDB"
 BASE="${BASE:-http://${DEMO_HOST}:${DEMO_PORT}}"
 WS="${WS:-default}"
 COMPOSE=(docker compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml)
