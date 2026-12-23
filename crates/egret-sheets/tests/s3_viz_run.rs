@@ -696,6 +696,11 @@ async fn a_session_for_another_tab_is_refused() {
 
 /// A pivot by `name` and month of `order_date`, and a chart on it whose dimension is `dim`.
 async fn month_pivot_with_chart(f: &Fixture, dim: &str) -> Uuid {
+    month_pivot_with_chart_spec(f, "bar", spec(json!(["sum:amount"]), json!([dim]))).await
+}
+
+/// The same pivot, and a chart of `viz_type` with the given spec.
+async fn month_pivot_with_chart_spec(f: &Fixture, viz_type: &str, chart_spec: Value) -> Uuid {
     *f.engine.describe_cols.lock().unwrap() = vec![
         col("amount", "decimal(12, 2)"),
         col("name", "varchar"),
@@ -716,12 +721,7 @@ async fn month_pivot_with_chart(f: &Fixture, dim: &str) -> Uuid {
                 "t3",
                 "Chart",
                 "chart",
-                viz_json(
-                    json!({ "pivot": "t2" }),
-                    "bar",
-                    spec(json!(["sum:amount"]), json!([dim])),
-                    json!([]),
-                ),
+                viz_json(json!({ "pivot": "t2" }), viz_type, chart_spec, json!([])),
             ),
         ],
     )
@@ -751,6 +751,54 @@ async fn a_chart_on_a_pivot_still_inherits_the_unit_of_a_date_field_it_uses() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let sql = &f.engine.viz_calls()[0].sql;
     assert!(sql.contains("date_trunc('month'"), "{sql}");
+}
+
+/// A box plot reads its category outside `dimensions`: the pivot's unit still applies to it.
+#[tokio::test]
+async fn a_boxplot_on_a_pivot_inherits_the_unit_of_its_category() {
+    let f = fixture().await;
+    let mut bp = spec(json!([]), json!([]));
+    bp["boxplot"] = json!({ "category": "order_date", "value": "amount" });
+    let wb = month_pivot_with_chart_spec(&f, "boxplot", bp).await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t3", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sql = &f.engine.viz_calls()[0].sql;
+    assert!(sql.contains("date_trunc('month'"), "{sql}");
+}
+
+/// A box plot's order-by names its category, which is not a dimension: it must be accepted, and
+/// the category still gets the pivot's unit.
+#[tokio::test]
+async fn a_boxplot_ordered_by_its_category_runs_with_the_pivots_unit() {
+    let f = fixture().await;
+    let mut bp = spec(json!([]), json!([]));
+    bp["boxplot"] = json!({ "category": "order_date", "value": "amount" });
+    bp["orderby"] = json!([{ "field": "order_date", "desc": true }]);
+    let wb = month_pivot_with_chart_spec(&f, "boxplot", bp).await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t3", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sql = &f.engine.viz_calls()[0].sql;
+    assert!(sql.contains("date_trunc('month'"), "{sql}");
+    assert!(sql.contains("DESC"), "{sql}");
+}
+
+/// A box plot whose category is not the pivot's date field gets no unit.
+#[tokio::test]
+async fn a_boxplot_on_a_pivot_gets_no_unit_on_a_category_that_is_not_a_date_field() {
+    let f = fixture().await;
+    let mut bp = spec(json!([]), json!([]));
+    bp["boxplot"] = json!({ "category": "name", "value": "amount" });
+    let wb = month_pivot_with_chart_spec(&f, "boxplot", bp).await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t3", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sql = &f.engine.viz_calls()[0].sql;
+    assert!(!sql.contains("date_trunc"), "{sql}");
 }
 
 #[tokio::test]
