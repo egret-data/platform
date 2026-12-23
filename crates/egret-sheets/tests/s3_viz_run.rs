@@ -200,6 +200,7 @@ struct Fixture {
     b: Uuid,
     b_tok: String,
     noread_tok: String,
+    limited_tok: String,
     other_slug: String,
     other_tok: String,
     engine: Arc<FakeEngine>,
@@ -266,6 +267,38 @@ async fn no_sheet_role(db: &Db) -> String {
     name
 }
 
+/// A workspace role holding only `sheet:read`: can open a workbook, cannot read datasets.
+async fn sheet_only_role(db: &Db) -> String {
+    let name = format!("sheet_only_{}", Uuid::new_v4().simple());
+    let role: Uuid = sqlx::query_scalar(
+        "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 't') RETURNING id",
+    )
+    .bind(&name)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert role");
+    sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, 'sheet:read')")
+        .bind(role)
+        .execute(&db.pool)
+        .await
+        .expect("grant sheet:read");
+    name
+}
+
+/// A table dataset the viewer needs `dataset:read` on.
+async fn seed_dataset(db: &Db, ws: Uuid, database: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO analytics.datasets (workspace_id, database_id, name, catalog, schema_name, table_name) \
+         VALUES ($1, $2, $3, 'iceberg', 'sales', 'orders') RETURNING id",
+    )
+    .bind(ws)
+    .bind(database)
+    .bind(format!("ds_{}", Uuid::new_v4().simple()))
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert dataset")
+}
+
 async fn token_for(sessions: &SessionService, uid: Uuid) -> String {
     sessions
         .create(egret_core::ids::UserId(uid), "test", "127.0.0.1")
@@ -298,6 +331,7 @@ async fn fixture_with(viz: VizService) -> Fixture {
     let b = seed_user(&db).await;
     let noread = seed_user(&db).await;
     let stranger = seed_user(&db).await;
+    let limited = seed_user(&db).await;
     let (ws, slug) = seed_workspace(&db, owner).await;
     let (ws2, other_slug) = seed_workspace(&db, stranger).await;
     add_member(&db, ws, owner, "ws_editor").await;
@@ -305,6 +339,8 @@ async fn fixture_with(viz: VizService) -> Fixture {
     add_member(&db, ws, b, "ws_viewer").await;
     let role = no_sheet_role(&db).await;
     add_member(&db, ws, noread, &role).await;
+    let limited_role = sheet_only_role(&db).await;
+    add_member(&db, ws, limited, &limited_role).await;
     add_member(&db, ws2, stranger, "ws_editor").await;
     let database = insert_engine_database(&db, ws, "trino").await;
     let starrocks = insert_engine_database(&db, ws, "starrocks").await;
@@ -340,6 +376,7 @@ async fn fixture_with(viz: VizService) -> Fixture {
         a_tok: token_for(&sessions, a).await,
         b_tok: token_for(&sessions, b).await,
         noread_tok: token_for(&sessions, noread).await,
+        limited_tok: token_for(&sessions, limited).await,
         other_tok: token_for(&sessions, stranger).await,
         app: sheets_app(st),
         db,
@@ -459,6 +496,47 @@ impl Fixture {
             .expect("write viz tabs");
         }
         id
+    }
+
+    /// `standard()`, but the data tab reads a dataset: the viewer's `dataset:read` decides.
+    async fn dataset_workbook(&self) -> Uuid {
+        let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+            .bind(&self.slug)
+            .fetch_one(&self.db.pool)
+            .await
+            .expect("workspace");
+        let ds = seed_dataset(&self.db, ws, self.database).await;
+        let mut data = self.data_tab("t1", "Orders", self.database, json!([]), json!([]));
+        data["source"] = json!({ "type": "dataset", "dataset_id": ds });
+        self.workbook(
+            vec![data],
+            vec![
+                Self::viz_tab("t2", "Revenue by name", "pivot", pivot_viz()),
+                Self::viz_tab(
+                    "t3",
+                    "Revenue chart",
+                    "chart",
+                    viz_json(
+                        json!({ "pivot": "t2" }),
+                        "bar",
+                        spec(json!(["sum:amount"]), json!(["name"])),
+                        json!([]),
+                    ),
+                ),
+                Self::viz_tab(
+                    "t4",
+                    "Direct chart",
+                    "chart",
+                    viz_json(
+                        json!({ "tab": "t1" }),
+                        "bar",
+                        spec(json!(["sum:amount"]), json!(["name"])),
+                        json!([]),
+                    ),
+                ),
+            ],
+        )
+        .await
     }
 
     /// The usual workbook: data tab `t1` (Orders), pivot `t2`, chart on the pivot `t3`, chart on
@@ -659,6 +737,37 @@ async fn a_source_the_viewer_cannot_read_is_source_forbidden() {
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(v["code"], "source_forbidden");
     assert!(f.engine.viz_calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_viewer_who_reads_the_workbook_but_not_its_source_gets_source_forbidden() {
+    let f = fixture().await;
+    let wb = f.dataset_workbook().await;
+    f.engine.clear();
+    // Opening a pivot, a chart on the pivot and a chart on the data tab all read the source.
+    for tab in ["t2", "t3", "t4"] {
+        let (s, v) = f
+            .req(
+                "POST",
+                &f.slug,
+                &format!("/{wb}/tabs/{tab}/open"),
+                &f.limited_tok,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "open {tab}: {v}");
+        assert_eq!(v["code"], "source_forbidden", "open {tab}: {v}");
+    }
+    // …and so does a run, with or without a session.
+    for tab in ["t2", "t3", "t4"] {
+        let (s, v) = f.run_saved(wb, tab, &f.limited_tok, "").await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "run {tab}: {v}");
+        assert_eq!(v["code"], "source_forbidden", "run {tab}: {v}");
+    }
+    assert!(f.engine.all().is_empty(), "{:?}", f.engine.all());
+    // A viewer with the dataset right still gets the pivot.
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, "").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
 }
 
 #[tokio::test]
