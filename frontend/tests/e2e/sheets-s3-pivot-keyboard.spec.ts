@@ -104,11 +104,16 @@ test.describe("Sheets S3 keyboard pivot (real stack)", () => {
     const sumRadio = page.getByRole("radio", { name: "Sum" });
     await sumRadio.focus();
     await expect(sumRadio).toBeFocused();
+    // the arrows only pick the aggregate; Enter applies it (one run per applied choice)
     await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
     const counted = await countRun;
     const countLabel = zone(page, "Values").getByRole("button", { name: /^Options for Count distinct of amount/ });
     await expect(countLabel).toBeVisible();
     expect(counted.columns.map((c: Json) => c.name)).toContain("count_distinct:amount");
+    // Enter keeps the menu open: close it (Escape hands focus back to its trigger), then reopen it for "Show values as"
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("radio", { name: "Sum" })).toBeHidden();
 
     await press(countLabel);
     await press(page.getByRole("combobox", { name: /^Show Count distinct of amount as/ }));
@@ -182,8 +187,9 @@ test.describe("Sheets S3 keyboard pivot (real stack)", () => {
     await loginLocalAdmin(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/explore/${WS}/sheets/${id}`);
-    await expect(page.locator('[data-name="sheet-grid"] canvas').first()).toBeVisible({ timeout: 60_000 });
+    // the workbook reopens on its last active tab (a pivot an earlier test added): go to the data tab first
     await page.getByRole("tab", { name: "Orders", exact: true }).click();
+    await expect(page.locator('[data-name="sheet-grid"] canvas').first()).toBeVisible({ timeout: 60_000 });
     const saved = nextSave(page);
     await insertPivot(page);
     await expect(page.getByTestId("pivot-pane")).toBeVisible({ timeout: 60_000 });
@@ -202,8 +208,9 @@ test.describe("Sheets S3 keyboard pivot (real stack)", () => {
     await loginLocalAdmin(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/explore/${WS}/sheets/${id}`);
-    await expect(page.locator('[data-name="sheet-grid"] canvas').first()).toBeVisible({ timeout: 60_000 });
+    // the workbook reopens on its last active tab (a pivot an earlier test added): go to the data tab first
     await page.getByRole("tab", { name: "Orders", exact: true }).click();
+    await expect(page.locator('[data-name="sheet-grid"] canvas').first()).toBeVisible({ timeout: 60_000 });
     await insertPivot(page);
     await expect(page.getByTestId("pivot-pane")).toBeVisible({ timeout: 60_000 });
     // both fields inside the 1.5 s autosave window, as a quick user does
