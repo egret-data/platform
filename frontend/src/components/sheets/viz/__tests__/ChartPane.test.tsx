@@ -92,6 +92,15 @@ describe("ChartPane", () => {
     expect(body).toMatchObject({ session: "sess-1", draft: { source: { tab: "t1" }, viz_type: "bar" } });
   });
 
+  it("offers Save to dashboard on a drawable chart, also to a viewer, and not when its source is gone", async () => {
+    const view = setup(chart(), { writable: false });
+    await screen.findByTestId("chart");
+    expect(screen.getByRole("button", { name: "Save to dashboard" })).toBeInTheDocument();
+    view.rerender(chart({ source: { tab: "gone" } }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The data tab this chart uses was deleted.");
+    expect(screen.queryByRole("button", { name: "Save to dashboard" })).toBeNull();
+  });
+
   it("the chart type gallery offers exactly the spec §6.1 types", async () => {
     const { u, onChange } = setup(chart());
     await u.click(screen.getByRole("button", { name: /Chart type/ }));
