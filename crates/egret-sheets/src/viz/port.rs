@@ -4,7 +4,8 @@
 //! * `check` is for adding a tile: the caller must read the workbook (`sheet:read` and the
 //!   object), and the tab must be a chart tab.
 //! * `run` is for viewing one: whoever may read the dashboard sees the tile (O3), so no read
-//!   check on the workbook, but the data is the **viewer's** own: the same run as the Sheets
+//!   check on the workbook (except a range chart: typed cells have no source rights, so it needs
+//!   the workbook read), but the data is the **viewer's** own: the same run as the Sheets
 //!   route ([`super::run::run_loaded`]) on the current version with fresh pins, as the viewer,
 //!   through the viewer's cache and run slots, with the viewer's source rights and masks.
 //!   Dashboard filters are not applied (O6).
@@ -18,7 +19,7 @@ use egret_core::{ColumnMeta, Error, WorkspaceContext};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::dto::{SheetTab, TabKind, VizRunRequest, Workbook};
+use crate::dto::{SheetTab, TabKind, VizRunRequest, VizSource, Workbook};
 use crate::routes_workbook::{object_ref_for, SheetsApiState, SheetsHttpError, PERM_READ};
 use crate::{audit, settings, store};
 
@@ -140,6 +141,18 @@ impl SheetChartPort for SheetsChartPort {
         let tab = chart_tab(&wb, tab_key).ok_or_else(|| gone(Some(&wb.name)))?;
         if tab.kind != TabKind::Chart {
             return Err(SheetChartError::NotAChart);
+        }
+        // A range chart reads typed cells, which have no source rights of their own: O3's "run
+        // as the viewer" does not guard them, the workbook read does.
+        if matches!(
+            tab.viz.as_ref().map(|v| &v.source),
+            Some(VizSource::Range(_))
+        ) {
+            match require_object(&*self.st.pdp, ctx, PERM_READ, object_ref_for(ctx, &wb)).await {
+                Ok(()) => {}
+                Err(Error::Forbidden) => return Err(SheetChartError::Forbidden),
+                Err(e) => return Err(engine_failed(e.to_string())),
+            }
         }
         let tab_name = tab.name.clone();
         let viz = tab

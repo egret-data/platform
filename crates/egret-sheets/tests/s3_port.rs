@@ -255,7 +255,7 @@ async fn add_member(db: &Db, ws: Uuid, uid: Uuid, role: &str) {
     .expect("add member");
 }
 
-/// A workspace role that can run queries but not read workbooks.
+/// A workspace role that can run queries and read dashboards but not read workbooks.
 async fn no_sheet_role(db: &Db) -> String {
     let name = format!("no_sheet_{}", Uuid::new_v4().simple());
     let role: Uuid = sqlx::query_scalar(
@@ -265,11 +265,14 @@ async fn no_sheet_role(db: &Db) -> String {
     .fetch_one(&db.pool)
     .await
     .expect("insert role");
-    sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, 'query:run')")
-        .bind(role)
-        .execute(&db.pool)
-        .await
-        .expect("grant");
+    for perm in ["query:run", "dashboard:read"] {
+        sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, $2)")
+            .bind(role)
+            .bind(perm)
+            .execute(&db.pool)
+            .await
+            .expect("grant");
+    }
     name
 }
 
@@ -505,6 +508,67 @@ impl Fixture {
         .await
     }
 
+    /// A workbook with sheet tab `s1` holding `cells` (typed through the cells route) and chart
+    /// tab `c1` on the range `A1:B10` of it, written straight into the stored version.
+    async fn range_workbook(&self, cells: &[(u32, u32, &str)]) -> Uuid {
+        let tab = json!({ "key": "s1", "name": "Clients", "kind": "sheet", "columns": [],
+                          "order": [], "frozen": { "columns": 0 }, "sort": [], "filters": [] });
+        let doc = json!({ "schema": 1, "tabs": [tab], "active_tab": "s1" });
+        let (s, v) = self
+            .req(
+                "POST",
+                &self.slug,
+                "",
+                &self.owner_tok,
+                Some(json!({ "name": format!("wb {}", Uuid::new_v4()), "doc": doc })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let id = Uuid::parse_str(v["id"].as_str().unwrap()).unwrap();
+        let version = v["version"].as_i64().expect("version");
+        let ops: Vec<Value> = cells
+            .iter()
+            .map(|(r, c, i)| json!({ "op": "set", "r": r, "c": c, "input": i }))
+            .collect();
+        let resp = self
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/ws/{}/sheets/{id}/tabs/s1/cells", self.slug))
+                    .header("Cookie", format!("egret_session={}", self.owner_tok))
+                    .header("If-Match", format!("\"{version}\""))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "ops": ops }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "cells");
+        let chart = Self::viz_tab(
+            "c1",
+            "Client chart",
+            "chart",
+            json!({ "source": { "range": { "tab": "s1",
+                        "range": { "r0": 0, "c0": 0, "r1": 9, "c1": 1 }, "headers": true } },
+                    "viz_type": "bar",
+                    "params": { "version": 2, "spec": spec(json!(["sum:Amount"]), json!(["Client"])),
+                                "settings": {} },
+                    "filters": [] }),
+        );
+        sqlx::query(
+            "UPDATE sheets.workbook_versions SET doc = jsonb_set(doc, '{tabs}', (doc->'tabs') || $2) \
+             WHERE workbook_id = $1 AND version = (SELECT version FROM sheets.workbooks WHERE id = $1)",
+        )
+        .bind(id)
+        .bind(json!([chart]))
+        .execute(&self.db.pool)
+        .await
+        .expect("write chart tab");
+        id
+    }
+
     /// The session of the source data tab, as `open` returns it.
     async fn session(&self, wb: Uuid, tab: &str, tok: &str) -> String {
         let (s, v) = self
@@ -681,6 +745,34 @@ async fn a_viewer_without_read_on_the_workbook_still_runs_it_as_themselves() {
     let (s, v) = f.check(wb, "t4", &f.noread_tok).await;
     assert_eq!(s, StatusCode::IM_A_TEAPOT);
     assert_eq!(err_of(&v), "Forbidden");
+}
+
+const CLIENTS: &[(u32, u32, &str)] = &[
+    (0, 0, "Client"),
+    (0, 1, "Amount"),
+    (1, 0, "SECRET-CLIENT"),
+    (1, 1, "123456"),
+];
+
+#[tokio::test]
+async fn a_range_chart_tile_needs_read_on_the_workbook() {
+    // Typed cells have no source rights of their own: the workbook read is what guards them.
+    let f = fixture().await;
+    let wb = f.range_workbook(CLIENTS).await;
+    let (s, v) = f.tile(wb, "c1", &f.noread_tok).await;
+    assert_eq!(s, StatusCode::IM_A_TEAPOT, "{v}");
+    assert_eq!(err_of(&v), "Forbidden", "{v}");
+    for secret in ["SECRET-CLIENT", "123456", "Client chart", "wb "] {
+        assert!(!v.to_string().contains(secret), "{secret} in {v}");
+    }
+    // A viewer who reads the workbook sees the tile.
+    let (s, v) = f.tile(wb, "c1", &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rows"], json!([["SECRET-CLIENT", 123456]]));
+    assert!(
+        f.engine.all().is_empty(),
+        "a range chart never reaches the engine"
+    );
 }
 
 #[tokio::test]
