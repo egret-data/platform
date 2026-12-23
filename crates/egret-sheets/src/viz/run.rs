@@ -531,7 +531,7 @@ pub(crate) async fn run_loaded(
     )
     .await
     .map_err(|_| domain(SheetsHttpError::VizTimeout))?
-    .map_err(|e: Error| viz_engine_error(e, &src))?;
+    .map_err(|e: Error| viz_engine_error(e, &src, noun))?;
 
     let result_columns: Vec<VizColumn> = ran
         .columns
@@ -604,13 +604,18 @@ pub(crate) async fn run_loaded(
 }
 
 /// An engine failure of a viz run: a resource refusal is `422 viz_too_heavy` with its fixed
-/// sentence (the engine's words go to the log only); anything else as every Sheets read.
-fn viz_engine_error(e: Error, src: &source::ResolvedSource) -> ApiError<SheetsHttpError> {
+/// sentence for the tab's `noun` (the engine's words go to the log only); anything else as
+/// every Sheets read.
+fn viz_engine_error(
+    e: Error,
+    src: &source::ResolvedSource,
+    noun: &'static str,
+) -> ApiError<SheetsHttpError> {
     if egret_query_api::ExecFailure::kind_of(&e)
         == Some(egret_query_api::ExecFailureKind::ResourceExhausted)
     {
         tracing::info!(error = %e, "sheets viz refused by an engine resource limit");
-        return domain(SheetsHttpError::VizTooHeavy);
+        return domain(SheetsHttpError::VizTooHeavy(noun));
     }
     scrubbed_engine_error(e, src)
 }

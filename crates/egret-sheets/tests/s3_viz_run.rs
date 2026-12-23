@@ -1760,6 +1760,28 @@ async fn an_engine_memory_limit_is_422_viz_too_heavy_without_engine_text() {
     assert_eq!(f.engine.viz_calls().len(), 1);
 }
 
+/// S4: on a chart tab the sentence says chart, not pivot.
+#[tokio::test]
+async fn an_engine_memory_limit_on_a_chart_says_chart() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.answer_for(
+        f.a,
+        Answer::TooHeavy("EXCEEDED_LOCAL_MEMORY_LIMIT: 307.20MB".into()),
+    );
+    for tab in ["t3", "t4"] {
+        let (s, v) = f.run_saved(wb, tab, &f.a_tok, &sess).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{tab}: {v}");
+        assert_eq!(v["code"], "viz_too_heavy", "{tab}: {v}");
+        assert_eq!(
+            v["error"],
+            "This chart needs more memory than the engine allows. Remove a count distinct or add a filter.",
+            "{tab}"
+        );
+    }
+}
+
 /// Every other engine failure stays the redacted 500 it was: only a resource refusal is a 422.
 #[tokio::test]
 async fn an_engine_failure_that_is_not_a_resource_limit_stays_500() {
