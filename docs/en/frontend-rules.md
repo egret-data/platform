@@ -355,17 +355,17 @@ Each row is a legacy list in `frontend/eslint-rules/legacy.js`: the files that b
 
 ### Review-checked debt
 
-Counted on 2026-10-10. These are **grep counts, not an inventory**: each is a rough instrument that over- or under-counts, and its command is given so it can be rerun. Run the commands from `frontend/`; they work in bash and zsh.
+Counted on 2026-12-23. These are **grep counts, not an inventory**: each is a rough instrument that over- or under-counts, and its command is given so it can be rerun. Run the commands from `frontend/`; they work in bash and zsh.
 
 | Rule | Debt | Grep count |
 |---|---|---|
-| FE-PAGE-1, FE-PAGE-7 | route files that still write a raw `<h1>` rather than `PageTitle` (recounted 2026-10-23 after U1: the 403, 404 and placeholder state pages, the print view, and `sr-only` titles of loading and error branches) | (1) 9 route files with their own `<h1>`; (2) 9 of them do not mention `ListPageShell` |
-| FE-PAGE-4 | hand-written `<table>` outside the shared tables (some are allowed specialised grids) | (3) 17 lines |
-| FE-STATE-2 | "Loading…" texts; spinners used for content (not counted) | (4) 28 lines |
-| FE-STATE-3 | hand-written "No X" empty texts, and dashed empty blocks | (5) 6 lines of the form `"No <word> yet\|found`; (6) 12 `border-dashed` lines |
-| FE-DATA-2 | the `cp` and `control-plane` key prefixes for one domain | (7) 30 `["cp"` lines; (8) 52 `["control-plane"` lines |
-| FE-ROUTE-2 | only the Workflows area in `App.tsx` is lazy; the areas before it are eager | (9) 1 `lazy(` in `App.tsx` (Workflows, W7a) |
-| FE-FORM-3 | the browser's own date and time inputs (`type="date"`, `datetime-local`, `time`, `month`) that the shared pickers have not replaced yet (17 on 2026-10-23 after U2; cleared by KI-275/276) | (11) 0 lines |
+| FE-PAGE-1, FE-PAGE-7 | route files that still write a raw `<h1>` rather than `PageTitle` (recounted 2026-10-23 after U1: the 403, 404 and placeholder state pages, the print view, and `sr-only` titles of loading and error branches) | (1) 7 route files with their own `<h1>`; (2) 7 of them do not mention `ListPageShell` |
+| FE-PAGE-4 | hand-written `<table>` outside the shared tables (some are allowed specialised grids) | (3) 22 lines |
+| FE-STATE-2 | "Loading…" texts; spinners used for content (not counted) | (4) 29 lines |
+| FE-STATE-3 | hand-written "No X" empty texts, and dashed empty blocks | (5) 9 lines of the form `"No <word> yet\|found`; (6) 19 `border-dashed` lines |
+| FE-DATA-2 | the `cp` and `control-plane` key prefixes for one domain | (7) 33 `["cp"` lines; (8) 49 `["control-plane"` lines |
+| FE-ROUTE-2 | `App.tsx` lazy-loads only some areas (governance data, lineage, pipelines, dbt pools, workflow engine settings, overview, people); the rest are still eager imports | (9) 15 `lazy(` lines in `App.tsx` |
+| FE-FORM-3 | the browser's own date and time inputs (`type="date"`, `datetime-local`, `time`, `month`) that the shared pickers have not replaced yet (17 on 2026-10-23 after U2; cleared by KI-275/276; 7 native `type="date"`/`type="time"` inputs found on 2026-12-23, all in the dbt deploy, pipeline and alert screens) | (11) 7 lines |
 | docs | `docs/vi/ui-conventions.md` has drifted from `docs/en/ui-conventions.md` | (10) 664 lines against 2,227 |
 
 ```bash
