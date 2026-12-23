@@ -24,5 +24,9 @@ export default defineConfig({
     trace: "on-first-retry",
     screenshot: "only-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    // Opt-in (`EGRET_E2E_FIREFOX=1 npx playwright test --project=firefox`): key handling differs between engines.
+    ...(process.env.EGRET_E2E_FIREFOX === "1" ? [{ name: "firefox", use: { ...devices["Desktop Firefox"] } }] : []),
+  ],
 });

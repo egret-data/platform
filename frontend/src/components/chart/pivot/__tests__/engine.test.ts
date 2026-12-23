@@ -65,6 +65,20 @@ describe("indexResult edge cases", () => {
   });
 });
 
+describe("buildPivot NULL group header", () => {
+  it("heads a NULL row group with an empty label and a null raw value (Sheets' (blank) is a chart label only)", () => {
+    const p = buildPivot({
+      columns: ["region", "revenue", "__grp_0"],
+      rows: [["EU", 10, 0], [null, 5, 0], [null, 15, 1]],
+      rowDims: ["region"], colDims: [], metrics: ["revenue"],
+      showRowTotals: true, showColTotals: true, condense: true, collapsed: new Set(),
+    });
+    const heads = p.bodyRows.filter((b) => b.kind === "leaf").map((b) => b.headerCells[0]);
+    expect(heads.map((h) => h.label)).toEqual(["", "EU"]);
+    expect(heads.map((h) => h.raw)).toEqual([null, "EU"]);
+  });
+});
+
 describe("buildPivot single-dim (1 row × 1 col × 1 metric)", () => {
   const p = buildPivot(input);
 
@@ -557,5 +571,24 @@ describe("buildPivot showValuesAs", () => {
     const str = { ...base, rows: base.rows.map((r) => [r[0], r[1], r[2] == null ? null : String(r[2]), r[3], r[4], r[5]]) };
     const v = buildPivot({ ...str, showValuesAs: { revenue: "pct_total" } }).bodyRows.map((b) => b.values);
     close(rev(v[0]), [0.1, 0.3, 0.4]);
+  });
+});
+
+describe("a NULL group and the text (blank) (issue #1316)", () => {
+  const blankInput: PivotInput = {
+    ...input,
+    columns: ["region", "revenue", "__grp_0"],
+    rows: [["EU", 10, 0], ["(blank)", 20, 0], [null, 30, 0], [null, 60, 1]],
+    colDims: [],
+  };
+  it("keeps the real NULL group and the (blank) text as two row groups, not the grand total", () => {
+    const ix = indexResult(blankInput);
+    expect(ix.rowLeafPaths).toHaveLength(3);
+    expect(ix.cell(["(blank)"], [], "revenue")).toBe(20);
+    expect(ix.cell([null as unknown as string], [], "revenue")).toBe(30);
+  });
+  it("labels the NULL header differently from the (blank) text header", () => {
+    const labels = buildPivot(blankInput).bodyRows.flatMap((r) => r.headerCells.map((c) => c.label));
+    expect(labels.filter((l) => l === "(blank)")).toHaveLength(1);
   });
 });
