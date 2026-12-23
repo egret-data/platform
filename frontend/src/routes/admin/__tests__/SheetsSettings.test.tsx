@@ -196,9 +196,17 @@ describe("SheetsSettings: schedules", () => {
     expect(within(row).queryByRole("button", { name: /Pause/ })).toBeNull();
   });
 
-  it("shows the server's message when the list cannot be read", async () => {
-    h.reply = (path) => (path.includes("/schedules") ? new ApiError(403, "Only a workspace admin can see schedules.", "forbidden") : SETTINGS);
+  it("shows the section refusal when the server answers 403 for the schedules list", async () => {
+    h.reply = (path) => (path.includes("/schedules") ? new ApiError(403, "forbidden", "forbidden") : SETTINGS);
     renderPage();
-    expect(await screen.findByText(/Only a workspace admin can see schedules\./)).toBeInTheDocument();
+    expect(await screen.findByText("You don't have access to this section.")).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Workbook" })).toBeNull();
+  });
+
+  it("shows an error, not the refusal, when the list fails for another reason", async () => {
+    h.reply = (path) => (path.includes("/schedules") ? new ApiError(500, "boom", "internal") : SETTINGS);
+    renderPage();
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByText("You don't have access to this section.")).toBeNull();
   });
 });

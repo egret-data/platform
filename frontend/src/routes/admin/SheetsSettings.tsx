@@ -13,7 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ConfigTable, ConfigTableRow } from "@/components/config/ConfigTable";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
-import { Forbidden } from "@/routes/Forbidden";
+import { Forbidden, isForbidden } from "@/routes/Forbidden";
 import {
   getSheetsGetSettingsQueryKey,
   getSheetsListSchedulesQueryKey,
@@ -198,6 +198,8 @@ function SchedulesSection({ ws }: { ws: string }) {
       <h3 id="sheets-schedules-h" className="text-base font-semibold">Schedules</h3>
       {list.isLoading ? (
         <Skeleton className="h-24 w-full" />
+      ) : isForbidden(list.error) ? (
+        <Forbidden level="section" reason="Only a workspace admin can see the schedules." />
       ) : list.isError || !items ? (
         <Alert variant="destructive">
           <AlertDescription>{errorText(list.error, "The schedules could not be loaded. Try again.")}</AlertDescription>
