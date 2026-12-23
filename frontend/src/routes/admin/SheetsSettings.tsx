@@ -12,8 +12,8 @@ import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ConfigTable, ConfigTableRow } from "@/components/config/ConfigTable";
 import { EmptyState } from "@/components/explore/EmptyState";
-import { PageContainer } from "@/components/layout/PageContainer";
-import { PageTitle } from "@/components/layout/PageTitle";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { Forbidden } from "@/routes/Forbidden";
 import {
   getSheetsGetSettingsQueryKey,
   getSheetsListSchedulesQueryKey,
@@ -107,7 +107,7 @@ function LimitsForm({ ws, saved }: { ws: string; saved: { importMb: string; expo
 
   return (
     <section aria-labelledby="sheets-limits-h" className="space-y-3">
-      <h2 id="sheets-limits-h" className="text-base font-semibold">Import, export and schedules</h2>
+      <h3 id="sheets-limits-h" className="text-base font-semibold">Import, export and schedules</h3>
       <ConfigTable>
         <ConfigTableRow
           label="Largest import (MB)"
@@ -205,7 +205,7 @@ function SchedulesSection({ ws }: { ws: string }) {
 
   return (
     <section aria-labelledby="sheets-schedules-h" className="space-y-3">
-      <h2 id="sheets-schedules-h" className="text-base font-semibold">Schedules</h2>
+      <h3 id="sheets-schedules-h" className="text-base font-semibold">Schedules</h3>
       {list.isLoading ? (
         <Skeleton className="h-24 w-full" />
       ) : list.isError || !items ? (
@@ -275,16 +275,30 @@ function SchedulesSection({ ws }: { ws: string }) {
   );
 }
 
-/** Admin: the Egret Sheets limits added in S4 and the list of workbook schedules (pause only). */
+/** The permission the server's admin list and settings routes require. */
+export const SHEETS_MANAGE = "sheet:manage";
+
+/**
+ * Workspace settings → Egret Sheets: the limits added in S4 and the list of workbook schedules (pause only).
+ * Renders inside the Workspace settings shell, which owns the page title; a reader without `sheet:manage`
+ * gets the section refusal instead of two failing reads.
+ */
 export default function SheetsSettings() {
   const ws = useParams().workspace!;
+  const can = useWorkspacePermission();
+  if (!can(SHEETS_MANAGE)) {
+    return <Forbidden level="section" reason="Only a workspace admin can change the Egret Sheets settings." />;
+  }
   return (
-    <PageContainer>
-      <PageTitle>Egret Sheets settings</PageTitle>
-      <div className="mt-4 space-y-8">
-        <LimitsSection ws={ws} />
-        <SchedulesSection ws={ws} />
-      </div>
-    </PageContainer>
+    <div className="space-y-8">
+      <header>
+        <h2 className="text-lg font-semibold">Egret Sheets</h2>
+        <p className="text-sm text-muted-foreground">
+          Limits for imports, exports and scheduled refreshes in <span className="font-medium">{ws}</span>.
+        </p>
+      </header>
+      <LimitsSection ws={ws} />
+      <SchedulesSection ws={ws} />
+    </div>
   );
 }

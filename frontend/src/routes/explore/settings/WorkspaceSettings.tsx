@@ -7,6 +7,7 @@ import {
   Mail,
   Settings2,
   Share2,
+  Table2,
   ShieldCheck,
   Users,
 } from "lucide-react";
@@ -58,6 +59,7 @@ const GROUPS: SettingsGroup[] = [
     heading: "Workspace",
     items: [
       { to: "notifications", label: "Notifications", icon: Mail, perm: MANAGE },
+      { to: "sheets", label: "Egret Sheets", icon: Table2, perm: "sheet:manage" },
       { to: "general", label: "General", icon: Settings2 },
     ],
   },
