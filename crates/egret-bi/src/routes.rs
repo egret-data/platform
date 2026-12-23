@@ -3710,7 +3710,8 @@ async fn apply_dashboard_update(
         .any(|c| c.card_type == crate::sheet_chart::CARD_TYPE)
     {
         let existing = st.dashboards.cards(id).await.map_err(BiApiError::from)?;
-        crate::sheet_chart::validate_cards(port, ctx, &existing, &mut b.cards).await?;
+        crate::sheet_chart::validate_cards(port, ctx, &existing, &mut b.cards, kind == "revert")
+            .await?;
     }
     if b.width != "fixed" && b.width != "full" {
         return Err(

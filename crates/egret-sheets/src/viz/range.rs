@@ -86,7 +86,8 @@ fn value_of(cell: &Cell) -> RangeValue {
             .parse::<f64>()
             .ok()
             .filter(|n| n.is_finite())
-            .map(RangeValue::Num)
+            // `-0` is 0: one group and one distinct value, as the engine has it in Explore.
+            .map(|n| RangeValue::Num(if n == 0.0 { 0.0 } else { n }))
             .unwrap_or_else(|| RangeValue::Text(v.clone())),
         Cell::S { v } if v.is_empty() => RangeValue::Blank,
         Cell::S { v } | Cell::D { v } | Cell::Ts { v } => RangeValue::Text(v.clone()),
@@ -209,18 +210,58 @@ struct Acc {
     rows: u64,
     count: u64,
     sum: f64,
+    /// The exact sum as `units / 10^scale`, unless `inexact`: then `sum` answers.
+    units: i128,
+    scale: u32,
+    inexact: bool,
     min: Option<f64>,
     max: Option<f64>,
     distinct: HashSet<String>,
 }
 
 impl Acc {
+    /// A cell's number is the shortest text of its f64 (as the model spells it), so summing that
+    /// text exactly makes 0.1 + 0.2 answer 0.3, as Explore's DECIMAL sum does. More than 18
+    /// decimals, or a sum past i128, falls back to the f64 sum.
+    fn add_exact(&mut self, n: f64) {
+        let text = format!("{n}");
+        let (int, frac) = text.split_once('.').unwrap_or((&text, ""));
+        let next = u32::try_from(frac.len())
+            .ok()
+            .filter(|&s| s <= 18)
+            .and_then(|s| Some((format!("{int}{frac}").parse::<i128>().ok()?, s)))
+            .and_then(|(v, s)| {
+                let at = self.scale.max(s);
+                let up = |v: i128, from: u32| v.checked_mul(10i128.checked_pow(at - from)?);
+                Some((up(self.units, self.scale)?.checked_add(up(v, s)?)?, at))
+            });
+        match next {
+            Some((units, scale)) => (self.units, self.scale) = (units, scale),
+            None => self.inexact = true,
+        }
+    }
+
+    fn total(&self) -> f64 {
+        if self.inexact {
+            return self.sum;
+        }
+        let digits = format!(
+            "{:0>w$}",
+            self.units.unsigned_abs(),
+            w = self.scale as usize + 1
+        );
+        let (int, frac) = digits.split_at(digits.len() - self.scale as usize);
+        let sign = if self.units < 0 { "-" } else { "" };
+        format!("{sign}{int}.{frac}").parse().unwrap_or(self.sum)
+    }
+
     fn add(&mut self, v: &RangeValue) {
         match v {
             RangeValue::Blank | RangeValue::Error => {}
             RangeValue::Num(n) => {
                 self.count += 1;
                 self.sum += n;
+                self.add_exact(*n);
                 self.min = Some(self.min.map_or(*n, |m| m.min(*n)));
                 self.max = Some(self.max.map_or(*n, |m| m.max(*n)));
                 self.distinct.insert(key_of(v));
@@ -240,8 +281,8 @@ impl Acc {
                 Agg::CountDistinct => Value::from(self.distinct.len() as u64),
                 // SQL semantics: no value in the group → NULL.
                 _ if self.count == 0 => Value::Null,
-                Agg::Sum => number_json(self.sum),
-                Agg::Avg => number_json(self.sum / self.count as f64),
+                Agg::Sum => number_json(self.total()),
+                Agg::Avg => number_json(self.total() / self.count as f64),
                 Agg::Min => self.min.map(number_json).unwrap_or(Value::Null),
                 Agg::Max => self.max.map(number_json).unwrap_or(Value::Null),
             },

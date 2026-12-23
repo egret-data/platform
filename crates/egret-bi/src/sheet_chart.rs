@@ -126,11 +126,17 @@ fn save_error(i: usize, e: SheetChartError) -> BiApiError {
 /// `options.workbook_id` is rewritten to the canonical lowercase-hyphenated spelling: `Uuid::parse`
 /// also takes uppercase, braced and hyphenless ids, and the usage list compares the stored text
 /// (so it can use the 0305 index), so a tile stored as sent would be missed there.
+///
+/// `restoring` is a revert: its tiles were checked when that revision was saved, so a workbook
+/// trashed or a tab deleted since (`Gone`, `NotFound`) does not stop the revert; the tile is
+/// stored and renders the fixed "gone" answer. Every other refusal, `Forbidden` above all, still
+/// applies to the reverting editor exactly as it does to a live save.
 pub(crate) async fn validate_cards(
     port: &SheetPort,
     ctx: &egret_core::WorkspaceContext,
     existing: &[crate::dashboard::DashboardCard],
     cards: &mut [crate::model::CardInput],
+    restoring: bool,
 ) -> Result<(), BiApiError> {
     for (i, c) in cards.iter_mut().enumerate() {
         if c.card_type != CARD_TYPE {
@@ -152,10 +158,11 @@ pub(crate) async fn validate_cards(
         if unchanged {
             continue;
         }
-        port.require()?
-            .check(ctx, wb, &tab)
-            .await
-            .map_err(|e| save_error(i, e))?;
+        match port.require()?.check(ctx, wb, &tab).await {
+            Ok(()) => {}
+            Err(SheetChartError::Gone { .. } | SheetChartError::NotFound) if restoring => {}
+            Err(e) => return Err(save_error(i, e)),
+        }
     }
     Ok(())
 }

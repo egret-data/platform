@@ -231,6 +231,16 @@ fn count_of(v: &serde_json::Value) -> u64 {
     .unwrap_or(0)
 }
 
+/// Answer every `-0.0` as `0.0`. The engine groups the two together, as in Explore, but labels
+/// the group with the first value it met, so rows of one result can disagree on the spelling.
+fn zero_negative_zeros(rows: &mut [Vec<serde_json::Value>]) {
+    for v in rows.iter_mut().flatten() {
+        if v.as_f64().is_some_and(|f| f == 0.0 && f.is_sign_negative()) {
+            *v = serde_json::Value::from(0.0);
+        }
+    }
+}
+
 /// Rows of detail: when the result carries rollup flags (`__grp_*`), only the rows where no
 /// field is rolled up, so a row is counted once whatever the subtotals are.
 fn detail_rows<'a>(
@@ -439,6 +449,7 @@ pub(crate) async fn run_loaded(
     // of exactly the ceiling cannot be told from a cut one: it counts as cut.
     let truncated = ran.truncated || rows.len() as i64 >= vp.row_limit;
     rows.truncate(max_rows as usize);
+    zero_negative_zeros(&mut rows);
 
     let mut warnings: Vec<VizWarning> = Vec::new();
     let detail = detail_rows(&result_columns, &rows);

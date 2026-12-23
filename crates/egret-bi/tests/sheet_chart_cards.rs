@@ -874,3 +874,114 @@ async fn a_text_card_still_has_no_chart_and_no_sheet_chart_field() {
     );
     assert!(v.get("sheet_chart").is_none());
 }
+
+// ── revert ──────────────────────────────────────────────────────────────────
+
+impl Fx {
+    /// Save a layout holding a tile for `wb`/`tab`, then a layout without it, and return the id of
+    /// the revision that still holds the tile.
+    async fn revision_with_tile_then_removed(&self, wb: Uuid, tab: &str) -> String {
+        let (s, v) = self
+            .put_layout(&self.editor_tok, json!([tile_card(wb, tab)]))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let (s, v) = self.put_layout(&self.editor_tok, json!([])).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let (s, revs) = self
+            .send(
+                "GET",
+                &format!("/dashboards/{}/revisions", self.dash),
+                Some(&self.editor_tok),
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{revs}");
+        // Newest first: [0] is the empty save, [1] the one with the tile.
+        revs[1]["id"].as_str().unwrap().to_string()
+    }
+
+    async fn revert(&self, rev: &str) -> (StatusCode, Value) {
+        self.send(
+            "POST",
+            &format!("/dashboards/{}/revisions/{rev}/revert", self.dash),
+            Some(&self.editor_tok),
+            None,
+        )
+        .await
+    }
+
+    async fn stored_tiles(&self) -> Vec<Value> {
+        sqlx::query_scalar(
+            "SELECT options FROM analytics.dashboard_cards WHERE dashboard_id = $1 AND card_type = 'sheet_chart'",
+        )
+        .bind(self.dash)
+        .fetch_all(&self.db.pool)
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_revert_restores_a_tile_whose_workbook_was_trashed_since() {
+    let f = fx().await;
+    let wb = Uuid::new_v4();
+    let rev = f.revision_with_tile_then_removed(wb, "revenue").await;
+    f.port.gone.lock().unwrap().insert(wb);
+    let (s, v) = f.revert(&rev).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        f.stored_tiles().await,
+        vec![json!({ "workbook_id": wb.to_string(), "tab_key": "revenue" })]
+    );
+    // It renders as the fixed "gone" answer, like any live tile whose workbook was trashed.
+    let card = v["cards"][0]["id"].as_str().unwrap().parse().unwrap();
+    let (s, _) = f.tile_data(&f.editor_tok, card, None).await;
+    assert_eq!(s, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn a_revert_restores_a_tile_whose_tab_was_deleted_since() {
+    let f = fx().await;
+    let wb = Uuid::new_v4();
+    // The tab is fine when saved; "missing" stands for the tab deleted since.
+    let rev = f.revision_with_tile_then_removed(wb, "revenue").await;
+    let snap: Value = sqlx::query_scalar(
+        "SELECT snapshot FROM analytics.dashboard_revisions WHERE id = $1::uuid",
+    )
+    .bind(&rev)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let patched = snap.to_string().replace("\"revenue\"", "\"missing\"");
+    sqlx::query(
+        "UPDATE analytics.dashboard_revisions SET snapshot = $2::jsonb WHERE id = $1::uuid",
+    )
+    .bind(&rev)
+    .bind(patched)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let (s, v) = f.revert(&rev).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        f.stored_tiles().await,
+        vec![json!({ "workbook_id": wb.to_string(), "tab_key": "missing" })]
+    );
+}
+
+#[tokio::test]
+async fn a_revert_still_refuses_a_tile_the_reverting_editor_cannot_read() {
+    let f = fx().await;
+    let wb = Uuid::new_v4();
+    let rev = f.revision_with_tile_then_removed(wb, "revenue").await;
+    f.port.forbidden.lock().unwrap().insert(wb);
+    f.port.gone.lock().unwrap().insert(wb);
+    let (s, v) = f.revert(&rev).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v.to_string()
+            .contains("cards[0]: you cannot read this workbook"),
+        "{v}"
+    );
+    assert!(f.stored_tiles().await.is_empty());
+}
