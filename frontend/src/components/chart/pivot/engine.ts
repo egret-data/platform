@@ -16,9 +16,38 @@ export interface PivotInput {
   /** metric name -> its `column_title`, when one is set. Only used to decide whether the metric
    * sub-header is worth a row; the renderer still reads the title from `columnSettings`. */
   metricTitles?: Record<string, string>;
+  /** metric name -> how its cells are expressed (spec §4.4, `pivot.showValuesAs`). Absent or
+   * `value` = the raw aggregate, exactly as before. */
+  showValuesAs?: Record<string, ShowValuesAs>;
 }
 
 export type CellValue = number | string | null;
+
+/** How a value field's cells are expressed: the raw aggregate, or its share of the grand total,
+ * of its row's total or of its column's total. */
+export type ShowValuesAs = "value" | "pct_total" | "pct_row" | "pct_col";
+export const SHOW_VALUES_AS: readonly ShowValuesAs[] = ["value", "pct_total", "pct_row", "pct_col"];
+
+/** What a percent cell shows when its denominator is zero or NULL — a share of nothing is not
+ * a number, and `NaN%` / `Infinity%` on screen reads as a bug rather than as "undefined". */
+export const NO_SHARE = "—";
+
+const asNumber = (v: CellValue): number | null => {
+  if (v === null) return null;
+  if (typeof v === "string" && v.trim() === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+/** `num / den` as a share. A NULL numerator stays blank (there is nothing to express); a zero,
+ * NULL or non-numeric denominator shows `NO_SHARE`. */
+function share(num: CellValue, den: CellValue): CellValue {
+  const n = asNumber(num);
+  if (n === null) return null;
+  const d = asNumber(den);
+  if (d === null || d === 0) return NO_SHARE;
+  return n / d;
+}
 
 /** key for the value map: JSON of [rowPath, colPath]. */
 const pathKey = (rowPath: (string | null)[], colPath: (string | null)[]) =>
@@ -107,6 +136,8 @@ export interface ColLeaf {
   colPath: (string | null)[];
   metric: string;
   isTotal: boolean;        // the right-hand "Total" column group (colPath = [])
+  /** Set when this leaf's metric is shown as a percent; the renderer formats it as one. */
+  showAs?: Exclude<ShowValuesAs, "value">;
 }
 export interface TopCell {
   label: string;
@@ -247,12 +278,20 @@ export function buildPivot(input: PivotInput): Pivot {
   })(colTree, []);
   const effectiveColPaths = colLeafPaths.length ? colLeafPaths : [[]];
 
+  const modeOf = (metric: string): ColLeaf["showAs"] => {
+    const mode = input.showValuesAs?.[metric];
+    return mode && mode !== "value" && SHOW_VALUES_AS.includes(mode) ? mode : undefined;
+  };
+  const leaf = (colPath: (string | null)[], metric: string, isTotal: boolean): ColLeaf => {
+    const showAs = modeOf(metric);
+    return showAs ? { colPath, metric, isTotal, showAs } : { colPath, metric, isTotal };
+  };
   const colLeaves: ColLeaf[] = [];
   for (const cp of effectiveColPaths) {
-    for (const metric of input.metrics) colLeaves.push({ colPath: cp, metric, isTotal: false });
+    for (const metric of input.metrics) colLeaves.push(leaf(cp, metric, false));
   }
   if (input.showRowTotals && input.colDims.length > 0) {
-    for (const metric of input.metrics) colLeaves.push({ colPath: [], metric, isTotal: true });
+    for (const metric of input.metrics) colLeaves.push(leaf([], metric, true));
   }
 
   // ----- top header levels (merge consecutive same-prefix column cells) -----
@@ -301,8 +340,20 @@ export function buildPivot(input: PivotInput): Pivot {
   // ----- body rows (depth-first over row tree, inserting subtotals; collapse-aware) -----
   const bodyRows: BodyRow[] = [];
 
+  // A percent is read from the ROLLUP rows the result already carries, never summed here: the
+  // row total of any body row (leaf or subtotal) is its own rowPath with every column dim rolled
+  // up, the column total is every row dim rolled up, and the grand total is both. Summing the
+  // visible cells instead would be wrong for avg/min/max/count_distinct and under collapse.
   function rowValues(rowPath: (string | null)[]): CellValue[] {
-    return colLeaves.map((cl) => ix.cell(rowPath, cl.colPath, cl.metric));
+    return colLeaves.map((cl) => {
+      const v = ix.cell(rowPath, cl.colPath, cl.metric);
+      switch (cl.showAs) {
+        case "pct_total": return share(v, ix.cell([], [], cl.metric));
+        case "pct_row": return share(v, ix.cell(rowPath, [], cl.metric));
+        case "pct_col": return share(v, ix.cell([], cl.colPath, cl.metric));
+        default: return v;
+      }
+    });
   }
 
   // emit body rows for `node`'s children, each occupying row-dim column `depth`. returns rows emitted.

@@ -706,6 +706,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
             collapsed: new Set(pivot.collapsedRows ?? []),
             sortDims: pivot.sort ?? {},
             dimTotals: pivot.dimTotals,
+            showValuesAs: pivot.showValuesAs,
           }}
           columnWidths={pivot.columnWidths}
           temporalUnits={spec.temporal_units ?? {}}

@@ -762,6 +762,7 @@ export default function ChartExplore() {
           collapsed: new Set(pivotCfg.collapsedRows ?? []),
           sortDims: pivotCfg.sort ?? {},
           dimTotals: pivotCfg.dimTotals,
+          showValuesAs: pivotCfg.showValuesAs,
           columnWidths: pivotCfg.columnWidths,
           temporalUnits: temporalUnits ?? {},
           // Stored with the chart like `collapsedRows` and `sort`, and deliberately NOT part
