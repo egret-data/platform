@@ -602,6 +602,23 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
 
 #[cfg(test)]
 mod tests {
+    /// Drift guard: `SPEC_KEYS` is exactly the field set of `QuerySpec` (its OpenAPI schema).
+    #[test]
+    fn spec_keys_mirror_query_spec() {
+        use utoipa::PartialSchema;
+        let schema = serde_json::to_value(egret_bi::chartquery::QuerySpec::schema()).unwrap();
+        let mut fields: Vec<&str> = schema["properties"]
+            .as_object()
+            .expect("QuerySpec schema has properties")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        let mut keys = super::SPEC_KEYS.to_vec();
+        keys.sort_unstable();
+        assert_eq!(keys, fields);
+    }
+
     use super::*;
     use crate::dto::{FrozenConfig, SheetTab, TabKind, TabSource};
     use uuid::Uuid;
