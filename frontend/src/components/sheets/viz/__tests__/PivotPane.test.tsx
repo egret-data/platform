@@ -374,6 +374,16 @@ describe("filters zone", () => {
     expect(screen.queryByRole("button", { name: "Edit filter on Region" })).not.toBeInTheDocument();
   });
 
+  it("labels every chip operator like the column filter chips, including is_blank from a drill", () => {
+    const filters: SheetViz["filters"] = [
+      { column: "region", op: "is_blank" },
+      { column: "amount", op: "not_null" },
+    ];
+    wrap(<Host initial={{ ...withRegionAmount(), filters }} />);
+    expect(screen.getByRole("button", { name: "Edit filter on Region" })).toHaveTextContent(/^Region is empty or an error\s*$/);
+    expect(screen.getByRole("button", { name: "Edit filter on Revenue" })).toHaveTextContent(/^Revenue is not empty\s*$/);
+  });
+
   it("does not apply an empty value", async () => {
     const u = userEvent.setup();
     const onDoc = vi.fn();

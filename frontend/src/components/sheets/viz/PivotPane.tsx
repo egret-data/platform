@@ -13,7 +13,7 @@ import { pivotDescriptor, type PivotConfig } from "@/components/chart/viz/pivot"
 import type { VizControlProps } from "@/components/chart/viz/types";
 import type { ColumnFormat } from "@/components/chart/format-types";
 import type { FilterSpec, SheetColumnMeta, SheetFilterOp, SheetTab, SheetViz } from "@/api/generated/model";
-import { FILTER_OPS, filterOpsFor } from "../ColumnsPanel";
+import { FILTER_OPS, chipOpLabel, filterOpsFor } from "../ColumnsPanel";
 import { SourceForbidden } from "../SourceForbidden";
 import { DateGroupMenu } from "./DateGroupMenu";
 import { FieldList } from "./FieldList";
@@ -259,7 +259,7 @@ export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWri
                   <button type="button" className="min-w-0 flex-1 truncate text-left" onClick={() => setEditing(f.column)}
                     onKeyDown={(e) => { if (canWrite && e.key === "Delete") apply({ viz: removeFilterFrom(viz, f.column) }); }}
                     aria-label={`Edit filter on ${labelOf(f.column)}`}>
-                    {labelOf(f.column)} {FILTER_OPS.find((o) => o.op === f.op)?.label ?? f.op} {f.values?.join(", ") ?? ""}
+                    {labelOf(f.column)} {chipOpLabel(f.op)} {f.values?.join(", ") ?? ""}
                   </button>
                 </Chip>
               ))}

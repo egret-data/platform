@@ -45,7 +45,7 @@ export const FILTER_OPS: readonly { op: SheetFilterOp; label: string; needsValue
  */
 const CHIP_ONLY_LABELS: Partial<Record<SheetFilterOp, string>> = { is_blank: "is empty or an error" };
 
-function chipOpLabel(op: SheetFilterOp): string {
+export function chipOpLabel(op: SheetFilterOp): string {
   return FILTER_OPS.find(o => o.op === op)?.label ?? CHIP_ONLY_LABELS[op] ?? op;
 }
 
