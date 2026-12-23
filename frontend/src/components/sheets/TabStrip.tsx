@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { alsoDeleteText } from "./viz/linking";
 
 /** The drag payload type, so a drop of anything else (a file, text) is ignored. */
 const TAB_DRAG_TYPE = "text/x-egret-tab";
@@ -50,6 +51,10 @@ interface TabStripProps {
   onSelect: (key: string) => void;
   onRename: (key: string, name: string) => void;
   onDelete: (key: string) => void;
+  /** Names of the pivots and charts that read tab `key` and go with it (S3 §5); the dialog asks "Also delete …?". */
+  dependents?: (key: string) => readonly string[];
+  /** More the delete dialog says about tab `key` (the dashboards its charts are on). */
+  deleteExtra?: (key: string) => React.ReactNode;
   onDuplicate: (key: string) => void;
   /** Moves the tab to this position among all tabs. */
   onMove: (key: string, toIndex: number) => void;
@@ -113,6 +118,8 @@ export function TabStrip({
   onSelect,
   onRename,
   onDelete,
+  dependents,
+  deleteExtra,
   onDuplicate,
   onMove,
   onNewSheetTab,
@@ -136,6 +143,7 @@ export function TabStrip({
   const [dragging, setDragging] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<{ key: string; x: number; y: number } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const going = deleting === null ? [] : (dependents?.(deleting) ?? []);
   const strip = useRef<HTMLDivElement | null>(null);
   // The tab that gets focus back once its rename field or menu has gone.
   const refocus = useRef<string | null>(null);
@@ -370,7 +378,13 @@ export function TabStrip({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete the tab “{deletingTab?.name}”?</AlertDialogTitle>
-            <AlertDialogDescription>The tab leaves this workbook. Undo brings it back until you leave the screen.</AlertDialogDescription>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2">
+                <p>The tab leaves this workbook. Undo brings it back until you leave the screen.</p>
+                {going.length > 0 && <p className="font-medium text-foreground">{alsoDeleteText(going)}</p>}
+                {deleting !== null && deleteExtra?.(deleting)}
+              </div>
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -380,7 +394,7 @@ export function TabStrip({
                 setDeleting(null);
               }}
             >
-              Delete tab
+              {going.length > 0 ? `Delete ${going.length + 1} tabs` : "Delete tab"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
