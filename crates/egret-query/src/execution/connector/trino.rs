@@ -1871,6 +1871,84 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
+    /// QA S3 on B7: the non-stream `execute` path. A `nextUri` that would move the
+    /// authority is neither followed nor DELETEd: `run_statement` stops the query with
+    /// `DELETE /v1/query/{id}` on our own base, as the query user, and fails without
+    /// repeating the URI.
+    #[tokio::test]
+    async fn execute_refuses_a_next_uri_that_moves_the_authority_and_kills_by_id() {
+        use axum::{
+            extract::{Path, State},
+            http::{HeaderMap, StatusCode, Uri},
+            routing::{delete, post},
+            Json, Router,
+        };
+        type Seen = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+        const ID: &str = "20261224_000000_00000_rfse0";
+        for bad in ["@evil.host/x", "//evil.host/x"] {
+            let seen: Seen = Default::default();
+            let app = Router::new()
+                .route(
+                    "/v1/statement",
+                    post(move |State(s): State<Seen>| async move {
+                        s.lock().unwrap().push("POST".into());
+                        Json(serde_json::json!({
+                            "id": ID,
+                            "columns": [{ "name": "x", "type": "bigint" }],
+                            "data": [[1]],
+                            "nextUri": bad,
+                        }))
+                    }),
+                )
+                .route(
+                    "/v1/query/{id}",
+                    delete(
+                        |State(s): State<Seen>, Path(id): Path<String>, h: HeaderMap| async move {
+                            let user = h.get("X-Trino-User").unwrap().to_str().unwrap().to_string();
+                            s.lock().unwrap().push(format!("KILL {id} as {user}"));
+                            StatusCode::NO_CONTENT
+                        },
+                    ),
+                )
+                .fallback(|State(s): State<Seen>, uri: Uri| async move {
+                    s.lock().unwrap().push(format!("OTHER {uri}"));
+                    StatusCode::NOT_FOUND
+                })
+                .with_state(seen.clone());
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            let srv = tokio::spawn(async move { axum::serve(l, app).await });
+            let c = TrinoConnector::new(&ConnSpec {
+                engine: Engine::Trino,
+                host: "127.0.0.1".into(),
+                port: port as i32,
+                options: ConnOptions {
+                    impersonate: Some(true),
+                    ..ConnOptions::default()
+                },
+                secret: None,
+                session_user: Some("alice".into()),
+                bearer_token: None,
+            });
+            let limits = Limits {
+                max_rows: 10,
+                timeout: std::time::Duration::from_secs(10),
+            };
+            let err = c
+                .execute("SELECT 1", &limits, CancellationToken::new())
+                .await
+                .expect_err(&format!("{bad}: execute must fail"));
+            srv.abort();
+            let shown = format!("{err} {err:?}");
+            assert!(!shown.contains("evil"), "{bad}: redacted: {shown}");
+            assert_eq!(
+                *seen.lock().unwrap(),
+                vec!["POST".to_string(), format!("KILL {ID} as alice")],
+                "{bad}: killed by id on our base, the refused URI never followed or DELETEd"
+            );
+        }
+    }
+
     // --- offline request shape (fix round 1, Minor 2) ---
     //
     // With `EGRET_TEST_TRINO_URL` unset, every test in
