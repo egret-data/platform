@@ -59,10 +59,11 @@ pub fn plan_tab(
         .filter(|c| !is_orderable(&c.ty))
         .map(|c| c.name.clone())
         .collect();
-    let sort = calc.expand_sort(&tab.sort)?;
+    // Stale sort keys and filters are skipped (S4 spec §4.7); `open` lists them.
+    let sort = calc.compile_sort(&tab.sort)?.value;
     let names = calc.sortable_names(&sort);
     let keys = index::sort_keys(&sort, declared_key, &[], &names, &unorderable)?;
-    let mut filters = filters::compile_with_calc(&tab.filters, &columns, &calc.calc_types())?;
+    let mut filters = filters::compile_with_calc(&tab.filters, &columns, &calc.calc_types())?.value;
     let mut params = calc.params.clone();
     params.append(&mut filters.params);
     filters.params = params;
@@ -359,33 +360,45 @@ mod tests {
     }
 
     #[test]
-    fn plan_rejects_unknown_sort_and_filter_columns() {
-        let bad_sort = sheet_tab(
+    fn plan_skips_unknown_sort_and_filter_columns() {
+        // S4 spec §4.7: a dropped column is skipped, never a 400; `open` lists it.
+        let stale = sheet_tab(
             vec![SortSpec {
                 column: "nope".into(),
                 dir: SortDir::Asc,
             }],
-            Vec::new(),
-        );
-        assert_eq!(
-            plan_tab(&bad_sort, &CalcPlan::bare("t", &cols()), &cols(), &[])
-                .unwrap_err()
-                .field,
-            "sort[0].column"
-        );
-        let bad_filter = sheet_tab(
-            Vec::new(),
             vec![FilterSpec {
                 column: "nope".into(),
                 op: FilterOp::IsNull,
                 values: None,
             }],
         );
+        let plan = plan_tab(&stale, &CalcPlan::bare("t", &cols()), &cols(), &[]).unwrap();
+        assert!(plan.resolved.filters.is_empty());
+        let keys: Vec<&str> = plan
+            .resolved
+            .keys
+            .iter()
+            .map(|k| k.column.as_str())
+            .collect();
+        assert_eq!(keys, vec!["amount", "name"]);
+    }
+
+    #[test]
+    fn plan_still_rejects_an_unorderable_sort_column() {
+        let geo = vec![col("amount", "decimal(12, 2)"), col("g", "geometry")];
+        let bad = sheet_tab(
+            vec![SortSpec {
+                column: "g".into(),
+                dir: SortDir::Asc,
+            }],
+            Vec::new(),
+        );
         assert_eq!(
-            plan_tab(&bad_filter, &CalcPlan::bare("t", &cols()), &cols(), &[])
+            plan_tab(&bad, &CalcPlan::bare("t", &geo), &geo, &[])
                 .unwrap_err()
                 .field,
-            "filters[0].column"
+            "sort[0].column"
         );
     }
 

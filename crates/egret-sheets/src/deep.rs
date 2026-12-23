@@ -394,8 +394,9 @@ impl WindowService {
             .iter()
             .map(|c| (c.name.clone(), window::column_type(&c.ty)))
             .collect();
+        // Stale filters and sort keys are skipped (S4 spec §4.7); `open` lists them.
         let mut clause: FilterClause =
-            filters::compile_with_calc(&call.tab.filters, &types, &call.calc.calc_types())?;
+            filters::compile_with_calc(&call.tab.filters, &types, &call.calc.calc_types())?.value;
         // The relation is the `FROM` of every statement: its placeholders come first.
         let mut params = call.calc.params.clone();
         params.append(&mut clause.params);
@@ -409,7 +410,7 @@ impl WindowService {
             .filter(|c| !window::is_orderable(&c.ty))
             .map(|c| c.name.clone())
             .collect();
-        let sort = call.calc.expand_sort(&call.tab.sort)?;
+        let sort = call.calc.compile_sort(&call.tab.sort)?.value;
         let names = call.calc.sortable_names(&sort);
         sort_keys(&sort, &[], &[], &names, &unorderable)?;
         let declared: Vec<String> = self

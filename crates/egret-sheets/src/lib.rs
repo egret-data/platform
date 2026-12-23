@@ -41,6 +41,7 @@ pub mod session;
 pub mod settings;
 pub mod sheet;
 pub mod source;
+pub mod stale;
 pub mod store;
 pub mod summary;
 pub mod tab;
