@@ -23,6 +23,7 @@ pub mod doc;
 pub mod dto;
 pub mod edge;
 pub mod filters;
+pub mod import;
 pub mod index;
 pub mod lift_engine;
 pub mod mask;
