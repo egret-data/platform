@@ -399,3 +399,51 @@ it("does not request data for a chart card with no chart_id", async () => {
   const [, requestCards] = dataMock.mock.calls[0];
   expect(requestCards.map((c: { chart_id: string }) => c.chart_id)).toEqual(["c1"]);
 });
+
+function sheetChartCard(options: Record<string, unknown>, over: CardFixture = {}): CardFixture {
+  return {
+    card_id: "s1", card_type: "sheet_chart", ordinal: 0, tab_id: null, options,
+    chart_id: null, title: typeof options.title === "string" ? options.title : "", viz_type: "", params: null,
+    param_mappings: {}, dataset: { columns: [], metrics: [] }, ...over,
+  };
+}
+
+it("draws a bordered placeholder with the card's title for a Sheets chart card, never workbook or tab names", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [], tabs: [],
+    cards: [sheetChartCard({ title: "Revenue by region", workbook_id: "w1", workbook_name: "Sales plan", tab_name: "Q4 forecast", sheet_chart_id: "sc1" })],
+  });
+  const { container } = renderPrint();
+  const note = await screen.findByText("Sheets charts are not included in exports yet");
+  const box = note.closest("[data-print-sheet-chart]");
+  expect(box).not.toBeNull();
+  expect(box).toHaveClass("border");
+  expect(screen.getByRole("heading", { name: "Revenue by region" })).toBeInTheDocument();
+  expect(container.textContent).not.toContain("Sales plan");
+  expect(container.textContent).not.toContain("Q4 forecast");
+  expect(dataMock).not.toHaveBeenCalled();
+  await waitFor(() => expect(window.__EGRET_PRINT_READY__).toBe(true));
+});
+
+it("draws the Sheets placeholder without a heading when the card has no title, and never falls back to names", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [], tabs: [],
+    cards: [sheetChartCard({ workbook_id: "w1", workbook_name: "Sales plan", tab_name: "Q4 forecast" })],
+  });
+  const { container } = renderPrint();
+  expect(await screen.findByText("Sheets charts are not included in exports yet")).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
+  expect(container.textContent).not.toContain("Sales plan");
+  expect(container.textContent).not.toContain("Q4 forecast");
+});
+
+it("still draws nothing for an unknown card type", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [], tabs: [],
+    cards: [sheetChartCard({ title: "Mystery" }, { card_type: "future_widget" })],
+  });
+  const { container } = renderPrint();
+  await waitFor(() => expect(window.__EGRET_PRINT_READY__).toBe(true));
+  expect(container.textContent).not.toContain("Mystery");
+  expect(screen.queryByText("Sheets charts are not included in exports yet")).toBeNull();
+});
