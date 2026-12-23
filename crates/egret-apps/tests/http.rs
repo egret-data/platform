@@ -602,7 +602,7 @@ async fn draft_put_without_if_match_is_428_and_a_malformed_one_is_400() {
     let id = fx.create_app("a").await;
     let r = fx.put_draft(&id, &fx.editor, None, "x").await;
     assert_eq!(r.status, StatusCode::PRECONDITION_REQUIRED, "{}", r.body);
-    for bad in ["*", "\"abc\"", "W/\"1\""] {
+    for bad in ["*", "\"abc\"", "W/\"abc\"", "W/", "W/1x"] {
         let r = fx.put_draft(&id, &fx.editor, Some(bad), "x").await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}: {}", r.body);
     }
@@ -628,6 +628,24 @@ async fn draft_put_is_compare_and_swap_on_the_revision() {
     assert_eq!(r.body["revision"], json!(3));
     let d = fx.get(&fx.path(&format!("/{id}/draft")), &fx.editor).await;
     assert_eq!(d.body, json!({ "source": "three", "revision": 3 }));
+}
+
+#[tokio::test]
+async fn a_weak_if_match_from_a_gzipping_proxy_is_read_as_the_revision() {
+    // nginx gzip turns `ETag: "1"` into `W/"1"`, and the browser sends that back verbatim.
+    let fx = Fixture::new().await;
+    let id = fx.create_app("a").await;
+    let r = fx.put_draft(&id, &fx.editor, Some("W/\"1\""), "two").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body, json!({ "revision": 2 }));
+    // A weak tag of an old revision is stale like a strong one.
+    let r = fx
+        .put_draft(&id, &fx.editor, Some("W/\"1\""), "stale")
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["current_revision"], json!(2));
+    let d = fx.get(&fx.path(&format!("/{id}/draft")), &fx.editor).await;
+    assert_eq!(d.body, json!({ "source": "two", "revision": 2 }));
 }
 
 // 9

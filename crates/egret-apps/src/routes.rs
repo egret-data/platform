@@ -581,13 +581,16 @@ pub(crate) fn etag(revision: i64) -> HeaderValue {
     HeaderValue::from_str(&format!("\"{revision}\"")).expect("digits and quotes are a valid header")
 }
 
-/// `If-Match`: a quoted or bare integer revision. Absent → 428; anything else → 400.
+/// `If-Match`: a quoted, bare or weak (`W/"n"`) integer revision. Absent → 428; anything else → 400.
 pub(crate) fn if_match(headers: &HeaderMap) -> AppsResult<i64> {
     let raw = headers
         .get(IF_MATCH)
         .ok_or_else(|| domain(AppsHttpError::PreconditionRequired))?;
     let bad = || Error::InvalidInput("If-Match must be a draft revision, e.g. \"3\"".into());
     let s = raw.to_str().map_err(|_| bad())?.trim();
+    // A gzipping proxy (nginx) weakens our `"n"` to `W/"n"` and the browser echoes it back. The
+    // tag is the revision number, so the weak comparison is the same comparison.
+    let s = s.strip_prefix("W/").unwrap_or(s);
     let s = s
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
@@ -1091,7 +1094,7 @@ async fn draft_get(
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "App id"),
-        ("If-Match" = String, Header, description = "The revision the edit is based on, quoted or bare"),
+        ("If-Match" = String, Header, description = "The revision the edit is based on, quoted, bare or weak (W/\"n\")"),
     ),
     request_body = AppSaveDraft,
     responses(
@@ -1471,3 +1474,27 @@ async fn version_restore(
     tags((name = "apps", description = "Per-workspace data apps: CRUD, folders, trash, bookmarks, revisioned drafts, publish, versions")),
 )]
 pub struct AppsApi;
+
+#[cfg(test)]
+mod if_match_tests {
+    use super::*;
+
+    fn parse(v: &str) -> AppsResult<i64> {
+        let mut h = HeaderMap::new();
+        h.insert("if-match", HeaderValue::from_str(v).unwrap());
+        if_match(&h)
+    }
+
+    #[test]
+    fn reads_a_strong_a_bare_and_a_weak_revision_tag() {
+        assert_eq!(parse("\"7\"").ok(), Some(7));
+        assert_eq!(parse("7").ok(), Some(7));
+        assert_eq!(parse("W/\"7\"").ok(), Some(7));
+        assert_eq!(parse(" W/\"7\" ").ok(), Some(7));
+        assert!(parse("W/\"x\"").is_err());
+        assert!(parse("W/").is_err());
+        assert!(parse("W/W/\"7\"").is_err());
+        assert!(parse("w/\"7\"").is_err());
+        assert!(parse("*").is_err());
+    }
+}
