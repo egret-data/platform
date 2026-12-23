@@ -134,8 +134,9 @@ fn save_error(i: usize, e: SheetChartError) -> BiApiError {
 /// (so it can use the 0305 index), so a tile stored as sent would be missed there.
 ///
 /// `restoring` is a revert: its tiles were checked when that revision was saved, so a workbook
-/// trashed or a tab deleted since (`Gone`, `NotFound`) does not stop the revert; the tile is
-/// stored and renders the fixed "gone" answer. Every other refusal, `Forbidden` above all, still
+/// trashed, a tab deleted or a chart tab turned into another kind since (`Gone`, `NotFound`,
+/// `NotAChart`) does not stop the revert; the tile is stored and renders the answer a live tile in
+/// that state renders. Every other refusal, `Forbidden` above all, still
 /// applies to the reverting editor exactly as it does to a live save.
 pub(crate) async fn validate_cards(
     port: &SheetPort,
@@ -166,7 +167,11 @@ pub(crate) async fn validate_cards(
         }
         match port.require()?.check(ctx, wb, &tab).await {
             Ok(()) => {}
-            Err(SheetChartError::Gone { .. } | SheetChartError::NotFound) if restoring => {}
+            Err(
+                SheetChartError::Gone { .. }
+                | SheetChartError::NotFound
+                | SheetChartError::NotAChart,
+            ) if restoring => {}
             Err(e) => return Err(save_error(i, e)),
         }
     }

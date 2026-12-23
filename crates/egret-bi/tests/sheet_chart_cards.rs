@@ -991,6 +991,38 @@ async fn a_revert_restores_a_tile_whose_tab_was_deleted_since() {
     );
 }
 
+/// #1316: a tab that changed kind since (a chart tab turned into a pivot) is handled as a tab
+/// deleted since: the revert is stored, the tile is no longer a chart, and nothing else stops.
+#[tokio::test]
+async fn a_revert_restores_a_tile_whose_tab_changed_kind_since() {
+    let f = fx().await;
+    let wb = Uuid::new_v4();
+    let rev = f.revision_with_tile_then_removed(wb, "revenue").await;
+    let snap: Value = sqlx::query_scalar(
+        "SELECT snapshot FROM analytics.dashboard_revisions WHERE id = $1::uuid",
+    )
+    .bind(&rev)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    // "pivot" stands for the chart tab that is a pivot now.
+    let patched = snap.to_string().replace("\"revenue\"", "\"pivot\"");
+    sqlx::query(
+        "UPDATE analytics.dashboard_revisions SET snapshot = $2::jsonb WHERE id = $1::uuid",
+    )
+    .bind(&rev)
+    .bind(patched)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let (s, v) = f.revert(&rev).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        f.stored_tiles().await,
+        vec![json!({ "workbook_id": wb.to_string(), "tab_key": "pivot" })]
+    );
+}
+
 #[tokio::test]
 async fn a_revert_still_refuses_a_tile_the_reverting_editor_cannot_read() {
     let f = fx().await;
