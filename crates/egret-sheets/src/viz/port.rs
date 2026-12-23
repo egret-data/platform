@@ -83,7 +83,7 @@ fn map_run_error(e: ApiError<SheetsHttpError>) -> SheetChartError {
                 "Too many charts are calculating at once. Try again in a moment.".into(),
             )
         }
-        ApiError::Domain(SheetsHttpError::VizTooHeavy) => SheetChartError::TooHeavy,
+        ApiError::Domain(SheetsHttpError::VizTooHeavy(_)) => SheetChartError::TooHeavy,
         ApiError::Domain(SheetsHttpError::VizTimeout) => SheetChartError::Engine(
             "This chart took more than 60 seconds. Add a filter or remove a field.".into(),
         ),

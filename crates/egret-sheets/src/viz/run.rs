@@ -16,7 +16,8 @@
 //!   they are the pinned snapshot's, held in the key by the pins; without one the table is read
 //!   live, as the answer already was for [`super::cache::TTL`].
 //! * **the viewer's mask flags** (`masked` warning, `masked_fields`) → re-read from the database
-//!   for the probed column names on every hit; any change misses.
+//!   on every hit, the source's for its probed column names and each lookup table's for its
+//!   own (a calculated column that reads a masked lookup column is masked); any change misses.
 //! * **calculated columns and lookups** → the source tab (with its formulas) is in the key, and
 //!   so are the lookups each resolved for the viewer now. Without a session a formula reads the
 //!   clock and the lookups' current snapshots, which only the engine knows: such a run never
@@ -51,7 +52,7 @@ use crate::routes_workbook::{
 use crate::session::SessionClaims;
 use crate::sheet::cache::CacheKey;
 use crate::store;
-use crate::viz::cache::{CachedViz, RunEntry, RunIndex, VizCache, VizKey};
+use crate::viz::cache::{CachedViz, LookupFlags, RunEntry, RunIndex, VizCache, VizKey};
 use crate::viz::plan::{plan, VizInput};
 use crate::viz::range::{aggregate, check_range, range_table};
 use crate::viz::{parse_metric, Labels, MetricRef, SheetViz, VizError, PIVOT_TYPE};
@@ -409,7 +410,7 @@ pub(crate) async fn run_loaded(
             .await?
             .viz_max_rows,
     );
-    let request_key = request_key(RequestInput {
+    let request = request_key(RequestInput {
         st,
         ctx,
         doc: &doc,
@@ -423,17 +424,18 @@ pub(crate) async fn run_loaded(
         max_calc_columns,
     })
     .await;
-    if let Some(rk) = &request_key {
+    if let Some((rk, resolved)) = &request {
         if let Some(entry) = vs.index.get(rk) {
-            // The probe's mask flags, re-read now: a mask that changed is not served.
-            let masked = crate::mask::flags(&st.db.pool, ctx, &src, &entry.columns).await;
-            if masked == entry.masked {
+            // The probe's mask flags, the source's and each lookup table's, re-read now: a mask
+            // that changed is not served.
+            if flags_unchanged(st, ctx, &src, resolved, &entry).await {
                 if let Some(hit) = vs.cache.get(&entry.key) {
                     return Ok(response(&hit, as_of));
                 }
             }
         }
     }
+    let request_key = request.map(|(rk, _)| rk);
 
     let engine_columns = describe(st, ctx, &src, &pins).await?;
     let names: Vec<String> = engine_columns.iter().map(|c| c.name.clone()).collect();
@@ -454,6 +456,14 @@ pub(crate) async fn run_loaded(
         max_calc_columns,
     );
     let columns = calc.open_columns(&source_tab, &masked, &lookups);
+    let lookup_flags: Vec<LookupFlags> = lookups
+        .iter()
+        .map(|l| LookupFlags {
+            name: l.name.clone(),
+            columns: l.columns.iter().map(|c| c.name.clone()).collect(),
+            masked: l.masked.clone(),
+        })
+        .collect();
     let labels = Labels::new(noun, &source_tab.name, &columns).with_titles(
         source_tab.columns.iter().filter_map(|c| {
             c.label
@@ -477,9 +487,17 @@ pub(crate) async fn run_loaded(
         workspace: ctx.workspace_id.0,
         database: src.database_id,
         pins: hex::encode(Sha256::digest(format!("{pins:?}").as_bytes())),
-        // The viewer's mask flags feed the `masked` warning and `masked_fields`, not the SQL:
-        // they are part of the answer, so of its key.
-        fingerprint: format!("{}|masked:{masked:?}", vp.fingerprint),
+        // The viewer's mask flags (the source's, and each lookup table's through the
+        // calculated columns that read it) feed the `masked` warning and `masked_fields`, not
+        // the SQL: they are part of the answer, so of its key.
+        fingerprint: format!(
+            "{}|masked:{masked:?}|lookups:{:?}",
+            vp.fingerprint,
+            lookup_flags
+                .iter()
+                .map(|l| (&l.name, &l.masked))
+                .collect::<Vec<_>>()
+        ),
     };
     let index = |key: &VizKey| {
         if let Some(rk) = request_key.clone() {
@@ -489,6 +507,7 @@ pub(crate) async fn run_loaded(
                     key: key.clone(),
                     columns: names.clone(),
                     masked: masked.clone(),
+                    lookups: lookup_flags.clone(),
                 },
             );
         }
@@ -514,7 +533,7 @@ pub(crate) async fn run_loaded(
     )
     .await
     .map_err(|_| domain(SheetsHttpError::VizTimeout))?
-    .map_err(|e: Error| viz_engine_error(e, &src))?;
+    .map_err(|e: Error| viz_engine_error(e, &src, noun))?;
 
     let result_columns: Vec<VizColumn> = ran
         .columns
@@ -587,13 +606,18 @@ pub(crate) async fn run_loaded(
 }
 
 /// An engine failure of a viz run: a resource refusal is `422 viz_too_heavy` with its fixed
-/// sentence (the engine's words go to the log only); anything else as every Sheets read.
-fn viz_engine_error(e: Error, src: &source::ResolvedSource) -> ApiError<SheetsHttpError> {
+/// sentence for the tab's `noun` (the engine's words go to the log only); anything else as
+/// every Sheets read.
+fn viz_engine_error(
+    e: Error,
+    src: &source::ResolvedSource,
+    noun: &'static str,
+) -> ApiError<SheetsHttpError> {
     if egret_query_api::ExecFailure::kind_of(&e)
         == Some(egret_query_api::ExecFailureKind::ResourceExhausted)
     {
         tracing::info!(error = %e, "sheets viz refused by an engine resource limit");
-        return domain(SheetsHttpError::VizTooHeavy);
+        return domain(SheetsHttpError::VizTooHeavy(noun));
     }
     scrubbed_engine_error(e, src)
 }
@@ -613,32 +637,57 @@ struct RequestInput<'a> {
     max_calc_columns: usize,
 }
 
+/// Whether the mask flags a [`RunEntry`] was stored with still hold for the viewer: the source's
+/// for the probed columns, and each lookup table's for its probed columns, read from the
+/// database now. A lookup the entry read that no longer resolves for the viewer is a change
+/// (the request key holds the resolved lookups too, so this is belt and braces).
+async fn flags_unchanged(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &source::ResolvedSource,
+    resolved: &[(String, source::ResolvedSource)],
+    entry: &RunEntry,
+) -> bool {
+    if crate::mask::flags(&st.db.pool, ctx, src, &entry.columns).await != entry.masked {
+        return false;
+    }
+    for l in &entry.lookups {
+        let Some((_, lsrc)) = resolved.iter().find(|(name, _)| name == &l.name) else {
+            return false;
+        };
+        if crate::mask::flags(&st.db.pool, ctx, lsrc, &l.columns).await != l.masked {
+            return false;
+        }
+    }
+    true
+}
+
 /// The key of a re-run in [`RunIndex`]: everything its answer depends on that is known without
-/// the engine (see the module doc). `None` when that is not everything: formulas without a
-/// session (the clock, the lookups' live snapshots), or a viz that does not resolve.
-async fn request_key(i: RequestInput<'_>) -> Option<VizKey> {
+/// the engine (see the module doc), and the lookup tables as they resolve for the viewer now
+/// (by tab name), whose mask flags a hit re-reads. `None` when that is not everything: formulas
+/// without a session (the clock, the lookups' live snapshots), or a viz that does not resolve.
+async fn request_key(
+    i: RequestInput<'_>,
+) -> Option<(VizKey, Vec<(String, source::ResolvedSource)>)> {
     let calculated = !i.source_tab.calculated.is_empty();
     if calculated && i.session_as_of.is_none() {
         return None;
     }
     let (_, eff) = effective_viz(&doc_with_current_viz(i.doc, i.current), i.viz).ok()?;
     // Each lookup as it resolves for the viewer now: a lookup they lost changes the answer.
-    let lookups: Vec<String> = if calculated {
+    let resolved: Vec<(String, source::ResolvedSource)> = if calculated {
         lookup_sources(i.st, i.ctx, i.doc, i.source_tab)
             .await
             .into_iter()
-            .map(|(tab, src)| {
-                format!(
-                    "{}|{}|{}",
-                    tab.key,
-                    src.database_id,
-                    src.from_clause(i.pins)
-                )
-            })
+            .map(|(tab, src)| (tab.name.clone(), src))
             .collect()
     } else {
         Vec::new()
     };
+    let lookups: Vec<String> = resolved
+        .iter()
+        .map(|(name, src)| format!("{name}|{}|{}", src.database_id, src.from_clause(i.pins)))
+        .collect();
     let input = serde_json::json!({
         "source_tab": i.source_tab,
         "viz": serde_json::to_value(&eff).ok()?,
@@ -648,7 +697,7 @@ async fn request_key(i: RequestInput<'_>) -> Option<VizKey> {
         "max_rows": i.max_rows,
         "max_calc_columns": i.max_calc_columns,
     });
-    Some(VizKey {
+    let key = VizKey {
         viewer: i.ctx.principal.user_id.0,
         workspace: i.ctx.workspace_id.0,
         database: i.src.database_id,
@@ -657,7 +706,8 @@ async fn request_key(i: RequestInput<'_>) -> Option<VizKey> {
             "request:{}",
             hex::encode(Sha256::digest(input.to_string().as_bytes()))
         ),
-    })
+    };
+    Some((key, resolved))
 }
 
 /// A chart on a sheet-tab range (spec §6.4, S3-11): the viewer's own model, under the S2 sheet

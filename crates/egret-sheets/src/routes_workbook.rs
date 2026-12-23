@@ -207,8 +207,9 @@ pub enum SheetsHttpError {
     /// 503 `viz_timeout`: the engine took longer than the run timeout.
     VizTimeout,
     /// 422 `viz_too_heavy`: the engine refused the run for a resource limit (memory, CPU,
-    /// scanned bytes, time), e.g. a count distinct over 10M rows on a small node.
-    VizTooHeavy,
+    /// scanned bytes, time), e.g. a count distinct over 10M rows on a small node. Carries the
+    /// tab's noun (`"pivot"` or `"chart"`) for the sentence.
+    VizTooHeavy(&'static str),
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -223,10 +224,13 @@ impl From<ValidationError> for ApiError<SheetsHttpError> {
     }
 }
 
-/// The sentence of `422 viz_too_heavy`. Fixed: the engine's words (operators, sizes, SQL)
-/// never reach a viewer.
-pub(crate) const VIZ_TOO_HEAVY: &str =
-    "This pivot needs more memory than the engine allows. Remove a count distinct or add a filter.";
+/// The sentence of `422 viz_too_heavy` for a pivot or a chart (`noun`). Fixed: the engine's
+/// words (operators, sizes, SQL) never reach a viewer.
+pub(crate) fn viz_too_heavy(noun: &str) -> String {
+    format!(
+        "This {noun} needs more memory than the engine allows. Remove a count distinct or add a filter."
+    )
+}
 
 pub(crate) fn domain(e: SheetsHttpError) -> ApiError<SheetsHttpError> {
     ApiError::Domain(e)
@@ -366,10 +370,10 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
-            Self::VizTooHeavy => (
+            Self::VizTooHeavy(noun) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(ErrorBody {
-                    error: VIZ_TOO_HEAVY.into(),
+                    error: viz_too_heavy(noun),
                     code: Some("viz_too_heavy".into()),
                     details: None,
                 }),
