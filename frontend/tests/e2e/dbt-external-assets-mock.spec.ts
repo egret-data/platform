@@ -148,6 +148,38 @@ test.describe("dbt external assets tab and condition chips on the mock API", () 
     }
   }
 
+  // jsdom has no layout, so the unit test can only see the classes; this measures the boxes.
+  for (const width of [1440, 768, 375] as const) {
+    test(`a long chip stays inside its group and the chip row: ${width}px`, async ({ page }) => {
+      const server = fresh();
+      server.runs.unshift(runWithCondition({ satisfied: ["marts.orders", LONG_NAME], missing: [LONG_NAME.replace("ext.", "ext.b")] }) as never);
+      await mockApi(page, server);
+      await go(page, `runs/${PROJECT}/r-condition`, "light", width, 1000);
+      const status = page.getByTestId("condition-status");
+      await expect(status).toBeVisible();
+      await expect(status.locator("[data-status-tone]")).toHaveCount(3);
+      const overflows = await status.evaluate((row) => {
+        const inside = (inner: DOMRect, outer: DOMRect) =>
+          inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5;
+        const rowBox = row.getBoundingClientRect();
+        const bad: string[] = [];
+        for (const group of Array.from(row.querySelectorAll<HTMLElement>('[role="group"]'))) {
+          const groupBox = group.getBoundingClientRect();
+          if (!inside(groupBox, rowBox)) bad.push(`group ${group.dataset.testid} leaves the row`);
+          for (const chip of Array.from(group.querySelectorAll<HTMLElement>("[data-status-tone]"))) {
+            const box = chip.getBoundingClientRect();
+            if (!inside(box, groupBox)) bad.push(`chip ${chip.title.slice(0, 12)} leaves its group`);
+            if (!inside(box, rowBox)) bad.push(`chip ${chip.title.slice(0, 12)} leaves the row`);
+            if (chip.scrollWidth > chip.clientWidth + 1) bad.push(`chip ${chip.title.slice(0, 12)} overflows itself`);
+          }
+        }
+        return bad;
+      });
+      expect(overflows).toEqual([]);
+      expect(await noHScroll(page)).toBe(true);
+    });
+  }
+
   test("an older server without condition_status shows no chips", async ({ page }) => {
     const server = fresh();
     server.runs.unshift(runWithCondition(undefined, "r-no-condition") as never);
