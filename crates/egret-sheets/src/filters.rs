@@ -103,6 +103,19 @@ fn compile_one(
         )
     };
     match filter.op {
+        FilterOp::IsBlank => {
+            if !values.is_empty() {
+                return Err(wrong_count());
+            }
+            match target {
+                // Rank 0 is a value; blanks (2) and errors (1) are the pivot's `(blank)` group.
+                Target::Calc(id) => Ok((
+                    format!("{} <> 0", quote_ident(&crate::calc::rank_alias(id))),
+                    Vec::new(),
+                )),
+                Target::Source(_) => Ok((format!("{column} IS NULL"), Vec::new())),
+            }
+        }
         FilterOp::IsNull | FilterOp::NotNull => {
             if !values.is_empty() {
                 return Err(wrong_count());
@@ -256,6 +269,19 @@ mod tests {
             op,
             values: values.map(|v| v.iter().map(|s| s.to_string()).collect()),
         }
+    }
+
+    #[test]
+    fn is_blank_is_null_for_a_source_and_not_a_value_for_a_calculated_column() {
+        let cols = columns(&[("s", ColumnType::S)]);
+        let calc = columns(&[("c", ColumnType::S)]);
+        let f = |column: &str| [spec(column, FilterOp::IsBlank, None)];
+        assert_eq!(compile(&f("s"), &cols).unwrap().sql, "\"s\" IS NULL");
+        // Rank 0 is a value; 1 (error) and 2 (blank) are both the pivot's blank group.
+        let clause = compile_with_calc(&f("c"), &cols, &calc).unwrap();
+        assert_eq!(clause.sql, "\"c__s\" <> 0");
+        let with_value = [spec("s", FilterOp::IsBlank, Some(&["x"]))];
+        assert!(compile(&with_value, &cols).is_err());
     }
 
     #[test]

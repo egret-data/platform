@@ -48,6 +48,8 @@ struct FakeEngine {
     /// Viewers whose describe is refused (`Error::Forbidden`).
     forbid_describe: Mutex<Vec<Uuid>>,
     delay: Mutex<Duration>,
+    /// How long a describe takes (a slow metadata round trip).
+    describe_delay: Mutex<Duration>,
     snap: AtomicI64,
 }
 
@@ -86,6 +88,7 @@ impl FakeEngine {
             ]),
             forbid_describe: Mutex::new(Vec::new()),
             delay: Mutex::new(Duration::ZERO),
+            describe_delay: Mutex::new(Duration::ZERO),
             snap: AtomicI64::new(7),
         }
     }
@@ -126,6 +129,10 @@ impl QueryExecPort for FakeEngine {
         });
         if self.forbid_describe.lock().unwrap().contains(&principal.0) {
             return Err(Error::Forbidden);
+        }
+        let delay = *self.describe_delay.lock().unwrap();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
         }
         Ok(self.describe_cols.lock().unwrap().clone())
     }
@@ -200,6 +207,7 @@ struct Fixture {
     b: Uuid,
     b_tok: String,
     noread_tok: String,
+    limited_tok: String,
     other_slug: String,
     other_tok: String,
     engine: Arc<FakeEngine>,
@@ -266,6 +274,38 @@ async fn no_sheet_role(db: &Db) -> String {
     name
 }
 
+/// A workspace role holding only `sheet:read`: can open a workbook, cannot read datasets.
+async fn sheet_only_role(db: &Db) -> String {
+    let name = format!("sheet_only_{}", Uuid::new_v4().simple());
+    let role: Uuid = sqlx::query_scalar(
+        "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 't') RETURNING id",
+    )
+    .bind(&name)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert role");
+    sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, 'sheet:read')")
+        .bind(role)
+        .execute(&db.pool)
+        .await
+        .expect("grant sheet:read");
+    name
+}
+
+/// A table dataset the viewer needs `dataset:read` on.
+async fn seed_dataset(db: &Db, ws: Uuid, database: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO analytics.datasets (workspace_id, database_id, name, catalog, schema_name, table_name) \
+         VALUES ($1, $2, $3, 'iceberg', 'sales', 'orders') RETURNING id",
+    )
+    .bind(ws)
+    .bind(database)
+    .bind(format!("ds_{}", Uuid::new_v4().simple()))
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert dataset")
+}
+
 async fn token_for(sessions: &SessionService, uid: Uuid) -> String {
     sessions
         .create(egret_core::ids::UserId(uid), "test", "127.0.0.1")
@@ -298,6 +338,7 @@ async fn fixture_with(viz: VizService) -> Fixture {
     let b = seed_user(&db).await;
     let noread = seed_user(&db).await;
     let stranger = seed_user(&db).await;
+    let limited = seed_user(&db).await;
     let (ws, slug) = seed_workspace(&db, owner).await;
     let (ws2, other_slug) = seed_workspace(&db, stranger).await;
     add_member(&db, ws, owner, "ws_editor").await;
@@ -305,6 +346,8 @@ async fn fixture_with(viz: VizService) -> Fixture {
     add_member(&db, ws, b, "ws_viewer").await;
     let role = no_sheet_role(&db).await;
     add_member(&db, ws, noread, &role).await;
+    let limited_role = sheet_only_role(&db).await;
+    add_member(&db, ws, limited, &limited_role).await;
     add_member(&db, ws2, stranger, "ws_editor").await;
     let database = insert_engine_database(&db, ws, "trino").await;
     let starrocks = insert_engine_database(&db, ws, "starrocks").await;
@@ -340,6 +383,7 @@ async fn fixture_with(viz: VizService) -> Fixture {
         a_tok: token_for(&sessions, a).await,
         b_tok: token_for(&sessions, b).await,
         noread_tok: token_for(&sessions, noread).await,
+        limited_tok: token_for(&sessions, limited).await,
         other_tok: token_for(&sessions, stranger).await,
         app: sheets_app(st),
         db,
@@ -459,6 +503,47 @@ impl Fixture {
             .expect("write viz tabs");
         }
         id
+    }
+
+    /// `standard()`, but the data tab reads a dataset: the viewer's `dataset:read` decides.
+    async fn dataset_workbook(&self) -> Uuid {
+        let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+            .bind(&self.slug)
+            .fetch_one(&self.db.pool)
+            .await
+            .expect("workspace");
+        let ds = seed_dataset(&self.db, ws, self.database).await;
+        let mut data = self.data_tab("t1", "Orders", self.database, json!([]), json!([]));
+        data["source"] = json!({ "type": "dataset", "dataset_id": ds });
+        self.workbook(
+            vec![data],
+            vec![
+                Self::viz_tab("t2", "Revenue by name", "pivot", pivot_viz()),
+                Self::viz_tab(
+                    "t3",
+                    "Revenue chart",
+                    "chart",
+                    viz_json(
+                        json!({ "pivot": "t2" }),
+                        "bar",
+                        spec(json!(["sum:amount"]), json!(["name"])),
+                        json!([]),
+                    ),
+                ),
+                Self::viz_tab(
+                    "t4",
+                    "Direct chart",
+                    "chart",
+                    viz_json(
+                        json!({ "tab": "t1" }),
+                        "bar",
+                        spec(json!(["sum:amount"]), json!(["name"])),
+                        json!([]),
+                    ),
+                ),
+            ],
+        )
+        .await
     }
 
     /// The usual workbook: data tab `t1` (Orders), pivot `t2`, chart on the pivot `t3`, chart on
@@ -659,6 +744,37 @@ async fn a_source_the_viewer_cannot_read_is_source_forbidden() {
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(v["code"], "source_forbidden");
     assert!(f.engine.viz_calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_viewer_who_reads_the_workbook_but_not_its_source_gets_source_forbidden() {
+    let f = fixture().await;
+    let wb = f.dataset_workbook().await;
+    f.engine.clear();
+    // Opening a pivot, a chart on the pivot and a chart on the data tab all read the source.
+    for tab in ["t2", "t3", "t4"] {
+        let (s, v) = f
+            .req(
+                "POST",
+                &f.slug,
+                &format!("/{wb}/tabs/{tab}/open"),
+                &f.limited_tok,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "open {tab}: {v}");
+        assert_eq!(v["code"], "source_forbidden", "open {tab}: {v}");
+    }
+    // …and so does a run, with or without a session.
+    for tab in ["t2", "t3", "t4"] {
+        let (s, v) = f.run_saved(wb, tab, &f.limited_tok, "").await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "run {tab}: {v}");
+        assert_eq!(v["code"], "source_forbidden", "run {tab}: {v}");
+    }
+    assert!(f.engine.all().is_empty(), "{:?}", f.engine.all());
+    // A viewer with the dataset right still gets the pivot.
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, "").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
 }
 
 #[tokio::test]
@@ -880,6 +996,70 @@ async fn a_chart_whose_pivot_source_was_deleted_is_viz_source_missing() {
     let (s, v) = f.run_saved(wb, "t3", &f.a_tok, &sess).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(v["code"], "viz_source_missing");
+    assert_eq!(v["error"], "The data tab this chart uses was deleted.");
+}
+
+/// `open`, `run` and `drill` say the same thing about a deleted source: 400 `viz_source_missing`
+/// with the fixed sentence (never `invalid_input`).
+#[tokio::test]
+async fn open_run_and_drill_agree_on_a_deleted_source() {
+    let f = fixture().await;
+    let gone_pivot = Fixture::viz_tab(
+        "t3",
+        "C",
+        "chart",
+        viz_json(
+            json!({ "pivot": "t9" }),
+            "bar",
+            spec(json!(["sum:amount"]), json!(["name"])),
+            json!([]),
+        ),
+    );
+    let gone_tab = Fixture::viz_tab(
+        "t2",
+        "P",
+        "pivot",
+        viz_json(
+            json!({ "tab": "t9" }),
+            "pivot_table",
+            spec(json!(["sum:amount"]), json!(["name"])),
+            json!([]),
+        ),
+    );
+    let wb = f
+        .workbook(
+            vec![f.data_tab("t1", "Orders", f.database, json!([]), json!([]))],
+            vec![gone_pivot, gone_tab],
+        )
+        .await;
+    for tab in ["t2", "t3"] {
+        let (s, v) = f
+            .req(
+                "POST",
+                &f.slug,
+                &format!("/{wb}/tabs/{tab}/open"),
+                &f.a_tok,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "open {tab}: {v}");
+        assert_eq!(v["code"], "viz_source_missing", "open {tab}: {v}");
+        assert_eq!(v["error"], "The data tab this chart uses was deleted.");
+    }
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, "").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "run: {v}");
+    assert_eq!(v["code"], "viz_source_missing", "run: {v}");
+    let (s, v) = f
+        .req(
+            "POST",
+            &f.slug,
+            &format!("/{wb}/tabs/t2/viz/drill"),
+            &f.a_tok,
+            Some(json!({ "session": "", "cell": {} })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "drill: {v}");
+    assert_eq!(v["code"], "viz_source_missing", "drill: {v}");
     assert_eq!(v["error"], "The data tab this chart uses was deleted.");
 }
 
@@ -1109,6 +1289,33 @@ async fn the_fifth_concurrent_run_of_one_viewer_is_429() {
 }
 
 #[tokio::test]
+async fn describe_runs_under_the_same_four_slots_as_the_query() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    // A slow describe, an instant query: only a limiter that covers the describe can refuse.
+    *f.engine.describe_delay.lock().unwrap() = Duration::from_millis(600);
+    let out =
+        futures_util::future::join_all((0..5).map(|_| f.run_saved(wb, "t2", &f.a_tok, &sess)))
+            .await;
+    let ok = out.iter().filter(|(s, _)| *s == StatusCode::OK).count();
+    assert_eq!(
+        ok,
+        4,
+        "{:?}",
+        out.iter().map(|(s, _)| *s).collect::<Vec<_>>()
+    );
+    let limited = out
+        .iter()
+        .find(|(s, _)| *s == StatusCode::TOO_MANY_REQUESTS)
+        .expect("one 429");
+    assert_eq!(limited.1["code"], "too_many_runs");
+    let describes = f.engine.all().iter().filter(|c| c.describe).count();
+    assert_eq!(describes, 4, "the refused run must not describe");
+}
+
+#[tokio::test]
 async fn an_engine_that_takes_too_long_is_503_viz_timeout() {
     let f = fixture_with(VizService::default().with_timeout(Duration::from_millis(150))).await;
     let wb = f.standard().await;
@@ -1138,5 +1345,191 @@ async fn engine_text_never_reaches_the_body() {
     assert!(
         !text.contains("secret_col") && !text.contains("10.1.2.3") && !text.contains("Line 1"),
         "{text}"
+    );
+}
+
+// ── masked columns (spec §6.2: `masked_fields`, warning `masked`) ───────────
+
+/// A Ranger-backed catalog `sales.orders` with a mask on `email` that applies to everyone but
+/// user `b` (exempt); both users get a username. Returns the catalog name.
+async fn mask_email_for_a_not_b(f: &Fixture) -> String {
+    let pool = &f.db.pool;
+    let t = Uuid::new_v4().simple().to_string()[..12].to_string();
+    let policy = egret_policy::PolicyStore::new(f.db.clone());
+    egret_policy::seed_starrocks(&policy).await.expect("seed");
+    let service = policy
+        .create_service(&format!("sr_vm_{t}"), "starrocks", &json!({}))
+        .await
+        .expect("service");
+    let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+        .bind(&f.slug)
+        .fetch_one(pool)
+        .await
+        .expect("workspace");
+    let sc: Uuid = sqlx::query_scalar(
+        "INSERT INTO storage.storage_connections (name, region, bucket, access_key) \
+         VALUES ($1, 'us-east-1', 'egret-vm-test', 'AKIATEST') RETURNING id",
+    )
+    .bind(format!("vm-sc-{t}"))
+    .fetch_one(pool)
+    .await
+    .expect("storage connection");
+    let wh: Uuid = sqlx::query_scalar(
+        "INSERT INTO catalog.warehouses (name, workspace_id, storage_conn_id) \
+         VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(format!("vm_wh_{t}"))
+    .bind(ws)
+    .bind(sc)
+    .fetch_one(pool)
+    .await
+    .expect("warehouse");
+    let engine: Uuid = sqlx::query_scalar(
+        "INSERT INTO engine_mgmt.engines (name, type, namespace, spec, authz_service_id) \
+         VALUES ($1, 'starrocks', 'egret', \
+                 '{\"starrocksConfig\":{\"feImage\":\"ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2\"}}'::jsonb, $2) \
+         RETURNING id",
+    )
+    .bind(format!("vm-eng-{t}"))
+    .bind(service.id)
+    .fetch_one(pool)
+    .await
+    .expect("engine");
+    let catalog = format!("vm_cat_{t}");
+    let catalog_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO registry.catalogs (name, kind, config, warehouse_id) \
+         VALUES ($1, 'iceberg', jsonb_build_object('metastore', \
+                 jsonb_build_object('type', 'egret', 'warehouse_id', $2::uuid::text)), $2) \
+         RETURNING id",
+    )
+    .bind(&catalog)
+    .bind(wh)
+    .fetch_one(pool)
+    .await
+    .expect("catalog");
+    sqlx::query(
+        "INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) VALUES ($1, $2)",
+    )
+    .bind(engine)
+    .bind(catalog_id)
+    .execute(pool)
+    .await
+    .expect("attach");
+    let (a_name, b_name) = (format!("vma_{t}"), format!("vmb_{t}"));
+    for (id, name) in [(f.a, &a_name), (f.b, &b_name)] {
+        sqlx::query("UPDATE users SET username = $2 WHERE id = $1")
+            .bind(id)
+            .bind(name)
+            .execute(pool)
+            .await
+            .expect("username");
+    }
+    // The masked column is a delegated connection's: the viewer's flag is only known there.
+    sqlx::query("UPDATE query.databases SET delegated = true WHERE id = $1")
+        .bind(f.database)
+        .execute(pool)
+        .await
+        .expect("delegated");
+
+    let admin = seed_user(&f.db).await;
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type) \
+         SELECT 'user', $1, id, 'platform' FROM roles \
+          WHERE scope = 'platform' AND name = 'platform_admin'",
+    )
+    .bind(admin)
+    .execute(pool)
+    .await
+    .expect("platform_admin");
+    let sessions = SessionService::new(
+        f.db.clone(),
+        chrono::Duration::hours(24),
+        chrono::Duration::minutes(60),
+    );
+    let token = token_for(&sessions, admin).await;
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        CedarPdp::build(f.db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("pdp"),
+    );
+    let app = egret_perm_compile::perm_router().with_state(egret_perm_compile::PermState {
+        opa_cache: None,
+        perm: egret_perm::PermStore::new(pool.clone()),
+        policy,
+        sessions,
+        pdp,
+    });
+    let body = json!({
+        "name": format!("mask-email-{t}"),
+        "kind": { "type": "mask", "mask_type": "MASK_HASH", "value_expr": null },
+        "selector": { "type": "path", "catalog_id": catalog_id,
+                      "schema": "sales", "table": "orders", "column": "email" },
+        "exempt": { "include": [{ "kind": "user", "ref": b_name }], "exclude": [] }
+    });
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/perm/rules")
+                .header("Cookie", format!("egret_session={token}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    catalog
+}
+
+#[tokio::test]
+async fn a_masked_column_in_the_viz_is_reported_as_masked_fields_and_a_warning() {
+    let f = fixture().await;
+    let catalog = mask_email_for_a_not_b(&f).await;
+    *f.engine.describe_cols.lock().unwrap() =
+        vec![col("amount", "decimal(12, 2)"), col("email", "varchar")];
+    f.engine.answer_for(
+        f.a,
+        Answer::Rows(table(
+            vec![col("email", "varchar"), col("sum:amount", "decimal(38,2)")],
+            vec![vec![json!("x"), json!("1.00")]],
+        )),
+    );
+    let tab = json!({ "key": "t1", "name": "Orders", "kind": "data",
+        "source": f.source(f.database, &catalog), "calculated": [], "columns": [], "order": [],
+        "frozen": { "columns": 0 }, "sort": [], "filters": [] });
+    let viz = viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["sum:amount"]), json!(["email"])),
+        json!([]),
+    );
+    let wb = f
+        .workbook(vec![tab], vec![Fixture::viz_tab("t2", "P", "pivot", viz)])
+        .await;
+    // `a` reads email masked.
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["masked_fields"], json!(["email"]), "{v}");
+    let masked: Vec<&Value> = v["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "masked")
+        .collect();
+    assert_eq!(masked.len(), 1, "{v}");
+    // `b` is exempt: nothing is masked for them, so neither field nor warning.
+    let sess = f.session(wb, "t1", &f.b_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.b_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["masked_fields"], json!([]), "{v}");
+    assert!(
+        v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["code"] != "masked"),
+        "{v}"
     );
 }
