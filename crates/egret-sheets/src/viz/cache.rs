@@ -186,8 +186,12 @@ pub struct LookupFlags {
 pub struct RunIndex {
     cap: usize,
     ttl: Duration,
+    now: Clock,
     inner: Mutex<RunIndexInner>,
 }
+
+/// Where [`RunIndex`] reads the time; tests swap in a clock they move by hand.
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 #[derive(Default)]
 struct RunIndexInner {
@@ -210,10 +214,12 @@ impl RunIndexInner {
     }
 
     /// The oldest live entry's age, dropping stale tags in front of it.
-    fn oldest_age(&mut self) -> Option<Duration> {
+    fn oldest_age(&mut self, now: Instant) -> Option<Duration> {
         while let Some((k, g)) = self.order.front() {
             match self.map.get(k) {
-                Some((_, at, live)) if live == g => return Some(at.elapsed()),
+                Some((_, at, live)) if live == g => {
+                    return Some(now.saturating_duration_since(*at))
+                }
                 _ => {
                     self.order.pop_front();
                 }
@@ -242,6 +248,7 @@ impl RunIndex {
         Self {
             cap,
             ttl: TTL,
+            now: Arc::new(Instant::now),
             inner: Mutex::default(),
         }
     }
@@ -252,10 +259,17 @@ impl RunIndex {
         self
     }
 
+    #[cfg(test)]
+    fn with_clock(mut self, now: Clock) -> Self {
+        self.now = now;
+        self
+    }
+
     pub fn get(&self, key: &VizKey) -> Option<RunEntry> {
+        let now = (self.now)();
         let mut g = self.inner.lock().unwrap();
         match g.map.get(key) {
-            Some((e, at, _)) if at.elapsed() < self.ttl => Some(e.clone()),
+            Some((e, at, _)) if now.saturating_duration_since(*at) < self.ttl => Some(e.clone()),
             Some(_) => {
                 g.map.remove(key);
                 g.compact_if_needed();
@@ -266,10 +280,11 @@ impl RunIndex {
     }
 
     pub fn put(&self, key: VizKey, entry: RunEntry) {
+        let now = (self.now)();
         let mut g = self.inner.lock().unwrap();
         if g.map.len() >= self.cap && !g.map.contains_key(&key) {
             // Expired entries are the oldest ones, so they sit at the front: drop them first.
-            while g.oldest_age().is_some_and(|age| age >= self.ttl) {
+            while g.oldest_age(now).is_some_and(|age| age >= self.ttl) {
                 g.pop_oldest();
             }
             while g.map.len() >= self.cap {
@@ -281,7 +296,7 @@ impl RunIndex {
         g.generation += 1;
         let generation = g.generation;
         g.order.push_back((key.clone(), generation));
-        g.map.insert(key, (entry, Instant::now(), generation));
+        g.map.insert(key, (entry, now, generation));
         g.compact_if_needed();
     }
 
@@ -432,13 +447,15 @@ mod tests {
     #[test]
     fn run_index_a_refreshed_key_does_not_shield_expired_ones_behind_it() {
         // `a` is stored first, then refreshed after `b` and `c` expired: its stale first tag must
-        // not stop the expiry sweep, which would leave `c` behind.
-        let ttl = Duration::from_millis(200);
-        let ix = RunIndex::new(3).with_ttl(ttl);
+        // not stop the expiry sweep, which would leave `c` behind. A test clock, so no sleep.
+        let start = Instant::now();
+        let now = Arc::new(Mutex::new(start));
+        let clock = now.clone();
+        let ix = RunIndex::new(3).with_clock(Arc::new(move || *clock.lock().unwrap()));
         ix.put(key(1, "a"), entry("a"));
         ix.put(key(1, "b"), entry("b"));
         ix.put(key(1, "c"), entry("c"));
-        std::thread::sleep(ttl + Duration::from_millis(100));
+        *now.lock().unwrap() = start + TTL;
         ix.put(key(1, "a"), entry("a2"));
         ix.put(key(1, "d"), entry("d"));
         assert_eq!(ix.len(), 2, "b and c expired and both go");
