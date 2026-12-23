@@ -437,8 +437,15 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
   // The row count follows the window replies; the status bar and Go to row read it.
   const rowCount = useSyncExternalStore(
-    useCallback(notify => source.subscribe(() => notify()), [source]),
+    useCallback(notify => {
+      const stops = [source.subscribe(() => notify()), source.subscribeTotal(notify)];
+      return () => stops.forEach(stop => stop());
+    }, [source]),
     () => source.rowCount(),
+  );
+  const countUnavailable = useSyncExternalStore(
+    useCallback(notify => source.subscribeTotal(notify), [source]),
+    () => source.countState() === "unavailable",
   );
   // Selection, jumps and edge errors belong to the session they were made in, like a load error.
   const [picked, setPicked] = useState<{ source: ServerWindowSource; selection: GridSelection } | null>(null);
@@ -918,7 +925,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                   onCopy={onCopy}
                 />
               </div>
-              <StatusBar selection={sheetSelection} rowCount={rowCount} summarize={summarize} onGoToRow={() => setGoToOpen(true)} />
+              <StatusBar selection={sheetSelection} rowCount={rowCount} countUnavailable={countUnavailable} summarize={summarize} onGoToRow={() => setGoToOpen(true)} />
               <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
             </>
           )}

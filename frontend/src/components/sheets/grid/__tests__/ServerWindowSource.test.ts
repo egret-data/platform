@@ -28,13 +28,77 @@ describe("ServerWindowSource: columns and totals", () => {
     expect(source.peek(20, 0)).toBeUndefined();
   });
 
-  it("leaves the row count unknown while the server is still counting", async () => {
+  it("asks the count route once after the open, with the session, and takes its total", async () => {
     const server = new FakeSheetsServer();
     server.total = null;
+    server.trueTotal = 1000;
     const source = newSource(server);
-    await source.ensure(0, 10);
-    expect(source.rowCount()).toBeNull();
+    await source.ensure(0, 50);
     expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
+    await vi.waitFor(() => expect(source.rowCount()).toBe(1000));
+    expect(server.counts).toEqual([{ session: server.sessions[0] }]);
+    expect(source.countState()).toBe("done");
+  });
+
+  it("draws the first window while the count is unknown: the grid sees a provisional row count, never 0", async () => {
+    const server = new FakeSheetsServer();
+    server.total = null;
+    server.trueTotal = 1000;
+    server.countReplyDelay = () => new Promise(() => {});
+    const source = newSource(server);
+    expect(source.rowEstimate()).toBeGreaterThan(0);
+    await source.ensure(0, 500);
+    expect(source.rowCount()).toBeNull();
+    expect(source.countState()).toBe("pending");
+    expect(source.rowEstimate()).toBeGreaterThan(500);
+  });
+
+  it("a window that ends short before the count arrives is the whole table", async () => {
+    const server = new FakeSheetsServer();
+    server.total = null;
+    server.trueTotal = 3;
+    server.countReplyDelay = () => new Promise(() => {});
+    const source = newSource(server);
+    await source.ensure(0, 50);
+    expect(source.rowCount()).toBe(3);
+    expect(source.rowEstimate()).toBe(3);
+  });
+
+  it("a failed count leaves the grid usable and says the count is unavailable", async () => {
+    const server = new FakeSheetsServer();
+    server.total = null;
+    server.trueTotal = 1000;
+    server.onCount = () => ({ status: 500, body: { error: "boom", code: "internal" } });
+    const source = newSource(server);
+    await source.ensure(0, 50);
+    await vi.waitFor(() => expect(source.countState()).toBe("unavailable"));
+    expect(source.rowCount()).toBeNull();
+    expect(source.rowEstimate()).toBeGreaterThan(50);
+    await source.ensure(50, 50);
+    expect(source.peek(60, 0)).toEqual(server.cellAt(60, 0));
+  });
+
+  it("a count that never answers gives up after its timeout", async () => {
+    const server = new FakeSheetsServer();
+    server.total = null;
+    server.trueTotal = 1000;
+    server.countReplyDelay = () => new Promise(() => {});
+    const source = newSource(server, { countTimeoutMs: 20 });
+    await source.ensure(0, 50);
+    await vi.waitFor(() => expect(source.countState()).toBe("unavailable"));
+    expect(source.rowCount()).toBeNull();
+  });
+
+  it("tells its subscribers when the total arrives", async () => {
+    const server = new FakeSheetsServer();
+    server.total = null;
+    server.trueTotal = 1000;
+    const source = newSource(server);
+    const seen = vi.fn();
+    source.subscribeTotal(seen);
+    await source.ensure(0, 50);
+    await vi.waitFor(() => expect(source.rowCount()).toBe(1000));
+    expect(seen).toHaveBeenCalled();
   });
 });
 

@@ -8,7 +8,7 @@ import {
   type Item,
   type Rectangle,
 } from "@glide-grid";
-import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from "react";
 import type { FilterSpec, SortSpec } from "@/api/generated/model";
 import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
@@ -95,6 +95,14 @@ function useSheetTokens(mode: SheetThemeMode) {
   // `mode` and the revision are the cache key: the tokens live in the DOM, not in React.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   return useMemo(() => readSheetTokens(), [mode, revision]);
+}
+
+/** The rows the grid draws: the real total once counted, else the source's provisional estimate (never 0 after open). */
+export function useGridRows(source: CellSource): number {
+  return useSyncExternalStore(
+    useCallback(notify => source.subscribeTotal?.(notify) ?? (() => {}), [source]),
+    () => source.rowCount() ?? source.rowEstimate?.() ?? 0,
+  );
 }
 
 /**
@@ -444,7 +452,8 @@ export function SheetGrid({
     [shown, source],
   );
 
-  const rows = source.rowCount() ?? 0;
+  // The total arrives after the first window on a real stack: size by the provisional count meanwhile (never 0).
+  const rows = useGridRows(source);
 
   const onVisibleRegionChanged = useCallback(
     (range: Rectangle) => {

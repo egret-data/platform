@@ -13,6 +13,8 @@ export const SUMMARY_DEBOUNCE_MS = 150;
 export interface StatusBarProps {
   selection: SheetSelection | null;
   rowCount: number | null;
+  /** The count route failed or timed out: say so instead of counting forever. */
+  countUnavailable?: boolean;
   summarize: (column: string, rows: RowsRange | "all", signal: AbortSignal) => Promise<SummaryResponse>;
   onGoToRow: () => void;
 }
@@ -57,7 +59,7 @@ function Figure({ label, value }: { label: string; value: string }) {
  * The strip under the grid: the row count, Go to row, and the selection's count, sum, average, min and
  * max read on the engine. Sum, average, min and max are decimal strings and are shown as sent.
  */
-export function StatusBar({ selection, rowCount, summarize, onGoToRow }: StatusBarProps) {
+export function StatusBar({ selection, rowCount, countUnavailable = false, summarize, onGoToRow }: StatusBarProps) {
   const plan = useMemo(() => planSummary(selection, rowCount), [selection, rowCount]);
   // The source is part of the key: the same column and rows on another session are another answer.
   // A Retry after a retryable 503 bumps the attempt, which makes the key new and asks again.
@@ -124,7 +126,7 @@ export function StatusBar({ selection, rowCount, summarize, onGoToRow }: StatusB
   return (
     <div data-name="sheet-status-bar" className="flex h-8 items-center gap-3 border-t bg-muted/40 px-3 text-xs">
       <span className="whitespace-nowrap text-muted-foreground tabular-nums">
-        {rowCount === null ? "Counting rows…" : `${rowCount.toLocaleString("en-US")} rows`}
+        {rowCount === null ? (countUnavailable ? "Row count unavailable" : "Counting rows…") : `${rowCount.toLocaleString("en-US")} rows`}
       </span>
       <Button
         type="button"
