@@ -192,6 +192,27 @@ fn drill_on_null_key_uses_is_null() {
     );
 }
 
+/// The pivot projects a calculated dimension's error as NULL, so its `(blank)` group holds the
+/// error rows. `is_null` on a calculated column leaves errors out, so the drill asks for
+/// `is_blank` there (and keeps `is_null` for a source column).
+#[test]
+fn a_blank_calculated_key_drills_with_is_blank_and_a_source_key_with_is_null() {
+    let doc = doc_with(vec![data_tab(), pivot(&["region", "c_net"], json!({}))]);
+    let tab = drill(&doc, json!({ "region": null, "c_net": null })).unwrap();
+    let blank = |column: &str, op| FilterSpec {
+        column: column.into(),
+        op,
+        values: None,
+    };
+    assert_eq!(
+        tab.filters[1..],
+        [
+            blank("region", FilterOp::IsNull),
+            blank("c_net", FilterOp::IsBlank),
+        ]
+    );
+}
+
 #[test]
 fn month_bucket_is_ge_start_and_lt_next_start_and_december_rolls_the_year() {
     let doc = std_doc();

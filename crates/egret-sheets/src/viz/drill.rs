@@ -3,8 +3,8 @@
 //! The server owns bucket boundaries, so the browser does no date math: a date-grouped key becomes
 //! `ge` the bucket start and `lt` the next bucket start (Trino's week is ISO, starting Monday;
 //! quarters start in January, April, July and October). Every other key is `eq`, and a blank key
-//! is `is_null`. Values only ever land in `FilterSpec.values`, which the S1 filter compiler binds
-//! as parameters; nothing here builds SQL, reads data or checks rights (the route does that).
+//! is `is_null` (`is_blank` on a calculated column, whose errors the pivot groups as blank).
+//! Values only ever land in `FilterSpec.values`, which the S1 filter compiler binds as parameters; nothing here builds SQL, reads data or checks rights (the route does that).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -149,9 +149,16 @@ pub fn drill_tab(
         };
         let col = field(dim).expect("checked above");
         if value.is_null() {
+            // The pivot projects a calculated dimension's error as NULL, so its `(blank)` group
+            // holds the error rows too: `is_blank` takes both, `is_null` would drop the errors.
+            let op = if col.calc {
+                FilterOp::IsBlank
+            } else {
+                FilterOp::IsNull
+            };
             filters.push(FilterSpec {
                 column: dim.to_string(),
-                op: FilterOp::IsNull,
+                op,
                 values: None,
             });
             parts.push("(blank)".to_string());

@@ -115043,7 +115043,8 @@
           "is_null",
           "not_null",
           "between",
-          "is_error"
+          "is_error",
+          "is_blank"
         ]
       },
       "SheetFrozen": {
