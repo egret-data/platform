@@ -260,3 +260,40 @@ describe("PivotTable conditional formatting with show values as", () => {
     expect(new Set(raw.filter((c) => c !== "")).size).toBeGreaterThan(1);
   });
 });
+
+describe("PivotTable drill-through by keyboard", () => {
+  it("makes a value cell focusable and opens it on Enter, as double-click does", async () => {
+    const onCellOpen = vi.fn();
+    render(<PivotTable input={grouped} onCellOpen={onCellOpen} />);
+    const cell = screen.getByText("10");
+    cell.focus();
+    expect(cell).toHaveFocus();
+    fireEvent.keyDown(cell, { key: "Enter" });
+    expect(onCellOpen).toHaveBeenCalledTimes(1);
+  });
+  it("leaves cells out of the tab order when there is no drill", () => {
+    render(<PivotTable input={grouped} />);
+    expect(document.querySelectorAll("td[tabindex]")).toHaveLength(0);
+  });
+});
+
+describe("PivotTable names a grouped date by its period", () => {
+  const byMonth: PivotInput = {
+    columns: ["order_date", "revenue", "__grp_0"],
+    rows: [["2026-01-01", 10, 0], ["2026-02-01", 20, 0], [null, 30, 1]],
+    rowDims: ["order_date"], colDims: [], metrics: ["revenue"],
+    showRowTotals: false, showColTotals: true, condense: false, collapsed: new Set<string>(),
+  };
+  it("reads a month bucket as the month, not as its first day", () => {
+    render(<PivotTable input={byMonth} temporalUnits={{ order_date: "month" }} columnTypes={{ order_date: "date" }}
+      columnSettings={{ order_date: { column_title: "Order date" } }} />);
+    expect(screen.getByText("January 2026")).toBeInTheDocument();
+    expect(screen.getByText("February 2026")).toBeInTheDocument();
+    expect(screen.queryByText(/January 1, 2026/)).toBeNull();
+  });
+  it("lets a date format the column sets outrank the period name", () => {
+    render(<PivotTable input={byMonth} temporalUnits={{ order_date: "month" }} columnTypes={{ order_date: "date" }}
+      columnSettings={{ order_date: { column_title: "Order date", date_style: "YYYY/MM/DD" } as never }} />);
+    expect(screen.queryByText("January 2026")).toBeNull();
+  });
+});

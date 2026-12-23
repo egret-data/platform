@@ -98,7 +98,7 @@ function FieldPicker({ remaining, labels, onPick }: {
         )}
         {shown.map((o) => (
           <button key={o} type="button"
-            className="flex min-h-8 flex-col justify-center rounded px-2 py-1 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            className="flex min-h-8 shrink-0 flex-col justify-center rounded px-2 py-1 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             onClick={() => onPick(o)}>
             <span className="block truncate">{displayName(o, labels)}</span>
             {displayName(o, labels) !== o && (

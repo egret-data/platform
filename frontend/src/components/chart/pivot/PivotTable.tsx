@@ -1,5 +1,6 @@
 import { buildPivot, pivotProblem, type PivotInput } from "./engine";
 import { formatValue } from "../format";
+import { namesAPeriod, periodName } from "../temporal-period";
 import { buildConditional } from "../conditional";
 import type { ColumnFormat, Rule } from "../format-types";
 import { pivotCellDrill, type DrillContext } from "../drill";
@@ -93,6 +94,13 @@ export function PivotTable({
   const dimLabel = (dim: string | undefined, raw: string | null | undefined, fallback: string) => {
     if (dim == null || raw == null) return fallback;
     const fmt = columnSettings[dim];
+    // A date grouped by month, quarter … is the period ("January 2026"), not its first day, unless the column sets
+    // a date format of its own: that outranks the period name, as it does on Explore's axes.
+    const unit = temporalUnits[dim];
+    if (namesAPeriod(unit) && !(fmt && (fmt.date_style || fmt.date_separator || fmt.date_abbreviate))) {
+      const name = periodName(unit, raw);
+      return name === "" ? fallback : name;
+    }
     if (!fmt) return fallback;
     const out = formatValue(raw, columnTypes[dim] ?? "varchar", fmt);
     return out === "" ? fallback : out;
@@ -234,6 +242,12 @@ export function PivotTable({
                           )
                         : undefined}
                       onDoubleClick={onCellOpen ? () => onCellOpen(br.rowPath, cl.colPath) : undefined}
+                      // Keyboard path for drill-through: the cell takes focus and Enter opens it, as a double-click does.
+                      tabIndex={onCellOpen ? 0 : undefined}
+                      title={onCellOpen ? "Press Enter to see the rows behind this value" : undefined}
+                      onKeyDown={onCellOpen ? (e) => {
+                        if (e.key === "Enter" && e.target === e.currentTarget) { e.preventDefault(); onCellOpen(br.rowPath, cl.colPath); }
+                      } : undefined}
                     >
                       {text}
                     </td>
