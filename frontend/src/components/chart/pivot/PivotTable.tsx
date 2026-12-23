@@ -71,7 +71,8 @@ export function PivotTable({
     if (t) metricTitles[m] = t;
   }
   const p = buildPivot({ ...input, metricTitles });
-  const condRows = p.bodyRows.filter((br) => br.kind === "leaf").map((br) => br.values);
+  // Conditional formatting reads the raw values, never the shown percent: a rule says `> 1000` about revenue.
+  const condRows = p.bodyRows.filter((br) => br.kind === "leaf").map((br) => br.raw ?? br.values);
   const condColIndex: Record<string, number> = {};
   p.colLeaves.forEach((cl, i) => { if (!(cl.metric in condColIndex)) condColIndex[cl.metric] = i; });
   const cond = buildConditional(condRows, condColIndex, conditionalFormatting, { isPivot: true });
@@ -216,7 +217,7 @@ export function PivotTable({
                   const text = cl.showAs
                     ? formatShare(v, columnSettings[cl.metric])
                     : formatValue(v, metricTypes[cl.metric] ?? "double", columnSettings[cl.metric]);
-                  const bg = cond.bg(v, cl.metric);
+                  const bg = cond.bg(br.raw ? br.raw[vi] : v, cl.metric);
                   return (
                     <td
                       key={vi}

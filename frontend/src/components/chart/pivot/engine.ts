@@ -166,7 +166,10 @@ export interface BodyRow {
   rowPath: (string | null)[];
   kind: "leaf" | "subtotal" | "grand";
   headerCells: RowHeaderCell[]; // only cells that START on this row
-  values: CellValue[];          // raw, aligned to colLeaves
+  values: CellValue[];          // what the cells show, aligned to colLeaves (a share under showAs)
+  /** The cells' own values before any `showAs` share, aligned to colLeaves. Present only when some leaf shows a
+   *  percent; conditional formatting tests these, since a rule is written against the column's numbers. */
+  raw?: CellValue[];
 }
 export interface Pivot {
   rowDimNames: string[];
@@ -424,7 +427,11 @@ export function buildPivot(input: PivotInput): Pivot {
     });
   }
 
-  for (const br of bodyRows) br.headerCells.sort((a, b) => a.depth - b.depth);
+  const anyShare = colLeaves.some((cl) => cl.showAs !== undefined);
+  for (const br of bodyRows) {
+    br.headerCells.sort((a, b) => a.depth - b.depth);
+    if (anyShare) br.raw = colLeaves.map((cl) => ix.cell(br.rowPath, cl.colPath, cl.metric));
+  }
 
   return { rowDimNames: input.rowDims, topHeader, colLeaves, bodyRows };
 }

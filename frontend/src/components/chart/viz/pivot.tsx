@@ -132,6 +132,16 @@ const SHOW_AS_OPTIONS: { value: ShowValuesAs; label: string }[] = [
   { value: "pct_col", label: "% of column total" },
 ];
 
+/** A share of an average, minimum or maximum adds up to nothing (QA S4). Sheets metrics are `agg:column`; an Explore
+ *  saved metric says it in its expression. */
+const NON_ADDITIVE = /^(avg|min|max):/i;
+const NON_ADDITIVE_EXPR = /^\s*(avg|min|max)\s*\(/i;
+export function percentsMeaningful(metric: string, metrics: readonly { metric_name: string; expression?: string }[]): boolean {
+  if (NON_ADDITIVE.test(metric)) return false;
+  const expression = metrics.find((m) => m.metric_name === metric)?.expression ?? "";
+  return !NON_ADDITIVE_EXPR.test(expression);
+}
+
 /** One picker per value field. Explore's pivot and the Sheets pivot tab share this descriptor, so
  * both get it. Going back to Value drops the key rather than storing the default. */
 function ShowValuesAsControl({ config, onChange, metrics }: VizControlProps<PivotConfig>) {
@@ -150,20 +160,32 @@ function ShowValuesAsControl({ config, onChange, metrics }: VizControlProps<Pivo
       <div className="space-y-2 pt-1.5">
         {config.metrics.map((m) => {
           const name = labels[m]?.trim() || m;
+          const current = modes[m] ?? "value";
+          const meaningful = percentsMeaningful(m, metrics);
+          // Value only for avg/min/max; a percent saved before this rule stays visible, marked, so it can be undone.
+          const options = meaningful ? SHOW_AS_OPTIONS : SHOW_AS_OPTIONS.filter((o) => o.value === "value" || o.value === current);
+          const noteId = `show-as-note-${m}`;
           return (
-            <Select key={m} value={modes[m] ?? "value"} onValueChange={(v) => set(m, v as ShowValuesAs)}>
-              <SelectTrigger aria-label={`Show ${name} as`} className="w-full">
-                <span className="flex min-w-0 items-baseline gap-1">
-                  <span className="truncate text-muted-foreground">{name}:</span>
-                  <SelectValue />
-                </span>
-              </SelectTrigger>
-              <SelectContent>
-                {SHOW_AS_OPTIONS.map((o) => (
-                  <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <div key={m} className="space-y-1">
+              <Select value={current} onValueChange={(v) => set(m, v as ShowValuesAs)}>
+                <SelectTrigger aria-label={`Show ${name} as`} aria-describedby={meaningful ? undefined : noteId} className="w-full">
+                  <span className="flex min-w-0 items-baseline gap-1">
+                    <span className="truncate text-muted-foreground">{name}:</span>
+                    <SelectValue />
+                  </span>
+                </SelectTrigger>
+                <SelectContent>
+                  {options.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {!meaningful && o.value !== "value" ? `${o.label} (not meaningful here)` : o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {!meaningful && (
+                <p id={noteId} className="text-xs text-muted-foreground">Percents are not offered for an average, minimum or maximum.</p>
+              )}
+            </div>
           );
         })}
       </div>

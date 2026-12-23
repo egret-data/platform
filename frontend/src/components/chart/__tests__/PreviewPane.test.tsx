@@ -96,6 +96,22 @@ describe("PreviewPane", () => {
     expect(screen.queryByText("region")).not.toBeInTheDocument();
   });
 
+  // F2 gap: the mode map has to cross this prop boundary to the PivotTable, or Explore's setting does nothing.
+  it("hands the pivot's show-values-as map to the table", () => {
+    const pivot = {
+      rowDims: ["region"], colDims: [], metrics: ["rev"], showRowTotals: false, showColTotals: true, condense: true,
+      collapsed: new Set<string>(), sortDims: {}, temporalUnits: {}, showValuesAs: { rev: "pct_total" as const },
+      onToggleCollapse: vi.fn(), onCycleSort: vi.fn(),
+    };
+    const rows = [["EU", 30, 0], ["US", 10, 0], [null, 40, 1]];
+    const columns = [{ name: "region", type: "varchar" }, { name: "rev", type: "double" }, { name: "__grp_0", type: "integer" }];
+    const { rerender } = render(<PreviewPane {...base} viz="pivot_table" finished columns={columns} rows={rows} pivot={pivot} />);
+    expect(screen.getByText("75.0%")).toBeInTheDocument();
+    rerender(<PreviewPane {...base} viz="pivot_table" finished columns={columns} rows={rows} pivot={{ ...pivot, showValuesAs: undefined as never }} />);
+    expect(screen.queryByText("75.0%")).toBeNull();
+    expect(screen.getByText("30")).toBeInTheDocument();
+  });
+
   // THE SEAM THESE EXIST FOR: this component forwarded `onCellDrill` to its table and pivot
   // surfaces but handed ChartRenderer nothing, and ChartRenderer guards every chart type's click
   // handler on `onValueClick &&` — so no ECharts chart had ever been clickable in the chart

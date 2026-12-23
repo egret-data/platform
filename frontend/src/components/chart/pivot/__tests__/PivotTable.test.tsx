@@ -216,3 +216,47 @@ describe("PivotTable show values as", () => {
     expect(cells().filter((r) => r.length > 0)[0]).toEqual(["$0", "$10", "$10"]);
   });
 });
+
+// QA S3 on F2: a rule is written against the numbers the column holds (`> 1000`), so it must be tested on the raw
+// value even while the cell shows a percent; testing the fraction (0.25) never matched.
+describe("PivotTable conditional formatting with show values as", () => {
+  const big: PivotInput = {
+    ...input,
+    rows: [
+      ["EU", "SMB", 2000, 0, 0], ["EU", "ENT", 500, 0, 0], ["EU", null, 2500, 0, 1],
+      ["US", "SMB", 400, 0, 0], ["US", null, 400, 0, 1],
+      [null, "SMB", 2400, 1, 0], [null, "ENT", 500, 1, 0], [null, null, 2900, 1, 1],
+    ],
+  };
+  const rule = { columns: ["revenue"], type: "single" as const, operator: ">" as const, value: "1000", color: "#ef4444" };
+  const cell = (text: string) => screen.getAllByText(text).find((el) => el.tagName === "TD")!;
+
+  it("tests the rule on the raw value and keeps showing the percent", () => {
+    render(<PivotTable input={{ ...big, showValuesAs: { revenue: "pct_total" } }} metricTypes={{ revenue: "double" }}
+      conditionalFormatting={[rule]} />);
+    // EU/SMB = 2000 of 2900 → 69.0%, coloured; EU/ENT = 500 → 17.2%, not coloured.
+    expect(cell("69.0%").style.backgroundColor).not.toBe("");
+    expect(cell("17.2%").style.backgroundColor).toBe("");
+    expect(screen.queryByText("2,000")).toBeNull();
+  });
+
+  it("colours the same cells as with raw values shown", () => {
+    const { unmount } = render(<PivotTable input={big} metricTypes={{ revenue: "double" }} conditionalFormatting={[rule]} />);
+    const raw = Array.from(document.querySelectorAll("td")).map((td) => td.style.backgroundColor !== "");
+    unmount();
+    render(<PivotTable input={{ ...big, showValuesAs: { revenue: "pct_row" } }} metricTypes={{ revenue: "double" }} conditionalFormatting={[rule]} />);
+    const pct = Array.from(document.querySelectorAll("td")).map((td) => td.style.backgroundColor !== "");
+    expect(pct).toEqual(raw);
+    expect(pct.some(Boolean)).toBe(true);
+  });
+  it("spreads a colour range over the raw values, so each cell keeps its raw colour", () => {
+    const range = { columns: ["revenue"], type: "range" as const, colors: ["#ffffff", "#ef4444"], min_type: "all" as const, max_type: "all" as const };
+    const colours = () => Array.from(document.querySelectorAll("td")).map((td) => td.style.backgroundColor);
+    const { unmount } = render(<PivotTable input={big} metricTypes={{ revenue: "double" }} conditionalFormatting={[range]} />);
+    const raw = colours();
+    unmount();
+    render(<PivotTable input={{ ...big, showValuesAs: { revenue: "pct_row" } }} metricTypes={{ revenue: "double" }} conditionalFormatting={[range]} />);
+    expect(colours()).toEqual(raw);
+    expect(new Set(raw.filter((c) => c !== "")).size).toBeGreaterThan(1);
+  });
+});
