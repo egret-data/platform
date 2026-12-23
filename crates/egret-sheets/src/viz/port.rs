@@ -183,7 +183,12 @@ impl SheetChartPort for SheetsChartPort {
             session: String::new(),
             draft: None,
         };
-        let ran = super::run::run_loaded(&self.st, ctx, wb, tab_key, req, limits.max_calc_columns)
+        // Tiles of one dashboard run at once: they wait for the viewer's run slots.
+        let ran = super::run::SLOT_WAIT
+            .scope(
+                super::run::TILE_SLOT_WAIT,
+                super::run::run_loaded(&self.st, ctx, wb, tab_key, req, limits.max_calc_columns),
+            )
             .await
             .map_err(map_run_error)?;
         // Spec §7.3: who opened which chart through which dashboard; no values.

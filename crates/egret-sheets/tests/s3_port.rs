@@ -800,6 +800,25 @@ async fn a_viewer_without_read_on_the_workbook_gets_no_names_or_params() {
 }
 
 #[tokio::test]
+async fn six_tiles_of_one_viewer_wait_for_a_run_slot_instead_of_failing() {
+    // A dashboard shows many tiles at once; past the 4 run slots they queue (spec §6.2's limit
+    // still holds: never more than 4 at the engine for one viewer).
+    let f = fixture().await;
+    let wb = f.standard().await;
+    *f.engine.delay.lock().unwrap() = Duration::from_millis(300);
+    let started = std::time::Instant::now();
+    let tiles = (0..6).map(|i| f.tile(wb, if i % 2 == 0 { "t3" } else { "t4" }, &f.a_tok));
+    let out = futures_util::future::join_all(tiles).await;
+    for (s, v) in &out {
+        assert_eq!(*s, StatusCode::OK, "{v}");
+    }
+    assert!(
+        started.elapsed() >= Duration::from_millis(600),
+        "the fifth and sixth waited for a slot"
+    );
+}
+
+#[tokio::test]
 async fn a_source_the_viewer_cannot_read_is_forbidden_not_a_blank_tile() {
     let f = fixture().await;
     let wb = f.standard().await;

@@ -42,6 +42,15 @@ pub const MAX_CONCURRENT_RUNS: usize = 4;
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 /// `sheets.viz_max_rows` default and ceiling (spec §7.4).
 pub const DEFAULT_MAX_ROWS: i64 = 10_000;
+/// How long a dashboard tile waits for one of the viewer's run slots: a dashboard runs its
+/// tiles at once, so past the 4 slots they queue instead of failing.
+pub const TILE_SLOT_WAIT: Duration = Duration::from_secs(30);
+
+tokio::task_local! {
+    /// How long a run in this task waits for a slot; unset (the Sheets routes) is no wait,
+    /// the 429 of spec §6.2. The dashboard port sets [`TILE_SLOT_WAIT`].
+    pub(crate) static SLOT_WAIT: Duration;
+}
 
 /// Cache, per-viewer run limit and timeout of the viz routes. Lives in `SheetService`.
 #[derive(Clone)]
@@ -50,6 +59,7 @@ pub struct VizService {
     pub timeout: Duration,
     pub max_concurrent: usize,
     running: Arc<Mutex<HashMap<Uuid, usize>>>,
+    freed: Arc<tokio::sync::Notify>,
 }
 
 impl Default for VizService {
@@ -61,6 +71,7 @@ impl Default for VizService {
 /// One of a viewer's run slots; released on drop (also when the request is cancelled).
 pub struct RunSlot {
     running: Arc<Mutex<HashMap<Uuid, usize>>>,
+    freed: Arc<tokio::sync::Notify>,
     viewer: Uuid,
 }
 
@@ -73,6 +84,8 @@ impl Drop for RunSlot {
                 g.remove(&self.viewer);
             }
         }
+        drop(g);
+        self.freed.notify_waiters();
     }
 }
 
@@ -83,6 +96,7 @@ impl VizService {
             timeout: RUN_TIMEOUT,
             max_concurrent: MAX_CONCURRENT_RUNS,
             running: Arc::default(),
+            freed: Arc::default(),
         }
     }
 
@@ -101,8 +115,26 @@ impl VizService {
         *n += 1;
         Some(RunSlot {
             running: self.running.clone(),
+            freed: self.freed.clone(),
             viewer,
         })
+    }
+
+    /// A slot for `viewer`, waiting up to this task's [`SLOT_WAIT`] for one to free up; `None`
+    /// when none did.
+    pub async fn slot(&self, viewer: Uuid) -> Option<RunSlot> {
+        let wait = SLOT_WAIT.try_with(|d| *d).unwrap_or(Duration::ZERO);
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            // Registered before the check, so a slot freed in between still wakes it.
+            let freed = self.freed.notified();
+            if let Some(slot) = self.try_slot(viewer) {
+                return Some(slot);
+            }
+            if tokio::time::timeout_at(deadline, freed).await.is_err() {
+                return None;
+            }
+        }
     }
 }
 
@@ -369,7 +401,8 @@ pub(crate) async fn run_loaded(
 
     // The engine, as the viewer, in one of their run slots.
     let _slot = vs
-        .try_slot(viewer)
+        .slot(viewer)
+        .await
         .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
     let ran = tokio::time::timeout(
         vs.timeout,
@@ -489,7 +522,8 @@ async fn run_range(
     let _slot = st
         .sheets
         .viz
-        .try_slot(viewer)
+        .slot(viewer)
+        .await
         .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
     // The same key as the S2 cell routes: per workbook revision, viewer and session.
     let key = CacheKey::new(wb.id, wb.rev, viewer, session);
