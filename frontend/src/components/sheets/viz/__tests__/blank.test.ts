@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AnyChartParams } from "@/api/charts";
 import { buildCartesianOption } from "@/components/chart/echarts/options/cartesian";
-import { BLANK_LABEL, NULL_LABEL_WHEN_BLANK_TAKEN, labelBlankDimensions } from "../blank";
+import { BLANK_LABEL, TEXT_LABEL_WHEN_NULL_PRESENT, labelBlankDimensions } from "../blank";
 
 const params = (dimensions: string[]) =>
   ({ version: 2, spec: { dimensions, metrics: ["sum:amount"] }, settings: {} }) as unknown as AnyChartParams;
@@ -44,21 +44,30 @@ describe("labelBlankDimensions", () => {
     expect(labelled).toContain(BLANK_LABEL);
   });
 
-  it("keeps a real NULL and the text (blank) apart: the NULL gets another label (issue #1316)", () => {
+  it("keeps a real NULL and the text (blank) apart: the NULL stays (blank), the text moves aside (issue #1316)", () => {
     const rows = [["EU", "1"], ["(blank)", "2"], [null, "3"]];
     const out = labelBlankDimensions(params(["region"]), COLUMNS, rows);
-    const labels = out.map((r) => r[0]);
-    expect(new Set(labels).size).toBe(3);
-    expect(out[1]).toEqual(["(blank)", "2"]);
-    expect(out[2]![0]).not.toBe("(blank)");
-    expect(out[2]![0]).toBe(NULL_LABEL_WHEN_BLANK_TAKEN);
+    expect(new Set(out.map((r) => r[0])).size).toBe(3);
+    expect(out[2]).toEqual([BLANK_LABEL, "3"]);
+    expect(out[1]).toEqual([TEXT_LABEL_WHEN_NULL_PRESENT, "2"]);
   });
 
-  it("picks a free label even when the text (NULL) is taken too, and decides per column", () => {
-    const cols = [{ name: "region", type: "varchar" }, { name: "owner", type: "varchar" }, { name: "m", type: "double" }];
-    const out = labelBlankDimensions(params(["region", "owner"]), cols, [["(blank)", null, 1], ["(NULL)", null, 2], [null, "x", 3]]);
+  it("leaves the text (blank) alone when the column holds no NULL", () => {
+    const rows = [["EU", "1"], ["(blank)", "2"]];
+    expect(labelBlankDimensions(params(["region"]), COLUMNS, rows)).toBe(rows);
+  });
+
+  it("picks a free label even when (blank) (text) is taken too", () => {
+    const out = labelBlankDimensions(params(["region"]), COLUMNS, [["(blank)", "1"], ["(blank) (text)", "2"], [null, "3"]]);
     expect(new Set(out.map((r) => r[0])).size).toBe(3);
-    expect(out.map((r) => r[1])).toEqual([BLANK_LABEL, BLANK_LABEL, "x"]);
+    expect(out[2]![0]).toBe(BLANK_LABEL);
+  });
+
+  it("decides per column: the text (blank) sits in the SECOND dimension only, the first has none", () => {
+    const cols = [{ name: "region", type: "varchar" }, { name: "owner", type: "varchar" }, { name: "m", type: "double" }];
+    const out = labelBlankDimensions(params(["region", "owner"]), cols, [["EU", "(blank)", 1], ["EU", null, 2], [null, "x", 3]]);
+    expect(out.map((r) => r[0])).toEqual(["EU", "EU", BLANK_LABEL]);
+    expect(out.map((r) => r[1])).toEqual([TEXT_LABEL_WHEN_NULL_PRESENT, BLANK_LABEL, "x"]);
   });
 
   it("the bar builder draws the NULL bar and the (blank) bar as two categories", () => {
@@ -66,5 +75,23 @@ describe("labelBlankDimensions", () => {
     const rows = labelBlankDimensions(params(["region"]), COLUMNS, [["(blank)", "2"], [null, "3"]]);
     const x = (buildCartesianOption(COLUMNS, rows, cfg) as { xAxis: { data: unknown[] } | { data: unknown[] }[] }).xAxis;
     expect((Array.isArray(x) ? x[0]! : x).data).toHaveLength(2);
+  });
+
+  it("keeps the NULL group's key stable when a filter removes the (blank) text rows (series key and colour follow the raw value)", () => {
+    const cols = [{ name: "region", type: "varchar" }, { name: "owner", type: "varchar" }, { name: "sum:amount", type: "double" }];
+    const p = params(["region", "owner"]);
+    const keyOfNull = (rows: unknown[][]) => labelBlankDimensions(p, cols, rows).find((_, n) => rows[n]![1] === null)![1];
+    const before = [["EU", "(blank)", 1], ["EU", null, 2], ["US", "x", 3]];
+    const after = [["EU", null, 2], ["US", "x", 3]]; // a filter dropped the text (blank) rows
+    expect(keyOfNull(before)).toBe(keyOfNull(after));
+    expect(keyOfNull(before)).toBe(BLANK_LABEL);
+    const series = (rows: unknown[][]) => {
+      const cfg = { kind: "bar", xAxis: "region", series: "owner", yMetrics: ["sum:amount"] } as unknown as Parameters<typeof buildCartesianOption>[2];
+      const o = buildCartesianOption(cols, labelBlankDimensions(p, cols, rows), cfg) as { series: { name: string; itemStyle?: { color?: string }; color?: string }[] };
+      return o.series.find((s) => String(s.name).includes("blank") && !String(s.name).includes("text"))!;
+    };
+    const a = series(before), b = series(after);
+    expect(a.name).toBe(b.name);
+    expect(a.itemStyle?.color ?? a.color).toBe(b.itemStyle?.color ?? b.color);
   });
 });

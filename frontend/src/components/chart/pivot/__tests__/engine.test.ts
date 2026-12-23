@@ -65,6 +65,20 @@ describe("indexResult edge cases", () => {
   });
 });
 
+describe("buildPivot NULL group header", () => {
+  it("heads a NULL row group with an empty label and a null raw value (Sheets' (blank) is a chart label only)", () => {
+    const p = buildPivot({
+      columns: ["region", "revenue", "__grp_0"],
+      rows: [["EU", 10, 0], [null, 5, 0], [null, 15, 1]],
+      rowDims: ["region"], colDims: [], metrics: ["revenue"],
+      showRowTotals: true, showColTotals: true, condense: true, collapsed: new Set(),
+    });
+    const heads = p.bodyRows.filter((b) => b.kind === "leaf").map((b) => b.headerCells[0]);
+    expect(heads.map((h) => h.label)).toEqual(["", "EU"]);
+    expect(heads.map((h) => h.raw)).toEqual([null, "EU"]);
+  });
+});
+
 describe("buildPivot single-dim (1 row × 1 col × 1 metric)", () => {
   const p = buildPivot(input);
 
