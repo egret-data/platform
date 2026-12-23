@@ -1087,6 +1087,19 @@ mod route {
             v["error"],
             json!("This pivot uses regoin, which is no longer in Sales. Remove it or pick another field.")
         );
+        let (_, v) = f
+            .drill(
+                wb,
+                "p1",
+                &f.owner_tok,
+                json!({ "session": session, "cell": { "status": "paid" } }),
+            )
+            .await;
+        let sentence = v["error"].as_str().unwrap_or_default();
+        assert!(
+            sentence.ends_with("is not a row or column of this pivot."),
+            "{v}"
+        );
         // A data tab is not a pivot.
         let (s, v) = f
             .drill(

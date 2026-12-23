@@ -157,7 +157,9 @@ fn to_internal(v: &crate::dto::SheetViz) -> SheetsResult<SheetViz> {
         .map_err(|e| ValidationError::new("viz", format!("the viz cannot be read: {e}")).into())
 }
 
-fn viz_http(e: VizError, labels: &Labels) -> ApiError<SheetsHttpError> {
+/// The one mapping of a [`VizError`] to a response, for open, run and drill: its code (spec §6.3),
+/// a fixed sentence and, for `viz_field_missing`, the ids. Never engine text.
+pub(crate) fn viz_http(e: VizError, labels: &Labels) -> ApiError<SheetsHttpError> {
     match e {
         VizError::RangeSource => domain(SheetsHttpError::NotImplemented),
         VizError::FieldMissing(ref ids) => domain(SheetsHttpError::Viz {

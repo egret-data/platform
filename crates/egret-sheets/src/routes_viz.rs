@@ -6,7 +6,6 @@
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Extension, Path, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use egret_core::http::ErrorBody;
@@ -25,7 +24,8 @@ use crate::routes_workbook::{
     SheetsResult,
 };
 use crate::viz::drill::{drill_tab, DrillError, AUDIT_DRILL};
-use crate::viz::VizError;
+use crate::viz::run::viz_http;
+use crate::viz::{Labels, VizError};
 use crate::{audit, calc, settings, source};
 
 #[utoipa::path(
@@ -105,9 +105,9 @@ pub(crate) async fn drill_viz(
     let source_key = match pivot.viz.as_ref().map(|v| &v.source) {
         Some(VizSource::Tab(k)) if pivot.kind == TabKind::Pivot => k.clone(),
         _ if pivot.kind != TabKind::Pivot => {
-            return Ok(drill_error(DrillError::NotAPivot, &[], ""))
+            return Err(drill_http(DrillError::NotAPivot, &[], ""))
         }
-        _ => return Ok(drill_error(DrillError::SourceMissing, &[], "")),
+        _ => return Err(drill_http(DrillError::SourceMissing, &[], "")),
     };
     let Some(source_tab) = wb
         .doc
@@ -115,7 +115,7 @@ pub(crate) async fn drill_viz(
         .iter()
         .find(|t| t.key == source_key && t.kind == TabKind::Data)
     else {
-        return Ok(drill_error(DrillError::SourceMissing, &[], ""));
+        return Err(drill_http(DrillError::SourceMissing, &[], ""));
     };
     // The pivot reads its data tab with that tab's session (S3 §4.2), so the drill checks it
     // against the data tab, and a source, sort or filter edited since the open ends it.
@@ -165,7 +165,7 @@ pub(crate) async fn drill_viz(
     let columns = plan.open_columns(source_tab, &[], &lookups);
     let tab = match drill_tab(&wb.doc, &tab_key, &req.cell, &columns, chrono_tz::UTC) {
         Ok(tab) => tab,
-        Err(e) => return Ok(drill_error(e, &columns, &source_tab.name)),
+        Err(e) => return Err(drill_http(e, &columns, &source_tab.name)),
     };
     // Spec §7.3: the workbook, the tab and how many keys, never a value.
     audit::emit(
@@ -179,19 +179,19 @@ pub(crate) async fn drill_viz(
     Ok(Json(VizDrillResponse { tab }).into_response())
 }
 
-/// `400` with the drill's code and sentence (and `fields` for `viz_field_missing`). B3's run
-/// handler maps `VizError` the same way; the two can share one mapping once both land.
-fn drill_error(e: DrillError, columns: &[ColumnMeta], source_name: &str) -> Response {
-    let details = match &e {
-        DrillError::Viz(VizError::FieldMissing(fields)) => Some(json!({ "fields": fields })),
-        _ => None,
-    };
-    let body = ErrorBody {
-        error: e.message(columns, source_name),
-        code: Some(e.code().to_string()),
-        details,
-    };
-    (StatusCode::BAD_REQUEST, Json(body)).into_response()
+/// A drill failure as a response: the viz errors go through the run's mapping ([`viz_http`]); the
+/// rest are `invalid_input` with the drill's own fixed sentence (labels only, never a cell value).
+fn drill_http(
+    e: DrillError,
+    columns: &[ColumnMeta],
+    source_name: &str,
+) -> egret_core::http::ApiError<SheetsHttpError> {
+    let labels = Labels::new("pivot", source_name, columns);
+    match e {
+        DrillError::Viz(v) => viz_http(v, &labels),
+        DrillError::SourceMissing => viz_http(VizError::SourceMissing, &labels),
+        other => ValidationError::new("cell", other.message(columns, source_name)).into(),
+    }
 }
 
 #[utoipa::path(

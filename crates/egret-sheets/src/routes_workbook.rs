@@ -2406,15 +2406,10 @@ async fn open_viz(
         .ok_or_else(|| ValidationError::new("viz", "this tab has no viz"))?;
     // Spec §6.3: the same `viz_source_missing` and sentence as `viz/run` and `viz/drill`.
     let missing = || {
-        domain(SheetsHttpError::Viz {
-            code: crate::viz::VizError::SourceMissing.code(),
-            message: crate::viz::VizError::SourceMissing.message(&crate::viz::Labels::new(
-                "chart",
-                "",
-                &[],
-            )),
-            fields: Vec::new(),
-        })
+        crate::viz::run::viz_http(
+            crate::viz::VizError::SourceMissing,
+            &crate::viz::Labels::new("chart", "", &[]),
+        )
     };
     let resolved = viz_source_tab(&wb.doc, &viz.source).ok_or_else(missing)?;
     let mut resp = if resolved.kind == TabKind::Sheet {
