@@ -255,6 +255,32 @@ impl Acc {
         format!("{sign}{int}.{frac}").parse().unwrap_or(self.sum)
     }
 
+    /// The exact sum over the count, divided in decimal as a pivot's `avg` is (the engine's
+    /// decimal quotient): three 0.1s average 0.1, not the f64 quotient 0.09999999999999999. The
+    /// quotient is carried to 20 decimals and read as the nearest double. A sum that fell back
+    /// to f64 (see [`Self::add_exact`]) divides in f64.
+    fn average(&self) -> f64 {
+        let count = self.count as f64;
+        if self.inexact {
+            return self.sum / count;
+        }
+        let exact = || -> Option<f64> {
+            let denom = 10u128
+                .checked_pow(self.scale)?
+                .checked_mul(u128::from(self.count))?;
+            let num = self.units.unsigned_abs();
+            let mut rem = num % denom;
+            let mut text = format!("{}{}.", if self.units < 0 { "-" } else { "" }, num / denom);
+            for _ in 0..20 {
+                rem = rem.checked_mul(10)?;
+                text.push(char::from_digit(u32::try_from(rem / denom).ok()?, 10)?);
+                rem %= denom;
+            }
+            text.parse().ok()
+        };
+        exact().unwrap_or(self.sum / count)
+    }
+
     fn add(&mut self, v: &RangeValue) {
         match v {
             RangeValue::Blank | RangeValue::Error => {}
@@ -282,7 +308,7 @@ impl Acc {
                 // SQL semantics: no value in the group → NULL.
                 _ if self.count == 0 => Value::Null,
                 Agg::Sum => number_json(self.total()),
-                Agg::Avg => number_json(self.total() / self.count as f64),
+                Agg::Avg => number_json(self.average()),
                 Agg::Min => self.min.map(number_json).unwrap_or(Value::Null),
                 Agg::Max => self.max.map(number_json).unwrap_or(Value::Null),
             },

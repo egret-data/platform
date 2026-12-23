@@ -605,6 +605,11 @@ impl Fixture {
     /// A workbook with sheet tab `s1` holding `cells` (typed through the cells route) and chart
     /// tab `c1` on the range `A1:B10` of it, written straight into the stored version.
     async fn range_workbook(&self, cells: &[(u32, u32, &str)]) -> Uuid {
+        self.range_workbook_with(cells, json!(["sum:Amount"])).await
+    }
+
+    /// [`Self::range_workbook`] with the chart's metrics.
+    async fn range_workbook_with(&self, cells: &[(u32, u32, &str)], metrics: Value) -> Uuid {
         let tab = json!({ "key": "s1", "name": "Clients", "kind": "sheet", "columns": [],
                           "order": [], "frozen": { "columns": 0 }, "sort": [], "filters": [] });
         let doc = json!({ "schema": 1, "tabs": [tab], "active_tab": "s1" });
@@ -647,7 +652,7 @@ impl Fixture {
             json!({ "source": { "range": { "tab": "s1",
                         "range": { "r0": 0, "c0": 0, "r1": 9, "c1": 1 }, "headers": true } },
                     "viz_type": "bar",
-                    "params": { "version": 2, "spec": spec(json!(["sum:Amount"]), json!(["Client"])),
+                    "params": { "version": 2, "spec": spec(metrics, json!(["Client"])),
                                 "settings": {} },
                     "filters": [] }),
         );
@@ -867,6 +872,38 @@ async fn a_range_chart_tile_needs_read_on_the_workbook() {
         f.engine.all().is_empty(),
         "a range chart never reaches the engine"
     );
+}
+
+/// #1316: a range chart's average is the exact decimal sum over the count, as a pivot's `avg` is
+/// the engine's decimal one: three 0.1s average 0.1, not 0.09999999999999999.
+#[tokio::test]
+async fn a_range_chart_average_of_decimals_is_exact() {
+    let f = fixture().await;
+    let cells = [
+        (0, 0, "Client"),
+        (0, 1, "Amount"),
+        (1, 0, "x"),
+        (1, 1, "0.1"),
+        (2, 0, "x"),
+        (2, 1, "0.1"),
+        (3, 0, "x"),
+        (3, 1, "0.1"),
+        (4, 0, "y"),
+        (4, 1, "1"),
+        (5, 0, "y"),
+        (5, 1, "2"),
+    ];
+    let wb = f
+        .range_workbook_with(&cells, json!(["avg:Amount", "sum:Amount"]))
+        .await;
+    let (s, v) = f.tile(wb, "c1", &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rows"], json!([["x", 0.1, 0.3], ["y", 1.5, 3]]), "{v}");
+    // The chart tab itself, run under the sheet session of its range's tab.
+    let sess = f.session(wb, "s1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "c1", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rows"], json!([["x", 0.1, 0.3], ["y", 1.5, 3]]), "{v}");
 }
 
 #[tokio::test]
