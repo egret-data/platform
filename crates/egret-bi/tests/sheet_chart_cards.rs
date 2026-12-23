@@ -646,6 +646,49 @@ async fn a_tile_whose_workbook_was_trashed_does_not_block_saving_the_rest() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
+#[tokio::test]
+async fn re_pointing_a_tile_to_a_workbook_the_editor_cannot_read_is_refused() {
+    let f = fx().await;
+    let (readable, secret) = (Uuid::new_v4(), Uuid::new_v4());
+    let card = f.seed_tile(readable, "revenue").await;
+    f.port.forbidden.lock().unwrap().insert(secret);
+    f.port.seen.lock().unwrap().clear();
+    // Same card id, another workbook: a new target, so it is checked as the editor.
+    let mut c = tile_card(secret, "revenue");
+    c["id"] = json!(card);
+    let (s, v) = f.put_layout(&f.editor_tok, json!([c])).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v.to_string()
+            .contains("cards[0]: you cannot read this workbook"),
+        "{v}"
+    );
+    assert_eq!(
+        f.port.log(),
+        vec![Seen::Check {
+            user: f.editor,
+            workbook: secret,
+            tab: "revenue".into()
+        }]
+    );
+    // Same card id and workbook, another tab: checked too.
+    let mut c = tile_card(readable, "pivot");
+    c["id"] = json!(card);
+    let (s, v) = f.put_layout(&f.editor_tok, json!([c])).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    // The tile still points where it did.
+    let options: Value =
+        sqlx::query_scalar("SELECT options FROM analytics.dashboard_cards WHERE id = $1")
+            .bind(card)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        options,
+        json!({ "workbook_id": readable, "tab_key": "revenue" })
+    );
+}
+
 // ── view a tile ─────────────────────────────────────────────────────────────
 
 #[tokio::test]
