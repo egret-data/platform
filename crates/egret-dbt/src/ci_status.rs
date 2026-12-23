@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use egret_core::{Error, Result};
 use egret_metastore::Db;
 use sqlx::FromRow;
@@ -286,11 +285,6 @@ impl StatusOutbox {
         .fetch_one(&self.db.pool)
         .await
         .map_err(internal)
-    }
-
-    #[allow(dead_code)]
-    fn _now() -> DateTime<Utc> {
-        Utc::now()
     }
 }
 

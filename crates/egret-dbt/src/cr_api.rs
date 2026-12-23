@@ -5,7 +5,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::StatusCode;
 use egret_core::http::ApiError;
 use egret_core::{Error, WorkspaceContext};
 use egret_dbt_api::*;
@@ -684,9 +683,6 @@ pub fn spawn_cr_reconciler(st: DbtState, every: Duration) {
         }
     });
 }
-
-#[allow(dead_code)]
-fn _status_code_is_used(_: StatusCode) {}
 
 /// A `design_linked` / `design_unlinked` entry on the change request's timeline, inside the
 /// caller's transaction.
