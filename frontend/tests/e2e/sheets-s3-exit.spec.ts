@@ -118,6 +118,25 @@ test.describe("Sheets S3 exits (real stack)", () => {
     }
   });
 
+  test("(1d) the bar chart by region draws every region, the NULL one as a (blank) bar", async ({ browser }) => {
+    // bug J: viz/run returned the NULL region but the bar builder dropped it, so one bar fewer was drawn
+    for (const u of [USERS.b, ADMIN]) {
+      const { ctx, page } = await asUser(browser, u);
+      try {
+        await page.goto(`/explore/${WS}/sheets/${workbookId}`);
+        const run = await openVizTab(page, "Paid by region chart", "tbar");
+        const regions = Object.keys(byDim(run, "region", METRIC));
+        expect(regions, `${u.email}: the seed has a NULL region this viewer can read`).toContain("(blank)");
+        // ECharts writes the chart's description (one entry per drawn bar) on its root as aria-label
+        const drawn = page.getByTestId("chart-preview").locator('[aria-label^="Bar chart"]');
+        await expect(drawn, `${u.email}: one bar per region`).toHaveAttribute("aria-label", new RegExp(`\\. ${regions.length} values:`), { timeout: 30_000 });
+        await expect(drawn, `${u.email}: the NULL region is drawn as (blank)`).toHaveAttribute("aria-label", /[:,] \(blank\) /);
+      } finally {
+        await ctx.close();
+      }
+    }
+  });
+
   test("(1c) more rows arrive: Refresh on the source tab shows the new totals in pivot and chart without a reload", async ({ browser }) => {
     const users = [USERS.a, USERS.b];
     const sessions = await Promise.all(users.map((u) => asUser(browser, u)));
