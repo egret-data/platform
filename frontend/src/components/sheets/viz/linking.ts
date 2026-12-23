@@ -51,9 +51,12 @@ export async function refreshSource(queryClient: QueryClient, ws: string, workbo
   await queryClient.refetchQueries({ queryKey: sourceSessionKey(ws, workbookId, tabKey), exact: true });
 }
 
-/** Refresh of every source the workbook's panes hold (the Reload banner): each active one opens again. */
-export async function refreshAllSources(queryClient: QueryClient, ws: string, workbookId: string): Promise<void> {
-  await queryClient.refetchQueries({ queryKey: ["sheetsVizSource", ws, workbookId] });
+/**
+ * Refresh of the named data tabs (the Reload banner): each opens again, and only those. Every open writes a `sheet.open`
+ * audit, so a Reload re-opens what the open pivot or chart reads, not every source the workbook holds.
+ */
+export async function refreshSources(queryClient: QueryClient, ws: string, workbookId: string, tabKeys: readonly string[]): Promise<void> {
+  await Promise.all([...new Set(tabKeys)].map(key => refreshSource(queryClient, ws, workbookId, key)));
 }
 
 /** A session the data tab's grid just opened becomes the one its pivots and charts use, with no second open. */

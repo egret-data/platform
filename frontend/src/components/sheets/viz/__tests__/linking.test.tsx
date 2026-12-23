@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import type { OpenTabResponse } from "@/api/generated/model";
 import type { SheetTab } from "@/api/generated/model";
-import { alsoDeleteText, dashboardWarnings, pivotCellKeys, refreshSource, seedSource, useSourceSession } from "../linking";
+import { alsoDeleteText, dashboardWarnings, pivotCellKeys, refreshSources, refreshSource, seedSource, useSourceSession } from "../linking";
 
 const h = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@/api/generated/sheets/sheets", async (orig) => ({
@@ -74,6 +74,21 @@ describe("useSourceSession", () => {
     await waitFor(() => expect(t.result.current[0].data?.session).toBe("sess-3"));
     expect(t.result.current[1].data?.session).toBe("sess-3");
     expect(t.result.current[2].data?.session).toBe(other);
+  });
+
+  it("refreshSources opens again only the named data tabs (each open writes a sheet.open audit), not every source the workbook holds", async () => {
+    const { wrapper, client } = setup();
+    const t = renderHook(() => [useSourceSession("wb1", "t1"), useSourceSession("wb1", "t2"), useSourceSession("wb1", "t3")] as const, { wrapper });
+    await waitFor(() => expect(t.result.current.every(x => x.data !== undefined)).toBe(true));
+    expect(h.open).toHaveBeenCalledTimes(3);
+    h.open.mockClear();
+    await act(async () => { await refreshSources(client, "acme", "wb1", ["t2"]); });
+    expect(h.open).toHaveBeenCalledTimes(1);
+    expect(h.open.mock.calls[0]![1]).toBe("wb1");
+    expect(h.open.mock.calls[0]![2]).toBe("t2");
+    h.open.mockClear();
+    await act(async () => { await refreshSources(client, "acme", "wb1", []); });
+    expect(h.open).not.toHaveBeenCalled();
   });
 
   it("seedSource hands a session the data tab's own grid opened to the panes without another open", async () => {

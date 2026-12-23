@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SheetTab, WorkbookDoc } from "@/api/generated/model";
-import { addDrillTab, dependentsOf, removeTabWithDependents } from "../doc/docOps";
+import { addDrillTab, dataTabsOf, dependentsOf, removeTabWithDependents } from "../doc/docOps";
 
 const viz = (source: object): SheetTab["viz"] => ({ source, viz_type: "bar", params: { version: 2, spec: {}, settings: {} }, filters: [] }) as SheetTab["viz"];
 const data = (key: string, name = key): SheetTab => ({ key, name, kind: "data" });
@@ -27,6 +27,11 @@ describe("dependentsOf", () => {
   it("a tab nothing reads has none, and another data tab's pivots are not dependents", () => {
     expect(dependentsOf(doc, "c1")).toEqual([]);
     expect(dependentsOf(doc, "t2").map(t => t.key)).toEqual(["p2"]);
+  });
+  it("reaches a chart on a pivot that sits EARLIER in the strip than its pivot (data → pivot → chart, any order)", () => {
+    const early = docOf([SALES, ON_PIVOT, REGION]);
+    expect(dependentsOf(early, "t1").map(t => t.key)).toEqual(["c2", "p1"]);
+    expect(removeTabWithDependents(docOf([SALES, ON_PIVOT, REGION, OTHER], "c2"), "t1").tabs!.map(t => t.key)).toEqual(["t2"]);
   });
   it("a range chart depends on its sheet tab", () => {
     const sheet: SheetTab = { key: "s1", name: "Plan", kind: "sheet" };
@@ -84,5 +89,18 @@ describe("addDrillTab", () => {
     const long = { ...drilled, name: "Sales – Region North, Mar 2026!" };
     const twice = addDrillTab(addDrillTab(docOf([SALES]), long), long);
     expect([...twice.tabs!.at(-1)!.name].length).toBeLessThanOrEqual(31);
+  });
+});
+
+describe("dataTabsOf", () => {
+  const doc = docOf([SALES, OTHER, REGION, ON_PIVOT, OTHER_PIVOT, REV_CHART]);
+  it("a pivot reads its data tab; a chart on a pivot reads the pivot's data tab; a chart on a tab reads that tab", () => {
+    expect(dataTabsOf(doc, "p1")).toEqual(["t1"]);
+    expect(dataTabsOf(doc, "c2")).toEqual(["t1"]);
+    expect(dataTabsOf(doc, "c1")).toEqual(["t1"]);
+  });
+  it("a tab that is not a pivot or a chart reads nothing, and a missing pivot does not loop", () => {
+    expect(dataTabsOf(doc, "t1")).toEqual([]);
+    expect(dataTabsOf(docOf([SALES, chart("c9", "Orphan", { pivot: "gone" })]), "c9")).toEqual([]);
   });
 });
