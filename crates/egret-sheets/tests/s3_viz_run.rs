@@ -1347,6 +1347,53 @@ async fn a_changed_mask_on_a_lookup_table_is_not_served_from_the_cache() {
     );
 }
 
+/// #1316: a lookup is found by its tab key, not its name. Two data tabs called `Prices`, one of
+/// them on a masked catalog: the hit re-reads each tab's own flags, so a warm re-run is still a hit.
+#[tokio::test]
+async fn two_lookup_tabs_with_one_name_are_each_checked_on_their_own_source() {
+    let f = fixture().await;
+    let catalog = mask_email_for_a_not_b(&f).await;
+    *f.engine.describe_cols.lock().unwrap() = vec![
+        col("amount", "decimal(12, 2)"),
+        col("name", "varchar"),
+        col("email", "varchar"),
+    ];
+    let orders = f.data_tab(
+        "t1",
+        "Orders",
+        f.database,
+        json!([{ "id": "c_tot", "name": "Tot", "formula": "=COUNTIF(Prices[email],\"x\")" }]),
+        json!([]),
+    );
+    let plain = f.data_tab("t5", "Prices", f.database, json!([]), json!([]));
+    let mut masked = f.data_tab("t6", "Prices", f.database, json!([]), json!([]));
+    masked["source"] = f.source(f.database, &catalog);
+    let viz = viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["sum:c_tot"]), json!(["name"])),
+        json!([]),
+    );
+    let wb = f
+        .workbook(
+            vec![orders, plain, masked],
+            vec![Fixture::viz_tab("t2", "P", "pivot", viz)],
+        )
+        .await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, first) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{first}");
+    f.engine.clear();
+    let (s, second) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{second}");
+    assert_eq!(first, second);
+    assert!(
+        f.engine.all().is_empty(),
+        "an unchanged re-run must hit: {:?}",
+        f.engine.all()
+    );
+}
+
 // ── field errors ────────────────────────────────────────────────────────────
 
 #[tokio::test]
