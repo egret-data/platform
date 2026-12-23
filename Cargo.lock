@@ -4185,6 +4185,7 @@ dependencies = [
  "proptest",
  "quick-xml 0.42.0",
  "rand 0.8.7",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -8709,6 +8710,17 @@ dependencies = [
  "spki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rust_xlsxwriter"
+version = "0.107.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa9eb129d2e27b0ae98885cabe9e6389acfd98c31181294552828b0c6907a248"
+dependencies = [
+ "chrono",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]
