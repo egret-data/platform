@@ -23,6 +23,12 @@ describe("labelBlankDimensions", () => {
     expect(out).toEqual([[BLANK_LABEL, BLANK_LABEL, null, null, 1]]);
   });
 
+  it("leaves a NULL in a text column that is not a dimension (a text metric such as min:owner) as NULL", () => {
+    const cols = [{ name: "region", type: "varchar" }, { name: "min:owner", type: "varchar" }, { name: "sum:amount", type: "double" }];
+    const out = labelBlankDimensions(params(["region"]), cols, [[null, null, 1], ["EU", null, 2]]);
+    expect(out).toEqual([[BLANK_LABEL, null, 1], ["EU", null, 2]]);
+  });
+
   it("returns the same rows when nothing is blank, so a memo downstream holds", () => {
     const rows = [["EU", "1"]];
     expect(labelBlankDimensions(params(["region"]), COLUMNS, rows)).toBe(rows);

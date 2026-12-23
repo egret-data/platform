@@ -304,6 +304,22 @@ describe("useSheetViz: a tab the server has not saved yet", () => {
     await waitFor(() => expect(h.calls).toHaveLength(3));
   });
 
+  it("a save that lands while the tab is not persisted does not run it: refetch ignores `enabled` (QA S4, S3c)", async () => {
+    h.auto = () => new ApiError(404, "not found: tab");
+    const { result, rerender } = setup({ ...base, draft: DRAFT, persisted: true, savedRev: 1 });
+    await waitFor(() => expect(result.current.error?.status).toBe(404));
+    expect(h.calls).toHaveLength(1);
+    // another save lands, but the tab is not in it (its autosave failed): the server still has no such tab
+    rerender({ ...base, draft: DRAFT, persisted: false, savedRev: 2 });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(h.calls).toHaveLength(1);
+    // the next save holds the tab: now it runs
+    h.auto = () => RESPONSE;
+    rerender({ ...base, draft: DRAFT, persisted: true, savedRev: 3 });
+    await waitFor(() => expect(result.current.data).toEqual(RESPONSE));
+    expect(h.calls).toHaveLength(2);
+  });
+
   it("says it is waiting for the save while the tab is not persisted (a failed autosave), and stops once it is (QA S4)", async () => {
     h.auto = () => RESPONSE;
     const { result, rerender } = setup({ ...base, draft: DRAFT, persisted: false });
