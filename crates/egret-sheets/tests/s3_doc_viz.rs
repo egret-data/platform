@@ -343,6 +343,15 @@ fn params_must_be_version_two_with_empty_spec_filters_and_settings() {
             Box::new(|p| p["settings"] = json!([])),
         ),
         ("tabs[2].viz.params", Box::new(|p| *p = json!([]))),
+        // Explore's own `chartparams::validate` rules, not a private copy.
+        (
+            "tabs[2].viz.params.spec",
+            Box::new(|p| p["spec"]["row_limit"] = json!(0)),
+        ),
+        (
+            "tabs[2].viz.params.spec",
+            Box::new(|p| p["spec"]["orderby"] = json!("region")),
+        ),
     ];
     for (field, edit) in cases {
         let mut tabs = full();
