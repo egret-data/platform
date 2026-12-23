@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { EdgeDir, OpenTabResponse, SheetColumnMeta, SortSpec, Workbook } from "@/api/generated/model";
+import type { EdgeDir, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
@@ -22,7 +22,8 @@ import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import { ChartPane } from "@/components/sheets/viz/ChartPane";
-import { seedSource } from "@/components/sheets/viz/linking";
+import { refreshAllSources, seedSource } from "@/components/sheets/viz/linking";
+import { DashboardWarnings } from "@/components/sheets/viz/DashboardWarnings";
 import { PivotTabPane } from "@/components/sheets/viz/PivotTabPane";
 import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs";
 import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
@@ -44,7 +45,9 @@ import {
   newTabKey,
   patchTab,
   removeFilter,
-  removeTab,
+  removeTabWithDependents,
+  dependentsOf,
+  addDrillTab,
   setColumnProp,
   setFrozen,
   setSort,
@@ -221,7 +224,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     const ops = sheetOps.current;
     if (ops === null) void editor.reload();
     else ops.reload();
-  }, [editor]);
+    // The pivots and charts hold sessions of the old data: open their data tabs again so they re-run (spec §8).
+    void refreshAllSources(queryClient, ws, id);
+  }, [editor, queryClient, ws, id]);
   const [tabNotice, setTabNotice] = useState<string | null>(null);
   const valueRef = useRef(value);
   useEffect(() => {
@@ -600,6 +605,17 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     [actions],
   );
 
+  // Deleting a tab deletes the pivots and charts that read it in the same change, so one Undo brings them all back (spec §9).
+  const deleteTabWithDependents = (key: string) => {
+    const before = valueRef.current.doc;
+    if (removeTabWithDependents(before, key) === before) {
+      setTabNotice("A workbook needs at least one tab. Add another tab before deleting this one.");
+      return;
+    }
+    setTabNotice(null);
+    edit(c => ({ ...c, doc: removeTabWithDependents(c.doc, key) }));
+  };
+
   const status = editor.status;
   const writable = canWrite && status !== "readonly";
   const maxTabs = useSheetsMaxTabs(ws);
@@ -728,7 +744,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         writable={writable}
         onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
         onRename={(key, name) => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }))}
-        onDelete={key => edit(c => ({ ...c, doc: removeTab(c.doc, key) }))}
+        onDelete={deleteTabWithDependents}
+        dependents={key => dependentsOf(value.doc, key).map(t => t.name)}
+        deleteExtra={key => <DashboardWarnings workbookId={id} going={[tabByKey(value.doc, key), ...dependentsOf(value.doc, key)].filter((t): t is SheetTab => t !== undefined)} />}
         onDuplicate={key => void duplicate(key)}
         onMove={(key, toIndex) => edit(c => ({ ...c, doc: moveTab(c.doc, key, toIndex) }))}
         onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
@@ -796,6 +814,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               tabs={value.doc.tabs ?? []}
               writable={writable}
               onChange={viz => edit(c => ({ ...c, doc: patchTab(c.doc, tab.key, t => ({ ...t, viz })) }))}
+              maxTabs={maxTabs}
+              onDrilled={drilled => edit(c => ({ ...c, doc: addDrillTab(c.doc, drilled) }))}
             />
           ) : sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
             // The server opens a tab from the saved document: a sheet tab added a moment ago waits for its first save.

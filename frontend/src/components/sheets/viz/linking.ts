@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 
-import type { OpenTabResponse } from "@/api/generated/model";
+import type { OpenTabResponse, SheetTab, WorkbookDashboard } from "@/api/generated/model";
 import { sheetsOpenTab } from "@/api/generated/sheets/sheets";
 
 /**
@@ -59,4 +59,34 @@ export async function refreshAllSources(queryClient: QueryClient, ws: string, wo
 /** A session the data tab's grid just opened becomes the one its pivots and charts use, with no second open. */
 export function seedSource(queryClient: QueryClient, ws: string, workbookId: string, tabKey: string, opened: OpenTabResponse): void {
   queryClient.setQueryData(sourceSessionKey(ws, workbookId, tabKey), opened);
+}
+
+/**
+ * The cell a double-click on a pivot value or total names, for `viz/drill`: row and column dimensions by field id with the
+ * raw value (`null` for a blank). A subtotal or total omits the dimensions it rolls up (spec §4.5).
+ */
+export function pivotCellKeys(
+  rowDims: readonly string[], rowPath: readonly (string | null)[], colDims: readonly string[], colPath: readonly (string | null)[],
+): Record<string, string | null> {
+  const cell: Record<string, string | null> = {};
+  rowPath.forEach((value, i) => { if (rowDims[i] !== undefined) cell[rowDims[i]!] = value; });
+  colPath.forEach((value, i) => { if (colDims[i] !== undefined) cell[colDims[i]!] = value; });
+  return cell;
+}
+
+/** "Revenue chart is on 2 dashboards" for each chart tab in `going` that dashboards show (`GET /{id}/dashboards`). */
+export function dashboardWarnings(items: readonly WorkbookDashboard[], going: readonly SheetTab[]): string[] {
+  const out: string[] = [];
+  for (const tab of going) {
+    if (tab.kind !== "chart") continue;
+    const count = items.filter(d => d.tab_keys.includes(tab.key)).length;
+    if (count > 0) out.push(`${tab.name} is on ${count} ${count === 1 ? "dashboard" : "dashboards"}`);
+  }
+  return out;
+}
+
+/** "Also delete Revenue by region and Revenue chart?" — the tabs that go with the one being deleted. */
+export function alsoDeleteText(names: readonly string[]): string {
+  const list = names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  return `Also delete ${list}?`;
 }

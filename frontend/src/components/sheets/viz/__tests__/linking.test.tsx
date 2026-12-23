@@ -5,7 +5,8 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import type { OpenTabResponse } from "@/api/generated/model";
-import { refreshSource, seedSource, useSourceSession } from "../linking";
+import type { SheetTab } from "@/api/generated/model";
+import { alsoDeleteText, dashboardWarnings, pivotCellKeys, refreshSource, seedSource, useSourceSession } from "../linking";
 
 const h = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@/api/generated/sheets/sheets", async (orig) => ({
@@ -90,5 +91,42 @@ describe("useSourceSession", () => {
     const t = renderHook(() => useSourceSession("wb1", "t1"), { wrapper });
     await waitFor(() => expect(t.result.current.error).toBeDefined());
     expect(t.result.current.data).toBeUndefined();
+  });
+});
+
+describe("pivotCellKeys", () => {
+  it("names a leaf cell by every row and column dimension it sits under", () => {
+    expect(pivotCellKeys(["region", "day"], ["North", "2026-03-01"], ["channel"], ["web"])).toEqual({ region: "North", day: "2026-03-01", channel: "web" });
+  });
+  it("a subtotal row omits the dimensions it rolls up, a total column omits all column dimensions", () => {
+    expect(pivotCellKeys(["region", "day"], ["North"], ["channel"], [])).toEqual({ region: "North" });
+  });
+  it("the grand total has no keys at all", () => {
+    expect(pivotCellKeys(["region"], [], ["channel"], [])).toEqual({});
+  });
+  it("keeps a NULL dimension value as null (the server turns it into is_null)", () => {
+    expect(pivotCellKeys(["region"], [null], [], [])).toEqual({ region: null });
+  });
+});
+
+describe("dashboardWarnings", () => {
+  const chart = (key: string, name: string): SheetTab => ({ key, name, kind: "chart" });
+  const dash = (id: string, tab_keys: string[]) => ({ dashboard_id: id, name: id, tab_keys });
+  it("says how many dashboards show each chart that goes", () => {
+    const items = [dash("d1", ["c1"]), dash("d2", ["c1", "c2"]), dash("d3", ["c9"])];
+    expect(dashboardWarnings(items, [chart("c1", "Revenue chart"), chart("c2", "Cost chart")])).toEqual([
+      "Revenue chart is on 2 dashboards", "Cost chart is on 1 dashboard",
+    ]);
+  });
+  it("is silent for a chart on no dashboard and for tabs that are not charts", () => {
+    expect(dashboardWarnings([dash("d1", ["c9"])], [chart("c1", "Revenue chart"), { key: "p1", name: "Pivot 1", kind: "pivot" }])).toEqual([]);
+  });
+});
+
+describe("alsoDeleteText", () => {
+  it("names one, two or three dependents the way a sentence does", () => {
+    expect(alsoDeleteText(["Revenue chart"])).toBe("Also delete Revenue chart?");
+    expect(alsoDeleteText(["Revenue by region", "Revenue chart"])).toBe("Also delete Revenue by region and Revenue chart?");
+    expect(alsoDeleteText(["A", "B", "C"])).toBe("Also delete A, B and C?");
   });
 });

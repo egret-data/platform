@@ -21,6 +21,7 @@ import {
   PIVOT_LIMITS, addFilterTo, addToZone, patchPivot, pivotConfigOf, removeFilterFrom, removeFromZone, setAggregate,
   setDateUnit, setShowAs, type OpResult, type PivotField, type Zone,
 } from "./pivotOps";
+import { pivotCellKeys } from "./linking";
 import { useSheetViz } from "./useSheetViz";
 import { ValueMenu } from "./ValueMenu";
 
@@ -108,6 +109,8 @@ export interface PivotPaneProps {
   canWrite: boolean;
   /** Every accepted edit, as a whole new viz: the host commits it to doc history (undo/redo) and autosaves. */
   onChange: (viz: SheetViz) => void;
+  /** Double-click on a value or total: the cell's dimension values by field id (`null` = blank). Omitted: no drill. */
+  onDrill?: (cell: Record<string, string | null>) => void;
 }
 
 /**
@@ -116,7 +119,7 @@ export interface PivotPaneProps {
  * gives undo/redo and the S1 autosave saves it. The run uses the current viz as a draft, so edits are live before
  * they are saved.
  */
-export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWrite, onChange }: PivotPaneProps) {
+export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWrite, onChange, onDrill }: PivotPaneProps) {
   const ws = useParams().workspace ?? "";
   const viz = tab.viz!;
   const cfg = useMemo(() => pivotConfigOf(viz), [viz]);
@@ -308,6 +311,7 @@ export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWri
                   sortDims: cfg.sort ?? {}, dimTotals: cfg.dimTotals, showValuesAs: cfg.showValuesAs,
                 }}
                 columnSettings={columnSettings} columnTypes={columnTypes} temporalUnits={units}
+                onCellOpen={onDrill ? (rowPath, colPath) => onDrill(pivotCellKeys(layout.rows, rowPath, layout.cols, colPath)) : undefined}
                 onToggleCollapse={canWrite ? (p) => {
                   const set = new Set(cfg.collapsedRows ?? []);
                   if (!set.delete(p)) set.add(p);

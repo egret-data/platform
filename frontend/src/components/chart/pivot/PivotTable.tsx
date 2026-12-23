@@ -24,7 +24,7 @@ export interface PivotColumnWidths {
 
 export function PivotTable({
   input, columnSettings = {}, conditionalFormatting = [], metricTypes = {},
-  onToggleCollapse, onCycleSort, onCellDrill, columnWidths, onResizeColumn, temporalUnits = {},
+  onToggleCollapse, onCycleSort, onCellDrill, onCellOpen, columnWidths, onResizeColumn, temporalUnits = {},
   columnTypes = {},
 }: {
   input: PivotInput;
@@ -34,6 +34,8 @@ export function PivotTable({
   onToggleCollapse?: (serializedPath: string) => void;
   onCycleSort?: (dimName: string) => void;
   onCellDrill?: (ctx: DrillContext, x: number, y: number) => void;
+  /** Double-click on any value cell, totals included, with the dimension values it sits under (Sheets drill-through). */
+  onCellOpen?: (rowPath: (string | null)[], colPath: (string | null)[]) => void;
   columnWidths?: PivotColumnWidths;
   /** Omitted in read-only surfaces (a dashboard card), which disables the handles. */
   onResizeColumn?: (kind: "left" | "value", index: number, width: number) => void;
@@ -230,6 +232,7 @@ export function PivotTable({
                             e.clientX, e.clientY,
                           )
                         : undefined}
+                      onDoubleClick={onCellOpen ? () => onCellOpen(br.rowPath, cl.colPath) : undefined}
                     >
                       {text}
                     </td>

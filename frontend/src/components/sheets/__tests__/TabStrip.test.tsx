@@ -404,4 +404,38 @@ describe("TabStrip", () => {
     await u.click(chart);
     expect(onNewChart).not.toHaveBeenCalled();
   });
+
+  describe("deleting a tab other tabs read", () => {
+    const withPivot = [...tabs, { key: "p1", name: "Revenue by region", kind: "pivot" as const }, { key: "c1", name: "Revenue chart", kind: "chart" as const }];
+    const dependents = (key: string) => (key === "t1" ? ["Revenue by region", "Revenue chart"] : []);
+
+    it("asks 'Also delete …?', shows the extra warnings, and one confirm deletes once", async () => {
+      const { u, onDelete } = setup({ tabs: withPivot, dependents, deleteExtra: () => <p>Revenue chart is on 2 dashboards</p> });
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+      await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      const dialog = await screen.findByRole("alertdialog");
+      expect(dialog).toHaveTextContent("Also delete Revenue by region and Revenue chart?");
+      expect(dialog).toHaveTextContent("Revenue chart is on 2 dashboards");
+      await u.click(within(dialog).getByRole("button", { name: "Delete 3 tabs" }));
+      expect(onDelete).toHaveBeenCalledTimes(1);
+      expect(onDelete).toHaveBeenCalledWith("t1");
+    });
+
+    it("Cancel deletes nothing", async () => {
+      const { u, onDelete } = setup({ tabs: withPivot, dependents });
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+      await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      await u.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+      expect(onDelete).not.toHaveBeenCalled();
+    });
+
+    it("a tab nothing reads gets the plain dialog", async () => {
+      const { u } = setup({ tabs: withPivot, dependents });
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Customers" }) });
+      await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      const dialog = await screen.findByRole("alertdialog");
+      expect(dialog).not.toHaveTextContent("Also delete");
+      expect(within(dialog).getByRole("button", { name: "Delete tab" })).toBeInTheDocument();
+    });
+  });
 });
