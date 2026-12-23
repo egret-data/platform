@@ -1100,6 +1100,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           <StatusBar selection={sheetSelection} rowCount={rowCount} countUnavailable={countUnavailable} summarize={summarize} onGoToRow={() => setGoToOpen(true)} asOf={current?.asOf ?? asOfByTab[activeKey] ?? null} />
         )}
       </div>
+      {/* On a narrow screen the side panel is a bottom sheet pinned over the page: this room lets the tab bar scroll clear of it. */}
+      {sidePanel.panel !== null && <div aria-hidden data-name="sheet-room" className="hidden h-[45vh] shrink-0 max-[769px]:block" />}
       <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
     </PageContainer>
   );
