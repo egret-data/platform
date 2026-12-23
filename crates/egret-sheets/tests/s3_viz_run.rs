@@ -883,6 +883,70 @@ async fn a_chart_whose_pivot_source_was_deleted_is_viz_source_missing() {
     assert_eq!(v["error"], "The data tab this chart uses was deleted.");
 }
 
+/// `open`, `run` and `drill` say the same thing about a deleted source: 400 `viz_source_missing`
+/// with the fixed sentence (never `invalid_input`).
+#[tokio::test]
+async fn open_run_and_drill_agree_on_a_deleted_source() {
+    let f = fixture().await;
+    let gone_pivot = Fixture::viz_tab(
+        "t3",
+        "C",
+        "chart",
+        viz_json(
+            json!({ "pivot": "t9" }),
+            "bar",
+            spec(json!(["sum:amount"]), json!(["name"])),
+            json!([]),
+        ),
+    );
+    let gone_tab = Fixture::viz_tab(
+        "t2",
+        "P",
+        "pivot",
+        viz_json(
+            json!({ "tab": "t9" }),
+            "pivot_table",
+            spec(json!(["sum:amount"]), json!(["name"])),
+            json!([]),
+        ),
+    );
+    let wb = f
+        .workbook(
+            vec![f.data_tab("t1", "Orders", f.database, json!([]), json!([]))],
+            vec![gone_pivot, gone_tab],
+        )
+        .await;
+    for tab in ["t2", "t3"] {
+        let (s, v) = f
+            .req(
+                "POST",
+                &f.slug,
+                &format!("/{wb}/tabs/{tab}/open"),
+                &f.a_tok,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "open {tab}: {v}");
+        assert_eq!(v["code"], "viz_source_missing", "open {tab}: {v}");
+        assert_eq!(v["error"], "The data tab this chart uses was deleted.");
+    }
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, "").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "run: {v}");
+    assert_eq!(v["code"], "viz_source_missing", "run: {v}");
+    let (s, v) = f
+        .req(
+            "POST",
+            &f.slug,
+            &format!("/{wb}/tabs/t2/viz/drill"),
+            &f.a_tok,
+            Some(json!({ "session": "", "cell": {} })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "drill: {v}");
+    assert_eq!(v["code"], "viz_source_missing", "drill: {v}");
+    assert_eq!(v["error"], "The data tab this chart uses was deleted.");
+}
+
 // ── warnings ────────────────────────────────────────────────────────────────
 
 fn rows_n(n: usize) -> TabularResult {

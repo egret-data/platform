@@ -2127,6 +2127,11 @@ export const useSheetsFindEdge = <TError = ErrorBody,
   status: 200
 }
 
+export type sheetsOpenTabResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type sheetsOpenTabResponse401 = {
   data: ErrorBody
   status: 401
@@ -2155,7 +2160,7 @@ export type sheetsOpenTabResponse503 = {
 export type sheetsOpenTabResponseSuccess = (sheetsOpenTabResponse200) & {
   headers: Headers;
 };
-export type sheetsOpenTabResponseError = (sheetsOpenTabResponse401 | sheetsOpenTabResponse403 | sheetsOpenTabResponse404 | sheetsOpenTabResponse500 | sheetsOpenTabResponse503) & {
+export type sheetsOpenTabResponseError = (sheetsOpenTabResponse400 | sheetsOpenTabResponse401 | sheetsOpenTabResponse403 | sheetsOpenTabResponse404 | sheetsOpenTabResponse500 | sheetsOpenTabResponse503) & {
   headers: Headers;
 };
 

@@ -24309,6 +24309,16 @@
               }
             }
           },
+          "400": {
+            "description": "A pivot or chart tab whose source tab was deleted (`viz_source_missing`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
