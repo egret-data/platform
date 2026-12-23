@@ -581,7 +581,8 @@ pub(crate) fn etag(revision: i64) -> HeaderValue {
     HeaderValue::from_str(&format!("\"{revision}\"")).expect("digits and quotes are a valid header")
 }
 
-/// `If-Match`: a quoted, bare or weak (`W/"n"`) integer revision. Absent → 428; anything else → 400.
+/// `If-Match`: a quoted (`"n"`), bare (`n`) or weak (`W/"n"`) revision of ASCII digits. Absent →
+/// 428; anything else (an unbalanced quote, a sign, `W/n`) → 400.
 pub(crate) fn if_match(headers: &HeaderMap) -> AppsResult<i64> {
     let raw = headers
         .get(IF_MATCH)
@@ -589,13 +590,21 @@ pub(crate) fn if_match(headers: &HeaderMap) -> AppsResult<i64> {
     let bad = || Error::InvalidInput("If-Match must be a draft revision, e.g. \"3\"".into());
     let s = raw.to_str().map_err(|_| bad())?.trim();
     // A gzipping proxy (nginx) weakens our `"n"` to `W/"n"` and the browser echoes it back. The
-    // tag is the revision number, so the weak comparison is the same comparison.
-    let s = s.strip_prefix("W/").unwrap_or(s);
-    let s = s
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(s);
-    Ok(s.parse::<i64>().map_err(|_| bad())?)
+    // tag is the revision number, so the weak comparison is the same comparison. A weak tag is
+    // always quoted.
+    let digits = match s.strip_prefix("W/") {
+        Some(weak) => quoted(weak),
+        None => quoted(s).or(Some(s)),
+    };
+    Ok(digits
+        .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|d| d.parse::<i64>().ok())
+        .ok_or_else(bad)?)
+}
+
+/// The inside of `"…"`, exactly one quote on each side.
+fn quoted(s: &str) -> Option<&str> {
+    s.strip_prefix('"')?.strip_suffix('"')
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────────
@@ -1496,5 +1505,27 @@ mod if_match_tests {
         assert!(parse("W/W/\"7\"").is_err());
         assert!(parse("w/\"7\"").is_err());
         assert!(parse("*").is_err());
+    }
+
+    #[test]
+    fn rejects_an_unbalanced_signed_or_bare_weak_tag() {
+        for bad in [
+            "\"7",
+            "7\"",
+            "W/\"7",
+            "W/7\"",
+            "\"\"",
+            "\"",
+            "W/\"\"",
+            "W/7",
+            "+7",
+            "-7",
+            "\"+7\"",
+            "W/\"-7\"",
+            "\"\"7\"\"",
+            "",
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?} must be refused");
+        }
     }
 }
