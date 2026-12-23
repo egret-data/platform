@@ -1249,6 +1249,16 @@ fn an_average_of_decimals_does_not_show_f64_noise() {
     let t = table(&cells, &src(0, 0, 3, 0, true));
     let a = agg(&t, &chart(&[], &["avg:Amount"]));
     assert_eq!(a.rows, vec![vec![json!(1.0 / 3.0)]]);
+    // Negative sums keep their sign.
+    let cells = vec![
+        (0, 0, "Amount"),
+        (1, 0, "-0.1"),
+        (2, 0, "-0.1"),
+        (3, 0, "-0.1"),
+    ];
+    let t = table(&cells, &src(0, 0, 3, 0, true));
+    let a = agg(&t, &chart(&[], &["avg:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(-0.1)]]);
 }
 
 #[test]
