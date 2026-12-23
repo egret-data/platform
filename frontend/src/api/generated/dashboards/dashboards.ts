@@ -29,6 +29,7 @@ import type {
   CardRunBody,
   ChartRunResponse,
   CreateDashboard,
+  DashboardCardDto,
   DashboardDetailDto,
   DashboardRevisionDto,
   DashboardSummaryDto,
@@ -36,6 +37,7 @@ import type {
   ErrorBody,
   SetDashboardCertification,
   SetFolder,
+  SheetChartCardCreate,
   UpdateDashboard
 } from '../model';
 
@@ -891,6 +893,129 @@ export const useDashboardsDbBookmarkRemove = <TError = ErrorBody,
       > => {
       return useMutation(getDashboardsDbBookmarkRemoveMutationOptions(options), queryClient);
     }
+    export type dashboardsDbAddSheetChartCardResponse200 = {
+  data: DashboardCardDto
+  status: 200
+}
+
+export type dashboardsDbAddSheetChartCardResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dashboardsDbAddSheetChartCardResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dashboardsDbAddSheetChartCardResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dashboardsDbAddSheetChartCardResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dashboardsDbAddSheetChartCardResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type dashboardsDbAddSheetChartCardResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dashboardsDbAddSheetChartCardResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dashboardsDbAddSheetChartCardResponseSuccess = (dashboardsDbAddSheetChartCardResponse200) & {
+  headers: Headers;
+};
+export type dashboardsDbAddSheetChartCardResponseError = (dashboardsDbAddSheetChartCardResponse400 | dashboardsDbAddSheetChartCardResponse401 | dashboardsDbAddSheetChartCardResponse403 | dashboardsDbAddSheetChartCardResponse404 | dashboardsDbAddSheetChartCardResponse410 | dashboardsDbAddSheetChartCardResponse500 | dashboardsDbAddSheetChartCardResponse501) & {
+  headers: Headers;
+};
+
+export type dashboardsDbAddSheetChartCardResponse = (dashboardsDbAddSheetChartCardResponseSuccess | dashboardsDbAddSheetChartCardResponseError)
+
+export const getDashboardsDbAddSheetChartCardUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dashboards/${encodeURIComponent(id)}/cards/sheet-chart`
+}
+
+/**
+ * Appends a `sheet_chart` card below the last card (`size_x` 6, `size_y` 4). Needs `dashboard:manage` and manage on the dashboard, and `sheet:read` and read on the workbook; `tab_key` must name a chart tab. The card runs as each dashboard viewer.
+ * @summary Add a workbook chart tab to a dashboard
+ */
+export const dashboardsDbAddSheetChartCard = async (workspace: string,
+    id: string,
+    sheetChartCardCreate: SheetChartCardCreate, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbAddSheetChartCardResponse> => {
+
+  return customInstance<dashboardsDbAddSheetChartCardResponse>(getDashboardsDbAddSheetChartCardUrl(workspace,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(sheetChartCardCreate)
+  }
+);}
+
+
+
+
+
+export const getDashboardsDbAddSheetChartCardMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbAddSheetChartCard>>, TError,{workspace: string;id: string;data: SheetChartCardCreate}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbAddSheetChartCard>>, TError,{workspace: string;id: string;data: SheetChartCardCreate}, TContext> => {
+
+const mutationKey = ['dashboardsDbAddSheetChartCard'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dashboardsDbAddSheetChartCard>>, {workspace: string;id: string;data: SheetChartCardCreate}> = (props) => {
+          const {workspace,id,data} = props ?? {};
+
+          return  dashboardsDbAddSheetChartCard(workspace,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DashboardsDbAddSheetChartCardMutationResult = NonNullable<Awaited<ReturnType<typeof dashboardsDbAddSheetChartCard>>>
+    export type DashboardsDbAddSheetChartCardMutationBody = SheetChartCardCreate
+    export type DashboardsDbAddSheetChartCardMutationError = ErrorBody
+
+    /**
+ * @summary Add a workbook chart tab to a dashboard
+ */
+export const useDashboardsDbAddSheetChartCard = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbAddSheetChartCard>>, TError,{workspace: string;id: string;data: SheetChartCardCreate}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dashboardsDbAddSheetChartCard>>,
+        TError,
+        {workspace: string;id: string;data: SheetChartCardCreate},
+        TContext
+      > => {
+      return useMutation(getDashboardsDbAddSheetChartCardMutationOptions(options), queryClient);
+    }
     export type dashboardsDbCardRunResponse200 = {
   data: ChartRunResponse
   status: 200
@@ -916,6 +1041,11 @@ export type dashboardsDbCardRunResponse404 = {
   status: 404
 }
 
+export type dashboardsDbCardRunResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
 export type dashboardsDbCardRunResponse422 = {
   data: ErrorBody
   status: 422
@@ -934,7 +1064,7 @@ export type dashboardsDbCardRunResponse502 = {
 export type dashboardsDbCardRunResponseSuccess = (dashboardsDbCardRunResponse200) & {
   headers: Headers;
 };
-export type dashboardsDbCardRunResponseError = (dashboardsDbCardRunResponse400 | dashboardsDbCardRunResponse401 | dashboardsDbCardRunResponse403 | dashboardsDbCardRunResponse404 | dashboardsDbCardRunResponse422 | dashboardsDbCardRunResponse500 | dashboardsDbCardRunResponse502) & {
+export type dashboardsDbCardRunResponseError = (dashboardsDbCardRunResponse400 | dashboardsDbCardRunResponse401 | dashboardsDbCardRunResponse403 | dashboardsDbCardRunResponse404 | dashboardsDbCardRunResponse410 | dashboardsDbCardRunResponse422 | dashboardsDbCardRunResponse500 | dashboardsDbCardRunResponse502) & {
   headers: Headers;
 };
 

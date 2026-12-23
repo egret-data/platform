@@ -301,6 +301,7 @@ mod tests {
             }),
             calculated: Vec::new(),
             content: None,
+            viz: None,
             columns: Vec::new(),
             order: Vec::new(),
             frozen: FrozenConfig::default(),

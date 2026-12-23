@@ -8,6 +8,7 @@
 import type { CalcColumn } from './calcColumn';
 import type { FilterSpec } from './filterSpec';
 import type { FrozenConfig } from './frozenConfig';
+import type { SheetViz } from './sheetViz';
 import type { SortSpec } from './sortSpec';
 import type { TabColumn } from './tabColumn';
 import type { TabKind } from './tabKind';
@@ -35,4 +36,5 @@ export interface SheetTab {
   frozen?: FrozenConfig;
   sort?: SortSpec[];
   filters?: FilterSpec[];
+  viz?: null | SheetViz;
 }

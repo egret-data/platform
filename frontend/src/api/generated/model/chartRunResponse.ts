@@ -7,6 +7,7 @@
  */
 import type { ChartRunResponseRowsItemItem } from './chartRunResponseRowsItemItem';
 import type { ColumnMeta } from './columnMeta';
+import type { SheetChartInfo } from './sheetChartInfo';
 
 /**
  * A saved chart's query, executed: columns + row-major rows. Mirrors the first
@@ -18,4 +19,5 @@ export interface ChartRunResponse {
   columns: ColumnMeta[];
   /** Row-major cell values; each inner vec is one row aligned to `columns`. */
   rows: ChartRunResponseRowsItemItem[][];
+  sheet_chart?: null | SheetChartInfo;
 }

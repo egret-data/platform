@@ -152,6 +152,20 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
                     "content belongs to sheet tabs",
                 ));
             }
+            // S3 B1 froze the wire shape; the pivot/chart rules (spec §5) arrive with B4.
+            // Until then such tabs are refused, so nothing saved now can break those rules.
+            TabKind::Pivot | TabKind::Chart => {
+                return Err(ValidationError::new(
+                    format!("tabs[{i}].kind"),
+                    "pivot and chart tabs are not available yet",
+                ));
+            }
+            TabKind::Data | TabKind::Sheet if tab.viz.is_some() => {
+                return Err(ValidationError::new(
+                    format!("tabs[{i}].viz"),
+                    "only pivot and chart tabs have a viz",
+                ));
+            }
             _ => {}
         }
         if tab.columns.len() > limits.max_columns_per_tab {
@@ -210,6 +224,7 @@ mod tests {
             }),
             calculated: Vec::new(),
             content: None,
+            viz: None,
             columns: Vec::new(),
             order: Vec::new(),
             frozen: FrozenConfig::default(),

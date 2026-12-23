@@ -33,6 +33,7 @@ use crate::model::{
 use crate::saved::SavedQueryRepo;
 use crate::schema::SchemaService;
 use crate::typegen::generic_type;
+use egret_analytics_api::bi::{SheetChartCardCreate, SheetChartInfo};
 
 #[derive(Clone)]
 pub struct BiState {
@@ -1539,6 +1540,7 @@ async fn ds_data(
     Ok(Json(ChartRunResponse {
         columns: result.columns,
         rows: result.rows,
+        sheet_chart: None,
     }))
 }
 
@@ -2808,6 +2810,7 @@ async fn ch_run(
     Ok(Json(ChartRunResponse {
         columns: result.columns,
         rows: result.rows,
+        sheet_chart: None,
     }))
 }
 
@@ -2880,6 +2883,7 @@ async fn ch_run_spec(
     Ok(Json(ChartRunResponse {
         columns: result.columns,
         rows: result.rows,
+        sheet_chart: None,
     }))
 }
 
@@ -3043,6 +3047,10 @@ pub fn dashboard_router() -> Router<BiState> {
             post(db_card_run),
         )
         .route(
+            "/ws/{workspace}/dashboards/{id}/cards/sheet-chart",
+            post(db_add_sheet_chart_card),
+        )
+        .route(
             "/ws/{workspace}/dashboards/{id}/revisions",
             get(db_revisions),
         )
@@ -3054,6 +3062,41 @@ pub fn dashboard_router() -> Router<BiState> {
             "/ws/{workspace}/dashboards/{id}/certification",
             put(db_set_certification),
         )
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dashboards/{id}/cards/sheet-chart",
+    summary = "Add a workbook chart tab to a dashboard",
+    description = "Appends a `sheet_chart` card below the last card (`size_x` 6, `size_y` 4). Needs `dashboard:manage` and manage on the dashboard, and `sheet:read` and read on the workbook; `tab_key` must name a chart tab. The card runs as each dashboard viewer.",
+    tag = "dashboards",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Dashboard id"),
+    ),
+    request_body = SheetChartCardCreate,
+    responses(
+        (status = 200, description = "The new card", body = DashboardCardDto),
+        (status = 400, description = "The tab is not a chart tab, or `dashboard_tab_id` is not a tab of this dashboard (`invalid_input`)", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No manage access to the dashboard or no read access to the workbook", body = ErrorBody),
+        (status = 404, description = "No such dashboard, workbook or tab", body = ErrorBody),
+        (status = 410, description = "The workbook is in the trash (`sheet_chart_gone`)", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+/// R5 Sheets S3 B1: the contract is frozen; B7 builds the card through `SheetChartPort`.
+async fn db_add_sheet_chart_card(
+    WsContext(_ctx): WsContext,
+    Path((_w, _id)): Path<(String, Uuid)>,
+    Json(_body): Json<SheetChartCardCreate>,
+) -> Result<Json<DashboardCardDto>, BiApiError> {
+    Err(crate::error::BiError::Coded {
+        status: axum::http::StatusCode::NOT_IMPLEMENTED,
+        body: serde_json::json!({ "error": "not implemented yet", "code": "not_implemented" }),
+    }
+    .into())
 }
 
 /// Optional body for the card-data endpoint: resolved dashboard-parameter filters
@@ -3089,12 +3132,13 @@ pub struct CardRunBody {
     ),
     request_body = CardRunBody,
     responses(
-        (status = 200, description = "The card's chart SAVED query (with dashboard filters), executed: columns + rows", body = ChartRunResponse),
+        (status = 200, description = "The card's chart SAVED query (with dashboard filters), executed: columns + rows. A `sheet_chart` card runs its workbook chart tab as the viewer, ignores dashboard filters and carries `sheet_chart`", body = ChartRunResponse),
         (status = 400, description = "Card has no chart, its saved spec is invalid, or a filter references an unknown column", body = ErrorBody),
         (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dashboard:read grant on this dashboard, or the card's dataset is Blocked for the caller", body = ErrorBody),
         (status = 404, description = "No such dashboard or card, the card is not on this dashboard, or the dashboard, card's chart or its dataset is in the trash and you cannot manage it", body = ErrorBody),
+        (status = 410, description = "A `sheet_chart` card whose workbook is in the trash or whose chart tab was deleted (`sheet_chart_gone`)", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -3234,6 +3278,7 @@ async fn db_card_run(
     Ok(Json(ChartRunResponse {
         columns: result.columns,
         rows: result.rows,
+        sheet_chart: None,
     }))
 }
 
@@ -4453,6 +4498,7 @@ pub struct BiSqlLabApi;
         db_bookmark_remove,
         db_set_folder,
         db_card_run,
+        db_add_sheet_chart_card,
         db_revisions,
         db_revision_revert,
         db_set_certification,
@@ -4470,6 +4516,8 @@ pub struct BiSqlLabApi;
         NewTabInput,
         SetFolder,
         ChartRunResponse,
+        SheetChartInfo,
+        SheetChartCardCreate,
         CardRunBody,
         crate::chartquery::Filter,
         crate::chartquery::FilterOp,

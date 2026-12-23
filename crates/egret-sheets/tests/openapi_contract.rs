@@ -807,3 +807,241 @@ fn cells_declares_if_match_and_its_error_responses() {
         );
     }
 }
+
+// ── S3 (spec 2026-12-23-r5-sheets-s3-design.md §7) ───────────────────────────
+
+/// S3 sheets paths with the schema names their request/response must reach.
+const S3_CONTRACT: &[(&str, &str, &[&str])] = &[
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/viz/run",
+        &[
+            "VizRunRequest",
+            "SheetViz",
+            "VizSource",
+            "RangeSource",
+            "VizRunResponse",
+            "VizColumn",
+            "VizWarning",
+            "VizWarningCode",
+        ],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/viz/drill",
+        &["VizDrillRequest", "VizDrillResponse", "SheetTab"],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}/dashboards",
+        &["WorkbookDashboards", "WorkbookDashboard"],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/open",
+        &["OpenTabResponse", "VizSource"],
+    ),
+    (
+        "put",
+        "/api/v1/ws/{ws}/sheets/{id}",
+        &["WorkbookDoc", "SheetTab", "SheetViz"],
+    ),
+];
+
+#[test]
+fn s3_routes_are_documented_with_their_schemas() {
+    let doc = doc();
+    let paths = doc["paths"].as_object().expect("paths object");
+    let schemas = doc["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas object");
+    let mut problems = Vec::new();
+    for (method, path, expected) in S3_CONTRACT {
+        let Some(op) = paths.get(*path).and_then(|item| item.get(*method)) else {
+            problems.push(format!("{method} {path}: missing from the document"));
+            continue;
+        };
+        let reached = referenced_schemas(op, schemas);
+        for name in *expected {
+            if !reached.contains(*name) {
+                problems.push(format!("{method} {path}: does not reference {name}"));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "S3 contract violations:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn tab_kind_has_pivot_and_chart() {
+    let doc = doc();
+    let mut kinds = enum_values(schema(&doc, "TabKind"));
+    kinds.sort();
+    assert_eq!(kinds, ["chart", "data", "pivot", "sheet"]);
+}
+
+#[test]
+fn sheet_tab_has_an_optional_viz_and_open_tab_response_a_viz_source() {
+    let doc = doc();
+    let tab = schema(&doc, "SheetTab");
+    assert!(property_names(tab).contains(&"viz".to_string()), "{tab}");
+    let required = required_names(tab);
+    assert!(!required.contains(&"viz".to_string()), "viz is optional");
+    let open = schema(&doc, "OpenTabResponse");
+    assert!(
+        property_names(open).contains(&"viz_source".to_string()),
+        "{open}"
+    );
+}
+
+fn required_names(schema: &Value) -> Vec<String> {
+    let mut names: Vec<String> = schema["required"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn s3_schemas_carry_exactly_the_spec_fields() {
+    let doc = doc();
+    for (name, fields) in [
+        ("SheetViz", &["filters", "params", "source", "viz_type"][..]),
+        ("RangeSource", &["headers", "range", "tab"]),
+        ("VizRunRequest", &["draft", "session"]),
+        ("VizColumn", &["name", "type"]),
+        ("VizWarning", &["code", "count", "field", "message"]),
+        (
+            "VizRunResponse",
+            &[
+                "columns",
+                "data_as_of",
+                "masked_fields",
+                "rows",
+                "truncated",
+                "warnings",
+            ],
+        ),
+        ("VizDrillRequest", &["cell", "session"]),
+        ("VizDrillResponse", &["tab"]),
+        ("WorkbookDashboards", &["items"]),
+        ("WorkbookDashboard", &["dashboard_id", "name", "tab_keys"]),
+    ] {
+        assert_eq!(property_names(schema(&doc, name)), fields, "{name}");
+    }
+    // Always sent: the generated TS types read `field: string | null`, not `field?: …`.
+    assert_eq!(
+        required_names(schema(&doc, "VizWarning")),
+        ["code", "count", "field", "message"]
+    );
+    let mut codes = enum_values(schema(&doc, "VizWarningCode"));
+    codes.sort();
+    assert_eq!(codes, ["calc_errors", "masked", "too_many_rows"]);
+    // `headers` defaults to true, so a client may leave it out.
+    assert!(!required_names(schema(&doc, "RangeSource")).contains(&"headers".to_string()));
+}
+
+#[test]
+fn viz_source_is_one_of_tab_pivot_range() {
+    let doc = doc();
+    let source = schema(&doc, "VizSource");
+    let mut keys: Vec<String> = source["oneOf"]
+        .as_array()
+        .unwrap_or_else(|| panic!("VizSource oneOf: {source}"))
+        .iter()
+        .map(|v| {
+            let props = property_names(v);
+            assert_eq!(props.len(), 1, "one key per form: {v}");
+            assert_eq!(required_names(v), props, "the key is required: {v}");
+            props[0].clone()
+        })
+        .collect();
+    keys.sort();
+    assert_eq!(keys, ["pivot", "range", "tab"]);
+}
+
+#[test]
+fn viz_run_declares_its_error_responses() {
+    let doc = doc();
+    let op = op(&doc, "post", &format!("{BASE}/{{id}}/tabs/{{tab}}/viz/run"));
+    let responses = &op["responses"];
+    for (status, code) in [
+        ("400", "viz_field_missing"),
+        ("400", "viz_aggregate_not_allowed"),
+        ("400", "viz_source_missing"),
+        ("400", "unsupported_engine"),
+        ("403", "source_forbidden"),
+        ("429", "too_many_runs"),
+        ("503", "viz_timeout"),
+        ("503", "sheets_not_enabled"),
+    ] {
+        let text = responses[status]["description"].as_str().unwrap_or("");
+        assert!(
+            text.contains(code),
+            "POST viz/run {status} must name {code}: {responses}"
+        );
+    }
+}
+
+/// The merged document as committed (`egret-server`'s `committed_openapi_json_is_current`
+/// keeps it in step): the dashboard side of S3 lives in `egret-bi`.
+fn committed() -> Value {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../openapi.json");
+    serde_json::from_str(&std::fs::read_to_string(path).expect("openapi.json"))
+        .expect("openapi.json parses")
+}
+
+#[test]
+fn committed_document_carries_the_s3_dashboard_contract() {
+    let doc = committed();
+    let schemas = doc["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas");
+    let card = "/api/ws/{workspace}/dashboards/{id}/cards/sheet-chart";
+    let op = doc["paths"][card]["post"].clone();
+    assert!(op.is_object(), "{card} missing");
+    let reached = referenced_schemas(&op, schemas);
+    for name in ["SheetChartCardCreate", "DashboardCardDto"] {
+        assert!(reached.contains(name), "{card} does not reference {name}");
+    }
+    assert_eq!(
+        property_names(&schemas["SheetChartCardCreate"]),
+        ["dashboard_tab_id", "tab_key", "workbook_id"]
+    );
+    assert_eq!(
+        property_names(&schemas["SheetChartInfo"]),
+        [
+            "params",
+            "tab_name",
+            "viz_type",
+            "workbook_id",
+            "workbook_name"
+        ]
+    );
+    let run = &schemas["ChartRunResponse"];
+    assert!(
+        property_names(run).contains(&"sheet_chart".to_string()),
+        "{run}"
+    );
+    assert!(!required_names(run).contains(&"sheet_chart".to_string()));
+    let data = &doc["paths"]["/api/ws/{workspace}/dashboards/{id}/cards/{card_id}/data"]["post"];
+    let gone = data["responses"]["410"]["description"]
+        .as_str()
+        .unwrap_or("");
+    assert!(gone.contains("sheet_chart_gone"), "card data 410: {data}");
+    // The sheets fragment, merged: every S3 sheets path is in the committed file too.
+    for (method, path, _) in S3_CONTRACT {
+        assert!(
+            doc["paths"][*path][*method].is_object(),
+            "{method} {path} not in openapi.json"
+        );
+    }
+}

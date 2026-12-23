@@ -2025,5 +2025,6 @@ async fn open_or_refresh(
         data_as_of: now,
         pinned,
         sheet: None,
+        viz_source: None,
     })
 }

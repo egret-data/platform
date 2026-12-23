@@ -90,14 +90,27 @@ const ROUTES: &[(&str, &str)] = &[
         "POST",
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/cells/read",
     ),
+    // S3 (B1 stubs until B3/B6/B8).
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/viz/run",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/viz/drill",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/dashboards",
+    ),
 ];
 
 #[tokio::test]
 async fn every_sheets_route_without_a_session_returns_401() {
     assert_eq!(
         ROUTES.len(),
-        22,
-        "precondition: 18 S1 operations + 4 S2 operations"
+        25,
+        "precondition: 18 S1 operations + 4 S2 operations + 3 S3 operations"
     );
     let app = sheets_app(SheetsApiState::default());
     let mut problems = Vec::new();
