@@ -27456,7 +27456,7 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "The revision the edit is based on, quoted or bare",
+            "description": "The revision the edit is based on, quoted, bare or weak (W/\"n\")",
             "required": true,
             "schema": {
               "type": "string"
