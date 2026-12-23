@@ -32,7 +32,8 @@ pub const MAX_RUNNING_PER_VIEWER: i64 = 2;
 /// `rows_written` is saved every this many rows.
 pub const PROGRESS_EVERY: u64 = 10_000;
 
-/// The sentence of a job that was running when the server stopped (spec §6.2).
+/// The sentence of a job whose process stopped while it ran (spec §6.2); set by
+/// [`super::sweep::fail_stale`].
 pub const RESTART_MESSAGE: &str = "The export stopped when the server restarted. Try again.";
 /// `export_timeout` (spec §6.3).
 pub const TIMEOUT_MESSAGE: &str =
@@ -415,21 +416,4 @@ pub async fn take_object(db: &Db, id: Uuid) -> Result<Option<String>> {
     .fetch_optional(&db.pool)
     .await
     .map_err(db_err)
-}
-
-/// Server start: jobs left `queued` or `running` by a stopped process become `failed` with
-/// [`RESTART_MESSAGE`]. Only jobs created before `started_at` (this process's start) count, so
-/// a job started since, by this process, is never cut. Returns how many.
-pub async fn mark_running_failed_on_start(db: &Db, started_at: DateTime<Utc>) -> Result<u64> {
-    let n = sqlx::query(
-        "UPDATE sheets.export_jobs SET state = 'failed', error = $1 \
-          WHERE state IN ('queued', 'running') AND created_at < $2",
-    )
-    .bind(serde_json::json!({ "code": "export_interrupted", "message": RESTART_MESSAGE }))
-    .bind(started_at)
-    .execute(&db.pool)
-    .await
-    .map_err(db_err)?
-    .rows_affected();
-    Ok(n)
 }

@@ -4043,15 +4043,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         egret_sheets::import::store::spawn_sweeper(db.clone(), api.sheets.imports.clone());
     }
     if let Some(api) = &sheets_api {
-        // A job this process was running when it stopped cannot resume (S4 spec §6.2).
-        match egret_sheets::export::job::mark_running_failed_on_start(&db, chrono::Utc::now()).await
-        {
-            Ok(n) if n > 0 => {
-                tracing::info!(jobs = n, "sheets export: failed jobs cut by a restart")
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!(error = %e, "sheets export: failing interrupted jobs failed"),
-        }
+        // Expired files go, and jobs lost with a stopped process fail (S4 spec §6.2).
         egret_sheets::export::sweep::spawn_sweeper(db.clone(), api.sheets.exports.clone());
     }
 

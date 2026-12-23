@@ -598,41 +598,91 @@ async fn deleting_a_finished_job_deletes_its_file() {
     assert_eq!(f.file(wb, id, &f.a_tok).await.status, StatusCode::GONE);
 }
 
+/// Move job `id`'s `created_at` back by `secs` seconds (the database is shared: no clock jump).
+async fn age(f: &Fixture, id: Uuid, secs: i64) {
+    sqlx::query(
+        "UPDATE sheets.export_jobs SET created_at = now() - make_interval(secs => $2) \
+          WHERE id = $1",
+    )
+    .bind(id)
+    .bind(secs as f64)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
-async fn a_restart_fails_unfinished_jobs_with_the_restart_sentence() {
+async fn the_sweeper_fails_jobs_older_than_the_timeout_and_grace_and_frees_the_limit() {
+    // QA S4 on B9: an instance that crashed (or a rolling deploy) leaves jobs `running` that
+    // count toward the per-user limit; only age past timeout + grace marks them lost.
     let f = fixture().await;
     f.engine.set_rows(f.a, rows(1000));
     f.engine.batch.store(100, Ordering::SeqCst);
     f.engine.stall.store(true, Ordering::SeqCst);
     let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
-    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
-    f.wait_for(id, |v| v["state"] == "running").await;
-    // As if the job came from a process that stopped an hour ago (the database is shared).
-    sqlx::query(
-        "UPDATE sheets.export_jobs SET created_at = now() - interval '2 hours' WHERE id = $1",
-    )
-    .bind(id)
-    .execute(&f.db.pool)
-    .await
-    .unwrap();
-    let n =
-        job::mark_running_failed_on_start(&f.db, chrono::Utc::now() - chrono::Duration::hours(1))
-            .await
-            .unwrap();
-    assert!(n >= 1);
-    let v = f.job(wb, id, &f.a_tok).await.json();
-    assert_eq!(v["state"], "failed");
-    assert_eq!(v["error"]["code"], "export_interrupted");
-    assert_eq!(v["error"]["message"], job::RESTART_MESSAGE);
-    // A job started since the cut-off is never touched.
-    f.engine.set_rows(f.b, rows(1000));
-    let fresh = f.start_ok(wb, "t1", &f.b_tok, csv()).await;
-    job::mark_running_failed_on_start(&f.db, chrono::Utc::now() - chrono::Duration::hours(1))
+    let lost = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    let young = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    f.wait_for(lost, |v| v["state"] == "running").await;
+    f.wait_for(young, |v| v["state"] == "running").await;
+    let r = f.start(wb, "t1", &f.a_tok, csv()).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.json());
+
+    let limit =
+        (f.st.sheets.exports.timeout + egret_sheets::export::sweep::STALE_GRACE).as_secs() as i64;
+    age(&f, lost, limit + 5).await;
+    age(&f, young, limit - 30).await;
+    let n = egret_sheets::export::sweep::fail_stale(&f.db, &f.st.sheets.exports)
         .await
         .unwrap();
-    let v = f.job(wb, fresh, &f.b_tok).await.json();
-    assert!(v["state"] == "queued" || v["state"] == "running", "{v}");
-    f.cancel(wb, fresh, &f.b_tok).await;
+    assert!(n >= 1);
+    let v = f.job(wb, lost, &f.a_tok).await.json();
+    assert_eq!(v["state"], "failed", "{v}");
+    assert_eq!(v["error"]["code"], "export_interrupted");
+    assert_eq!(v["error"]["message"], job::RESTART_MESSAGE);
+    let v = f.job(wb, young, &f.a_tok).await.json();
+    assert_eq!(
+        v["state"], "running",
+        "a job inside its time is never cut: {v}"
+    );
+
+    // The lost job no longer counts toward the two-per-user limit.
+    let third = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    f.cancel(wb, young, &f.a_tok).await;
+    f.cancel(wb, third, &f.a_tok).await;
+}
+
+#[tokio::test]
+async fn the_sweeper_fails_a_lost_queued_job_and_keeps_finished_ones() {
+    let f = fixture().await;
+    let done = done_job(&f).await;
+    let wb = job::get(&f.db, done).await.unwrap().unwrap().workbook_id;
+    f.engine.set_rows(f.b, rows(1000));
+    f.engine.batch.store(100, Ordering::SeqCst);
+    f.engine.stall.store(true, Ordering::SeqCst);
+    let queued = f.start_ok(wb, "t1", &f.b_tok, csv()).await;
+    f.wait_for(queued, |v| v["state"] == "running").await;
+    sqlx::query("UPDATE sheets.export_jobs SET state = 'queued' WHERE id = $1")
+        .bind(queued)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let limit =
+        (f.st.sheets.exports.timeout + egret_sheets::export::sweep::STALE_GRACE).as_secs() as i64;
+    age(&f, queued, limit + 5).await;
+    age(&f, done, limit + 5).await;
+    egret_sheets::export::sweep::fail_stale(&f.db, &f.st.sheets.exports)
+        .await
+        .unwrap();
+    assert_eq!(
+        job::get(&f.db, queued).await.unwrap().unwrap().state,
+        "failed"
+    );
+    let row = job::get(&f.db, done).await.unwrap().unwrap();
+    assert_eq!(
+        row.state, "done",
+        "a finished job is the expiry sweep's, not this one's"
+    );
+    assert!(row.object_key.is_some());
 }
 
 #[tokio::test]
