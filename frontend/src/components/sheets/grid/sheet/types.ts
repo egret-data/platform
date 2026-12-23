@@ -11,3 +11,4 @@ export type {
   SheetSnapshot,
   StylePatch as CellStylePatch,
 } from "@/api/generated/model";
+export type { BorderSide, Borders, BordersPatch, BorderPreset, BorderStyle, MergeMode, TabMerges, VAlign, Wrap } from "@/api/generated/model";

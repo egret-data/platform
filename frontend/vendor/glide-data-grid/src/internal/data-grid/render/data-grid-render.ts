@@ -439,6 +439,7 @@ export function drawGrid(arg: DrawGridArg, lastArg: DrawGridArg | undefined) {
                 overrideCursor,
                 minimumCellWidth
             );
+            drawCellCallback?.afterGrid?.(ctx);
 
             const selectionCurrent = selection.current;
 
@@ -718,6 +719,8 @@ export function drawGrid(arg: DrawGridArg, lastArg: DrawGridArg | undefined) {
         rows,
         theme
     );
+
+    drawCellCallback?.afterGrid?.(targetCtx);
 
     highlightRedraw?.();
     focusRedraw?.();

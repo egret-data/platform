@@ -1,5 +1,5 @@
 import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type GridCell, type GridColumn, type GridSelection, type Item, type Rectangle } from "@glide-grid";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { useSheetClipboard } from "../clipboard/useSheetClipboard";
 import { FormulaEditor, type CommitMove } from "../../formula/FormulaEditor";
@@ -8,7 +8,7 @@ import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
 import { readSheetTokens } from "../theme/cssTokens";
 import { columnLetter, measureSheetText, sheetTheme, SHEET_ROW_HEIGHT, type SheetThemeMode } from "../theme/sheetTheme";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
-import { cellFontStyle, contextTarget, drawUnderline } from "./cellPaint";
+import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintOverlay, textPlan, type Painted } from "./cellPaint";
 import { formatShortcut } from "./formats";
 import { HeaderMenu } from "./HeaderMenus";
 import type { SheetGridApi } from "../../shell/gridApi";
@@ -192,9 +192,15 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     [source],
   );
 
+  const paintGrid = useMemo(() => gridOf(source), [source]);
+  const measure = useMemo(() => canvasMeasure({ baseFontPx: 13, fontFamily: theme.fontFamily, fallback: measureSheetText }), [theme.fontFamily]);
+
   const getCellContent = useCallback(
     ([col, row]: Item): GridCell => {
-      const text = source.display(row, col);
+      // Text the grid cannot draw inside the cell (wrapped, aligned vertically, running into empty neighbours, or in a merged area) is
+      // painted after the grid lines (`drawCell.afterGrid`), so the cell itself stays empty.
+      const planned = source.mergeAt(row, col) !== undefined || textPlan(paintGrid, row, col, measure) !== null;
+      const text = planned ? "" : source.display(row, col);
       const style = source.style(row, col);
       const cell = source.peek(row, col);
       const numeric = cell?.t === "n" || cell?.t === "d" || cell?.t === "ts";
@@ -206,11 +212,36 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         allowOverlay: false,
         readonly: true,
         contentAlign: style.h ?? (numeric ? "right" : error ? "center" : "left"),
-        themeOverride: { ...(cellFontStyle(style, theme.baseFontStyle) === null ? {} : { baseFontStyle: cellFontStyle(style, theme.baseFontStyle)! }), ...(error ? { textDark: "#d93025" } : {}) },
+        themeOverride: cellTheme(style, theme, error),
       };
     },
-    [source, theme.baseFontStyle],
+    [source, theme, paintGrid, measure],
   );
+
+  // What the cells of one pass drew; `afterGrid` paints their borders, merges and planned text once the lines are down.
+  const painted = useRef<Painted[]>([]);
+  const drawCell = useMemo(() => {
+    const draw: NonNullable<ComponentProps<typeof DataEditor>["drawCell"]> = (args, drawContent) => {
+      const { col, row, cell, rect, ctx } = args;
+      if (cell.kind === GridCellKind.Text) painted.current.push({ row, col, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } });
+      if (source.mergeAt(row, col) !== undefined) return;
+      drawContent();
+      if (!source.style(row, col).u || cell.kind !== GridCellKind.Text) return;
+      const align = cell.contentAlign === "right" || cell.contentAlign === "center" ? cell.contentAlign : "left";
+      drawUnderline(ctx, rect, cell.displayData, align, args.theme.textDark);
+    };
+    draw.afterGrid = ctx => {
+      const cells = painted.current;
+      painted.current = [];
+      if (cells.length === 0) return;
+      const tint = (m: CellRange) => {
+        const sel = rangeNow.current;
+        return sel.r0 <= m.r1 && sel.r1 >= m.r0 && sel.c0 <= m.c1 && sel.c1 >= m.c0 ? (theme.accentLight ?? undefined) : undefined;
+      };
+      paintOverlay(ctx, paintGrid, cells, measure, { bg: theme.bgCell, text: theme.textDark, tint, baseFontPx: 13, fontFamily: theme.fontFamily });
+    };
+    return draw;
+  }, [source, theme, paintGrid, measure]);
 
   let frozenRowsHeight = 0;
   for (let r = 0; r < source.frozen.rows; r++) frozenRowsHeight += source.rowHeight(r) ?? SHEET_ROW_HEIGHT;
@@ -475,13 +506,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
             if (!fill.isOverHandle()) startEditing(r, c, source.input(r, c), "edit");
           }}
           onVisibleRegionChanged={range => ensureRegion(range.y, range.height)}
-          drawCell={(args, draw) => {
-            draw();
-            const { col, row, cell, rect, ctx } = args;
-            if (!source.style(row, col).u || cell.kind !== GridCellKind.Text) return;
-            const align = cell.contentAlign === "right" || cell.contentAlign === "center" ? cell.contentAlign : "left";
-            drawUnderline(ctx, rect, cell.displayData, align, args.theme.textDark);
-          }}
+          drawCell={drawCell}
           onColumnResizeStart={() => {
             dragging.current = true;
           }}
