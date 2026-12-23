@@ -1045,7 +1045,11 @@ fn committed_document_carries_the_s3_dashboard_contract() {
     let card = "/api/ws/{workspace}/dashboards/{id}/cards/sheet-chart";
     let op = doc["paths"][card]["post"].clone();
     assert!(op.is_object(), "{card} missing");
-    let codes: Vec<&String> = op["responses"].as_object().expect("responses").keys().collect();
+    let codes: Vec<&String> = op["responses"]
+        .as_object()
+        .expect("responses")
+        .keys()
+        .collect();
     assert!(
         codes.contains(&&"201".to_string()) && !codes.contains(&&"200".to_string()),
         "{card} answers 201 with the new card, not 200: {codes:?}"
