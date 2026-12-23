@@ -15,6 +15,7 @@ import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSourceSession } from "./linking";
+import { SaveToDashboard } from "./SaveToDashboard";
 import { SourcePicker } from "./SourcePicker";
 import { useSheetViz } from "./useSheetViz";
 import {
@@ -189,6 +190,9 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
         </aside>
       )}
       <section className="flex min-w-0 flex-1 flex-col gap-2" aria-label={tab.name}>
+        {viz !== undefined && blocker === null && (
+          <div className="flex justify-end"><SaveToDashboard workbookId={workbookId} tabKey={tab.key} tabName={tab.name} /></div>
+        )}
         {blocker !== null ? (
           <div role="alert" className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
             <AlertTriangle aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-warning" />

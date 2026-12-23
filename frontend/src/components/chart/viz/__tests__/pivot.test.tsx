@@ -161,6 +161,35 @@ describe("show values as (R5 S3 F2)", () => {
     expect(onChange).toHaveBeenLastCalledWith({ showValuesAs: { "count:*": "pct_col", "sum:revenue": "pct_row" } });
   });
 
+  // QA S4 on F2: a share of an average, minimum or maximum adds up to nothing, so those fields offer Value only.
+  const renderWith = (metrics: object[], config: Partial<PivotConfig>) => {
+    render(createElement(control().render, {
+      config: { rows: ["region"], cols: [], metrics: [], ...config },
+      onChange: vi.fn(), columns: [], metrics, resultColumns: [], rows: [], temporalUnits: {}, unitRow: () => null,
+    } as unknown as VizControlProps<PivotConfig>));
+  };
+
+  it.each([
+    ["avg:price", ""], ["min:price", ""], ["max:price", ""], ["avg_price", "AVG(price)"], ["top", " max (price) "],
+  ])("offers only Value for %s, saying why", async (name, expression) => {
+    renderWith([{ metric_name: name, expression }], { metrics: [name] });
+    await userEvent.click(screen.getByRole("combobox", { name: `Show ${name} as` }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Value"]);
+    expect(screen.getByText("Percents are not offered for an average, minimum or maximum.")).toBeInTheDocument();
+  });
+
+  it("still offers percents for sum, count and count distinct", async () => {
+    renderWith([{ metric_name: "count_distinct:user", expression: "" }, { metric_name: "rev", expression: "SUM(amount)" }], { metrics: ["count_distinct:user", "rev"] });
+    await userEvent.click(screen.getByRole("combobox", { name: "Show count_distinct:user as" }));
+    expect(screen.getAllByRole("option")).toHaveLength(4);
+    expect(screen.queryByText(/Percents are not offered/)).toBeNull();
+  });
+
+  it("marks a percent already saved on an average instead of hiding it", () => {
+    renderWith([{ metric_name: "avg:price", expression: "" }], { metrics: ["avg:price"], showValuesAs: { "avg:price": "pct_total" } });
+    expect(screen.getByRole("combobox", { name: "Show avg:price as" })).toHaveTextContent("% of grand total (not meaningful here)");
+  });
+
   it("drops the key when a field goes back to Value", async () => {
     const onChange = renderControl({ metrics: ["sum:revenue"], showValuesAs: { "sum:revenue": "pct_total" } });
     await userEvent.click(screen.getByRole("combobox", { name: "Show Revenue as" }));
