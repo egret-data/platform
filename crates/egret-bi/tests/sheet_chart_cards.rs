@@ -593,6 +593,39 @@ async fn a_save_accepts_a_tile_the_port_accepts() {
     );
 }
 
+/// QA B8 S3: `Uuid::parse` takes uppercase, braced and hyphenless spellings, but the usage list
+/// (and the trash / tab-delete warnings built on it) compares `options->>'workbook_id'` as text
+/// against the canonical spelling, so a tile must be stored canonical whatever the client sent.
+#[tokio::test]
+async fn a_tile_saved_with_an_odd_workbook_id_spelling_is_stored_canonical_and_listed() {
+    let f = fx().await;
+    for spell in [
+        |wb: Uuid| wb.to_string().to_uppercase(),
+        |wb: Uuid| format!("{{{wb}}}"),
+        |wb: Uuid| wb.simple().to_string(),
+    ] {
+        let wb = Uuid::new_v4();
+        let mut card = tile_card(wb, "revenue");
+        card["options"]["workbook_id"] = json!(spell(wb));
+        let (s, v) = f.put_layout(&f.editor_tok, json!([card])).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let cards = f.st.dashboards.cards(f.dash).await.unwrap();
+        assert_eq!(
+            cards[0].options["workbook_id"],
+            json!(wb.to_string()),
+            "stored as sent: {}",
+            spell(wb)
+        );
+        let usage = f.st.dashboards.sheet_chart_usage(f.ws, wb).await.unwrap();
+        assert_eq!(
+            usage.iter().map(|u| u.dashboard_id).collect::<Vec<_>>(),
+            vec![f.dash],
+            "the usage list misses a tile saved as {}",
+            spell(wb)
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_save_with_a_workbook_of_another_workspace_is_400_naming_the_card() {
     let f = fx().await;
