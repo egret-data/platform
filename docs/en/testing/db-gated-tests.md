@@ -184,7 +184,7 @@ suite needs no database, and every other Data API suite drives the in-process st
 
 The paragraph above was true and beside the point for the local run. CI runs the
 database- and store-gated suites against its `postgres:16` and `valkey/valkey:8` services
-(`.github/workflows/ci.yml`, job `rust`) on every pull request, but **`just check` is the
+(`.github/workflows/ci.yml`, job `rust`) on every pull request that changes Rust code, but **`just check` is the
 local gate**: it supplies the same DB and store and runs the Ranger gates. And `just check` decided the DB, ENGINE and
 DOCKER axes while leaving this one undecided, so its workspace run ended
 `test result: FAILED. 0 passed; 14 failed` on this suite, printing the panic text above,
