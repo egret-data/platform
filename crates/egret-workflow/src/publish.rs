@@ -351,7 +351,9 @@ pub async fn publish_gated(
     // check existed is caught here too.
     let is_hidden = matches!(
         draft.managed_by.as_deref(),
-        Some(crate::managed::MANAGED_BY) | Some(crate::managed::PIPELINE_MANAGED_BY)
+        Some(crate::managed::MANAGED_BY)
+            | Some(crate::managed::PIPELINE_MANAGED_BY)
+            | Some(crate::managed::SHEETS_MANAGED_BY)
     ) && crate::managed::is_reserved_namespace(&draft.namespace);
     crate::managed::refuse_managed_only_tasks(&parsed, is_hidden).map_err(Error::InvalidInput)?;
 

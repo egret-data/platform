@@ -56,6 +56,9 @@ pub struct SheetService {
     /// `None` = no flow: the policy is stored and `next_run_at` stays `null` until `egret-bin`
     /// installs the real port (B4).
     pub refresh_flow: Option<Arc<dyn egret_analytics_api::SheetRefreshFlowPort>>,
+    /// Tells an owner their refresh failed (S4 spec §4.5); `None` = banner only, audited
+    /// `sheet.refresh_notify_failed`.
+    pub notifier: Option<Arc<dyn crate::refresh::schedule::SheetNotifier>>,
 }
 
 impl SheetService {
@@ -67,6 +70,7 @@ impl SheetService {
             limits: SheetLimits::default(),
             viz: Default::default(),
             refresh_flow: None,
+            notifier: None,
         }
     }
 }

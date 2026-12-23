@@ -81,6 +81,9 @@ impl SettingSpec {
 /// `sheets.paste_from_data` values (S2 spec §7.4, decision O2).
 pub const PASTE_ALLOW: &str = "allow";
 pub const PASTE_BLOCK: &str = "block";
+/// `sheets.refresh_schedules` values (S4 spec §4.2, §7.5).
+pub const SCHEDULES_ALLOW: &str = "allow";
+pub const SCHEDULES_BLOCK: &str = "block";
 
 /// Every workspace setting this build knows, in the order the docs list them.
 ///
@@ -170,6 +173,17 @@ pub const SETTINGS: &[SettingSpec] = &[
             choices: &[PASTE_ALLOW, PASTE_BLOCK],
         },
     },
+    SettingSpec {
+        key: "refresh_schedules",
+        label: "Workbook refresh schedules",
+        description:
+            "`allow` or `block`: `block` refuses new schedules (`schedules_blocked`) and leaves \
+             the ones that exist running; they can still be paused or removed.",
+        kind: SettingKind::Choice {
+            default: SCHEDULES_ALLOW,
+            choices: &[SCHEDULES_ALLOW, SCHEDULES_BLOCK],
+        },
+    },
 ];
 
 /// True if `key` names a setting this build knows.
@@ -254,6 +268,8 @@ pub struct SheetsSettings {
     /// Result rows of one pivot or chart run (100…10,000).
     pub viz_max_rows: u32,
     pub paste_from_data: PasteFromData,
+    /// `block` refuses new schedules (`403 schedules_blocked`).
+    pub refresh_schedules: crate::dto::RefreshSchedulesMode,
 }
 
 impl Default for SheetsSettings {
@@ -267,6 +283,7 @@ impl Default for SheetsSettings {
             max_sheet_rows: int_default("max_sheet_rows") as u32,
             viz_max_rows: int_default("viz_max_rows") as u32,
             paste_from_data: PasteFromData::default(),
+            refresh_schedules: crate::dto::RefreshSchedulesMode::default(),
         }
     }
 }
@@ -299,6 +316,13 @@ impl SheetsSettings {
                         PasteFromData::Block
                     } else {
                         PasteFromData::Allow
+                    }
+                }
+                "refresh_schedules" => {
+                    out.refresh_schedules = if v.as_str() == Some(SCHEDULES_BLOCK) {
+                        crate::dto::RefreshSchedulesMode::Block
+                    } else {
+                        crate::dto::RefreshSchedulesMode::Allow
                     }
                 }
                 _ => {}

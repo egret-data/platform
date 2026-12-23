@@ -214,6 +214,8 @@ pub enum SheetsHttpError {
     NotOwner,
     /// 409 `refresh_running`: a refresh of this workbook is already running.
     RefreshRunning,
+    /// 403 `schedules_blocked`: the workspace admin turned new refresh schedules off.
+    SchedulesBlocked,
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -388,6 +390,15 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: "Only the owner of this workbook can change its schedule.".into(),
                     code: Some("not_owner".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::SchedulesBlocked => (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: "A workspace admin has turned off refresh schedules.".into(),
+                    code: Some("schedules_blocked".into()),
                     details: None,
                 }),
             )
@@ -1104,7 +1115,7 @@ fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
         // Stored and enforced from B11; until then the effective values are the S4 defaults.
         import_max_mb: crate::dto::DEFAULT_IMPORT_MAX_MB,
         export_max_rows: crate::dto::DEFAULT_EXPORT_MAX_ROWS,
-        refresh_schedules: crate::dto::RefreshSchedulesMode::Allow,
+        refresh_schedules: s.refresh_schedules,
     }
 }
 
@@ -1192,6 +1203,17 @@ pub(crate) async fn trash_workbook(
         wb.version,
         Value::Null,
     );
+    if let Err(e) = crate::refresh::schedule::on_trash_change(
+        &st,
+        ctx.workspace_id.0,
+        id,
+        true,
+        ctx.principal.user_id.0,
+    )
+    .await
+    {
+        tracing::warn!(workbook = %id, "refresh flow not updated: {e}");
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1231,6 +1253,17 @@ pub(crate) async fn restore_workbook(
         wb.version,
         Value::Null,
     );
+    if let Err(e) = crate::refresh::schedule::on_trash_change(
+        &st,
+        ctx.workspace_id.0,
+        id,
+        false,
+        ctx.principal.user_id.0,
+    )
+    .await
+    {
+        tracing::warn!(workbook = %id, "refresh flow not updated: {e}");
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1270,6 +1303,9 @@ pub(crate) async fn delete_workbook(
                 wb.version,
                 Value::Null,
             );
+            if let Err(e) = crate::refresh::schedule::on_delete(&st, ctx.workspace_id.0, id).await {
+                tracing::warn!(workbook = %id, "refresh flow not removed: {e}");
+            }
             Ok(StatusCode::NO_CONTENT)
         }
         store::DeleteOutcome::NotTrashed => Err(domain(SheetsHttpError::NotTrashed)),

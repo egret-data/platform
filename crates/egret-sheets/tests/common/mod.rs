@@ -181,6 +181,8 @@ pub struct Fixture {
     pub viewer_tok: String,
     pub admin_tok: String,
     pub engine: Arc<FakeEngine>,
+    /// The state the app was built from, for a test that runs a port directly.
+    pub state: SheetsApiState,
     audit_rx: Arc<Mutex<tokio::sync::mpsc::Receiver<AuditEvent>>>,
 }
 
@@ -215,6 +217,11 @@ async fn token_for(sessions: &SessionService, uid: Uuid) -> String {
 }
 
 pub async fn fixture() -> Fixture {
+    fixture_with(|_| {}).await
+}
+
+/// `configure` may change the state (install a port) before the app is built from it.
+pub async fn fixture_with(configure: impl FnOnce(&mut SheetsApiState)) -> Fixture {
     let url = egret_test_db::url().await.expect("DATABASE_URL");
     let db = Db::connect(&url, 8).await.expect("connect");
     db.migrate().await.expect("migrate");
@@ -257,7 +264,7 @@ pub async fn fixture() -> Fixture {
     );
     let (sink, rx) = AuditSink::new(4096);
     let engine = Arc::new(FakeEngine::new());
-    let st = SheetsApiState {
+    let mut st = SheetsApiState {
         db: db.clone(),
         sessions: sessions.clone(),
         workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
@@ -269,13 +276,15 @@ pub async fn fixture() -> Fixture {
         windows: Default::default(),
         sheets: Default::default(),
     };
+    configure(&mut st);
     Fixture {
         owner_tok: token_for(&sessions, owner).await,
         editor_tok: token_for(&sessions, editor).await,
         viewer_tok: token_for(&sessions, viewer).await,
         admin_tok: token_for(&sessions, admin).await,
         db,
-        app: sheets_app(st),
+        app: sheets_app(st.clone()),
+        state: st,
         slug,
         database,
         owner,

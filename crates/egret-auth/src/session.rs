@@ -182,6 +182,33 @@ impl SessionService {
         }))
     }
 
+    /// The principal of an active user, built from the live tables as `validate` builds it, but
+    /// with no session: for work that runs as a person without their request (a scheduled
+    /// refresh of their workbook). `None` when the user does not exist or is not `active`.
+    /// Never an impersonation; nothing is written.
+    pub async fn principal_for_user(&self, user_id: UserId) -> Result<Option<Principal>> {
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT email, status FROM users WHERE id = $1")
+                .bind(user_id.0)
+                .fetch_optional(&self.db.pool)
+                .await
+                .map_err(db_err)?;
+        let Some((email, status)) = row else {
+            return Ok(None);
+        };
+        if status != "active" {
+            return Ok(None);
+        }
+        Ok(Some(Principal {
+            user_id,
+            email,
+            platform_roles: self.platform_roles(user_id).await?,
+            permissions: self.permissions(user_id).await?,
+            group_ids: self.group_ids(user_id).await?,
+            impersonator: None,
+        }))
+    }
+
     /// Resolve the `sessions.id` for a raw session token (via its stored hash),
     /// or `None` if no such session row exists. Used by the impersonation
     /// endpoints to key the overlay on the admin's own session.

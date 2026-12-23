@@ -119,6 +119,21 @@
       }
     ]
   },
+  "io.egret.sheets.RefreshWorkbook": {
+    "title": "Refresh one workbook's data as its owner.",
+    "markdownDescription": "egret's own task, used by the hidden flow of a scheduled workbook refresh. `workbook` is the id of a workbook in this workspace. The task validates every data tab of the workbook as the workbook's owner and, when all pass, moves the workbook's refresh point; it fails when a tab cannot be read. A missing or trashed workbook, or a schedule that is paused, is skipped and the task succeeds.\n\nYou do not write this task yourself: egret keeps one flow per scheduled workbook (namespace `egret.sheets`) and refuses changes to it.",
+    "properties": {
+      "workbook": {
+        "type": "string",
+        "minLength": 1,
+        "title": "The workbook, by id.",
+        "markdownDescription": "The workbook's id (a UUID)."
+      }
+    },
+    "required": [
+      "workbook"
+    ]
+  },
   "egret.dataapi.call": {
    "title": "Call a Data API endpoint of this workspace.",
    "markdownDescription": "egret's own task. `endpoint` is the id of a Data API endpoint of this workspace; publish refuses an id this workspace does not hold.\n\n**No egret deployment runs this type yet**: publish and every start refuse a flow that uses it (`task_type_not_served`), and the flow schema does not offer it.",

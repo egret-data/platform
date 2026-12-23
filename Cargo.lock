@@ -4174,6 +4174,7 @@ dependencies = [
  "egret-query-api",
  "egret-sheets-formula",
  "egret-test-db",
+ "egret-workflow",
  "egret-workspace",
  "encoding_rs",
  "futures-util",

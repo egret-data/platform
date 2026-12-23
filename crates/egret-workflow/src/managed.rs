@@ -23,10 +23,12 @@ pub const NAMESPACE: &str = "egret.dbt";
 /// Whether `namespace` is egret's (`egret.dbt` or below): no person creates, renames or imports
 /// a flow into it.
 pub fn is_reserved_namespace(namespace: &str) -> bool {
-    namespace == NAMESPACE
-        || namespace
-            .strip_prefix(NAMESPACE)
-            .is_some_and(|rest| rest.starts_with('.'))
+    [NAMESPACE, SHEETS_NAMESPACE].iter().any(|ns| {
+        namespace == *ns
+            || namespace
+                .strip_prefix(ns)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
 }
 /// What `workflow.flows.managed_by` holds for them.
 pub const MANAGED_BY: &str = "dbt";
@@ -72,6 +74,13 @@ pub fn refuse_managed_only_tasks(
             return Err(format!(
                 "task '{path}' has type {}, which only the flow egret creates for a dbt pipeline \
                  schedule may use: flow_system_managed",
+                task.r#type
+            ));
+        }
+        if task.r#type == crate::worker::handlers::sheets_refresh::TYPE_ID && !is_hidden {
+            return Err(format!(
+                "task '{path}' has type {}, which only the flow egret creates for a workbook \
+                 refresh schedule may use: flow_system_managed",
                 task.r#type
             ));
         }
@@ -662,5 +671,116 @@ impl egret_dbt_api::ports::LegacyFlowPort for UserFlows {
             .fetch_all(&self.db.pool)
             .await
             .map_err(db_err)
+    }
+}
+
+// ── Sheets (R5 S4 B4): `managed_by = 'sheets'` ────────────────────────────────────────────────
+
+/// The namespace of every hidden refresh flow of a workbook.
+pub const SHEETS_NAMESPACE: &str = "egret.sheets";
+/// What `workflow.flows.managed_by` holds for them.
+pub const SHEETS_MANAGED_BY: &str = "sheets";
+
+/// The flow id of a workbook's refresh.
+pub fn sheets_flow_id(workbook: Uuid) -> String {
+    format!("refresh-{workbook}")
+}
+
+/// The YAML of a workbook's refresh flow (strings as JSON, so a zone cannot break out).
+pub fn sheets_source(spec: &egret_analytics_api::RefreshFlowSpec) -> String {
+    let q = |s: &str| serde_json::to_string(s).expect("a string is JSON");
+    format!(
+        "id: {id}\nnamespace: {ns}\ndescription: {desc}\ntasks:\n  - id: refresh\n    type: {task}\n    workbook: {wb}\n\
+         triggers:\n  - id: schedule\n    type: io.kestra.plugin.core.trigger.Schedule\n    cron: {cron}\n    \
+         timezone: {tz}\n    disabled: {disabled}\n    allowConcurrent: true\n    recoverMissedSchedules: NONE\n",
+        id = sheets_flow_id(spec.workbook),
+        ns = SHEETS_NAMESPACE,
+        desc = q("Refresh schedule of a workbook. Managed by egret: change the workbook, not this flow."),
+        task = crate::worker::handlers::sheets_refresh::TYPE_ID,
+        wb = q(&spec.workbook.to_string()),
+        cron = q(&spec.cron),
+        tz = q(&spec.timezone),
+        disabled = !spec.enabled,
+    )
+}
+
+/// The hidden flows of workbook refresh schedules (`egret.sheets` / `refresh-<workbook id>`).
+#[derive(Clone)]
+pub struct SheetFlows {
+    db: Db,
+}
+
+impl SheetFlows {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl egret_analytics_api::SheetRefreshFlowPort for SheetFlows {
+    async fn sync(
+        &self,
+        spec: egret_analytics_api::RefreshFlowSpec,
+    ) -> std::result::Result<(), String> {
+        upsert(
+            &self.db,
+            &Hidden {
+                workspace: spec.workspace,
+                namespace: SHEETS_NAMESPACE,
+                flow_id: &sheets_flow_id(spec.workbook),
+                managed_by: SHEETS_MANAGED_BY,
+                src: &sheets_source(&spec),
+                by: Some(spec.by),
+                triggers: &["schedule".to_string()],
+                enabled: spec.enabled,
+                what: &format!("workbook {}", spec.workbook),
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    async fn remove(&self, workspace: Uuid, workbook: Uuid) -> std::result::Result<(), String> {
+        let run = async {
+            let mut tx = self.db.pool.begin().await.map_err(db_err)?;
+            let gone: Option<FlowRow> = sqlx::query_as(concat!(
+                "DELETE FROM workflow.flows \
+                 WHERE workspace_id = $1 AND namespace = $2 AND flow_id = $3 \
+                   AND managed_by = 'sheets' RETURNING ",
+                flow_cols!()
+            ))
+            .bind(workspace)
+            .bind(SHEETS_NAMESPACE)
+            .bind(sheets_flow_id(workbook))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if let Some(row) = gone {
+                crate::scheduler::sync(&mut tx, &row, true).await?;
+            }
+            tx.commit().await.map_err(db_err)?;
+            Ok::<(), Error>(())
+        };
+        run.await.map_err(|e| e.to_string())
+    }
+
+    async fn next_run(
+        &self,
+        workspace: Uuid,
+        workbook: Uuid,
+    ) -> std::result::Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+        let next: Option<Option<chrono::DateTime<chrono::Utc>>> = sqlx::query_scalar(
+            "SELECT t.next_evaluation_date FROM workflow.triggers t \
+               JOIN workflow.flows f ON f.id = t.flow_id \
+              WHERE f.workspace_id = $1 AND f.namespace = $2 AND f.flow_id = $3 \
+                AND f.deleted_at IS NULL AND NOT t.disabled",
+        )
+        .bind(workspace)
+        .bind(SHEETS_NAMESPACE)
+        .bind(sheets_flow_id(workbook))
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(next.flatten())
     }
 }

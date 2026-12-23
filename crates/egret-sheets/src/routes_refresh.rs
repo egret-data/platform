@@ -19,7 +19,7 @@ use crate::dto::{
     RefreshMode, RefreshPolicy, RefreshPolicyUpdate, RefreshState, RefreshStatus, SheetSchedules,
     Workbook,
 };
-use crate::refresh::{point, policy};
+use crate::refresh::{point, policy, schedule};
 use crate::routes_workbook::{
     domain, object_allowed, parse_body, resolve, SheetsApiState, SheetsHttpError, SheetsResult,
     PERM_MANAGE, PERM_READ, PERM_WRITE,
@@ -57,6 +57,7 @@ async fn run_or_conflict(
     if status.state == RefreshState::Skipped {
         return Err(domain(SheetsHttpError::RefreshRunning));
     }
+    schedule::notify_failure(st, ctx, wb, &status).await;
     Ok(status)
 }
 
@@ -144,6 +145,19 @@ pub(crate) async fn put_refresh(
     let (obj, _) = resolve(&st, &ctx, id).await?;
     let is_admin = object_allowed(&st, &ctx, PERM_MANAGE, obj).await?;
     policy::authorize_update(is_owner, is_admin, stored.as_ref(), &req).map_err(domain)?;
+    // `refresh_schedules = block`: no new schedule and no new timing, but a schedule that
+    // exists can still be paused, resumed or removed.
+    if req.mode == RefreshMode::Scheduled
+        && crate::settings::load(&st.db, ctx.workspace_id)
+            .await?
+            .refresh_schedules
+            == crate::dto::RefreshSchedulesMode::Block
+        && !stored
+            .as_ref()
+            .is_some_and(|p| p.mode == RefreshMode::Scheduled && p.schedule == req.schedule)
+    {
+        return Err(domain(SheetsHttpError::SchedulesBlocked));
+    }
 
     let cron = match &req.schedule {
         Some(s) => {
