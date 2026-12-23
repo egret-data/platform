@@ -73,3 +73,6 @@ rand.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
 # `s4_import_routes.rs` and `s4_export_jobs.rs` keep files in the in-memory object store.
 egret-storage = { workspace = true, features = ["test-util"] }
+# `live_s4_export.rs` runs the production Trino port against the demo Trino.
+egret-query.workspace = true
+egret-secrets.workspace = true
