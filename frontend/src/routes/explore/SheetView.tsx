@@ -22,6 +22,8 @@ import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import { ChartPane } from "@/components/sheets/viz/ChartPane";
+import { seedSource } from "@/components/sheets/viz/linking";
+import { PivotTabPane } from "@/components/sheets/viz/PivotTabPane";
 import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs";
 import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
 import { ContentReadError, latestContent } from "@/components/sheets/doc/duplicateSheetTab";
@@ -361,7 +363,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     source
       .open()
       .then((opened: OpenTabResponse) => {
-        if (live) setOpen({ source, meta: opened.columns, asOf: opened.data_as_of, error: null });
+        if (!live) return;
+        setOpen({ source, meta: opened.columns, asOf: opened.data_as_of, error: null });
+        // The pivots and charts on this data tab read through the session its grid just opened (spec S3-7).
+        seedSource(queryClient, ws, id, activeKey, opened);
       })
       .catch((error: unknown) => {
         if (live) setOpen({ source, meta: null, asOf: null, error });
@@ -369,7 +374,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     return () => {
       live = false;
     };
-  }, [source, sheetTab, vizTab]);
+  }, [source, sheetTab, vizTab, queryClient, ws, id, activeKey]);
   const loadError = failedLoad?.source === source ? failedLoad.error : null;
   const setLoadError = useCallback((error: unknown) => setFailedLoad({ source, error }), [source]);
   const current = open.source === source ? open : null;
@@ -785,10 +790,13 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               onChange={viz => edit(c => ({ ...c, doc: patchTab(c.doc, tab.key, t => ({ ...t, viz })) }))}
             />
           ) : vizTab ? (
-            // The pivot pane is F3's; until it lands a pivot tab says what it is.
-            <p className="p-4 text-sm text-muted-foreground" data-name="pivot-tab-pending">
-              {tab.name} is a pivot table.
-            </p>
+            <PivotTabPane
+              workbookId={id}
+              tab={tab}
+              tabs={value.doc.tabs ?? []}
+              writable={writable}
+              onChange={viz => edit(c => ({ ...c, doc: patchTab(c.doc, tab.key, t => ({ ...t, viz })) }))}
+            />
           ) : sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
             // The server opens a tab from the saved document: a sheet tab added a moment ago waits for its first save.
             <Skeleton className="h-full w-full" data-name="sheet-tab-saving" />

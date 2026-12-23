@@ -1,11 +1,10 @@
 import { useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 import { AlertTriangle, BarChart3 } from "lucide-react";
 
 import type { AnyChartParams, ChartOrderBy, VizType } from "@/api/charts";
-import type { OpenTabResponse, SheetColumnMeta, SheetTab, SheetViz, VizSource } from "@/api/generated/model";
-import { sheetsOpenTab } from "@/api/generated/sheets/sheets";
+import type { SheetColumnMeta, SheetTab, SheetViz, VizSource } from "@/api/generated/model";
 import { sourceForbiddenObject } from "@/api/sheets";
 import { CHART_TYPES } from "@/components/chart/chartTypes";
 import { ChartTypeGallery } from "@/components/chart/ChartTypeGallery";
@@ -15,6 +14,7 @@ import { getDescriptor } from "@/components/chart/viz/registry";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useSourceSession } from "./linking";
 import { SourcePicker } from "./SourcePicker";
 import { useSheetViz } from "./useSheetViz";
 import {
@@ -88,17 +88,8 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
   const supported = isSheetChartType(vizType);
   const descriptor = supported ? getDescriptor(vizType) : undefined;
 
-  const open = useQuery({
-    queryKey: ["sheetsChartSource", ws, workbookId, resolved.ok ? resolved.openKey : null],
-    enabled: resolved.ok && ws !== "",
-    retry: false,
-    refetchOnWindowFocus: false,
-    staleTime: Infinity,
-    queryFn: async ({ signal }) => {
-      const response = await sheetsOpenTab(ws, workbookId, (resolved as { openKey: string }).openKey, { signal });
-      return response.data as OpenTabResponse;
-    },
-  });
+  // The data tab's session is shared with its pivots, charts and grid (`linking.ts`).
+  const open = useSourceSession(workbookId, resolved.ok ? resolved.openKey : null);
   const forbidden = open.error ? sourceForbiddenObject(open.error) : null;
 
   const run = useSheetViz({
@@ -240,7 +231,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
                 error={missing !== undefined ? null : (problem?.message ?? (open.error && forbidden === null ? "The source could not be opened. Try again." : null))}
                 finished={result !== undefined}
                 onRetry={() => {
-                  void queryClient.invalidateQueries({ queryKey: ["sheetsChartSource", ws, workbookId] });
+                  void open.refresh();
                   void queryClient.invalidateQueries({ queryKey: ["sheetsRunViz", ws, workbookId, tab.key] });
                 }}
                 onCellDrill={noDrill}

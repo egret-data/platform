@@ -1305,6 +1305,17 @@ describe("workbook screen: Insert pivot and chart", () => {
     expect(lastPut().doc.active_tab).toBe(pivot.key);
   });
 
+  it("Insert → Pivot table shows the pivot pane (field list and zones), not the grid or a placeholder", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Insert" }));
+    await u.click(await screen.findByRole("menuitem", { name: "Pivot table" }));
+    expect(await screen.findByTestId("pivot-pane")).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: "Rows" })).toBeInTheDocument();
+    expect(screen.queryByText(/is a pivot table\./)).toBeNull();
+  });
+
   it("Insert → Chart on the data tab adds Chart 1 and shows the chart editor instead of the grid", async () => {
     const u = user();
     renderScreen();
