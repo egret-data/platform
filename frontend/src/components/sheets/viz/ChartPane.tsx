@@ -1,3 +1,4 @@
+import { VizResultHeader } from "./VizResultHeader";
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -41,6 +42,8 @@ interface Props {
   savedRev?: number | null;
   /** The side panel's body, where the editor is drawn (`null`: closed). Omitted: inline. */
   editorHost?: HTMLElement | null;
+  /** Reopens the editor in the side panel; given only while it is closed. */
+  onOpenEditor?: () => void;
 }
 
 /** What the chart reads, resolved against the workbook's tabs, or why it cannot read anything. */
@@ -89,7 +92,7 @@ const noUnitRow = () => null;
  * drawing the server's `viz/run` result. It opens the tab the chart reads (a data tab, a pivot's data tab or a sheet),
  * so the run uses that tab's session (S3-7), and posts the chart as a draft, so an unsaved edit draws at once.
  */
-export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted = true, savedRev = null, editorHost }: Props) {
+export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted = true, savedRev = null, editorHost, onOpenEditor }: Props) {
   const ws = useParams().workspace ?? "";
   const queryClient = useQueryClient();
   const viz = tab.viz ?? undefined;
@@ -212,9 +215,9 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
       )}
       {editorHost != null && editor !== false && createPortal(<div className="flex flex-col gap-3 p-3" data-name="chart-editor">{editor}</div>, editorHost)}
       <section className="flex min-h-[24rem] min-w-0 flex-1 flex-col gap-2 min-[769px]:min-h-0" aria-label={tab.name}>
-        {viz !== undefined && blocker === null && (
-          <div className="flex justify-end"><SaveToDashboard workbookId={workbookId} tabKey={tab.key} tabName={tab.name} /></div>
-        )}
+        <VizResultHeader name={tab.name} label="chart" onOpenEditor={writable ? onOpenEditor : undefined}>
+          {viz !== undefined && blocker === null && <SaveToDashboard workbookId={workbookId} tabKey={tab.key} tabName={tab.name} />}
+        </VizResultHeader>
         {blocker !== null ? (
           <div role="alert" className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
             <AlertTriangle aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-warning" />

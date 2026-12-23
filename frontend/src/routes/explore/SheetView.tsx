@@ -339,6 +339,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const vizTab = tab !== undefined && (tabKind(tab) === "pivot" || tabKind(tab) === "chart");
   // A pivot or chart tab opens its editor on arrival; closing it sticks until the tab is left and entered again.
   const vizKind = tab !== undefined && vizTab ? (tabKind(tab) as "pivot" | "chart") : null;
+  // The result header's double-click and Edit button bring the editor back; with it open there is nothing to reopen.
+  const reopenEditor = vizPanelOpen || vizKind === null ? undefined : () => sidePanel.open({ kind: vizKind, tabKey: activeKey });
   const { follow: followPanel } = sidePanel;
   useEffect(() => {
     followPanel(vizKind === null ? null : { kind: vizKind, tabKey: activeKey });
@@ -869,6 +871,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           {vizTab && tab.kind === "chart" ? (
             <ChartPane
               editorHost={vizPanelOpen ? editorHost : null}
+              onOpenEditor={reopenEditor}
               workbookId={id}
               tab={tab}
               tabs={value.doc.tabs ?? []}
@@ -880,6 +883,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           ) : vizTab ? (
             <PivotTabPane
               editorHost={vizPanelOpen ? editorHost : null}
+              onOpenEditor={reopenEditor}
               workbookId={id}
               tab={tab}
               tabs={value.doc.tabs ?? []}

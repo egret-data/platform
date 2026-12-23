@@ -36,26 +36,29 @@ const pivot = {
 const chart = { key: "c1", name: "Chart", kind: "chart", viz: { source: { tab: "t1" }, viz_type: "bar", params: emptyVizParams("bar"), filters: [] } } as SheetTab;
 
 /** A stand-in for the workbook's side panel: the editor draws into the complementary region, the result stays in the tab. */
-function Host({ kind, writable, open }: { kind: "pivot" | "chart"; writable: boolean; open: boolean }) {
+function Host({ kind, writable, open, withSource = true }: { kind: "pivot" | "chart"; writable: boolean; open: boolean; withSource?: boolean }) {
   const [host, setHost] = useState<HTMLElement | null>(null);
-  const tabs = [data, pivot, chart];
+  const tabs = withSource ? [data, pivot, chart] : [pivot, chart];
+  // The shell hands the opener over only while the editor is closed.
+  const onOpenEditor = open ? undefined : onOpen;
   return (
     <div>
       {open && <aside aria-label="Side panel"><div ref={setHost} data-testid="host" /></aside>}
       {kind === "pivot"
-        ? <PivotTabPane workbookId="wb1" tab={pivot} tabs={tabs} writable={writable} maxTabs={20} onChange={onChange} onDrilled={() => undefined} editorHost={open ? host : null} />
-        : <ChartPane workbookId="wb1" tab={chart} tabs={tabs} writable={writable} onChange={onChange} editorHost={open ? host : null} />}
+        ? <PivotTabPane workbookId="wb1" tab={pivot} tabs={tabs} writable={writable} maxTabs={20} onChange={onChange} onDrilled={() => undefined} editorHost={open ? host : null} onOpenEditor={onOpenEditor} />
+        : <ChartPane workbookId="wb1" tab={chart} tabs={tabs} writable={writable} onChange={onChange} editorHost={open ? host : null} onOpenEditor={onOpenEditor} />}
     </div>
   );
 }
 const onChange = vi.fn();
+const onOpen = vi.fn();
 
-function mount(kind: "pivot" | "chart", writable = true, open = true) {
+function mount(kind: "pivot" | "chart", writable = true, open = true, withSource = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const ui = (o: boolean) => (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/explore/acme/sheets/wb1"]}>
-        <Routes><Route path="/explore/:workspace/sheets/:id" element={<Host kind={kind} writable={writable} open={o} />} /></Routes>
+        <Routes><Route path="/explore/:workspace/sheets/:id" element={<Host kind={kind} writable={writable} open={o} withSource={withSource} />} /></Routes>
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -65,6 +68,7 @@ function mount(kind: "pivot" | "chart", writable = true, open = true) {
 
 beforeEach(() => {
   onChange.mockReset();
+  onOpen.mockReset();
   h.open.mockReset();
   h.run.mockReset();
   h.open.mockImplementation(async () => ({ status: 200, data: { kind: "data", session: "s1", columns: [col("region", "s"), col("amount", "n")], data_as_of: "2026-12-23T00:00:00Z", pinned: true } }));
@@ -132,5 +136,64 @@ describe("chart editor in the side panel", () => {
     mount("chart", false);
     await screen.findByTestId("chart");
     expect(screen.queryByTestId("fields")).toBeNull();
+  });
+});
+
+describe("reopening the editor from the result header (spec §5, §6)", () => {
+  it("double-clicking a pivot result header opens the editor", async () => {
+    const { u } = mount("pivot", true, false);
+    const header = await screen.findByTestId("viz-result-header");
+    await u.dblClick(header);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("double-clicking a chart result header opens the editor", async () => {
+    const { u } = mount("chart", true, false);
+    await u.dblClick(await screen.findByTestId("viz-result-header"));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("an Edit button does the same for keyboard and touch users", async () => {
+    const { u } = mount("pivot", true, false);
+    await u.click(await screen.findByRole("button", { name: "Edit pivot table" }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("a double-click in the pivot body or the chart preview opens nothing", async () => {
+    const { u } = mount("pivot", true, false);
+    await u.dblClick(await screen.findByTestId("pivot-pane"));
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("with the editor already open there is nothing to reopen", async () => {
+    const { u } = mount("pivot", true, true);
+    await screen.findByRole("group", { name: "Rows" });
+    await u.dblClick(screen.getByTestId("viz-result-header"));
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Edit pivot table" })).toBeNull();
+  });
+
+  it("a viewer has no chart editor to reopen", async () => {
+    const { u } = mount("chart", false, false);
+    await screen.findByTestId("chart");
+    expect(screen.queryByRole("button", { name: "Edit chart" })).toBeNull();
+    await u.dblClick(screen.getByTestId("viz-result-header"));
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe("a pivot whose source tab was deleted", () => {
+  const text = "The data tab this pivot uses was deleted. Delete this pivot or pick another source.";
+
+  it("says so in the side panel as well as in the tab", async () => {
+    mount("pivot", true, true, false);
+    const panel = screen.getByRole("complementary", { name: "Side panel" });
+    expect(await within(panel).findByRole("alert")).toHaveTextContent(text);
+    expect(screen.getAllByRole("alert")).toHaveLength(2);
+  });
+
+  it("with the panel closed the tab alone carries it", async () => {
+    mount("pivot", true, false, false);
+    expect(await screen.findAllByRole("alert")).toHaveLength(1);
   });
 });
