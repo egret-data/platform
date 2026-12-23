@@ -398,7 +398,6 @@ async fn grant_put(
     Json(b): Json<ObjectGrantBody>,
 ) -> Result<Json<ObjectGrantDto>, BiApiError> {
     let obj = resolve(&st, &ctx, &kind, id).await?;
-    require_not_trashed(&st, &ctx, &kind, id).await?;
     require_object(
         &*st.pdp,
         &ctx,
@@ -407,6 +406,9 @@ async fn grant_put(
     )
     .await
     .map_err(BiApiError::from)?;
+    // After the permission check, never before: a caller without manage must get the same
+    // 403 for a trashed object as for a live one (#1302).
+    require_not_trashed(&st, &ctx, &kind, id).await?;
     valid_principal_type(&b.principal_type)?;
     valid_role(&b.role)?;
     valid_effect(&b.effect)?;
@@ -704,7 +706,6 @@ async fn object_tag_assign(
     Path((_w, kind, id, tag_id)): Path<(String, String, Uuid, Uuid)>,
 ) -> Result<Json<serde_json::Value>, BiApiError> {
     let obj = resolve(&st, &ctx, &kind, id).await?;
-    require_not_trashed(&st, &ctx, &kind, id).await?;
     require_object(
         &*st.pdp,
         &ctx,
@@ -713,6 +714,9 @@ async fn object_tag_assign(
     )
     .await
     .map_err(BiApiError::from)?;
+    // After the permission check, never before: a caller without manage must get the same
+    // 403 for a trashed object as for a live one (#1302).
+    require_not_trashed(&st, &ctx, &kind, id).await?;
     crate::tags::TagRepo::new(st.db.clone())
         .assign(tag_id, &kind, id, Some(ctx.principal.user_id.0))
         .await
