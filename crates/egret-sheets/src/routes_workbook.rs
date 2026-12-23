@@ -2178,6 +2178,10 @@ fn snapshot_id(v: &Value) -> Option<i64> {
 /// a pinnable table (view, SQL, StarRocks, not Iceberg, empty table): such tabs
 /// read live and open with `pinned: false` and no session.
 ///
+/// The PDP already ran in [`source::resolve`]; before any `$history` read the
+/// viewer's own unpinned `describe` runs, so a caller the engine refuses fails
+/// here (`source_forbidden`) and never triggers the service read.
+///
 /// The id is read with the connection's **service** identity: it is metadata,
 /// and a viewer must never need a grant on `$history` to get a pinned session.
 /// Nothing else runs as the service — the caller's `describe` and every window,
@@ -2202,6 +2206,9 @@ pub(crate) async fn current_snapshot(
     if target.snapshot_sql(src.engine).is_none() {
         return Ok(None);
     }
+    // The viewer's own access first (#1307): a caller the engine refuses on the
+    // table gets that refusal and never makes the service read `$history`.
+    describe(st, ctx, src, &BTreeMap::new()).await?;
     match st
         .exec
         .current_snapshot_as_service(

@@ -86,3 +86,32 @@ pub async fn force_run(pool: &PgPool, workspace: Uuid, id: Uuid) -> Result<Force
 fn last_state(state: &ExecutionState) -> Option<RunState> {
     state.history.last().copied()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn force_run_refusal_table() {
+        let cases: &[(Option<RunState>, Option<&str>)] = &[
+            (Some(RunState::Queued), None),
+            (Some(RunState::Running), Some("RUNNING")),
+            (Some(RunState::Created), Some("CREATED")),
+            (Some(RunState::Paused), Some("PAUSED")),
+            (Some(RunState::Success), Some("SUCCESS")),
+            (Some(RunState::Killing), Some("KILLING")),
+            (None, Some("UNKNOWN")),
+        ];
+        for (last, want) in cases {
+            assert_eq!(force_run_refusal(*last).as_deref(), *want, "{last:?}");
+        }
+    }
+
+    #[test]
+    fn force_run_refusal_refuses_every_state_but_queued_with_its_wire_name() {
+        for &state in RunState::ALL {
+            let want = (state != RunState::Queued).then(|| state.wire().to_string());
+            assert_eq!(force_run_refusal(Some(state)), want, "{state:?}");
+        }
+    }
+}

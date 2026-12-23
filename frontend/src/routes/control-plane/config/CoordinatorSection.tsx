@@ -15,7 +15,7 @@ export function CoordinatorSection({ cfg }: { cfg: EngineConfigForm }) {
         title="Coordinator resources"
         description="CPU, memory, JVM & node config for the coordinator Deployment."
       >
-        <EngineRoleConfig role="coordinator" value={coordinator} onChange={setCoordinator} />
+        <EngineRoleConfig engineRole="coordinator" value={coordinator} onChange={setCoordinator} />
       </ConfigSection>
       <ConfigSection
         title="Coordinator placement"

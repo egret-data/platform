@@ -114,7 +114,7 @@ Fold the workspace-feature actions (`dataset:*`, `chart:*`, `dashboard:*`, `note
 
 - Keep the `catalog_drift` lint; extend it to the workspace-feature call-sites.
 - **Regression matrix test:** for a representative set of (role, action, scope) tuples, assert the Cedar PDP returns the same allow/deny as the pre-B1 logic (golden table).
-- Full-workspace `fmt + clippy + test` **and** frontend `lint + typecheck + test + build` green locally before merge (GitHub CI is out of quota — project practice).
+- Full-workspace `fmt + clippy + test` **and** frontend `lint + typecheck + test + build` green locally before merge (`just check` is the local gate; CI runs the Rust suites in the `rust` job against `postgres:16` and `valkey/valkey:8` when a PR changes Rust).
 
 ### 3.7 B1 scope boundaries (YAGNI)
 

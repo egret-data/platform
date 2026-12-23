@@ -622,8 +622,9 @@ fn cause_tag_priority_arbitration_keeps_names_and_priorities_in_step() {
 /// the arbitration sentence opens "Several **tag** policies …", and here one of
 /// the two is a RESOURCE policy, so the alias put a wrong NOUN in front of a
 /// steward. The test was added by #611, the same squashed commit that performed
-/// the split, and it is DB-free — nothing hid it but CI being out of quota with
-/// `just check` as the only gate.
+/// the split, and it is DB-free. CI runs it in the `rust` job (against
+/// `postgres:16` and `valkey/valkey:8`) when a PR changes Rust, and `just check`
+/// is the local gate.
 ///
 /// **The code is the current side, confirmed from the contract and not from a
 /// comment:** `WireUndecidableCause::AccessPriorityCompositeNotModelled` exists

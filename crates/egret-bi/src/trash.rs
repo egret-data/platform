@@ -57,8 +57,8 @@ pub(crate) async fn require_dataset_visible_when_trashed(
     require_visible_when_trashed(st, ctx, "dataset", "dataset:manage", &obj, true).await
 }
 
-/// Whether `(kind, id)` is in the trash, for the BI object kinds that have one. Other kinds
-/// (saved queries, apps, …) have no trash and answer `false`. The workspace predicate is the
+/// Whether `(kind, id)` is in the trash, for the BI object kinds that have one. Kinds with no
+/// `deleted_at` (saved queries, folders) have no trash and answer `false`. The workspace predicate is the
 /// caller's; the id was already resolved in that workspace by the handler.
 pub(crate) async fn object_trashed(
     st: &BiState,
@@ -99,6 +99,30 @@ pub(crate) async fn object_trashed(
         .await
         .map_err(|e| BiApiError::from(crate::BiError::Db(e)))?
         .unwrap_or(false)),
+        "app" => trashed_flag("analytics.apps", st, id, workspace_id).await,
+        "workflow" => trashed_flag("workflow.flows", st, id, workspace_id).await,
+        "alert" => trashed_flag("automation.schedules", st, id, workspace_id).await,
+        // `saved_query` and `folder` have no `deleted_at`: they cannot be trashed. Any other
+        // kind is not a shareable object.
         _ => Ok(false),
     }
+}
+
+/// `deleted_at IS NOT NULL` for `id` in `table` (a fixed, trusted table name), scoped to the
+/// workspace; a missing row is "not trashed".
+async fn trashed_flag(
+    table: &'static str,
+    st: &BiState,
+    id: Uuid,
+    workspace_id: Uuid,
+) -> Result<bool, BiApiError> {
+    Ok(sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT deleted_at IS NOT NULL FROM {table} WHERE id = $1 AND workspace_id = $2"
+    )))
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(&st.db.pool)
+    .await
+    .map_err(|e| BiApiError::from(crate::BiError::Db(e)))?
+    .unwrap_or(false))
 }

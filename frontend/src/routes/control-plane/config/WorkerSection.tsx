@@ -16,7 +16,7 @@ export function WorkerSection({ cfg }: { cfg: EngineConfigForm }) {
         description="CPU, memory, JVM, node config & graceful shutdown for the worker Deployment."
       >
         <EngineRoleConfig
-          role="worker"
+          engineRole="worker"
           value={worker}
           onChange={setWorker}
           gsEnabled={gsEnabled}

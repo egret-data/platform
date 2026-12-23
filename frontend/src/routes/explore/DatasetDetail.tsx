@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
 import { toast } from "sonner";
 import { BadgeCheck, BarChart3, Clock, Columns3, Pencil, RefreshCw, Sigma, Table2, Trash2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -60,6 +64,8 @@ export default function DatasetDetail() {
   const [description, setDescription] = useState("");
   const [sql, setSql] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // Asked in-app before unsaved header edits are thrown away (#1275).
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [certifyOpen, setCertifyOpen] = useState(false);
   // No `by`: the certifier is the SESSION now (0109), so there is nothing for the user to type.
   const [cert, setCert] = useState({ certified: false, details: "" });
@@ -184,8 +190,25 @@ export default function DatasetDetail() {
             )}
             <div className="flex gap-2">
               <Button disabled={update.isPending} onClick={save}>{update.isPending ? "Saving…" : "Save"}</Button>
-              <Button variant="outline" onClick={() => { if (dirty && !window.confirm("Discard unsaved changes?")) return; setEditing(false); }}>Cancel</Button>
+              <Button variant="outline" onClick={() => { if (dirty) setConfirmDiscard(true); else setEditing(false); }}>Cancel</Button>
             </div>
+            <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+                  <AlertDialogDescription>Your edits to this dataset have not been saved.</AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Keep editing</AlertDialogCancel>
+                  <AlertDialogAction
+                    className={buttonVariants({ variant: "destructive" })}
+                    onClick={() => { setConfirmDiscard(false); setEditing(false); }}
+                  >
+                    Discard changes
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </div>
         ) : (
           <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">

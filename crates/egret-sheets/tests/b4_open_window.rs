@@ -581,14 +581,19 @@ async fn open_table_pins_the_iceberg_snapshot_and_window_reads_it() {
     assert_eq!(v["columns"][3]["title"], json!("select"));
     assert!(v["data_as_of"].is_string());
     let sqls = f.engine.sqls();
-    assert_eq!(sqls[0], "SELECT snapshot_id FROM \"iceberg\".\"sales\".\"orders$history\" WHERE is_current_ancestor ORDER BY made_current_at DESC LIMIT 1");
+    // The viewer's access is checked first (#1307), then the pin is read.
     assert_eq!(
-        sqls[1],
+        sqls[0],
+        "DESCRIBE SELECT * FROM \"iceberg\".\"sales\".\"orders\""
+    );
+    assert_eq!(sqls[1], "SELECT snapshot_id FROM \"iceberg\".\"sales\".\"orders$history\" WHERE is_current_ancestor ORDER BY made_current_at DESC LIMIT 1");
+    assert_eq!(
+        sqls[2],
         "DESCRIBE SELECT * FROM \"iceberg\".\"sales\".\"orders\" FOR VERSION AS OF 42"
     );
-    // The pin was read as the service; the describe ran as the viewer, never
+    // The pin was read as the service; the describes ran as the viewer, never
     // the workbook's creator.
-    assert_eq!(f.engine.principals()[0], SERVICE);
+    assert_eq!(f.engine.principals()[1], SERVICE);
     f.engine.assert_data_as(f.viewer);
     let events = f.drain_audit().await;
     let open = sheet_mutation(&events, "sheet.open", wb).expect("sheet.open audited");
@@ -939,9 +944,11 @@ async fn a_failed_service_read_falls_back_to_the_viewers_own_history_grant() {
     assert_eq!(v["pinned"], json!(true));
     assert!(v["session"].is_string());
     let log = f.engine.log.lock().unwrap().clone();
-    assert_eq!(log[0].0, SERVICE, "{log:?}");
-    assert_eq!(log[1].0, f.viewer, "{log:?}");
-    assert!(log[1].1.contains("$history"), "{log:?}");
+    // log[0] is the viewer's access check (#1307).
+    assert_eq!(log[0].0, f.viewer, "{log:?}");
+    assert_eq!(log[1].0, SERVICE, "{log:?}");
+    assert_eq!(log[2].0, f.viewer, "{log:?}");
+    assert!(log[2].1.contains("$history"), "{log:?}");
     assert!(log
         .iter()
         .any(|(_, q)| q.starts_with("DESCRIBE ") && q.ends_with("FOR VERSION AS OF 77")));
@@ -952,7 +959,7 @@ async fn a_failed_service_read_falls_back_to_the_viewers_own_history_grant() {
 async fn engine_403_is_source_forbidden_with_the_object() {
     let f = fixture().await;
     let wb = f.table_workbook().await;
-    // The pin reads fine as the service; the viewer's own read is denied.
+    // The viewer's own read is denied: refused before any pin read (#1307).
     *f.engine.forbid_reads.lock().unwrap() = true;
     let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
@@ -979,6 +986,70 @@ async fn engine_403_is_source_forbidden_with_the_object() {
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(v["code"], json!("source_forbidden"));
+}
+
+/// No `$history` statement, as the service or as anyone else.
+fn no_history_read(f: &Fixture) {
+    let log = f.engine.log.lock().unwrap().clone();
+    assert!(
+        log.iter()
+            .all(|(p, q)| *p != SERVICE && !q.contains("$history")),
+        "a denied caller triggered a $history read: {log:?}"
+    );
+}
+
+// #1307: the caller's own access is checked before any snapshot read.
+#[tokio::test]
+async fn a_caller_denied_by_the_engine_triggers_no_history_read() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    *f.engine.forbid_reads.lock().unwrap() = true;
+    f.engine.clear();
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], json!("source_forbidden"));
+    assert_eq!(v["details"]["object"], json!("iceberg.sales.orders"));
+    no_history_read(&f);
+}
+
+#[tokio::test]
+async fn a_caller_denied_by_the_pdp_triggers_no_history_read() {
+    let f = fixture().await;
+    // A physical (pinnable) dataset: `sheet:read` alone is refused by the PDP.
+    let phys = seed_dataset(&f, Some("orders"), None).await;
+    let (wb, _) = f
+        .workbook(vec![
+            f.tab("t1", json!({ "type": "dataset", "dataset_id": phys }))
+        ])
+        .await;
+    f.engine.clear();
+    let (s, v) = f.open(wb, "t1", &f.limited_tok).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], json!("source_forbidden"));
+    no_history_read(&f);
+}
+
+#[tokio::test]
+async fn an_allowed_caller_is_checked_first_and_still_gets_the_pin() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    f.engine.clear();
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pinned"], json!(true));
+    let log = f.engine.log.lock().unwrap().clone();
+    let first_history = log
+        .iter()
+        .position(|(_, q)| q.contains("$history"))
+        .expect("the allowed caller's open reads the snapshot");
+    assert_eq!(log[first_history].0, SERVICE, "{log:?}");
+    assert!(
+        log[..first_history]
+            .iter()
+            .any(|(p, q)| *p == f.viewer && q.starts_with("DESCRIBE ")),
+        "the viewer's describe must run before the $history read: {log:?}"
+    );
+    f.engine.assert_data_as(f.viewer);
 }
 
 #[tokio::test]

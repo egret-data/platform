@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { ChevronsUpDown, ShieldAlert } from "lucide-react";
@@ -355,6 +355,7 @@ function PrincipalPicker({
 }) {
   const [type, setType] = useState<PrincipalType>(initialType);
   const [open, setOpen] = useState(false);
+  const popoverId = useId();
   const [q, setQ] = useState("");
 
   const suggestQ = useQuery({
@@ -387,6 +388,8 @@ function PrincipalPicker({
           <Button
             variant="outline"
             role="combobox"
+            aria-expanded={open}
+            aria-controls={popoverId}
             aria-label={type === "group" ? "Group name" : "User email"}
             className="h-9 w-72 justify-between font-normal"
           >
@@ -396,7 +399,7 @@ function PrincipalPicker({
             <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-72 p-0" align="start">
+        <PopoverContent id={popoverId} className="w-72 p-0" align="start">
           <div className="border-b p-2">
             <Input
               autoFocus

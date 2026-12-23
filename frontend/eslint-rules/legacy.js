@@ -30,15 +30,6 @@ export const legacy = {
     "src/routes/control-plane/warehouse-tabs/BrowseTab.tsx",
     "src/routes/explore/SqlLab.tsx",
   ],
-  "egret/no-window-confirm": [
-    "src/routes/explore/DatabasesPage.tsx",
-    "src/routes/explore/DatasetDetail.tsx",
-  ],
-  "jsx-a11y/aria-role": [
-    "src/routes/control-plane/StarRocksConfigTab.tsx",
-    "src/routes/control-plane/config/CoordinatorSection.tsx",
-    "src/routes/control-plane/config/WorkerSection.tsx",
-  ],
   "jsx-a11y/click-events-have-key-events": [
     "src/components/chart/ObjectDetail.tsx",
     "src/components/chart/dashboard/CardInlineFilters.tsx",
@@ -94,10 +85,5 @@ export const legacy = {
   ],
   "jsx-a11y/no-static-element-interactions": [
     "src/components/chart/dashboard/CardInlineFilters.tsx",
-  ],
-  "jsx-a11y/role-has-required-aria-props": [
-    "src/components/chart/settings/CurrencySelect.tsx",
-    "src/routes/control-plane/access/AccessExplorer.tsx",
-    "src/routes/control-plane/access/GroupDetail.tsx",
   ],
 };

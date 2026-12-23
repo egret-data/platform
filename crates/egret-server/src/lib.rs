@@ -1258,8 +1258,9 @@ mod tests {
     ///
     /// That the spec and the client were last written TOGETHER by `gen:api`, and
     /// that neither has changed since. It does NOT re-run orval. `just check`
-    /// has to work on a machine with no `node_modules` — GitHub CI is out of
-    /// quota on this project, so `just check` IS the pre-merge gate — and
+    /// has to work on a machine with no `node_modules` — `just check` is the
+    /// local gate, and CI runs this suite in the `rust` job (against
+    /// `postgres:16` and `valkey/valkey:8`) only when a PR changes Rust — and
     /// `npm run gen:api` is 5.9 s measured with the install warm, plus a network
     /// fetch without one. The receipt writer is also reachable on its own, so
     /// somebody who hand-edits a generated file and then runs that script
