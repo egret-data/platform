@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,7 +51,11 @@ struct FakeEngine {
     describe_cols: Mutex<Vec<ColumnMeta>>,
     /// Viewers whose describe is refused (`Error::Forbidden`).
     forbid_describe: Mutex<Vec<Uuid>>,
-    delay: Mutex<Duration>,
+    /// When set, a viz statement waits for a permit here: the test decides when runs finish.
+    gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Viz statements at the engine right now, and the most there ever were at once.
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
     snap: AtomicI64,
 }
 
@@ -89,7 +93,9 @@ impl FakeEngine {
                 col("name", "varchar"),
             ]),
             forbid_describe: Mutex::new(Vec::new()),
-            delay: Mutex::new(Duration::ZERO),
+            gate: Mutex::new(None),
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
             snap: AtomicI64::new(7),
         }
     }
@@ -174,10 +180,13 @@ impl QueryExecPort for FakeEngine {
                 vec![vec![json!(self.snap.load(Ordering::SeqCst))]],
             ));
         }
-        let delay = *self.delay.lock().unwrap();
-        if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+        let gate = self.gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("gate open").forget();
         }
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
         let answer = self
             .answers
             .lock()
@@ -808,20 +817,35 @@ async fn a_viewer_without_read_on_the_workbook_gets_params_but_no_names() {
 #[tokio::test]
 async fn six_tiles_of_one_viewer_wait_for_a_run_slot_instead_of_failing() {
     // A dashboard shows many tiles at once; past the 4 run slots they queue (spec §6.2's limit
-    // still holds: never more than 4 at the engine for one viewer).
+    // still holds: never more than 4 at the engine for one viewer). No timing is assumed: the
+    // engine holds every run until 4 are in, so nothing is cached yet and the other two must
+    // queue for a slot; only then are the runs let go.
     let f = fixture().await;
     let wb = f.standard().await;
-    *f.engine.delay.lock().unwrap() = Duration::from_millis(300);
-    let started = std::time::Instant::now();
-    let tiles = (0..6).map(|i| f.tile(wb, if i % 2 == 0 { "t3" } else { "t4" }, &f.a_tok));
-    let out = futures_util::future::join_all(tiles).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.engine.gate.lock().unwrap() = Some(gate.clone());
+    let tiles = futures_util::future::join_all(
+        (0..6).map(|i| f.tile(wb, if i % 2 == 0 { "t3" } else { "t4" }, &f.a_tok)),
+    );
+    let release = async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while f.engine.in_flight.load(Ordering::SeqCst) < 4 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "4 runs never reached the engine"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Give the other two time to reach the full slots (only matters for catching a
+        // regression: without the wait they fail right here, while the gate is shut).
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        gate.add_permits(64);
+    };
+    let (out, ()) = tokio::join!(tiles, release);
     for (s, v) in &out {
         assert_eq!(*s, StatusCode::OK, "{v}");
     }
-    assert!(
-        started.elapsed() >= Duration::from_millis(600),
-        "the fifth and sixth waited for a slot"
-    );
+    assert_eq!(f.engine.max_in_flight.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]
