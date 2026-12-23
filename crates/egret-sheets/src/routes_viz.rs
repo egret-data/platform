@@ -51,6 +51,7 @@ const DASHBOARD_READ: &str = "dashboard:read";
         (status = 403, description = "No read access to the workbook or its source (`source_forbidden`), or the session belongs to another user (`session_forbidden`)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 410, description = "The session expired (`session_expired`); open the tab again", body = ErrorBody),
+        (status = 422, description = "The engine refused the run for a resource limit: memory, CPU, scanned bytes or time (`viz_too_heavy`); remove a count distinct or add a filter", body = ErrorBody),
         (status = 429, description = "Too many pivots are calculating at once for this viewer (`too_many_runs`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),

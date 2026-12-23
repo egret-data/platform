@@ -206,6 +206,9 @@ pub enum SheetsHttpError {
     TooManyRuns,
     /// 503 `viz_timeout`: the engine took longer than the run timeout.
     VizTimeout,
+    /// 422 `viz_too_heavy`: the engine refused the run for a resource limit (memory, CPU,
+    /// scanned bytes, time), e.g. a count distinct over 10M rows on a small node.
+    VizTooHeavy,
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -219,6 +222,11 @@ impl From<ValidationError> for ApiError<SheetsHttpError> {
         ApiError::Domain(SheetsHttpError::Validation(v))
     }
 }
+
+/// The sentence of `422 viz_too_heavy`. Fixed: the engine's words (operators, sizes, SQL)
+/// never reach a viewer.
+pub(crate) const VIZ_TOO_HEAVY: &str =
+    "This pivot needs more memory than the engine allows. Remove a count distinct or add a filter.";
 
 pub(crate) fn domain(e: SheetsHttpError) -> ApiError<SheetsHttpError> {
     ApiError::Domain(e)
@@ -354,6 +362,15 @@ impl IntoResponse for SheetsHttpError {
                     error: "This pivot took more than 60 seconds. Add a filter or remove a field."
                         .into(),
                     code: Some("viz_timeout".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::VizTooHeavy => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(ErrorBody {
+                    error: VIZ_TOO_HEAVY.into(),
+                    code: Some("viz_too_heavy".into()),
                     details: None,
                 }),
             )
@@ -2255,7 +2272,7 @@ pub(crate) enum LookupPins<'a> {
 }
 
 /// The lookup tabs of `tab` the viewer can resolve, on Trino (lookups are Trino-only).
-async fn lookup_sources<'a>(
+pub(crate) async fn lookup_sources<'a>(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     doc: &'a WorkbookDoc,

@@ -109,6 +109,8 @@ struct FakePort {
     foreign: Mutex<HashSet<Uuid>>,
     gone: Mutex<HashSet<Uuid>>,
     forbidden: Mutex<HashSet<Uuid>>,
+    /// Workbooks whose chart needs more memory than the engine allows.
+    heavy: Mutex<HashSet<Uuid>>,
 }
 
 impl FakePort {
@@ -175,6 +177,9 @@ impl SheetChartPort for FakePort {
         }
         if self.forbidden.lock().unwrap().contains(&workbook_id) {
             return Err(SheetChartError::Forbidden);
+        }
+        if self.heavy.lock().unwrap().contains(&workbook_id) {
+            return Err(SheetChartError::TooHeavy);
         }
         // The rows are the viewer's: they carry the id of whoever the port was run as.
         Ok(SheetChartRun {
@@ -803,6 +808,23 @@ async fn a_source_the_viewer_cannot_read_is_403_source_forbidden() {
     let (s, v) = f.tile_data(&f.viewer_tok, card, None).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(v["code"], "source_forbidden");
+}
+
+/// L1: a tile over the engine's memory limit is a 422 `viz_too_heavy` the dashboard can show,
+/// not the 502 of an engine that failed.
+#[tokio::test]
+async fn a_tile_over_the_engine_memory_limit_is_422_viz_too_heavy() {
+    let f = fx().await;
+    let wb = Uuid::new_v4();
+    let card = f.seed_tile(wb, "revenue").await;
+    f.port.heavy.lock().unwrap().insert(wb);
+    let (s, v) = f.tile_data(&f.viewer_tok, card, None).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["code"], "viz_too_heavy", "{v}");
+    assert_eq!(
+        v["error"],
+        "This chart needs more memory than the engine allows. Remove a count distinct or add a filter."
+    );
 }
 
 #[tokio::test]

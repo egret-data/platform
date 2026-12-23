@@ -102,6 +102,11 @@ pub(crate) fn http_error(e: SheetChartError) -> BiApiError {
         ),
         SheetChartError::Invalid(m) => coded(StatusCode::BAD_REQUEST, &m, "invalid_input"),
         SheetChartError::Engine(m) => coded(StatusCode::BAD_GATEWAY, &m, "engine_error"),
+        e @ SheetChartError::TooHeavy => coded(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &e.to_string(),
+            "viz_too_heavy",
+        ),
     }
 }
 
@@ -114,6 +119,7 @@ fn save_error(i: usize, e: SheetChartError) -> BiApiError {
         SheetChartError::Gone { workbook } => gone_sentence(&workbook),
         SheetChartError::NotEnabled => NOT_ENABLED.to_owned(),
         SheetChartError::Invalid(m) | SheetChartError::Engine(m) => m,
+        e @ SheetChartError::TooHeavy => e.to_string(),
     };
     egret_core::Error::InvalidInput(format!("cards[{i}]: {why}")).into()
 }

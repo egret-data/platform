@@ -1,9 +1,31 @@
 //! Run a pivot or chart as the viewer on the source tab's session pins (S3 spec §6.2, §6.5).
 //!
 //! Order of checks: read on the workbook → the tab → the source tab's session → the source
-//! resolves for the viewer (`source_forbidden`) → Trino only → the viewer's columns → plan →
-//! cache → a run slot → the engine as the viewer. Nothing evaluated is stored; the cache holds
-//! answers per viewer and per session pins, for [`super::cache::TTL`].
+//! resolves for the viewer (`source_forbidden`) → Trino only → a run slot → **a re-run's hit**
+//! → the viewer's columns → plan → cache → the engine as the viewer. Nothing evaluated is
+//! stored; the cache holds answers per viewer and per session pins, for [`super::cache::TTL`].
+//!
+//! # A re-run is served before the column probes (L1)
+//!
+//! The plan, and so the cache key, needs the source's columns, which only an engine round trip
+//! (`SELECT * … LIMIT 0` as the viewer) gives. A re-run skips it through [`RunIndex`]: a
+//! request key of everything the answer depends on that is known without the engine maps to
+//! the key the probed run stored. What the probe fed, and how each is covered:
+//!
+//! * **the columns and their types** → the plan's SQL (fields, temporal units). On a session
+//!   they are the pinned snapshot's, held in the key by the pins; without one the table is read
+//!   live, as the answer already was for [`super::cache::TTL`].
+//! * **the viewer's mask flags** (`masked` warning, `masked_fields`) → re-read from the database
+//!   for the probed column names on every hit; any change misses.
+//! * **calculated columns and lookups** → the source tab (with its formulas) is in the key, and
+//!   so are the lookups each resolved for the viewer now. Without a session a formula reads the
+//!   clock and the lookups' current snapshots, which only the engine knows: such a run never
+//!   takes this path.
+//! * **`error_probes`** (the `calc_errors` warning) come from the plan, so from the inputs above.
+//! * **`viz_max_rows`** (the cut and its warning) is in the key.
+//!
+//! Permission stays ahead of it: the workbook read, the session, and `source::resolve` (the
+//! viewer's own source right) run on every request, hit or not.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -22,14 +44,14 @@ use crate::dto::{
 };
 use crate::routes_cells::{check_session, with_model};
 use crate::routes_workbook::{
-    calc_lookups, calc_plan, data_source, describe, domain, find_tab, readable_workbook,
-    scrubbed_engine_error, session_error, source_error, LookupPins, SheetsApiState,
-    SheetsHttpError, SheetsResult,
+    calc_lookups, calc_plan, data_source, describe, domain, find_tab, lookup_sources,
+    readable_workbook, scrubbed_engine_error, session_error, source_error, LookupPins,
+    SheetsApiState, SheetsHttpError, SheetsResult,
 };
 use crate::session::SessionClaims;
 use crate::sheet::cache::CacheKey;
 use crate::store;
-use crate::viz::cache::{CachedViz, VizCache, VizKey};
+use crate::viz::cache::{CachedViz, RunEntry, RunIndex, VizCache, VizKey};
 use crate::viz::plan::{plan, VizInput};
 use crate::viz::range::{aggregate, check_range, range_table};
 use crate::viz::{parse_metric, Labels, MetricRef, SheetViz, VizError, PIVOT_TYPE};
@@ -56,6 +78,8 @@ tokio::task_local! {
 #[derive(Clone)]
 pub struct VizService {
     pub cache: Arc<VizCache>,
+    /// A re-run's way to its answer before the column probes (see the module doc).
+    pub index: Arc<RunIndex>,
     pub timeout: Duration,
     pub max_concurrent: usize,
     running: Arc<Mutex<HashMap<Uuid, usize>>>,
@@ -93,6 +117,7 @@ impl VizService {
     pub fn with_cache_bytes(bytes: usize) -> Self {
         Self {
             cache: Arc::new(VizCache::new(bytes)),
+            index: Arc::default(),
             timeout: RUN_TIMEOUT,
             max_concurrent: MAX_CONCURRENT_RUNS,
             running: Arc::default(),
@@ -378,6 +403,38 @@ pub(crate) async fn run_loaded(
         .slot(viewer)
         .await
         .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
+    // `sheets.viz_max_rows` (spec §7.4), read here so every caller of the run obeys it.
+    let max_rows = i64::from(
+        crate::settings::load(&st.db, ctx.workspace_id)
+            .await?
+            .viz_max_rows,
+    );
+    let request_key = request_key(RequestInput {
+        st,
+        ctx,
+        doc: &doc,
+        current: &wb.doc,
+        viz: &viz,
+        source_tab: &source_tab,
+        src: &src,
+        pins: &pins,
+        session_as_of: session.map(|_| as_of),
+        max_rows,
+        max_calc_columns,
+    })
+    .await;
+    if let Some(rk) = &request_key {
+        if let Some(entry) = vs.index.get(rk) {
+            // The probe's mask flags, re-read now: a mask that changed is not served.
+            let masked = crate::mask::flags(&st.db.pool, ctx, &src, &entry.columns).await;
+            if masked == entry.masked {
+                if let Some(hit) = vs.cache.get(&entry.key) {
+                    return Ok(response(&hit, as_of));
+                }
+            }
+        }
+    }
+
     let engine_columns = describe(st, ctx, &src, &pins).await?;
     let names: Vec<String> = engine_columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
@@ -407,12 +464,6 @@ pub(crate) async fn run_loaded(
     );
     let (_, eff) = effective_viz(&doc_with_current_viz(&doc, &wb.doc), &viz)
         .map_err(|e| viz_http(e, &labels))?;
-    // `sheets.viz_max_rows` (spec §7.4), read here so every caller of the run obeys it.
-    let max_rows = i64::from(
-        crate::settings::load(&st.db, ctx.workspace_id)
-            .await?
-            .viz_max_rows,
-    );
     let vp = plan(&VizInput {
         calc: &calc,
         columns: &columns,
@@ -426,15 +477,30 @@ pub(crate) async fn run_loaded(
         workspace: ctx.workspace_id.0,
         database: src.database_id,
         pins: hex::encode(Sha256::digest(format!("{pins:?}").as_bytes())),
-        fingerprint: vp.fingerprint.clone(),
+        // The viewer's mask flags feed the `masked` warning and `masked_fields`, not the SQL:
+        // they are part of the answer, so of its key.
+        fingerprint: format!("{}|masked:{masked:?}", vp.fingerprint),
+    };
+    let index = |key: &VizKey| {
+        if let Some(rk) = request_key.clone() {
+            vs.index.put(
+                rk,
+                RunEntry {
+                    key: key.clone(),
+                    columns: names.clone(),
+                    masked: masked.clone(),
+                },
+            );
+        }
     };
     if let Some(hit) = vs.cache.get(&key) {
+        index(&key);
         return Ok(response(&hit, as_of));
     }
 
     let ran = tokio::time::timeout(
         vs.timeout,
-        st.exec.execute_as_with_params(
+        st.exec.execute_viz_as(
             ctx.workspace_id.0,
             src.database_id,
             ctx.principal.user_id,
@@ -448,7 +514,7 @@ pub(crate) async fn run_loaded(
     )
     .await
     .map_err(|_| domain(SheetsHttpError::VizTimeout))?
-    .map_err(|e: Error| scrubbed_engine_error(e, &src))?;
+    .map_err(|e: Error| viz_engine_error(e, &src))?;
 
     let result_columns: Vec<VizColumn> = ran
         .columns
@@ -515,8 +581,83 @@ pub(crate) async fn run_loaded(
         masked_fields,
     };
     let out = response(&answer, as_of);
-    vs.cache.put(key, answer);
+    vs.cache.put(key.clone(), answer);
+    index(&key);
     Ok(out)
+}
+
+/// An engine failure of a viz run: a resource refusal is `422 viz_too_heavy` with its fixed
+/// sentence (the engine's words go to the log only); anything else as every Sheets read.
+fn viz_engine_error(e: Error, src: &source::ResolvedSource) -> ApiError<SheetsHttpError> {
+    if egret_query_api::ExecFailure::kind_of(&e)
+        == Some(egret_query_api::ExecFailureKind::ResourceExhausted)
+    {
+        tracing::info!(error = %e, "sheets viz refused by an engine resource limit");
+        return domain(SheetsHttpError::VizTooHeavy);
+    }
+    scrubbed_engine_error(e, src)
+}
+
+/// What [`request_key`] reads.
+struct RequestInput<'a> {
+    st: &'a SheetsApiState,
+    ctx: &'a WorkspaceContext,
+    doc: &'a WorkbookDoc,
+    current: &'a WorkbookDoc,
+    viz: &'a SheetViz,
+    source_tab: &'a SheetTab,
+    src: &'a source::ResolvedSource,
+    pins: &'a BTreeMap<String, i64>,
+    session_as_of: Option<chrono::DateTime<chrono::Utc>>,
+    max_rows: i64,
+    max_calc_columns: usize,
+}
+
+/// The key of a re-run in [`RunIndex`]: everything its answer depends on that is known without
+/// the engine (see the module doc). `None` when that is not everything: formulas without a
+/// session (the clock, the lookups' live snapshots), or a viz that does not resolve.
+async fn request_key(i: RequestInput<'_>) -> Option<VizKey> {
+    let calculated = !i.source_tab.calculated.is_empty();
+    if calculated && i.session_as_of.is_none() {
+        return None;
+    }
+    let (_, eff) = effective_viz(&doc_with_current_viz(i.doc, i.current), i.viz).ok()?;
+    // Each lookup as it resolves for the viewer now: a lookup they lost changes the answer.
+    let lookups: Vec<String> = if calculated {
+        lookup_sources(i.st, i.ctx, i.doc, i.source_tab)
+            .await
+            .into_iter()
+            .map(|(tab, src)| {
+                format!(
+                    "{}|{}|{}",
+                    tab.key,
+                    src.database_id,
+                    src.from_clause(i.pins)
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let input = serde_json::json!({
+        "source_tab": i.source_tab,
+        "viz": serde_json::to_value(&eff).ok()?,
+        "from": i.src.from_clause(i.pins),
+        "lookups": lookups,
+        "now": if calculated { i.session_as_of.map(|t| t.timestamp_micros()) } else { None },
+        "max_rows": i.max_rows,
+        "max_calc_columns": i.max_calc_columns,
+    });
+    Some(VizKey {
+        viewer: i.ctx.principal.user_id.0,
+        workspace: i.ctx.workspace_id.0,
+        database: i.src.database_id,
+        pins: hex::encode(Sha256::digest(format!("{:?}", i.pins).as_bytes())),
+        fingerprint: format!(
+            "request:{}",
+            hex::encode(Sha256::digest(input.to_string().as_bytes()))
+        ),
+    })
 }
 
 /// A chart on a sheet-tab range (spec §6.4, S3-11): the viewer's own model, under the S2 sheet
