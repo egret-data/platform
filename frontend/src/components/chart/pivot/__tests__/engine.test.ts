@@ -559,3 +559,22 @@ describe("buildPivot showValuesAs", () => {
     close(rev(v[0]), [0.1, 0.3, 0.4]);
   });
 });
+
+describe("a NULL group and the text (blank) (issue #1316)", () => {
+  const blankInput: PivotInput = {
+    ...input,
+    columns: ["region", "revenue", "__grp_0"],
+    rows: [["EU", 10, 0], ["(blank)", 20, 0], [null, 30, 0], [null, 60, 1]],
+    colDims: [],
+  };
+  it("keeps the real NULL group and the (blank) text as two row groups, not the grand total", () => {
+    const ix = indexResult(blankInput);
+    expect(ix.rowLeafPaths).toHaveLength(3);
+    expect(ix.cell(["(blank)"], [], "revenue")).toBe(20);
+    expect(ix.cell([null as unknown as string], [], "revenue")).toBe(30);
+  });
+  it("labels the NULL header differently from the (blank) text header", () => {
+    const labels = buildPivot(blankInput).bodyRows.flatMap((r) => r.headerCells.map((c) => c.label));
+    expect(labels.filter((l) => l === "(blank)")).toHaveLength(1);
+  });
+});
