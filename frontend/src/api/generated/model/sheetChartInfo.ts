@@ -12,8 +12,16 @@ import type { SheetChartInfoParams } from './sheetChartInfoParams';
  */
 export interface SheetChartInfo {
   workbook_id: string;
-  workbook_name: string;
-  tab_name: string;
+  /**
+     * Absent when the viewer cannot read the workbook (the tile still runs as theirs, O3).
+     * @nullable
+     */
+  workbook_name?: string | null;
+  /**
+     * Absent when the viewer cannot read the workbook.
+     * @nullable
+     */
+  tab_name?: string | null;
   viz_type: string;
   /** Explore `ChartParamsV2` of the chart tab. */
   params: SheetChartInfoParams;

@@ -385,8 +385,12 @@ pub struct ChartRunResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct SheetChartInfo {
     pub workbook_id: Uuid,
-    pub workbook_name: String,
-    pub tab_name: String,
+    /// Absent when the viewer cannot read the workbook (the tile still runs as theirs, O3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbook_name: Option<String>,
+    /// Absent when the viewer cannot read the workbook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_name: Option<String>,
     pub viz_type: String,
     /// Explore `ChartParamsV2` of the chart tab.
     #[schema(value_type = Object)]

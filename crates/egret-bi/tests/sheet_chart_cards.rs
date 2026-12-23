@@ -191,8 +191,8 @@ impl SheetChartPort for FakePort {
             rows: vec![vec![json!("north"), json!(user.to_string())]],
             info: SheetChartInfo {
                 workbook_id,
-                workbook_name: "Sales plan".into(),
-                tab_name: "Revenue".into(),
+                workbook_name: Some("Sales plan".into()),
+                tab_name: Some("Revenue".into()),
                 viz_type: "bar".into(),
                 params: json!({ "version": 2, "spec": { "metrics": ["sum:amount"] } }),
             },

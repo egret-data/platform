@@ -9,7 +9,8 @@
 //!   route ([`super::run::run_loaded`]) on the current version with fresh pins, as the viewer,
 //!   through the viewer's cache and run slots, with the viewer's source rights and masks.
 //!   Dashboard filters are not applied (O6). A viewer without the workbook read gets the rows
-//!   but not the workbook's own words: no workbook or tab name, no params, no name in `Gone`.
+//!   and the chart's params (its field names need the viewer's own source rights anyway), but
+//!   not the workbook's names: no workbook or tab name (absent, not empty), no name in `Gone`.
 
 use async_trait::async_trait;
 use egret_analytics_api::bi::SheetChartInfo;
@@ -133,7 +134,7 @@ impl SheetChartPort for SheetsChartPort {
             .workbook(ctx, workbook_id)
             .await?
             .ok_or(SheetChartError::Gone { workbook: None })?;
-        // Names and params are the workbook's own words: only a reader of it gets them. A
+        // The workbook and tab names are its own words: only a reader of it gets them. A
         // `probe`, so a dashboard reader without it records no denied decision per tile.
         let reader = self
             .st
@@ -212,17 +213,14 @@ impl SheetChartPort for SheetsChartPort {
             rows: ran.rows,
             info: SheetChartInfo {
                 workbook_id: id,
-                workbook_name: if reader { name } else { String::new() },
-                tab_name: if reader { tab_name } else { String::new() },
+                workbook_name: reader.then_some(name),
+                tab_name: reader.then_some(tab_name),
                 viz_type: viz
                     .get("viz_type")
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string(),
-                params: match viz.get("params") {
-                    Some(p) if reader => p.clone(),
-                    _ => json!({}),
-                },
+                params: viz.get("params").cloned().unwrap_or_else(|| json!({})),
             },
         })
     }

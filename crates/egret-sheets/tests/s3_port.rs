@@ -776,18 +776,24 @@ async fn a_range_chart_tile_needs_read_on_the_workbook() {
 }
 
 #[tokio::test]
-async fn a_viewer_without_read_on_the_workbook_gets_no_names_or_params() {
+async fn a_viewer_without_read_on_the_workbook_gets_params_but_no_names() {
     let f = fixture().await;
     let wb = f.standard().await;
     // O3: the numbers still come, as the viewer's own…
     let (s, v) = f.tile(wb, "t4", &f.noread_tok).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["rows"], json!([["a", "1.00"]]));
-    // …but nothing the workbook alone tells.
-    assert_eq!(v["info"]["workbook_name"], "", "{v}");
-    assert_eq!(v["info"]["tab_name"], "", "{v}");
-    assert_eq!(v["info"]["params"], json!({}), "{v}");
+    // …with the chart's params, so the tile can be drawn (its field names need the viewer's own
+    // source rights anyway)…
+    let (_, va) = f.tile(wb, "t4", &f.a_tok).await;
+    assert!(va["info"]["params"]["spec"].is_object(), "{va}");
+    assert_eq!(v["info"]["params"], va["info"]["params"], "{v}");
     assert_eq!(v["info"]["viz_type"], "bar");
+    // …but no names the workbook alone tells: absent, not empty, so "hidden" reads as such.
+    let info = v["info"].as_object().expect("info");
+    assert!(!info.contains_key("workbook_name"), "{v}");
+    assert!(!info.contains_key("tab_name"), "{v}");
+    assert_eq!(va["info"]["tab_name"], "Direct chart", "{va}");
     // Gone without the name: a deleted tab, then a trashed workbook.
     let (_, v) = f.tile(wb, "t9", &f.noread_tok).await;
     assert_eq!(err_of(&v), "Gone { workbook: None }", "{v}");

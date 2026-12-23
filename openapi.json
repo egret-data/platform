@@ -114933,8 +114933,6 @@
         "description": "The workbook chart tab behind a `sheet_chart` dashboard card (R5 Sheets S3 §6.6).",
         "required": [
           "workbook_id",
-          "workbook_name",
-          "tab_name",
           "viz_type",
           "params"
         ],
@@ -114944,10 +114942,18 @@
             "format": "uuid"
           },
           "workbook_name": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent when the viewer cannot read the workbook (the tile still runs as theirs, O3)."
           },
           "tab_name": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent when the viewer cannot read the workbook."
           },
           "viz_type": {
             "type": "string"
