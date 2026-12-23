@@ -1,0 +1,31 @@
+{
+  "bases": {
+    "std": [
+      ["east", "a", 5, 10.5, 52.5, "2024-02-29", ">10", true],
+      ["west", "b", 15, 2.5, 37.5, "2023-12-31", "east", false],
+      ["East", "c", 20, -2, 80, "2024-01-01", "<>west", true],
+      ["north", null, 0, 1, 10, "2024-03-01", "=", null],
+      [null, "Hà Nội", null, null, null, null, "e*", false],
+      ["south", "x*y", 8, 3.5, 28, "2024-12-31", "<=8", true]
+    ],
+    "blank_nums": [
+      ["east", "a", null, null, null, null, "east", null],
+      ["west", "b", null, null, null, null, "zzz", null],
+      ["north", null, null, null, null, null, "", null]
+    ],
+    "big": [
+      ["east", "a", 1000000000000000, 0.1, 1e300, "2099-12-31", ">0", true],
+      ["east", "b", -1000000000000000, 0.2, 1e300, "1900-03-01", "<0", false],
+      ["west", "c", 1, 0.3, -1e300, "2000-02-29", "<>", true]
+    ]
+  },
+  "lookups": [
+    {"name": "T", "cols": [["Key", "varchar"], ["Val", "double"], ["Amt", "double"], ["Note", "varchar"]],
+     "rows": [["east", 50, 10, "first"], ["west", 37.5, 20, "second"], ["east", 80, 30, "dup"],
+              ["north", 12.5, 40, "third"], [null, 99, 0, "blank"], ["Hà Nội", 7, 5, "vn"]]},
+    {"name": "N", "cols": [["Key", "bigint"], ["Val", "double"], ["Label", "varchar"]],
+     "rows": [[5, 1.5, "five"], [15, 2.5, "fifteen"], [5, 9.5, "five-dup"], [0, 0.5, "zero"], [20, 4, "twenty"]]},
+    {"name": "A", "cols": [["Lo", "bigint"], ["Grade", "varchar"]],
+     "rows": [[0, "F"], [6, "D"], [10, "C"], [15, "B"], [20, "A"]]}
+  ]
+}

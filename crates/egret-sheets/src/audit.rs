@@ -17,6 +17,9 @@ pub const DELETE: &str = "sheet.delete";
 pub const VERSION_RESTORE: &str = "sheet.version_restore";
 pub const OPEN: &str = "sheet.open";
 pub const REFRESH: &str = "sheet.refresh";
+/// Data-tab values pasted into a sheet tab (S2 spec §7.3, decision O2): `detail` carries the
+/// target `tab`, `from_data_tab` and the `cells` count, never a value.
+pub const PASTE: &str = "sheet.paste";
 /// A workspace admin changed the sheets limits (`resource_type` `workspace`).
 pub const SETTINGS_UPDATE: &str = "sheet.settings_update";
 
@@ -76,7 +79,8 @@ mod tests {
                 DELETE,
                 VERSION_RESTORE,
                 OPEN,
-                REFRESH
+                REFRESH,
+                PASTE
             ],
             [
                 "sheet.create",
@@ -88,6 +92,7 @@ mod tests {
                 "sheet.version_restore",
                 "sheet.open",
                 "sheet.refresh",
+                "sheet.paste",
             ]
         );
     }

@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { PasteFromDataMode } from './pasteFromDataMode';
 
 /**
  * Partial update of the workspace limits; absent fields are unchanged.
@@ -25,4 +26,27 @@ export interface SheetsSettingsUpdate {
      * @minimum 1
      */
   copy_max_cells?: number;
+  /**
+     * Filled cells per workbook (1–200,000). Omit to keep; `null` is refused.
+     * @minimum 1
+     * @maximum 200000
+     */
+  max_cells?: number;
+  /**
+     * Calculated columns per data tab (1–50). Omit to keep; `null` is refused.
+     * @minimum 1
+     * @maximum 50
+     */
+  max_calc_columns?: number;
+  /**
+     * Rows per sheet tab (1–100,000). Omit to keep; `null` is refused.
+     * @minimum 1
+     * @maximum 100000
+     */
+  max_sheet_rows?: number;
+  /**
+     * `allow` or `block` (advisory: applies to pastes the client declares with
+     * `from_data_tab`). Omit to keep; `null` is refused.
+     */
+  paste_from_data?: PasteFromDataMode;
 }

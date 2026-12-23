@@ -32,11 +32,13 @@ pub async fn require_sql_authoring(
     doc: &WorkbookDoc,
     before: Option<&WorkbookDoc>,
 ) -> Result<(), Error> {
-    let known = |src: &TabSource| before.is_some_and(|b| b.tabs.iter().any(|t| &t.source == src));
-    let introduces_sql = doc
-        .tabs
-        .iter()
-        .any(|t| matches!(t.source, TabSource::Sql { .. }) && !known(&t.source));
+    let known = |src: &TabSource| {
+        before.is_some_and(|b| b.tabs.iter().any(|t| t.source.as_ref() == Some(src)))
+    };
+    let introduces_sql = doc.tabs.iter().any(|t| match &t.source {
+        Some(src @ TabSource::Sql { .. }) => !known(src),
+        _ => false,
+    });
     if introduces_sql {
         require(pdp, ctx, QUERY_RUN).await?;
     }

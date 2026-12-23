@@ -89,7 +89,10 @@ fn sheets_schemas_do_not_overwrite_the_shared_column_meta_and_filter_op() {
         .keys()
         .collect();
     sheet_column.sort();
-    assert_eq!(sheet_column, ["id", "key", "masked", "title", "type"]);
+    assert_eq!(
+        sheet_column,
+        ["calc", "error", "formula", "id", "key", "masked", "title", "type"]
+    );
 
     let shared_ops = schemas["FilterOp"]["enum"].as_array().unwrap();
     assert!(

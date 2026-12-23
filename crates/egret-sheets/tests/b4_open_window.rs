@@ -44,6 +44,8 @@ struct FakeEngine {
     /// `Some(id)`: the viewer may read `$history` themselves and sees `id`.
     viewer_history: StdMutex<Option<i64>>,
     forbid_reads: StdMutex<bool>,
+    /// The one row the data-tab lift gets back (value and error per expression).
+    lift_row: StdMutex<Vec<Value>>,
     columns: Vec<ColumnMeta>,
     rows: Vec<Vec<Value>>,
 }
@@ -55,6 +57,7 @@ impl FakeEngine {
             snap: StdMutex::new(Snap::Id(42)),
             viewer_history: StdMutex::new(None),
             forbid_reads: StdMutex::new(false),
+            lift_row: StdMutex::new(vec![json!("12.50"), Value::Null]),
             columns: vec![
                 col("amount", "decimal(12, 2)"),
                 col("shipped", "date"),
@@ -190,6 +193,14 @@ impl QueryExecPort for FakeEngine {
         }
         if *self.forbid_reads.lock().unwrap() {
             return Err(Error::Forbidden);
+        }
+        if sql.contains("\"c0__v\"") {
+            return Ok(TabularResult {
+                columns: Vec::new(),
+                rows: vec![self.lift_row.lock().unwrap().clone()],
+                row_count: 1,
+                ..Default::default()
+            });
         }
         let rows: Vec<Vec<Value>> = self.rows.iter().take(limits.max_rows).cloned().collect();
         Ok(TabularResult {
@@ -368,6 +379,7 @@ async fn fixture() -> Fixture {
         exec: engine.clone(),
         signer: signer.clone(),
         windows: Default::default(),
+        sheets: Default::default(),
     };
     Fixture {
         owner_tok: token_for(&sessions, owner).await,
@@ -559,8 +571,11 @@ async fn open_table_pins_the_iceberg_snapshot_and_window_reads_it() {
     let session = v["session"].as_str().expect("session").to_string();
     assert_eq!(
         v["columns"][0],
-        json!({ "id": "amount", "title": "Amount", "type": "n", "key": false, "masked": null })
+        json!({ "id": "amount", "title": "Amount", "type": "n", "key": false, "masked": null,
+                "calc": false, "formula": null, "error": null })
     );
+    assert_eq!(v["kind"], json!("data"));
+    assert!(v.get("sheet").is_none(), "a data tab carries no sheet: {v}");
     assert_eq!(v["columns"][1]["type"], json!("d"));
     assert_eq!(v["columns"][2]["type"], json!("ts"));
     assert_eq!(v["columns"][3]["title"], json!("select"));
@@ -1513,4 +1528,187 @@ async fn a_forbidden_history_probe_opens_the_table_live_and_unpinned() {
     let last = f.engine.sqls().last().unwrap().clone();
     assert!(last.contains("\"orders\"\nLIMIT 5"), "{last}");
     assert!(!last.contains("FOR VERSION AS OF"), "{last}");
+}
+
+// ── B7: data-tab lift ───────────────────────────────────────────────────────
+
+fn sheet_tab_json(key: &str) -> Value {
+    json!({ "key": key, "name": "Calc", "kind": "sheet", "columns": [], "order": [],
+            "frozen": { "columns": 0 }, "sort": [], "filters": [] })
+}
+
+#[tokio::test]
+async fn a_lifted_formula_runs_as_the_viewer_on_the_pinned_snapshot_and_stores_nothing_lifted() {
+    let f = fixture().await;
+    let (wb, _) = f
+        .workbook(vec![f.tab("d1", f.table_source()), sheet_tab_json("s1")])
+        .await;
+    // The owner opens the sheet tab: the session pins the data tab's snapshot.
+    let (s, v) = f.open(wb, "s1", &f.owner_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let session = v["session"].as_str().expect("session").to_string();
+    let claims = f
+        .signer
+        .validate(&session, wb, "s1", f.owner, chrono::Utc::now())
+        .expect("claims");
+    assert_eq!(
+        claims.snaps.get("iceberg.sales.orders"),
+        Some(&42),
+        "every referenced data tab is pinned: {:?}",
+        claims.snaps
+    );
+    let etag = {
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!("/v1/ws/{}/sheets/{wb}", f.slug))
+            .header("Cookie", format!("egret_session={}", f.owner_tok))
+            .body(Body::empty())
+            .unwrap();
+        let resp = f.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        resp.headers()["etag"].to_str().unwrap().to_string()
+    };
+    f.engine.clear();
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/ws/{}/sheets/{wb}/tabs/s1/cells", f.slug))
+        .header("Cookie", format!("egret_session={}", f.owner_tok))
+        .header("content-type", "application/json")
+        .header("If-Match", etag)
+        .body(Body::from(
+            json!({ "session": session,
+                    "ops": [{ "op": "set", "r": 0, "c": 0, "input": "=SUM(Orders[amount])*2" }] })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = f.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let cell = &body["changed"][0];
+    assert_eq!(cell["v"], json!({ "t": "n", "v": "25" }), "{body}");
+    // The lifted statement ran as the viewer, on the pinned snapshot.
+    let lifted: Vec<(Uuid, String)> = f
+        .engine
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, sql)| sql.contains("\"c0__v\""))
+        .cloned()
+        .collect();
+    assert_eq!(lifted.len(), 1, "{lifted:?}");
+    assert_eq!(lifted[0].0, f.owner);
+    assert!(
+        lifted[0].1.contains("FOR VERSION AS OF 42"),
+        "{}",
+        lifted[0].1
+    );
+    // What is stored holds the typed formula only: no hidden sheet, no lifted value.
+    let stored: Vec<String> =
+        sqlx::query_scalar("SELECT content::text FROM sheets.tab_contents WHERE workbook_id = $1")
+            .bind(wb)
+            .fetch_all(&f.db.pool)
+            .await
+            .unwrap();
+    assert!(
+        stored.iter().any(|c| c.contains("=SUM(Orders[amount])*2")),
+        "{stored:?}"
+    );
+    assert!(
+        stored
+            .iter()
+            .all(|c| !c.contains("__x") && !c.contains("25")),
+        "{stored:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_lifted_formula_can_read_a_calculated_column_of_the_data_tab() {
+    let f = fixture().await;
+    let (wb, _) = f
+        .workbook(vec![
+            {
+                let mut t = f.tab("d1", f.table_source());
+                t["calculated"] =
+                    json!([{ "id": "c_dbl", "name": "Double", "formula": "=[amount]*2" }]);
+                t
+            },
+            sheet_tab_json("s1"),
+        ])
+        .await;
+    // The owner opens the sheet tab: the session pins the data tab's snapshot.
+    let (s, v) = f.open(wb, "s1", &f.owner_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let session = v["session"].as_str().expect("session").to_string();
+    let claims = f
+        .signer
+        .validate(&session, wb, "s1", f.owner, chrono::Utc::now())
+        .expect("claims");
+    assert_eq!(
+        claims.snaps.get("iceberg.sales.orders"),
+        Some(&42),
+        "every referenced data tab is pinned: {:?}",
+        claims.snaps
+    );
+    let etag = {
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!("/v1/ws/{}/sheets/{wb}", f.slug))
+            .header("Cookie", format!("egret_session={}", f.owner_tok))
+            .body(Body::empty())
+            .unwrap();
+        let resp = f.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        resp.headers()["etag"].to_str().unwrap().to_string()
+    };
+    f.engine.clear();
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/ws/{}/sheets/{wb}/tabs/s1/cells", f.slug))
+        .header("Cookie", format!("egret_session={}", f.owner_tok))
+        .header("content-type", "application/json")
+        .header("If-Match", etag)
+        .body(Body::from(
+            json!({ "session": session,
+                    "ops": [{ "op": "set", "r": 0, "c": 0, "input": "=SUM(Orders[Double])" }] })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = f.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let cell = &body["changed"][0];
+    assert_eq!(cell["v"], json!({ "t": "n", "v": "12.5" }), "{body}");
+    // The lifted statement ran as the viewer, on the pinned snapshot.
+    let lifted: Vec<(Uuid, String)> = f
+        .engine
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, sql)| sql.contains("\"c0__v\""))
+        .cloned()
+        .collect();
+    assert_eq!(lifted.len(), 1, "{lifted:?}");
+    assert_eq!(lifted[0].0, f.owner);
+    assert!(
+        lifted[0].1.contains("FOR VERSION AS OF 42"),
+        "{}",
+        lifted[0].1
+    );
+    assert!(
+        lifted[0].1.contains("c_dbl__v") && lifted[0].1.contains("AS \"Double\""),
+        "the lift reads the calculated column: {}",
+        lifted[0].1
+    );
 }

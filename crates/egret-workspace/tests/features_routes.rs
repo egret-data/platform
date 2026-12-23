@@ -720,7 +720,10 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
 
     // #1179: Connections reads `dataset:read` (a viewer holds it, 0070) and `query:run` (editor and
     // admin only, 0009) from here.
-    assert_eq!(perms_of(viewed.id.0), vec!["dataset:read".to_string()]);
+    assert_eq!(
+        perms_of(viewed.id.0),
+        vec!["dataset:read".to_string(), "sheet:read".to_string()]
+    );
     // dbt Studio: an editor reads and develops, and sees environments, jobs and run history
     // (like dbt Cloud), but does not manage or run; the UI gates the page on exactly these keys,
     // so a missing one reads as 403 for everybody. (An editor also holds `workflow:read`, and from
@@ -744,6 +747,9 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             "dbt:read".to_string(),
             "dbt:run:read".to_string(),
             "query:run".to_string(),
+            // Sheets (0303): an editor reads and writes, but manages no shares.
+            "sheet:read".to_string(),
+            "sheet:write".to_string(),
             "workflow:manage".to_string(),
             "workflow:read".to_string()
         ]
@@ -876,6 +882,9 @@ fn page_permissions_list_every_key_the_ui_gates_on() {
         "query:run",
         "chart:manage",
         "dataset:manage",
+        "sheet:read",
+        "sheet:write",
+        "sheet:manage",
     ] {
         assert!(
             egret_workspace::routes::PAGE_PERMISSIONS.contains(&key),

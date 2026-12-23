@@ -345,6 +345,7 @@ async fn fixture() -> Fixture {
             w.cache = cache.clone();
             w
         },
+        sheets: Default::default(),
     };
     Fixture {
         db: db.clone(),

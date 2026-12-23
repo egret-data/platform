@@ -25,12 +25,19 @@ import type {
 } from '@tanstack/react-query';
 
 import type {
+  ApplyOpsRequest,
+  ApplyOpsResponse,
   CountRequest,
   CountResponse,
   EdgeRequest,
   EdgeResponse,
   ErrorBody,
+  FormulaCheckRequest,
+  FormulaCheckResponse,
+  FunctionList,
   OpenTabResponse,
+  ReadCellsRequest,
+  ReadCellsResponse,
   SheetsListWorkbooksParams,
   SheetsSettingsResponse,
   SheetsSettingsUpdate,
@@ -334,7 +341,136 @@ export const useSheetsCreateWorkbook = <TError = ErrorBody,
       > => {
       return useMutation(getSheetsCreateWorkbookMutationOptions(options), queryClient);
     }
-    export type sheetsGetSettingsResponse200 = {
+    export type sheetsListFunctionsResponse200 = {
+  data: FunctionList
+  status: 200
+}
+
+export type sheetsListFunctionsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsListFunctionsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsListFunctionsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsListFunctionsResponseSuccess = (sheetsListFunctionsResponse200) & {
+  headers: Headers;
+};
+export type sheetsListFunctionsResponseError = (sheetsListFunctionsResponse401 | sheetsListFunctionsResponse403 | sheetsListFunctionsResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsListFunctionsResponse = (sheetsListFunctionsResponseSuccess | sheetsListFunctionsResponseError)
+
+export const getSheetsListFunctionsUrl = (ws: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/functions`
+}
+
+/**
+ * @summary List the published formula functions
+ */
+export const sheetsListFunctions = async (ws: string, options?: Parameters<typeof customInstance>[1]): Promise<sheetsListFunctionsResponse> => {
+
+  return customInstance<sheetsListFunctionsResponse>(getSheetsListFunctionsUrl(ws),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsListFunctionsQueryKey = (ws: string,) => {
+    return [
+    `/api/v1/ws/${encodeURIComponent(ws)}/sheets/functions`
+    ] as const;
+    }
+
+
+export const getSheetsListFunctionsQueryOptions = <TData = Awaited<ReturnType<typeof sheetsListFunctions>>, TError = ErrorBody>(ws: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListFunctions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSheetsListFunctionsQueryKey(ws);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sheetsListFunctions>>> = ({ signal }) => sheetsListFunctions(ws, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: ws !== null && ws !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sheetsListFunctions>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SheetsListFunctionsQueryResult = NonNullable<Awaited<ReturnType<typeof sheetsListFunctions>>>
+export type SheetsListFunctionsQueryError = ErrorBody
+
+
+export function useSheetsListFunctions<TData = Awaited<ReturnType<typeof sheetsListFunctions>>, TError = ErrorBody>(
+ ws: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListFunctions>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListFunctions>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListFunctions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListFunctions<TData = Awaited<ReturnType<typeof sheetsListFunctions>>, TError = ErrorBody>(
+ ws: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListFunctions>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListFunctions>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListFunctions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListFunctions<TData = Awaited<ReturnType<typeof sheetsListFunctions>>, TError = ErrorBody>(
+ ws: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListFunctions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List the published formula functions
+ */
+
+export function useSheetsListFunctions<TData = Awaited<ReturnType<typeof sheetsListFunctions>>, TError = ErrorBody>(
+ ws: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListFunctions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSheetsListFunctionsQueryOptions(ws,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sheetsGetSettingsResponse200 = {
   data: SheetsSettingsResponse
   status: 200
 }
@@ -1000,6 +1136,11 @@ export type sheetsDuplicateWorkbookResponse404 = {
   status: 404
 }
 
+export type sheetsDuplicateWorkbookResponse413 = {
+  data: ErrorBody
+  status: 413
+}
+
 export type sheetsDuplicateWorkbookResponse500 = {
   data: ErrorBody
   status: 500
@@ -1013,7 +1154,7 @@ export type sheetsDuplicateWorkbookResponse503 = {
 export type sheetsDuplicateWorkbookResponseSuccess = (sheetsDuplicateWorkbookResponse201) & {
   headers: Headers;
 };
-export type sheetsDuplicateWorkbookResponseError = (sheetsDuplicateWorkbookResponse400 | sheetsDuplicateWorkbookResponse401 | sheetsDuplicateWorkbookResponse403 | sheetsDuplicateWorkbookResponse404 | sheetsDuplicateWorkbookResponse500 | sheetsDuplicateWorkbookResponse503) & {
+export type sheetsDuplicateWorkbookResponseError = (sheetsDuplicateWorkbookResponse400 | sheetsDuplicateWorkbookResponse401 | sheetsDuplicateWorkbookResponse403 | sheetsDuplicateWorkbookResponse404 | sheetsDuplicateWorkbookResponse413 | sheetsDuplicateWorkbookResponse500 | sheetsDuplicateWorkbookResponse503) & {
   headers: Headers;
 };
 
@@ -1091,6 +1232,118 @@ export const useSheetsDuplicateWorkbook = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getSheetsDuplicateWorkbookMutationOptions(options), queryClient);
+    }
+    export type sheetsCheckFormulaResponse200 = {
+  data: FormulaCheckResponse
+  status: 200
+}
+
+export type sheetsCheckFormulaResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsCheckFormulaResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsCheckFormulaResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsCheckFormulaResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsCheckFormulaResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsCheckFormulaResponseSuccess = (sheetsCheckFormulaResponse200) & {
+  headers: Headers;
+};
+export type sheetsCheckFormulaResponseError = (sheetsCheckFormulaResponse400 | sheetsCheckFormulaResponse401 | sheetsCheckFormulaResponse403 | sheetsCheckFormulaResponse404 | sheetsCheckFormulaResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsCheckFormulaResponse = (sheetsCheckFormulaResponseSuccess | sheetsCheckFormulaResponseError)
+
+export const getSheetsCheckFormulaUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/formula/check`
+}
+
+/**
+ * @summary Check a formula without running it
+ */
+export const sheetsCheckFormula = async (ws: string,
+    id: string,
+    formulaCheckRequest: FormulaCheckRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsCheckFormulaResponse> => {
+
+  return customInstance<sheetsCheckFormulaResponse>(getSheetsCheckFormulaUrl(ws,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(formulaCheckRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsCheckFormulaMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsCheckFormula>>, TError,{ws: string;id: string;data: FormulaCheckRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsCheckFormula>>, TError,{ws: string;id: string;data: FormulaCheckRequest}, TContext> => {
+
+const mutationKey = ['sheetsCheckFormula'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsCheckFormula>>, {ws: string;id: string;data: FormulaCheckRequest}> = (props) => {
+          const {ws,id,data} = props ?? {};
+
+          return  sheetsCheckFormula(ws,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsCheckFormulaMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsCheckFormula>>>
+    export type SheetsCheckFormulaMutationBody = FormulaCheckRequest
+    export type SheetsCheckFormulaMutationError = ErrorBody
+
+    /**
+ * @summary Check a formula without running it
+ */
+export const useSheetsCheckFormula = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsCheckFormula>>, TError,{ws: string;id: string;data: FormulaCheckRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsCheckFormula>>,
+        TError,
+        {ws: string;id: string;data: FormulaCheckRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsCheckFormulaMutationOptions(options), queryClient);
     }
     export type sheetsRestoreWorkbookResponse204 = {
   data: void
@@ -1202,6 +1455,261 @@ export const useSheetsRestoreWorkbook = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getSheetsRestoreWorkbookMutationOptions(options), queryClient);
+    }
+    export type sheetsApplyOpsResponse200 = {
+  data: ApplyOpsResponse
+  status: 200
+}
+
+export type sheetsApplyOpsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsApplyOpsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsApplyOpsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsApplyOpsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsApplyOpsResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsApplyOpsResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type sheetsApplyOpsResponse413 = {
+  data: ErrorBody
+  status: 413
+}
+
+export type sheetsApplyOpsResponse428 = {
+  data: ErrorBody
+  status: 428
+}
+
+export type sheetsApplyOpsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsApplyOpsResponseSuccess = (sheetsApplyOpsResponse200) & {
+  headers: Headers;
+};
+export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsApplyOpsResponse = (sheetsApplyOpsResponseSuccess | sheetsApplyOpsResponseError)
+
+export const getSheetsApplyOpsUrl = (ws: string,
+    id: string,
+    tab: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tabs/${encodeURIComponent(tab)}/cells`
+}
+
+/**
+ * Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.
+ * @summary Apply edit ops to a sheet tab
+ */
+export const sheetsApplyOps = async (ws: string,
+    id: string,
+    tab: string,
+    applyOpsRequest: ApplyOpsRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsApplyOpsResponse> => {
+
+  return customInstance<sheetsApplyOpsResponse>(getSheetsApplyOpsUrl(ws,id,tab),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(applyOpsRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsApplyOpsMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsApplyOps>>, TError,{ws: string;id: string;tab: string;data: ApplyOpsRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsApplyOps>>, TError,{ws: string;id: string;tab: string;data: ApplyOpsRequest}, TContext> => {
+
+const mutationKey = ['sheetsApplyOps'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsApplyOps>>, {ws: string;id: string;tab: string;data: ApplyOpsRequest}> = (props) => {
+          const {ws,id,tab,data} = props ?? {};
+
+          return  sheetsApplyOps(ws,id,tab,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsApplyOpsMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsApplyOps>>>
+    export type SheetsApplyOpsMutationBody = ApplyOpsRequest
+    export type SheetsApplyOpsMutationError = ErrorBody
+
+    /**
+ * @summary Apply edit ops to a sheet tab
+ */
+export const useSheetsApplyOps = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsApplyOps>>, TError,{ws: string;id: string;tab: string;data: ApplyOpsRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsApplyOps>>,
+        TError,
+        {ws: string;id: string;tab: string;data: ApplyOpsRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsApplyOpsMutationOptions(options), queryClient);
+    }
+    export type sheetsReadCellsResponse200 = {
+  data: ReadCellsResponse
+  status: 200
+}
+
+export type sheetsReadCellsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsReadCellsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsReadCellsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsReadCellsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsReadCellsResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type sheetsReadCellsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsReadCellsResponseSuccess = (sheetsReadCellsResponse200) & {
+  headers: Headers;
+};
+export type sheetsReadCellsResponseError = (sheetsReadCellsResponse400 | sheetsReadCellsResponse401 | sheetsReadCellsResponse403 | sheetsReadCellsResponse404 | sheetsReadCellsResponse410 | sheetsReadCellsResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsReadCellsResponse = (sheetsReadCellsResponseSuccess | sheetsReadCellsResponseError)
+
+export const getSheetsReadCellsUrl = (ws: string,
+    id: string,
+    tab: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tabs/${encodeURIComponent(tab)}/cells/read`
+}
+
+/**
+ * Cells in the range that hold an input or a style, computed for the viewer. At most 100,000 cells per range.
+ * @summary Read computed cells of a sheet tab by range
+ */
+export const sheetsReadCells = async (ws: string,
+    id: string,
+    tab: string,
+    readCellsRequest: ReadCellsRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsReadCellsResponse> => {
+
+  return customInstance<sheetsReadCellsResponse>(getSheetsReadCellsUrl(ws,id,tab),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(readCellsRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsReadCellsMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsReadCells>>, TError,{ws: string;id: string;tab: string;data: ReadCellsRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsReadCells>>, TError,{ws: string;id: string;tab: string;data: ReadCellsRequest}, TContext> => {
+
+const mutationKey = ['sheetsReadCells'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsReadCells>>, {ws: string;id: string;tab: string;data: ReadCellsRequest}> = (props) => {
+          const {ws,id,tab,data} = props ?? {};
+
+          return  sheetsReadCells(ws,id,tab,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsReadCellsMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsReadCells>>>
+    export type SheetsReadCellsMutationBody = ReadCellsRequest
+    export type SheetsReadCellsMutationError = ErrorBody
+
+    /**
+ * @summary Read computed cells of a sheet tab by range
+ */
+export const useSheetsReadCells = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsReadCells>>, TError,{ws: string;id: string;tab: string;data: ReadCellsRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsReadCells>>,
+        TError,
+        {ws: string;id: string;tab: string;data: ReadCellsRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsReadCellsMutationOptions(options), queryClient);
     }
     export type sheetsCountRowsResponse200 = {
   data: CountResponse
@@ -1506,7 +2014,7 @@ export const getSheetsOpenTabUrl = (ws: string,
 }
 
 /**
- * @summary Open a workbook data tab
+ * @summary Open a workbook tab
  */
 export const sheetsOpenTab = async (ws: string,
     id: string,
@@ -1557,7 +2065,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type SheetsOpenTabMutationError = ErrorBody
 
     /**
- * @summary Open a workbook data tab
+ * @summary Open a workbook tab
  */
 export const useSheetsOpenTab = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsOpenTab>>, TError,{ws: string;id: string;tab: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2471,6 +2979,11 @@ export type sheetsRestoreVersionResponse200 = {
   status: 200
 }
 
+export type sheetsRestoreVersionResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type sheetsRestoreVersionResponse401 = {
   data: ErrorBody
   status: 401
@@ -2486,6 +2999,11 @@ export type sheetsRestoreVersionResponse404 = {
   status: 404
 }
 
+export type sheetsRestoreVersionResponse413 = {
+  data: ErrorBody
+  status: 413
+}
+
 export type sheetsRestoreVersionResponse500 = {
   data: ErrorBody
   status: 500
@@ -2499,7 +3017,7 @@ export type sheetsRestoreVersionResponse503 = {
 export type sheetsRestoreVersionResponseSuccess = (sheetsRestoreVersionResponse200) & {
   headers: Headers;
 };
-export type sheetsRestoreVersionResponseError = (sheetsRestoreVersionResponse401 | sheetsRestoreVersionResponse403 | sheetsRestoreVersionResponse404 | sheetsRestoreVersionResponse500 | sheetsRestoreVersionResponse503) & {
+export type sheetsRestoreVersionResponseError = (sheetsRestoreVersionResponse400 | sheetsRestoreVersionResponse401 | sheetsRestoreVersionResponse403 | sheetsRestoreVersionResponse404 | sheetsRestoreVersionResponse413 | sheetsRestoreVersionResponse500 | sheetsRestoreVersionResponse503) & {
   headers: Headers;
 };
 

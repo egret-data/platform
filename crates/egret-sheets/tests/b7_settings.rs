@@ -483,7 +483,9 @@ async fn get_settings_returns_defaults_then_the_stored_values() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body,
-        json!({ "max_tabs": 20, "window_max_rows": 500, "copy_max_cells": 100_000 })
+        json!({ "max_tabs": 20, "window_max_rows": 500, "copy_max_cells": 100_000,
+                "max_cells": 200_000, "max_calc_columns": 50, "max_sheet_rows": 100_000,
+                "paste_from_data": "allow" })
     );
 
     put_settings(&f, json!({ "copy_max_cells": 5_000 })).await;
@@ -803,7 +805,15 @@ async fn window_route_enforces_the_workspace_window_max_rows() {
 #[tokio::test]
 async fn put_settings_refuses_null_naming_the_field() {
     let f = fixture().await;
-    for field in ["max_tabs", "window_max_rows", "copy_max_cells"] {
+    for field in [
+        "max_tabs",
+        "window_max_rows",
+        "copy_max_cells",
+        "max_cells",
+        "max_calc_columns",
+        "max_sheet_rows",
+        "paste_from_data",
+    ] {
         let (status, _, resp) = send(
             &f.app,
             "PUT",

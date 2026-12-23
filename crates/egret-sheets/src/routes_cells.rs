@@ -1,0 +1,570 @@
+//! S2 sheet-tab cell routes: apply ops and read a range (spec §6.2, §6.3, §7.1), and the
+//! sheet-tab branch of `open` (spec §7.1). Recalculation is server-only (decision O1).
+//!
+//! A request takes the viewer's model from the cache (`(workbook, rev, viewer, session)`) or
+//! builds it from the stored contents, then works on it on a blocking thread under the
+//! evaluation time cap. A failed request drops the model; a saved one goes back under the new
+//! rev, so the next keystroke does not rebuild.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use axum::http::header::ETAG;
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
+use axum::Extension;
+use axum::Json;
+use egret_core::authz::require_object;
+use egret_core::http::{ApiError, ErrorBody};
+use egret_core::{Error, WorkspaceContext};
+use egret_workspace::context::WsContext;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::audit;
+use crate::dto::{
+    ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, OpenTabResponse, ReadCellsRequest,
+    ReadCellsResponse, SheetCell, SheetTab, TabKind, ValidationError, Workbook,
+};
+use crate::routes_workbook::{
+    domain, etag, find_tab, if_match, read_json, readable_workbook, resolve, session_error,
+    SheetsApiState, SheetsHttpError, SheetsResult, PERM_WRITE,
+};
+use crate::session::SessionClaims;
+use crate::settings;
+use crate::sheet::cache::CacheKey;
+use crate::sheet::content::{self, Grid};
+use crate::sheet::gate::{EvalGate, GateError};
+use crate::sheet::model::{SheetModel, SNAPSHOT_MAX_CELLS};
+use crate::sheet::ops::{self, OpFailure};
+use crate::sheet::RELOAD_OVER;
+use crate::store::{self, NewContent, UpdateOutcome};
+
+const DATA_TAB: &str = "This is a data tab; edit its cells in the source";
+
+fn internal(msg: impl std::fmt::Display) -> ApiError<SheetsHttpError> {
+    Error::Internal(anyhow::anyhow!("sheet tab: {msg}")).into()
+}
+
+/// The sheet tabs of a workbook (key, name, grid) in doc order, from the stored contents.
+async fn load_grids(
+    st: &SheetsApiState,
+    wb: &Workbook,
+) -> SheetsResult<Vec<(String, String, Grid)>> {
+    let sheets: Vec<&SheetTab> = wb
+        .doc
+        .tabs
+        .iter()
+        .filter(|t| t.kind == TabKind::Sheet)
+        .collect();
+    let mut hashes = Vec::with_capacity(sheets.len());
+    for t in &sheets {
+        let h = t
+            .content
+            .as_deref()
+            .and_then(content::parse_ref)
+            .ok_or_else(|| internal(format!("tab {} has no content ref", t.key)))?;
+        hashes.push(h);
+    }
+    let stored = store::load_contents(&st.db, wb.id, &hashes).await?;
+    sheets
+        .iter()
+        .zip(&hashes)
+        .map(|(t, h)| {
+            let c = stored
+                .iter()
+                .find(|(k, _)| k == h)
+                .map(|(_, c)| c)
+                .ok_or_else(|| internal(format!("content of tab {} is missing", t.key)))?;
+            let grid = Grid::from_content(c).map_err(|e| internal(e.0))?;
+            Ok((t.key.clone(), t.name.clone(), grid))
+        })
+        .collect()
+}
+
+/// Run `job` on the viewer's model (cached, or built from `grids`) on a blocking thread under
+/// the evaluation time cap. The job hands the model back when it may be cached again.
+///
+/// The run needs the workbook's permit and a global one ([`EvalGate`]); waiting for them counts
+/// against the same cap. The blocking thread keeps its permits, and its model keeps counting
+/// toward the cache's byte cap, until it really ends, even after the request answered 503.
+async fn with_model<T, F>(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    key: &CacheKey,
+    pins: &BTreeMap<String, i64>,
+    session_issued_at: Option<chrono::DateTime<chrono::Utc>>,
+    job: F,
+) -> SheetsResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(SheetModel) -> Result<T, String> + Send + 'static,
+{
+    let deadline = tokio::time::Instant::now() + st.sheets.limits.eval_timeout;
+    let permits = st
+        .sheets
+        .gate
+        .acquire(ctx.workspace_id.0, wb.id, deadline)
+        .await
+        .map_err(gate_error)?;
+    let cached = st.sheets.cache.take(key);
+    let grids = match cached {
+        Some(_) => None,
+        None => Some((
+            load_grids(st, wb).await?,
+            crate::lift_engine::prepare(st, ctx, wb, pins, deadline.into_std(), session_issued_at)
+                .await?,
+        )),
+    };
+    let cache = st.sheets.cache.clone();
+    let ran = EvalGate::run_blocking(permits, deadline, move || {
+        let model = match (cached, grids) {
+            (Some(m), _) => m,
+            (None, Some((g, env))) => SheetModel::build_with(g, env)?,
+            (None, None) => unreachable!("grids are loaded on a cache miss"),
+        };
+        let _held = cache.hold(model.approx_bytes());
+        job(model)
+    })
+    .await
+    .map_err(gate_error)?;
+    ran.map_err(internal)
+}
+
+fn gate_error(e: GateError) -> ApiError<SheetsHttpError> {
+    match e {
+        // The thread keeps running; its model is dropped when it ends, never cached.
+        GateError::Timeout => domain(SheetsHttpError::SheetEvalTimeout),
+        GateError::Join(join) => internal(join),
+    }
+}
+
+/// A session's snapshot pins and its open time (the `NOW()` of its lifts).
+type SessionRead = (BTreeMap<String, i64>, Option<chrono::DateTime<chrono::Utc>>);
+
+/// The session's pins and open time; empty pins and no time without a session.
+fn check_session(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &str,
+    session: Option<&str>,
+) -> SheetsResult<SessionRead> {
+    if let Some(token) = session {
+        let claims = st
+            .signer
+            .validate(
+                token,
+                wb.id,
+                tab,
+                ctx.principal.user_id.0,
+                chrono::Utc::now(),
+            )
+            .map_err(session_error)?;
+        let issued_at = claims.issued_at();
+        return Ok((claims.snaps, Some(issued_at)));
+    }
+    Ok((BTreeMap::new(), None))
+}
+
+/// `open` of a sheet tab: a session (no pins: sheet tabs have no source) and the first
+/// [`SNAPSHOT_MAX_CELLS`] cells by row, computed for the viewer.
+pub(crate) async fn open_sheet(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &SheetTab,
+    action: &str,
+) -> SheetsResult<OpenTabResponse> {
+    let now = chrono::Utc::now();
+    let viewer = ctx.principal.user_id.0;
+    let pins = crate::lift_engine::lift_pins(st, ctx, wb).await?;
+    let claims = SessionClaims::new(
+        wb.id,
+        tab.key.clone(),
+        viewer,
+        wb.version,
+        pins.clone(),
+        now,
+    )
+    .for_tab(tab);
+    let issued_at = claims.issued_at();
+    let session = st.signer.encode(&claims);
+    let key = CacheKey::new(wb.id, wb.rev, viewer, Some(&session));
+    let tab_key = tab.key.clone();
+    let (model, snapshot) = with_model(st, ctx, wb, &key, &pins, Some(issued_at), move |m| {
+        let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
+        Ok((m, snap))
+    })
+    .await?;
+    let sheet = snapshot.ok_or_else(|| internal("opened tab is not in the model"))?;
+    st.sheets.cache.put(key, model);
+    audit::emit(
+        &st.audit,
+        ctx,
+        action,
+        wb.id,
+        wb.version,
+        json!({ "tab": tab.key, "pinned": false }),
+    );
+    Ok(OpenTabResponse {
+        kind: TabKind::Sheet,
+        session: Some(session),
+        columns: Vec::new(),
+        data_as_of: now,
+        pinned: false,
+        sheet: Some(sheet),
+    })
+}
+
+/// What the blocking part of an ops request produced. Moved once, never stored.
+#[allow(clippy::large_enum_variant)]
+enum OpsOutcome {
+    Failed(OpFailure),
+    Done {
+        model: SheetModel,
+        inverse: Vec<CellOp>,
+        changed: Vec<(String, SheetCell)>,
+        styles: Vec<crate::dto::CellStyle>,
+        contents: Vec<(String, NewContent)>,
+        filled: u64,
+        extent: (u32, u32),
+    },
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells",
+    summary = "Apply edit ops to a sheet tab",
+    description = "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("tab" = String, Path, description = "Tab key"),
+        ("If-Match" = String, Header, description = "The workbook rev from the last ETag, quoted or bare"),
+    ),
+    request_body = ApplyOpsRequest,
+    responses(
+        (status = 200, description = "New rev and version, changed cells and the inverse ops", body = ApplyOpsResponse,
+         headers(("ETag" = String, description = "Quoted new workbook rev"))),
+        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit); `invalid_session`", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
+        (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 409, description = "`version_conflict`: the workbook changed since it was read", body = ErrorBody),
+        (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
+        (status = 413, description = "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)", body = ErrorBody),
+        (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn apply_ops(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(ws_settings): Extension<settings::SheetsSettings>,
+    Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
+    headers: HeaderMap,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Response> {
+    let (obj, wb) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
+    if wb.deleted_at.is_some() {
+        return Err(Error::NotFound("sheet".into()).into());
+    }
+    let expected = if_match(&headers)?;
+    let req = ApplyOpsRequest::parse(read_json(body)?)?;
+    let path_tab = find_tab(&wb.doc, &tab)?;
+    let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
+    if path_tab.kind == TabKind::Data {
+        return Err(domain(SheetsHttpError::InvalidOp {
+            index: 0,
+            reason: DATA_TAB.into(),
+        }));
+    }
+    if wb.rev != expected {
+        return Err(domain(SheetsHttpError::VersionConflict {
+            current_rev: wb.rev,
+        }));
+    }
+    if !ws_settings.paste_allowed() {
+        if let Some(index) = ops::first_data_paste(&req.ops) {
+            return Err(domain(SheetsHttpError::PasteBlocked { index }));
+        }
+    }
+    let limits = st.sheets.limits;
+    let max_filled_cells = limits.max_filled_cells.min(ws_settings.max_cells);
+    let max_rows = ws_settings.max_sheet_rows.min(content::MAX_ROWS);
+    let touched = ops::cells_touched(&req.ops);
+    if touched > limits.max_cells_per_request {
+        return Err(domain(SheetsHttpError::TooManyCellsTouched {
+            limit: limits.max_cells_per_request,
+            would: touched,
+        }));
+    }
+
+    let viewer = ctx.principal.user_id.0;
+    let key = CacheKey::new(wb.id, wb.rev, viewer, req.session.as_deref());
+    let data_tabs: BTreeSet<String> = wb
+        .doc
+        .tabs
+        .iter()
+        .filter(|t| t.kind == TabKind::Data)
+        .map(|t| t.key.clone())
+        .collect();
+    let names: BTreeMap<String, String> = wb
+        .doc
+        .tabs
+        .iter()
+        .map(|t| (t.key.clone(), t.name.clone()))
+        .collect();
+    let op_list = req.ops.clone();
+    let path_key = tab.clone();
+    let outcome = with_model(&st, &ctx, &wb, &key, &pins, issued_at, move |mut model| {
+        let mut values: BTreeMap<String, BTreeMap<(u32, u32), String>> = BTreeMap::new();
+        for (src_tab, range) in ops::value_sources(&op_list) {
+            values
+                .entry(src_tab.clone())
+                .or_default()
+                .extend(model.value_inputs(&src_tab, range));
+        }
+        let env = ops::Env {
+            data_tabs: &data_tabs,
+            names: &names,
+            values: &values,
+            max_rows,
+        };
+        let applied = {
+            let mut grids = model.grids_mut();
+            ops::apply_in(&mut grids, &env, &path_key, &op_list)
+        };
+        let applied = match applied {
+            Ok(a) => a,
+            Err(f) => return Ok(OpsOutcome::Failed(f)),
+        };
+        let (changed, styles) = model.sync(&applied.touched)?;
+        let contents = model
+            .tabs()
+            .iter()
+            .filter(|t| applied.tabs.contains(&t.key))
+            .map(|t| {
+                (
+                    t.key.clone(),
+                    NewContent::of(t.grid.to_content(), t.grid.filled()),
+                )
+            })
+            .collect();
+        let extent = model.tab(&path_key).map_or((0, 0), |t| t.grid.extent());
+        Ok(OpsOutcome::Done {
+            filled: model.filled(),
+            model,
+            inverse: applied.inverse,
+            changed,
+            styles,
+            contents,
+            extent,
+        })
+    })
+    .await?;
+    let OpsOutcome::Done {
+        model,
+        inverse,
+        changed,
+        styles,
+        contents,
+        filled,
+        extent,
+    } = outcome
+    else {
+        let OpsOutcome::Failed(f) = outcome else {
+            unreachable!()
+        };
+        let OpFailure::Invalid { index, reason } = f;
+        return Err(domain(SheetsHttpError::InvalidOp { index, reason }));
+    };
+    if filled > max_filled_cells {
+        return Err(domain(SheetsHttpError::SheetTooLarge {
+            limit: max_filled_cells,
+            would: filled,
+        }));
+    }
+
+    let mut doc = wb.doc.clone();
+    for (key, c) in &contents {
+        if let Some(t) = doc.tabs.iter_mut().find(|t| &t.key == key) {
+            t.content = Some(content::content_ref(&c.hash));
+        }
+    }
+    let new: Vec<NewContent> = contents.into_iter().map(|(_, c)| c).collect();
+    let saved = store::update_contents(
+        &st.db,
+        ctx.workspace_id,
+        id,
+        ctx.principal.user_id,
+        &doc,
+        expected,
+        &new,
+    )
+    .await?;
+    let saved = match saved {
+        UpdateOutcome::Updated(w) => w,
+        UpdateOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
+        UpdateOutcome::VersionConflict { current_rev } => {
+            return Err(domain(SheetsHttpError::VersionConflict { current_rev }))
+        }
+        UpdateOutcome::SheetTooLarge { limit, would } => {
+            return Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
+        }
+        UpdateOutcome::Invalid(e) => return Err(domain(SheetsHttpError::Validation(e))),
+    };
+    st.sheets.cache.put(
+        CacheKey::new(saved.id, saved.rev, viewer, req.session.as_deref()),
+        model,
+    );
+    audit::emit(
+        &st.audit,
+        &ctx,
+        audit::UPDATE,
+        saved.id,
+        saved.version,
+        json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched }),
+    );
+    for (paste_tab, from, cells) in ops::data_pastes(&req.ops, &tab) {
+        audit::emit(
+            &st.audit,
+            &ctx,
+            audit::PASTE,
+            saved.id,
+            saved.version,
+            json!({ "tab": paste_tab, "from_data_tab": from, "cells": cells }),
+        );
+    }
+
+    let reload = changed.len() > RELOAD_OVER;
+    let changed = if reload {
+        Vec::new()
+    } else {
+        changed
+            .into_iter()
+            .map(|(key, mut cell)| {
+                cell.tab = (key != tab).then_some(key);
+                cell
+            })
+            .collect()
+    };
+    let body = ApplyOpsResponse {
+        rev: saved.rev,
+        version: saved.version,
+        changed,
+        styles: if reload { Vec::new() } else { styles },
+        inverse,
+        rows: extent.0,
+        cols: extent.1,
+        reload,
+    };
+    Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells/read",
+    summary = "Read computed cells of a sheet tab by range",
+    description = "Cells in the range that hold an input or a style, computed for the viewer. At most 100,000 cells per range.",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("tab" = String, Path, description = "Tab key"),
+    ),
+    request_body = ReadCellsRequest,
+    responses(
+        (status = 200, description = "Cells in the range, computed for the viewer", body = ReadCellsResponse),
+        (status = 400, description = "Invalid range (`invalid_input`), a data tab (`invalid_input`) or an invalid session (`invalid_session`)", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to the workbook; `session_forbidden` (the session belongs to another user)", body = ErrorBody),
+        (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn read_cells(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Json<ReadCellsResponse>> {
+    let wb = readable_workbook(&st, &ctx, id).await?;
+    let raw = read_json(body)?;
+    let req: ReadCellsRequest = serde_path_to_error::deserialize(raw).map_err(|e| {
+        let path = e.path().to_string();
+        let field = if path == "." {
+            "body".to_string()
+        } else {
+            path
+        };
+        ValidationError::new(field, e.inner().to_string())
+    })?;
+    let t = find_tab(&wb.doc, &tab)?;
+    let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
+    if t.kind == TabKind::Data {
+        return Err(ValidationError::new("tab", DATA_TAB).into());
+    }
+    check_range(&req.range)?;
+    let key = CacheKey::new(
+        wb.id,
+        wb.rev,
+        ctx.principal.user_id.0,
+        req.session.as_deref(),
+    );
+    let range = req.range;
+    let tab_key = tab.clone();
+    let (model, cells) = with_model(&st, &ctx, &wb, &key, &pins, issued_at, move |m| {
+        let cells = m.read(&tab_key, range);
+        Ok((m, cells))
+    })
+    .await?;
+    st.sheets.cache.put(key, model);
+    let cells = cells.ok_or_else(|| internal("read tab is not in the model"))?;
+    Ok(Json(ReadCellsResponse { cells }))
+}
+
+fn check_range(r: &CellRange) -> Result<(), ValidationError> {
+    if r.r1 < r.r0 || r.c1 < r.c0 {
+        return Err(ValidationError::new(
+            "range",
+            "range must have r0 <= r1 and c0 <= c1",
+        ));
+    }
+    if r.r1 >= content::MAX_ROWS || r.c1 >= content::MAX_COLS {
+        return Err(ValidationError::new("range", "range is outside the sheet"));
+    }
+    let cells = (u64::from(r.r1 - r.r0) + 1) * (u64::from(r.c1 - r.c0) + 1);
+    if cells > crate::sheet::MAX_CELLS_PER_REQUEST {
+        return Err(ValidationError::new(
+            "range",
+            format!(
+                "a range can hold at most {} cells",
+                crate::sheet::MAX_CELLS_PER_REQUEST
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_are_checked() {
+        let r = |r0, c0, r1, c1| CellRange { r0, c0, r1, c1 };
+        assert!(check_range(&r(0, 0, 0, 0)).is_ok());
+        assert!(check_range(&r(2, 0, 1, 0)).is_err());
+        assert!(check_range(&r(0, 3, 0, 2)).is_err());
+        assert!(check_range(&r(0, 0, content::MAX_ROWS, 0)).is_err());
+        assert!(check_range(&r(0, 0, 999, 99)).is_ok());
+        assert!(check_range(&r(0, 0, 1000, 99)).is_err(), "100,100 cells");
+    }
+}

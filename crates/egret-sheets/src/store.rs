@@ -7,7 +7,12 @@ use egret_metastore::Db;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::dto::{VersionSummary, Workbook, WorkbookDoc, WorkbookSummary};
+use crate::doc;
+use crate::dto::{
+    TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary,
+};
+use crate::sheet::content::{self, Grid, SheetContent};
+use crate::sheet::shift;
 
 /// Last versions kept per workbook, pruned inline at insert (spec §3 S1-3).
 pub const VERSION_RETENTION: i64 = 200;
@@ -23,6 +28,37 @@ pub enum UpdateOutcome {
     VersionConflict {
         current_rev: i64,
     },
+    /// The sheet tabs of the saved document would hold more filled cells than `limit`.
+    SheetTooLarge {
+        limit: u64,
+        would: u64,
+    },
+    /// A field of the saved document is over a workspace limit (a new sheet tab copying stored
+    /// content past `sheets.max_sheet_rows`: `tabs[i].content`).
+    Invalid(ValidationError),
+}
+
+/// One sheet-tab content to store with a save (content-addressed per workbook).
+#[derive(Debug, Clone)]
+pub struct NewContent {
+    pub hash: [u8; 32],
+    pub content: SheetContent,
+    /// Filled (non-empty input) cells.
+    pub cells: u32,
+}
+
+impl NewContent {
+    pub fn of(content: SheetContent, cells: u32) -> Self {
+        Self {
+            hash: content::hash(&content),
+            content,
+            cells,
+        }
+    }
+
+    pub fn empty() -> Self {
+        Self::of(SheetContent::default(), 0)
+    }
 }
 
 #[derive(Debug)]
@@ -30,6 +66,37 @@ pub enum RestoreOutcome {
     Restored(Workbook),
     WorkbookNotFound,
     VersionNotFound,
+    /// The restored document is over a workspace limit; nothing was written.
+    Refused(LimitBreach),
+}
+
+#[derive(Debug)]
+pub enum DuplicateOutcome {
+    Created(Workbook),
+    NotFound,
+    /// The source document is over a workspace limit; no copy was made.
+    Refused(LimitBreach),
+}
+
+/// The workspace limits a duplicate or a restore re-checks, as a PUT and cell ops do: a limit
+/// lowered after a document was saved must not be bypassed by copying it back (S2 QA S3a).
+#[derive(Debug, Clone, Copy)]
+pub struct DocCaps {
+    /// Tabs and calculated columns per data tab (`sheets.max_tabs`, `sheets.max_calc_columns`).
+    pub doc: doc::Limits,
+    /// Filled cells across the sheet tabs (`sheets.max_cells`, at most the server ceiling).
+    pub max_filled_cells: u64,
+    /// Rows a sheet tab may use (`sheets.max_sheet_rows`).
+    pub max_sheet_rows: u32,
+}
+
+/// Why a document is over a [`DocCaps`] limit.
+#[derive(Debug)]
+pub enum LimitBreach {
+    /// 413 `sheet_too_large` (`kind: filled`).
+    SheetTooLarge { limit: u64, would: u64 },
+    /// 400 `invalid_input` naming the field (`tabs[i].calculated`, `tabs[i].content`, `tabs`).
+    Invalid(ValidationError),
 }
 
 #[derive(Debug)]
@@ -219,8 +286,23 @@ pub async fn create(
     folder_id: Option<Uuid>,
     doc: &WorkbookDoc,
 ) -> Result<Workbook> {
+    create_from(db, ws, owner, name, folder_id, doc, None).await
+}
+
+/// Insert a workbook; with `copy_from`, the sheet contents its doc refers to are copied from
+/// that workbook (same workspace), so a duplicate keeps its sheet tabs. Any other content ref
+/// becomes the empty sheet.
+async fn create_from(
+    db: &Db,
+    ws: WorkspaceId,
+    owner: UserId,
+    name: &str,
+    folder_id: Option<Uuid>,
+    doc: &WorkbookDoc,
+    copy_from: Option<Uuid>,
+) -> Result<Workbook> {
     let id = Uuid::new_v4();
-    let doc_json = doc_to_json(doc)?;
+    let mut doc = doc.clone();
     let mut tx = db.pool.begin().await.map_err(row_err)?;
     sqlx::query(
         "INSERT INTO sheets.workbooks (id, workspace_id, name, folder_id, created_by, version) \
@@ -234,6 +316,22 @@ pub async fn create(
     .execute(&mut *tx)
     .await
     .map_err(row_err)?;
+    if let Some(source) = copy_from {
+        let refs: Vec<Vec<u8>> = sheet_refs(&doc).into_iter().map(|h| h.to_vec()).collect();
+        sqlx::query(
+            "INSERT INTO sheets.tab_contents (workbook_id, hash, content, cells) \
+             SELECT $1, c.hash, c.content, c.cells FROM sheets.tab_contents c \
+              WHERE c.workbook_id = $2 AND c.hash = ANY($3)",
+        )
+        .bind(id)
+        .bind(source)
+        .bind(&refs)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+    }
+    settle_sheet_refs(&mut tx, id, &mut doc, None).await?;
+    let doc_json = doc_to_json(&doc)?;
     sqlx::query(
         "INSERT INTO sheets.workbook_versions (workbook_id, version, doc, author, label) \
          VALUES ($1, 1, $2, $3, NULL)",
@@ -265,6 +363,294 @@ async fn prune_versions(
     Ok(())
 }
 
+/// The content refs of a document's sheet tabs that parse as `sha256:` refs.
+fn sheet_refs(doc: &WorkbookDoc) -> Vec<[u8; 32]> {
+    doc.tabs
+        .iter()
+        .filter(|t| t.kind == TabKind::Sheet)
+        .filter_map(|t| t.content.as_deref().and_then(content::parse_ref))
+        .collect()
+}
+
+/// Store `c` for the workbook unless an identical content is already there.
+async fn put_content(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    c: &NewContent,
+) -> Result<()> {
+    let json = serde_json::to_value(&c.content)
+        .map_err(|e| Error::Internal(anyhow::anyhow!("sheet content serialise: {e}")))?;
+    sqlx::query(
+        "INSERT INTO sheets.tab_contents (workbook_id, hash, content, cells) \
+         VALUES ($1, $2, $3, $4) ON CONFLICT (workbook_id, hash) DO NOTHING",
+    )
+    .bind(workbook_id)
+    .bind(c.hash.as_slice())
+    .bind(&json)
+    .bind(c.cells as i32)
+    .execute(conn)
+    .await
+    .map_err(row_err)?;
+    Ok(())
+}
+
+/// The server owns sheet-tab content refs (S2 §6.1). A sheet tab that already exists in
+/// `previous` keeps its stored ref whatever the client sent; a new sheet tab keeps the sent ref
+/// only when that content is already stored for this workbook (duplicating a tab); every other
+/// sheet tab gets the empty content.
+async fn settle_sheet_refs(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &mut WorkbookDoc,
+    previous: Option<&WorkbookDoc>,
+) -> Result<()> {
+    let sent: Vec<Vec<u8>> = sheet_refs(doc).into_iter().map(|h| h.to_vec()).collect();
+    let stored: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT hash FROM sheets.tab_contents WHERE workbook_id = $1 AND hash = ANY($2)",
+    )
+    .bind(workbook_id)
+    .bind(&sent)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(row_err)?;
+    let empty = content::empty_ref();
+    let mut needs_empty = false;
+    for tab in doc.tabs.iter_mut().filter(|t| t.kind == TabKind::Sheet) {
+        let kept = previous
+            .and_then(|p| {
+                p.tabs
+                    .iter()
+                    .find(|o| o.key == tab.key && o.kind == TabKind::Sheet)
+            })
+            .and_then(|o| o.content.clone());
+        let resolved = kept.or_else(|| {
+            tab.content
+                .as_deref()
+                .and_then(content::parse_ref)
+                .filter(|h| stored.iter().any(|s| s.as_slice() == h.as_slice()))
+                .map(|h| content::content_ref(&h))
+        });
+        let r = resolved.unwrap_or_else(|| empty.clone());
+        needs_empty |= r == empty;
+        tab.content = Some(r);
+    }
+    if needs_empty {
+        put_content(conn, workbook_id, &NewContent::empty()).await?;
+    }
+    Ok(())
+}
+
+/// Tabs `doc` renames from `previous` rewrite every sheet formula that names them (S2 §6.3):
+/// changed contents are stored under their new hash and the tabs point at it.
+async fn rename_in_formulas(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &mut WorkbookDoc,
+    previous: &WorkbookDoc,
+) -> Result<()> {
+    let renames: Vec<(String, String)> = doc
+        .tabs
+        .iter()
+        .filter_map(|t| {
+            let old = previous.tabs.iter().find(|o| o.key == t.key)?;
+            (old.name != t.name).then(|| (old.name.clone(), t.name.clone()))
+        })
+        .collect();
+    if renames.is_empty() {
+        return Ok(());
+    }
+    let edit = shift::Edit::Rename(&renames);
+    let hashes = sheet_refs(doc);
+    let mut moved: Vec<([u8; 32], String)> = Vec::new();
+    for (hash, stored) in contents_by_hash(&mut *conn, workbook_id, &hashes).await? {
+        let mut grid = Grid::from_content(&stored)
+            .map_err(|e| Error::Internal(anyhow::anyhow!("stored sheet content: {e}")))?;
+        let mut changed = false;
+        for cell in grid.cells.values_mut() {
+            if let Some(v) = shift::rewrite(&cell.input, "", &edit) {
+                cell.input = v;
+                changed = true;
+            }
+        }
+        if changed {
+            let c = NewContent::of(grid.to_content(), grid.filled());
+            put_content(conn, workbook_id, &c).await?;
+            moved.push((hash, content::content_ref(&c.hash)));
+        }
+    }
+    for tab in doc.tabs.iter_mut().filter(|t| t.kind == TabKind::Sheet) {
+        let now = tab.content.as_deref().and_then(content::parse_ref);
+        if let Some((_, r)) = moved.iter().find(|(h, _)| Some(*h) == now) {
+            tab.content = Some(r.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Filled cells across the document's sheet tabs (a tab sharing content counts again).
+async fn sheet_cells(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &WorkbookDoc,
+) -> Result<u64> {
+    let refs = sheet_refs(doc);
+    if refs.is_empty() {
+        return Ok(0);
+    }
+    let keys: Vec<Vec<u8>> = refs.iter().map(|h| h.to_vec()).collect();
+    let rows: Vec<(Vec<u8>, i32)> = sqlx::query_as(
+        "SELECT hash, cells FROM sheets.tab_contents WHERE workbook_id = $1 AND hash = ANY($2)",
+    )
+    .bind(workbook_id)
+    .bind(&keys)
+    .fetch_all(conn)
+    .await
+    .map_err(row_err)?;
+    Ok(refs
+        .iter()
+        .map(|h| {
+            rows.iter()
+                .find(|(k, _)| k.as_slice() == h.as_slice())
+                .map_or(0, |(_, n)| *n as u64)
+        })
+        .sum())
+}
+
+/// Check `doc` (whose sheet contents are stored under `workbook_id`) against `caps`.
+/// `previous` is the document it replaces, for the calculated-column rule
+/// ([`doc::check_calc_columns`]); `None` for a new workbook.
+async fn check_caps(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &WorkbookDoc,
+    previous: Option<&WorkbookDoc>,
+    caps: &DocCaps,
+) -> Result<Option<LimitBreach>> {
+    let relaxed = doc::Limits {
+        max_calc_columns: usize::MAX,
+        ..caps.doc
+    };
+    if let Err(e) = doc::validate_with(doc, &relaxed)
+        .and_then(|()| doc::check_calc_columns(doc, previous, caps.doc.max_calc_columns))
+    {
+        return Ok(Some(LimitBreach::Invalid(e)));
+    }
+    let would = sheet_cells(&mut *conn, workbook_id, doc).await?;
+    if would > caps.max_filled_cells {
+        return Ok(Some(LimitBreach::SheetTooLarge {
+            limit: caps.max_filled_cells,
+            would,
+        }));
+    }
+    for (i, tab) in doc.tabs.iter().enumerate() {
+        if tab.kind != TabKind::Sheet {
+            continue;
+        }
+        if let Some(e) =
+            tab_rows_breach(&mut *conn, workbook_id, i, tab, caps.max_sheet_rows).await?
+        {
+            return Ok(Some(LimitBreach::Invalid(e)));
+        }
+    }
+    Ok(None)
+}
+
+/// `tabs[i].content` when sheet tab `i`'s stored content uses a row at or past `max_rows`.
+async fn tab_rows_breach(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    i: usize,
+    tab: &crate::dto::SheetTab,
+    max_rows: u32,
+) -> Result<Option<ValidationError>> {
+    if max_rows >= content::MAX_ROWS {
+        // Stored content never reaches past the hard ceiling.
+        return Ok(None);
+    }
+    let Some(hash) = tab.content.as_deref().and_then(content::parse_ref) else {
+        return Ok(None);
+    };
+    let found = contents_by_hash(&mut *conn, workbook_id, &[hash]).await?;
+    let Some((_, c)) = found.into_iter().next() else {
+        return Ok(None);
+    };
+    let grid = Grid::from_content(&c)
+        .map_err(|e| Error::Internal(anyhow::anyhow!("stored sheet content: {e}")))?;
+    Ok(grid.last_row().filter(|r| *r >= max_rows).map(|last| {
+        ValidationError::new(
+            format!("tabs[{i}].content"),
+            format!(
+                "this sheet tab uses row {}, past this workspace's limit of {max_rows} rows per \
+                 sheet tab",
+                last + 1
+            ),
+        )
+    }))
+}
+
+/// Delete the workbook's contents no remaining version refers to.
+async fn prune_contents(conn: &mut sqlx::PgConnection, workbook_id: Uuid) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM sheets.tab_contents c \
+          WHERE c.workbook_id = $1 AND NOT EXISTS ( \
+                SELECT 1 FROM sheets.workbook_versions v, \
+                       jsonb_array_elements(v.doc -> 'tabs') t \
+                 WHERE v.workbook_id = $1 \
+                   AND t ->> 'content' = 'sha256:' || encode(c.hash, 'hex'))",
+    )
+    .bind(workbook_id)
+    .execute(conn)
+    .await
+    .map_err(row_err)?;
+    Ok(())
+}
+
+/// Stored sheet contents of a workbook by hash (only the ones found).
+pub async fn load_contents(
+    db: &Db,
+    workbook_id: Uuid,
+    hashes: &[[u8; 32]],
+) -> Result<Vec<([u8; 32], SheetContent)>> {
+    contents_by_hash(&db.pool, workbook_id, hashes).await
+}
+
+async fn contents_by_hash<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
+    workbook_id: Uuid,
+    hashes: &[[u8; 32]],
+) -> Result<Vec<([u8; 32], SheetContent)>> {
+    let keys: Vec<Vec<u8>> = hashes.iter().map(|h| h.to_vec()).collect();
+    let rows: Vec<(Vec<u8>, Value)> = sqlx::query_as(
+        "SELECT hash, content FROM sheets.tab_contents WHERE workbook_id = $1 AND hash = ANY($2)",
+    )
+    .bind(workbook_id)
+    .bind(&keys)
+    .fetch_all(exec)
+    .await
+    .map_err(row_err)?;
+    rows.into_iter()
+        .map(|(h, v)| {
+            let hash: [u8; 32] = h
+                .try_into()
+                .map_err(|_| Error::Internal(anyhow::anyhow!("tab_contents hash length")))?;
+            let c: SheetContent = serde_json::from_value(v)
+                .map_err(|e| Error::Internal(anyhow::anyhow!("stored sheet content: {e}")))?;
+            Ok((hash, c))
+        })
+        .collect()
+}
+
+/// What a save writes besides the document.
+enum Save<'a> {
+    /// A client PUT: content refs are settled against the stored document.
+    Put {
+        max_filled_cells: u64,
+        max_sheet_rows: u32,
+    },
+    /// A cell-ops save: the server built the refs and brings the new contents.
+    Ops(&'a [NewContent]),
+}
+
 /// Save a new document under optimistic concurrency.
 ///
 /// Autosave coalescing (spec §3 S1-3): when the latest version row belongs to the same author,
@@ -280,7 +666,61 @@ pub async fn update(
     doc: &WorkbookDoc,
     expected_rev: i64,
 ) -> Result<UpdateOutcome> {
-    let doc_json = doc_to_json(doc)?;
+    let limit = crate::sheet::MAX_FILLED_CELLS;
+    let rows = content::MAX_ROWS;
+    update_doc(db, ws, id, author, name, doc, expected_rev, limit, rows).await
+}
+
+/// [`update`] with the workspace's filled-cell and row limits for the sheet tabs.
+///
+/// Over a lowered `max_filled_cells`, a save that does not add filled cells (a rename, say)
+/// still passes. A new sheet tab that copies stored content is held to both limits.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_doc(
+    db: &Db,
+    ws: WorkspaceId,
+    id: Uuid,
+    author: UserId,
+    name: Option<&str>,
+    doc: &WorkbookDoc,
+    expected_rev: i64,
+    max_filled_cells: u64,
+    max_sheet_rows: u32,
+) -> Result<UpdateOutcome> {
+    let save = Save::Put {
+        max_filled_cells,
+        max_sheet_rows,
+    };
+    save_doc(db, ws, id, author, name, doc, expected_rev, save).await
+}
+
+/// Save a cell-ops result: `doc` already names the new contents, which are stored in the same
+/// transaction (coalescing and retention as for [`update`]).
+pub async fn update_contents(
+    db: &Db,
+    ws: WorkspaceId,
+    id: Uuid,
+    author: UserId,
+    doc: &WorkbookDoc,
+    expected_rev: i64,
+    contents: &[NewContent],
+) -> Result<UpdateOutcome> {
+    let save = Save::Ops(contents);
+    save_doc(db, ws, id, author, None, doc, expected_rev, save).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn save_doc(
+    db: &Db,
+    ws: WorkspaceId,
+    id: Uuid,
+    author: UserId,
+    name: Option<&str>,
+    doc: &WorkbookDoc,
+    expected_rev: i64,
+    save: Save<'_>,
+) -> Result<UpdateOutcome> {
+    let mut doc = doc.clone();
     let mut tx = db.pool.begin().await.map_err(row_err)?;
     // The row lock serialises concurrent saves; `rev` is the token the caller read.
     let locked: Option<(i64, i64, Option<DateTime<Utc>>)> = sqlx::query_as(
@@ -302,6 +742,54 @@ pub async fn update(
     if rev != expected_rev {
         return Ok(UpdateOutcome::VersionConflict { current_rev: rev });
     }
+    match save {
+        Save::Put {
+            max_filled_cells,
+            max_sheet_rows,
+        } => {
+            let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
+            settle_sheet_refs(&mut tx, id, &mut doc, previous.as_ref()).await?;
+            if let Some(previous) = &previous {
+                crate::calc::rename_in_calc_formulas(&mut doc, previous);
+                rename_in_formulas(&mut tx, id, &mut doc, previous).await?;
+            }
+            let would = sheet_cells(&mut tx, id, &doc).await?;
+            if would > max_filled_cells {
+                // Over a lowered limit, only a save that adds filled cells is refused.
+                let had = match &previous {
+                    Some(p) => sheet_cells(&mut tx, id, p).await?,
+                    None => 0,
+                };
+                if would > had {
+                    return Ok(UpdateOutcome::SheetTooLarge {
+                        limit: max_filled_cells,
+                        would,
+                    });
+                }
+            }
+            // A sheet tab that keeps its stored content may stay past a lowered row limit; a
+            // new one copying stored content (a duplicated tab) may not.
+            for (i, tab) in doc.tabs.iter().enumerate() {
+                let kept = previous.as_ref().is_some_and(|p| {
+                    p.tabs
+                        .iter()
+                        .any(|o| o.key == tab.key && o.kind == TabKind::Sheet)
+                });
+                if tab.kind != TabKind::Sheet || kept {
+                    continue;
+                }
+                if let Some(e) = tab_rows_breach(&mut tx, id, i, tab, max_sheet_rows).await? {
+                    return Ok(UpdateOutcome::Invalid(e));
+                }
+            }
+        }
+        Save::Ops(contents) => {
+            for c in contents {
+                put_content(&mut tx, id, c).await?;
+            }
+        }
+    }
+    let doc_json = doc_to_json(&doc)?;
 
     let latest: Option<(i64, Uuid, Option<String>, DateTime<Utc>)> = sqlx::query_as(
         "SELECT version, author, label, created_at FROM sheets.workbook_versions \
@@ -371,6 +859,8 @@ pub async fn update(
         .map_err(row_err)?;
         prune_versions(&mut tx, id, next).await?;
     }
+    // Both branches can orphan contents: the coalesced row's old doc, or pruned versions.
+    prune_contents(&mut tx, id).await?;
 
     // Read the state back inside the same transaction: what we return is what we committed.
     let wb = load(&mut tx, ws, id)
@@ -380,23 +870,39 @@ pub async fn update(
     Ok(UpdateOutcome::Updated(wb))
 }
 
-/// Copy the current document of `source_id` into a new workbook owned by `caller`.
+/// Copy the current document of `source_id` into a new workbook owned by `caller`, unless it is
+/// over one of the workspace's `caps`.
 pub async fn duplicate(
     db: &Db,
     ws: WorkspaceId,
     caller: UserId,
     source_id: Uuid,
     name: &str,
-) -> Result<Option<Workbook>> {
+    caps: &DocCaps,
+) -> Result<DuplicateOutcome> {
     let Some(source) = get(db, ws, source_id).await? else {
-        return Ok(None);
+        return Ok(DuplicateOutcome::NotFound);
     };
     if source.deleted_at.is_some() {
         // A trashed workbook is read-only: it cannot be copied either.
-        return Ok(None);
+        return Ok(DuplicateOutcome::NotFound);
     }
-    let wb = create(db, ws, caller, name, source.folder_id, &source.doc).await?;
-    Ok(Some(wb))
+    let mut conn = db.pool.acquire().await.map_err(row_err)?;
+    if let Some(breach) = check_caps(&mut conn, source.id, &source.doc, None, caps).await? {
+        return Ok(DuplicateOutcome::Refused(breach));
+    }
+    drop(conn);
+    let wb = create_from(
+        db,
+        ws,
+        caller,
+        name,
+        source.folder_id,
+        &source.doc,
+        Some(source.id),
+    )
+    .await?;
+    Ok(DuplicateOutcome::Created(wb))
 }
 
 /// All versions of a workbook, newest first.
@@ -449,13 +955,15 @@ pub async fn get_version(
     doc.map(doc_from_json).transpose()
 }
 
-/// Restore `from_version`'s document as a new version labelled "Restored from v{v}" (spec §3 S1-2).
+/// Restore `from_version`'s document as a new version labelled "Restored from v{v}" (spec §3 S1-2),
+/// unless it is over one of the workspace's `caps`.
 pub async fn restore_version(
     db: &Db,
     ws: WorkspaceId,
     workbook_id: Uuid,
     author: UserId,
     from_version: i64,
+    caps: &DocCaps,
 ) -> Result<RestoreOutcome> {
     let mut tx = db.pool.begin().await.map_err(row_err)?;
     let locked: Option<(i64, Option<DateTime<Utc>>)> = sqlx::query_as(
@@ -485,6 +993,13 @@ pub async fn restore_version(
     let Some(doc) = doc else {
         return Ok(RestoreOutcome::VersionNotFound);
     };
+    let restored = doc_from_json(doc.clone())?;
+    let previous = load(&mut tx, ws, workbook_id).await?.map(|w| w.doc);
+    if let Some(breach) =
+        check_caps(&mut tx, workbook_id, &restored, previous.as_ref(), caps).await?
+    {
+        return Ok(RestoreOutcome::Refused(breach));
+    }
     let next = current + 1;
     let label = format!("Restored from v{from_version}");
     sqlx::query(
@@ -510,6 +1025,7 @@ pub async fn restore_version(
     .await
     .map_err(row_err)?;
     prune_versions(&mut tx, workbook_id, next).await?;
+    prune_contents(&mut tx, workbook_id).await?;
     let wb = load(&mut tx, ws, workbook_id).await?.ok_or_else(|| {
         Error::Internal(anyhow::anyhow!(
             "workbook {workbook_id} vanished mid-restore"

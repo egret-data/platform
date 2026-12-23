@@ -692,6 +692,47 @@ pub struct Config {
     /// dbt Studio session launcher. Serde-defaulted: a deployment's TOML predates the section.
     #[serde(default)]
     pub dbt: DbtConfig,
+    /// Egret Sheets server-wide knobs. Serde-defaulted: a deployment's TOML predates the section.
+    #[serde(default)]
+    pub sheets: SheetsConfig,
+}
+
+/// `[sheets]` — server-wide Egret Sheets settings (S2 spec §7.4). Env: `EGRET_SHEETS__<KEY>`.
+/// Per-workspace limits (`max_cells`, `max_calc_columns`, …) are workspace settings, not here.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SheetsConfig {
+    /// Byte cap of the per-viewer sheet-tab model cache, in MB
+    /// (`EGRET_SHEETS__MODEL_CACHE_MB`, default 512, 16–65,536).
+    pub model_cache_mb: u32,
+}
+
+impl SheetsConfig {
+    /// Default `model_cache_mb`.
+    pub const DEFAULT_MODEL_CACHE_MB: u32 = 512;
+
+    fn validate(&self) -> Result<(), String> {
+        if !(16..=65_536).contains(&self.model_cache_mb) {
+            return Err(format!(
+                "sheets.model_cache_mb must be between 16 and 65536 (got {})",
+                self.model_cache_mb
+            ));
+        }
+        Ok(())
+    }
+
+    /// The cache cap in bytes.
+    pub fn model_cache_bytes(&self) -> usize {
+        self.model_cache_mb as usize * 1024 * 1024
+    }
+}
+
+impl Default for SheetsConfig {
+    fn default() -> Self {
+        Self {
+            model_cache_mb: Self::DEFAULT_MODEL_CACHE_MB,
+        }
+    }
 }
 
 /// `[dbt]` — how dbt Studio sessions are started. Env: `EGRET_DBT__<KEY>`. The `dbt` workspace
@@ -3065,6 +3106,7 @@ impl Default for Config {
             starrocks: default_starrocks(),
             apps: default_apps(),
             dbt: DbtConfig::default(),
+            sheets: SheetsConfig::default(),
             engines: EnginesConfig::default(),
             governance: GovernanceConfig::default(),
             audit: AuditConfig {
@@ -3341,6 +3383,7 @@ impl Config {
         self.apps.storage.validate()?;
         self.engines.validate()?;
         self.dbt.validate()?;
+        self.sheets.validate()?;
         Ok(())
     }
 
@@ -3692,6 +3735,31 @@ mod tests {
             jail.set_env("EGRET_DBT__CI_STALE_DAYS", "30");
             let d = Config::load()?.dbt;
             assert!(!d.webhooks_enabled && d.preview_enabled && d.ci_stale_days == 30);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn sheets_model_cache_mb_defaults_reads_the_env_and_is_bounded() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            let s = Config::load()?.sheets;
+            assert_eq!(s.model_cache_mb, 512);
+            assert_eq!(s.model_cache_bytes(), 512 * 1024 * 1024);
+            jail.set_env("EGRET_SHEETS__MODEL_CACHE_MB", "64");
+            let cfg = Config::load()?;
+            assert_eq!(cfg.sheets.model_cache_mb, 64);
+            assert!(cfg.sheets.validate().is_ok());
+            for bad in [15, 65_537] {
+                let s = SheetsConfig {
+                    model_cache_mb: bad,
+                };
+                let err = s.validate().expect_err("out of range");
+                assert!(err.contains("sheets.model_cache_mb"), "{err}");
+            }
+            for ok in [16, 65_536] {
+                assert!(SheetsConfig { model_cache_mb: ok }.validate().is_ok());
+            }
             Ok(())
         });
     }

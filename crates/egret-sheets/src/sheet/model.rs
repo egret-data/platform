@@ -1,0 +1,1099 @@
+//! One IronCalc model per workbook and viewer session (S2 spec §4.4).
+//!
+//! The model holds every sheet tab (named as the tab, in doc order) plus the very-hidden sheet
+//! `__x`. The tabs' [`Grid`]s are the source of truth for inputs and styles; IronCalc only
+//! evaluates. A formula the whitelist refuses is evaluated as `=#NAME?` / `=#REF!` (the typed
+//! text is kept in the grid), so dependents see the error and the refused function never runs.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use ironcalc_base::cell::CellValue;
+use ironcalc_base::types::{CellType, SheetState, Style};
+use ironcalc_base::Model;
+
+use crate::dto::{Cell, CellRange, CellStyle, SheetCell, SheetFrozen, SheetSnapshot};
+use crate::sheet::content::{Grid, GridCell, StyleAttrs};
+use crate::sheet::lift::{self, LiftEnv, LiftState};
+use crate::sheet::whitelist::{self, HIDDEN_SHEET};
+
+/// Cells a snapshot carries before it is `truncated` (spec §7.1).
+pub const SNAPSHOT_MAX_CELLS: usize = 50_000;
+
+/// One sheet tab of the model.
+#[derive(Debug, Clone)]
+pub struct ModelTab {
+    pub key: String,
+    pub name: String,
+    pub sheet: u32,
+    pub grid: Grid,
+}
+
+/// Computed value and formatted text of one cell.
+type Computed = (Cell, Option<String>);
+
+pub struct SheetModel {
+    pub(super) model: Model<'static>,
+    pub(super) tabs: Vec<ModelTab>,
+    /// IronCalc sheet names in model order, the hidden sheet last. A tab's stored name when
+    /// IronCalc and the tab-name rules accept it, else an internal name (see [`internal_name`]).
+    names: Vec<String>,
+    /// Sentences for cells whose formula the whitelist replaced, by (sheet, row, col).
+    notes: HashMap<(u32, u32, u32), String>,
+    /// Last computed value of every grid cell, to report what an edit changed.
+    values: HashMap<(u32, u32, u32), Computed>,
+    /// Data-tab lift state (spec §6.4); empty when the workbook has no data tab.
+    pub(super) lift: LiftState,
+    /// Real formulas of cells that panicked IronCalc and are set aside as `#NUM!` in the
+    /// IronCalc model only (the grid keeps the user's input). Retried on every evaluation.
+    quarantined: BTreeMap<(u32, u32, u32), String>,
+    /// Full IronCalc evaluations run so far (tests pin the quarantine's cost with it).
+    evaluations: usize,
+}
+
+impl std::fmt::Debug for SheetModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SheetModel")
+            .field("tabs", &self.tabs)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Note on a cell whose date arguments panic IronCalc.
+pub(super) const DATE_OUT_OF_RANGE: &str = "A date in this formula is out of range";
+
+/// What a set-aside formula evaluates to in the IronCalc model: `#NUM!`.
+const QUARANTINE_SUBSTITUTE: &str = "=SQRT(-1)";
+
+fn ic(e: String) -> String {
+    format!("sheet model: {e}")
+}
+
+/// Decimal text of a number: the shortest form that round-trips.
+fn number_text(n: f64) -> String {
+    if n == 0.0 {
+        return "0".into();
+    }
+    format!("{n}")
+}
+
+/// Text as an input that keeps it text.
+fn value_text(v: &str) -> String {
+    let looks_typed = v.starts_with(['=', '\'', '+', '-'])
+        || v.chars().any(|c| c.is_ascii_digit())
+        || v.eq_ignore_ascii_case("true")
+        || v.eq_ignore_ascii_case("false");
+    if looks_typed {
+        format!("'{v}")
+    } else {
+        v.to_string()
+    }
+}
+
+/// Characters a tab name may not hold (spec §4.1, the F4 tab strip).
+pub const FORBIDDEN_TAB_CHARS: &[char] = &['[', ']', ':', '*', '?', '/', '\\'];
+/// Letters a tab name may hold (spec §4.1).
+pub const MAX_TAB_NAME: usize = 31;
+
+/// The name a sheet tab goes by: trimmed and NFC-composed, as the doc rules read it. The model
+/// names its IronCalc sheet with it, so decomposed letters count once there too.
+pub fn canonical_tab_name(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.trim().nfc().collect()
+}
+
+/// [`canonical_tab_name`] in lower case: two tab names clash when these are equal.
+pub fn fold_tab_name(name: &str) -> String {
+    canonical_tab_name(name).to_lowercase()
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    fold_tab_name(a) == fold_tab_name(b)
+}
+
+/// Why a sheet-tab name breaks the rules (spec §4.1), worded as the F4 tab strip words it. The
+/// doc validation and the model both read names through this, so they always agree.
+pub fn tab_name_problem(name: &str) -> Option<String> {
+    let name = canonical_tab_name(name);
+    if name.is_empty() {
+        return Some("Type a name for the tab.".into());
+    }
+    if name.chars().count() > MAX_TAB_NAME {
+        return Some(format!(
+            "A tab name can be at most {MAX_TAB_NAME} characters."
+        ));
+    }
+    if name.contains(FORBIDDEN_TAB_CHARS) {
+        return Some("A tab name can't contain any of these characters: [ ] : * ? / \\".into());
+    }
+    if name.starts_with("__") {
+        return Some("A tab name can't start with two underscores (__).".into());
+    }
+    if name.starts_with('\'') || name.ends_with('\'') {
+        return Some("A tab name can't start or end with an apostrophe (').".into());
+    }
+    None
+}
+
+/// Whether a stored tab name can name its IronCalc sheet: the tab-name rules and no earlier
+/// sheet with the same folded name.
+pub(crate) fn model_name_ok(name: &str, taken: &[String]) -> bool {
+    tab_name_problem(name).is_none() && !taken.iter().any(|t| same_name(t, name))
+}
+
+/// The model name of a tab whose stored name cannot be used: `_tab_<key>`, made free. Formulas
+/// that name the stored name then see #REF!, and the workbook still opens.
+fn internal_name(key: &str, taken: &[String]) -> String {
+    let mut name = format!("_tab_{key}");
+    while taken.iter().any(|t| same_name(t, &name)) {
+        name.push('_');
+    }
+    name
+}
+
+fn place_sheet(model: &mut Model<'static>, i: usize, name: &str) -> Result<(), String> {
+    if i == 0 {
+        model.rename_sheet("Sheet1", name)
+    } else {
+        model.add_sheet(name)
+    }
+}
+
+impl SheetModel {
+    /// Build from the sheet tabs (key, name, grid) in doc order, then evaluate.
+    pub fn build(tabs: Vec<(String, String, Grid)>) -> Result<Self, String> {
+        Self::build_with(tabs, None)
+    }
+
+    /// [`Self::build`] with the data tabs a formula may read (answered as the viewer).
+    pub fn build_with(
+        tabs: Vec<(String, String, Grid)>,
+        env: Option<LiftEnv>,
+    ) -> Result<Self, String> {
+        let mut model = Model::new_empty("egret", "en", "UTC", "en").map_err(ic)?;
+        let mut out = Vec::with_capacity(tabs.len());
+        let mut names: Vec<String> = Vec::with_capacity(tabs.len() + 1);
+        for (i, (key, name, grid)) in tabs.into_iter().enumerate() {
+            let mut chosen = if model_name_ok(&name, &names) {
+                canonical_tab_name(&name)
+            } else {
+                internal_name(&key, &names)
+            };
+            if place_sheet(&mut model, i, &chosen).is_err() {
+                // IronCalc refused a name the rules let through: fall back, never fail the open.
+                chosen = internal_name(&key, &names);
+                place_sheet(&mut model, i, &chosen).map_err(ic)?;
+            }
+            names.push(chosen);
+            out.push(ModelTab {
+                key,
+                name,
+                sheet: i as u32,
+                grid,
+            });
+        }
+        if out.is_empty() {
+            model.rename_sheet("Sheet1", HIDDEN_SHEET).map_err(ic)?;
+        } else {
+            model.add_sheet(HIDDEN_SHEET).map_err(ic)?;
+        }
+        names.push(HIDDEN_SHEET.to_string());
+        let hidden = out.len() as u32;
+        model
+            .set_sheet_state(hidden, SheetState::VeryHidden)
+            .map_err(ic)?;
+        let mut me = Self {
+            model,
+            tabs: out,
+            names,
+            notes: HashMap::new(),
+            values: HashMap::new(),
+            lift: LiftState::new(env),
+            quarantined: BTreeMap::new(),
+            evaluations: 0,
+        };
+        for t in 0..me.tabs.len() {
+            let sheet = me.tabs[t].sheet;
+            let cells: Vec<((u32, u32), GridCell)> = me.tabs[t]
+                .grid
+                .cells
+                .iter()
+                .map(|(k, v)| (*k, v.clone()))
+                .collect();
+            for ((r, c), cell) in cells {
+                me.write_cell(sheet, r, c, Some(&cell))?;
+            }
+        }
+        me.evaluate_lifted()?;
+        let keys = me.all_cell_keys();
+        for k in keys {
+            let v = me.compute(k.0, k.1, k.2);
+            me.values.insert(k, v);
+        }
+        Ok(me)
+    }
+
+    pub fn tabs(&self) -> &[ModelTab] {
+        &self.tabs
+    }
+
+    pub fn tab(&self, key: &str) -> Option<&ModelTab> {
+        self.tabs.iter().find(|t| t.key == key)
+    }
+
+    /// Every tab's grid by key, for [`crate::sheet::ops::apply`]. Ops change the grids only;
+    /// [`Self::sync`] pushes the touched cells into IronCalc afterwards.
+    pub fn grids_mut(&mut self) -> std::collections::BTreeMap<String, &mut Grid> {
+        self.tabs
+            .iter_mut()
+            .map(|t| (t.key.clone(), &mut t.grid))
+            .collect()
+    }
+
+    /// Filled cells across every sheet tab (the workbook cap counts these).
+    pub fn filled(&self) -> u64 {
+        self.tabs.iter().map(|t| u64::from(t.grid.filled())).sum()
+    }
+
+    /// Rough memory footprint for the cache byte cap.
+    pub fn approx_bytes(&self) -> usize {
+        let mut n = 64 * 1024;
+        for t in &self.tabs {
+            for cell in t.grid.cells.values() {
+                n += 256 + cell.input.len() * 2;
+            }
+        }
+        n
+    }
+
+    fn all_cell_keys(&self) -> Vec<(u32, u32, u32)> {
+        let mut out = Vec::new();
+        for t in &self.tabs {
+            for (r, c) in t.grid.cells.keys() {
+                out.push((t.sheet, *r, *c));
+            }
+        }
+        out
+    }
+
+    /// Push one grid cell (or its absence) into IronCalc. Style first, then the input (IronCalc
+    /// may pick a number format from what was typed, e.g. `10%`), then an explicit format.
+    fn write_cell(
+        &mut self,
+        sheet: u32,
+        r: u32,
+        c: u32,
+        cell: Option<&GridCell>,
+    ) -> Result<(), String> {
+        let (row, col) = (r as i32 + 1, c as i32 + 1);
+        self.notes.remove(&(sheet, r, c));
+        self.quarantined.remove(&(sheet, r, c));
+        self.model
+            .set_cell_style(sheet, row, col, &Style::default())
+            .map_err(ic)?;
+        self.unlift_cell((sheet, r, c));
+        let input = cell.map(|x| x.input.as_str()).unwrap_or("");
+        let draft = match (&self.lift.env, input.starts_with('=')) {
+            (Some(env), true) => lift::draft(env, &self.names[sheet as usize], input),
+            _ => None,
+        };
+        let ctx = whitelist::Context {
+            sheets: &self.names,
+            sheet,
+            row: r,
+            col: c,
+        };
+        let refused = match &draft {
+            Some(d) => d
+                .checks
+                .iter()
+                .map(|t| whitelist::check_in(t, &ctx))
+                .find_map(|v| v.substitute()),
+            None => whitelist::check_in(input, &ctx).substitute(),
+        };
+        let fed = match (refused, draft) {
+            (Some((sub, note)), _) => {
+                self.notes.insert((sheet, r, c), note);
+                sub.to_string()
+            }
+            (None, Some(d)) => {
+                if let Some(n) = &d.note {
+                    self.notes.insert((sheet, r, c), n.clone());
+                }
+                self.lift_register((sheet, r, c), &d)?
+            }
+            (None, None) => input.to_string(),
+        };
+        let model = &mut self.model;
+        match whitelist::parse_guarded(|| model.set_user_input(sheet, row, col, fed)) {
+            Ok(set) => set.map_err(ic)?,
+            Err(()) => {
+                // IronCalc panicked on this input: refuse it like an unreadable formula.
+                let (sub, note) = whitelist::Verdict::Unreadable
+                    .substitute()
+                    .expect("Unreadable has a substitute");
+                self.notes.insert((sheet, r, c), note);
+                self.model
+                    .set_user_input(sheet, row, col, sub.to_string())
+                    .map_err(ic)?;
+            }
+        }
+        if let Some(fmt) = cell.and_then(|x| x.style.num_fmt.as_ref()) {
+            let mut style = self.model.get_style_for_cell(sheet, row, col).map_err(ic)?;
+            style.num_fmt = fmt.clone();
+            self.model
+                .set_cell_style(sheet, row, col, &style)
+                .map_err(ic)?;
+        }
+        Ok(())
+    }
+
+    /// Evaluate every formula; a panic inside IronCalc fails the request, never the thread.
+    pub(super) fn evaluate(&mut self) -> Result<(), String> {
+        // Cells set aside by an earlier evaluation get their real formula back first: their
+        // inputs may be valid now.
+        for (k, f) in std::mem::take(&mut self.quarantined) {
+            self.notes.remove(&k);
+            self.set_model_input(k, &f);
+        }
+        if self.guarded_evaluate() {
+            return Ok(());
+        }
+        self.quarantine_panicking_cells()
+    }
+
+    /// IronCalc 0.9.1 panics (in debug builds) on some date arguments that are valid input, such
+    /// as `=DATE(2020,99999999,1)`. Arguments can come from other cells, so they cannot all be
+    /// pre-checked. After a panic, set aside every formula that calls a date function, evaluate
+    /// the rest, then bring them back by bisection (about k·log n evaluations for k bad ones of
+    /// n): one that panics on its own becomes `#NUM!` with a sentence, the others keep their
+    /// values. Only the IronCalc model holds the substitute; the grid keeps the user's input and
+    /// the next evaluation retries the real formula.
+    fn quarantine_panicking_cells(&mut self) -> Result<(), String> {
+        const SUSPECT: [&str; 4] = ["DATE(", "EDATE(", "EOMONTH(", "DATEVALUE("];
+        let mut suspects = Vec::new();
+        for (sheet, r, c) in self.all_cell_keys() {
+            let formula = self
+                .model
+                .get_cell_formula(sheet, r as i32 + 1, c as i32 + 1)
+                .ok()
+                .flatten();
+            if let Some(f) = formula {
+                let up = f.to_ascii_uppercase();
+                if SUSPECT.iter().any(|s| up.contains(s)) {
+                    suspects.push(((sheet, r, c), f));
+                }
+            }
+        }
+        if suspects.is_empty() {
+            return Err(ic("evaluation failed".into()));
+        }
+        for (k, _) in &suspects {
+            self.set_model_input(*k, QUARANTINE_SUBSTITUTE);
+        }
+        if !self.guarded_evaluate() {
+            return Err(ic("evaluation failed".into()));
+        }
+        let clean = self.restore(&suspects, false);
+        if !clean && !self.guarded_evaluate() {
+            return Err(ic("evaluation failed".into()));
+        }
+        Ok(())
+    }
+
+    /// Bring back a group of set-aside formulas, splitting it while it panics. `known_bad` says
+    /// the group is already known to panic (its sibling restored cleanly), which saves an
+    /// evaluation. Returns whether the last evaluation ran on the model as it now stands.
+    fn restore(&mut self, group: &[((u32, u32, u32), String)], known_bad: bool) -> bool {
+        if group.is_empty() {
+            return false;
+        }
+        if !known_bad {
+            for (k, f) in group {
+                self.set_model_input(*k, f);
+            }
+            if self.guarded_evaluate() {
+                return true;
+            }
+            for (k, _) in group {
+                self.set_model_input(*k, QUARANTINE_SUBSTITUTE);
+            }
+        }
+        if let [(k, f)] = group {
+            self.quarantined.insert(*k, f.clone());
+            self.notes.insert(*k, DATE_OUT_OF_RANGE.to_string());
+            return false;
+        }
+        let (left, right) = group.split_at(group.len() / 2);
+        let before = self.quarantined.len();
+        self.restore(left, false);
+        let left_all_good = self.quarantined.len() == before;
+        // The whole group panicked; if the left half came back whole, the right half panics.
+        self.restore(right, left_all_good)
+    }
+
+    /// Set one cell's input in the IronCalc model only (never the grid).
+    fn set_model_input(&mut self, (s, r, c): (u32, u32, u32), input: &str) {
+        let _ = self
+            .model
+            .set_user_input(s, r as i32 + 1, c as i32 + 1, input.to_string());
+    }
+
+    /// One full IronCalc evaluation; `false` when it panicked.
+    fn guarded_evaluate(&mut self) -> bool {
+        self.evaluations += 1;
+        let model = &mut self.model;
+        whitelist::parse_guarded(|| model.evaluate()).is_ok()
+    }
+
+    fn compute(&self, sheet: u32, r: u32, c: u32) -> Computed {
+        let (row, col) = (r as i32 + 1, c as i32 + 1);
+        let value = self
+            .model
+            .get_cell_value_by_index(sheet, row, col)
+            .unwrap_or(CellValue::None);
+        let kind = self.model.get_cell_type(sheet, row, col).ok();
+        let v = match (value, kind) {
+            (CellValue::String(s), Some(CellType::ErrorValue)) => Cell::E {
+                v: s,
+                m: self
+                    .notes
+                    .get(&(sheet, r, c))
+                    .cloned()
+                    .or_else(|| self.lift_note((sheet, r, c))),
+            },
+            (CellValue::None, _) => Cell::Null,
+            (CellValue::String(s), _) => Cell::S { v: s },
+            (CellValue::Number(n), _) => Cell::N { v: number_text(n) },
+            (CellValue::Boolean(b), _) => Cell::B { v: b },
+        };
+        let plain = match &v {
+            Cell::N { v } | Cell::S { v } | Cell::E { v, .. } => v.clone(),
+            Cell::B { v } => if *v { "TRUE" } else { "FALSE" }.to_string(),
+            _ => String::new(),
+        };
+        let f = match &v {
+            Cell::Null => None,
+            _ => self
+                .model
+                .get_formatted_cell_value(sheet, row, col)
+                .ok()
+                .filter(|f| *f != plain),
+        };
+        (v, f)
+    }
+
+    fn sheet_cell(
+        &self,
+        tab: &ModelTab,
+        table: &BTreeMap<u32, StyleAttrs>,
+        r: u32,
+        c: u32,
+    ) -> SheetCell {
+        let cell = tab.grid.cells.get(&(r, c));
+        let (v, f) = match cell {
+            Some(_) => self
+                .values
+                .get(&(tab.sheet, r, c))
+                .cloned()
+                .unwrap_or((Cell::Null, None)),
+            None => (Cell::Null, None),
+        };
+        SheetCell {
+            tab: None,
+            r,
+            c,
+            i: cell
+                .filter(|x| !x.input.is_empty())
+                .map(|x| x.input.clone()),
+            v,
+            f,
+            s: cell.map(|x| Grid::style_id(table, &x.style)).unwrap_or(0),
+        }
+    }
+
+    fn api_styles(table: &BTreeMap<u32, StyleAttrs>) -> Vec<CellStyle> {
+        table.iter().map(|(id, a)| a.api(*id)).collect()
+    }
+
+    /// The tab as the viewer sees it: the first `max_cells` cells by row.
+    pub fn snapshot(&self, key: &str, max_cells: usize) -> Option<SheetSnapshot> {
+        let tab = self.tab(key)?;
+        let table = tab.grid.style_table();
+        let content = tab.grid.to_content();
+        let cells: Vec<SheetCell> = tab
+            .grid
+            .cells
+            .keys()
+            .take(max_cells)
+            .map(|(r, c)| self.sheet_cell(tab, &table, *r, *c))
+            .collect();
+        Some(SheetSnapshot {
+            rows: content.rows,
+            cols: content.cols,
+            truncated: tab.grid.cells.len() > max_cells,
+            cells,
+            styles: Self::api_styles(&table),
+            col_widths: content.col_widths,
+            row_heights: content.row_heights,
+            frozen: SheetFrozen {
+                rows: content.frozen.rows,
+                columns: content.frozen.columns,
+            },
+        })
+    }
+
+    /// Cells of `range` that hold an input or a style.
+    pub fn read(&self, key: &str, range: CellRange) -> Option<Vec<SheetCell>> {
+        let tab = self.tab(key)?;
+        let table = tab.grid.style_table();
+        Some(
+            tab.grid
+                .cells
+                .range((range.r0, 0)..=(range.r1, u32::MAX))
+                .filter(|((_, c), _)| *c >= range.c0 && *c <= range.c1)
+                .map(|((r, c), _)| self.sheet_cell(tab, &table, *r, *c))
+                .collect(),
+        )
+    }
+
+    /// Computed values of the formula cells of `range`, as inputs that paste the same value
+    /// (`copy` with `mode: values`): text that would parse as something else gets a `'`.
+    pub fn value_inputs(&self, key: &str, range: CellRange) -> BTreeMap<(u32, u32), String> {
+        let Some(tab) = self.tab(key) else {
+            return BTreeMap::new();
+        };
+        tab.grid
+            .cells
+            .range((range.r0, 0)..=(range.r1, u32::MAX))
+            .filter(|((_, c), cell)| {
+                *c >= range.c0 && *c <= range.c1 && cell.input.starts_with('=')
+            })
+            .map(|((r, c), _)| {
+                let v = match self.values.get(&(tab.sheet, *r, *c)).map(|x| &x.0) {
+                    Some(Cell::N { v } | Cell::D { v } | Cell::Ts { v } | Cell::E { v, .. }) => {
+                        v.clone()
+                    }
+                    Some(Cell::B { v }) => if *v { "TRUE" } else { "FALSE" }.to_string(),
+                    Some(Cell::S { v }) => value_text(v),
+                    Some(Cell::Null) | None => String::new(),
+                };
+                ((*r, *c), v)
+            })
+            .collect()
+    }
+
+    /// Push the `touched` cells (tab key → cells) from the grids into IronCalc, evaluate, and
+    /// return every cell whose input, style, value or formatted text changed (tab key, cell),
+    /// plus the style table of each tab that has a changed cell.
+    #[allow(clippy::type_complexity)]
+    pub fn sync(
+        &mut self,
+        touched: &BTreeMap<String, BTreeSet<(u32, u32)>>,
+    ) -> Result<(Vec<(String, SheetCell)>, Vec<CellStyle>), String> {
+        for (key, cells) in touched {
+            let Some(t) = self.tabs.iter().position(|t| &t.key == key) else {
+                continue;
+            };
+            let sheet = self.tabs[t].sheet;
+            for (r, c) in cells {
+                let cell = self.tabs[t].grid.cells.get(&(*r, *c)).cloned();
+                self.write_cell(sheet, *r, *c, cell.as_ref())?;
+            }
+        }
+        self.evaluate_lifted()?;
+        let mut changed_keys: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
+        for (key, cells) in touched {
+            if let Some(t) = self.tab(key) {
+                for (r, c) in cells {
+                    changed_keys.insert((t.sheet, *r, *c));
+                }
+            }
+        }
+        let mut fresh: HashMap<(u32, u32, u32), Computed> = HashMap::new();
+        for k in self.all_cell_keys() {
+            let v = self.compute(k.0, k.1, k.2);
+            if self.values.get(&k) != Some(&v) {
+                changed_keys.insert(k);
+            }
+            fresh.insert(k, v);
+        }
+        self.values = fresh;
+        let mut out = Vec::with_capacity(changed_keys.len());
+        let mut styles: BTreeMap<u32, CellStyle> = BTreeMap::new();
+        for t in &self.tabs {
+            let mine: Vec<&(u32, u32, u32)> =
+                changed_keys.iter().filter(|k| k.0 == t.sheet).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let table = t.grid.style_table();
+            for s in Self::api_styles(&table) {
+                styles.insert(s.id, s);
+            }
+            for k in mine {
+                out.push((t.key.clone(), self.sheet_cell(t, &table, k.1, k.2)));
+            }
+        }
+        Ok((out, styles.into_values().collect()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid(cells: &[(u32, u32, &str)]) -> Grid {
+        let mut g = Grid::default();
+        for (r, c, input) in cells {
+            g.cells.insert(
+                (*r, *c),
+                GridCell {
+                    input: input.to_string(),
+                    style: StyleAttrs::default(),
+                },
+            );
+        }
+        g
+    }
+
+    fn value(m: &SheetModel, key: &str, r: u32, c: u32) -> Cell {
+        m.read(
+            key,
+            CellRange {
+                r0: r,
+                c0: c,
+                r1: r,
+                c1: c,
+            },
+        )
+        .unwrap()
+        .pop()
+        .map(|x| x.v)
+        .unwrap_or(Cell::Null)
+    }
+
+    #[test]
+    fn evaluates_across_sheet_tabs_by_name() {
+        let m = SheetModel::build(vec![
+            ("t1".into(), "Inputs".into(), grid(&[(1, 1, "21")])),
+            (
+                "t2".into(),
+                "Summary".into(),
+                grid(&[(2, 2, "=Inputs!B2*2")]),
+            ),
+        ])
+        .unwrap();
+        assert_eq!(value(&m, "t2", 2, 2), Cell::N { v: "42".into() });
+    }
+
+    #[test]
+    fn refused_functions_show_name_error_with_the_sentence_and_propagate() {
+        let m = SheetModel::build(vec![(
+            "t1".into(),
+            "S".into(),
+            grid(&[
+                (0, 0, "=WEBSERVICE(\"x\")"),
+                (0, 1, "=INDIRECT(\"C1\")"),
+                (0, 2, "5"),
+                (0, 3, "=CELL(\"filename\")"),
+                (0, 4, "=FILTER(A:A,B:B)"),
+                (1, 0, "=A1+1"),
+                (2, 0, "=__x!A1"),
+            ]),
+        )])
+        .unwrap();
+        for (c, name) in [
+            (0, "WEBSERVICE"),
+            (1, "INDIRECT"),
+            (3, "CELL"),
+            (4, "FILTER"),
+        ] {
+            assert_eq!(
+                value(&m, "t1", 0, c),
+                Cell::E {
+                    v: "#NAME?".into(),
+                    m: Some(format!("Egret does not support {name} yet"))
+                }
+            );
+        }
+        assert!(matches!(value(&m, "t1", 1, 0), Cell::E { v, .. } if v == "#NAME?"));
+        assert!(matches!(value(&m, "t1", 2, 0), Cell::E { v, .. } if v == "#REF!"));
+        // The typed text is what the cell shows as input.
+        let cell = m
+            .read(
+                "t1",
+                CellRange {
+                    r0: 0,
+                    c0: 1,
+                    r1: 0,
+                    c1: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(cell[0].i.as_deref(), Some("=INDIRECT(\"C1\")"));
+    }
+
+    #[test]
+    fn number_formats_give_formatted_text() {
+        let mut g = grid(&[(0, 0, "1234.5"), (0, 1, "abc"), (0, 2, "=1/0")]);
+        g.cells.get_mut(&(0, 0)).unwrap().style.num_fmt = Some("#,##0.00".into());
+        let m = SheetModel::build(vec![("t1".into(), "S".into(), g)]).unwrap();
+        let cells = m
+            .read(
+                "t1",
+                CellRange {
+                    r0: 0,
+                    c0: 0,
+                    r1: 0,
+                    c1: 2,
+                },
+            )
+            .unwrap();
+        assert_eq!(cells[0].v, Cell::N { v: "1234.5".into() });
+        assert_eq!(cells[0].f.as_deref(), Some("1,234.50"));
+        assert_ne!(cells[0].s, 0);
+        assert_eq!(cells[1].f, None, "plain text needs no formatted copy");
+        assert!(matches!(&cells[2].v, Cell::E { v, m: None } if v == "#DIV/0!"));
+    }
+
+    #[test]
+    fn the_hidden_sheet_is_very_hidden_and_not_a_tab() {
+        let m = SheetModel::build(vec![("t1".into(), "S".into(), Grid::default())]).unwrap();
+        let props = m.model.get_worksheets_properties();
+        let hidden = props.iter().find(|p| p.name == HIDDEN_SHEET).unwrap();
+        assert_eq!(hidden.state, "veryHidden");
+        assert_eq!(m.tabs().len(), 1);
+    }
+
+    #[test]
+    fn snapshot_truncates_by_row_order() {
+        let cells: Vec<(u32, u32, String)> = (0..10).map(|r| (r, 0, r.to_string())).collect();
+        let refs: Vec<(u32, u32, &str)> =
+            cells.iter().map(|(r, c, s)| (*r, *c, s.as_str())).collect();
+        let m = SheetModel::build(vec![("t1".into(), "S".into(), grid(&refs))]).unwrap();
+        let snap = m.snapshot("t1", 4).unwrap();
+        assert!(snap.truncated);
+        assert_eq!(
+            snap.cells.iter().map(|c| c.r).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+        assert!(!m.snapshot("t1", 10).unwrap().truncated);
+    }
+
+    #[test]
+    fn stored_tab_names_ironcalc_cannot_take_build_under_internal_names() {
+        let long = "n".repeat(40);
+        let names = [
+            "Data", "data", "__x", "a:b", "a[1]", "a*b", "", "  ", &long, "q?", "s/t", "b\\c",
+        ];
+        let tabs: Vec<(String, String, Grid)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let input = (i + 1).to_string();
+                (
+                    format!("t{i}"),
+                    n.to_string(),
+                    grid(&[(0, 0, input.as_str())]),
+                )
+            })
+            .chain([(
+                "f".to_string(),
+                "F".to_string(),
+                grid(&[(0, 0, "=Data!A1"), (0, 1, "=__x!A1")]),
+            )])
+            .collect();
+        let m = SheetModel::build(tabs).expect("an old doc with such names still builds");
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(
+                value(&m, &format!("t{i}"), 0, 0),
+                Cell::N {
+                    v: (i + 1).to_string()
+                },
+                "tab {name:?}"
+            );
+        }
+        // The first of a case-insensitive pair keeps the name formulas use.
+        assert_eq!(value(&m, "f", 0, 0), Cell::N { v: "1".into() });
+        // A stored tab called `__x` never becomes, or shadows, the hidden sheet.
+        assert!(matches!(value(&m, "f", 0, 1), Cell::E { v, .. } if v == "#REF!"));
+        let props = m.model.get_worksheets_properties();
+        assert_eq!(
+            props.iter().filter(|p| p.state == "veryHidden").count(),
+            1,
+            "only the hidden sheet is very hidden"
+        );
+        assert_eq!(props.last().unwrap().name, HIDDEN_SHEET);
+        // The tab keeps its stored name; only the model names it otherwise.
+        assert_eq!(m.tab("t2").unwrap().name, "__x");
+    }
+
+    #[test]
+    fn sync_reports_dependents_in_other_tabs() {
+        let mut m = SheetModel::build(vec![
+            ("t1".into(), "Inputs".into(), grid(&[(1, 1, "21")])),
+            (
+                "t2".into(),
+                "Summary".into(),
+                grid(&[(2, 2, "=Inputs!B2*2"), (0, 0, "x")]),
+            ),
+        ])
+        .unwrap();
+        m.grids_mut()
+            .get_mut("t1")
+            .unwrap()
+            .cells
+            .get_mut(&(1, 1))
+            .unwrap()
+            .input = "5".into();
+        let touched = BTreeMap::from([("t1".to_string(), BTreeSet::from([(1, 1)]))]);
+        let (changed, _) = m.sync(&touched).unwrap();
+        let keys: Vec<(String, u32, u32)> =
+            changed.iter().map(|(k, c)| (k.clone(), c.r, c.c)).collect();
+        assert_eq!(keys, vec![("t1".into(), 1, 1), ("t2".into(), 2, 2)]);
+        assert_eq!(changed[1].1.v, Cell::N { v: "10".into() });
+    }
+
+    #[test]
+    fn a_formula_that_panics_ironcalc_builds_as_a_refused_cell() {
+        let mut m = SheetModel::build(vec![(
+            "t1".into(),
+            "Sheet1".into(),
+            grid(&[
+                (0, 0, "=Sheet1!INDIRECT(\"A1\")"),
+                (0, 1, "=A1"),
+                (0, 2, "7"),
+            ]),
+        )])
+        .expect("the open does not fail");
+        let refused = Cell::E {
+            v: "#ERROR!".into(),
+            m: Some("This formula could not be read".into()),
+        };
+        assert_eq!(value(&m, "t1", 0, 0), refused);
+        assert!(matches!(value(&m, "t1", 0, 1), Cell::E { .. }));
+        // An edit with the same input later on is refused the same way, and the model still works.
+        let g = m.grids_mut().remove("t1").unwrap();
+        g.cells.get_mut(&(0, 2)).unwrap().input = "='Sheet1'!$INDIRECT(1)".into();
+        let touched = BTreeMap::from([("t1".to_string(), BTreeSet::from([(0, 2)]))]);
+        m.sync(&touched).expect("sync does not fail");
+        assert_eq!(value(&m, "t1", 0, 2), refused);
+        let g = m.grids_mut().remove("t1").unwrap();
+        g.cells.get_mut(&(0, 2)).unwrap().input = "8".into();
+        m.sync(&touched).unwrap();
+        assert_eq!(value(&m, "t1", 0, 2), Cell::N { v: "8".into() });
+    }
+
+    #[test]
+    fn a_saved_cell_that_panics_evaluation_is_a_num_error_and_the_rest_still_computes() {
+        let mut m = SheetModel::build(vec![(
+            "t1".into(),
+            "Sheet1".into(),
+            grid(&[
+                (0, 0, "=DATE(2020,99999999,1)"),
+                (0, 1, "=EDATE(1,99999999)"),
+                (0, 2, "=2+3"),
+                (0, 3, "=C1*2"),
+                (0, 4, "=A1+1"),
+                (1, 0, "=DATE(2020,A3,1)"),
+                (2, 0, "99999999"),
+            ]),
+        )])
+        .expect("the open does not fail");
+        let num = |m: &SheetModel, r, c| match value(m, "t1", r, c) {
+            Cell::E { v, m } => (v, m),
+            other => panic!("{other:?}"),
+        };
+        for (r, c) in [(0, 0), (0, 1), (1, 0)] {
+            assert_eq!(
+                num(&m, r, c),
+                ("#NUM!".to_string(), Some(DATE_OUT_OF_RANGE.to_string())),
+                "{r},{c}"
+            );
+        }
+        assert_eq!(DATE_OUT_OF_RANGE, "A date in this formula is out of range");
+        assert_eq!(value(&m, "t1", 0, 2), Cell::N { v: "5".into() });
+        assert_eq!(value(&m, "t1", 0, 3), Cell::N { v: "10".into() });
+        // An edit that fixes the cell brings it back.
+        let g = m.grids_mut().remove("t1").unwrap();
+        g.cells.get_mut(&(0, 0)).unwrap().input = "=DATE(2020,1,1)".into();
+        let touched = BTreeMap::from([("t1".to_string(), BTreeSet::from([(0, 0)]))]);
+        m.sync(&touched).expect("sync does not fail");
+        assert!(matches!(value(&m, "t1", 0, 0), Cell::N { .. }));
+    }
+
+    #[test]
+    fn the_model_takes_every_name_the_doc_rules_accept_and_folds_them_the_same_way() {
+        let decomposed: String = "ệ"
+            .repeat(31)
+            .chars()
+            .flat_map(|c| match c {
+                'ệ' => vec!['e', '\u{323}', '\u{302}'],
+                x => vec![x],
+            })
+            .collect();
+        let composed = "ệ".repeat(31);
+        let m = SheetModel::build(vec![
+            ("a".into(), decomposed.clone(), grid(&[(0, 0, "1")])),
+            ("b".into(), "  Data ".into(), grid(&[(0, 0, "2")])),
+            ("c".into(), "Cafe\u{301}".into(), grid(&[(0, 0, "3")])),
+            (
+                "f".into(),
+                "F".into(),
+                grid(&[
+                    (0, 0, &format!("={composed}!A1")),
+                    (0, 1, "=Data!A1"),
+                    (0, 2, "='Café'!A1"),
+                ]),
+            ),
+        ])
+        .unwrap();
+        // Decomposed letters count once, surrounding spaces are not part of the name.
+        assert_eq!(value(&m, "f", 0, 0), Cell::N { v: "1".into() });
+        assert_eq!(value(&m, "f", 0, 1), Cell::N { v: "2".into() });
+        assert_eq!(value(&m, "f", 0, 2), Cell::N { v: "3".into() });
+        // Names that differ only in spacing or composition clash: the first one keeps it.
+        let m = SheetModel::build(vec![
+            ("a".into(), "Café".into(), grid(&[(0, 0, "1")])),
+            ("b".into(), "cafe\u{301} ".into(), grid(&[(0, 0, "2")])),
+            ("f".into(), "F".into(), grid(&[(0, 0, "='Café'!A1")])),
+        ])
+        .unwrap();
+        assert_eq!(value(&m, "f", 0, 0), Cell::N { v: "1".into() });
+        assert!(m.names[1].starts_with("_tab_b"), "{:?}", m.names);
+        let taken = ["Café".to_string()];
+        assert!(!model_name_ok("cafe\u{301} ", &taken), "folded names clash");
+        assert!(!model_name_ok(" CAFÉ", &taken), "folded names clash");
+        assert!(model_name_ok("Cafe", &taken));
+        // Each rule refuses the same names on both sides.
+        for name in ["", "   ", "__x", " __x", "a:b", "'x", "x'", &"n".repeat(32)] {
+            assert!(tab_name_problem(name).is_some(), "{name:?}");
+            assert!(!model_name_ok(name, &[]), "{name:?}");
+        }
+        for name in ["Data", " Data ", decomposed.as_str(), "_x", "it's"] {
+            assert_eq!(tab_name_problem(name), None, "{name:?}");
+            assert!(model_name_ok(name, &[]), "{name:?}");
+        }
+    }
+
+    fn date_grid(valid: usize, bad_rows: &[u32]) -> Grid {
+        let mut cells: Vec<(u32, u32, String)> = (0..valid as u32)
+            .map(|r| (r, 0, format!("=DATE(2020,{},1)", r % 12 + 1)))
+            .collect();
+        for r in bad_rows {
+            cells.push((*r, 1, "=DATE(2020,99999999,1)".to_string()));
+        }
+        let refs: Vec<(u32, u32, &str)> =
+            cells.iter().map(|(r, c, i)| (*r, *c, i.as_str())).collect();
+        grid(&refs)
+    }
+
+    /// Bisection, not one evaluation per suspect: n valid date formulas plus k bad ones cost
+    /// about k·log n evaluations.
+    #[test]
+    fn a_bad_date_among_many_good_ones_costs_a_logarithmic_number_of_evaluations() {
+        let n = 5000usize;
+        let start = std::time::Instant::now();
+        let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), date_grid(n, &[2500]))])
+            .expect("the open does not fail");
+        let took = start.elapsed();
+        let log_n = (usize::BITS - n.leading_zeros()) as usize;
+        eprintln!("n={n}+1 bad: {} evaluations, {took:?}", m.evaluations);
+        assert!(
+            m.evaluations <= 2 * log_n + 8,
+            "{} evaluations for n={n} (log n = {log_n})",
+            m.evaluations
+        );
+        assert!(matches!(value(&m, "t1", 2500, 1), Cell::E { .. }));
+        assert!(matches!(value(&m, "t1", 4999, 0), Cell::N { .. }));
+        // Several bad ones, scattered: each is found and only those are set aside.
+        let bad = [0u32, 1, 777, 4999];
+        let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), date_grid(n, &bad))])
+            .expect("the open does not fail");
+        eprintln!("n={n}+{} bad: {} evaluations", bad.len(), m.evaluations);
+        assert!(
+            m.evaluations <= 2 * bad.len() * log_n + 8,
+            "{}",
+            m.evaluations
+        );
+        for r in 0..n as u32 {
+            assert!(matches!(value(&m, "t1", r, 0), Cell::N { .. }), "row {r}");
+            if bad.contains(&r) {
+                assert!(matches!(value(&m, "t1", r, 1), Cell::E { .. }), "row {r}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_quarantined_cell_recovers_when_its_inputs_change_and_keeps_the_users_input() {
+        let mut m = SheetModel::build(vec![(
+            "t1".into(),
+            "Sheet1".into(),
+            grid(&[
+                (0, 0, "=DATE(2020,A3,1)"),
+                (0, 1, "=A1+1"),
+                (2, 0, "99999999"),
+            ]),
+        )])
+        .expect("the open does not fail");
+        let note = Some(DATE_OUT_OF_RANGE.to_string());
+        assert_eq!(
+            value(&m, "t1", 0, 0),
+            Cell::E {
+                v: "#NUM!".into(),
+                m: note.clone()
+            }
+        );
+        let a1 = |m: &SheetModel| {
+            m.read(
+                "t1",
+                CellRange {
+                    r0: 0,
+                    c0: 0,
+                    r1: 0,
+                    c1: 0,
+                },
+            )
+            .unwrap()
+            .pop()
+            .unwrap()
+            .i
+        };
+        assert_eq!(a1(&m).as_deref(), Some("=DATE(2020,A3,1)"));
+        // Fix only the input cell: A1 and its dependent B1 compute again.
+        let touched = BTreeMap::from([("t1".to_string(), BTreeSet::from([(2, 0)]))]);
+        m.grids_mut()
+            .remove("t1")
+            .unwrap()
+            .cells
+            .get_mut(&(2, 0))
+            .unwrap()
+            .input = "5".into();
+        let (changed, _) = m.sync(&touched).expect("sync does not fail");
+        // 2020-05-01 is serial 43952.
+        assert_eq!(value(&m, "t1", 0, 0), Cell::N { v: "43952".into() });
+        assert_eq!(value(&m, "t1", 0, 1), Cell::N { v: "43953".into() });
+        assert!(
+            changed.iter().any(|(_, c)| (c.r, c.c) == (0, 1)),
+            "B1 reported as changed"
+        );
+        assert_eq!(a1(&m).as_deref(), Some("=DATE(2020,A3,1)"));
+        // Break it again: back to the sentence.
+        m.grids_mut()
+            .remove("t1")
+            .unwrap()
+            .cells
+            .get_mut(&(2, 0))
+            .unwrap()
+            .input = "99999999".into();
+        m.sync(&touched).expect("sync does not fail");
+        assert_eq!(
+            value(&m, "t1", 0, 0),
+            Cell::E {
+                v: "#NUM!".into(),
+                m: note
+            }
+        );
+        assert_eq!(a1(&m).as_deref(), Some("=DATE(2020,A3,1)"));
+    }
+}

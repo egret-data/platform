@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { CalcColumn } from './calcColumn';
 import type { FilterSpec } from './filterSpec';
 import type { FrozenConfig } from './frozenConfig';
 import type { SortSpec } from './sortSpec';
@@ -17,7 +18,17 @@ export interface SheetTab {
   key: string;
   name: string;
   kind: TabKind;
-  source: TabSource;
+  source?: null | TabSource;
+  /** Calculated columns of a data tab (≤ 50); never on sheet tabs. */
+  calculated?: CalcColumn[];
+  /**
+     * Content ref of a sheet tab (`sha256:…`), set by the server. On save, an existing sheet
+     * tab keeps its stored content whatever the client sends. A new sheet tab keeps the sent
+     * ref only when it names content already stored for this workbook (duplicating a tab:
+     * send the source tab's `content`); any other value, or none, gives an empty sheet.
+     * @nullable
+     */
+  content?: string | null;
   columns?: TabColumn[];
   /** Display order; missing source columns are appended. */
   order?: string[];

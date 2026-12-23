@@ -1,0 +1,763 @@
+//! Sheet-tab function whitelist (S2-3, spec §8, §10): a formula reaches IronCalc only when every
+//! function it calls is published for sheet tabs and it does not reference the hidden sheet.
+//!
+//! The list mirrors the 64 functions of spec §8 (all on the sheet path). When the formula crate's
+//! registry (`egret_sheets_formula::registry`, B2) lands on this branch, [`is_supported`] reads it
+//! instead and [`SHEET_FUNCTIONS`] goes away; `published_list_matches_spec_section_8` pins the count.
+
+/// Name of the hidden sheet that holds lifted values (spec §4.4).
+pub const HIDDEN_SHEET: &str = "__x";
+
+/// Functions sheet tabs evaluate (spec §8), upper case.
+#[cfg(test)]
+const SHEET_FUNCTIONS: &[&str] = &[
+    // Math (12)
+    "SUM",
+    "AVERAGE",
+    "MIN",
+    "MAX",
+    "COUNT",
+    "COUNTA",
+    "ROUND",
+    "ROUNDUP",
+    "ROUNDDOWN",
+    "INT",
+    "ABS",
+    "MOD",
+    // Logic (8)
+    "IF",
+    "IFS",
+    "IFERROR",
+    "IFNA",
+    "AND",
+    "OR",
+    "NOT",
+    "SWITCH",
+    // Text (16)
+    "LEFT",
+    "RIGHT",
+    "MID",
+    "LEN",
+    "TRIM",
+    "UPPER",
+    "LOWER",
+    "PROPER",
+    "CONCAT",
+    "CONCATENATE",
+    "TEXTJOIN",
+    "SUBSTITUTE",
+    "FIND",
+    "SEARCH",
+    "TEXT",
+    "VALUE",
+    // Date (11)
+    "DATE",
+    "YEAR",
+    "MONTH",
+    "DAY",
+    "TODAY",
+    "NOW",
+    "EOMONTH",
+    "EDATE",
+    "DATEDIF",
+    "WEEKDAY",
+    "DAYS",
+    // Lookup (4)
+    "XLOOKUP",
+    "VLOOKUP",
+    "INDEX",
+    "MATCH",
+    // Conditional aggregates (8)
+    "SUMIF",
+    "SUMIFS",
+    "COUNTIF",
+    "COUNTIFS",
+    "AVERAGEIF",
+    "AVERAGEIFS",
+    "MINIFS",
+    "MAXIFS",
+    // Information (5)
+    "ISBLANK",
+    "ISNUMBER",
+    "ISTEXT",
+    "ISERROR",
+    "ISNA",
+];
+
+/// Whether sheet tabs evaluate `name` (case-insensitive, `_xlfn.` prefixes ignored).
+pub fn is_supported(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let bare = upper
+        .strip_prefix("_XLFN._XLWS.")
+        .or_else(|| upper.strip_prefix("_XLFN."))
+        .or_else(|| upper.strip_prefix("_XLWS."))
+        .unwrap_or(&upper);
+    egret_sheets_formula::registry::lookup(bare).is_some_and(|d| {
+        d.paths
+            .contains(&egret_sheets_formula::registry::Path::Sheet)
+    })
+}
+
+/// The most cells the ranges of one formula may cover, counted as written (spec §4.4 eval cap).
+///
+/// IronCalc walks every cell of a range for most functions (`AVERAGE`, `COUNTA`, `MATCH`,
+/// `VLOOKUP`, ...); only some clip whole columns to the used area. So the count is the range as
+/// written: four whole columns (`A:A` is 1,048,576 cells) fit, `A2:ZZ100000` does not.
+pub const MAX_RANGE_CELLS: u64 = 4 * 1_048_576;
+
+/// What the whitelist decided for one input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Not a formula, or a formula IronCalc may evaluate as typed.
+    Allowed,
+    /// Calls a function Egret does not publish for sheet tabs (upper-case name, no `_xlfn.`).
+    Unsupported(String),
+    /// References the hidden sheet.
+    HiddenRef,
+    /// A formula IronCalc cannot parse.
+    Unreadable,
+    /// Its ranges cover more than [`MAX_RANGE_CELLS`] cells.
+    RangeTooLarge,
+    /// A range whose corners are computed (`A1:INDEX(...)`); its size cannot be checked.
+    DynamicRange,
+}
+
+impl Verdict {
+    /// What IronCalc evaluates instead of the typed formula, and the sentence for `m`.
+    pub fn substitute(&self) -> Option<(&'static str, String)> {
+        match self {
+            Verdict::Allowed => None,
+            Verdict::Unsupported(name) => {
+                Some(("=#NAME?", format!("Egret does not support {name} yet")))
+            }
+            Verdict::HiddenRef => Some((
+                "=#REF!",
+                "This formula refers to a sheet that does not exist".to_string(),
+            )),
+            Verdict::Unreadable => Some(("=#ERROR!", "This formula could not be read".into())),
+            Verdict::RangeTooLarge => Some((
+                "=#VALUE!",
+                "This formula covers more than 4,194,304 cells; use smaller ranges".into(),
+            )),
+            Verdict::DynamicRange => Some((
+                "=#VALUE!",
+                "Ranges built by a formula are not supported; use a fixed range such as A1:B10"
+                    .into(),
+            )),
+        }
+    }
+}
+
+/// Where a formula sits: the model's sheet names in order (the hidden sheet last) and the cell.
+#[derive(Debug, Clone, Copy)]
+pub struct Context<'a> {
+    /// IronCalc sheet names in model order, ending with [`HIDDEN_SHEET`].
+    pub sheets: &'a [String],
+    /// Index of the formula's sheet in `sheets`.
+    pub sheet: u32,
+    /// 0-based row and column of the cell.
+    pub row: u32,
+    pub col: u32,
+}
+
+fn hidden(name: &str) -> bool {
+    name.starts_with("__")
+}
+
+/// The formula IronCalc reads from `input` (mirrors `Model::formula_without_prefix`): the text
+/// after a leading `=`, or the whole input when it starts with `+`/`-`. `None`: not a formula.
+fn formula_of(input: &str) -> Option<(&str, bool)> {
+    if let Some(body) = input.strip_prefix('=') {
+        return (!body.is_empty()).then_some((body, true));
+    }
+    if input.len() > 1 && (input.starts_with('+') || input.starts_with('-')) {
+        return Some((input, false));
+    }
+    None
+}
+
+/// Check one cell input as a formula on the first sheet at A1 (tests and one-sheet callers).
+pub fn check(input: &str) -> Verdict {
+    let sheets = ["Sheet1".to_string(), HIDDEN_SHEET.to_string()];
+    check_in(
+        input,
+        &Context {
+            sheets: &sheets,
+            sheet: 0,
+            row: 0,
+            col: 0,
+        },
+    )
+}
+
+/// Check one cell input by walking the IronCalc parse tree, the same parser and retry
+/// (append `)`) the model uses, so what is checked is what would run.
+pub fn check_in(input: &str, ctx: &Context<'_>) -> Verdict {
+    let Some((formula, explicit)) = formula_of(input) else {
+        return Verdict::Allowed;
+    };
+    if qualified_call_or_long_column(formula) {
+        // IronCalc 0.9.1 panics on these (an i32 overflow in `column_to_number`) in debug
+        // builds and wraps in release; refuse them before its parser sees them.
+        return Verdict::Unreadable;
+    }
+    check_parsed(formula, explicit, ctx)
+}
+
+/// Letters a column may have (`XFD`).
+const MAX_COLUMN_LETTERS: usize = 3;
+
+/// Whether, outside string literals and quoted sheet names, a part of a sheet-qualified
+/// reference (after its `!`, or after the `:` of `Sheet!A1:...`) starts, after an optional `$`,
+/// with more letters than a column has, or is a name followed by `(`: a sheet-qualified call.
+fn qualified_call_or_long_column(formula: &str) -> bool {
+    let chars: Vec<char> = formula.chars().collect();
+    // One part at `j`: whether it is refused, and where it ends.
+    let part = |mut j: usize| -> (bool, usize) {
+        if chars.get(j) == Some(&'$') {
+            j += 1;
+        }
+        let letters = chars[j..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .count();
+        let name = chars[j..]
+            .iter()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$'))
+            .count();
+        let after = chars[j + name..].iter().find(|c| !c.is_whitespace());
+        let call = name > 0 && after == Some(&'(');
+        (letters > MAX_COLUMN_LETTERS || call, j + name)
+    };
+    let (mut in_text, mut in_sheet) = (false, false);
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        i += 1;
+        match ch {
+            '"' if !in_sheet => in_text = !in_text,
+            '\'' if !in_text => in_sheet = !in_sheet,
+            '!' if !in_text && !in_sheet => {
+                let (refused, mut end) = part(i);
+                if refused {
+                    return true;
+                }
+                if chars.get(end) == Some(&':') {
+                    let (refused, next) = part(end + 1);
+                    if refused {
+                        return true;
+                    }
+                    end = next;
+                }
+                i = end;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Run one IronCalc call; a panic inside IronCalc comes back as `Err(())`.
+pub(crate) fn parse_guarded<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| ())
+}
+
+/// Parse `formula` (without its `=`) and walk the tree.
+fn check_parsed(formula: &str, explicit: bool, ctx: &Context<'_>) -> Verdict {
+    use ironcalc_base::expressions::parser::{new_parser_english, Node};
+    use ironcalc_base::expressions::types::CellReferenceRC;
+
+    let mut parser = new_parser_english(ctx.sheets.to_vec(), vec![], Default::default());
+    let at = CellReferenceRC {
+        sheet: ctx
+            .sheets
+            .get(ctx.sheet as usize)
+            .cloned()
+            .unwrap_or_default(),
+        row: ctx.row as i32 + 1,
+        column: ctx.col as i32 + 1,
+    };
+    let Ok(mut node) = parse_guarded(|| parser.parse(formula, &at)) else {
+        return Verdict::Unreadable;
+    };
+    if matches!(node, Node::ParseErrorKind { .. }) {
+        let Ok(retry) = parse_guarded(|| parser.parse(&format!("{formula})"), &at)) else {
+            return Verdict::Unreadable;
+        };
+        if !matches!(retry, Node::ParseErrorKind { .. }) {
+            node = retry;
+        }
+    }
+    if matches!(node, Node::ParseErrorKind { .. }) {
+        // `=`: IronCalc would show #ERROR!; refuse with a sentence. `+`/`-`: IronCalc reads the
+        // same failure as a number or text (`-1,234`), never as a call.
+        return if explicit {
+            Verdict::Unreadable
+        } else {
+            Verdict::Allowed
+        };
+    }
+    let hidden_index = ctx.sheets.len().saturating_sub(1) as u32;
+    let mut walk = Walk {
+        at: &at,
+        hidden_index,
+        cells: 0,
+    };
+    match walk.node(&node) {
+        Err(v) => v,
+        Ok(()) if walk.cells > MAX_RANGE_CELLS => Verdict::RangeTooLarge,
+        Ok(()) => Verdict::Allowed,
+    }
+}
+
+struct Walk<'a> {
+    at: &'a ironcalc_base::expressions::types::CellReferenceRC,
+    hidden_index: u32,
+    cells: u64,
+}
+
+fn bare_upper(name: &str) -> String {
+    let upper = name.to_ascii_uppercase();
+    upper
+        .strip_prefix("_XLFN._XLWS.")
+        .or_else(|| upper.strip_prefix("_XLFN."))
+        .or_else(|| upper.strip_prefix("_XLWS."))
+        .unwrap_or(&upper)
+        .to_string()
+}
+
+impl Walk<'_> {
+    fn abs(&self, v: i32, absolute: bool, base: i32) -> i64 {
+        i64::from(if absolute { v } else { v + base })
+    }
+
+    fn sheet(&self, name: &Option<String>, index: Option<u32>) -> Result<(), Verdict> {
+        if name.as_deref().is_some_and(hidden) || index == Some(self.hidden_index) {
+            return Err(Verdict::HiddenRef);
+        }
+        Ok(())
+    }
+
+    fn area(&mut self, r1: i64, c1: i64, r2: i64, c2: i64) {
+        let rows = (r2 - r1).unsigned_abs() + 1;
+        let cols = (c2 - c1).unsigned_abs() + 1;
+        self.cells = self.cells.saturating_add(rows.saturating_mul(cols));
+    }
+
+    fn all(&mut self, nodes: &[ironcalc_base::expressions::parser::Node]) -> Result<(), Verdict> {
+        nodes.iter().try_for_each(|n| self.node(n))
+    }
+
+    fn node(&mut self, node: &ironcalc_base::expressions::parser::Node) -> Result<(), Verdict> {
+        use ironcalc_base::expressions::parser::Node;
+        let (row, col) = (self.at.row, self.at.column);
+        match node {
+            Node::BooleanKind(_)
+            | Node::NumberKind(_)
+            | Node::StringKind(_)
+            | Node::ErrorKind(_)
+            | Node::EmptyArgKind
+            | Node::DefinedNameKind(_)
+            | Node::TableNameKind(_)
+            | Node::NamedVariableKind { .. } => Ok(()),
+            Node::ArrayKind(_) => Ok(()),
+            Node::ReferenceKind {
+                sheet_name,
+                sheet_index,
+                ..
+            } => self.sheet(sheet_name, Some(*sheet_index)),
+            Node::WrongReferenceKind { sheet_name, .. }
+            | Node::WrongRangeKind { sheet_name, .. } => self.sheet(sheet_name, None),
+            Node::RangeKind {
+                sheet_name,
+                sheet_index,
+                absolute_row1,
+                absolute_column1,
+                row1,
+                column1,
+                absolute_row2,
+                absolute_column2,
+                row2,
+                column2,
+            } => {
+                self.sheet(sheet_name, Some(*sheet_index))?;
+                let r1 = self.abs(*row1, *absolute_row1, row);
+                let c1 = self.abs(*column1, *absolute_column1, col);
+                let r2 = self.abs(*row2, *absolute_row2, row);
+                let c2 = self.abs(*column2, *absolute_column2, col);
+                self.area(r1, c1, r2, c2);
+                Ok(())
+            }
+            Node::OpRangeKind { left, right } => {
+                self.node(left)?;
+                self.node(right)?;
+                match (left.as_ref(), right.as_ref()) {
+                    (
+                        Node::ReferenceKind {
+                            absolute_row: ar1,
+                            absolute_column: ac1,
+                            row: r1,
+                            column: c1,
+                            ..
+                        },
+                        Node::ReferenceKind {
+                            absolute_row: ar2,
+                            absolute_column: ac2,
+                            row: r2,
+                            column: c2,
+                            ..
+                        },
+                    ) => {
+                        let (r1, c1) = (self.abs(*r1, *ar1, row), self.abs(*c1, *ac1, col));
+                        let (r2, c2) = (self.abs(*r2, *ar2, row), self.abs(*c2, *ac2, col));
+                        self.area(r1, c1, r2, c2);
+                        Ok(())
+                    }
+                    _ => Err(Verdict::DynamicRange),
+                }
+            }
+            Node::OpConcatenateKind { left, right }
+            | Node::OpSumKind { left, right, .. }
+            | Node::OpProductKind { left, right, .. }
+            | Node::OpPowerKind { left, right }
+            | Node::CompareKind { left, right, .. } => {
+                self.node(left)?;
+                self.node(right)
+            }
+            Node::UnaryKind { right, .. } => self.node(right),
+            Node::ImplicitIntersection { child, .. } | Node::SpillRangeOperator { child } => {
+                self.node(child)
+            }
+            Node::FunctionKind { kind, args } => {
+                let lang = ironcalc_base::language::get_default_language();
+                let name = kind.to_localized_name(lang);
+                if !is_supported(&name) {
+                    return Err(Verdict::Unsupported(bare_upper(&name)));
+                }
+                self.all(args)
+            }
+            Node::NamedFunctionKind { name, .. } => Err(Verdict::Unsupported(bare_upper(name))),
+            Node::LambdaDefKind { .. } | Node::LambdaCallKind { .. } => {
+                Err(Verdict::Unsupported("LAMBDA".into()))
+            }
+            Node::ParseErrorKind { .. } => Err(Verdict::Unreadable),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_sheet_path_matches_the_spec_list() {
+        let mut want = SHEET_FUNCTIONS.to_vec();
+        want.sort_unstable();
+        let mut got: Vec<&str> = egret_sheets_formula::registry::all()
+            .iter()
+            .filter(|d| {
+                d.paths
+                    .contains(&egret_sheets_formula::registry::Path::Sheet)
+            })
+            .map(|d| d.name)
+            .collect();
+        got.sort_unstable();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn published_list_matches_spec_section_8() {
+        assert_eq!(SHEET_FUNCTIONS.len(), 64);
+        let mut sorted = SHEET_FUNCTIONS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 64, "no duplicates");
+    }
+
+    #[test]
+    fn refused_functions_are_unsupported_even_where_ironcalc_knows_them() {
+        for (input, name) in [
+            ("=WEBSERVICE(\"x\")", "WEBSERVICE"),
+            ("=INDIRECT(\"A1\")", "INDIRECT"),
+            ("=CELL(\"filename\")", "CELL"),
+            ("=FILTER(A:A,B:B)", "FILTER"),
+            ("=1+offset(A1,1,1)", "OFFSET"),
+            ("=SUM(A1, HYPERLINK(\"u\"))", "HYPERLINK"),
+            ("=_xlfn.LET(x,1,x)", "LET"),
+        ] {
+            assert_eq!(check(input), Verdict::Unsupported(name.into()), "{input}");
+        }
+        let (sub, m) = check("=INDIRECT(\"A1\")").substitute().unwrap();
+        assert_eq!(sub, "=#NAME?");
+        assert_eq!(m, "Egret does not support INDIRECT yet");
+    }
+
+    #[test]
+    fn published_functions_and_plain_inputs_are_allowed() {
+        for input in [
+            "=SUM(A1:A3)",
+            "=sumifs(B:B,A:A,\"x\")",
+            "=_xlfn.XLOOKUP(1,A:A,B:B)",
+            "=IF(TRUE,1,2)",
+            "=Inputs!B2*2",
+            "='My tab'!A1",
+            "=A1+B1",
+            "12",
+            "abc",
+            "'=INDIRECT(\"A1\")",
+            "",
+            "=\"INDIRECT(A1)\"",
+            "=\"say \"\"CELL(x)\"\"\"",
+            "=SUM(A1:A3",
+            "=",
+        ] {
+            assert_eq!(check(input), Verdict::Allowed, "{input}");
+        }
+        // Sheet tabs have no tables, and IronCalc closes at most one parenthesis.
+        for input in ["=Sales[Revenue]", "=SUM(1,INDIRECT(\"A1\"", "=1+"] {
+            assert_eq!(check(input), Verdict::Unreadable, "{input}");
+        }
+        assert_eq!(
+            Verdict::Unreadable.substitute().unwrap(),
+            ("=#ERROR!", "This formula could not be read".to_string())
+        );
+    }
+
+    #[test]
+    fn whitespace_between_a_name_and_its_parenthesis_does_not_bypass_the_list() {
+        for sep in [" ", "\t", "\n", "\r\n", "\u{a0}", "  \t "] {
+            for input in [
+                format!("=INDIRECT{sep}(\"A1\")"),
+                format!("=indirect{sep}(\"A1\")"),
+                format!("=SUM(1, OFFSET{sep}(A1,1,1))"),
+                format!("=IF(TRUE, WEBSERVICE{sep}(\"x\"), 1)"),
+                format!("=_xlfn.LET{sep}(x,1,x)"),
+            ] {
+                assert!(
+                    matches!(check(&input), Verdict::Unsupported(_) | Verdict::Unreadable),
+                    "{input:?} must not be allowed, got {:?}",
+                    check(&input)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plus_and_minus_prefixed_formulas_are_checked_like_ironcalc_reads_them() {
+        for input in [
+            "+INDIRECT(\"A1\")",
+            "-INDIRECT(\"A1\")",
+            "+1+OFFSET(A1,1,1)",
+            "-__x!A1",
+        ] {
+            assert_ne!(check(input), Verdict::Allowed, "{input}");
+        }
+        for input in ["+5", "-5", "-1,234", "+", "-", "-abc", "+SUM(1,2)"] {
+            assert_eq!(check(input), Verdict::Allowed, "{input}");
+        }
+    }
+
+    #[test]
+    fn refused_functions_nested_in_published_ones_and_unclosed_calls_are_caught() {
+        for input in [
+            "=SUM(1,IF(TRUE,INDIRECT(\"A1\"),2))",
+            "=IFERROR(XLOOKUP(1,A:A,OFFSET(A1,0,0)),0)",
+            "=INDIRECT(\"A1\"",
+            "=LAMBDA(x,x)(1)",
+            "=_xlfn._xlws.FILTER(A:A,B:B)",
+            "=_XLFN.LET(x,1,x)",
+        ] {
+            assert!(
+                matches!(check(input), Verdict::Unsupported(_)),
+                "{input} -> {:?}",
+                check(input)
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_sheet_refs_are_caught_in_every_spelling() {
+        for input in [
+            "=__x!A1",
+            "=__X!a1",
+            "=SUM(__x!A1:B2)",
+            "='__x'!A1",
+            "=SUM( __x!A1 )",
+            "=INDEX(__x!A:A,1)",
+            "=XLOOKUP(1,__x!A:A,__x!B:B)",
+            "=SUM(__x!A:A)",
+            "=-__x!A1",
+            "=__x!$A$1",
+        ] {
+            assert_eq!(check(input), Verdict::HiddenRef, "{input}");
+        }
+    }
+
+    #[test]
+    fn ranges_over_the_cell_cap_are_refused_as_written() {
+        for input in [
+            "=SUM(A2:ZZ100000)",
+            "=AVERAGE(A:ZZ)",
+            "=COUNTA(A:E)",
+            "=SUM(1:300)",
+            "=SUM(A2:A1048576,B2:B1048576,C2:C1048576,D2:D1048576,E2:E10)",
+            "=SUM(ZZ100000:A2)",
+            "=-SUM(A2:ZZ100000)",
+            "+SUM(A2:ZZ100000)",
+        ] {
+            assert_eq!(check(input), Verdict::RangeTooLarge, "{input}");
+        }
+        for input in [
+            "=SUM(A:A)",
+            "=SUMIFS(D:D,A:A,1,B:B,2,C:C,3)",
+            "=SUM(A1:D1048576)",
+            "=SUM(A2:J100000)",
+            "=VLOOKUP(1,A:B,2,FALSE)",
+        ] {
+            assert_eq!(check(input), Verdict::Allowed, "{input}");
+        }
+        let (sub, m) = Verdict::RangeTooLarge.substitute().unwrap();
+        assert_eq!(sub, "=#VALUE!");
+        assert!(m.contains("4,194,304 cells"), "{m}");
+    }
+
+    #[test]
+    fn relative_ranges_are_sized_from_the_cell_they_sit_in() {
+        let sheets = ["S".to_string(), HIDDEN_SHEET.to_string()];
+        let at = |row| Context {
+            sheets: &sheets,
+            sheet: 0,
+            row,
+            col: 0,
+        };
+        // Same text, same size wherever it sits; absolute corners included.
+        for row in [0, 5000, 99_999] {
+            assert_eq!(check_in("=SUM(A1:J400000)", &at(row)), Verdict::Allowed);
+            assert_eq!(
+                check_in("=SUM($A$1:$ZZ$100000)", &at(row)),
+                Verdict::RangeTooLarge
+            );
+            assert_eq!(
+                check_in("=SUM(A1:$E$1048576)", &at(row)),
+                Verdict::RangeTooLarge,
+                "row {row}"
+            );
+            assert_eq!(check_in("=SUM(1:5)", &at(row)), Verdict::Allowed);
+        }
+    }
+
+    #[test]
+    fn ranges_with_computed_corners_are_refused() {
+        for input in ["=SUM(A1:INDEX(A:A,5))", "=SUM(INDEX(A:A,1):B2)"] {
+            assert_eq!(check(input), Verdict::DynamicRange, "{input}");
+        }
+        assert_eq!(Verdict::DynamicRange.substitute().unwrap().0, "=#VALUE!");
+    }
+
+    #[test]
+    fn the_hidden_sheet_is_not_addressable() {
+        for input in ["=__x!A1", "=SUM(__x!A1:B2)", "='__x'!A1", "=__X!A1+1"] {
+            assert_eq!(check(input), Verdict::HiddenRef, "{input}");
+        }
+        assert_eq!(check("=HiddenRef!A1"), Verdict::Allowed);
+        assert_eq!(check("=HIDDEN_SHEET"), Verdict::Allowed);
+        assert_eq!(Verdict::HiddenRef.substitute().unwrap().0, "=#REF!");
+    }
+
+    /// IronCalc 0.9.1 overflows `column_to_number` on a long letter run after `!` (a panic in
+    /// debug builds). Such input is refused before parsing.
+    const PANICS_IN_IRONCALC: &[&str] = &[
+        "=Sheet1!INDIRECT(\"A1\")",
+        "='Sheet1'!INDIRECT(\"A1\")",
+        "=Sheet1!$INDIRECT(1)",
+        "=Sheet1!ABCDEFGHIJ1",
+        "=Sheet1!ABCDEFGHIJ",
+        "=Sheet1!AAAAAAAAAAAAAAAAA",
+        "=Sheet1!A1:INDIRECT(1)",
+        "=A1:Sheet1!INDIRECT(1)",
+        "=Sheet1!ZZZZZZZZ:ZZZZZZZZ",
+        "=SUM(1, Sheet1!WEBSERVICE(\"x\"))",
+        "+Sheet1!INDIRECT(\"A1\")",
+        "-Sheet1!INDIRECT(\"A1\")",
+    ];
+
+    #[test]
+    fn sheet_qualified_calls_and_long_column_letters_are_unreadable_not_a_panic() {
+        for input in PANICS_IN_IRONCALC {
+            assert_eq!(check(input), Verdict::Unreadable, "{input}");
+        }
+        for input in ["=Sheet1!SUM (1)", "=Sheet1!abs(1)", "=Sheet1!XFDA1"] {
+            assert_eq!(check(input), Verdict::Unreadable, "{input}");
+        }
+        // Qualified references and text that only looks like one stay allowed.
+        for input in [
+            "=Sheet1!XFD1",
+            "=Sheet1!$A$1+Sheet1!B2",
+            "=SUM(Sheet1!A1:B2)",
+            "=\"Sheet1!INDIRECT(1)\"",
+            "='it''s'!A1",
+        ] {
+            assert_eq!(check(input), Verdict::Allowed, "{input}");
+        }
+    }
+
+    #[test]
+    fn the_pre_check_catches_panicking_input_before_ironcalc_parses_it() {
+        for input in PANICS_IN_IRONCALC {
+            let (body, _) = formula_of(input).unwrap();
+            assert!(qualified_call_or_long_column(body), "{input}");
+        }
+        for body in [
+            "Sheet1!XFD1",
+            "SUM(Sheet1!A1:B2)",
+            "\"Sheet1!INDIRECT(1)\"",
+            "'a!INDIRECT(1)'!A1",
+            "INDIRECT(\"A1\")",
+            "Sheet1!A1:B2",
+            "Sheet1!$A$1:$XFD$9",
+            "Sheet1!1:5",
+            "A1:INDIRECT(1)",
+        ] {
+            assert!(!qualified_call_or_long_column(body), "{body}");
+        }
+    }
+
+    fn one_sheet(sheets: &[String]) -> Context<'_> {
+        Context {
+            sheets,
+            sheet: 0,
+            row: 0,
+            col: 0,
+        }
+    }
+
+    #[test]
+    fn a_panic_inside_the_parser_is_a_refused_formula() {
+        let sheets = ["Sheet1".to_string(), HIDDEN_SHEET.to_string()];
+        assert_eq!(parse_guarded(|| -> Verdict { panic!("boom") }), Err(()));
+        assert_eq!(parse_guarded(|| Verdict::Allowed), Ok(Verdict::Allowed));
+        // Past the pre-check, the backstop still turns a parser panic into Unreadable.
+        assert_eq!(
+            check_parsed("Sheet1!INDIRECT(\"A1\")", true, &one_sheet(&sheets)),
+            Verdict::Unreadable
+        );
+    }
+
+    /// Shapes the pre-check lets through (no `!`): only the `catch_unwind` in `parse_guarded`
+    /// refuses them.
+    #[test]
+    fn shapes_the_pre_check_lets_through_are_refused_by_the_parse_guard() {
+        let sheets = ["Sheet1".to_string(), HIDDEN_SHEET.to_string()];
+        for formula in ["A1:INDIRECT(1)", "Z1:ZZZZZZZZZ9"] {
+            assert!(
+                !qualified_call_or_long_column(formula),
+                "{formula}: the pre-check is expected to let this through"
+            );
+            assert_eq!(
+                check_in(&format!("={formula}"), &one_sheet(&sheets)),
+                Verdict::Unreadable,
+                "{formula}"
+            );
+        }
+    }
+}

@@ -1,0 +1,2395 @@
+//! S1 workbook and data-tab handlers for Egret Sheets (`/api/v1/ws/{ws}/sheets…`), mounted by
+//! [`crate::routes`].
+//!
+//! Task B3 implements workbook CRUD, versions, trash and audit; B4 open, refresh
+//! and the first-screen window; B5 sorted, filtered and deep windows over the
+//! boundary index, `202 building` and window-build cancel ([`crate::deep`]); B6
+//! count, summary, edge and the index eviction on refresh.
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::header::ETAG;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use egret_core::authz::{require, require_object, Decision, ObjectRef, Pdp, Resource, Subject};
+use egret_core::http::{ApiError, ErrorBody};
+use egret_core::{Error, WorkspaceContext};
+use egret_workspace::context::WsContext;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+use crate::dto::*;
+use crate::index::{BoundaryIndex, BuildOutcome, CacheStatus, IndexScope, BOUNDARY_STEP};
+use crate::resolved::TabQueryError;
+use crate::session::{SessionClaims, SessionError, SessionSigner};
+use crate::source::{self, ResolvedSource, SourceError};
+use crate::tab::ViewerExec;
+use crate::window::{self, FIRST_SCREEN_ROWS};
+use crate::{audit, calc, doc, settings, store};
+use crate::{count, edge, seek, summary, tab};
+use egret_query_api::{Engine, Limits, QueryExecPort};
+use std::collections::BTreeMap;
+
+pub(crate) const PERM_READ: &str = "sheet:read";
+pub(crate) const PERM_WRITE: &str = "sheet:write";
+const PERM_MANAGE: &str = "sheet:manage";
+/// Workspace admin: the permission behind the Workspace settings pages.
+const PERM_WS_ADMIN: &str = "workspace:manage_members";
+
+/// Shared state for the sheets routes.
+#[derive(Clone)]
+pub struct SheetsApiState {
+    pub db: egret_metastore::Db,
+    pub sessions: egret_auth::session::SessionService,
+    pub workspaces: egret_workspace::workspaces::WorkspaceRepo,
+    pub authz: egret_workspace::rbac::Authorizer,
+    pub pdp: Arc<dyn Pdp>,
+    pub audit: egret_audit::AuditSink,
+    /// Runs source SQL as the viewer (Ranger/Cedar row filters and masks apply).
+    pub exec: Arc<dyn QueryExecPort>,
+    /// Signs and checks open/window session tokens (key derived from `security.secret_key`).
+    pub signer: SessionSigner,
+    /// Boundary-index cache and cancellable builds for windows past the first screen.
+    pub windows: crate::deep::WindowService,
+    /// Sheet-tab models (per-viewer cache) and the cell limits.
+    pub sheets: crate::sheet::SheetService,
+}
+
+impl Default for SheetsApiState {
+    fn default() -> Self {
+        let db = egret_metastore::Db::connect_lazy("postgres://postgres@localhost/postgres")
+            .expect("valid lazy postgres url");
+        let (audit, _rx) = egret_audit::AuditSink::new(16);
+        Self {
+            sessions: egret_auth::session::SessionService::new(
+                db.clone(),
+                chrono::Duration::hours(1),
+                chrono::Duration::minutes(5),
+            ),
+            workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
+            authz: egret_workspace::rbac::Authorizer::new(db.clone()),
+            pdp: Arc::new(DenyAllPdp),
+            audit,
+            exec: Arc::new(NoEngine),
+            signer: SessionSigner::from_key(rand_key()),
+            windows: crate::deep::WindowService::default(),
+            sheets: crate::sheet::SheetService::default(),
+            db,
+        }
+    }
+}
+
+/// A per-process random key, so a default state never signs with a known key.
+fn rand_key() -> [u8; 32] {
+    let mut key = [0u8; 32];
+    key[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    key[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    key
+}
+
+/// Default engine port: every call is a dependency failure.
+struct NoEngine;
+
+#[async_trait::async_trait]
+impl QueryExecPort for NoEngine {
+    async fn describe_as(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        _principal: egret_core::UserId,
+        _sql: &str,
+    ) -> Result<Vec<egret_core::ColumnMeta>, Error> {
+        Err(Error::DependencyUnavailable("query engine".into()))
+    }
+
+    async fn execute_as(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        _principal: egret_core::UserId,
+        _sql: &str,
+        _limits: Limits,
+    ) -> Result<egret_core::TabularResult, Error> {
+        Err(Error::DependencyUnavailable("query engine".into()))
+    }
+}
+
+struct DenyAllPdp;
+
+#[async_trait::async_trait]
+impl Pdp for DenyAllPdp {
+    async fn authorize(
+        &self,
+        _subject: &Subject,
+        _action: &str,
+        _resource: &Resource,
+    ) -> egret_core::Result<Decision> {
+        Ok(Decision {
+            allow: false,
+            reasons: Vec::new(),
+        })
+    }
+}
+
+impl axum::extract::FromRef<SheetsApiState> for egret_auth::session::SessionService {
+    fn from_ref(s: &SheetsApiState) -> Self {
+        s.sessions.clone()
+    }
+}
+impl axum::extract::FromRef<SheetsApiState> for egret_workspace::workspaces::WorkspaceRepo {
+    fn from_ref(s: &SheetsApiState) -> Self {
+        s.workspaces.clone()
+    }
+}
+impl axum::extract::FromRef<SheetsApiState> for egret_workspace::rbac::Authorizer {
+    fn from_ref(s: &SheetsApiState) -> Self {
+        s.authz.clone()
+    }
+}
+
+/// Failures the sheets API adds to the shared error taxonomy.
+#[derive(Debug)]
+pub enum SheetsHttpError {
+    /// 501: the route is part of the frozen contract and not built yet.
+    NotImplemented,
+    /// 400: a DTO failed validation (`invalid_input`, naming the field).
+    Validation(ValidationError),
+    /// 428: a save without `If-Match`.
+    PreconditionRequired,
+    /// 409 `version_conflict`: the workbook moved on since the caller read it.
+    VersionConflict { current_rev: i64 },
+    /// 413: the request body is over the sheets body limit.
+    PayloadTooLarge,
+    /// 409: permanent delete of a workbook that is not in the trash.
+    NotTrashed,
+    /// 403 `source_forbidden`: the viewer may not read the tab's source.
+    SourceForbidden { object: String },
+    /// 400 `invalid_session`: malformed, tampered or for another workbook/tab.
+    InvalidSession,
+    /// 403 `session_forbidden`: the session was issued to another viewer.
+    SessionForbidden,
+    /// 410 `session_expired`: open the tab again.
+    SessionExpired,
+    /// 400 `unsupported_engine`: count, summary and edge build Trino SQL, so a
+    /// tab on another engine is refused rather than answered wrongly.
+    UnsupportedEngine,
+    /// 503 `window_build_too_large`: the engine ran out of memory building the row index.
+    WindowBuildTooLarge,
+    /// 503 `window_build_unavailable`: the boundary index could not be built (retryable).
+    WindowBuildUnavailable,
+    /// 503 `sheets_not_enabled`: the workspace has the `sheets` feature off.
+    NotEnabled,
+    /// 400 `invalid_op`: op `index` cannot apply; `reason` says why.
+    InvalidOp { index: usize, reason: String },
+    /// 413 `sheet_too_large`: the workbook would hold more filled cells than `limit`.
+    SheetTooLarge { limit: u64, would: u64 },
+    /// 413 `sheet_too_large`: one request touches more cells than `limit`.
+    TooManyCellsTouched { limit: u64, would: u64 },
+    /// 503 `sheet_eval_timeout`: evaluation ran over the time cap.
+    SheetEvalTimeout,
+    /// 403 `paste_blocked`: op `index` pastes data-tab values and the workspace has
+    /// `sheets.paste_from_data = block` (decision O2).
+    PasteBlocked { index: usize },
+}
+
+impl From<ValidationError> for SheetsHttpError {
+    fn from(v: ValidationError) -> Self {
+        Self::Validation(v)
+    }
+}
+
+impl From<ValidationError> for ApiError<SheetsHttpError> {
+    fn from(v: ValidationError) -> Self {
+        ApiError::Domain(SheetsHttpError::Validation(v))
+    }
+}
+
+pub(crate) fn domain(e: SheetsHttpError) -> ApiError<SheetsHttpError> {
+    ApiError::Domain(e)
+}
+
+impl IntoResponse for SheetsHttpError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::NotImplemented => (
+                StatusCode::NOT_IMPLEMENTED,
+                Json(ErrorBody {
+                    error: "not implemented yet".into(),
+                    code: Some("not_implemented".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::Validation(v) => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: format!("invalid input: {}", v.message),
+                    code: Some(v.code().to_string()),
+                    details: Some(serde_json::json!({ "field": v.field })),
+                }),
+            )
+                .into_response(),
+            Self::PreconditionRequired => (
+                StatusCode::PRECONDITION_REQUIRED,
+                Json(ErrorBody {
+                    error: "If-Match with the workbook version is required".into(),
+                    code: Some("precondition_required".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::VersionConflict { current_rev } => (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: "version conflict: the workbook changed since it was read".into(),
+                    code: Some("version_conflict".into()),
+                    details: Some(serde_json::json!({ "current_version": current_rev })),
+                }),
+            )
+                .into_response(),
+            Self::PayloadTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(ErrorBody {
+                    error: "request body is too large".into(),
+                    code: Some("payload_too_large".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::NotTrashed => (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: "workbook is not in the trash; move it to trash first".into(),
+                    code: Some("not_trashed".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::SourceForbidden { object } => (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: format!("you do not have read access to {object}"),
+                    code: Some("source_forbidden".into()),
+                    details: Some(serde_json::json!({ "object": object })),
+                }),
+            )
+                .into_response(),
+            Self::InvalidSession => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "the session token is not valid for this tab; open the tab again".into(),
+                    code: Some("invalid_session".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::SessionForbidden => (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: "the session belongs to another user".into(),
+                    code: Some("session_forbidden".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::SessionExpired => (
+                StatusCode::GONE,
+                Json(ErrorBody {
+                    error: "the session has expired; open the tab again".into(),
+                    code: Some("session_expired".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::UnsupportedEngine => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "count, summary and edge support Trino sources only".into(),
+                    code: Some("unsupported_engine".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::WindowBuildTooLarge => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "this sort or filter is too large for the query engine to index; \
+                            narrow it with a filter or sort by a key column"
+                        .into(),
+                    code: Some("window_build_too_large".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::WindowBuildUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "the row index for this tab could not be built; try again".into(),
+                    code: Some("window_build_unavailable".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::InvalidOp { index, reason } => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: format!("op {index}: {reason}"),
+                    code: Some("invalid_op".into()),
+                    details: Some(serde_json::json!({ "index": index, "reason": reason })),
+                }),
+            )
+                .into_response(),
+            Self::SheetTooLarge { limit, would } => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(ErrorBody {
+                    error: format!(
+                        "This workbook can hold {} filled cells; this change would make {}",
+                        thousands(limit),
+                        thousands(would)
+                    ),
+                    code: Some("sheet_too_large".into()),
+                    details: Some(
+                        serde_json::json!({ "kind": "filled", "limit": limit, "would": would }),
+                    ),
+                }),
+            )
+                .into_response(),
+            Self::TooManyCellsTouched { limit, would } => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(ErrorBody {
+                    error: format!(
+                        "One change can touch {} cells; this one touches {}",
+                        thousands(limit),
+                        thousands(would)
+                    ),
+                    code: Some("sheet_too_large".into()),
+                    details: Some(
+                        serde_json::json!({ "kind": "touched", "limit": limit, "would": would }),
+                    ),
+                }),
+            )
+                .into_response(),
+            Self::PasteBlocked { index } => (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: PASTE_BLOCKED_MESSAGE.into(),
+                    code: Some("paste_blocked".into()),
+                    details: Some(serde_json::json!({ "index": index })),
+                }),
+            )
+                .into_response(),
+            Self::SheetEvalTimeout => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "This workbook took too long to calculate".into(),
+                    code: Some("sheet_eval_timeout".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::NotEnabled => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "sheets are not enabled for this workspace".into(),
+                    code: Some(settings::NOT_ENABLED.into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+        }
+    }
+}
+
+/// The `paste_blocked` message (S2 plan B9).
+pub const PASTE_BLOCKED_MESSAGE: &str = "Your admin does not allow pasting data-tab values into \
+sheet tabs; use SUMIFS or XLOOKUP instead";
+
+/// `213400` → `213,400` for messages.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub(crate) type SheetsResult<T> = Result<T, ApiError<SheetsHttpError>>;
+
+#[derive(Deserialize)]
+pub(crate) struct ListQuery {
+    q: Option<String>,
+    folder_id: Option<Uuid>,
+    #[serde(default)]
+    trash: bool,
+}
+
+pub(crate) fn etag(version: i64) -> HeaderValue {
+    HeaderValue::from_str(&format!("\"{version}\"")).expect("digits and quotes are a valid header")
+}
+
+pub(crate) fn if_match(headers: &HeaderMap) -> SheetsResult<i64> {
+    let Some(raw) = headers.get("if-match") else {
+        return Err(domain(SheetsHttpError::PreconditionRequired));
+    };
+    let bad = || {
+        domain(SheetsHttpError::Validation(ValidationError::new(
+            "If-Match",
+            "If-Match must be a workbook version, e.g. \"3\"",
+        )))
+    };
+    let s = raw.to_str().map_err(|_| bad())?.trim();
+    let s = s
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(s);
+    s.parse::<i64>().map_err(|_| bad())
+}
+
+pub(crate) fn read_json(body: Result<Json<Value>, JsonRejection>) -> SheetsResult<Value> {
+    match body {
+        Ok(Json(v)) => Ok(v),
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(domain(SheetsHttpError::PayloadTooLarge))
+        }
+        Err(e) => Err(domain(SheetsHttpError::Validation(ValidationError::new(
+            "body",
+            e.body_text(),
+        )))),
+    }
+}
+
+/// `offset` and `limit` must be non-negative integers that fit their types.
+/// Checked before serde so a bad value names its field, not `body`.
+fn window_bounds_fit(raw: &Value) -> Result<(), ValidationError> {
+    for (field, max) in [("offset", u64::MAX), ("limit", u64::from(u32::MAX))] {
+        if let Some(v) = raw.get(field) {
+            if !v.as_u64().is_some_and(|n| n <= max) {
+                return Err(ValidationError::new(
+                    field,
+                    format!("{field} must be a non-negative integer no larger than {max}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_name(raw: &str) -> Result<String, ValidationError> {
+    let name = raw.trim();
+    let len = name.chars().count();
+    if len == 0 {
+        return Err(ValidationError::new("name", "name must not be empty"));
+    }
+    if len > 200 {
+        return Err(ValidationError::new(
+            "name",
+            "name must be at most 200 characters",
+        ));
+    }
+    Ok(name.to_string())
+}
+
+fn required_name(body: &Value) -> Result<String, ValidationError> {
+    let raw = body
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ValidationError::new("name", "name is required"))?;
+    validate_name(raw)
+}
+
+fn optional_name(body: &Value) -> Result<Option<String>, ValidationError> {
+    match body.get("name") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => validate_name(s).map(Some),
+        Some(_) => Err(ValidationError::new("name", "name must be a string")),
+    }
+}
+
+fn parse_folder_id(body: &Value) -> Result<Option<Uuid>, ValidationError> {
+    match body.get("folder_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Uuid::parse_str(s)
+            .map(Some)
+            .map_err(|_| ValidationError::new("folder_id", "folder_id must be a uuid")),
+        Some(_) => Err(ValidationError::new(
+            "folder_id",
+            "folder_id must be a uuid",
+        )),
+    }
+}
+
+fn parse_doc(body: &Value, limits: &doc::Limits) -> Result<WorkbookDoc, ValidationError> {
+    let value = body
+        .get("doc")
+        .cloned()
+        .ok_or_else(|| ValidationError::new("doc", "doc is required"))?;
+    doc::parse_with(value, limits)
+}
+
+fn object_ref_for(ctx: &WorkspaceContext, wb: &Workbook) -> ObjectRef {
+    ObjectRef {
+        kind: "sheet".into(),
+        id: wb.id,
+        folder_id: wb.folder_id,
+        workspace_id: ctx.workspace_id,
+    }
+}
+
+pub(crate) async fn resolve(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+) -> SheetsResult<(ObjectRef, Workbook)> {
+    let wb = store::get(&st.db, ctx.workspace_id, id)
+        .await?
+        .ok_or_else(|| Error::NotFound("sheet".into()))?;
+    let obj = object_ref_for(ctx, &wb);
+    Ok((obj, wb))
+}
+
+async fn object_allowed(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    action: &str,
+    obj: ObjectRef,
+) -> SheetsResult<bool> {
+    match require_object(&*st.pdp, ctx, action, obj).await {
+        Ok(()) => Ok(true),
+        Err(Error::Forbidden) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The trash bin shows a workbook only to its creator or to a caller with
+/// `sheet:manage` on it: the same rule as restore and permanent delete, so a
+/// reader never learns another user's trashed names or ids.
+async fn manageable_only(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    items: Vec<WorkbookSummary>,
+) -> SheetsResult<Vec<WorkbookSummary>> {
+    let mut out = Vec::with_capacity(items.len());
+    for row in items {
+        let obj = ObjectRef {
+            kind: "sheet".into(),
+            id: row.id,
+            folder_id: row.folder_id,
+            workspace_id: ctx.workspace_id,
+        };
+        if row.created_by == ctx.principal.user_id.0
+            || object_allowed(st, ctx, PERM_MANAGE, obj).await?
+        {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+async fn reads_workspace(st: &SheetsApiState, ctx: &WorkspaceContext) -> SheetsResult<bool> {
+    match require(&*st.pdp, ctx, PERM_READ).await {
+        Ok(()) => Ok(true),
+        Err(Error::Forbidden) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn check_folder(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    folder_id: Uuid,
+) -> SheetsResult<()> {
+    let row: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT workspace_id, entity_type FROM analytics.folders WHERE id = $1")
+            .bind(folder_id)
+            .fetch_optional(&st.db.pool)
+            .await
+            .map_err(|e| Error::Internal(e.into()))?;
+    match row {
+        Some((ws, kind)) if ws == ctx.workspace_id.0 && kind == "sheet" => Ok(()),
+        _ => Err(Error::NotFound("folder".into()).into()),
+    }
+}
+
+async fn require_owner_or_manage(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+) -> SheetsResult<()> {
+    if wb.created_by == ctx.principal.user_id.0 {
+        return Ok(());
+    }
+    require_object(&*st.pdp, ctx, PERM_MANAGE, object_ref_for(ctx, wb)).await?;
+    Ok(())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/ws/{ws}/sheets",
+    summary = "List workbooks",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("q" = Option<String>, Query, description = "Name search"),
+        ("folder_id" = Option<Uuid>, Query, description = "Restrict to a folder"),
+        ("trash" = Option<bool>, Query, description = "List the trash bin instead of live workbooks when true; the bin holds only workbooks the caller created or has `sheet:manage` on"),
+    ),
+    responses(
+        (status = 200, description = "Workbooks the caller can read", body = WorkbookList),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing sheet:read", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn list_workbooks(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<ListQuery>,
+) -> SheetsResult<Json<WorkbookList>> {
+    let items = if reads_workspace(&st, &ctx).await? {
+        store::list(
+            &st.db,
+            ctx.workspace_id,
+            q.folder_id,
+            q.q.as_deref(),
+            q.trash,
+        )
+        .await?
+    } else {
+        let candidates = store::list_candidates_for_guest(
+            &st.db,
+            ctx.workspace_id,
+            ctx.principal.user_id,
+            q.folder_id,
+            q.q.as_deref(),
+            q.trash,
+        )
+        .await?;
+        let mut shared = Vec::new();
+        for row in candidates {
+            let obj = ObjectRef {
+                kind: "sheet".into(),
+                id: row.id,
+                folder_id: row.folder_id,
+                workspace_id: ctx.workspace_id,
+            };
+            if object_allowed(&st, &ctx, PERM_READ, obj).await? {
+                shared.push(row);
+            }
+        }
+        if shared.is_empty() && !q.trash {
+            return Err(Error::Forbidden.into());
+        }
+        shared
+    };
+    let items = if q.trash {
+        manageable_only(&st, &ctx, items).await?
+    } else {
+        items
+    };
+    Ok(Json(WorkbookList { items }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets",
+    summary = "Create a workbook",
+    tag = "sheets",
+    params(("ws" = String, Path, description = "Workspace id or slug")),
+    request_body = WorkbookCreate,
+    responses(
+        (status = 201, description = "Workbook created", body = Workbook),
+        (status = 400, description = "Invalid name or workbook document", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing sheet:write", body = ErrorBody),
+        (status = 404, description = "Folder not in this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn create_workbook(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<(StatusCode, Json<Workbook>)> {
+    require(&*st.pdp, &ctx, PERM_WRITE).await?;
+    let raw = read_json(body)?;
+    let name = required_name(&raw)?;
+    let folder_id = parse_folder_id(&raw)?;
+    let doc = parse_doc(&raw, &limits.doc_limits())?;
+    source::require_sql_authoring(&*st.pdp, &ctx, &doc, None).await?;
+    if let Some(fid) = folder_id {
+        check_folder(&st, &ctx, fid).await?;
+    }
+    let wb = store::create(
+        &st.db,
+        ctx.workspace_id,
+        ctx.principal.user_id,
+        &name,
+        folder_id,
+        &doc,
+    )
+    .await?;
+    audit::emit(
+        &st.audit,
+        &ctx,
+        audit::CREATE,
+        wb.id,
+        wb.version,
+        Value::Null,
+    );
+    Ok((StatusCode::CREATED, Json(wb)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/ws/{ws}/sheets/{id}",
+    summary = "Get a workbook",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+    ),
+    responses(
+        (status = 200, description = "Workbook with its current document and version", body = Workbook,
+         headers(("ETag" = String, description = "Quoted workbook rev (concurrency token, not the history version), e.g. \"3\""))),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to this workbook", body = ErrorBody),
+        (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn get_workbook(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+) -> SheetsResult<Response> {
+    let (obj, wb) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
+    Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/ws/{ws}/sheets/{id}",
+    summary = "Update a workbook",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("If-Match" = String, Header, description = "The workbook rev from the last ETag, quoted or bare"),
+    ),
+    request_body = WorkbookUpdate,
+    responses(
+        (status = 200, description = "Saved as a new version", body = Workbook,
+         headers(("ETag" = String, description = "Quoted new workbook rev"))),
+        (status = 400, description = "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`. A new sheet tab copying stored content that uses a row past `sheets.max_sheet_rows` is refused as `tabs[i].content`", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No write access to this workbook", body = ErrorBody),
+        (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
+        (status = 409, description = "Stale version (`version_conflict`)", body = ErrorBody),
+        (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`, `details.kind: filled`, `limit`, `would`); over a lowered `sheets.max_cells`, a save that does not add filled cells (a rename) still passes", body = ErrorBody),
+        (status = 428, description = "If-Match is missing", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn update_workbook(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    headers: HeaderMap,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Response> {
+    let (obj, stored) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
+    let expected = if_match(&headers)?;
+    let raw = read_json(body)?;
+    let name = optional_name(&raw)?;
+    // Calculated columns are checked against the stored document (S2 QA S4): a lowered
+    // `sheets.max_calc_columns` blocks only saves that add one or rewrite a formula while over.
+    let relaxed = doc::Limits {
+        max_calc_columns: usize::MAX,
+        ..limits.doc_limits()
+    };
+    let doc = parse_doc(&raw, &relaxed)?;
+    doc::check_calc_columns(&doc, Some(&stored.doc), limits.max_calc_columns)?;
+    source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
+    let outcome = store::update_doc(
+        &st.db,
+        ctx.workspace_id,
+        id,
+        ctx.principal.user_id,
+        name.as_deref(),
+        &doc,
+        expected,
+        st.sheets.limits.max_filled_cells.min(limits.max_cells),
+        limits.max_sheet_rows.min(crate::sheet::content::MAX_ROWS),
+    )
+    .await?;
+    match outcome {
+        store::UpdateOutcome::Updated(wb) => {
+            audit::emit(
+                &st.audit,
+                &ctx,
+                audit::UPDATE,
+                wb.id,
+                wb.version,
+                Value::Null,
+            );
+            Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
+        }
+        store::UpdateOutcome::NotFound => Err(Error::NotFound("sheet".into()).into()),
+        store::UpdateOutcome::VersionConflict { current_rev } => {
+            Err(domain(SheetsHttpError::VersionConflict { current_rev }))
+        }
+        store::UpdateOutcome::SheetTooLarge { limit, would } => {
+            Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
+        }
+        store::UpdateOutcome::Invalid(e) => Err(domain(SheetsHttpError::Validation(e))),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/duplicate",
+    summary = "Duplicate a workbook",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook to copy"),
+    ),
+    request_body = WorkbookDuplicate,
+    responses(
+        (status = 201, description = "Copy owned by the caller; shares are not copied", body = Workbook),
+        (status = 400, description = "Invalid name; `invalid_input`: the source document is over a workspace limit lowered since it was saved; `details.field` names it (`tabs`, `tabs[i].calculated` for `sheets.max_calc_columns`, `tabs[i].content` for a sheet tab using a row past `sheets.max_sheet_rows`)", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to this workbook, or missing sheet:write", body = ErrorBody),
+        (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
+        (status = 413, description = "`sheet_too_large` (`details.kind: filled`, `limit`, `would`): the sheet tabs would hold more filled cells than the workspace's `sheets.max_cells`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn duplicate_workbook(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+    body: Result<Json<WorkbookDuplicate>, JsonRejection>,
+) -> SheetsResult<(StatusCode, Json<Workbook>)> {
+    let (obj, source) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
+    require(&*st.pdp, &ctx, PERM_WRITE).await?;
+    let body = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            return domain(SheetsHttpError::PayloadTooLarge);
+        }
+        domain(SheetsHttpError::Validation(ValidationError::new(
+            "body",
+            e.body_text(),
+        )))
+    })?;
+    let name = validate_name(&body.0.name)?;
+    source::require_sql_authoring(&*st.pdp, &ctx, &source.doc, None).await?;
+    // Same folder rule as create (existence, workspace, kind). The folder API has no per-folder
+    // write permission to check yet.
+    if let Some(fid) = source.folder_id {
+        check_folder(&st, &ctx, fid).await?;
+    }
+    let caps = doc_caps(&st, &limits);
+    let copy = match store::duplicate(
+        &st.db,
+        ctx.workspace_id,
+        ctx.principal.user_id,
+        id,
+        &name,
+        &caps,
+    )
+    .await?
+    {
+        store::DuplicateOutcome::Created(wb) => wb,
+        store::DuplicateOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
+        store::DuplicateOutcome::Refused(breach) => return Err(limit_breach(breach)),
+    };
+    audit::emit(
+        &st.audit,
+        &ctx,
+        audit::DUPLICATE,
+        copy.id,
+        copy.version,
+        json!({ "from": source.id }),
+    );
+    Ok((StatusCode::CREATED, Json(copy)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/ws/{ws}/sheets/settings",
+    summary = "Read the workspace's Egret Sheets limits",
+    description = "The effective limits (defaults where the workspace set none). The grid reads `copy_max_cells` here.",
+    tag = "sheets",
+    params(("ws" = String, Path, description = "Workspace id or slug")),
+    responses(
+        (status = 200, description = "Effective limits", body = SheetsSettingsResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing sheet:read", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn get_settings(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+) -> SheetsResult<Json<SheetsSettingsResponse>> {
+    require(&*st.pdp, &ctx, PERM_READ).await?;
+    let current = settings::load(&st.db, ctx.workspace_id).await?;
+    Ok(Json(settings_response(&current)))
+}
+
+/// The workspace limits a duplicate or a restore re-checks.
+fn doc_caps(st: &SheetsApiState, limits: &settings::SheetsSettings) -> store::DocCaps {
+    store::DocCaps {
+        doc: limits.doc_limits(),
+        max_filled_cells: st.sheets.limits.max_filled_cells.min(limits.max_cells),
+        max_sheet_rows: limits.max_sheet_rows.min(crate::sheet::content::MAX_ROWS),
+    }
+}
+
+fn limit_breach(breach: store::LimitBreach) -> ApiError<SheetsHttpError> {
+    match breach {
+        store::LimitBreach::SheetTooLarge { limit, would } => {
+            domain(SheetsHttpError::SheetTooLarge { limit, would })
+        }
+        store::LimitBreach::Invalid(e) => domain(SheetsHttpError::Validation(e)),
+    }
+}
+
+fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
+    SheetsSettingsResponse {
+        max_tabs: s.max_tabs as u32,
+        window_max_rows: s.window_max_rows,
+        copy_max_cells: s.copy_max_cells,
+        max_cells: s.max_cells,
+        max_calc_columns: s.max_calc_columns as u32,
+        max_sheet_rows: s.max_sheet_rows,
+        paste_from_data: match s.paste_from_data {
+            settings::PasteFromData::Allow => crate::dto::PasteFromDataMode::Allow,
+            settings::PasteFromData::Block => crate::dto::PasteFromDataMode::Block,
+        },
+    }
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/ws/{ws}/sheets/settings",
+    summary = "Change the workspace's Egret Sheets limits",
+    description = "Workspace admin only. Absent fields are unchanged; one invalid field refuses the whole request.",
+    tag = "sheets",
+    params(("ws" = String, Path, description = "Workspace id or slug")),
+    request_body = SheetsSettingsUpdate,
+    responses(
+        (status = 200, description = "Effective limits after the change", body = SheetsSettingsResponse),
+        (status = 400, description = "Unknown field or value out of range; `details.field` names it", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Not a workspace admin", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn put_settings(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(before): Extension<settings::SheetsSettings>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Json<SheetsSettingsResponse>> {
+    require(&*st.pdp, &ctx, PERM_WS_ADMIN).await?;
+    let raw = read_json(body)?;
+    let Value::Object(map) = raw else {
+        return Err(ValidationError::new("body", "body must be a JSON object").into());
+    };
+    let updates: Vec<(String, Value)> = map.into_iter().collect();
+    let after = settings::set(&st.db, ctx.workspace_id, &updates)
+        .await
+        .map_err(|e| match e {
+            settings::SetError::Invalid(v) => ApiError::from(v),
+            settings::SetError::Db(e) => ApiError::from(e),
+        })?;
+    // A PUT that leaves the effective limits as they were is a 200 without an
+    // audit event: nothing changed.
+    if before != after {
+        audit::emit_settings(
+            &st.audit,
+            &ctx,
+            json!(settings_response(&before)),
+            json!(settings_response(&after)),
+        );
+    }
+    Ok(Json(settings_response(&after)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/trash",
+    summary = "Move a workbook to trash",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+    ),
+    responses(
+        (status = 204, description = "Workbook moved to the trash"),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Not the owner, or missing sheet:manage", body = ErrorBody),
+        (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn trash_workbook(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+) -> SheetsResult<StatusCode> {
+    let (_obj, wb) = resolve(&st, &ctx, id).await?;
+    require_owner_or_manage(&st, &ctx, &wb).await?;
+    if !store::set_trashed(&st.db, ctx.workspace_id, id, true).await? {
+        return Err(Error::NotFound("sheet".into()).into());
+    }
+    audit::emit(
+        &st.audit,
+        &ctx,
+        audit::TRASH,
+        wb.id,
+        wb.version,
+        Value::Null,
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/restore",
+    summary = "Restore a workbook from trash",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+    ),
+    responses(
+        (status = 204, description = "Workbook restored from the trash"),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Not the owner, or missing sheet:manage", body = ErrorBody),
+        (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn restore_workbook(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+) -> SheetsResult<StatusCode> {
+    let (_obj, wb) = resolve(&st, &ctx, id).await?;
+    require_owner_or_manage(&st, &ctx, &wb).await?;
+    if !store::set_trashed(&st.db, ctx.workspace_id, id, false).await? {
+        return Err(Error::NotFound("sheet".into()).into());
+    }
+    audit::emit(
+        &st.audit,
+        &ctx,
+        audit::RESTORE,
+        wb.id,
+        wb.version,
+        Value::Null,
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/ws/{ws}/sheets/{id}",
+    summary = "Delete a workbook permanently",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+    ),
+    responses(
+        (status = 204, description = "Workbook permanently deleted"),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Not the owner, or missing sheet:manage", body = ErrorBody),
+        (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
+        (status = 409, description = "Workbook is not in the trash", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn delete_workbook(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+) -> SheetsResult<StatusCode> {
+    let (_obj, wb) = resolve(&st, &ctx, id).await?;
+    require_owner_or_manage(&st, &ctx, &wb).await?;
+    match store::delete(&st.db, ctx.workspace_id, id).await? {
+        store::DeleteOutcome::Deleted => {
+            audit::emit(
+                &st.audit,
+                &ctx,
+                audit::DELETE,
+                wb.id,
+                wb.version,
+                Value::Null,
+            );
+            Ok(StatusCode::NO_CONTENT)
+        }
+        store::DeleteOutcome::NotTrashed => Err(domain(SheetsHttpError::NotTrashed)),
+        store::DeleteOutcome::NotFound => Err(Error::NotFound("sheet".into()).into()),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/ws/{ws}/sheets/{id}/versions",
+    summary = "List workbook versions",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+    ),
+    responses(
+        (status = 200, description = "Saved versions, newest first", body = VersionsResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to this workbook", body = ErrorBody),
+        (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn list_versions(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+) -> SheetsResult<Json<VersionsResponse>> {
+    let (obj, wb) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
+    let items = store::list_versions(&st.db, ctx.workspace_id, wb.id).await?;
+    Ok(Json(VersionsResponse { items }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/ws/{ws}/sheets/{id}/versions/{v}",
+    summary = "Get a workbook version",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("v" = i64, Path, description = "Version number"),
+    ),
+    responses(
+        (status = 200, description = "The version with its document", body = VersionDetail),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to this workbook", body = ErrorBody),
+        (status = 404, description = "No such workbook or version", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn get_version(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, v)): Path<(String, Uuid, i64)>,
+) -> SheetsResult<Json<VersionDetail>> {
+    let (obj, wb) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
+    let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, v)
+        .await?
+        .ok_or_else(|| Error::NotFound("version".into()))?;
+    Ok(Json(VersionDetail { version: v, doc }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/versions/{v}/restore",
+    summary = "Restore a workbook version",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("v" = i64, Path, description = "Version to restore as a new version"),
+    ),
+    responses(
+        (status = 200, description = "Restored as a new version labelled \"Restored from v{v}\"", body = Workbook,
+         headers(("ETag" = String, description = "Quoted new workbook rev"))),
+        (status = 400, description = "`invalid_input`: the restored document is over a workspace limit lowered since it was saved; `details.field` names it (`tabs`, `tabs[i].calculated` for `sheets.max_calc_columns`, `tabs[i].content` for a sheet tab using a row past `sheets.max_sheet_rows`)", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No write access to this workbook", body = ErrorBody),
+        (status = 404, description = "No such workbook or version", body = ErrorBody),
+        (status = 413, description = "`sheet_too_large` (`details.kind: filled`, `limit`, `would`): the sheet tabs would hold more filled cells than the workspace's `sheets.max_cells`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn restore_version(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    Path((_workspace, id, v)): Path<(String, Uuid, i64)>,
+) -> SheetsResult<Response> {
+    let (obj, wb) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
+    let caps = doc_caps(&st, &limits);
+    let author = ctx.principal.user_id;
+    match store::restore_version(&st.db, ctx.workspace_id, wb.id, author, v, &caps).await? {
+        store::RestoreOutcome::Restored(wb) => {
+            audit::emit(
+                &st.audit,
+                &ctx,
+                audit::VERSION_RESTORE,
+                wb.id,
+                wb.version,
+                json!({ "restored_from": v }),
+            );
+            Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
+        }
+        store::RestoreOutcome::WorkbookNotFound => Err(Error::NotFound("sheet".into()).into()),
+        store::RestoreOutcome::VersionNotFound => Err(Error::NotFound("version".into()).into()),
+        store::RestoreOutcome::Refused(breach) => Err(limit_breach(breach)),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/open",
+    summary = "Open a workbook tab",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("tab" = String, Path, description = "Tab key"),
+    ),
+    responses(
+        (status = 200, description = "Data tab: session pin, column metadata and data timestamp. Sheet tab: session and the computed grid (`sheet`, first 50,000 cells by row)", body = OpenTabResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to the workbook or source (`source_forbidden`)", body = ErrorBody),
+        (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); a sheet tab took too long to calculate (`sheet_eval_timeout`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn open_tab(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
+) -> SheetsResult<Json<OpenTabResponse>> {
+    open_or_refresh(&st, &ctx, id, &tab, audit::OPEN, limits.max_calc_columns)
+        .await
+        .map(Json)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/window",
+    summary = "Read a window of rows",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("tab" = String, Path, description = "Tab key"),
+    ),
+    request_body = WindowRequest,
+    responses(
+        (status = 200, description = "Rows in the requested window", body = WindowResponse),
+        (status = 202, description = "Index is being built; retry after Retry-After", body = WindowBuilding,
+         headers(("Retry-After" = String, description = "Seconds until the next poll"))),
+        (status = 400, description = "Invalid window request or session", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to the workbook or source", body = ErrorBody),
+        (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "`sheets_not_enabled` (Sheets are off for this workspace); `window_build_too_large` (the engine cannot index this sort/filter); `window_build_unavailable` (the row index could not be built; retry)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn read_window(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Response> {
+    let raw = read_json(body)?;
+    window_bounds_fit(&raw)?;
+    let req: WindowRequest =
+        serde_json::from_value(raw).map_err(|e| ValidationError::new("body", e.to_string()))?;
+    // The workspace's `window_max_rows`, capped at the API maximum (plan B4).
+    req.validate_with(limits.window_max_rows)?;
+    let wb = readable_workbook(&st, &ctx, id).await?;
+    let (doc, pins, data_as_of) = match &req.session {
+        Some(token) => {
+            let claims = st
+                .signer
+                .validate(
+                    token,
+                    wb.id,
+                    &tab_key,
+                    ctx.principal.user_id.0,
+                    chrono::Utc::now(),
+                )
+                .map_err(session_error)?;
+            // The tab doc is the saved version the session names (spec §6).
+            let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
+                .await?
+                .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
+            // That row can be rewritten in place: a changed source, sort or
+            // filters ends the session rather than reading the new tab at the
+            // old pins.
+            if !claims.matches_tab(find_tab(&doc, &tab_key)?) {
+                return Err(domain(SheetsHttpError::SessionExpired));
+            }
+            // Pinned data is as of the open that issued the session.
+            let as_of = claims.issued_at();
+            (doc, claims.snaps, as_of)
+        }
+        None => (wb.doc.clone(), BTreeMap::new(), chrono::Utc::now()),
+    };
+    let tab = find_tab(&doc, &tab_key)?;
+    let src = source::resolve(&st.db, &*st.pdp, &ctx, data_source(tab)?)
+        .await
+        .map_err(source_error)?;
+    let columns = describe(&st, &ctx, &src, &pins).await?;
+    if req.offset >= FIRST_SCREEN_ROWS
+        || !tab.sort.is_empty()
+        || !tab.filters.is_empty()
+        || !tab.calculated.is_empty()
+    {
+        // Past the first screen, sorted/filtered, or with calculated columns (their values
+        // and bound formula parameters): bounded seek over the viewer's boundary index.
+        let lookup_pins = if req.session.is_some() {
+            LookupPins::Session(&pins)
+        } else {
+            LookupPins::Current
+        };
+        let lookups = calc_lookups(&st, &ctx, &doc, tab, false, lookup_pins).await;
+        let plan = calc_plan(
+            tab,
+            &src,
+            &pins,
+            &columns,
+            &lookups,
+            calc::now_for(req.session.as_ref().map(|_| data_as_of), data_as_of),
+            limits.max_calc_columns,
+        );
+        return deep_window(
+            &st, &ctx, wb.id, tab, &src, &pins, &columns, &plan, &req, data_as_of,
+        )
+        .await;
+    }
+    let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+    let sql = window::first_window_sql(
+        src.engine,
+        &src.from_clause(&pins),
+        &names,
+        req.offset,
+        req.limit,
+    );
+    let result = st
+        .exec
+        .execute_as(
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &sql,
+            Limits {
+                max_rows: req.limit as usize,
+                timeout: WINDOW_TIMEOUT,
+            },
+        )
+        .await
+        .map_err(|e| scrubbed_engine_error(e, &src))?;
+    let tag_columns = if result.columns.is_empty() {
+        &columns
+    } else {
+        &result.columns
+    };
+    let rows = result
+        .rows
+        .iter()
+        .take(req.limit as usize)
+        .map(|r| window::row_cells(tag_columns, r))
+        .collect();
+    Ok(Json(WindowResponse {
+        offset: req.offset,
+        rows,
+        total: None,
+        total_exact: false,
+        session: req.session,
+        data_as_of,
+    })
+    .into_response())
+}
+
+/// A sorted, filtered or deep window: `200 WindowResponse`, or `202
+/// WindowBuilding` with `Retry-After` while the boundary index builds.
+#[allow(clippy::too_many_arguments)]
+async fn deep_window(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    workbook_id: Uuid,
+    tab: &SheetTab,
+    src: &ResolvedSource,
+    pins: &BTreeMap<String, i64>,
+    columns: &[egret_core::ColumnMeta],
+    plan: &calc::CalcPlan,
+    req: &WindowRequest,
+    data_as_of: chrono::DateTime<chrono::Utc>,
+) -> SheetsResult<Response> {
+    use crate::deep::{WindowCall, WindowOutcome};
+    if src.engine != egret_query_api::Engine::Trino {
+        return Err(ValidationError::new(
+            "source",
+            "sorted, filtered or deep windows need a Trino source in S1",
+        )
+        .into());
+    }
+    let source_sql = src.from_clause(pins);
+    let outcome = st
+        .windows
+        .window(
+            Arc::clone(&st.exec),
+            WindowCall {
+                ws: ctx.workspace_id.0,
+                workbook_id,
+                viewer: ctx.principal.user_id,
+                database_id: src.database_id,
+                source_sql: &source_sql,
+                pins,
+                columns,
+                tab,
+                calc: plan,
+                offset: req.offset,
+                limit: req.limit,
+            },
+        )
+        .await
+        .map_err(|e| deep_error(e, src))?;
+    match outcome {
+        WindowOutcome::Building { progress } => {
+            let mut resp = (
+                StatusCode::ACCEPTED,
+                Json(WindowBuilding {
+                    building: true,
+                    progress: progress.clamp(0.0, 1.0),
+                }),
+            )
+                .into_response();
+            resp.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                HeaderValue::from(st.windows.retry_after_secs),
+            );
+            Ok(resp)
+        }
+        WindowOutcome::Rows { result, total } => {
+            let tag_columns = if result.columns.is_empty() {
+                columns
+            } else {
+                &result.columns
+            };
+            let rows = result
+                .rows
+                .iter()
+                .take(req.limit as usize)
+                .map(|r| {
+                    if plan.has_calc() {
+                        // Cells by the plan's own column types: errors become sentences.
+                        plan.row_cells(r)
+                    } else {
+                        window::row_cells(tag_columns, r)
+                    }
+                })
+                .collect();
+            Ok(Json(WindowResponse {
+                offset: req.offset,
+                rows,
+                total,
+                total_exact: total.is_some(),
+                session: req.session.clone(),
+                data_as_of,
+            })
+            .into_response())
+        }
+    }
+}
+
+/// A window-service failure as an HTTP error (shared by window, count,
+/// summary and edge).
+fn deep_error(e: crate::deep::DeepError, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+    use crate::deep::DeepError;
+    match e {
+        DeepError::Invalid(v) => v.into(),
+        DeepError::Forbidden => domain(SheetsHttpError::SourceForbidden {
+            object: src.object.clone(),
+        }),
+        DeepError::Engine(e) => scrubbed_engine_error(e, src),
+        DeepError::TooLarge => domain(SheetsHttpError::WindowBuildTooLarge),
+        DeepError::Build(msg) => {
+            tracing::warn!(%msg, "sheets window: boundary index unavailable");
+            domain(SheetsHttpError::WindowBuildUnavailable)
+        }
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/window-build",
+    summary = "Cancel a window build",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("tab" = String, Path, description = "Tab key"),
+    ),
+    responses(
+        (status = 204, description = "Window build cancelled"),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to this workbook", body = ErrorBody),
+        (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn cancel_window_build(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+) -> SheetsResult<StatusCode> {
+    let wb = readable_workbook(&st, &ctx, id).await?;
+    find_tab(&wb.doc, &tab_key)?;
+    // Only the caller's own builds: the index and its build are per viewer.
+    st.windows
+        .cancel(wb.id, &tab_key, ctx.principal.user_id.0)
+        .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/count",
+    summary = "Count rows in a tab",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("tab" = String, Path, description = "Tab key"),
+    ),
+    request_body = CountRequest,
+    responses(
+        (status = 200, description = "Row count under the tab's filters", body = CountResponse),
+        (status = 400, description = "Invalid request or session", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to the workbook or source", body = ErrorBody),
+        (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 410, description = "Session expired (`session_expired`)", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "`sheets_not_enabled` (Sheets are off for this workspace). Count never builds the row index, so it has no `window_build_*` errors", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn count_rows(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Json<CountResponse>> {
+    let req: CountRequest = parse_body(body)?;
+    let tc = tab_context(
+        &st,
+        &ctx,
+        id,
+        &tab_key,
+        req.session.as_deref(),
+        limits.max_calc_columns,
+    )
+    .await?;
+    // A built boundary index already holds the exact filtered total.
+    if let CacheStatus::Ready(index) = st.windows.cache.status(&tc.cache_key) {
+        return Ok(Json(CountResponse {
+            total: index.total,
+            exact: true,
+        }));
+    }
+    count::count(&tc.plan.resolved, &tc.exec)
+        .await
+        .map(Json)
+        .map_err(|e| tab_error(e, &tc.src))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/summary",
+    summary = "Summarize a column selection",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("tab" = String, Path, description = "Tab key"),
+    ),
+    request_body = SummaryRequest,
+    responses(
+        (status = 200, description = "Aggregates as decimal strings; null for non-numeric values", body = SummaryResponse),
+        (status = 202, description = "Index is being built; retry after Retry-After", body = WindowBuilding,
+         headers(("Retry-After" = String, description = "Seconds until the next poll"))),
+        (status = 400, description = "Invalid request or session", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to the workbook or source", body = ErrorBody),
+        (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 410, description = "Session expired (`session_expired`)", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "`sheets_not_enabled` (Sheets are off for this workspace); `window_build_too_large` (the engine cannot index this sort/filter); `window_build_unavailable` (the row index could not be built; retry)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn summarize_column(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Response> {
+    let req: SummaryRequest = parse_body(body)?;
+    let tc = tab_context(
+        &st,
+        &ctx,
+        id,
+        &tab_key,
+        req.session.as_deref(),
+        limits.max_calc_columns,
+    )
+    .await?;
+    // A calculated column summarizes its value column. Fail fast on a bad column before any
+    // index build.
+    let column = tc.calc.summary_column(&req.column);
+    tc.plan.resolved.column_type("column", &column)?;
+    if let SummaryRows::Range(range) = &req.rows {
+        summary::check_range(range)?;
+    }
+    let index = match &req.rows {
+        SummaryRows::All(_) => None,
+        SummaryRows::Range(_) => match ensure_index(&st, &ctx, &tc).await? {
+            Ok(index) => Some(index),
+            Err(progress) => return Ok(building(progress)),
+        },
+    };
+    summary::summary(
+        &tc.plan.resolved,
+        &tc.exec,
+        &column,
+        &req.rows,
+        index.as_deref(),
+    )
+    .await
+    .map(|r| Json(r).into_response())
+    .map_err(|e| tab_error(e, &tc.src))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/edge",
+    summary = "Find the next edge row in a column",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("tab" = String, Path, description = "Tab key"),
+    ),
+    request_body = EdgeRequest,
+    responses(
+        (status = 200, description = "Row index of the next non-empty/empty boundary", body = EdgeResponse),
+        (status = 202, description = "Index is being built; retry after Retry-After", body = WindowBuilding,
+         headers(("Retry-After" = String, description = "Seconds until the next poll"))),
+        (status = 400, description = "Invalid request or session", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to the workbook or source", body = ErrorBody),
+        (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 410, description = "Session expired (`session_expired`)", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "`sheets_not_enabled` (Sheets are off for this workspace); `window_build_too_large` (the engine cannot index this sort/filter); `window_build_unavailable` (the row index could not be built; retry)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn find_edge(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Response> {
+    let req: EdgeRequest = parse_body(body)?;
+    let tc = tab_context(
+        &st,
+        &ctx,
+        id,
+        &tab_key,
+        req.session.as_deref(),
+        limits.max_calc_columns,
+    )
+    .await?;
+    // A calculated column reads its rank: a formula cell is empty only when its value is.
+    let column = tc.calc.edge_column(&req.column);
+    tc.plan.resolved.column_type("column", &column)?;
+    let index = match ensure_index(&st, &ctx, &tc).await? {
+        Ok(index) => index,
+        Err(progress) => return Ok(building(progress)),
+    };
+    edge::edge(
+        &tc.plan.resolved,
+        &tc.exec,
+        &index,
+        &column,
+        req.from_row,
+        req.dir,
+        edge::EdgeLimits::default(),
+    )
+    .await
+    .map(|r| Json(r).into_response())
+    .map_err(|e| tab_error(e, &tc.src))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/refresh",
+    summary = "Refresh a workbook data tab",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("tab" = String, Path, description = "Tab key"),
+    ),
+    responses(
+        (status = 200, description = "A new session pin and column metadata", body = OpenTabResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to the workbook or source (`source_forbidden`)", body = ErrorBody),
+        (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn refresh_tab(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
+) -> SheetsResult<Json<OpenTabResponse>> {
+    let opened =
+        open_or_refresh(&st, &ctx, id, &tab, audit::REFRESH, limits.max_calc_columns).await?;
+    // The old session's indexes (any pin, sort, filter) are this viewer's only.
+    st.windows.cache.evict_scope(&IndexScope {
+        workbook_id: id,
+        tab,
+        viewer: ctx.principal.user_id.0,
+    });
+    Ok(Json(opened))
+}
+
+// ── count / summary / edge plumbing (B6) ────────────────────────────────────
+
+/// Seconds a client waits before polling a building index again.
+const BUILDING_RETRY_AFTER_SECS: &str = "2";
+
+/// One tab of one session, resolved for the caller.
+struct TabContext {
+    src: ResolvedSource,
+    calc: calc::CalcPlan,
+    plan: tab::TabPlan,
+    exec: ViewerExec,
+    index_key: crate::index::BoundaryIndexKey,
+    cache_key: String,
+}
+
+fn parse_body<T: serde::de::DeserializeOwned>(
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<T> {
+    let raw = read_json(body)?;
+    serde_json::from_value(raw).map_err(|e| ValidationError::new("body", e.to_string()).into())
+}
+
+/// Resolve the session (or, without one, the live current version) into the
+/// tab's pinned source, column types, sort keys and bound filters.
+async fn tab_context(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    tab_key: &str,
+    session: Option<&str>,
+    max_calc_columns: usize,
+) -> SheetsResult<TabContext> {
+    let wb = readable_workbook(st, ctx, id).await?;
+    let viewer = ctx.principal.user_id.0;
+    let (doc, pins, as_of) = match session {
+        Some(token) => {
+            let claims = st
+                .signer
+                .validate(token, wb.id, tab_key, viewer, chrono::Utc::now())
+                .map_err(session_error)?;
+            let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
+                .await?
+                .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
+            // The version row can be rewritten in place: a changed source, sort
+            // or filters ends the session on every route, as on `/window`.
+            if !claims.matches_tab(find_tab(&doc, tab_key)?) {
+                return Err(domain(SheetsHttpError::SessionExpired));
+            }
+            let as_of = claims.issued_at();
+            (doc, claims.snaps, as_of)
+        }
+        None => (wb.doc.clone(), BTreeMap::new(), chrono::Utc::now()),
+    };
+    let tab = find_tab(&doc, tab_key)?.clone();
+    let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(&tab)?)
+        .await
+        .map_err(source_error)?;
+    // Seek, count, summary and edge SQL is Trino-only (quoting, OFFSET/LIMIT).
+    if src.engine != Engine::Trino {
+        return Err(domain(SheetsHttpError::UnsupportedEngine));
+    }
+    let columns = st
+        .exec
+        .describe_as(
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &src.describe_sql(&pins),
+        )
+        .await
+        .map_err(|e| scrubbed_engine_error(e, &src))?;
+    let source_sql = src.from_clause(&pins);
+    // The same tie-breaker the window uses, so one index serves every route.
+    let declared: Vec<String> = st
+        .windows
+        .tie_key(
+            &st.exec,
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &source_sql,
+            &columns,
+        )
+        .await
+        .into_iter()
+        .collect();
+    let lookup_pins = if session.is_some() {
+        LookupPins::Session(&pins)
+    } else {
+        LookupPins::Current
+    };
+    let lookups = calc_lookups(st, ctx, &doc, &tab, false, lookup_pins).await;
+    let calc = calc_plan(
+        &tab,
+        &src,
+        &pins,
+        &columns,
+        &lookups,
+        calc::now_for(session.map(|_| as_of), as_of),
+        max_calc_columns,
+    );
+    let plan = tab::plan_tab(&tab, &calc, &columns, &declared)?;
+    let index_key = tab::index_key(
+        tab::IndexScope {
+            workspace_id: ctx.workspace_id.0,
+            database_id: src.database_id,
+            workbook_id: wb.id,
+            viewer,
+        },
+        &tab,
+        &source_sql,
+        &pins,
+        &plan.resolved.keys,
+        &calc.fingerprint,
+        chrono::Utc::now(),
+    );
+    let cache_key = index_key.cache_key();
+    let exec = ViewerExec {
+        exec: st.exec.clone(),
+        ws: ctx.workspace_id.0,
+        database_id: src.database_id,
+        viewer: ctx.principal.user_id,
+    };
+    Ok(TabContext {
+        src,
+        calc,
+        plan,
+        exec,
+        index_key,
+        cache_key,
+    })
+}
+
+/// The viewer's boundary index, or `Err(progress)` while it is still building
+/// past the budget (the caller answers `202`).
+async fn ensure_index(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    tc: &TabContext,
+) -> SheetsResult<Result<Arc<BoundaryIndex>, f32>> {
+    let resolved = &tc.plan.resolved;
+    let sql = seek::boundary_index_sql_typed(
+        &resolved.source_sql,
+        &resolved.keys,
+        &tc.plan.key_types,
+        BOUNDARY_STEP,
+        resolved.filter_sql(),
+    )
+    .map_err(|e| Error::Internal(anyhow::anyhow!("boundary index sql: {e}")))?;
+    // Through the window service: one slot, one tracked engine query and one
+    // cancel for every route that needs the index.
+    match st
+        .windows
+        .ensure_index(
+            &st.exec,
+            crate::deep::IndexBuild {
+                ws: ctx.workspace_id.0,
+                database_id: tc.src.database_id,
+                viewer: ctx.principal.user_id,
+                key: tc.index_key.clone(),
+                sql,
+                params: resolved.filters.params.clone(),
+                key_types: tc.plan.key_types.clone(),
+            },
+        )
+        .await
+        .map_err(|e| deep_error(e, &tc.src))?
+    {
+        BuildOutcome::Ready(index) => Ok(Ok(index)),
+        BuildOutcome::Building { progress } => Ok(Err(progress)),
+    }
+}
+
+/// `202 { building: true, progress }` with `Retry-After` (decision S1-6).
+fn building(progress: f32) -> Response {
+    (
+        StatusCode::ACCEPTED,
+        [(axum::http::header::RETRY_AFTER, BUILDING_RETRY_AFTER_SECS)],
+        Json(WindowBuilding {
+            building: true,
+            progress,
+        }),
+    )
+        .into_response()
+}
+
+/// Map a count/summary/edge failure. `IndexRequired` cannot happen here (the
+/// routes ensure the index first) and is a server fault if it ever does.
+fn tab_error(e: TabQueryError, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+    match e {
+        TabQueryError::Invalid(v) => v.into(),
+        TabQueryError::Engine(e) => scrubbed_engine_error(e, src),
+        other => Error::Internal(anyhow::anyhow!("{other}")).into(),
+    }
+}
+
+/// Engine failures on count/summary/edge: a policy denial stays
+/// `source_forbidden` and a rate limit stays 429; anything else is logged and
+/// answered as a generic 500, so engine text (table names, SQL positions)
+/// never reaches the client.
+fn scrubbed_engine_error(e: Error, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+    match e {
+        Error::Forbidden => domain(SheetsHttpError::SourceForbidden {
+            object: src.object.clone(),
+        }),
+        Error::TooManyRequests => Error::TooManyRequests.into(),
+        other => Error::Internal(anyhow::anyhow!("sheets tab query failed: {other}")).into(),
+    }
+}
+
+const WINDOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const SNAPSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The workbook, if it is live (not trashed) and the caller may read it.
+pub(crate) async fn readable_workbook(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+) -> SheetsResult<Workbook> {
+    let (obj, wb) = resolve(st, ctx, id).await?;
+    require_object(&*st.pdp, ctx, PERM_READ, obj).await?;
+    if wb.deleted_at.is_some() {
+        return Err(Error::NotFound("sheet".into()).into());
+    }
+    Ok(wb)
+}
+
+/// The source of a data tab. Sheet tabs have none; their routes answer `501` until B6.
+pub(crate) fn data_source(tab: &SheetTab) -> SheetsResult<&TabSource> {
+    tab.source
+        .as_ref()
+        .ok_or_else(|| domain(SheetsHttpError::NotImplemented))
+}
+
+pub(crate) fn find_tab<'a>(doc: &'a WorkbookDoc, key: &str) -> SheetsResult<&'a SheetTab> {
+    doc.tabs
+        .iter()
+        .find(|t| t.key == key)
+        .ok_or_else(|| Error::NotFound("tab".into()).into())
+}
+
+pub(crate) fn session_error(e: SessionError) -> ApiError<SheetsHttpError> {
+    domain(match e {
+        SessionError::Invalid => SheetsHttpError::InvalidSession,
+        SessionError::WrongViewer => SheetsHttpError::SessionForbidden,
+        SessionError::Expired => SheetsHttpError::SessionExpired,
+    })
+}
+
+pub(crate) fn source_error(e: SourceError) -> ApiError<SheetsHttpError> {
+    match e {
+        SourceError::Forbidden { object } => domain(SheetsHttpError::SourceForbidden { object }),
+        SourceError::NotFound(what) => Error::NotFound(what).into(),
+        SourceError::Invalid(v) => v.into(),
+        SourceError::Core(e) => e.into(),
+    }
+}
+
+pub(crate) async fn describe(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+    pins: &BTreeMap<String, i64>,
+) -> SheetsResult<Vec<egret_core::ColumnMeta>> {
+    st.exec
+        .describe_as(
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &src.describe_sql(pins),
+        )
+        .await
+        .map_err(|e| scrubbed_engine_error(e, src))
+}
+
+fn snapshot_id(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Current Iceberg snapshot of the source table. `None` when the source is not
+/// a pinnable table (view, SQL, StarRocks, not Iceberg, empty table): such tabs
+/// read live and open with `pinned: false` and no session.
+///
+/// The id is read with the connection's **service** identity: it is metadata,
+/// and a viewer must never need a grant on `$history` to get a pinned session.
+/// Nothing else runs as the service — the caller's `describe` and every window,
+/// count, summary and edge statement run as the viewer, `FOR VERSION AS OF` this
+/// id, so the viewer's row filters and masks still apply. Any failure of the
+/// service read falls back to the viewer's own read of `$history`
+/// ([`viewer_snapshot`]), which opens unpinned when the viewer is refused or
+/// there is no `$history`: access to the data is decided by the viewer's own
+/// `describe` right after.
+pub(crate) async fn current_snapshot(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+) -> SheetsResult<Option<(String, i64)>> {
+    let Some(target) = src.pin_target() else {
+        return Ok(None);
+    };
+    let (Some(catalog), Some(key)) = (target.catalog.as_deref(), target.key()) else {
+        return Ok(None);
+    };
+    // Engines without Iceberg snapshots read live.
+    if target.snapshot_sql(src.engine).is_none() {
+        return Ok(None);
+    }
+    match st
+        .exec
+        .current_snapshot_as_service(
+            ctx.workspace_id.0,
+            src.database_id,
+            catalog,
+            &target.schema,
+            &target.table,
+            SNAPSHOT_TIMEOUT,
+        )
+        .await
+    {
+        Ok(id) => Ok(id.map(|id| (key, id))),
+        Err(e) => {
+            // The service may hold no grant on the catalog (a governed engine's
+            // delegator only impersonates). A viewer who can read `$history`
+            // themselves still gets a pin; otherwise open unpinned.
+            let viewer = viewer_snapshot(st, ctx, src, &key).await?;
+            if viewer.is_none() {
+                tracing::warn!(error = %e, table = %key, "sheets snapshot read failed; opening unpinned");
+            }
+            Ok(viewer)
+        }
+    }
+}
+
+/// The snapshot id read as the viewer: the fallback when the service read
+/// fails. A refusal or a missing `$history` is "no pin" (the viewer's
+/// `describe` decides access); any other engine error fails the open.
+async fn viewer_snapshot(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+    key: &str,
+) -> SheetsResult<Option<(String, i64)>> {
+    let Some(sql) = src.pin_target().and_then(|t| t.snapshot_sql(src.engine)) else {
+        return Ok(None);
+    };
+    let res = st
+        .exec
+        .execute_as(
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &sql,
+            Limits {
+                max_rows: 1,
+                timeout: SNAPSHOT_TIMEOUT,
+            },
+        )
+        .await;
+    match res {
+        Ok(r) => Ok(r
+            .rows
+            .first()
+            .and_then(|row| row.first())
+            .and_then(snapshot_id)
+            .map(|id| (key.to_string(), id))),
+        // The viewer may read the table but not its `$history` metadata table
+        // (Ranger often grants the table alone): read it live, unpinned. A
+        // viewer who cannot read the table itself is refused by `describe`.
+        Err(Error::Forbidden) => Ok(None),
+        // No `$history` table: a view or a non-Iceberg table. Read live.
+        Err(Error::NotFound(_) | Error::InvalidInput(_)) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// How [`calc_lookups`] pins the lookup tables a tab's formulas read.
+#[derive(Clone, Copy)]
+pub(crate) enum LookupPins<'a> {
+    /// Unversioned: formula checks, and the open of an unpinned tab.
+    Live,
+    /// Each lookup table `FOR VERSION AS OF` its current snapshot: a read without a session.
+    Current,
+    /// The snapshots the session took at open ([`lookup_snapshots`]), so every page of one
+    /// session compiles the same relation and keeps one calc fingerprint, index key and row
+    /// order even when a lookup table gets new data mid-session. A lookup the session holds no
+    /// snapshot for (a view, or no `$history` access at open) reads live, as it did at open.
+    Session(&'a BTreeMap<String, i64>),
+}
+
+/// The lookup tabs of `tab` the viewer can resolve, on Trino (lookups are Trino-only).
+async fn lookup_sources<'a>(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    doc: &'a WorkbookDoc,
+    tab: &SheetTab,
+) -> Vec<(&'a SheetTab, ResolvedSource)> {
+    let mut out = Vec::new();
+    if tab.calculated.is_empty() {
+        return out;
+    }
+    for other in calc::lookup_tab_names(tab, &doc.tabs) {
+        let Ok(spec) = data_source(other) else {
+            continue;
+        };
+        let Ok(src) = source::resolve(&st.db, &*st.pdp, ctx, spec).await else {
+            continue;
+        };
+        if src.engine == Engine::Trino {
+            out.push((other, src));
+        }
+    }
+    out
+}
+
+/// The current snapshot of every lookup table `tab`'s formulas read: what an open adds to the
+/// session's pins, so later reads of that session see the lookups as of the open.
+async fn lookup_snapshots(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    doc: &WorkbookDoc,
+    tab: &SheetTab,
+) -> BTreeMap<String, i64> {
+    let mut snaps = BTreeMap::new();
+    for (_, src) in lookup_sources(st, ctx, doc, tab).await {
+        if let Ok(Some((key, snap))) = current_snapshot(st, ctx, &src).await {
+            snaps.insert(key, snap);
+        }
+    }
+    snaps
+}
+
+/// The other data tabs `tab`'s formulas read, resolved and described as the viewer. A tab the
+/// viewer cannot resolve or read is left out: its formulas then show `#REF!`. Mask flags are read
+/// only when `with_masks` (the open response).
+///
+/// Lookups are pinned per [`LookupPins`]: a pinned lookup is part of the compiled relation, and
+/// with it of the calc fingerprint in the index key, so an index built over other lookup data is
+/// never reused. A lookup with no snapshot (a view, a SQL source) reads live and is bounded by
+/// the index's policy bucket only.
+pub(crate) async fn calc_lookups(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    doc: &WorkbookDoc,
+    tab: &SheetTab,
+    with_masks: bool,
+    pins: LookupPins<'_>,
+) -> Vec<calc::LookupSource> {
+    let mut out = Vec::new();
+    for (other, src) in lookup_sources(st, ctx, doc, tab).await {
+        let mut live = BTreeMap::new();
+        match pins {
+            LookupPins::Live => {}
+            LookupPins::Current => {
+                if let Ok(Some((key, snap))) = current_snapshot(st, ctx, &src).await {
+                    live.insert(key, snap);
+                }
+            }
+            // `from_clause` reads only this table's own key from the map.
+            LookupPins::Session(session) => live.clone_from(session),
+        }
+        let Ok(columns) = describe(st, ctx, &src, &live).await else {
+            continue;
+        };
+        let masked = if with_masks {
+            let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+            crate::mask::flags(&st.db.pool, ctx, &src, &names).await
+        } else {
+            Vec::new()
+        };
+        out.push(calc::LookupSource {
+            name: other.name.clone(),
+            from_clause: src.from_clause(&live),
+            columns,
+            database: src.database_id.to_string(),
+            masked,
+        });
+    }
+    out
+}
+
+/// `tab`'s calculated columns compiled over its pinned source for this viewer; the bare source
+/// when it has none.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn calc_plan(
+    tab: &SheetTab,
+    src: &ResolvedSource,
+    pins: &BTreeMap<String, i64>,
+    columns: &[egret_core::ColumnMeta],
+    lookups: &[calc::LookupSource],
+    now: chrono::DateTime<chrono::Utc>,
+    max_calc_columns: usize,
+) -> calc::CalcPlan {
+    let from = src.from_clause(pins);
+    if tab.calculated.is_empty() {
+        return calc::CalcPlan::bare(&from, columns);
+    }
+    let database = src.database_id.to_string();
+    calc::plan(&calc::CalcInput {
+        tab,
+        from_clause: &from,
+        columns,
+        database: &database,
+        lookups,
+        engine: src.engine,
+        now: calc::now_context(now),
+        max_calc_columns,
+    })
+}
+
+async fn open_or_refresh(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    tab_key: &str,
+    action: &str,
+    max_calc_columns: usize,
+) -> SheetsResult<OpenTabResponse> {
+    let wb = readable_workbook(st, ctx, id).await?;
+    let tab = find_tab(&wb.doc, tab_key)?;
+    if tab.kind == TabKind::Sheet {
+        return crate::routes_cells::open_sheet(st, ctx, &wb, tab, action).await;
+    }
+    let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(tab)?)
+        .await
+        .map_err(source_error)?;
+    let mut pins = BTreeMap::new();
+    if let Some((key, snap)) = current_snapshot(st, ctx, &src).await? {
+        pins.insert(key, snap);
+    }
+    let columns = describe(st, ctx, &src, &pins).await?;
+    let now = chrono::Utc::now();
+    let pinned = !pins.is_empty();
+    let open_pins = pins.clone();
+    // The session also pins every lookup table at this open: its pages read them there.
+    if pinned {
+        for (key, snap) in lookup_snapshots(st, ctx, &wb.doc, tab).await {
+            pins.entry(key).or_insert(snap);
+        }
+    }
+    let session_pins = pins.clone();
+    let session = pinned.then(|| {
+        st.signer.encode(
+            &SessionClaims::new(
+                wb.id,
+                tab.key.clone(),
+                ctx.principal.user_id.0,
+                wb.version,
+                pins,
+                now,
+            )
+            .for_tab(tab),
+        )
+    });
+    audit::emit(
+        &st.audit,
+        ctx,
+        action,
+        wb.id,
+        wb.version,
+        json!({ "tab": tab.key, "pinned": pinned }),
+    );
+    let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+    let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
+    let lookup_pins = if pinned {
+        LookupPins::Session(&session_pins)
+    } else {
+        LookupPins::Live
+    };
+    let lookups = calc_lookups(st, ctx, &wb.doc, tab, true, lookup_pins).await;
+    let plan = calc_plan(
+        tab,
+        &src,
+        &open_pins,
+        &columns,
+        &lookups,
+        now,
+        max_calc_columns,
+    );
+    Ok(OpenTabResponse {
+        kind: TabKind::Data,
+        session,
+        columns: plan.open_columns(tab, &masked, &lookups),
+        data_as_of: now,
+        pinned,
+        sheet: None,
+    })
+}

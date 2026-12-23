@@ -3992,6 +3992,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             )),
             egret_sheets::cancel::CancelPolicy::default(),
         ),
+        // Sheet-tab model cache (per viewer, byte-capped by `sheets.model_cache_mb`) and the
+        // default cell limits (the workspace's `sheets.*` settings override them per request).
+        sheets: egret_sheets::sheet::SheetService::with_cache_bytes(
+            config.sheets.model_cache_bytes(),
+        ),
     });
 
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.

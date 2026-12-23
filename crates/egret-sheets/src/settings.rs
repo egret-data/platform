@@ -9,7 +9,8 @@
 //!   through a second, sheets-only admin route;
 //! - the **limits** live in the existing `workspaces.settings` jsonb column
 //!   (migration `0003`), under the key `sheets`
-//!   (`{"max_tabs":…,"window_max_rows":…,"copy_max_cells":…}`). The column had
+//!   (`{"max_tabs":…,"window_max_rows":…,"copy_max_cells":…,"max_cells":…,
+//!   "max_calc_columns":…,"max_sheet_rows":…,"paste_from_data":"allow"|"block"}`). The column had
 //!   no reader or writer before this, so no second table is needed: an absent
 //!   key is the code-defined default in [`SETTINGS`], and only [`set`] writes
 //!   it, so every stored value has passed [`validate`]. [`set`] merges into the
@@ -45,42 +46,117 @@ pub const FEATURE: &str = "sheets";
 /// The error code on the 503 (`spec §6`).
 pub const NOT_ENABLED: &str = "sheets_not_enabled";
 
+/// The value type of one workspace setting.
+#[derive(Debug, Clone, Copy)]
+pub enum SettingKind {
+    /// An integer in `min..=max`.
+    Int { default: i64, min: i64, max: i64 },
+    /// One of `choices` (a JSON string).
+    Choice {
+        default: &'static str,
+        choices: &'static [&'static str],
+    },
+}
+
 /// One typed workspace setting.
 #[derive(Debug, Clone, Copy)]
 pub struct SettingSpec {
     pub key: &'static str,
     pub label: &'static str,
     pub description: &'static str,
-    pub default: i64,
-    pub min: i64,
-    pub max: i64,
+    pub kind: SettingKind,
 }
 
+impl SettingSpec {
+    /// The integer default (`None` for a choice).
+    pub fn int_default(&self) -> Option<i64> {
+        match self.kind {
+            SettingKind::Int { default, .. } => Some(default),
+            SettingKind::Choice { .. } => None,
+        }
+    }
+}
+
+/// `sheets.paste_from_data` values (S2 spec §7.4, decision O2).
+pub const PASTE_ALLOW: &str = "allow";
+pub const PASTE_BLOCK: &str = "block";
+
 /// Every workspace setting this build knows, in the order the docs list them.
+///
+/// The S2 limits (`max_cells`, `max_calc_columns`, `max_sheet_rows`) can only tighten the
+/// spec values: their upper bound is the default, which is also the server's hard ceiling.
 pub const SETTINGS: &[SettingSpec] = &[
     SettingSpec {
         key: "max_tabs",
         label: "Maximum data tabs per workbook",
         description: "Upper bound on the tabs a workbook document may hold.",
-        default: 20,
-        min: 1,
-        max: 20,
+        kind: SettingKind::Int {
+            default: 20,
+            min: 1,
+            max: 20,
+        },
     },
     SettingSpec {
         key: "window_max_rows",
         label: "Maximum rows per window request",
         description: "Upper bound on `limit` in a window request (the API maximum is 500).",
-        default: 500,
-        min: 1,
-        max: 500,
+        kind: SettingKind::Int {
+            default: 500,
+            min: 1,
+            max: 500,
+        },
     },
     SettingSpec {
         key: "copy_max_cells",
         label: "Maximum cells in one copy",
         description: "Clipboard budget for one copy in the grid.",
-        default: 100_000,
-        min: 1,
-        max: 1_000_000,
+        kind: SettingKind::Int {
+            default: 100_000,
+            min: 1,
+            max: 1_000_000,
+        },
+    },
+    SettingSpec {
+        key: "max_cells",
+        label: "Maximum filled cells per workbook",
+        description: "Filled cells a workbook may hold across its sheet tabs.",
+        kind: SettingKind::Int {
+            default: crate::sheet::MAX_FILLED_CELLS as i64,
+            min: 1,
+            max: crate::sheet::MAX_FILLED_CELLS as i64,
+        },
+    },
+    SettingSpec {
+        key: "max_calc_columns",
+        label: "Maximum calculated columns per data tab",
+        description: "Calculated columns one data tab may hold.",
+        kind: SettingKind::Int {
+            default: 50,
+            min: 1,
+            max: 50,
+        },
+    },
+    SettingSpec {
+        key: "max_sheet_rows",
+        label: "Maximum rows per sheet tab",
+        description: "Rows a sheet tab may use; a cell below the limit is refused.",
+        kind: SettingKind::Int {
+            default: crate::sheet::content::MAX_ROWS as i64,
+            min: 1,
+            max: crate::sheet::content::MAX_ROWS as i64,
+        },
+    },
+    SettingSpec {
+        key: "paste_from_data",
+        label: "Paste data-tab values into sheet tabs",
+        description:
+            "`allow` (audited as `sheet.paste`) or `block` (refused with `paste_blocked`). \
+             Advisory: it applies to pastes the client declares as coming from a data tab \
+             (`from_data_tab`); the server does not detect the source of pasted values.",
+        kind: SettingKind::Choice {
+            default: PASTE_ALLOW,
+            choices: &[PASTE_ALLOW, PASTE_BLOCK],
+        },
     },
 ];
 
@@ -94,25 +170,61 @@ pub fn spec(key: &str) -> Option<&'static SettingSpec> {
     SETTINGS.iter().find(|s| s.key == key)
 }
 
-/// Check one value against its spec and return the canonical integer.
+fn int_default(key: &str) -> i64 {
+    spec(key).and_then(SettingSpec::int_default).unwrap_or(0)
+}
+
+/// Check one value against its spec and return the canonical JSON value
+/// (an integer, or the choice string).
 ///
 /// The error's `field` is the key (`max_tabs`), which is what a 400 reports.
-pub fn validate(key: &str, value: &Value) -> std::result::Result<i64, ValidationError> {
+pub fn validate(key: &str, value: &Value) -> std::result::Result<Value, ValidationError> {
     let spec = spec(key)
         .ok_or_else(|| ValidationError::new(key, format!("unknown sheets setting `{key}`")))?;
-    let n = value
-        .as_i64()
-        .ok_or_else(|| ValidationError::new(key, format!("{key} must be an integer")))?;
-    if n < spec.min || n > spec.max {
-        return Err(ValidationError::new(
-            key,
-            format!(
-                "{key} must be between {} and {} (got {n})",
-                spec.min, spec.max
-            ),
-        ));
+    match spec.kind {
+        SettingKind::Int { min, max, .. } => {
+            let n = value
+                .as_i64()
+                .ok_or_else(|| ValidationError::new(key, format!("{key} must be an integer")))?;
+            if n < min || n > max {
+                return Err(ValidationError::new(
+                    key,
+                    format!("{key} must be between {min} and {max} (got {n})"),
+                ));
+            }
+            Ok(Value::from(n))
+        }
+        SettingKind::Choice { choices, .. } => match value.as_str() {
+            Some(v) if choices.contains(&v) => Ok(Value::from(v)),
+            _ => Err(ValidationError::new(
+                key,
+                format!("{key} must be one of {}", choices.join(", ")),
+            )),
+        },
     }
-    Ok(n)
+}
+
+/// `sheets.paste_from_data`.
+///
+/// A client-declared, advisory control: it acts on `set_range` ops that carry `from_data_tab`,
+/// which only the client sets. A paste without it is written as an ordinary edit, unblocked and
+/// without a `sheet.paste` event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasteFromData {
+    /// Paste is written and audited as `sheet.paste` (the default, decision O2).
+    #[default]
+    Allow,
+    /// Paste is refused with `403 paste_blocked`.
+    Block,
+}
+
+impl PasteFromData {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => PASTE_ALLOW,
+            Self::Block => PASTE_BLOCK,
+        }
+    }
 }
 
 /// The effective sheets settings for one workspace.
@@ -121,14 +233,25 @@ pub struct SheetsSettings {
     pub max_tabs: usize,
     pub window_max_rows: u32,
     pub copy_max_cells: u32,
+    /// Filled cells per workbook across its sheet tabs.
+    pub max_cells: u64,
+    /// Calculated columns per data tab.
+    pub max_calc_columns: usize,
+    /// Rows a sheet tab may use (row indexes `0..max_sheet_rows`).
+    pub max_sheet_rows: u32,
+    pub paste_from_data: PasteFromData,
 }
 
 impl Default for SheetsSettings {
     fn default() -> Self {
         Self {
-            max_tabs: spec("max_tabs").map_or(20, |s| s.default as usize),
-            window_max_rows: spec("window_max_rows").map_or(500, |s| s.default as u32),
-            copy_max_cells: spec("copy_max_cells").map_or(100_000, |s| s.default as u32),
+            max_tabs: int_default("max_tabs") as usize,
+            window_max_rows: int_default("window_max_rows") as u32,
+            copy_max_cells: int_default("copy_max_cells") as u32,
+            max_cells: int_default("max_cells") as u64,
+            max_calc_columns: int_default("max_calc_columns") as usize,
+            max_sheet_rows: int_default("max_sheet_rows") as u32,
+            paste_from_data: PasteFromData::default(),
         }
     }
 }
@@ -144,13 +267,24 @@ impl SheetsSettings {
             return out;
         };
         for (key, value) in map {
-            let Ok(n) = validate(key, value) else {
+            let Ok(v) = validate(key, value) else {
                 continue;
             };
+            let n = v.as_i64().unwrap_or(0);
             match key.as_str() {
                 "max_tabs" => out.max_tabs = n as usize,
                 "window_max_rows" => out.window_max_rows = n as u32,
                 "copy_max_cells" => out.copy_max_cells = n as u32,
+                "max_cells" => out.max_cells = n as u64,
+                "max_calc_columns" => out.max_calc_columns = n as usize,
+                "max_sheet_rows" => out.max_sheet_rows = n as u32,
+                "paste_from_data" => {
+                    out.paste_from_data = if v.as_str() == Some(PASTE_BLOCK) {
+                        PasteFromData::Block
+                    } else {
+                        PasteFromData::Allow
+                    }
+                }
                 _ => {}
             }
         }
@@ -161,8 +295,14 @@ impl SheetsSettings {
     pub fn doc_limits(&self) -> doc::Limits {
         doc::Limits {
             max_tabs: self.max_tabs,
+            max_calc_columns: self.max_calc_columns,
             ..doc::Limits::default()
         }
+    }
+
+    /// True when a paste from a data tab is allowed.
+    pub fn paste_allowed(&self) -> bool {
+        self.paste_from_data == PasteFromData::Allow
     }
 }
 
@@ -177,7 +317,7 @@ pub async fn load(db: &Db, ws: WorkspaceId) -> Result<SheetsSettings> {
     Ok(SheetsSettings::from_stored(stored.flatten().as_ref()))
 }
 
-/// Merge `updates` (`key` → integer) into `workspaces.settings.sheets`.
+/// Merge `updates` (`key` → value) into `workspaces.settings.sheets`.
 ///
 /// Every key and value is validated before the write, so a batch with a typo
 /// or an out-of-range number changes nothing; the merge is one `UPDATE`, so
@@ -191,8 +331,8 @@ pub async fn set(
 ) -> std::result::Result<SheetsSettings, SetError> {
     let mut patch = serde_json::Map::new();
     for (key, value) in updates {
-        let n = validate(key, value).map_err(SetError::Invalid)?;
-        patch.insert(key.clone(), Value::from(n));
+        let v = validate(key, value).map_err(SetError::Invalid)?;
+        patch.insert(key.clone(), v);
     }
     let stored: Option<Value> = sqlx::query_scalar(
         "UPDATE workspaces \
@@ -258,7 +398,13 @@ mod tests {
         assert_eq!(s.max_tabs, 20);
         assert_eq!(s.window_max_rows, 500);
         assert_eq!(s.copy_max_cells, 100_000);
+        assert_eq!(s.max_cells, 200_000);
+        assert_eq!(s.max_calc_columns, 50);
+        assert_eq!(s.max_sheet_rows, 100_000);
+        assert_eq!(s.paste_from_data, PasteFromData::Allow);
+        assert!(s.paste_allowed());
         assert_eq!(s.doc_limits().max_tabs, 20);
+        assert_eq!(s.doc_limits().max_calc_columns, 50);
         assert_eq!(s.doc_limits().max_doc_bytes, doc::MAX_DOC_BYTES);
     }
 
@@ -270,6 +416,14 @@ mod tests {
             ("window_max_rows", json!(1)),
             ("window_max_rows", json!(500)),
             ("copy_max_cells", json!(1_000_000)),
+            ("max_cells", json!(1)),
+            ("max_cells", json!(200_000)),
+            ("max_calc_columns", json!(1)),
+            ("max_calc_columns", json!(50)),
+            ("max_sheet_rows", json!(1)),
+            ("max_sheet_rows", json!(100_000)),
+            ("paste_from_data", json!("allow")),
+            ("paste_from_data", json!("block")),
         ] {
             assert!(validate(key, &value).is_ok(), "{key}={value}");
         }
@@ -279,6 +433,15 @@ mod tests {
             ("copy_max_cells", json!(1_000_001)),
             ("copy_max_cells", json!(1.5)),
             ("copy_max_cells", json!("100")),
+            ("max_cells", json!(0)),
+            ("max_cells", json!(200_001)),
+            ("max_calc_columns", json!(0)),
+            ("max_calc_columns", json!(51)),
+            ("max_sheet_rows", json!(0)),
+            ("max_sheet_rows", json!(100_001)),
+            ("paste_from_data", json!("Allow")),
+            ("paste_from_data", json!(true)),
+            ("paste_from_data", json!(1)),
         ] {
             let err = validate(key, &value).expect_err("out of range");
             assert_eq!(err.field, key, "{key}={value}");
@@ -302,6 +465,20 @@ mod tests {
             SheetsSettings::from_stored(Some(&json!({ "max_tabs": 1_000 }))).max_tabs,
             20,
             "an unvalidatable value cannot widen a limit"
+        );
+        let s = SheetsSettings::from_stored(Some(&json!({
+            "max_cells": 10, "max_calc_columns": 2, "max_sheet_rows": 5, "paste_from_data": "block"
+        })));
+        assert_eq!(
+            (s.max_cells, s.max_calc_columns, s.max_sheet_rows),
+            (10, 2, 5)
+        );
+        assert_eq!(s.paste_from_data, PasteFromData::Block);
+        assert_eq!(
+            SheetsSettings::from_stored(Some(&json!({ "paste_from_data": "maybe" })))
+                .paste_from_data,
+            PasteFromData::Allow,
+            "an unknown choice falls back to the default"
         );
         assert_eq!(SheetsSettings::from_stored(None), SheetsSettings::default());
         assert_eq!(

@@ -142,6 +142,8 @@ pub enum WorkspaceAccess {
 ///   list actions, the Chart editor and the Dataset detail controls. `chart:manage` (0014) and
 ///   `dataset:manage` (0012) are held by `ws_editor` and `ws_admin`, not `ws_viewer`.
 /// - `workflow:manage`: Workspace settings → Workflow engine (editor and admin, migration 0132).
+/// - `sheet:read`, `sheet:write`, `sheet:manage`: Egret Sheets (migration 0303; viewer reads, editor also writes,
+///   admin also manages shares). The Sheets UI turns editing off without `sheet:write`.
 ///
 /// Literal strings, as `egret-bi`'s `kind_perms` does, to keep this crate free
 /// of a dependency on each module. `/api/me/workspaces` reports which of these
@@ -183,6 +185,9 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "query:run",
     "chart:manage",
     "dataset:manage",
+    "sheet:read",
+    "sheet:write",
+    "sheet:manage",
 ];
 
 impl From<crate::model::Workspace> for WorkspaceDto {
