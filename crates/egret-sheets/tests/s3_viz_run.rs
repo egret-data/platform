@@ -1140,3 +1140,37 @@ async fn engine_text_never_reaches_the_body() {
         "{text}"
     );
 }
+
+// ── values ──────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_negative_zero_from_the_engine_is_answered_as_zero() {
+    // Trino groups -0.0 with 0.0 (one group, as in Explore) but labels the group with the first
+    // value it met, so with a second dimension one row can say -0.0 and the next 0.0. A grid
+    // keyed on the label would show two columns; the run answers both as 0.
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.answer_for(
+        f.a,
+        Answer::Rows(table(
+            vec![
+                col("name", "varchar"),
+                col("score", "double"),
+                col("avg:score", "double"),
+            ],
+            vec![
+                vec![json!("a"), json!(0.0), json!(-0.0)],
+                vec![json!("b"), json!(-0.0), json!(-1.5)],
+            ],
+        )),
+    );
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // `json!(-0.0) == json!(0.0)`, so compare the text the client receives.
+    assert_eq!(
+        v["rows"].to_string(),
+        r#"[["a",0.0,0.0],["b",0.0,-1.5]]"#,
+        "{v}"
+    );
+}

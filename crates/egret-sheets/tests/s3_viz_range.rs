@@ -8,7 +8,7 @@ use egret_sheets::dto::{CellRange, ColumnType, RangeSource, VizWarningCode};
 use egret_sheets::sheet::content::{Grid, GridCell, StyleAttrs};
 use egret_sheets::sheet::model::SheetModel;
 use egret_sheets::viz::range::{
-    aggregate, check_range, column_letters, range_table, RangeAnswer, RangeTable,
+    aggregate, check_range, column_letters, range_table, table_from_cells, RangeAnswer, RangeTable,
 };
 use egret_sheets::viz::{Labels, SheetViz, VizError, VizOrderBy, VizParams, VizSource, VizSpec};
 use serde_json::{json, Value};
@@ -1091,4 +1091,55 @@ mod route {
             .unwrap();
         assert_eq!(n, 1);
     }
+}
+
+#[test]
+fn a_negative_zero_groups_and_counts_with_zero() {
+    // A typed `-0`, a `-0.0` and formulas that compute a negative zero are all the number 0:
+    // one group and one distinct value, as the engine's GROUP BY treats them in Explore.
+    let cells = vec![
+        (0, 0, "Score"),
+        (0, 1, "Amount"),
+        (1, 0, "0"),
+        (1, 1, "1"),
+        (2, 0, "-0"),
+        (2, 1, "2"),
+        (3, 0, "-0.0"),
+        (3, 1, "3"),
+        (4, 0, "=-1*0"),
+        (4, 1, "4"),
+        (5, 0, "=0/-5"),
+        (5, 1, "5"),
+    ];
+    let t = table(&cells, &src(0, 0, 5, 1, true));
+    let a = agg(&t, &chart(&["Score"], &["sum:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(0), json!(15)]]);
+    let a = agg(&t, &chart(&[], &["count_distinct:Score"]));
+    assert_eq!(a.rows, vec![vec![json!(1)]]);
+}
+
+#[test]
+fn cells_read_as_negative_zero_still_group_and_count_with_zero() {
+    // `table_from_cells` takes cells as listed, not only as the model writes them (which already
+    // spells a negative zero `0`): a `-0` there is the number 0 too.
+    let cell = |r: u32, c: u32, v: Value| -> egret_sheets::dto::SheetCell {
+        serde_json::from_value(json!({ "r": r, "c": c, "i": null, "v": v, "f": null, "s": 0 }))
+            .unwrap()
+    };
+    let n = |v: &str| json!({ "t": "n", "v": v });
+    let cells = vec![
+        cell(0, 0, json!({ "t": "s", "v": "Score" })),
+        cell(0, 1, json!({ "t": "s", "v": "Amount" })),
+        cell(1, 0, n("0")),
+        cell(1, 1, n("1")),
+        cell(2, 0, n("-0")),
+        cell(2, 1, n("2")),
+        cell(3, 0, n("-0.000")),
+        cell(3, 1, n("3")),
+    ];
+    let t = table_from_cells(&cells, &src(0, 0, 3, 1, true));
+    let a = agg(&t, &chart(&["Score"], &["sum:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(0), json!(6)]]);
+    let a = agg(&t, &chart(&[], &["count_distinct:Score"]));
+    assert_eq!(a.rows, vec![vec![json!(1)]]);
 }

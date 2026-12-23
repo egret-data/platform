@@ -86,7 +86,8 @@ fn value_of(cell: &Cell) -> RangeValue {
             .parse::<f64>()
             .ok()
             .filter(|n| n.is_finite())
-            .map(RangeValue::Num)
+            // `-0` is 0: one group and one distinct value, as the engine has it in Explore.
+            .map(|n| RangeValue::Num(if n == 0.0 { 0.0 } else { n }))
             .unwrap_or_else(|| RangeValue::Text(v.clone())),
         Cell::S { v } if v.is_empty() => RangeValue::Blank,
         Cell::S { v } | Cell::D { v } | Cell::Ts { v } => RangeValue::Text(v.clone()),
