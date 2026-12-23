@@ -139,7 +139,7 @@ impl VizService {
 }
 
 /// The viz the engine answers and the data tab it reads (spec §6.2): a chart on a pivot is the
-/// chart's own spec with the pivot's filters and temporal units, over the pivot's source tab.
+/// chart's own spec with the pivot's filters and the temporal units of the fields it shows, over the pivot's source tab.
 /// `viz` is the saved viz or the draft. A sheet-range source is B5's.
 pub(crate) fn effective_viz(
     doc: &WorkbookDoc,
@@ -171,7 +171,19 @@ pub(crate) fn effective_viz(
         let mut eff = viz.clone();
         eff.source = p.source.clone();
         eff.filters = p.filters.clone();
-        for (k, u) in &p.params.spec.temporal_units {
+        // Only the fields the chart shows: a unit on a field it does not select is refused by the
+        // plan (spec §5: a chart's fields are a subset of the pivot's).
+        let shown = |k: &String| {
+            let sp = &viz.params.spec;
+            sp.dimensions.contains(k) || sp.columns.contains(k)
+        };
+        for (k, u) in p
+            .params
+            .spec
+            .temporal_units
+            .iter()
+            .filter(|(k, _)| shown(k))
+        {
             eff.params
                 .spec
                 .temporal_units

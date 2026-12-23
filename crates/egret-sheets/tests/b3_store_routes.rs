@@ -369,6 +369,30 @@ async fn put_requires_if_match_and_rejects_a_stale_version() {
 }
 
 #[tokio::test]
+async fn a_weak_if_match_from_a_gzipping_proxy_is_read_as_the_revision() {
+    // nginx gzip turns `ETag: "1"` into `W/"1"`, and the browser sends that back verbatim.
+    let f = fixture().await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let mut doc_b = minimal_doc();
+    doc_b["tabs"][0]["name"] = json!("Orders B");
+
+    let (status, _, body) =
+        put_workbook(&f, &f.owner_tok, id, Some("W/\"1\""), None, doc_b.clone()).await;
+    assert_eq!(status, StatusCode::OK, "weak current tag: {body}");
+    assert_eq!(body["version"], 2);
+    // A weak tag of an old revision is stale like a strong one.
+    let (status, _, body) =
+        put_workbook(&f, &f.owner_tok, id, Some("W/\"1\""), None, minimal_doc()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "weak stale tag: {body}");
+    assert_eq!(body["code"], "version_conflict", "{body}");
+    // Garbage after the prefix is still a bad header, not revision 0.
+    let (status, _, body) =
+        put_workbook(&f, &f.owner_tok, id, Some("W/\"x\""), None, minimal_doc()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
 async fn doc_validation_rejects_limits_and_names_the_field() {
     let f = fixture().await;
 

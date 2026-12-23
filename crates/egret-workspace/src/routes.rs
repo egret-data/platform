@@ -144,6 +144,8 @@ pub enum WorkspaceAccess {
 /// - `workflow:manage`: Workspace settings → Workflow engine (editor and admin, migration 0132).
 /// - `sheet:read`, `sheet:write`, `sheet:manage`: Egret Sheets (migration 0303; viewer reads, editor also writes,
 ///   admin also manages shares). The Sheets UI turns editing off without `sheet:write`.
+/// - `dashboard:read`, `dashboard:manage`: dashboards (migration 0015; editor and admin). "Save to
+///   dashboard" in Sheets and the Dashboards nav entry read them.
 ///
 /// Literal strings, as `egret-bi`'s `kind_perms` does, to keep this crate free
 /// of a dependency on each module. `/api/me/workspaces` reports which of these
@@ -188,6 +190,8 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "sheet:read",
     "sheet:write",
     "sheet:manage",
+    "dashboard:read",
+    "dashboard:manage",
 ];
 
 impl From<crate::model::Workspace> for WorkspaceDto {

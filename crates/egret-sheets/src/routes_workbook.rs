@@ -499,6 +499,9 @@ pub(crate) fn if_match(headers: &HeaderMap) -> SheetsResult<i64> {
         )))
     };
     let s = raw.to_str().map_err(|_| bad())?.trim();
+    // A gzipping proxy (nginx) weakens our `"n"` to `W/"n"` and the browser echoes it back. The
+    // tag is the revision number, so the weak comparison is the same comparison.
+    let s = s.strip_prefix("W/").unwrap_or(s);
     let s = s
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
@@ -2517,4 +2520,26 @@ async fn open_data(
         sheet: None,
         viz_source: None,
     })
+}
+
+#[cfg(test)]
+mod if_match_tests {
+    use super::*;
+
+    fn parse(v: &str) -> SheetsResult<i64> {
+        let mut h = HeaderMap::new();
+        h.insert("if-match", HeaderValue::from_str(v).unwrap());
+        if_match(&h)
+    }
+
+    #[test]
+    fn reads_a_strong_a_bare_and_a_weak_revision_tag() {
+        assert_eq!(parse("\"7\"").ok(), Some(7));
+        assert_eq!(parse("7").ok(), Some(7));
+        assert_eq!(parse("W/\"7\"").ok(), Some(7));
+        assert_eq!(parse(" W/\"7\" ").ok(), Some(7));
+        assert!(parse("W/\"x\"").is_err());
+        assert!(parse("W/").is_err());
+        assert!(parse("*").is_err());
+    }
 }
