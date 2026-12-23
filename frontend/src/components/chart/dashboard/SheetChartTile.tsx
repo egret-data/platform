@@ -11,6 +11,7 @@ import { ChartExportMenu } from "@/components/chart/ChartExportMenu";
 import { ChartRenderer } from "@/components/chart/ChartRenderer";
 import { shellSettings } from "@/components/chart/viz/renderConfig";
 import type { AnyChartParams, VizType } from "@/api/charts";
+import { withMetricTitles } from "@/components/sheets/viz/fields";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { Button } from "@/components/ui/button";
 import {
@@ -59,6 +60,7 @@ export function SheetChartTile({ ws, dashboardId, card, refreshNonce, blocked, e
   const columns = q.data?.columns ?? [];
   const rows = (q.data?.rows ?? []) as unknown[][];
   const params = (info?.params ?? {}) as unknown as AnyChartParams;
+  const titledParams = withMetricTitles(params, columns);
   const canExport = !editing && !!info && columns.length > 0;
 
   let body: React.ReactNode;
@@ -94,7 +96,7 @@ export function SheetChartTile({ ws, dashboardId, card, refreshNonce, blocked, e
   } else {
     body = (
       <ChartErrorBoundary resetKey={`${card.id}:${info.viz_type}:${columns.length}:${rows.length}`}>
-        <ChartRenderer vizType={info.viz_type as VizType} params={params} columns={columns} rows={rows} gridCols={card.size_x} />
+        <ChartRenderer vizType={info.viz_type as VizType} params={titledParams} columns={columns} rows={rows} gridCols={card.size_x} />
       </ChartErrorBoundary>
     );
   }

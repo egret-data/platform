@@ -1,4 +1,6 @@
 import type { DatasetColumn, DatasetMetric } from "@/api/datasets";
+import type { AnyChartParams } from "@/api/charts";
+import { shellSettings, withShellColumnSettings } from "@/components/chart/viz/renderConfig";
 import type { ColumnType, SheetColumnMeta, SheetTab } from "@/api/generated/model";
 
 /** Aggregates a Values zone can use (spec §4.1); the wire names of `agg` in `agg:column_id`. */
@@ -84,4 +86,39 @@ export function vizFields(
   });
   addMetric(COUNT_ROWS, "Count of rows", { data_type: "bigint", type_generic: "numeric" });
   return { columns: outColumns, metrics: outMetrics };
+}
+
+/** "Sum of amount" for `sum:amount`, "Count of rows" for `count:*`; undefined for a name that is not `agg:id`. */
+function derivedMetricTitle(name: string): string | undefined {
+  const at = name.indexOf(":");
+  if (at < 0) return undefined;
+  const agg = name.slice(0, at);
+  const id = name.slice(at + 1);
+  if (!Object.hasOwn(AGGREGATE_LABEL, agg) || id === "") return undefined;
+  return id === "*" ? "Count of rows" : `${AGGREGATE_LABEL[agg as VizAggregate]} of ${id}`;
+}
+
+/**
+ * The chart params with every `agg:id` result column titled by what it measures, so the axis and legend read
+ * "Sum of Revenue" and not `sum:revenue`. `metrics` (the picker's own labels, from `vizFields`) win when known; a
+ * tile that only has the result's column names derives the wording from the name. A title the author set on the
+ * chart stays; params are returned as they are when nothing needs a title.
+ */
+export function withMetricTitles(
+  params: AnyChartParams,
+  resultColumns: readonly { name: string }[],
+  metrics: readonly DatasetMetric[] = [],
+): AnyChartParams {
+  const known = new Map(metrics.map((m) => [m.metric_name, m.verbose_name ?? ""]));
+  const own = shellSettings(params).columnSettings;
+  const next = { ...own };
+  let changed = false;
+  for (const { name } of resultColumns) {
+    if (own[name]?.column_title) continue;
+    const title = known.get(name) || derivedMetricTitle(name);
+    if (title === undefined) continue;
+    next[name] = { ...own[name], column_title: title };
+    changed = true;
+  }
+  return changed ? withShellColumnSettings(params, next) : params;
 }

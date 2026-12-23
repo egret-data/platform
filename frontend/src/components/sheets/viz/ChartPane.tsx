@@ -17,6 +17,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { useSourceSession } from "./linking";
 import { SaveToDashboard } from "./SaveToDashboard";
 import { SourcePicker } from "./SourcePicker";
+import { withMetricTitles } from "./fields";
 import { useSheetViz } from "./useSheetViz";
 import {
   SHEET_CHART_TYPES, VIZ_ROW_LIMIT, chartEditorFields, emptyVizParams, isSheetChartType, missingFieldText, rangeColumns,
@@ -157,6 +158,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
   const problem = run.error;
   const missing = problem?.code === "viz_field_missing" && problem.fields.length > 0 && resolved.ok ? problem : undefined;
   const result = run.data;
+  const titledParams = useMemo(() => withMetricTitles(params, result?.columns ?? [], fields.metrics), [params, result, fields.metrics]);
   const metricTypes = useMemo(
     () => Object.fromEntries((result?.columns ?? []).map(c => [c.name, c.type])),
     [result],
@@ -225,7 +227,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
             >
               <PreviewPane
                 viz={vizType as VizType}
-                params={params}
+                params={titledParams}
                 columns={result?.columns ?? []}
                 rows={(result?.rows ?? []) as unknown[][]}
                 metricTypes={metricTypes}
