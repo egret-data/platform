@@ -8,7 +8,9 @@ use uuid::Uuid;
 
 use egret_core::{ColumnMeta, Error, TabularResult, UserId};
 
-use crate::execution::connector::{build_connector, ConnSpec};
+use futures_util::StreamExt;
+
+use crate::execution::connector::{build_connector, execute_trino_stream, ConnSpec};
 use crate::execution::delegation_for;
 use crate::execution::model::Limits;
 use crate::execution::{EngineApiError, EngineError, EngineState};
@@ -212,6 +214,30 @@ pub(crate) fn viz_execute_error(e: EngineError) -> Error {
     }
 }
 
+/// [`execute_error`] for a page that failed **mid-stream** (S4 B7): the reader is an
+/// export's viewer, who did not write the SQL, so the engine's words never reach the
+/// user message. They go to the log; the caller gets a redacted `Internal`. A policy
+/// denial stays `Forbidden`; a timeout or unreachable engine stays typed.
+pub(crate) fn stream_page_error(e: EngineError) -> Error {
+    match e {
+        EngineError::EngineCode { code, message } if code == TRINO_PERMISSION_DENIED => {
+            policy_denial(&message)
+        }
+        EngineError::EngineCode { code, message } => {
+            tracing::warn!(engine_code = %code, engine_message = %message, "export stream page failed");
+            Error::Internal(anyhow::anyhow!("query port: a result page failed ({code})"))
+        }
+        EngineError::BadRequest(message)
+        | EngineError::Engine(message)
+        | EngineError::Limit(message)
+        | EngineError::NotFound(message) => {
+            tracing::warn!(engine_message = %message, "export stream page failed");
+            Error::Internal(anyhow::anyhow!("query port: a result page failed"))
+        }
+        other => execute_error(other),
+    }
+}
+
 /// Collapse the route-shaped error the shared delegation path returns back to a
 /// core `Error`. The `Auth` arm already carries the exact core error the route
 /// would have rendered (notably `Forbidden` for a non-OIDC caller on a delegated
@@ -390,6 +416,42 @@ impl egret_query_api::QueryExecPort for EngineState {
         // The same prelude as every verb; only the error table differs.
         let spec = connect_as(self, ws, database_id, principal).await?;
         run_bounded_mapped(&spec, sql, params, limits, viz_execute_error).await
+    }
+
+    async fn execute_stream_as(
+        &self,
+        ws: Uuid,
+        database_id: Uuid,
+        principal: UserId,
+        sql: &str,
+        params: &[egret_query_api::Param],
+        limits: Limits,
+    ) -> Result<egret_query_api::port::StreamStart, Error> {
+        // The same prelude as every verb: workspace scope, then the caller's identity.
+        let spec = connect_as(self, ws, database_id, principal).await?;
+        if spec.engine != crate::Engine::Trino {
+            // No paged read: one bounded `execute`, capped like the trait default.
+            let cap = limits
+                .max_rows
+                .min(egret_query_api::port::STREAM_DEFAULT_MAX_ROWS);
+            let capped = Limits {
+                max_rows: cap,
+                ..limits
+            };
+            let result = run_bounded(&spec, sql, params, capped).await?;
+            return Ok(egret_query_api::port::stream_from_result(result, cap));
+        }
+        let fut = execute_trino_stream(&spec, sql, params, &limits);
+        let started = match tokio::time::timeout(limits.timeout, fut).await {
+            Ok(r) => r.map_err(execute_error)?,
+            Err(_) => return Err(execute_error(EngineError::Timeout)),
+        };
+        Ok(egret_query_api::port::StreamStart {
+            columns: started.columns,
+            rows: Box::pin(started.rows.map(|r| r.map_err(stream_page_error))),
+            query_id: started.query_id,
+            truncated: started.truncated,
+        })
     }
 
     async fn current_snapshot_as_service(

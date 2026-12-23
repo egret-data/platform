@@ -4027,6 +4027,7 @@ dependencies = [
  "egret-storage",
  "egret-test-db",
  "egret-workspace",
+ "futures-util",
  "hex",
  "http-body-util",
  "mysql_async",

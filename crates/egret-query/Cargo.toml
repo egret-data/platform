@@ -34,6 +34,8 @@ reqwest.workspace = true
 mysql_async.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+# S4 B7: `execution::connector::trino::stream` yields Trino pages as a `Stream`.
+futures-util.workspace = true
 async-trait.workspace = true
 hex.workspace = true
 # OpenAPI emit (E0·P4): `#[utoipa::path]` on the two routers' handlers +

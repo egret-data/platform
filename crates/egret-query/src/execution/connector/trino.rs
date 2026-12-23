@@ -28,6 +28,9 @@ use crate::execution::error::EngineError;
 use crate::execution::model::Limits;
 use egret_query_api::{quote_string, Engine, Param};
 
+/// Paged reads for Sheets exports (S4 B7).
+pub(crate) mod stream;
+
 /// Render a single [`Param`] as Trino SQL text suitable for one position in an
 /// `EXECUTE <name> USING <literal>, <literal>, …` list.
 ///
