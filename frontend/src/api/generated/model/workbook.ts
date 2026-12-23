@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { RefreshStatus } from './refreshStatus';
 import type { WorkbookDoc } from './workbookDoc';
 
 /**
@@ -22,4 +23,5 @@ export interface Workbook {
   /** @nullable */
   deleted_at?: string | null;
   doc: WorkbookDoc;
+  refresh_status: null | RefreshStatus;
 }

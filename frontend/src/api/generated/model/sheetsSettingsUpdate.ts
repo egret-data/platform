@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { PasteFromDataMode } from './pasteFromDataMode';
+import type { RefreshSchedulesMode } from './refreshSchedulesMode';
 
 /**
  * Partial update of the workspace limits; absent fields are unchanged.
@@ -55,4 +56,18 @@ export interface SheetsSettingsUpdate {
      * `from_data_tab`). Omit to keep; `null` is refused.
      */
   paste_from_data?: PasteFromDataMode;
+  /**
+     * Largest import file in MB (1–100). Omit to keep; `null` is refused.
+     * @minimum 1
+     * @maximum 100
+     */
+  import_max_mb?: number;
+  /**
+     * Rows one export may write (1–1,000,000). Omit to keep; `null` is refused.
+     * @minimum 1
+     * @maximum 1000000
+     */
+  export_max_rows?: number;
+  /** `allow` or `block` new refresh schedules. Omit to keep; `null` is refused. */
+  refresh_schedules?: RefreshSchedulesMode;
 }

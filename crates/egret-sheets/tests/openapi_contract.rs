@@ -1092,3 +1092,497 @@ fn committed_document_carries_the_s3_dashboard_contract() {
         );
     }
 }
+
+// ── S4 (spec 2026-12-23-r5-sheets-s4-design.md §7) ───────────────────────────
+
+/// S4 sheets paths with the schema names their request/response must reach.
+const S4_CONTRACT: &[(&str, &str, &[&str])] = &[
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}/refresh",
+        &[
+            "RefreshPolicy",
+            "RefreshSchedule",
+            "RefreshStatus",
+            "RefreshMode",
+        ],
+    ),
+    (
+        "put",
+        "/api/v1/ws/{ws}/sheets/{id}/refresh",
+        &["RefreshPolicyUpdate", "RefreshPolicy", "Cadence", "Weekday"],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/refresh/run",
+        &["RefreshStatus", "RefreshTabStatus"],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/export",
+        &[
+            "ExportRequest",
+            "ExportFormat",
+            "ExportScope",
+            "CellRange",
+            "ExportJob",
+            "ExportState",
+        ],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}/exports/{job}",
+        &["ExportJob"],
+    ),
+    ("delete", "/api/v1/ws/{ws}/sheets/{id}/exports/{job}", &[]),
+    ("get", "/api/v1/ws/{ws}/sheets/{id}/exports/{job}/file", &[]),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/imports",
+        &[
+            "ImportPreview",
+            "ImportColumn",
+            "ImportColumnType",
+            "ImportSheetInfo",
+            "ImportWarning",
+            "Cell",
+        ],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}/imports/{import}",
+        &["ImportPreview"],
+    ),
+    (
+        "delete",
+        "/api/v1/ws/{ws}/sheets/{id}/imports/{import}",
+        &[],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/imports/{import}/commit",
+        &[
+            "ImportCommit",
+            "ImportCommitColumn",
+            "ImportResult",
+            "SheetTab",
+        ],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/schedules",
+        &["SheetSchedules", "SheetSchedule", "RefreshSchedule"],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/open",
+        &[
+            "OpenTabResponse",
+            "StaleRef",
+            "StaleKind",
+            "TabWarning",
+            "RefreshMode",
+        ],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}",
+        &["Workbook", "RefreshStatus"],
+    ),
+];
+
+#[test]
+fn s4_routes_are_documented_with_their_schemas() {
+    let doc = doc();
+    let paths = doc["paths"].as_object().expect("paths object");
+    let schemas = doc["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas object");
+    let mut problems = Vec::new();
+    for (method, path, expected) in S4_CONTRACT {
+        let Some(op) = paths.get(*path).and_then(|item| item.get(*method)) else {
+            problems.push(format!("{method} {path}: missing from the document"));
+            continue;
+        };
+        let reached = referenced_schemas(op, schemas);
+        for name in *expected {
+            if !reached.contains(*name) {
+                problems.push(format!("{method} {path}: does not reference {name}"));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "S4 contract violations:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn every_s4_schema_exists() {
+    let doc = doc();
+    let schemas = doc["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas");
+    let missing: Vec<&str> = [
+        "RefreshMode",
+        "RefreshSchedule",
+        "Cadence",
+        "Weekday",
+        "RefreshPolicy",
+        "RefreshPolicyUpdate",
+        "RefreshStatus",
+        "RefreshTabStatus",
+        "StaleRef",
+        "StaleKind",
+        "TabWarning",
+        "ExportFormat",
+        "ExportScope",
+        "ExportRequest",
+        "ExportJob",
+        "ExportState",
+        "ImportColumnType",
+        "ImportColumn",
+        "ImportPreview",
+        "ImportSheetInfo",
+        "ImportWarning",
+        "ImportCommit",
+        "ImportCommitColumn",
+        "ImportResult",
+        "SheetSchedule",
+        "SheetSchedules",
+    ]
+    .into_iter()
+    .filter(|n| !schemas.contains_key(*n))
+    .collect();
+    assert!(missing.is_empty(), "missing S4 schemas: {missing:?}");
+}
+
+#[test]
+fn open_tab_response_and_workbook_carry_the_s4_fields_always() {
+    let doc = doc();
+    let open = schema(&doc, "OpenTabResponse");
+    let required = required_names(open);
+    for field in ["stale", "warnings", "refresh_mode", "point_at"] {
+        assert!(property_names(open).contains(&field.to_string()), "{open}");
+        // Always sent, so the generated TS type reads `field: …`, never `field?: …`.
+        assert!(
+            required.contains(&field.to_string()),
+            "{field} required: {open}"
+        );
+    }
+    let workbook = schema(&doc, "Workbook");
+    assert!(
+        property_names(workbook).contains(&"refresh_status".to_string()),
+        "{workbook}"
+    );
+    assert!(required_names(workbook).contains(&"refresh_status".to_string()));
+}
+
+#[test]
+fn s4_schemas_carry_exactly_the_spec_fields() {
+    let doc = doc();
+    for (name, fields) in [
+        (
+            "RefreshSchedule",
+            &["cadence", "hour", "minute", "timezone", "weekday"][..],
+        ),
+        (
+            "RefreshPolicy",
+            &[
+                "can_edit_schedule",
+                "enabled",
+                "mode",
+                "next_run_at",
+                "owner_id",
+                "point_at",
+                "schedule",
+                "status",
+            ],
+        ),
+        ("RefreshPolicyUpdate", &["enabled", "mode", "schedule"]),
+        ("RefreshStatus", &["at", "state", "tabs", "via"]),
+        ("RefreshTabStatus", &["code", "key", "message"]),
+        ("StaleRef", &["column", "index", "kind", "label", "tab"]),
+        ("TabWarning", &["code", "message"]),
+        (
+            "ExportRequest",
+            &["format", "scope", "selection", "session"],
+        ),
+        (
+            "ExportJob",
+            &[
+                "bytes",
+                "created_at",
+                "error",
+                "expires_at",
+                "file_name",
+                "format",
+                "id",
+                "rows_written",
+                "state",
+                "truncated",
+            ],
+        ),
+        (
+            "ImportColumn",
+            &["detected", "index", "mismatches", "name", "samples"],
+        ),
+        (
+            "ImportPreview",
+            &[
+                "bytes",
+                "cells",
+                "columns",
+                "date_order",
+                "decimal_sep",
+                "delimiter",
+                "encoding",
+                "expires_at",
+                "format",
+                "header",
+                "id",
+                "rows",
+                "sheet",
+                "sheets",
+                "total_rows",
+                "warnings",
+            ],
+        ),
+        ("ImportSheetInfo", &["cols", "hidden", "name", "rows"]),
+        ("ImportWarning", &["code", "column", "count", "message"]),
+        (
+            "ImportCommit",
+            &[
+                "columns",
+                "date_order",
+                "decimal_sep",
+                "header",
+                "sheet",
+                "tab_name",
+            ],
+        ),
+        ("ImportCommitColumn", &["index", "name", "type"]),
+        (
+            "ImportResult",
+            &["cells", "cols", "rows", "tab", "warnings"],
+        ),
+        (
+            "SheetSchedule",
+            &[
+                "enabled",
+                "next_run_at",
+                "owner_id",
+                "owner_name",
+                "schedule",
+                "status",
+                "workbook_id",
+                "workbook_name",
+            ],
+        ),
+        ("SheetSchedules", &["items"]),
+    ] {
+        assert_eq!(property_names(schema(&doc, name)), fields, "{name}");
+    }
+    // Nullable but always sent: the TS type is `x: T | null`, not `x?: T`.
+    for (name, fields) in [
+        ("StaleRef", &["column", "index", "kind", "label", "tab"][..]),
+        ("ImportWarning", &["code", "column", "count", "message"]),
+        (
+            "RefreshSchedule",
+            &["cadence", "hour", "minute", "timezone", "weekday"],
+        ),
+    ] {
+        assert_eq!(required_names(schema(&doc, name)), fields, "{name}");
+    }
+    let job = required_names(schema(&doc, "ExportJob"));
+    assert!(job.contains(&"error".to_string()) && job.contains(&"bytes".to_string()));
+}
+
+#[test]
+fn s4_enums_carry_exactly_the_spec_values() {
+    let doc = doc();
+    for (name, values) in [
+        ("RefreshMode", &["manual", "on_open", "scheduled"][..]),
+        ("Cadence", &["daily", "hourly", "weekly"]),
+        (
+            "Weekday",
+            &["fri", "mon", "sat", "sun", "thu", "tue", "wed"],
+        ),
+        (
+            "StaleKind",
+            &[
+                "chart_field",
+                "column",
+                "filter",
+                "frozen",
+                "pivot_field",
+                "sort",
+            ],
+        ),
+        ("ExportFormat", &["csv", "xlsx"]),
+        ("ExportScope", &["selection", "tab"]),
+        (
+            "ExportState",
+            &[
+                "cancelled",
+                "done",
+                "expired",
+                "failed",
+                "queued",
+                "running",
+            ],
+        ),
+        (
+            "ImportColumnType",
+            &["boolean", "date", "datetime", "number", "percent", "text"],
+        ),
+    ] {
+        let mut got = enum_values(schema(&doc, name));
+        got.sort();
+        assert_eq!(got, values, "{name}");
+    }
+}
+
+fn responses_of(doc: &Value, method: &str, path: &str) -> Value {
+    op(doc, method, &format!("{BASE}{path}"))["responses"].clone()
+}
+
+#[test]
+fn s4_routes_declare_their_statuses() {
+    let doc = doc();
+    for (method, path, statuses) in [
+        ("put", "/{id}/refresh", &["200", "400", "403"][..]),
+        ("post", "/{id}/refresh/run", &["200", "409"]),
+        ("post", "/{id}/tabs/{tab}/export", &["202", "403", "429"]),
+        ("get", "/{id}/exports/{job}/file", &["200", "410"]),
+        ("delete", "/{id}/exports/{job}", &["204"]),
+        ("post", "/{id}/imports", &["201", "413", "415"]),
+        ("get", "/{id}/imports/{import}", &["200", "410"]),
+        (
+            "post",
+            "/{id}/imports/{import}/commit",
+            &["200", "400", "410"],
+        ),
+        ("delete", "/{id}/imports/{import}", &["204"]),
+        ("get", "/schedules", &["200", "403"]),
+    ] {
+        let responses = responses_of(&doc, method, path);
+        for status in statuses {
+            assert!(
+                responses[*status].is_object(),
+                "{method} {path} must declare {status}: {responses}"
+            );
+        }
+        assert!(
+            responses["501"].is_object(),
+            "{method} {path}: stub declares 501 not_implemented"
+        );
+    }
+    // The spec's error codes are named where a client can find them.
+    for (method, path, status, code) in [
+        ("put", "/{id}/refresh", "403", "not_owner"),
+        ("put", "/{id}/refresh", "403", "schedules_blocked"),
+        ("post", "/{id}/refresh/run", "409", "refresh_running"),
+        ("post", "/{id}/tabs/{tab}/export", "403", "export_forbidden"),
+        ("post", "/{id}/tabs/{tab}/export", "429", "too_many_exports"),
+        ("get", "/{id}/exports/{job}/file", "410", "export_gone"),
+        ("post", "/{id}/imports", "413", "import_too_large"),
+        ("post", "/{id}/imports", "415", "import_format"),
+        (
+            "post",
+            "/{id}/imports/{import}/commit",
+            "400",
+            "import_too_many_cells",
+        ),
+        (
+            "post",
+            "/{id}/imports/{import}/commit",
+            "410",
+            "import_expired",
+        ),
+    ] {
+        let responses = responses_of(&doc, method, path);
+        let text = responses[status]["description"].as_str().unwrap_or("");
+        assert!(
+            text.contains(code),
+            "{method} {path} {status} must name {code}: {responses}"
+        );
+    }
+}
+
+#[test]
+fn import_upload_is_multipart_and_export_file_names_both_content_types() {
+    let doc = doc();
+    let upload = op(&doc, "post", &format!("{BASE}/{{id}}/imports"));
+    assert!(
+        upload["requestBody"]["content"]["multipart/form-data"].is_object(),
+        "{upload}"
+    );
+    let file = responses_of(&doc, "get", "/{id}/exports/{job}/file");
+    let content = &file["200"]["content"];
+    for ty in [
+        "text/csv",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ] {
+        assert!(content[ty].is_object(), "file 200 must offer {ty}: {file}");
+    }
+}
+
+#[test]
+fn committed_document_carries_the_s4_contract() {
+    let doc = committed();
+    for (method, path, _) in S4_CONTRACT {
+        assert!(
+            doc["paths"][*path][*method].is_object(),
+            "{method} {path} not in openapi.json"
+        );
+    }
+    let card = &doc["components"]["schemas"]["RenderCard"];
+    assert!(
+        property_names(card).contains(&"sheet_chart".to_string()),
+        "RenderCard.sheet_chart missing: {card}"
+    );
+}
+
+/// S4 §7.2/§7.5: `GET/PUT /settings` gains `import_max_mb`, `export_max_rows` and
+/// `refresh_schedules`. Required on the response; optional, non-nullable and bounded on the
+/// update.
+#[test]
+fn sheets_settings_carry_the_s4_admin_settings() {
+    let doc = doc();
+    let schemas = &doc["components"]["schemas"];
+    let response = &schemas["SheetsSettingsResponse"];
+    for field in ["import_max_mb", "export_max_rows", "refresh_schedules"] {
+        assert!(
+            response["required"]
+                .as_array()
+                .is_some_and(|r| r.contains(&json!(field))),
+            "SheetsSettingsResponse.{field} required: {response}"
+        );
+        assert!(
+            response["properties"][field].is_object(),
+            "SheetsSettingsResponse.{field} missing: {response}"
+        );
+    }
+    let update = &schemas["SheetsSettingsUpdate"];
+    for (field, max) in [("import_max_mb", 100), ("export_max_rows", 1_000_000)] {
+        let prop = &update["properties"][field];
+        assert_eq!(prop["type"], json!("integer"), "{field}: {prop}");
+        assert_eq!(prop["minimum"], json!(1), "{field} minimum 1: {prop}");
+        assert_eq!(prop["maximum"], json!(max), "{field} maximum {max}: {prop}");
+        assert!(prop.get("nullable").is_none(), "{field}: {prop}");
+    }
+    let sched = &update["properties"]["refresh_schedules"];
+    assert!(
+        sched.is_object(),
+        "SheetsSettingsUpdate.refresh_schedules missing: {update}"
+    );
+    assert!(
+        sched.get("nullable").is_none(),
+        "refresh_schedules: {sched}"
+    );
+    let mode = &schemas["RefreshSchedulesMode"];
+    assert_eq!(mode["enum"], json!(["allow", "block"]), "{mode}");
+    assert!(update.get("required").is_none(), "partial update: {update}");
+}

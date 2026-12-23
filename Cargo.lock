@@ -3991,8 +3991,10 @@ dependencies = [
  "anyhow",
  "async-trait",
  "egret-core",
+ "futures-util",
  "serde",
  "serde_json",
+ "tokio",
  "utoipa",
  "uuid",
 ]

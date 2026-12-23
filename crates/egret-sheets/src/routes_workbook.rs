@@ -1075,6 +1075,10 @@ fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
             settings::PasteFromData::Allow => crate::dto::PasteFromDataMode::Allow,
             settings::PasteFromData::Block => crate::dto::PasteFromDataMode::Block,
         },
+        // Stored and enforced from B11; until then the effective values are the S4 defaults.
+        import_max_mb: crate::dto::DEFAULT_IMPORT_MAX_MB,
+        export_max_rows: crate::dto::DEFAULT_EXPORT_MAX_ROWS,
+        refresh_schedules: crate::dto::RefreshSchedulesMode::Allow,
     }
 }
 
@@ -2557,6 +2561,11 @@ async fn open_data(
         pinned,
         sheet: None,
         viz_source: None,
+        // S4 B1: the contract only; B2 fills `stale`, B3 the refresh mode and point.
+        stale: Vec::new(),
+        warnings: Vec::new(),
+        refresh_mode: RefreshMode::OnOpen,
+        point_at: None,
     })
 }
 

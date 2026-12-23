@@ -67,6 +67,11 @@ pub struct RenderCard {
     /// implementation of those rules. Empty when the dataset is not in the
     /// grant's workspace, and for non-chart cards.
     pub dataset: RenderDataset,
+    /// A `sheet_chart` card's chart (viz type and params, workbook and tab names), so the
+    /// print page draws it without a second call (R5 Sheets S4 spec §9). Absent on every
+    /// other card. S4 B1 froze the field; B10 fills it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_chart: Option<egret_analytics_api::bi::SheetChartInfo>,
 }
 
 /// One dashboard tab, in position order — so the print page can draw every
@@ -336,6 +341,7 @@ async fn chart_card_spec(
         params: chart.params.clone(),
         param_mappings,
         dataset: card_dataset(st, grant, chart.dataset_id).await?,
+        sheet_chart: None,
     })
 }
 
@@ -365,6 +371,7 @@ fn non_chart_card_spec(dc: &egret_bi::DashboardCard) -> RenderCard {
             .cloned()
             .unwrap_or(serde_json::Value::Null),
         dataset: RenderDataset::default(),
+        sheet_chart: None,
     }
 }
 

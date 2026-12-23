@@ -14,7 +14,7 @@ vi.mock("@/api/generated/sheets/sheets", async (orig) => ({
   sheetsOpenTab: (...args: unknown[]) => h.open(...args),
 }));
 
-const opened = (session: string): OpenTabResponse => ({ kind: "data", session, columns: [], data_as_of: "2026-12-23T00:00:00Z", pinned: true }) as OpenTabResponse;
+const opened = (session: string): OpenTabResponse => ({ kind: "data", session, columns: [], data_as_of: "2026-12-23T00:00:00Z", pinned: true, stale: [], warnings: [], refresh_mode: "on_open", point_at: null }) as OpenTabResponse;
 let n = 0;
 beforeEach(() => {
   n = 0;

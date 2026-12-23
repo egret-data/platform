@@ -132,6 +132,7 @@ export class FakeSheetsServer {
     updated_at: "2026-12-10T09:30:00Z",
     version: 3,
     deleted_at: null,
+    refresh_status: null,
     doc: baseDoc(),
   };
   /**

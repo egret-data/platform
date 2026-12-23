@@ -5,9 +5,12 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { RefreshMode } from './refreshMode';
 import type { SheetColumnMeta } from './sheetColumnMeta';
 import type { SheetSnapshot } from './sheetSnapshot';
+import type { StaleRef } from './staleRef';
 import type { TabKind } from './tabKind';
+import type { TabWarning } from './tabWarning';
 import type { VizSource } from './vizSource';
 
 export interface OpenTabResponse {
@@ -24,4 +27,22 @@ export interface OpenTabResponse {
   pinned: boolean;
   sheet?: null | SheetSnapshot;
   viz_source?: null | VizSource;
+  /**
+     * References the server skipped on this read because their column is gone (S4
+     * spec §4.7). Always sent: `[]` when there are none.
+     */
+  stale: StaleRef[];
+  /**
+     * Notes about the data shown (`point_partial`, `point_expired`, `stale_refs`,
+     * `live_source`). Always sent: `[]` when there are none.
+     */
+  warnings: TabWarning[];
+  /** The workbook's refresh mode (S4 spec §4.1). */
+  refresh_mode: RefreshMode;
+  /**
+     * When the refresh point this read is pinned to was taken; `null` when the tab read
+     * the latest data. Always sent.
+     * @nullable
+     */
+  point_at: string | null;
 }

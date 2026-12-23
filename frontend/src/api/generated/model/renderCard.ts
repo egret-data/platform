@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { RenderDataset } from './renderDataset';
+import type { SheetChartInfo } from './sheetChartInfo';
 
 /**
  * One card's IDENTITY and query shape — no rows.
@@ -67,4 +68,5 @@ export interface RenderCard {
      * grant's workspace, and for non-chart cards.
      */
   dataset: RenderDataset;
+  sheet_chart?: null | SheetChartInfo;
 }

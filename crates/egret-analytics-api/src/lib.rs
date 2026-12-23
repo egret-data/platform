@@ -12,6 +12,10 @@
 //! - The sheet-chart seam (see [`sheet_chart`]): [`SheetChartPort`], through which
 //!   `egret-bi` runs a dashboard card of type `sheet_chart` that `egret-sheets` owns.
 //!
+//! - The sheet-refresh seams (see [`sheet_refresh`]): [`SheetRefreshFlowPort`] keeps a
+//!   workbook schedule's hidden flow in step, and [`SheetRefreshPort`] is what that
+//!   flow's task calls to run the refresh as the owner.
+//!
 //! No sqlx, no axum: this crate stays a light leaf. Mirrors `egret-query-api`
 //! (E4d) / `egret-catalog-api` (E3b) / `egret-policy-api`.
 //!
@@ -23,9 +27,13 @@
 pub mod bi;
 pub mod engine_token;
 pub mod sheet_chart;
+pub mod sheet_refresh;
 
 // The BI wire DTOs stay namespaced under `egret_analytics_api::bi::…` (29 types
 // with generic names like `CreateChart`/`CardInput` — a root glob would pollute
 // the crate root).
 pub use engine_token::{BrokerError, EngineToken, EngineTokenMinter};
 pub use sheet_chart::{SheetChartError, SheetChartPort, SheetChartRun};
+pub use sheet_refresh::{
+    RefreshFlowSpec, RefreshOutcome, RefreshVia, SheetRefreshFlowPort, SheetRefreshPort,
+};

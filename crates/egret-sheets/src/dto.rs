@@ -91,6 +91,43 @@ pub struct SheetsSettingsResponse {
     /// Whether data-tab values may be pasted into sheet tabs (default `allow`). Applies to
     /// pastes the client declares with `from_data_tab`; an advisory control.
     pub paste_from_data: PasteFromDataMode,
+    /// Largest import file in MB (1–100, default 100). S4; absent in a pre-S4 body → default.
+    #[serde(default = "default_import_max_mb")]
+    #[schema(required = true)]
+    pub import_max_mb: u32,
+    /// Rows one export may write (1–1,000,000, default 1,000,000); more rows are cut and the
+    /// job is flagged `truncated`. S4; absent in a pre-S4 body → default.
+    #[serde(default = "default_export_max_rows")]
+    #[schema(required = true)]
+    pub export_max_rows: u32,
+    /// Whether new refresh schedules may be set (default `allow`); `block` refuses them with
+    /// `403 schedules_blocked` and pauses none. S4; absent in a pre-S4 body → default.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub refresh_schedules: RefreshSchedulesMode,
+}
+
+/// Default `import_max_mb` (S4 spec §7.5).
+pub const DEFAULT_IMPORT_MAX_MB: u32 = 100;
+/// Default `export_max_rows` (S4 spec §7.5).
+pub const DEFAULT_EXPORT_MAX_ROWS: u32 = 1_000_000;
+
+fn default_import_max_mb() -> u32 {
+    DEFAULT_IMPORT_MAX_MB
+}
+
+fn default_export_max_rows() -> u32 {
+    DEFAULT_EXPORT_MAX_ROWS
+}
+
+/// `sheets.refresh_schedules` (S4 spec §4.2, §7.5): `allow` (default) or `block`, which
+/// refuses new schedules (`403 schedules_blocked`) and leaves existing ones running.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshSchedulesMode {
+    #[default]
+    Allow,
+    Block,
 }
 
 /// `sheets.paste_from_data` (S2 decision O2): `allow` writes the paste and audits it as
@@ -107,7 +144,7 @@ pub enum PasteFromDataMode {
 }
 
 /// Partial update of the workspace limits; absent fields are unchanged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SheetsSettingsUpdate {
     /// Tabs one workbook may hold (1–20). Omit to keep; `null` is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,6 +179,18 @@ pub struct SheetsSettingsUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub paste_from_data: Option<PasteFromDataMode>,
+    /// Largest import file in MB (1–100). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1, maximum = 100)]
+    pub import_max_mb: Option<u32>,
+    /// Rows one export may write (1–1,000,000). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1, maximum = 1000000)]
+    pub export_max_rows: Option<u32>,
+    /// `allow` or `block` new refresh schedules. Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub refresh_schedules: Option<RefreshSchedulesMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -161,6 +210,11 @@ pub struct Workbook {
     pub version: i64,
     pub deleted_at: Option<DateTime<Utc>>,
     pub doc: WorkbookDoc,
+    /// The last refresh run of a `scheduled`/`manual` workbook (S4 spec §4.5), for the
+    /// banner; `null` for `on_open` or before the first run. Always sent.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub refresh_status: Option<RefreshStatus>,
     /// Concurrency token behind the ETag. Bumped on every write, including a coalesced autosave
     /// that keeps `version`. Server-internal: never serialised, so the HTTP contract is unchanged.
     #[serde(skip)]
@@ -514,6 +568,25 @@ pub struct OpenTabResponse {
     /// `session` and `columns` are their own. On a pivot/chart tab they are the source's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viz_source: Option<VizSource>,
+    /// References the server skipped on this read because their column is gone (S4
+    /// spec §4.7). Always sent: `[]` when there are none.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub stale: Vec<StaleRef>,
+    /// Notes about the data shown (`point_partial`, `point_expired`, `stale_refs`,
+    /// `live_source`). Always sent: `[]` when there are none.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub warnings: Vec<TabWarning>,
+    /// The workbook's refresh mode (S4 spec §4.1).
+    #[serde(default)]
+    #[schema(required = true)]
+    pub refresh_mode: RefreshMode,
+    /// When the refresh point this read is pinned to was taken; `null` when the tab read
+    /// the latest data. Always sent.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub point_at: Option<DateTime<Utc>>,
 }
 
 // ── Window (S0 §4.1 contract) ───────────────────────────────────────────────
@@ -1323,4 +1396,406 @@ pub struct WorkbookDashboard {
     pub name: String,
     /// Keys of this workbook's chart tabs on the dashboard.
     pub tab_keys: Vec<String>,
+}
+
+// ── S4: refresh, stale references, export, import (spec 2026-12-23-r5-sheets-s4-design.md §7.2) ──
+
+pub use egret_analytics_api::RefreshVia;
+
+/// How a workbook's data tabs get their data (S4 spec §4.1). One mode per workbook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshMode {
+    /// Latest data on every open (S1–S3 behaviour); no refresh point.
+    #[default]
+    OnOpen,
+    /// A schedule moves the refresh point, running as the owner.
+    Scheduled,
+    /// Only "Update for everyone" or the owner's "Run now" moves the point.
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Cadence {
+    Hourly,
+    Daily,
+    Weekly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Weekday {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+/// When a scheduled workbook refreshes (S4 spec §4.2). Which fields a cadence needs is
+/// checked by the refresh policy, not by the wire type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RefreshSchedule {
+    pub cadence: Cadence,
+    #[schema(minimum = 0, maximum = 59)]
+    pub minute: u8,
+    /// Hour of the day for `daily` and `weekly`; `null` for `hourly`.
+    #[serde(default)]
+    #[schema(required = true, minimum = 0, maximum = 23)]
+    pub hour: Option<u8>,
+    /// Day of the week for `weekly`; `null` otherwise.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub weekday: Option<Weekday>,
+    /// IANA time zone the schedule is read in, e.g. `Asia/Ho_Chi_Minh`.
+    pub timezone: String,
+}
+
+/// A workbook's refresh policy (`GET/PUT …/{id}/refresh`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RefreshPolicy {
+    pub mode: RefreshMode,
+    #[schema(required = true)]
+    pub schedule: Option<RefreshSchedule>,
+    /// `false` = the schedule is paused.
+    pub enabled: bool,
+    pub owner_id: Uuid,
+    /// When the current refresh point was taken; `null` without one.
+    #[schema(required = true)]
+    pub point_at: Option<DateTime<Utc>>,
+    #[schema(required = true)]
+    pub next_run_at: Option<DateTime<Utc>>,
+    #[schema(required = true)]
+    pub status: Option<RefreshStatus>,
+    /// Whether the caller may change the schedule (only the owner may).
+    pub can_edit_schedule: bool,
+}
+
+/// `PUT …/{id}/refresh` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RefreshPolicyUpdate {
+    pub mode: RefreshMode,
+    #[serde(default)]
+    #[schema(required = true)]
+    pub schedule: Option<RefreshSchedule>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshState {
+    Ok,
+    Failed,
+    Running,
+    Skipped,
+}
+
+/// One tab a refresh run could not validate: a fixed `code` (spec §6.3) and a sentence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RefreshTabStatus {
+    pub key: String,
+    pub code: String,
+    pub message: String,
+}
+
+/// The last refresh run of a workbook (S4 spec §4.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RefreshStatus {
+    pub state: RefreshState,
+    pub at: DateTime<Utc>,
+    pub via: RefreshVia,
+    pub tabs: Vec<RefreshTabStatus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StaleKind {
+    Filter,
+    Sort,
+    Column,
+    Frozen,
+    PivotField,
+    ChartField,
+}
+
+/// A reference to a column that is no longer in the tab's source (S4 spec §4.7); the
+/// server skipped it on this read and never rewrites the doc.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct StaleRef {
+    pub kind: StaleKind,
+    /// Key of the tab holding the reference.
+    pub tab: String,
+    /// The missing column's id.
+    pub column: String,
+    /// The column's label as the user last saw it.
+    pub label: String,
+    /// Position in the tab's filter/sort/column list; `null` where there is none.
+    #[schema(required = true, minimum = 0)]
+    pub index: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TabWarningCode {
+    PointPartial,
+    PointExpired,
+    StaleRefs,
+    LiveSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TabWarning {
+    pub code: TabWarningCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    Csv,
+    Xlsx,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportScope {
+    Tab,
+    Selection,
+}
+
+/// `POST …/tabs/{tab}/export` body (S4 spec §6.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExportRequest {
+    pub format: ExportFormat,
+    pub scope: ExportScope,
+    /// The range for `scope = selection`.
+    #[serde(default)]
+    pub selection: Option<CellRange>,
+    /// The data tab's open session, so the export reads the snapshot on screen.
+    #[serde(default)]
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+    Expired,
+}
+
+/// Why an export job failed: a fixed `code` (spec §6.3) and a sentence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExportJobError {
+    pub code: String,
+    pub message: String,
+}
+
+/// An export job, visible only to its creator (S4 spec §6.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExportJob {
+    pub id: Uuid,
+    pub state: ExportState,
+    pub format: ExportFormat,
+    pub rows_written: u64,
+    /// The workspace row cap stopped the export early.
+    pub truncated: bool,
+    /// Sanitised download name, e.g. `Sales - Orders.xlsx`.
+    pub file_name: String,
+    /// File size once `done`; `null` before.
+    #[schema(required = true)]
+    pub bytes: Option<u64>,
+    #[schema(required = true)]
+    pub error: Option<ExportJobError>,
+    pub created_at: DateTime<Utc>,
+    /// When the file is deleted if never downloaded.
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportColumnType {
+    Text,
+    Number,
+    Percent,
+    Date,
+    Datetime,
+    Boolean,
+}
+
+/// One column of an import preview with its detected type (S4 spec §5.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ImportColumn {
+    #[schema(minimum = 0)]
+    pub index: u32,
+    pub name: String,
+    pub detected: ImportColumnType,
+    /// A few values as they appear in the file.
+    pub samples: Vec<String>,
+    /// Cells that do not fit `detected` (imported as text).
+    pub mismatches: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportFormat {
+    Xlsx,
+    Csv,
+    Tsv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportDateOrder {
+    Dmy,
+    Mdy,
+    Ymd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+pub enum ImportDecimalSep {
+    #[serde(rename = ".")]
+    Dot,
+    #[serde(rename = ",")]
+    Comma,
+}
+
+/// One worksheet of an uploaded XLSX file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ImportSheetInfo {
+    pub name: String,
+    pub rows: u64,
+    pub cols: u32,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportWarningCode {
+    FormulasAsValues,
+    MergedCells,
+    ImportTypeMismatch,
+    TextTruncated,
+    FakeLeapDay,
+    TooManyCells,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ImportWarning {
+    pub code: ImportWarningCode,
+    pub message: String,
+    /// The column it is about; `null` for the whole file.
+    #[schema(required = true, minimum = 0)]
+    pub column: Option<u32>,
+    /// How many cells it affects; `null` when not counted.
+    #[schema(required = true)]
+    pub count: Option<u64>,
+}
+
+/// An uploaded file, parsed but not stored as a tab yet (S4 spec §5.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ImportPreview {
+    pub id: Uuid,
+    pub format: ImportFormat,
+    pub bytes: u64,
+    /// Worksheets of an XLSX file; empty for CSV/TSV.
+    pub sheets: Vec<ImportSheetInfo>,
+    /// The worksheet previewed; `null` for CSV/TSV.
+    #[schema(required = true)]
+    pub sheet: Option<String>,
+    /// Text encoding of a CSV/TSV file; `null` for XLSX.
+    #[schema(required = true)]
+    pub encoding: Option<String>,
+    /// Field delimiter of a CSV/TSV file; `null` for XLSX.
+    #[schema(required = true)]
+    pub delimiter: Option<String>,
+    /// Whether the first row is read as column names.
+    pub header: bool,
+    pub date_order: ImportDateOrder,
+    pub decimal_sep: ImportDecimalSep,
+    pub columns: Vec<ImportColumn>,
+    /// The first rows as cells.
+    pub rows: Vec<Vec<Cell>>,
+    pub total_rows: u64,
+    pub cells: u64,
+    pub warnings: Vec<ImportWarning>,
+    /// When the upload is deleted if not committed.
+    pub expires_at: DateTime<Utc>,
+}
+
+/// The multipart body of `POST …/{id}/imports`: one `file` part.
+#[derive(Debug, Clone, ToSchema)]
+pub struct ImportUpload {
+    /// The `.xlsx`, `.csv` or `.tsv` file.
+    #[schema(value_type = String, format = Binary)]
+    pub file: Vec<u8>,
+}
+
+/// `?sheet=&encoding=&delimiter=` of `GET …/imports/{import}`: preview another worksheet,
+/// encoding or delimiter.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ImportPreviewQuery {
+    pub sheet: Option<String>,
+    pub encoding: Option<String>,
+    pub delimiter: Option<String>,
+}
+
+/// One column as the user confirmed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ImportCommitColumn {
+    #[schema(minimum = 0)]
+    pub index: u32,
+    #[serde(rename = "type")]
+    pub ty: ImportColumnType,
+    pub name: String,
+}
+
+/// `POST …/imports/{import}/commit` body: store the upload as a new sheet tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ImportCommit {
+    #[serde(default)]
+    #[schema(required = true)]
+    pub sheet: Option<String>,
+    pub header: bool,
+    pub columns: Vec<ImportCommitColumn>,
+    pub date_order: ImportDateOrder,
+    pub decimal_sep: ImportDecimalSep,
+    pub tab_name: String,
+}
+
+/// The new sheet tab (not saved: the client adds it with the workbook PUT).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ImportResult {
+    pub tab: SheetTab,
+    pub rows: u64,
+    pub cols: u32,
+    pub cells: u64,
+    pub warnings: Vec<ImportWarning>,
+}
+
+/// One scheduled workbook in the admin list (`GET …/sheets/schedules`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SheetSchedule {
+    pub workbook_id: Uuid,
+    pub workbook_name: String,
+    pub owner_id: Uuid,
+    pub owner_name: String,
+    pub schedule: RefreshSchedule,
+    pub enabled: bool,
+    #[schema(required = true)]
+    pub next_run_at: Option<DateTime<Utc>>,
+    #[schema(required = true)]
+    pub status: Option<RefreshStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SheetSchedules {
+    pub items: Vec<SheetSchedule>,
 }
