@@ -286,6 +286,16 @@ test.describe("Sheets S3 visuals, mock API", () => {
         await page.keyboard.press("Escape");
         await page.keyboard.press("Escape");
         await expect(page.getByTestId("pivot-result")).toContainText("%");
+        // No header cell is cut off ("Tota", "Sum of Amoun"): each th shows its whole text.
+        const clipped = await page.getByTestId("pivot-result").locator("th").evaluateAll(ths =>
+          ths.filter(t => t.scrollWidth > t.clientWidth + 1).map(t => `${t.textContent}: ${t.scrollWidth}>${t.clientWidth}`));
+        expect(clipped).toEqual([]);
+        // At 1440 px a six-column pivot fits its box: the last column ("Total") is not left half-hidden behind a scroll.
+        if (zoom === 1) {
+          const overflow = await page.getByTestId("pivot-result").evaluate(el =>
+            [el, ...el.querySelectorAll("div")].filter(d => d.scrollWidth > d.clientWidth + 1).map(d => `${d.scrollWidth}>${d.clientWidth}`));
+          expect(overflow).toEqual([]);
+        }
         await page.screenshot({ path: `${SHOTS}/pivot-${tag}.png` });
 
         // 2. The Totals popover.
