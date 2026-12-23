@@ -156,7 +156,8 @@ pub fn plan(input: &VizInput) -> Result<VizPlan, VizError> {
     for o in &spec.orderby {
         let named = spec.dimensions.contains(&o.field)
             || spec.columns.contains(&o.field)
-            || spec.metrics.contains(&o.field);
+            || spec.metrics.contains(&o.field)
+            || boxplot_category(spec) == Some(&o.field);
         if !named {
             push_missing(&mut missing, &o.field);
         }
@@ -190,7 +191,10 @@ pub fn plan(input: &VizInput) -> Result<VizPlan, VizError> {
         {
             return Err(VizError::BadTemporalUnit(unit.clone()));
         }
-        if !spec.dimensions.contains(key) && !spec.columns.contains(key) {
+        if !spec.dimensions.contains(key)
+            && !spec.columns.contains(key)
+            && boxplot_category(spec) != Some(key)
+        {
             return Err(VizError::Unsupported(format!(
                 "temporal unit on unselected field {key:?}"
             )));
@@ -290,4 +294,9 @@ pub fn plan(input: &VizInput) -> Result<VizPlan, VizError> {
         row_limit,
         fingerprint,
     })
+}
+
+/// A box plot's category: the one field it groups by, outside `dimensions`.
+pub(crate) fn boxplot_category(spec: &super::VizSpec) -> Option<&String> {
+    spec.boxplot.as_ref().map(|b| &b.category)
 }

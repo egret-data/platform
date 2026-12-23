@@ -175,7 +175,9 @@ pub(crate) fn effective_viz(
         // plan (spec §5: a chart's fields are a subset of the pivot's).
         let shown = |k: &String| {
             let sp = &viz.params.spec;
-            sp.dimensions.contains(k) || sp.columns.contains(k)
+            sp.dimensions.contains(k)
+                || sp.columns.contains(k)
+                || super::plan::boxplot_category(sp) == Some(k)
         };
         for (k, u) in p
             .params
