@@ -1174,3 +1174,17 @@ async fn a_negative_zero_from_the_engine_is_answered_as_zero() {
         "{v}"
     );
 }
+
+#[tokio::test]
+async fn a_decimal_from_the_engine_reaches_the_client_digit_for_digit() {
+    // Trino sends DECIMAL as JSON text ("0.3", measured on /v1/statement); the run never turns
+    // it into an f64, so a sum past f64's 15-17 digits is answered exactly.
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine
+        .answer_for(f.a, Answer::Rows(totals("12345678901234567890.30")));
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rows"], json!([["a", "12345678901234567890.30"]]), "{v}");
+}

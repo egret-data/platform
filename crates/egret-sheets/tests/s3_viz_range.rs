@@ -1143,3 +1143,44 @@ fn cells_read_as_negative_zero_still_group_and_count_with_zero() {
     let a = agg(&t, &chart(&[], &["count_distinct:Score"]));
     assert_eq!(a.rows, vec![vec![json!(1)]]);
 }
+
+#[test]
+fn sums_and_averages_of_decimals_are_exact() {
+    // 0.1 + 0.2 in f64 is 0.30000000000000004, and a thousand 0.1s are 99.9999999999986.
+    let mut cells = vec![(0, 0, "Amount"), (1, 0, "0.1"), (2, 0, "0.2")];
+    let t = table(&cells, &src(0, 0, 2, 0, true));
+    let a = agg(&t, &chart(&[], &["sum:Amount", "avg:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(0.3), json!(0.15)]]);
+    let tenths: Vec<(u32, u32, &str)> = (1..=1000).map(|r| (r, 0, "0.1")).collect();
+    cells = std::iter::once((0, 0, "Amount")).chain(tenths).collect();
+    let t = table(&cells, &src(0, 0, 1000, 0, true));
+    let a = agg(&t, &chart(&[], &["sum:Amount", "avg:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(100), json!(0.1)]]);
+    // Negative values and mixed scales stay exact too.
+    let cells = vec![
+        (0, 0, "Amount"),
+        (1, 0, "1.005"),
+        (2, 0, "-0.3"),
+        (3, 0, "7"),
+    ];
+    let t = table(&cells, &src(0, 0, 3, 0, true));
+    let a = agg(&t, &chart(&[], &["sum:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(7.705)]]);
+    let cells = vec![(0, 0, "Amount"), (1, 0, "-0.1"), (2, 0, "-0.2")];
+    let t = table(&cells, &src(0, 0, 2, 0, true));
+    let a = agg(&t, &chart(&[], &["sum:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(-0.3)]]);
+}
+
+#[test]
+fn a_value_too_fine_for_an_exact_sum_still_sums() {
+    // More decimals than the exact sum keeps: the f64 sum answers.
+    let cells = vec![(0, 0, "Amount"), (1, 0, "1e-30"), (2, 0, "2")];
+    let t = table(&cells, &src(0, 0, 2, 0, true));
+    let a = agg(&t, &chart(&[], &["sum:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(2)]]);
+    let big = vec![(0, 0, "Amount"), (1, 0, "1e300"), (2, 0, "1e300")];
+    let t = table(&big, &src(0, 0, 2, 0, true));
+    let a = agg(&t, &chart(&[], &["sum:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(2e300)]]);
+}
