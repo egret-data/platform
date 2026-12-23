@@ -17,6 +17,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { useSourceSession } from "./linking";
 import { SaveToDashboard } from "./SaveToDashboard";
 import { SourcePicker } from "./SourcePicker";
+import { withMetricTitles } from "./fields";
 import { useSheetViz } from "./useSheetViz";
 import {
   SHEET_CHART_TYPES, VIZ_ROW_LIMIT, chartEditorFields, emptyVizParams, isSheetChartType, missingFieldText, rangeColumns,
@@ -157,6 +158,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
   const problem = run.error;
   const missing = problem?.code === "viz_field_missing" && problem.fields.length > 0 && resolved.ok ? problem : undefined;
   const result = run.data;
+  const titledParams = useMemo(() => withMetricTitles(params, result?.columns ?? [], fields.metrics), [params, result, fields.metrics]);
   const metricTypes = useMemo(
     () => Object.fromEntries((result?.columns ?? []).map(c => [c.name, c.type])),
     [result],
@@ -167,9 +169,9 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
   else if (!supported) blocker = "This chart type is not available in Sheets. Pick another chart type.";
 
   return (
-    <div className="flex min-h-0 flex-1 gap-3 p-3">
+    <div data-testid="chart-pane" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 min-[769px]:flex-row min-[769px]:overflow-visible">
       {writable && (
-        <aside className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto" aria-label="Chart editor">
+        <aside className="flex w-full shrink-0 flex-col gap-3 min-[769px]:w-72 min-[769px]:overflow-y-auto" aria-label="Chart editor">
           {viz !== undefined && <SourcePicker tabs={tabs as SheetTab[]} source={viz.source} writable={writable} onChange={onPickSource} />}
           <ChartTypeButton viz={vizType} onPick={onPickType} />
           {descriptor !== undefined && config !== undefined && fieldsReady && (
@@ -189,7 +191,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
           )}
         </aside>
       )}
-      <section className="flex min-w-0 flex-1 flex-col gap-2" aria-label={tab.name}>
+      <section className="flex min-h-[24rem] min-w-0 flex-1 flex-col gap-2 min-[769px]:min-h-0" aria-label={tab.name}>
         {viz !== undefined && blocker === null && (
           <div className="flex justify-end"><SaveToDashboard workbookId={workbookId} tabKey={tab.key} tabName={tab.name} /></div>
         )}
@@ -225,7 +227,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
             >
               <PreviewPane
                 viz={vizType as VizType}
-                params={params}
+                params={titledParams}
                 columns={result?.columns ?? []}
                 rows={(result?.rows ?? []) as unknown[][]}
                 metricTypes={metricTypes}

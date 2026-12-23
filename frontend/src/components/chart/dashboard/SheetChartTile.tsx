@@ -11,6 +11,7 @@ import { ChartExportMenu } from "@/components/chart/ChartExportMenu";
 import { ChartRenderer } from "@/components/chart/ChartRenderer";
 import { shellSettings } from "@/components/chart/viz/renderConfig";
 import type { AnyChartParams, VizType } from "@/api/charts";
+import { withMetricTitles } from "@/components/sheets/viz/fields";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { Button } from "@/components/ui/button";
 import {
@@ -51,14 +52,15 @@ export function SheetChartTile({ ws, dashboardId, card, refreshNonce, blocked, e
   const info: SheetChartInfo | null | undefined = q.data?.sheet_chart;
   const titleOverride = asString(card.options.title);
   // A viewer who cannot read the workbook gets no names (null or absent): a neutral title, no link (it would 403).
-  const workbookName = (info?.workbook_name as string | null | undefined) ?? "";
-  const tabName = (info?.tab_name as string | null | undefined) ?? "";
+  const workbookName = info?.workbook_name ?? "";
+  const tabName = info?.tab_name ?? "";
   const canOpen = workbookName !== "";
   const title = titleOverride || tabName || (info ? SHEET_CHART_NEUTRAL_TITLE : "");
   const sheetHref = canOpen && workbookId !== "" ? `/explore/${ws}/sheets/${workbookId}` : undefined;
   const columns = q.data?.columns ?? [];
   const rows = (q.data?.rows ?? []) as unknown[][];
   const params = (info?.params ?? {}) as unknown as AnyChartParams;
+  const titledParams = withMetricTitles(params, columns);
   const canExport = !editing && !!info && columns.length > 0;
 
   let body: React.ReactNode;
@@ -94,7 +96,7 @@ export function SheetChartTile({ ws, dashboardId, card, refreshNonce, blocked, e
   } else {
     body = (
       <ChartErrorBoundary resetKey={`${card.id}:${info.viz_type}:${columns.length}:${rows.length}`}>
-        <ChartRenderer vizType={info.viz_type as VizType} params={params} columns={columns} rows={rows} gridCols={card.size_x} />
+        <ChartRenderer vizType={info.viz_type as VizType} params={titledParams} columns={columns} rows={rows} gridCols={card.size_x} />
       </ChartErrorBoundary>
     );
   }

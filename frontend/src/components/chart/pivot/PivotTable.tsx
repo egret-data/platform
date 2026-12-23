@@ -175,7 +175,7 @@ export function PivotTable({
                   return (
                     <th
                       key={ci}
-                      className={`relative sticky top-0 z-10 ${GRID} bg-accent px-4 py-1.5 text-right font-semibold whitespace-nowrap last:border-r-0`}
+                      className={`relative sticky top-0 z-10 ${GRID} bg-accent px-3 py-1.5 text-right font-semibold whitespace-nowrap last:border-r-0`}
                       colSpan={c.colSpan}
                       rowSpan={c.rowSpan ?? 1}
                     >
@@ -231,7 +231,7 @@ export function PivotTable({
                   return (
                     <td
                       key={vi}
-                      className={`${GRID} px-4 py-1.5 text-right tabular-nums last:border-r-0 ${
+                      className={`${GRID} px-3 py-1.5 text-right tabular-nums last:border-r-0 ${
                         isTotal || cl.isTotal ? "font-semibold" : ""
                       } ${isTotal && !bg ? "bg-accent" : ""} ${onCellDrill && br.kind === "leaf" ? "cursor-pointer" : ""}`}
                       style={bg ? { backgroundColor: bg } : undefined}

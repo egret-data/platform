@@ -64,7 +64,7 @@ describe("sheet chart tile", () => {
     const chart = await screen.findByTestId("chart");
     expect(chart.dataset.viz).toBe("bar");
     const props = renderer.mock.calls.at(-1)![0] as { params: unknown; rows: unknown; columns: unknown };
-    expect(props.params).toEqual(info.params);
+    expect(props.params).toMatchObject({ version: 2, spec: info.params.spec });
     expect(props.rows).toEqual([["EU", 5], ["US", 7]]);
     expect(props.columns).toEqual([{ name: "region", type: "varchar" }, { name: "sum:amount", type: "double" }]);
     expect(savedChartData).not.toHaveBeenCalled();
@@ -80,6 +80,34 @@ describe("sheet chart tile", () => {
     expect(screen.queryByText("Open in Sheets")).toBeNull();
     expect(container.querySelector("span.truncate")).toBeNull();
     expect(container.textContent).not.toMatch(/\s\/\s|·/);
+  });
+
+  it("labels metric columns by their meaning, not the raw id, and keeps the author's own title", async () => {
+    const params = { ...info.params, settings: { column_settings: { "avg:unit_price": { column_title: "Price" } } } };
+    cardRun.mockResolvedValue(ok({
+      columns: [{ name: "region", type: "varchar" }, { name: "sum:amount", type: "double" }, { name: "count:*", type: "bigint" }, { name: "avg:unit_price", type: "double" }],
+      rows: [["EU", 5, 2, 1.5]],
+      sheet_chart: { ...info, params },
+    }));
+    renderTile();
+    await screen.findByTestId("chart");
+    const p = renderer.mock.calls.at(-1)![0] as { params: { settings: { column_settings: Record<string, { column_title?: string }> } } };
+    const cs = p.params.settings.column_settings;
+    expect(cs["sum:amount"]?.column_title).toBe("Sum of amount");
+    expect(cs["count:*"]?.column_title).toBe("Count of rows");
+    expect(cs["avg:unit_price"]?.column_title).toBe("Price");
+    expect(cs.region).toBeUndefined();
+  });
+
+  it("O3 viewer: real params and NO name keys at all draw the chart, titled Chart from Sheets, with no link and no 403 text", async () => {
+    const { workbook_name: _w, tab_name: _t, ...bare } = info;
+    cardRun.mockResolvedValue(ok({ sheet_chart: bare }));
+    renderTile();
+    expect((await screen.findByTestId("chart")).dataset.viz).toBe("bar");
+    expect((renderer.mock.calls.at(-1)![0] as { params: unknown }).params).toMatchObject({ version: 2, spec: info.params.spec });
+    expect(screen.getByRole("heading", { name: "Chart from Sheets" })).toBeInTheDocument();
+    expect(screen.queryByText("Open in Sheets")).toBeNull();
+    expect(screen.queryByText(/403|Forbidden/)).toBeNull();
   });
 
   it("titles the tile with the tab name and links the workbook name to Sheets", async () => {

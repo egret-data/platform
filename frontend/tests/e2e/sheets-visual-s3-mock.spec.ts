@@ -286,6 +286,16 @@ test.describe("Sheets S3 visuals, mock API", () => {
         await page.keyboard.press("Escape");
         await page.keyboard.press("Escape");
         await expect(page.getByTestId("pivot-result")).toContainText("%");
+        // No header cell is cut off ("Tota", "Sum of Amoun"): each th shows its whole text.
+        const clipped = await page.getByTestId("pivot-result").locator("th").evaluateAll(ths =>
+          ths.filter(t => t.scrollWidth > t.clientWidth + 1).map(t => `${t.textContent}: ${t.scrollWidth}>${t.clientWidth}`));
+        expect(clipped).toEqual([]);
+        // At 1440 px a six-column pivot fits its box: the last column ("Total") is not left half-hidden behind a scroll.
+        if (zoom === 1) {
+          const overflow = await page.getByTestId("pivot-result").evaluate(el =>
+            [el, ...el.querySelectorAll("div")].filter(d => d.scrollWidth > d.clientWidth + 1).map(d => `${d.scrollWidth}>${d.clientWidth}`));
+          expect(overflow).toEqual([]);
+        }
         await page.screenshot({ path: `${SHOTS}/pivot-${tag}.png` });
 
         // 2. The Totals popover.
@@ -357,5 +367,54 @@ test.describe("Sheets S3 visuals, mock API", () => {
         await context.close();
       });
     }
+  }
+
+  // Small screens: 768 px is usable, 390 px is for viewing. The page itself must never scroll sideways.
+  for (const width of [768, 390] as const) {
+    test(`light ${width}px`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport: { width, height: width === 768 ? 1024 : 844 }, deviceScaleFactor: 1 });
+      const page = await context.newPage();
+      const st = newState();
+      await mockApi(page, st);
+      await theme(page, "light");
+      const noSideScroll = async (what: string) =>
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${what} at ${width}px scrolls the page sideways`).toBeLessThanOrEqual(1);
+      await page.goto(`/explore/${WS}/sheets/${WB}`);
+      await expect(page.getByRole("textbox", { name: "Workbook name" })).toBeVisible({ timeout: 120_000 });
+
+      await page.getByRole("button", { name: "Insert" }).click();
+      await page.getByRole("menuitem", { name: "Pivot table" }).click();
+      await expect(page.getByTestId("pivot-pane")).toBeVisible();
+      const addTo = async (field: string, zone: string) => {
+        await page.getByRole("button", { name: `Field menu for ${field}` }).click();
+        await page.getByRole("menuitem", { name: `Add to ${zone}` }).click();
+      };
+      await addTo("Order date", "Rows");
+      await addTo("Region", "Columns");
+      await addTo("Amount", "Values");
+      await expect(page.getByTestId("pivot-result")).toBeVisible();
+      await page.waitForTimeout(500);
+      await noSideScroll("the pivot pane");
+      await page.screenshot({ path: `${SHOTS}/pivot-light-${width}.png` });
+      await page.getByTestId("pivot-result").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${SHOTS}/pivot-result-light-${width}.png` });
+
+      await page.getByRole("button", { name: "Insert" }).click();
+      await page.getByRole("menuitem", { name: "Chart" }).click();
+      await page.getByRole("combobox").filter({ hasText: "Pick a dimension" }).first().click();
+      await page.getByRole("option").first().click();
+      await page.getByText("Add y-axis…").click();
+      await page.getByText("Sum of Amount", { exact: true }).click();
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(1500);
+      await noSideScroll("the chart tab");
+      await page.screenshot({ path: `${SHOTS}/chart-light-${width}.png` });
+
+      await page.goto(`/explore/${WS}/dashboards/d1`);
+      await page.waitForTimeout(2500);
+      await noSideScroll("the dashboard tile");
+      await page.screenshot({ path: `${SHOTS}/dashboard-tile-light-${width}.png` });
+      await context.close();
+    });
   }
 });

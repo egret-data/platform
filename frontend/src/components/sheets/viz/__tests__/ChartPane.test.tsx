@@ -19,8 +19,8 @@ vi.mock("@/api/generated/sheets/sheets", async (orig) => ({
 }));
 // The real renderer needs a canvas; the stub shows what it was handed.
 vi.mock("@/components/chart/ChartRenderer", () => ({
-  ChartRenderer: ({ vizType, rows }: { vizType: string; rows: unknown[][] }) => (
-    <div data-testid="chart">{`${vizType}:${rows.length}`}</div>
+  ChartRenderer: ({ vizType, rows, params }: { vizType: string; rows: unknown[][]; params: { settings?: { column_settings?: unknown } } }) => (
+    <div data-testid="chart" data-titles={JSON.stringify(params.settings?.column_settings ?? null)}>{`${vizType}:${rows.length}`}</div>
   ),
 }));
 // The real panel is Explore's; the stub lists the fields it was given and patches the config like a control does.
@@ -90,6 +90,30 @@ describe("ChartPane", () => {
     const [ws, id, tabKey, body] = h.run.mock.calls[0]!;
     expect([ws, id, tabKey]).toEqual(["acme", "wb1", "c1"]);
     expect(body).toMatchObject({ session: "sess-1", draft: { source: { tab: "t1" }, viz_type: "bar" } });
+  });
+
+  it("labels the metric on the axis and legend like the picker does, not by its raw id", async () => {
+    setup(chart());
+    const el = await screen.findByTestId("chart");
+    const titles = JSON.parse(el.getAttribute("data-titles")!) as Record<string, { column_title?: string }>;
+    expect(titles["sum:revenue"]?.column_title).toBe("Sum of Revenue");
+  });
+
+  it("keeps a title the author already set on the chart over the derived label", async () => {
+    const own = { version: 2, spec: {}, settings: { column_settings: { "sum:revenue": { column_title: "Money" } } } };
+    setup(chart({ params: own as unknown as SheetViz["params"] }));
+    const el = await screen.findByTestId("chart");
+    const titles = JSON.parse(el.getAttribute("data-titles")!) as Record<string, { column_title?: string }>;
+    expect(titles["sum:revenue"]?.column_title).toBe("Money");
+  });
+
+  it("stacks the editor above the chart below 769 px and sits beside it above", async () => {
+    setup(chart());
+    await screen.findByTestId("chart");
+    const pane = screen.getByTestId("chart-pane");
+    expect(pane.className).toContain("flex-col");
+    expect(pane.className).toContain("min-[769px]:flex-row");
+    expect(screen.getByRole("complementary", { name: "Chart editor" }).className).toContain("min-[769px]:w-72");
   });
 
   it("offers Save to dashboard on a drawable chart, also to a viewer, and not when its source is gone", async () => {
