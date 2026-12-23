@@ -460,6 +460,7 @@ pub(crate) async fn run_loaded(
         .iter()
         .map(|l| LookupFlags {
             name: l.name.clone(),
+            tab_key: l.tab_key.clone(),
             columns: l.columns.iter().map(|c| c.name.clone()).collect(),
             masked: l.masked.clone(),
         })
@@ -652,7 +653,7 @@ async fn flags_unchanged(
         return false;
     }
     for l in &entry.lookups {
-        let Some((_, lsrc)) = resolved.iter().find(|(name, _)| name == &l.name) else {
+        let Some((_, lsrc)) = resolved.iter().find(|(key, _)| key == &l.tab_key) else {
             return false;
         };
         if crate::mask::flags(&st.db.pool, ctx, lsrc, &l.columns).await != l.masked {
@@ -664,7 +665,7 @@ async fn flags_unchanged(
 
 /// The key of a re-run in [`RunIndex`]: everything its answer depends on that is known without
 /// the engine (see the module doc), and the lookup tables as they resolve for the viewer now
-/// (by tab name), whose mask flags a hit re-reads. `None` when that is not everything: formulas
+/// (by tab key), whose mask flags a hit re-reads. `None` when that is not everything: formulas
 /// without a session (the clock, the lookups' live snapshots), or a viz that does not resolve.
 async fn request_key(
     i: RequestInput<'_>,
@@ -679,14 +680,14 @@ async fn request_key(
         lookup_sources(i.st, i.ctx, i.doc, i.source_tab)
             .await
             .into_iter()
-            .map(|(tab, src)| (tab.name.clone(), src))
+            .map(|(tab, src)| (tab.key.clone(), src))
             .collect()
     } else {
         Vec::new()
     };
     let lookups: Vec<String> = resolved
         .iter()
-        .map(|(name, src)| format!("{name}|{}|{}", src.database_id, src.from_clause(i.pins)))
+        .map(|(key, src)| format!("{key}|{}|{}", src.database_id, src.from_clause(i.pins)))
         .collect();
     let input = serde_json::json!({
         "source_tab": i.source_tab,

@@ -166,11 +166,13 @@ pub struct RunEntry {
     pub lookups: Vec<LookupFlags>,
 }
 
-/// One lookup table of a [`RunEntry`]: its tab name, the probe's column names and the viewer's
+/// One lookup table of a [`RunEntry`]: its tab name and key, the probe's column names and the viewer's
 /// mask flags on them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LookupFlags {
     pub name: String,
+    /// The lookup tab's key, which a re-run finds it by (names can repeat).
+    pub tab_key: String,
     pub columns: Vec<String>,
     pub masked: Vec<Option<bool>>,
 }

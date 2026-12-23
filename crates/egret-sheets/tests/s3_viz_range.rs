@@ -1231,6 +1231,36 @@ fn cells_read_as_negative_zero_still_group_and_count_with_zero() {
     assert_eq!(a.rows, vec![vec![json!(1)]]);
 }
 
+/// #1316: the average is the exact decimal sum over the count, not the f64 quotient: 0.3 / 3 is
+/// 0.09999999999999999 in f64.
+#[test]
+fn an_average_of_decimals_does_not_show_f64_noise() {
+    let cells = vec![
+        (0, 0, "Amount"),
+        (1, 0, "0.1"),
+        (2, 0, "0.1"),
+        (3, 0, "0.1"),
+    ];
+    let t = table(&cells, &src(0, 0, 3, 0, true));
+    let a = agg(&t, &chart(&[], &["avg:Amount", "sum:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(0.1), json!(0.3)]]);
+    // A quotient that does not end (1 / 3) is still the nearest double.
+    let cells = vec![(0, 0, "Amount"), (1, 0, "1"), (2, 0, "0"), (3, 0, "0")];
+    let t = table(&cells, &src(0, 0, 3, 0, true));
+    let a = agg(&t, &chart(&[], &["avg:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(1.0 / 3.0)]]);
+    // Negative sums keep their sign.
+    let cells = vec![
+        (0, 0, "Amount"),
+        (1, 0, "-0.1"),
+        (2, 0, "-0.1"),
+        (3, 0, "-0.1"),
+    ];
+    let t = table(&cells, &src(0, 0, 3, 0, true));
+    let a = agg(&t, &chart(&[], &["avg:Amount"]));
+    assert_eq!(a.rows, vec![vec![json!(-0.1)]]);
+}
+
 #[test]
 fn sums_and_averages_of_decimals_are_exact() {
     // 0.1 + 0.2 in f64 is 0.30000000000000004, and a thousand 0.1s are 99.9999999999986.

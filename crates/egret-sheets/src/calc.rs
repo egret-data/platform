@@ -39,6 +39,8 @@ const RELATION_ALIAS: &str = "__calc";
 #[derive(Debug, Clone)]
 pub struct LookupSource {
     pub name: String,
+    /// The key of that tab: two data tabs may share a name, never a key.
+    pub tab_key: String,
     /// `FROM` clause of that tab's source.
     pub from_clause: String,
     pub columns: Vec<EngineColumn>,
@@ -1288,6 +1290,7 @@ mod tests {
     fn masked_follows_dependencies_transitively_and_through_lookups() {
         let other = LookupSource {
             name: "People".into(),
+            tab_key: "t9".into(),
             from_clause: "p".into(),
             columns: vec![ec("id", "bigint"), ec("salary", "bigint")],
             database: "db".into(),

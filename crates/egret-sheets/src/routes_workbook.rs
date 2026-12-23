@@ -2373,6 +2373,7 @@ pub(crate) async fn calc_lookups(
         };
         out.push(calc::LookupSource {
             name: other.name.clone(),
+            tab_key: other.key.clone(),
             from_clause: src.from_clause(&live),
             columns,
             database: src.database_id.to_string(),
