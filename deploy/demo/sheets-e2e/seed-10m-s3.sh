@@ -14,20 +14,24 @@
 #        deploy/demo/sheets-e2e/seed-10m-s3.sh --teardown  drop workbook, table, schema, engine
 . "$(dirname "$0")/lib-perf-s3.sh"
 
-workbook_ids() { # every workbook of this fixture, live and trashed: "<trashed> <id>"
+workbook_ids() { # every workbook of this fixture, live and trashed: "<trashed> <id>", one line per id
   for trash in false true; do
     get "$SHEETS_API?trash=$trash" | python3 -I -c '
 import json, sys
 for w in json.load(sys.stdin)["items"]:
     if w["name"] == sys.argv[1]: print(sys.argv[2], w["id"])' "$PERF_WORKBOOK" "$trash"
-  done
+  done | awk '!seen[$2]++'
 }
 
 if [ "${1:-}" = --teardown ]; then
-  workbook_ids | while read -r trashed id; do
+  # Both lists are read before anything is trashed: piped straight into the loop, the trash list
+  # could be read after the loop trashed a live workbook and name it a second time (a 404).
+  WORKBOOKS=$(workbook_ids)
+  while read -r trashed id; do
+    [ -n "$id" ] || continue
     [ "$trashed" = true ] || call POST "$SHEETS_API/$id/trash" >/dev/null
     call DELETE "$SHEETS_API/$id" >/dev/null; log "workbook $id deleted"
-  done
+  done <<<"$WORKBOOKS"
   EID=$(engine_id); WS_ID=$(ws_id)
   if [ -n "$EID" ] && container_up; then
     ADMIN=$(admin_username); load_delegator_password

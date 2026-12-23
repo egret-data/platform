@@ -18,9 +18,8 @@ export interface SheetsProblem {
   fields: string[];
 }
 
-/** Said for codes whose sentence has no variable part: the same words whatever the engine said (spec §6.3). */
+/** Said for codes whose sentence has no variable part and no tab noun: the same words whatever the engine said (spec §6.3). */
 const FIXED: Record<string, string> = {
-  too_many_runs: "Too many pivots are calculating at once. Try again in a moment.",
   unsupported_engine: "Pivots and charts need a Trino connection.",
   viz_source_missing: "The data tab this chart uses was deleted.",
 };
@@ -29,17 +28,23 @@ export type VizNoun = "pivot" | "chart";
 /** Fixed sentences that name the tab: a chart tab says "chart", as the server does for it (`viz/port.rs`). */
 const FIXED_BY_NOUN: Record<VizNoun, Record<string, string>> = {
   pivot: {
+    too_many_runs: "Too many pivots are calculating at once. Try again in a moment.",
     viz_timeout: "This pivot took more than 60 seconds. Add a filter or remove a field.",
     viz_too_heavy: "This pivot needs more memory than the engine allows. Remove a count distinct or add a filter.",
   },
   chart: {
+    too_many_runs: "Too many charts are calculating at once. Try again in a moment.",
     viz_timeout: "This chart took more than 60 seconds. Add a filter or remove a field.",
     viz_too_heavy: "This chart needs more memory than the engine allows. Remove a count distinct or add a filter.",
   },
 };
 /** Said where the result would be while the run waits for the workbook to save (QA S4: an autosave that failed). */
 export const WAITING_FOR_SAVE_TEXT = "Waiting for the workbook to save…";
-const FALLBACK = "The pivot could not be calculated. Try again; if it keeps failing, contact your admin.";
+/** Said when the error has no readable sentence of its own; the chart one is the server's (`viz/port.rs`). */
+const FALLBACK: Record<VizNoun, string> = {
+  pivot: "The pivot could not be calculated. Try again; if it keeps failing, contact your admin.",
+  chart: "This chart could not be calculated. Try again in a moment.",
+};
 
 function namedFields(body: unknown): string[] {
   const root = body as { fields?: unknown; details?: { fields?: unknown } | null } | null | undefined;
@@ -53,13 +58,13 @@ function namedFields(body: unknown): string[] {
  * anything else goes through `errorText`, which never lets SQL, a path or a stack trace reach the screen.
  */
 export function sheetsProblem(error: unknown, noun: VizNoun = "pivot"): SheetsProblem {
-  if (!(error instanceof ApiError)) return { status: 0, code: null, message: errorText(error, FALLBACK), fields: [] };
+  if (!(error instanceof ApiError)) return { status: 0, code: null, message: errorText(error, FALLBACK[noun]), fields: [] };
   const code = error.code ?? null;
   const fixed = code ? (FIXED_BY_NOUN[noun][code] ?? FIXED[code]) : undefined;
   return {
     status: error.status,
     code,
-    message: fixed ?? errorText(error, FALLBACK),
+    message: fixed ?? errorText(error, FALLBACK[noun]),
     fields: namedFields(error.body),
   };
 }
@@ -83,7 +88,7 @@ export function useSheetViz(args: {
   persisted?: boolean;
   /** Changes whenever a save lands: a 404 that came before it is run again once. */
   savedRev?: number | null;
-  /** What the tab is called in fixed error sentences (`viz_too_heavy`, `viz_timeout`). Default pivot. */
+  /** What the tab is called in the error sentences that name it (`too_many_runs`, `viz_timeout`, `viz_too_heavy`, the fallback). Default pivot. */
   noun?: VizNoun;
 }): {
   data?: VizRunResponse;

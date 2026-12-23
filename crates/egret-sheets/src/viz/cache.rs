@@ -11,7 +11,7 @@
 //! request alone decides to the [`VizKey`] the probed plan produced, plus the probe's column
 //! names and mask flags, which the hit re-checks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -178,10 +178,65 @@ pub struct LookupFlags {
 /// Request key (everything the answer depends on that is known before the engine is asked) →
 /// [`RunEntry`]. Holds no rows, only keys into [`VizCache`]; same [`TTL`], and at most `cap`
 /// entries (the oldest go first).
+///
+/// Eviction is amortised O(1): `order` lists keys in insertion order, each tagged with the
+/// generation it was stored under. A tag whose generation no longer matches the map (the key was
+/// overwritten or removed since) is stale and skipped; `order` is compacted once stale tags
+/// outnumber live entries, so it stays within about twice the map's size.
 pub struct RunIndex {
     cap: usize,
     ttl: Duration,
-    inner: Mutex<HashMap<VizKey, (RunEntry, Instant)>>,
+    now: Clock,
+    inner: Mutex<RunIndexInner>,
+}
+
+/// Where [`RunIndex`] reads the time; tests swap in a clock they move by hand.
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+#[derive(Default)]
+struct RunIndexInner {
+    map: HashMap<VizKey, (RunEntry, Instant, u64)>,
+    order: VecDeque<(VizKey, u64)>,
+    generation: u64,
+}
+
+impl RunIndexInner {
+    /// Removes the oldest live entry (expired or not) and the stale tags before it. False when
+    /// there is none.
+    fn pop_oldest(&mut self) -> bool {
+        while let Some((k, g)) = self.order.pop_front() {
+            // Unreachable for stale tags today: callers run `oldest_age` first, which drops stale
+            // tags. Kept so this stays correct if a caller ever skips it.
+            if matches!(self.map.get(&k), Some((_, _, live)) if *live == g) {
+                self.map.remove(&k);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The oldest live entry's age, dropping stale tags in front of it.
+    fn oldest_age(&mut self, now: Instant) -> Option<Duration> {
+        while let Some((k, g)) = self.order.front() {
+            match self.map.get(k) {
+                Some((_, at, live)) if live == g => {
+                    return Some(now.saturating_duration_since(*at))
+                }
+                _ => {
+                    self.order.pop_front();
+                }
+            }
+        }
+        None
+    }
+
+    fn compact_if_needed(&mut self) {
+        if self.order.len() > 2 * self.map.len() + 64 {
+            let map = &self.map;
+            self.order
+                .retain(|(k, g)| matches!(map.get(k), Some((_, _, live)) if live == g));
+        }
+    }
 }
 
 impl Default for RunIndex {
@@ -195,16 +250,31 @@ impl RunIndex {
         Self {
             cap,
             ttl: TTL,
+            now: Arc::new(Instant::now),
             inner: Mutex::default(),
         }
     }
 
+    #[cfg(test)]
+    fn with_ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = ttl;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_clock(mut self, now: Clock) -> Self {
+        self.now = now;
+        self
+    }
+
     pub fn get(&self, key: &VizKey) -> Option<RunEntry> {
+        let now = (self.now)();
         let mut g = self.inner.lock().unwrap();
-        match g.get(key) {
-            Some((e, at)) if at.elapsed() < self.ttl => Some(e.clone()),
+        match g.map.get(key) {
+            Some((e, at, _)) if now.saturating_duration_since(*at) < self.ttl => Some(e.clone()),
             Some(_) => {
-                g.remove(key);
+                g.map.remove(key);
+                g.compact_if_needed();
                 None
             }
             None => None,
@@ -212,30 +282,38 @@ impl RunIndex {
     }
 
     pub fn put(&self, key: VizKey, entry: RunEntry) {
+        let now = (self.now)();
         let mut g = self.inner.lock().unwrap();
-        if g.len() >= self.cap && !g.contains_key(&key) {
-            let ttl = self.ttl;
-            g.retain(|_, (_, at)| at.elapsed() < ttl);
-            while g.len() >= self.cap {
-                let Some(oldest) = g
-                    .iter()
-                    .min_by_key(|(_, (_, at))| *at)
-                    .map(|(k, _)| k.clone())
-                else {
+        if g.map.len() >= self.cap && !g.map.contains_key(&key) {
+            // Expired entries are the oldest ones, so they sit at the front: drop them first.
+            while g.oldest_age(now).is_some_and(|age| age >= self.ttl) {
+                g.pop_oldest();
+            }
+            while g.map.len() >= self.cap {
+                if !g.pop_oldest() {
                     break;
-                };
-                g.remove(&oldest);
+                }
             }
         }
-        g.insert(key, (entry, Instant::now()));
+        g.generation += 1;
+        let generation = g.generation;
+        g.order.push_back((key.clone(), generation));
+        g.map.insert(key, (entry, now, generation));
+        g.compact_if_needed();
     }
 
     pub fn len(&self) -> usize {
-        self.inner.lock().unwrap().len()
+        self.inner.lock().unwrap().map.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Tags in the insertion-order queue, live and stale.
+    #[cfg(test)]
+    fn queued(&self) -> usize {
+        self.inner.lock().unwrap().order.len()
     }
 }
 
@@ -298,5 +376,90 @@ mod tests {
         c.put(key(1, "a"), val(1));
         assert!(c.get(&key(1, "a")).is_none());
         assert!(c.is_empty());
+    }
+
+    fn entry(fp: &str) -> RunEntry {
+        RunEntry {
+            key: key(9, fp),
+            columns: Vec::new(),
+            masked: Vec::new(),
+            lookups: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn run_index_evicts_the_oldest_and_keeps_the_newest_past_the_cap() {
+        let cap = 64;
+        let ix = RunIndex::new(cap);
+        for i in 0..cap + 10 {
+            ix.put(key(1, &format!("k{i}")), entry(&format!("k{i}")));
+        }
+        assert_eq!(ix.len(), cap);
+        for i in 0..10 {
+            assert!(ix.get(&key(1, &format!("k{i}"))).is_none(), "k{i} kept");
+        }
+        for i in 10..cap + 10 {
+            assert_eq!(
+                ix.get(&key(1, &format!("k{i}"))),
+                Some(entry(&format!("k{i}"))),
+                "k{i} evicted"
+            );
+        }
+    }
+
+    #[test]
+    fn run_index_overwrite_makes_a_key_the_newest() {
+        let ix = RunIndex::new(3);
+        ix.put(key(1, "a"), entry("a"));
+        ix.put(key(1, "b"), entry("b"));
+        ix.put(key(1, "c"), entry("c"));
+        ix.put(key(1, "a"), entry("a2"));
+        assert_eq!(ix.len(), 3);
+        ix.put(key(1, "d"), entry("d"));
+        assert!(ix.get(&key(1, "b")).is_none());
+        assert_eq!(ix.get(&key(1, "a")), Some(entry("a2")));
+        assert!(ix.get(&key(1, "c")).is_some());
+        assert!(ix.get(&key(1, "d")).is_some());
+    }
+
+    #[test]
+    fn run_index_drops_expired_entries_at_the_cap() {
+        let ix = RunIndex::new(4).with_ttl(Duration::from_millis(0));
+        for i in 0..4 {
+            ix.put(key(1, &format!("k{i}")), entry("x"));
+        }
+        ix.put(key(1, "new"), entry("x"));
+        assert_eq!(ix.len(), 1, "every expired entry goes, not only the oldest");
+    }
+
+    #[test]
+    fn run_index_queue_stays_bounded_under_overwrites() {
+        let ix = RunIndex::new(16);
+        for _ in 0..10_000 {
+            ix.put(key(1, "same"), entry("x"));
+        }
+        assert_eq!(ix.len(), 1);
+        assert!(
+            ix.queued() <= 2 * ix.len() + 65,
+            "queue grew to {}",
+            ix.queued()
+        );
+    }
+
+    #[test]
+    fn run_index_a_refreshed_key_does_not_shield_expired_ones_behind_it() {
+        // `a` is stored first, then refreshed after `b` and `c` expired: its stale first tag must
+        // not stop the expiry sweep, which would leave `c` behind. A test clock, so no sleep.
+        let start = Instant::now();
+        let now = Arc::new(Mutex::new(start));
+        let clock = now.clone();
+        let ix = RunIndex::new(3).with_clock(Arc::new(move || *clock.lock().unwrap()));
+        ix.put(key(1, "a"), entry("a"));
+        ix.put(key(1, "b"), entry("b"));
+        ix.put(key(1, "c"), entry("c"));
+        *now.lock().unwrap() = start + TTL;
+        ix.put(key(1, "a"), entry("a2"));
+        ix.put(key(1, "d"), entry("d"));
+        assert_eq!(ix.len(), 2, "b and c expired and both go");
     }
 }

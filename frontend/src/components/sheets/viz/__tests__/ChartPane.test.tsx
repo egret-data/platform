@@ -235,7 +235,17 @@ describe("ChartPane", () => {
       throw new ApiError(429, "Too Many Requests", "too_many_runs", { code: "too_many_runs" });
     });
     setup(chart());
-    expect(await screen.findByText("Too many pivots are calculating at once. Try again in a moment.")).toBeInTheDocument();
+    expect(await screen.findByText("Too many charts are calculating at once. Try again in a moment.")).toBeInTheDocument();
+    expect(screen.queryByText(/pivot/i)).not.toBeInTheDocument();
+  });
+
+  it("an error with no readable sentence says the chart fallback, never the pivot one", async () => {
+    h.run.mockImplementationOnce(async () => {
+      throw new ApiError(400, "", "something_new", {});
+    });
+    setup(chart());
+    expect(await screen.findByText("This chart could not be calculated. Try again in a moment.")).toBeInTheDocument();
+    expect(screen.queryByText(/pivot/i)).not.toBeInTheDocument();
   });
 
   it("422 viz_too_heavy says the fixed chart sentence, never the pivot one or the engine's text", async () => {

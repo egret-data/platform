@@ -9,6 +9,7 @@ use egret_sheets::sheet::content::{Grid, GridCell, StyleAttrs};
 use egret_sheets::sheet::model::SheetModel;
 use egret_sheets::viz::range::{
     aggregate, check_range, column_letters, range_table, table_from_cells, RangeAnswer, RangeTable,
+    RangeValue,
 };
 use egret_sheets::viz::{Labels, SheetViz, VizError, VizOrderBy, VizParams, VizSource, VizSpec};
 use serde_json::{json, Value};
@@ -392,6 +393,57 @@ fn error_cells_are_left_out_with_a_calc_errors_warning_and_count() {
     assert_eq!(w.message, "2 rows of Amount have errors and are left out");
     // The column is still a number column: errors do not make it text.
     assert_eq!(t.types[2], ColumnType::N);
+}
+
+/// A formula IronCalc cannot evaluate (a date out of range) is set aside as `#NUM!` in the model
+/// (the quarantine). In a range chart it is an error cell like any other: left out of the totals
+/// with the O5 warning, and its row left out of raw records; the column stays a number column.
+#[test]
+fn a_quarantined_cell_is_an_error_left_out_of_totals_with_the_calc_errors_warning() {
+    let mut cells = sales();
+    cells.push((5, 0, "South"));
+    cells.push((5, 1, "Tea"));
+    cells.push((5, 2, "=DATE(2020,99999999,1)"));
+    let s = src(0, 0, 5, 2, true);
+    let m = model(&cells);
+    // The model holds the quarantine's `#NUM!` for the cell.
+    let read = m.read("s1", s.range).expect("tab in model");
+    let bad = read.iter().find(|c| c.r == 5 && c.c == 2).expect("C6 read");
+    assert!(
+        matches!(
+            &bad.v,
+            egret_sheets::dto::Cell::E { v, m }
+                if v == "#NUM!" && m.as_deref() == Some("A date in this formula is out of range")
+        ),
+        "{:?}",
+        bad.v
+    );
+    let t = range_table(&m, &s).expect("tab in model");
+    assert_eq!(t.rows[4][2], RangeValue::Error, "{:?}", t.rows[4]);
+    assert_eq!(t.types[2], ColumnType::N);
+
+    let a = agg(
+        &t,
+        &chart(&["Region"], &["sum:Amount", "count:Amount", "count:*"]),
+    );
+    // South: 5.5 only; the quarantined row still counts as a row.
+    assert_eq!(
+        a.rows[1],
+        vec![json!("South"), json!(5.5), json!(1), json!(2)]
+    );
+    assert_eq!(a.warnings.len(), 1, "{:?}", a.warnings);
+    let w = &a.warnings[0];
+    assert_eq!(w.code, VizWarningCode::CalcErrors);
+    assert_eq!(w.count, Some(1));
+    assert_eq!(w.field.as_deref(), Some("Amount"));
+    assert_eq!(w.message, "1 row of Amount has an error and is left out");
+
+    // Raw records: the row is left out, never shown as a number.
+    let mut raw = chart(&[], &[]);
+    raw.params.spec.columns = strings(&["Product", "Amount"]);
+    let r = agg(&t, &raw);
+    assert_eq!(r.rows.len(), 4, "{:?}", r.rows);
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
 }
 
 #[test]

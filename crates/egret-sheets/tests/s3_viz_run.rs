@@ -6,7 +6,7 @@
 //! straight into the stored version: the wire shape is B1's.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,8 +51,17 @@ struct FakeEngine {
     /// Viewers whose describe is refused (`Error::Forbidden`).
     forbid_describe: Mutex<Vec<Uuid>>,
     delay: Mutex<Duration>,
-    /// How long a describe takes (a slow metadata round trip).
-    describe_delay: Mutex<Duration>,
+    /// When set, a describe waits for a permit here: the test decides when describes finish.
+    describe_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Describes at the engine right now, and the most there ever were at once.
+    describes_in_flight: AtomicUsize,
+    max_describes_in_flight: AtomicUsize,
+    /// When set, a viz statement (not a `$history` read) waits for a permit here: the test
+    /// decides when queries finish.
+    query_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Viz statements at the engine right now, and the most there ever were at once.
+    queries_in_flight: AtomicUsize,
+    max_queries_in_flight: AtomicUsize,
     snap: AtomicI64,
 }
 
@@ -91,7 +100,12 @@ impl FakeEngine {
             ]),
             forbid_describe: Mutex::new(Vec::new()),
             delay: Mutex::new(Duration::ZERO),
-            describe_delay: Mutex::new(Duration::ZERO),
+            describe_gate: Mutex::new(None),
+            describes_in_flight: AtomicUsize::new(0),
+            max_describes_in_flight: AtomicUsize::new(0),
+            query_gate: Mutex::new(None),
+            queries_in_flight: AtomicUsize::new(0),
+            max_queries_in_flight: AtomicUsize::new(0),
             snap: AtomicI64::new(7),
         }
     }
@@ -133,10 +147,14 @@ impl QueryExecPort for FakeEngine {
         if self.forbid_describe.lock().unwrap().contains(&principal.0) {
             return Err(Error::Forbidden);
         }
-        let delay = *self.describe_delay.lock().unwrap();
-        if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
+        let now = self.describes_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_describes_in_flight
+            .fetch_max(now, Ordering::SeqCst);
+        let gate = self.describe_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("gate open").forget();
         }
+        self.describes_in_flight.fetch_sub(1, Ordering::SeqCst);
         Ok(self.describe_cols.lock().unwrap().clone())
     }
 
@@ -180,10 +198,17 @@ impl QueryExecPort for FakeEngine {
                 vec![vec![json!(self.snap.load(Ordering::SeqCst))]],
             ));
         }
+        let now = self.queries_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_queries_in_flight.fetch_max(now, Ordering::SeqCst);
+        let gate = self.query_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("gate open").forget();
+        }
         let delay = *self.delay.lock().unwrap();
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
+        self.queries_in_flight.fetch_sub(1, Ordering::SeqCst);
         let answer = self
             .answers
             .lock()
@@ -1712,26 +1737,61 @@ async fn another_engine_is_unsupported_before_anything_is_planned_or_run() {
 
 #[tokio::test]
 async fn the_fifth_concurrent_run_of_one_viewer_is_429() {
+    // No timing is assumed: the engine holds every query until 4 are in and the 5th run has
+    // answered, so the 5th always meets 4 full slots; only then are the queries let go.
     let f = fixture().await;
     let wb = f.standard().await;
     let sess = f.session(wb, "t1", &f.a_tok).await;
-    *f.engine.delay.lock().unwrap() = Duration::from_millis(600);
-    let mut runs = Vec::new();
-    for i in 0..5 {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.engine.query_gate.lock().unwrap() = Some(gate.clone());
+    let answered = AtomicUsize::new(0);
+    let runs = futures_util::future::join_all((0..5).map(|i| {
         let draft = viz_json(
             json!({ "tab": "t1" }),
             "pivot_table",
             spec(json!(["sum:amount"]), json!(["name"])),
             json!([{ "column": "name", "op": "ne", "values": [format!("q{i}")] }]),
         );
-        runs.push(f.run(
-            wb,
-            "t2",
-            &f.a_tok,
-            json!({ "session": sess, "draft": draft }),
-        ));
-    }
-    let out = futures_util::future::join_all(runs).await;
+        let answered = &answered;
+        let f = &f;
+        let sess = &sess;
+        async move {
+            let out = f
+                .run(
+                    wb,
+                    "t2",
+                    &f.a_tok,
+                    json!({ "session": sess, "draft": draft }),
+                )
+                .await;
+            answered.fetch_add(1, Ordering::SeqCst);
+            out
+        }
+    }));
+    let release = async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let in_flight = f.engine.queries_in_flight.load(Ordering::SeqCst);
+            // 4 held and the 5th refused; or a 5th query got in (a regression: let them all go
+            // and the asserts below say what happened).
+            if (in_flight == 4 && answered.load(Ordering::SeqCst) == 1) || in_flight > 4 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "never 4 queries held and one run answered: {in_flight} in flight, {} answered",
+                answered.load(Ordering::SeqCst)
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        gate.add_permits(64);
+    };
+    let (out, ()) = tokio::join!(runs, release);
+    assert_eq!(
+        f.engine.max_queries_in_flight.load(Ordering::SeqCst),
+        4,
+        "never more than 4 queries at the engine for one viewer"
+    );
     let codes: Vec<StatusCode> = out.iter().map(|(s, _)| *s).collect();
     assert_eq!(
         codes.iter().filter(|s| **s == StatusCode::OK).count(),
@@ -1748,7 +1808,7 @@ async fn the_fifth_concurrent_run_of_one_viewer_is_429() {
         "Too many pivots are calculating at once. Try again in a moment."
     );
     // The slots are free again.
-    *f.engine.delay.lock().unwrap() = Duration::ZERO;
+    *f.engine.query_gate.lock().unwrap() = None;
     let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     // Another viewer was never limited by A's runs (checked separately: B has its own slots).
@@ -1757,15 +1817,45 @@ async fn the_fifth_concurrent_run_of_one_viewer_is_429() {
 
 #[tokio::test]
 async fn describe_runs_under_the_same_four_slots_as_the_query() {
+    // A describe the test holds, an instant query: only a limiter that covers the describe can
+    // refuse. No timing is assumed: the engine holds every describe until 4 are in and the 5th
+    // run has answered, so the 5th always meets 4 full slots; only then are the describes let go.
     let f = fixture().await;
     let wb = f.standard().await;
     let sess = f.session(wb, "t1", &f.a_tok).await;
     f.engine.clear();
-    // A slow describe, an instant query: only a limiter that covers the describe can refuse.
-    *f.engine.describe_delay.lock().unwrap() = Duration::from_millis(600);
-    let out =
-        futures_util::future::join_all((0..5).map(|_| f.run_saved(wb, "t2", &f.a_tok, &sess)))
-            .await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.engine.describe_gate.lock().unwrap() = Some(gate.clone());
+    let answered = AtomicUsize::new(0);
+    let runs = futures_util::future::join_all((0..5).map(|_| async {
+        let out = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+        answered.fetch_add(1, Ordering::SeqCst);
+        out
+    }));
+    let release = async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let in_flight = f.engine.describes_in_flight.load(Ordering::SeqCst);
+            // 4 held and the 5th refused; or a 5th describe got in (a regression: let them all
+            // go and the asserts below say what happened).
+            if (in_flight == 4 && answered.load(Ordering::SeqCst) == 1) || in_flight > 4 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "never 4 describes held and one run answered: {in_flight} in flight, {} answered",
+                answered.load(Ordering::SeqCst)
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        gate.add_permits(64);
+    };
+    let (out, ()) = tokio::join!(runs, release);
+    assert_eq!(
+        f.engine.max_describes_in_flight.load(Ordering::SeqCst),
+        4,
+        "never more than 4 describes at the engine for one viewer"
+    );
     let ok = out.iter().filter(|(s, _)| *s == StatusCode::OK).count();
     assert_eq!(
         ok,
