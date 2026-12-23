@@ -657,7 +657,7 @@ mod tests {
     #[test]
     fn boundary_index_uses_row_number_step_and_filtered_total() {
         let sql = boundary_index_sql(
-            "iceberg.spike_r5.lineitem_100m",
+            "iceberg.sales.lineitem",
             &[
                 key("l_orderkey", false, false),
                 key("l_linenumber", false, false),
@@ -668,7 +668,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT \"l_orderkey\", \"l_linenumber\", rn, total, rn - rk AS dup FROM (SELECT \"l_orderkey\", \"l_linenumber\", row_number() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST) AS rn, rank() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST) AS rk, count(*) OVER () AS total FROM iceberg.spike_r5.lineitem_100m) AS b WHERE rn % 10000 = 1"
+            "SELECT \"l_orderkey\", \"l_linenumber\", rn, total, rn - rk AS dup FROM (SELECT \"l_orderkey\", \"l_linenumber\", row_number() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST) AS rn, rank() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST) AS rk, count(*) OVER () AS total FROM iceberg.sales.lineitem) AS b WHERE rn % 10000 = 1"
         );
     }
 
@@ -770,7 +770,7 @@ mod tests {
             key("l_linenumber", false, false),
         ];
         let sql = window_sql(
-            "iceberg.spike_r5.lineitem_100m",
+            "iceberg.sales.lineitem",
             &keys,
             Some(&[Literal::Int(10), Literal::Int(20)]),
             Some(&[Literal::Int(20), Literal::Int(30)]),
@@ -781,7 +781,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT * FROM iceberg.spike_r5.lineitem_100m WHERE (\"l_orderkey\" > 10 OR (\"l_orderkey\" = 10 AND \"l_linenumber\" >= 20)) AND (\"l_orderkey\" < 20 OR (\"l_orderkey\" = 20 AND \"l_linenumber\" <= 30)) AND (\"l_orderkey\" >= 10 AND \"l_orderkey\" <= 20) ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST OFFSET 5 LIMIT 200"
+            "SELECT * FROM iceberg.sales.lineitem WHERE (\"l_orderkey\" > 10 OR (\"l_orderkey\" = 10 AND \"l_linenumber\" >= 20)) AND (\"l_orderkey\" < 20 OR (\"l_orderkey\" = 20 AND \"l_linenumber\" <= 30)) AND (\"l_orderkey\" >= 10 AND \"l_orderkey\" <= 20) ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST OFFSET 5 LIMIT 200"
         );
         assert!(!sql.contains("ROW("), "row-value comparison leaked: {sql}");
         assert!(
