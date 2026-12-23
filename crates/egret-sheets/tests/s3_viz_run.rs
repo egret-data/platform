@@ -50,6 +50,8 @@ struct FakeEngine {
     describe_cols: Mutex<Vec<ColumnMeta>>,
     /// Viewers whose describe is refused (`Error::Forbidden`).
     forbid_describe: Mutex<Vec<Uuid>>,
+    /// A describe whose SQL contains this text fails (a lookup table that is down).
+    fail_describe_sql: Mutex<Option<String>>,
     delay: Mutex<Duration>,
     /// When set, a describe waits for a permit here: the test decides when describes finish.
     describe_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -99,6 +101,7 @@ impl FakeEngine {
                 col("name", "varchar"),
             ]),
             forbid_describe: Mutex::new(Vec::new()),
+            fail_describe_sql: Mutex::new(None),
             delay: Mutex::new(Duration::ZERO),
             describe_gate: Mutex::new(None),
             describes_in_flight: AtomicUsize::new(0),
@@ -146,6 +149,11 @@ impl QueryExecPort for FakeEngine {
         });
         if self.forbid_describe.lock().unwrap().contains(&principal.0) {
             return Err(Error::Forbidden);
+        }
+        if let Some(text) = self.fail_describe_sql.lock().unwrap().as_deref() {
+            if sql.contains(text) {
+                return Err(Error::Internal(anyhow::anyhow!("describe failed")));
+            }
         }
         let now = self.describes_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_describes_in_flight
@@ -1392,6 +1400,36 @@ async fn two_lookup_tabs_with_one_name_are_each_checked_on_their_own_source() {
         "an unchanged re-run must hit: {:?}",
         f.engine.all()
     );
+}
+
+/// #1316: a lookup table whose describe fails makes the formulas that read it `#REF!`, and a viz
+/// that reads such a column is a 400 (never stored). Once the describe works again the same
+/// request reads the lookup: no `#REF!` answer outlives the failure in the cache or the index.
+#[tokio::test]
+async fn a_lookup_whose_describe_failed_is_read_again_once_it_works() {
+    let f = fixture().await;
+    let wb = lookup_workbook(&f, None, "=SUM(Prices[amount])+[@amount]").await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    *f.engine.fail_describe_sql.lock().unwrap() = Some("prices".into());
+    for _ in 0..2 {
+        let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["code"], "viz_field_missing", "{v}");
+    }
+    *f.engine.fail_describe_sql.lock().unwrap() = None;
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let calls = f.engine.viz_calls();
+    assert_eq!(calls.len(), 1, "no engine run after the lookup came back");
+    assert!(calls[0].sql.contains("prices"), "{}", calls[0].sql);
+    // The other way: the answer over the working lookup is a hit, and a lookup that fails
+    // later changes nothing for it (it is the answer of a run that read the lookup).
+    f.engine.clear();
+    let (s, again) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{again}");
+    assert_eq!(again, v);
+    assert!(f.engine.all().is_empty(), "{:?}", f.engine.all());
 }
 
 // ── field errors ────────────────────────────────────────────────────────────
