@@ -8,12 +8,13 @@
 //!   the workbook read), but the data is the **viewer's** own: the same run as the Sheets
 //!   route ([`super::run::run_loaded`]) on the current version with fresh pins, as the viewer,
 //!   through the viewer's cache and run slots, with the viewer's source rights and masks.
-//!   Dashboard filters are not applied (O6).
+//!   Dashboard filters are not applied (O6). A viewer without the workbook read gets the rows
+//!   but not the workbook's own words: no workbook or tab name, no params, no name in `Gone`.
 
 use async_trait::async_trait;
 use egret_analytics_api::bi::SheetChartInfo;
 use egret_analytics_api::{SheetChartError, SheetChartPort, SheetChartRun};
-use egret_core::authz::require_object;
+use egret_core::authz::{require_object, AuthTarget, Resource};
 use egret_core::http::ApiError;
 use egret_core::{ColumnMeta, Error, WorkspaceContext};
 use serde_json::json;
@@ -128,17 +129,30 @@ impl SheetChartPort for SheetsChartPort {
         tab_key: &str,
     ) -> Result<SheetChartRun, SheetChartError> {
         self.require_enabled(ctx).await?;
-        let gone = |name: Option<&str>| SheetChartError::Gone {
-            workbook: name.map(str::to_string),
-        };
         let wb = self
             .workbook(ctx, workbook_id)
             .await?
-            .ok_or_else(|| gone(None))?;
+            .ok_or(SheetChartError::Gone { workbook: None })?;
+        // Names and params are the workbook's own words: only a reader of it gets them. A
+        // `probe`, so a dashboard reader without it records no denied decision per tile.
+        let reader = self
+            .st
+            .pdp
+            .probe(
+                &ctx.principal.subject(),
+                PERM_READ,
+                &Resource::Object(object_ref_for(ctx, &wb)),
+            )
+            .await
+            .map_err(|e| engine_failed(e.to_string()))?
+            .allow;
+        let gone = || SheetChartError::Gone {
+            workbook: reader.then(|| wb.name.clone()),
+        };
         if wb.deleted_at.is_some() {
-            return Err(gone(Some(&wb.name)));
+            return Err(gone());
         }
-        let tab = chart_tab(&wb, tab_key).ok_or_else(|| gone(Some(&wb.name)))?;
+        let tab = chart_tab(&wb, tab_key).ok_or_else(gone)?;
         if tab.kind != TabKind::Chart {
             return Err(SheetChartError::NotAChart);
         }
@@ -193,14 +207,17 @@ impl SheetChartPort for SheetsChartPort {
             rows: ran.rows,
             info: SheetChartInfo {
                 workbook_id: id,
-                workbook_name: name,
-                tab_name,
+                workbook_name: if reader { name } else { String::new() },
+                tab_name: if reader { tab_name } else { String::new() },
                 viz_type: viz
                     .get("viz_type")
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string(),
-                params: viz.get("params").cloned().unwrap_or_default(),
+                params: match viz.get("params") {
+                    Some(p) if reader => p.clone(),
+                    _ => json!({}),
+                },
             },
         })
     }
