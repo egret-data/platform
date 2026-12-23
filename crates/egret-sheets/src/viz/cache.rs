@@ -205,6 +205,8 @@ impl RunIndexInner {
     /// there is none.
     fn pop_oldest(&mut self) -> bool {
         while let Some((k, g)) = self.order.pop_front() {
+            // Unreachable for stale tags today: callers run `oldest_age` first, which drops stale
+            // tags. Kept so this stays correct if a caller ever skips it.
             if matches!(self.map.get(&k), Some((_, _, live)) if *live == g) {
                 self.map.remove(&k);
                 return true;
