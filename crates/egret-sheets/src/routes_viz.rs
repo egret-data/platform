@@ -4,16 +4,28 @@
 //! B1 froze the contract: every handler answers `501 not_implemented`. B3 builds the run,
 //! B6 the drill-through and B8 the dashboards list, each in its own function here.
 
-use axum::extract::Path;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use egret_core::http::ErrorBody;
+use egret_query_api::Engine;
 use egret_workspace::context::WsContext;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::dto::{
-    VizDrillRequest, VizDrillResponse, VizRunRequest, VizRunResponse, WorkbookDashboards,
+    ColumnMeta, TabKind, ValidationError, VizDrillRequest, VizDrillResponse, VizRunRequest,
+    VizRunResponse, VizSource, WorkbookDashboards,
 };
-use crate::routes_workbook::{domain, SheetsHttpError, SheetsResult};
+use crate::routes_workbook::{
+    calc_lookups, calc_plan, data_source, describe, domain, find_tab, read_json, readable_workbook,
+    session_error, source_error, LookupPins, SheetsApiState, SheetsHttpError, SheetsResult,
+};
+use crate::viz::drill::{drill_tab, DrillError, AUDIT_DRILL};
+use crate::viz::VizError;
+use crate::{audit, calc, settings, source};
 
 #[utoipa::path(
     post,
@@ -73,11 +85,107 @@ pub(crate) async fn run_viz(
     ),
 )]
 pub(crate) async fn drill_viz(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id, _tab)): Path<(String, Uuid, String)>,
-    Json(_req): Json<VizDrillRequest>,
-) -> SheetsResult<Json<VizDrillResponse>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Response> {
+    let req: VizDrillRequest = serde_json::from_value(read_json(body)?)
+        .map_err(|e| ValidationError::new("body", e.to_string()))?;
+    // Read access first: a non-reader learns nothing about the doc or the session.
+    let wb = readable_workbook(&st, &ctx, id).await?;
+    let pivot = find_tab(&wb.doc, &tab_key)?;
+    let source_key = match pivot.viz.as_ref().map(|v| &v.source) {
+        Some(VizSource::Tab(k)) if pivot.kind == TabKind::Pivot => k.clone(),
+        _ if pivot.kind != TabKind::Pivot => {
+            return Ok(drill_error(DrillError::NotAPivot, &[], ""))
+        }
+        _ => return Ok(drill_error(DrillError::SourceMissing, &[], "")),
+    };
+    let Some(source_tab) = wb
+        .doc
+        .tabs
+        .iter()
+        .find(|t| t.key == source_key && t.kind == TabKind::Data)
+    else {
+        return Ok(drill_error(DrillError::SourceMissing, &[], ""));
+    };
+    // The pivot reads its data tab with that tab's session (S3 §4.2), so the drill checks it
+    // against the data tab, and a source, sort or filter edited since the open ends it.
+    let claims = st
+        .signer
+        .validate(
+            &req.session,
+            wb.id,
+            &source_key,
+            ctx.principal.user_id.0,
+            chrono::Utc::now(),
+        )
+        .map_err(session_error)?;
+    if !claims.matches_tab(source_tab) {
+        return Err(domain(SheetsHttpError::SessionExpired));
+    }
+    let src = source::resolve(&st.db, &*st.pdp, &ctx, data_source(source_tab)?)
+        .await
+        .map_err(source_error)?;
+    if src.engine != Engine::Trino {
+        return Err(domain(SheetsHttpError::UnsupportedEngine));
+    }
+    // The viewer's columns (types, labels, broken calculated columns); no rows are read.
+    let engine_columns = describe(&st, &ctx, &src, &claims.snaps).await?;
+    let lookups = if source_tab.calculated.is_empty() {
+        Vec::new()
+    } else {
+        calc_lookups(
+            &st,
+            &ctx,
+            &wb.doc,
+            source_tab,
+            false,
+            LookupPins::Session(&claims.snaps),
+        )
+        .await
+    };
+    let plan = calc_plan(
+        source_tab,
+        &src,
+        &claims.snaps,
+        &engine_columns,
+        &lookups,
+        calc::now_for(Some(claims.issued_at()), chrono::Utc::now()),
+        limits.max_calc_columns,
+    );
+    let columns = plan.open_columns(source_tab, &[], &lookups);
+    let tab = match drill_tab(&wb.doc, &tab_key, &req.cell, &columns, chrono_tz::UTC) {
+        Ok(tab) => tab,
+        Err(e) => return Ok(drill_error(e, &columns, &source_tab.name)),
+    };
+    // Spec §7.3: the workbook, the tab and how many keys, never a value.
+    audit::emit(
+        &st.audit,
+        &ctx,
+        AUDIT_DRILL,
+        wb.id,
+        wb.version,
+        json!({ "tab": tab_key, "fields": req.cell.len() }),
+    );
+    Ok(Json(VizDrillResponse { tab }).into_response())
+}
+
+/// `400` with the drill's code and sentence (and `fields` for `viz_field_missing`). B3's run
+/// handler maps `VizError` the same way; the two can share one mapping once both land.
+fn drill_error(e: DrillError, columns: &[ColumnMeta], source_name: &str) -> Response {
+    let details = match &e {
+        DrillError::Viz(VizError::FieldMissing(fields)) => Some(json!({ "fields": fields })),
+        _ => None,
+    };
+    let body = ErrorBody {
+        error: e.message(columns, source_name),
+        code: Some(e.code().to_string()),
+        details,
+    };
+    (StatusCode::BAD_REQUEST, Json(body)).into_response()
 }
 
 #[utoipa::path(
