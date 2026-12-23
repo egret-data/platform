@@ -70,6 +70,13 @@ describe("sheet chart tile", () => {
     expect(savedChartData).not.toHaveBeenCalled();
   });
 
+  it("draws a NULL category as a (blank) bar, as the sheet's own chart tab does (bug J)", async () => {
+    cardRun.mockResolvedValue(ok({ rows: [["EU", 5], [null, "29475.88"]] }));
+    renderTile();
+    await screen.findByTestId("chart");
+    expect((renderer.mock.calls.at(-1)![0] as { rows: unknown }).rows).toEqual([["EU", 5], ["(blank)", "29475.88"]]);
+  });
+
   it("draws a viewer who cannot read the workbook (names null): neutral title, rows drawn, no Open in Sheets link, no blank label", async () => {
     cardRun.mockResolvedValue(ok({ sheet_chart: { ...info, workbook_name: null, tab_name: null } }));
     const { container } = renderTile();

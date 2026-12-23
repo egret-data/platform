@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { MoreHorizontal, ShieldAlert, Table2 } from "lucide-react";
@@ -11,6 +11,7 @@ import { ChartExportMenu } from "@/components/chart/ChartExportMenu";
 import { ChartRenderer } from "@/components/chart/ChartRenderer";
 import { shellSettings } from "@/components/chart/viz/renderConfig";
 import type { AnyChartParams, VizType } from "@/api/charts";
+import { labelBlankDimensions } from "@/components/sheets/viz/blank";
 import { withMetricTitles } from "@/components/sheets/viz/fields";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { Button } from "@/components/ui/button";
@@ -58,8 +59,16 @@ export function SheetChartTile({ ws, dashboardId, card, refreshNonce, blocked, e
   const title = titleOverride || tabName || (info ? SHEET_CHART_NEUTRAL_TITLE : "");
   const sheetHref = canOpen && workbookId !== "" ? `/explore/${ws}/sheets/${workbookId}` : undefined;
   const columns = q.data?.columns ?? [];
-  const rows = (q.data?.rows ?? []) as unknown[][];
   const params = (info?.params ?? {}) as unknown as AnyChartParams;
+  // A NULL category is drawn as the (blank) bar, as on the sheet's own chart tab (bug J); memoised on the answer so
+  // the renderer's option is not rebuilt on every render.
+  const answer = q.data;
+  const rows = useMemo(
+    () => labelBlankDimensions(
+      (answer?.sheet_chart?.params ?? {}) as unknown as AnyChartParams, answer?.columns ?? [], (answer?.rows ?? []) as unknown[][],
+    ),
+    [answer],
+  );
   const titledParams = withMetricTitles(params, columns);
   const canExport = !editing && !!info && columns.length > 0;
 

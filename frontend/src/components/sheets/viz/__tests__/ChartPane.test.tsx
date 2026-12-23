@@ -20,7 +20,7 @@ vi.mock("@/api/generated/sheets/sheets", async (orig) => ({
 // The real renderer needs a canvas; the stub shows what it was handed.
 vi.mock("@/components/chart/ChartRenderer", () => ({
   ChartRenderer: ({ vizType, rows, params }: { vizType: string; rows: unknown[][]; params: { settings?: { column_settings?: unknown } } }) => (
-    <div data-testid="chart" data-titles={JSON.stringify(params.settings?.column_settings ?? null)}>{`${vizType}:${rows.length}`}</div>
+    <div data-testid="chart" data-rows={JSON.stringify(rows)} data-titles={JSON.stringify(params.settings?.column_settings ?? null)}>{`${vizType}:${rows.length}`}</div>
   ),
 }));
 // The real panel is Explore's; the stub lists the fields it was given and patches the config like a control does.
@@ -90,6 +90,13 @@ describe("ChartPane", () => {
     const [ws, id, tabKey, body] = h.run.mock.calls[0]!;
     expect([ws, id, tabKey]).toEqual(["acme", "wb1", "c1"]);
     expect(body).toMatchObject({ session: "sess-1", draft: { source: { tab: "t1" }, viz_type: "bar" } });
+  });
+
+  it("hands the renderer a NULL category as (blank), so its bar is drawn (bug J)", async () => {
+    h.run.mockResolvedValue({ status: 200, data: { ...RESULT, rows: cells([["EMEA", "10"], [null, "29475.88"]]) } });
+    setup(chart({ params: { version: 2, spec: { dimensions: ["region"], metrics: ["sum:revenue"] }, settings: {} } as unknown as SheetViz["params"] }));
+    const drawn = await screen.findByTestId("chart");
+    expect(JSON.parse(drawn.dataset.rows!)).toEqual([["EMEA", "10"], ["(blank)", "29475.88"]]);
   });
 
   it("labels the metric on the axis and legend like the picker does, not by its raw id", async () => {

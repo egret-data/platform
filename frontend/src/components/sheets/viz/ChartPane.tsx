@@ -15,6 +15,7 @@ import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSourceSession } from "./linking";
+import { labelBlankDimensions } from "./blank";
 import { SaveToDashboard } from "./SaveToDashboard";
 import { SourcePicker } from "./SourcePicker";
 import { withMetricTitles } from "./fields";
@@ -165,6 +166,10 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
   const missing = problem?.code === "viz_field_missing" && problem.fields.length > 0 && resolved.ok ? problem : undefined;
   const result = run.data;
   const titledParams = useMemo(() => withMetricTitles(params, result?.columns ?? [], fields.metrics), [params, result, fields.metrics]);
+  const drawnRows = useMemo(
+    () => labelBlankDimensions(params, result?.columns ?? [], (result?.rows ?? []) as unknown[][]),
+    [params, result],
+  );
   const metricTypes = useMemo(
     () => Object.fromEntries((result?.columns ?? []).map(c => [c.name, c.type])),
     [result],
@@ -188,7 +193,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
               columns={fields.columns}
               metrics={fields.metrics}
               resultColumns={result?.columns ?? []}
-              rows={(result?.rows ?? []) as unknown[][]}
+              rows={drawnRows}
               temporalUnits={NO_UNITS}
               columnSettings={NO_SETTINGS}
               unitRow={noUnitRow}
@@ -235,7 +240,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
                 viz={vizType as VizType}
                 params={titledParams}
                 columns={result?.columns ?? []}
-                rows={(result?.rows ?? []) as unknown[][]}
+                rows={drawnRows}
                 metricTypes={metricTypes}
                 columnSettings={NO_SETTINGS}
                 conditionalFormatting={[]}
