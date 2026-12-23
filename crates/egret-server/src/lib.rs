@@ -465,10 +465,17 @@ pub fn build_router(state: AppState) -> Router {
             .merge(egret_bi::folder_router())
             .merge(egret_bi::shares_router())
             .merge(egret_bi::resource_tags_router());
-        let group = Router::new()
+        let mut group = Router::new()
             .nest("/api", bi_routes)
             .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
             .with_state(bi);
+        // Dashboard tiles that show a workbook chart run through the sheets module. Without it
+        // (no `sheets_api`) the dashboard routes answer 503 `sheets_not_enabled` for those tiles.
+        if let Some(sheets_api) = state.sheets_api.clone() {
+            let port: std::sync::Arc<dyn egret_analytics_api::SheetChartPort> =
+                std::sync::Arc::new(egret_sheets::SheetsChartPort::new(sheets_api));
+            group = group.layer(axum::Extension(port));
+        }
         router = router.merge(group);
     }
 

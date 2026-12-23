@@ -46,6 +46,7 @@ pub mod window;
 
 pub use dto::*;
 pub use routes::{sheets_app, SheetsApi, SheetsApiState, SheetsHttpError};
+pub use viz::port::SheetsChartPort;
 
 /// OpenAPI fragment for `/api/v1/ws/{ws}/sheets…`.
 pub fn openapi() -> utoipa::openapi::OpenApi {

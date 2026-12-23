@@ -19,6 +19,7 @@ pub mod cache;
 pub mod drill;
 pub mod fields;
 pub mod plan;
+pub mod port;
 pub mod run;
 
 /// Allowed `viz_type` of a chart tab (spec §6.1): `chartparams::VIZ_TYPES` minus `table`,

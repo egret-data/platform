@@ -16,6 +16,7 @@ mod routes;
 mod saved;
 mod schema;
 pub mod shares;
+mod sheet_chart;
 mod snippet;
 pub mod tags;
 mod trash;

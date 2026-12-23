@@ -404,6 +404,63 @@ impl DashboardRepo {
             .await?)
     }
 
+    /// Append one card below the last card of its tab, in one transaction so two adds cannot take
+    /// the same row. `tab_id` `None` means the first tab, or no tab on a dashboard without any.
+    pub async fn append_card(
+        &self,
+        dashboard_id: Uuid,
+        tab_id: Option<Uuid>,
+        card_type: &str,
+        (size_x, size_y): (i32, i32),
+        options: &serde_json::Value,
+    ) -> Result<DashboardCard, BiError> {
+        let mut tx = self.db.pool.begin().await?;
+        // Serialise concurrent adds on this dashboard.
+        sqlx::query("SELECT id FROM analytics.dashboards WHERE id = $1 FOR UPDATE")
+            .bind(dashboard_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let tab_id = match tab_id {
+            Some(t) => Some(t),
+            None => {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT id FROM analytics.dashboard_tabs WHERE dashboard_id = $1 \
+                 ORDER BY position, id LIMIT 1",
+                )
+                .bind(dashboard_id)
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+        };
+        let (grid_row, ordinal): (i32, i32) = sqlx::query_as(
+            "SELECT COALESCE(MAX(grid_row + size_y) FILTER (WHERE tab_id IS NOT DISTINCT FROM $2), 0)::int, \
+                    COALESCE(MAX(ordinal) + 1, 0)::int \
+             FROM analytics.dashboard_cards WHERE dashboard_id = $1",
+        )
+        .bind(dashboard_id)
+        .bind(tab_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let sql = format!(
+            "INSERT INTO analytics.dashboard_cards \
+             (dashboard_id, chart_id, card_type, grid_col, grid_row, size_x, size_y, options, ordinal, tab_id) \
+             VALUES ($1, NULL, $2, 0, $3, $4, $5, $6, $7, $8) RETURNING {CARD_COLS}"
+        );
+        let card = sqlx::query_as::<_, DashboardCard>(sqlx::AssertSqlSafe(sql))
+            .bind(dashboard_id)
+            .bind(card_type)
+            .bind(grid_row)
+            .bind(size_x)
+            .bind(size_y)
+            .bind(options)
+            .bind(ordinal)
+            .bind(tab_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(card)
+    }
+
     /// All tabs on a dashboard, ordered by position.
     pub async fn tabs(&self, dashboard_id: Uuid) -> Result<Vec<DashboardTab>, BiError> {
         Ok(sqlx::query_as::<_, DashboardTab>(

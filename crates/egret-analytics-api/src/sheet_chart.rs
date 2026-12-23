@@ -24,15 +24,25 @@ pub struct SheetChartRun {
 /// engine text never reaches them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SheetChartError {
+    /// 404: no such workbook (or one of another workspace) or no such tab. Only `check` answers
+    /// it; `run` reports a removed chart as [`SheetChartError::Gone`].
+    #[error("no such workbook or tab")]
+    NotFound,
     /// 410 `sheet_chart_gone`: the workbook is in the trash or the tab was deleted.
+    ///
+    /// `workbook` is its name when it is known, for the sentence "This chart was removed from
+    /// the workbook Sales plan".
     #[error("this chart was removed from the workbook")]
-    Gone,
+    Gone { workbook: Option<String> },
     /// 400 `invalid_input`: the tab exists but is not a chart tab.
     #[error("the tab is not a chart")]
     NotAChart,
     /// 403 `source_forbidden`: the viewer may not read the workbook or its source.
     #[error("you do not have access to this chart's data")]
     Forbidden,
+    /// 503 `sheets_not_enabled`: the workspace has the `sheets` feature switched off.
+    #[error("workbooks are not enabled for this workspace")]
+    NotEnabled,
     /// 400: the chart cannot be run as saved; the sentence says why.
     #[error("{0}")]
     Invalid(String),
@@ -52,10 +62,14 @@ pub trait SheetChartPort: Send + Sync {
         tab_key: &str,
     ) -> Result<(), SheetChartError>;
 
-    /// Runs the chart tab as `ctx`'s user; nothing evaluated is stored.
+    /// Runs the chart tab as `ctx`'s user, on the workbook's current version with fresh pins;
+    /// nothing evaluated is stored. Read access to the workbook is **not** required (decision
+    /// O3: whoever may read the dashboard sees the tile), but the source still resolves for
+    /// the viewer. `dashboard_id` is for the audit trail only.
     async fn run(
         &self,
         ctx: &WorkspaceContext,
+        dashboard_id: Uuid,
         workbook_id: Uuid,
         tab_key: &str,
     ) -> Result<SheetChartRun, SheetChartError>;

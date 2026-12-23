@@ -245,6 +245,20 @@ pub async fn run_viz(
 ) -> SheetsResult<VizRunResponse> {
     // Rights first: the workbook is readable by the viewer or nothing else runs.
     let wb = readable_workbook(st, ctx, id).await?;
+    run_loaded(st, ctx, wb, tab_key, req, max_calc_columns).await
+}
+
+/// The run of an already loaded, live workbook. The route has checked read access to the
+/// workbook; a dashboard tile (decision O3) has not, and relies on the source check below,
+/// which is the viewer's own and is never skipped.
+pub(crate) async fn run_loaded(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: crate::dto::Workbook,
+    tab_key: &str,
+    req: VizRunRequest,
+    max_calc_columns: usize,
+) -> SheetsResult<VizRunResponse> {
     let tab = find_tab(&wb.doc, tab_key)?;
     if !matches!(tab.kind, TabKind::Pivot | TabKind::Chart) {
         return Err(ValidationError::new("tab", "only pivot and chart tabs can be run").into());
