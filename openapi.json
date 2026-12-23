@@ -24299,6 +24299,16 @@
               }
             }
           },
+          "400": {
+            "description": "A pivot or chart tab whose source tab was deleted (`viz_source_missing`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -115039,7 +115049,8 @@
           "is_null",
           "not_null",
           "between",
-          "is_error"
+          "is_error",
+          "is_blank"
         ]
       },
       "SheetFrozen": {

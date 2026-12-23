@@ -435,6 +435,10 @@ pub enum FilterOp {
     Between,
     /// The cell holds an error value (calculated columns; source cells never do).
     IsError,
+    /// The cell is blank **or** an error: the pivot's `(blank)` group. A calculated dimension
+    /// projects an error as NULL, so a drill-through of that group needs this, not `is_null`
+    /// (which leaves errors out). A source column's blank is its NULL, as for `is_null`.
+    IsBlank,
 }
 
 // ── Tab opening and metadata ────────────────────────────────────────────────

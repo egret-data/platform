@@ -1337,6 +1337,7 @@ pub(crate) async fn restore_version(
     ),
     responses(
         (status = 200, description = "Data tab: session pin, column metadata and data timestamp. Sheet tab: session and the computed grid (`sheet`, first 50,000 cells by row)", body = OpenTabResponse),
+        (status = 400, description = "A pivot or chart tab whose source tab was deleted (`viz_source_missing`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to the workbook or source (`source_forbidden`)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
@@ -2404,8 +2405,13 @@ async fn open_viz(
         .viz
         .as_ref()
         .ok_or_else(|| ValidationError::new("viz", "this tab has no viz"))?;
-    let missing =
-        || ValidationError::new("viz.source", "The data tab this chart uses was deleted.");
+    // Spec §6.3: the same `viz_source_missing` and sentence as `viz/run` and `viz/drill`.
+    let missing = || {
+        crate::viz::run::viz_http(
+            crate::viz::VizError::SourceMissing,
+            &crate::viz::Labels::new("chart", "", &[]),
+        )
+    };
     let resolved = viz_source_tab(&wb.doc, &viz.source).ok_or_else(missing)?;
     let mut resp = if resolved.kind == TabKind::Sheet {
         let mut r = crate::routes_cells::open_sheet(st, ctx, wb, resolved, tab, action).await?;
