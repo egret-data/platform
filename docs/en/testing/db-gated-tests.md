@@ -182,8 +182,10 @@ suite needs no database, and every other Data API suite drives the in-process st
 
 ### `just check` supplies the store, and that was a hole until SP4d Task 8
 
-The paragraph above was true and beside the point, because **GitHub CI is out of quota on
-this project — `just check` is the gate.** And `just check` decided the DB, ENGINE and
+The paragraph above was true and beside the point for the local run. CI runs the
+database- and store-gated suites against its `postgres:16` and `valkey/valkey:8` services
+(`.github/workflows/ci.yml`, job `rust`) on every pull request, but **`just check` is the
+local gate**: it supplies the same DB and store and runs the Ranger gates. And `just check` decided the DB, ENGINE and
 DOCKER axes while leaving this one undecided, so its workspace run ended
 `test result: FAILED. 0 passed; 14 failed` on this suite, printing the panic text above,
 whose remedy is `EGRET_ALLOW_STORE_SKIP=1`. Export that once to get work done and every
