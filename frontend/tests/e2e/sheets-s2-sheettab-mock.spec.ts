@@ -51,7 +51,7 @@ async function open(page: Page, theme: "light" | "dark" = "light") {
   await page.waitForTimeout(300);
 }
 
-test.describe("sheet tab cell editor, Format menu and formula bar (mock)", () => {
+test.describe("sheet tab cell editor, menu bar, toolbar and formula bar (mock)", () => {
   test.skip(!ENABLED, "set EGRET_E2E_SHEETS_S2_SHEETTAB_MOCK=1");
 
   test("typing straight after selecting a cell, with no delay, keeps every character", async ({ page }) => {
@@ -88,22 +88,21 @@ test.describe("sheet tab cell editor, Format menu and formula bar (mock)", () =>
     const api = await mockApi(page);
     await open(page);
     await clickCell(page, 3, 2);
-    await expect(page.locator('[data-name="sheet-cell-address"]')).toHaveText("C4");
+    await expect(page.locator('[data-name="sheet-cell-address"]')).toHaveValue("C4");
     const bar = page.getByRole("textbox", { name: "Formula bar" });
     await bar.click();
     await page.keyboard.type("=SUM(1,2)");
     await page.keyboard.press("Enter");
     await expect.poll(() => api.posted.length).toBe(1);
     expect(api.posted[0]).toEqual([{ op: "set", r: 3, c: 2, input: "=SUM(1,2)" }]);
-    await expect(page.locator('[data-name="sheet-cell-address"]')).toHaveText("C5"); // Enter moves down, as in the cell
+    await expect(page.locator('[data-name="sheet-cell-address"]')).toHaveValue("C5"); // Enter moves down, as in the cell
 
     await clickCell(page, 3, 2);
-    await page.getByRole("button", { name: "Format" }).click();
-    await page.getByRole("menuitemcheckbox", { name: /Bold/ }).click();
+    await page.getByRole("button", { name: "Bold" }).click();
     await expect.poll(() => api.posted.length).toBe(2);
     expect(api.posted[1]).toEqual([{ op: "format", range: { r0: 3, c0: 2, r1: 3, c1: 2 }, style: { b: true } }]);
-    await page.getByRole("button", { name: "Format" }).click();
-    await page.getByRole("menuitem", { name: "Clear formats" }).click();
+    await page.getByRole("menuitem", { name: "Format" }).click();
+    await page.getByRole("menuitem", { name: "Clear formatting" }).click();
     await expect.poll(() => api.posted.length).toBe(3);
     expect(api.posted[2]).toEqual([{ op: "clear", range: { r0: 3, c0: 2, r1: 3, c1: 2 }, what: "formats" }]);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/sheet-tab-formula-bar-format.png` });

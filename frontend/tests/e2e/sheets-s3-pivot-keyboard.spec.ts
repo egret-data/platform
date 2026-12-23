@@ -54,7 +54,7 @@ test.describe("Sheets S3 keyboard pivot (real stack)", () => {
   }
   /** Insert → Pivot table with the keyboard; resolves once the new pivot tab is selected. */
   async function insertPivot(page: Page) {
-    await press(page.getByRole("button", { name: "Insert" }));
+    await press(page.getByRole("menuitem", { name: "Insert" }));
     await arrowTo(page, page.getByRole("menuitem", { name: /^Pivot table/ }));
     await page.keyboard.press("Enter");
   }

@@ -166,7 +166,8 @@ test.describe("Sheets F6 polish, mock API", () => {
         await page.keyboard.press("Escape");
 
         // Version history.
-        await page.getByRole("button", { name: "Version history" }).click();
+        await page.getByRole("menuitem", { name: "File" }).click();
+        await page.getByRole("menuitem", { name: "Version history" }).click();
         await expect(page.getByText("Ada Lovelace").first()).toBeVisible();
         await page.waitForTimeout(200);
         if (SHOTS) await page.screenshot({ path: `${SHOTS}/version-history-${tag}.png` });

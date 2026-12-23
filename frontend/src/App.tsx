@@ -58,6 +58,8 @@ const LineagePage = lazy(() => import("@/routes/governance/lineage/LineagePage")
  * console) stay out of the entry chunk. `npm run test:bundle:dbt`
  * (`scripts/assert-dbt-lazy.mjs`) checks that.
  */
+/** The workbook screen (menus, grid, pivot and chart editors) is code-split: `npm run test:bundle:sheets` (`scripts/assert-sheets-lazy.mjs`). */
+const SheetView = lazy(() => import("@/routes/explore/SheetView"));
 const PipelinesRoutes = lazy(() => import("@/routes/pipelines/PipelinesRoutes"));
 /** `/explore/:ws/dbt/*` and `/explore/:ws/pipelines/*` -> `/pipelines/:ws/*`, for two releases. Only the pure path map: no dbt page code. */
 const LegacyDbtRedirect = lazy(() => import("@/routes/pipelines/LegacyDbtRedirect"));
@@ -198,7 +200,6 @@ import Charts from "@/routes/explore/Charts";
 import ChartExplore from "@/routes/explore/ChartExplore";
 import Dashboards from "@/routes/explore/Dashboards";
 import Sheets from "@/routes/explore/Sheets";
-import SheetView from "@/routes/explore/SheetView";
 import Alerts from "@/routes/explore/Alerts";
 import ScheduleDetail from "@/routes/explore/ScheduleDetail";
 import Notifications from "@/routes/explore/settings/Notifications";

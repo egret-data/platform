@@ -63,7 +63,7 @@ test.describe("Tab strip for two kinds, mock API", () => {
       await openScreen(page, seed(), theme);
       await expect(page.getByRole("tab", { name: "Orders" })).toHaveAccessibleDescription("Data tab");
       await expect(page.getByRole("tab", { name: "Plan" })).toHaveAccessibleDescription("Sheet tab");
-      await page.getByRole("button", { name: "Add tab" }).click();
+      await page.getByRole("button", { name: "Add sheet" }).click();
       await expect(page.getByRole("menuitem", { name: "New sheet tab" })).toBeVisible();
       await expect(page.getByRole("menuitem", { name: "New data tab…" })).toBeVisible();
       await page.waitForTimeout(300);
@@ -76,7 +76,7 @@ test.describe("Tab strip for two kinds, mock API", () => {
   test("New sheet tab adds Sheet1, selects it and saves it with kind sheet and no content", async ({ page }) => {
     const server = seed();
     await openScreen(page, server);
-    await page.getByRole("button", { name: "Add tab" }).click();
+    await page.getByRole("button", { name: "Add sheet" }).click();
     await page.getByRole("menuitem", { name: "New sheet tab" }).click();
     await expect(page.getByRole("tab", { name: "Sheet1" })).toHaveAttribute("aria-selected", "true");
     await expect(page.locator('[data-name="sheet-tab-grid"] canvas').first()).toBeVisible();
@@ -88,7 +88,7 @@ test.describe("Tab strip for two kinds, mock API", () => {
   test("a new sheet tab takes a typed formula: A1 =1+2, Enter sends a set op to the tab's cells endpoint", async ({ page }) => {
     const server = seed();
     await openScreen(page, server);
-    await page.getByRole("button", { name: "Add tab" }).click();
+    await page.getByRole("button", { name: "Add sheet" }).click();
     await page.getByRole("menuitem", { name: "New sheet tab" }).click();
     // The sheet tab is opened once its first save has landed.
     await expect.poll(() => server.puts.length, { timeout: 8000 }).toBe(1);
@@ -185,7 +185,7 @@ test.describe("Tab strip for two kinds, mock API", () => {
     const server = seed();
     server.settingsOverride = { status: 200, body: { max_tabs: 3, window_max_rows: 500, copy_max_cells: 100000 } };
     await openScreen(page, server);
-    await page.getByRole("button", { name: "Add tab" }).click();
+    await page.getByRole("button", { name: "Add sheet" }).click();
     const why = "This workbook already has the most tabs allowed (3).";
     for (const name of ["New sheet tab", "New data tab…"]) {
       const item = page.getByRole("menuitem", { name });
@@ -216,7 +216,7 @@ test.describe("Tab strip for two kinds, mock API", () => {
 
   test("a new data tab's typed name is checked as a rename is", async ({ page }) => {
     await openScreen(page, seed());
-    await page.getByRole("button", { name: "Add tab" }).click();
+    await page.getByRole("button", { name: "Add sheet" }).click();
     await page.getByRole("menuitem", { name: "New data tab…" }).click();
     const dialog = page.getByRole("dialog", { name: "New data tab" });
     const field = dialog.getByRole("textbox", { name: "Tab name" });

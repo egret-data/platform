@@ -32,6 +32,13 @@ describe("NameBox", () => {
     expect(onDone).toHaveBeenCalledOnce();
   });
 
+  it("hands focus back BEFORE it jumps: the grid reselects its first cell when it takes focus, which would undo the jump", async () => {
+    const { box, u, onJump, onDone } = setup();
+    await u.click(box);
+    await u.keyboard("{Control>}a{/Control}C7{Enter}");
+    expect(onDone.mock.invocationCallOrder[0]).toBeLessThan(onJump.mock.invocationCallOrder[0]!);
+  });
+
   it("Esc puts the old address back and hands focus back", async () => {
     const { box, u, onJump, onDone } = setup();
     await u.click(box);

@@ -34,8 +34,9 @@ export function NameBox({ address, tabNames, limits, onJump, onDone }: NameBoxPr
       }
       setDraft(null);
       setError(null);
-      onJump(result.jump);
+      // Focus first: the grid reselects its first cell when it takes focus, which would undo the jump.
       onDone();
+      onJump(result.jump);
     }
   };
 

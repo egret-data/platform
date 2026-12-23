@@ -59,7 +59,8 @@ for (const theme of ["light", "dark"] as const) {
       const calc = (id: string, title: string, formula: string) => ({ id, title, type: "n" as const, key: false, masked: false, calc: true, formula, error: null });
       server.columns = [...server.columns, calc("c_a", "Half", "=[@order_id]/2"), calc("c_b", "Rounded", "=ROUNDD([@order_id], 1)")];
       await openScreen(page, server, theme);
-      await page.getByRole("button", { name: "Columns" }).click();
+      await page.getByRole("menuitem", { name: "Data" }).click();
+      await page.getByRole("menuitem", { name: "Columns…" }).click();
       await page.getByRole("button", { name: "Add calculated column" }).click();
       const dialog = page.getByRole("dialog", { name: "Add calculated column" });
       await dialog.getByRole("textbox", { name: "Column name" }).fill("Net");
@@ -85,7 +86,7 @@ for (const theme of ["light", "dark"] as const) {
       await dialog.getByRole("button", { name: "Add column" }).click();
       const region = page.getByRole("region", { name: "Broken formulas" });
       await expect(region).toContainText("Not saved: The formula calls a function that does not exist.", { timeout: 8000 });
-      await page.getByRole("button", { name: "Columns" }).click(); // close the panel so it does not cover the row
+      await page.getByRole("complementary", { name: "Columns" }).getByRole("button", { name: "Close panel" }).click(); // close the panel so it does not cover the row
       await expect(page.getByRole("button", { name: "Add calculated column" })).toHaveCount(0);
       // Crop below the title bar: it says "Not saved: reconnecting" after a refused save, which is a transient state, not part of the feature.
       await page.screenshot({ path: `${SHOTS}/broken-formulas-not-saved-${theme}.png`, clip: { x: 224, y: 170, width: 1216, height: 400 } });
@@ -101,7 +102,7 @@ for (const theme of ["light", "dark"] as const) {
       await bar.click();
       await page.keyboard.type("=SUM(1,2)");
       await page.keyboard.press("Enter");
-      await page.getByRole("button", { name: "Format" }).click();
+      await page.getByRole("menuitem", { name: "Format" }).click();
       await expect(page.getByRole("menuitemcheckbox", { name: /Bold/ })).toBeVisible();
       await page.screenshot({ path: `${SHOTS}/sheet-tab-grid-format-menu-${theme}.png` });
     });
