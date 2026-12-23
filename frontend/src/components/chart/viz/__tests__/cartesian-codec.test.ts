@@ -51,6 +51,40 @@ describe("cartesianFromParams", () => {
     expect(cfg).toEqual({ yMetrics: ["total_revenue"] });
   });
 
+  // An API-written chart (`settings: {}`) keeps its axes only in the spec: it used to open with
+  // no X-axis, so the editor showed "Pick a dimension…" over a chart the server could draw.
+  it("derives the X-axis and series from the spec dimensions when a v2 chart has no cartesian key", () => {
+    const cfg = cartesianFromParams({
+      version: 2,
+      spec: { ...EMPTY_SPEC, metrics: ["total_revenue"], dimensions: ["order_date", "region"] },
+      settings: {},
+    });
+    expect(cfg).toEqual({ xAxis: "order_date", series: "region", yMetrics: ["total_revenue"] });
+  });
+
+  it("derives only the X-axis from a single spec dimension", () => {
+    const cfg = cartesianFromParams({
+      version: 2,
+      spec: { ...EMPTY_SPEC, metrics: ["total_revenue"], dimensions: ["region"] },
+      settings: {},
+    });
+    expect(cfg).toEqual({ xAxis: "region", yMetrics: ["total_revenue"] });
+  });
+
+  it("derives the X-axis for a v1 chart with no cartesian key", () => {
+    const cfg = cartesianFromParams({ spec: { ...EMPTY_SPEC, metrics: ["total_revenue"], dimensions: ["region"] } });
+    expect(cfg).toEqual({ xAxis: "region", yMetrics: ["total_revenue"] });
+  });
+
+  it("keeps the stored axes over the spec dimensions", () => {
+    const cfg = cartesianFromParams({
+      version: 2,
+      spec: { ...EMPTY_SPEC, metrics: ["m"], dimensions: ["from_spec"] },
+      settings: { "cartesian.yMetrics": ["m"] },
+    });
+    expect(cfg).toEqual({ yMetrics: ["m"] });
+  });
+
   it("prefers the stored metrics over the spec", () => {
     const cfg = cartesianFromParams({
       version: 2,

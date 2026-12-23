@@ -281,6 +281,62 @@ describe("value menu", () => {
   });
 });
 
+describe("value menu by keyboard", () => {
+  async function openByKeyboard(u: ReturnType<typeof userEvent.setup>) {
+    const trigger = screen.getByRole("button", { name: "Options for Sum of Revenue" });
+    trigger.focus();
+    await u.keyboard("{Enter}");
+    const sum = await screen.findByRole("radio", { name: "Sum" });
+    sum.focus();
+    return trigger;
+  }
+
+  it("arrows walk the aggregates with the menu open; Enter applies the one reached", async () => {
+    const u = userEvent.setup();
+    const onDoc = vi.fn();
+    wrap(<Host initial={withRegionAmount()} onDoc={onDoc} />);
+    await openByKeyboard(u);
+    // Sum, Average, Min, Max, Count: four steps, each one keeps the menu and the focus
+    await u.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
+    const count = screen.getByRole("radio", { name: "Count" });
+    expect(count).toBeChecked();
+    expect(count).toHaveFocus();
+    expect(onDoc).not.toHaveBeenCalled();
+    await u.keyboard("{Enter}");
+    expect(pivotConfigOf(lastViz(onDoc)).metrics).toEqual(["count:amount"]);
+    expect(onDoc).toHaveBeenCalledTimes(1);
+    // applied in place: the menu stays open on the value it now summarizes
+    expect(screen.getByRole("radio", { name: "Count" })).toHaveFocus();
+    await u.keyboard("{ArrowUp}");
+    expect(screen.getByRole("radio", { name: "Max" })).toHaveFocus();
+  });
+
+  it("Space applies the aggregate reached with the arrows", async () => {
+    const u = userEvent.setup();
+    const onDoc = vi.fn();
+    wrap(<Host initial={withRegionAmount()} onDoc={onDoc} />);
+    await openByKeyboard(u);
+    await u.keyboard("{ArrowDown}");
+    await u.keyboard(" ");
+    expect(pivotConfigOf(lastViz(onDoc)).metrics).toEqual(["avg:amount"]);
+  });
+
+  it("Escape closes without applying and gives the focus back to the value chip", async () => {
+    const u = userEvent.setup();
+    const onDoc = vi.fn();
+    wrap(<Host initial={withRegionAmount()} onDoc={onDoc} />);
+    await openByKeyboard(u);
+    await u.keyboard("{ArrowDown}{ArrowDown}");
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("radio")).not.toBeInTheDocument());
+    expect(onDoc).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Options for Sum of Revenue" })).toHaveFocus();
+    // reopened, it shows the stored aggregate, not the abandoned one
+    await u.keyboard("{Enter}");
+    expect(await screen.findByRole("radio", { name: "Sum" })).toBeChecked();
+  });
+});
+
 describe("filters zone", () => {
   it("edits viz.filters through the operator and value, never spec.filters; one undo reverts it", async () => {
     const u = userEvent.setup();
