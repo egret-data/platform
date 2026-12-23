@@ -213,6 +213,7 @@ struct Fx {
     viewer_tok: String,
     other: Uuid,
     other_tok: String,
+    ws: Uuid,
     dash: Uuid,
     audit_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>,
 }
@@ -278,6 +279,7 @@ async fn fx_with_port(wire_port: bool) -> Fx {
         editor,
         viewer,
         other,
+        ws,
         dash,
         audit_rx: tokio::sync::Mutex::new(rx),
     }
@@ -381,6 +383,10 @@ impl Fx {
     }
 
     async fn grant_viewer_on_dashboard(&self, user: Uuid) {
+        self.grant_viewer_on(user, self.dash).await;
+    }
+
+    async fn grant_viewer_on(&self, user: Uuid, dash: Uuid) {
         let role: Uuid = sqlx::query_scalar(
             "SELECT id FROM roles WHERE scope = 'workspace' AND name = 'ws_viewer'",
         )
@@ -393,7 +399,7 @@ impl Fx {
         )
         .bind(user)
         .bind(role)
-        .bind(self.dash)
+        .bind(dash)
         .bind(self.owner)
         .execute(&self.db.pool)
         .await
@@ -727,8 +733,23 @@ async fn a_source_the_viewer_cannot_read_is_403_source_forbidden() {
 async fn someone_who_cannot_read_the_dashboard_never_reaches_the_workbook() {
     let f = fx().await;
     let card = f.seed_tile(Uuid::new_v4(), "revenue").await;
+    // A non-member is stopped at the workspace door.
     let (s, _) = f.tile_data(&f.other_tok, card, None).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+    // A guest of ANOTHER dashboard gets in the workspace but has no read on this one.
+    let elsewhere =
+        f.st.dashboards
+            .create(f.ws, "Elsewhere", "", Some(f.owner))
+            .await
+            .unwrap()
+            .id;
+    f.grant_viewer_on(f.other, elsewhere).await;
+    let (s, _) = f.tile_data(&f.other_tok, card, None).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "no read on this dashboard, so no workbook either"
+    );
     assert!(f.port.log().is_empty());
     // An outside user granted the dashboard reaches the tile (O3: no workbook grant needed).
     f.grant_viewer_on_dashboard(f.other).await;

@@ -427,44 +427,162 @@ fn spec_filters_must_be_empty() {
     assert_eq!(e, VizError::FiltersInSpec);
 }
 
-#[test]
-fn five_row_dimensions_is_too_many() {
+fn wide_cols(n: usize) -> Vec<ColumnMeta> {
     let mut c = cols();
-    for i in 0..3 {
+    for i in 0..n {
         c.push(col(&format!("x{i}"), "X", ColumnType::S));
     }
-    let mut v = viz(
-        spec(&["region", "status", "x0", "x1", "x2"], &["count:*"]),
+    c
+}
+
+fn strings(xs: &[&str]) -> Vec<String> {
+    xs.iter().map(|s| s.to_string()).collect()
+}
+
+/// A pivot as the editor saves it: `dimensions = rows ++ cols`, `rollup_groups = [rows, cols]`.
+fn pivot_spec(rows: &[&str], cols_: &[&str]) -> VizSpec {
+    let mut dims = strings(rows);
+    dims.extend(strings(cols_));
+    VizSpec {
+        metrics: vec!["count:*".into()],
+        dimensions: dims,
+        rollup_groups: [strings(rows), strings(cols_)]
+            .into_iter()
+            .filter(|g| !g.is_empty())
+            .collect(),
+        row_limit: 10_000,
+        ..VizSpec::default()
+    }
+}
+
+fn too_many(zone: &'static str, max: usize) -> VizError {
+    VizError::TooManyFields { zone, max }
+}
+
+#[test]
+fn five_row_dimensions_is_too_many() {
+    let v = viz(
+        pivot_spec(&["region", "status", "x0", "x1", "x2"], &[]),
         vec![],
     );
-    v.params.settings = serde_json::json!({ "pivot.rows": ["region", "status", "x0", "x1", "x2"], "pivot.cols": [] });
-    let e = run(&bare(), &c, &v).unwrap_err();
     assert_eq!(
-        e,
-        VizError::TooManyFields {
-            zone: "rows",
-            max: 4
-        }
+        run(&bare(), &wide_cols(3), &v).unwrap_err(),
+        too_many("rows", 4)
     );
 }
 
 #[test]
-fn four_columns_eleven_values_eleven_filters_are_too_many() {
-    let mut c = cols();
-    for i in 0..4 {
-        c.push(col(&format!("x{i}"), "X", ColumnType::S));
-    }
-    let mut v = viz(spec(&["x0", "x1", "x2", "x3"], &["count:*"]), vec![]);
-    v.params.settings =
-        serde_json::json!({ "pivot.rows": [], "pivot.cols": ["x0", "x1", "x2", "x3"] });
+fn four_rows_and_three_columns_are_fine() {
+    let v = viz(
+        pivot_spec(&["region", "status", "x0", "x1"], &["x2", "x3", "x4"]),
+        vec![],
+    );
+    assert!(run(&bare(), &wide_cols(5), &v).is_ok());
+}
+
+#[test]
+fn four_column_dimensions_are_too_many() {
+    let v = viz(pivot_spec(&["region"], &["x0", "x1", "x2", "x3"]), vec![]);
     assert_eq!(
-        run(&bare(), &c, &v).unwrap_err(),
-        VizError::TooManyFields {
-            zone: "columns",
-            max: 3
-        }
+        run(&bare(), &wide_cols(4), &v).unwrap_err(),
+        too_many("columns", 3)
+    );
+}
+
+// QA S3 on B2: the caps were read from the client's `settings`, so these passed.
+
+#[test]
+fn empty_zone_settings_do_not_lift_the_rows_cap() {
+    let mut v = viz(
+        pivot_spec(&["region", "status", "x0", "x1", "x2"], &[]),
+        vec![],
+    );
+    v.params.settings = serde_json::json!({ "pivot.rows": [], "pivot.cols": [] });
+    assert_eq!(
+        run(&bare(), &wide_cols(3), &v).unwrap_err(),
+        too_many("rows", 4)
+    );
+}
+
+#[test]
+fn settings_cannot_move_a_fifth_row_into_columns() {
+    let mut v = viz(
+        pivot_spec(&["region", "status", "x0", "x1", "x2"], &[]),
+        vec![],
+    );
+    v.params.settings =
+        serde_json::json!({ "pivot.rows": ["region", "status"], "pivot.cols": ["x0", "x1", "x2"] });
+    assert_eq!(
+        run(&bare(), &wide_cols(3), &v).unwrap_err(),
+        too_many("rows", 4)
+    );
+}
+
+#[test]
+fn a_chart_with_sixty_dimensions_is_refused() {
+    let c = wide_cols(60);
+    let ids: Vec<String> = (0..60).map(|i| format!("x{i}")).collect();
+    let refs: Vec<&str> = ids.iter().map(|s| s.as_str()).collect();
+    let mut s = spec(&refs, &["count:*"]);
+    s.rollup_groups = Vec::new();
+    let mut v = viz(s, vec![]);
+    v.viz_type = "bar".into();
+    assert_eq!(run(&bare(), &c, &v).unwrap_err(), too_many("rows", 4));
+}
+
+#[test]
+fn a_chart_with_four_raw_columns_is_refused() {
+    let mut v = viz(
+        VizSpec {
+            columns: strings(&["region", "status", "revenue", "order_date"]),
+            row_limit: 100,
+            ..VizSpec::default()
+        },
+        vec![],
+    );
+    v.viz_type = "boxplot".into();
+    assert_eq!(
+        run(&bare(), &cols(), &v).unwrap_err(),
+        too_many("columns", 3)
+    );
+}
+
+#[test]
+fn a_long_rollup_group_is_capped() {
+    // Two dimensions selected, but a rollup group naming five fields.
+    let mut s = pivot_spec(&["region"], &["status"]);
+    s.rollup_groups = vec![
+        strings(&["region", "x0", "x1", "x2", "x3"]),
+        strings(&["status"]),
+    ];
+    let v = viz(s, vec![]);
+    assert_eq!(
+        run(&bare(), &wide_cols(4), &v).unwrap_err(),
+        too_many("rows", 4)
     );
 
+    let mut s = pivot_spec(&["region"], &["status"]);
+    s.rollup_groups = vec![strings(&["region"]), strings(&["status", "x0", "x1", "x2"])];
+    let v = viz(s, vec![]);
+    assert_eq!(
+        run(&bare(), &wide_cols(3), &v).unwrap_err(),
+        too_many("columns", 3)
+    );
+}
+
+#[test]
+fn more_than_two_rollup_groups_are_refused() {
+    let mut s = pivot_spec(&["region", "status", "x0"], &[]);
+    s.rollup_groups = vec![strings(&["region"]), strings(&["status"]), strings(&["x0"])];
+    let v = viz(s, vec![]);
+    assert!(matches!(
+        run(&bare(), &wide_cols(1), &v).unwrap_err(),
+        VizError::Unsupported(_)
+    ));
+}
+
+#[test]
+fn eleven_values_eleven_filters_are_too_many() {
     let metrics: Vec<String> = (0..11).map(|_| "count:*".to_string()).collect();
     let refs: Vec<&str> = metrics.iter().map(|s| s.as_str()).collect();
     let e = run(&bare(), &cols(), &viz(spec(&["region"], &refs), vec![])).unwrap_err();
