@@ -614,6 +614,35 @@ impl Fixture {
         .await
     }
 
+    /// `who` keeps the workbook (`sheet:read`) but loses `dataset:read`: their workspace grant
+    /// is replaced by the fixture's sheet-only role (the PDP compiled it at build, a role made
+    /// now it would not know).
+    async fn leave_only_sheet_read(&self, who: Uuid) {
+        let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+            .bind(&self.slug)
+            .fetch_one(&self.db.pool)
+            .await
+            .expect("workspace");
+        sqlx::query(
+            "DELETE FROM access_grants WHERE principal_type = 'user' AND principal_id = $1 \
+             AND scope_type = 'workspace' AND scope_id = $2",
+        )
+        .bind(who)
+        .bind(ws)
+        .execute(&self.db.pool)
+        .await
+        .expect("revoke");
+        let role: String = sqlx::query_scalar(
+            "SELECT r.name FROM roles r JOIN access_grants g ON g.role_id = r.id \
+             WHERE g.scope_type = 'workspace' AND g.scope_id = $1 AND r.name LIKE 'sheet_only_%'",
+        )
+        .bind(ws)
+        .fetch_one(&self.db.pool)
+        .await
+        .expect("sheet-only role");
+        add_member(&self.db, ws, who, &role).await;
+    }
+
     async fn run_saved(
         &self,
         wb: Uuid,
@@ -962,31 +991,7 @@ async fn a_viewer_whose_source_grant_was_revoked_gets_403_not_the_cached_answer(
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
     assert_eq!(s, StatusCode::OK, "warm: {v}");
-    // `a` keeps the workbook (sheet:read) but loses dataset:read.
-    let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
-        .bind(&f.slug)
-        .fetch_one(&f.db.pool)
-        .await
-        .expect("workspace");
-    sqlx::query(
-        "DELETE FROM access_grants WHERE principal_type = 'user' AND principal_id = $1 \
-         AND scope_type = 'workspace' AND scope_id = $2",
-    )
-    .bind(f.a)
-    .bind(ws)
-    .execute(&f.db.pool)
-    .await
-    .expect("revoke");
-    // The fixture's sheet-only role: the PDP compiled it at build, a role made now it would not know.
-    let role: String = sqlx::query_scalar(
-        "SELECT r.name FROM roles r JOIN access_grants g ON g.role_id = r.id \
-         WHERE g.scope_type = 'workspace' AND g.scope_id = $1 AND r.name LIKE 'sheet_only_%'",
-    )
-    .bind(ws)
-    .fetch_one(&f.db.pool)
-    .await
-    .expect("sheet-only role");
-    add_member(&f.db, ws, f.a, &role).await;
+    f.leave_only_sheet_read(f.a).await;
     f.engine.clear();
     let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
     assert_eq!(
@@ -1070,6 +1075,114 @@ async fn a_changed_viz_max_rows_is_not_served_from_the_cache() {
         f.engine.viz_calls().len(),
         1,
         "a new row cap must miss the cache"
+    );
+}
+
+/// A data tab whose calculated column `c_tot` reads lookup tab `Prices` (`prices`, a table of
+/// its own, or `prices_source` when given), with pivot `t2` of `sum:c_tot` by `name`.
+async fn lookup_workbook(f: &Fixture, prices_source: Option<Value>, formula: &str) -> Uuid {
+    let orders = f.data_tab(
+        "t1",
+        "Orders",
+        f.database,
+        json!([{ "id": "c_tot", "name": "Tot", "formula": formula }]),
+        json!([]),
+    );
+    let mut prices = f.data_tab("t5", "Prices", f.database, json!([]), json!([]));
+    prices["source"] = prices_source.unwrap_or_else(|| {
+        json!({ "type": "table", "database_id": f.database, "catalog": "iceberg",
+                "schema": "sales", "table": "prices" })
+    });
+    let viz = viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["sum:c_tot"]), json!(["name"])),
+        json!([]),
+    );
+    f.workbook(
+        vec![orders, prices],
+        vec![Fixture::viz_tab("t2", "P", "pivot", viz)],
+    )
+    .await
+}
+
+/// QA M3: the lookups as they resolve for the viewer now are part of a re-run's key. A viewer
+/// who lost the lookup's source (a dataset they no longer read) keeps the session and the data
+/// tab, but their formula no longer reads the lookup: the hit must miss, and the field is missing.
+#[tokio::test]
+async fn a_lookup_the_viewer_lost_is_not_served_from_the_cache() {
+    let f = fixture().await;
+    let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+        .bind(&f.slug)
+        .fetch_one(&f.db.pool)
+        .await
+        .expect("workspace");
+    let ds = seed_dataset(&f.db, ws, f.database).await;
+    let wb = lookup_workbook(
+        &f,
+        Some(json!({ "type": "dataset", "dataset_id": ds })),
+        "=SUM(Prices[amount])+[@amount]",
+    )
+    .await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "warm: {v}");
+    assert!(
+        f.engine.all().is_empty(),
+        "warm re-run: {:?}",
+        f.engine.all()
+    );
+
+    f.leave_only_sheet_read(f.a).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    // The formula no longer reaches `Prices`: the field cannot be calculated for this viewer.
+    assert_eq!(
+        s,
+        StatusCode::BAD_REQUEST,
+        "the answer computed with the lost lookup was served from the cache: {v}"
+    );
+    assert_eq!(v["code"], "viz_field_missing", "{v}");
+    assert!(v.get("rows").is_none(), "{v}");
+}
+
+/// QA M6: without a session, a formula reads its lookups at their *current* snapshot, which
+/// only the engine knows. Such a run keeps the probes: new data in the lookup table is read,
+/// never a re-run's cached answer over the old snapshot.
+#[tokio::test]
+async fn without_a_session_new_lookup_data_is_not_served_from_the_cache() {
+    let f = fixture().await;
+    let wb = lookup_workbook(&f, None, "=SUM(Prices[amount])+[@amount]").await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, "").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sql = f
+        .engine
+        .viz_calls()
+        .last()
+        .expect("a viz statement")
+        .sql
+        .clone();
+    assert!(
+        sql.contains("\"prices\" FOR VERSION AS OF 7"),
+        "the lookup is read at its current snapshot: {sql}"
+    );
+    f.engine.snap.store(8, Ordering::SeqCst);
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, "").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let calls = f.engine.viz_calls();
+    assert_eq!(
+        calls.len(),
+        1,
+        "the answer over the old lookup snapshot was served: {:?}",
+        f.engine.all()
+    );
+    assert!(
+        calls[0].sql.contains("\"prices\" FOR VERSION AS OF 8"),
+        "{}",
+        calls[0].sql
     );
 }
 
