@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -78,6 +79,20 @@ describe("AccessExplorer", () => {
     // Denies / Blocked section: heading + target.
     expect(screen.getByRole("heading", { name: "Blocked" })).toBeInTheDocument();
     expect(screen.getByText("Finance")).toBeInTheDocument();
+  });
+
+  test("the principal combobox reflects its popover in aria-expanded and controls it (#1280)", async () => {
+    const user = userEvent.setup();
+    renderPage("");
+    const trigger = screen.getByRole("combobox", { name: "User email" });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    const controlled = document.getElementById(trigger.getAttribute("aria-controls") ?? "");
+    expect(controlled).not.toBeNull();
+    expect(controlled).toContainElement(screen.getByPlaceholderText("Search users…"));
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
   });
 
   test("renders the bidirectional direction toggle", () => {

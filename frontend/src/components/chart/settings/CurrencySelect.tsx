@@ -91,6 +91,7 @@ export function CurrencySelect({ value, onChange, id }: {
           id={id}
           role="combobox"
           aria-expanded={open}
+          aria-controls="currency-listbox"
           aria-label="Currency"
           // The focus ring is `SelectTrigger`'s, copied class for class, and NOT shadcn's default
           // `focus:ring-2 ring-offset-2`. `src/__tests__/focusIndicatorContrast.test.ts` rejects

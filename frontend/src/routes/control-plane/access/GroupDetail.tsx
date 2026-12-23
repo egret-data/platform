@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -371,6 +371,7 @@ function UserPicker({
   onChange: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const popoverId = useId();
   const [q, setQ] = useState("");
   const selected = users.find((u) => u.id === value);
   const needle = q.trim().toLowerCase();
@@ -390,6 +391,8 @@ function UserPicker({
         <Button
           variant="outline"
           role="combobox"
+          aria-expanded={open}
+          aria-controls={popoverId}
           aria-label="User to add"
           className="w-72 justify-between font-normal"
         >
@@ -397,7 +400,7 @@ function UserPicker({
           <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-72 p-0" align="start">
+      <PopoverContent id={popoverId} className="w-72 p-0" align="start">
         <div className="border-b p-2">
           <Input
             autoFocus

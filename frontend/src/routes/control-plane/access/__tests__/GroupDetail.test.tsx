@@ -78,6 +78,21 @@ describe("GroupDetail", () => {
     expect(screen.getByText("data_steward")).toBeInTheDocument();
   });
 
+  test("the member combobox reflects its popover in aria-expanded and controls it (#1280)", async () => {
+    const user = userEvent.setup();
+    renderDetail("g1");
+    await screen.findByText("alice@example.com");
+    const trigger = screen.getByRole("combobox", { name: "User to add" });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    const controlled = document.getElementById(trigger.getAttribute("aria-controls") ?? "");
+    expect(controlled).not.toBeNull();
+    expect(controlled).toContainElement(screen.getByPlaceholderText("Search by email…"));
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
   test("adding a member: search → pick → Add calls addMember", async () => {
     const user = userEvent.setup();
     renderDetail("g1");

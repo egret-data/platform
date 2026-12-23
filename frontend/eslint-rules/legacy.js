@@ -86,9 +86,4 @@ export const legacy = {
   "jsx-a11y/no-static-element-interactions": [
     "src/components/chart/dashboard/CardInlineFilters.tsx",
   ],
-  "jsx-a11y/role-has-required-aria-props": [
-    "src/components/chart/settings/CurrencySelect.tsx",
-    "src/routes/control-plane/access/AccessExplorer.tsx",
-    "src/routes/control-plane/access/GroupDetail.tsx",
-  ],
 };
