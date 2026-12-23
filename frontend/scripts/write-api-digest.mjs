@@ -16,8 +16,9 @@
 // `generated_client_was_emitted_from_the_committed_spec` in
 // `crates/egret-server/src/lib.rs` recomputes both and fails if either moved.
 // It needs no network and no `node` — which is the point, because `just check`
-// is this project's only gate (GitHub CI is out of quota) and must stay
-// runnable on a machine with no npm install.
+// is the local gate and must stay runnable on a machine with no npm install.
+// CI runs the same check in the `rust` job (against `postgres:16` and
+// `valkey/valkey:8`) when a PR changes Rust.
 //
 // # What this proves, and what it does not
 //

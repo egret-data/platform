@@ -163,7 +163,7 @@ No big-bang. Each seam is its own epic (brainstorm → spec → plan → build).
 | **E5 — Analytics + Kernel** | `egret-analytics-api`; split `notebook-docs` (Analytics) vs `kernel-runtime` (own stateful seam), `SCHEMA analytics` + `kernel`; fix the two OKLCH `ChartTable.tsx` bugs; FE `can()` codegen deferred to B. | Largest product cluster; depends on the Query contract (E4). |
 | **E6 — DataAPI/Workflow** | **Scaffold the seam/contract** when the Engineering pillar is built. | Not built yet → defer; no premature work. |
 
-**Per-seam Definition of Done:** ① `egret-<seam>-api` contract crate (DTOs derive `ToSchema`); ② domain logic out of controlplane, `admin_router()` registered on the aggregator; ③ tables `ALTER SET SCHEMA`, cross-seam FKs annotated `-- SEAM-CROSSING`; ④ OpenAPI emitted + FE client regenerated; ⑤ event wiring (`workspace.deleted` prune, …); ⑥ full local CI green (BE fmt+clippy+test AND FE lint/typecheck/test/build — GitHub CI is out of quota per project practice).
+**Per-seam Definition of Done:** ① `egret-<seam>-api` contract crate (DTOs derive `ToSchema`); ② domain logic out of controlplane, `admin_router()` registered on the aggregator; ③ tables `ALTER SET SCHEMA`, cross-seam FKs annotated `-- SEAM-CROSSING`; ④ OpenAPI emitted + FE client regenerated; ⑤ event wiring (`workspace.deleted` prune, …); ⑥ full local CI green (BE fmt+clippy+test AND FE lint/typecheck/test/build; `just check` is the local gate, and CI runs the Rust suites in the `rust` job against `postgres:16` and `valkey/valkey:8` when a PR changes Rust).
 
 ---
 
