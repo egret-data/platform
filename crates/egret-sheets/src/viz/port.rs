@@ -1,0 +1,194 @@
+//! `SheetChartPort` for dashboards (S3 spec §6.6, decisions O3 and O6): `egret-bi` runs a
+//! `sheet_chart` card through this and never reaches the engine itself.
+//!
+//! * `check` is for adding a tile: the caller must read the workbook (`sheet:read` and the
+//!   object), and the tab must be a chart tab.
+//! * `run` is for viewing one: whoever may read the dashboard sees the tile (O3), so no read
+//!   check on the workbook, but the data is the **viewer's** own: the same run as the Sheets
+//!   route ([`super::run::run_loaded`]) on the current version with fresh pins, as the viewer,
+//!   through the viewer's cache and run slots, with the viewer's source rights and masks.
+//!   Dashboard filters are not applied (O6).
+
+use async_trait::async_trait;
+use egret_analytics_api::bi::SheetChartInfo;
+use egret_analytics_api::{SheetChartError, SheetChartPort, SheetChartRun};
+use egret_core::authz::require_object;
+use egret_core::http::ApiError;
+use egret_core::{ColumnMeta, Error, WorkspaceContext};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::dto::{SheetTab, TabKind, VizRunRequest, Workbook};
+use crate::routes_workbook::{object_ref_for, SheetsApiState, SheetsHttpError, PERM_READ};
+use crate::{audit, settings, store};
+
+/// Audit action of a tile being added (written by `egret-bi`, which owns the dashboard).
+pub const AUDIT_DASHBOARD_ADD: &str = "sheet.dashboard_add";
+
+#[derive(Clone)]
+pub struct SheetsChartPort {
+    st: SheetsApiState,
+}
+
+impl SheetsChartPort {
+    pub fn new(st: SheetsApiState) -> Self {
+        Self { st }
+    }
+
+    /// The workspace's `sheets` switch applies to tiles too: a workspace that turned workbooks
+    /// off shows no workbook numbers on its dashboards. A lookup failure fails closed.
+    async fn require_enabled(&self, ctx: &WorkspaceContext) -> Result<(), SheetChartError> {
+        match self.st.workspaces.disabled_features(ctx.workspace_id).await {
+            Ok(off) if !off.contains(crate::settings::FEATURE) => Ok(()),
+            Ok(_) => Err(SheetChartError::NotEnabled),
+            Err(_) => Err(engine_failed(String::new())),
+        }
+    }
+
+    async fn workbook(
+        &self,
+        ctx: &WorkspaceContext,
+        id: Uuid,
+    ) -> Result<Option<Workbook>, SheetChartError> {
+        store::get(&self.st.db, ctx.workspace_id, id)
+            .await
+            .map_err(|e| engine_failed(e.to_string()))
+    }
+}
+
+fn engine_failed(_detail: String) -> SheetChartError {
+    SheetChartError::Engine("This chart could not be calculated. Try again in a moment.".into())
+}
+
+fn chart_tab<'a>(wb: &'a Workbook, tab_key: &str) -> Option<&'a SheetTab> {
+    wb.doc.tabs.iter().find(|t| t.key == tab_key)
+}
+
+/// The sentences of spec §6.3 for what a run can answer; engine text never reaches them.
+fn map_run_error(e: ApiError<SheetsHttpError>) -> SheetChartError {
+    match e {
+        ApiError::Domain(SheetsHttpError::SourceForbidden { .. })
+        | ApiError::Auth(Error::Forbidden) => SheetChartError::Forbidden,
+        ApiError::Domain(SheetsHttpError::Viz { message, .. }) => SheetChartError::Invalid(message),
+        ApiError::Domain(SheetsHttpError::VizUnsupportedEngine)
+        | ApiError::Domain(SheetsHttpError::UnsupportedEngine) => {
+            SheetChartError::Invalid("Pivots and charts need a Trino connection".into())
+        }
+        ApiError::Domain(SheetsHttpError::Validation(v)) => SheetChartError::Invalid(v.message),
+        ApiError::Domain(SheetsHttpError::TooManyRuns) | ApiError::Auth(Error::TooManyRequests) => {
+            SheetChartError::Engine(
+                "Too many charts are calculating at once. Try again in a moment.".into(),
+            )
+        }
+        ApiError::Domain(SheetsHttpError::VizTimeout) => SheetChartError::Engine(
+            "This chart took more than 60 seconds. Add a filter or remove a field.".into(),
+        ),
+        ApiError::Auth(Error::NotFound(_)) => SheetChartError::Gone { workbook: None },
+        _ => engine_failed(String::new()),
+    }
+}
+
+#[async_trait]
+impl SheetChartPort for SheetsChartPort {
+    async fn check(
+        &self,
+        ctx: &WorkspaceContext,
+        workbook_id: Uuid,
+        tab_key: &str,
+    ) -> Result<(), SheetChartError> {
+        self.require_enabled(ctx).await?;
+        let wb = self
+            .workbook(ctx, workbook_id)
+            .await?
+            .ok_or(SheetChartError::NotFound)?;
+        // Read first: a non-reader learns nothing about tabs or the trash.
+        match require_object(&*self.st.pdp, ctx, PERM_READ, object_ref_for(ctx, &wb)).await {
+            Ok(()) => {}
+            Err(Error::Forbidden) => return Err(SheetChartError::Forbidden),
+            Err(e) => return Err(engine_failed(e.to_string())),
+        }
+        if wb.deleted_at.is_some() {
+            return Err(SheetChartError::Gone {
+                workbook: Some(wb.name),
+            });
+        }
+        let tab = chart_tab(&wb, tab_key).ok_or(SheetChartError::NotFound)?;
+        if tab.kind != TabKind::Chart {
+            return Err(SheetChartError::NotAChart);
+        }
+        Ok(())
+    }
+
+    async fn run(
+        &self,
+        ctx: &WorkspaceContext,
+        dashboard_id: Uuid,
+        workbook_id: Uuid,
+        tab_key: &str,
+    ) -> Result<SheetChartRun, SheetChartError> {
+        self.require_enabled(ctx).await?;
+        let gone = |name: Option<&str>| SheetChartError::Gone {
+            workbook: name.map(str::to_string),
+        };
+        let wb = self
+            .workbook(ctx, workbook_id)
+            .await?
+            .ok_or_else(|| gone(None))?;
+        if wb.deleted_at.is_some() {
+            return Err(gone(Some(&wb.name)));
+        }
+        let tab = chart_tab(&wb, tab_key).ok_or_else(|| gone(Some(&wb.name)))?;
+        if tab.kind != TabKind::Chart {
+            return Err(SheetChartError::NotAChart);
+        }
+        let tab_name = tab.name.clone();
+        let viz = tab
+            .viz
+            .as_ref()
+            .and_then(|v| serde_json::to_value(v).ok())
+            .unwrap_or_default();
+        let limits = settings::load(&self.st.db, ctx.workspace_id)
+            .await
+            .map_err(|e| engine_failed(e.to_string()))?;
+        let (id, version, name) = (wb.id, wb.version, wb.name.clone());
+        // Fresh pins, current version: an empty session.
+        let req = VizRunRequest {
+            session: String::new(),
+            draft: None,
+        };
+        let ran = super::run::run_loaded(&self.st, ctx, wb, tab_key, req, limits.max_calc_columns)
+            .await
+            .map_err(map_run_error)?;
+        // Spec §7.3: who opened which chart through which dashboard; no values.
+        audit::emit(
+            &self.st.audit,
+            ctx,
+            audit::OPEN,
+            id,
+            version,
+            json!({ "tab": tab_key, "via": "dashboard", "dashboard_id": dashboard_id }),
+        );
+        Ok(SheetChartRun {
+            columns: ran
+                .columns
+                .into_iter()
+                .map(|c| ColumnMeta {
+                    name: c.name,
+                    ty: c.ty,
+                })
+                .collect(),
+            rows: ran.rows,
+            info: SheetChartInfo {
+                workbook_id: id,
+                workbook_name: name,
+                tab_name,
+                viz_type: viz
+                    .get("viz_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                params: viz.get("params").cloned().unwrap_or_default(),
+            },
+        })
+    }
+}
