@@ -82,3 +82,20 @@ export function step(index: MergeIndex, from: Pos, dRow: number, dCol: number, b
     if (m === undefined || (m.r0 === row && m.c0 === col)) return { row, col };
   }
 }
+
+const SCAN_LIMIT = 50_000;
+
+/**
+ * Whether merging `range` in `mode` would drop a value: some cell other than the kept one (the top-left of the whole
+ * range, of each row, or of each column) has an input. A range too large to scan counts as yes, so the person is asked.
+ */
+export function mergeDropsValue(range: CellRange, mode: "all" | "horizontal" | "vertical", input: (row: number, col: number) => string): boolean {
+  if ((range.r1 - range.r0 + 1) * (range.c1 - range.c0 + 1) > SCAN_LIMIT) return true;
+  for (let r = range.r0; r <= range.r1; r++) {
+    for (let c = range.c0; c <= range.c1; c++) {
+      const kept = mode === "all" ? r === range.r0 && c === range.c0 : mode === "horizontal" ? c === range.c0 : r === range.r0;
+      if (!kept && input(r, c) !== "") return true;
+    }
+  }
+  return false;
+}

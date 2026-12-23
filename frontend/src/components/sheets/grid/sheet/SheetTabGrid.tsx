@@ -1,7 +1,7 @@
 import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type GridCell, type GridColumn, type GridSelection, type Item, type Rectangle } from "@glide-grid";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
-import { expandSelection, ownerOf, step, type MergeIndex } from "./merges";
+import { expandSelection, mergeDropsValue, ownerOf, step, type MergeIndex } from "./merges";
 import { useSheetClipboard } from "../clipboard/useSheetClipboard";
 import { FormulaEditor, type CommitMove } from "../../formula/FormulaEditor";
 import type { EditorRef } from "../../formula/refColors";
@@ -298,14 +298,32 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     const timer = window.setTimeout(() => setAnnounced(spoken), 150);
     return () => window.clearTimeout(timer);
   }, [spoken]);
-  // The menu bar and toolbar act on the selection through this; the style is the active cell's.
-  const activeStyle = source.style(activeRow, activeCol);
-  const styleKey = JSON.stringify(activeStyle);
   // `send` changes whenever the ops object does; the handle reads it through a ref so the shell is not re-rendered for that.
   const sendNow = useRef(send);
   useEffect(() => {
     sendNow.current = send;
   });
+  // Paint format: armed with the range whose formats it carries; the next selection made on the grid receives them.
+  const [painter, setPainter] = useState<{ src: CellRange; sticky: boolean } | null>(null);
+  const selectionHasMerge = source.merges().some(m => m.r0 <= r1 && m.r1 >= r0 && m.c0 <= c1 && m.c1 >= c0);
+  const selectionIsSingle = (r0 === r1 && c0 === c1) || (onlyMerge !== undefined && onlyMerge.r0 === r0 && onlyMerge.c0 === c0 && onlyMerge.r1 === r1 && onlyMerge.c1 === c1);
+  useEffect(() => {
+    if (painter === null) return;
+    const onUp = (event: MouseEvent) => {
+      // Only a press that ends on the grid paints: a click on the name box or a menu must not.
+      if (!(event.target instanceof Node) || frameRef.current?.contains(event.target) !== true) return;
+      const dst = rangeNow.current;
+      const same = dst.r0 === painter.src.r0 && dst.c0 === painter.src.c0 && dst.r1 === painter.src.r1 && dst.c1 === painter.src.c1;
+      if (same) return;
+      sendNow.current([{ op: "copy", src: { tab, range: painter.src }, dst, mode: "formats" }]);
+      if (!painter.sticky) setPainter(null);
+    };
+    window.addEventListener("mouseup", onUp);
+    return () => window.removeEventListener("mouseup", onUp);
+  }, [painter, tab]);
+  // The menu bar and toolbar act on the selection through this; the style is the active cell's.
+  const activeStyle = source.style(activeRow, activeCol);
+  const styleKey = JSON.stringify(activeStyle);
   const api = useMemo<SheetGridApi>(
     () => ({
       style: JSON.parse(styleKey) as SheetGridApi["style"],
@@ -323,8 +341,24 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         document.execCommand(kind);
       },
       focus: () => gridRef.current?.focus(),
+      borders: (preset, side) => {
+        sendNow.current([{ op: "borders", range: rangeNow.current, preset, ...(side === undefined ? {} : { side }) }]);
+        gridRef.current?.focus();
+      },
+      merge: mode => {
+        sendNow.current([{ op: "merge", range: rangeNow.current, mode }]);
+        gridRef.current?.focus();
+      },
+      unmerge: () => {
+        sendNow.current([{ op: "unmerge", range: rangeNow.current }]);
+        gridRef.current?.focus();
+      },
+      selection: { single: selectionIsSingle, merged: selectionHasMerge, hiddenValues: mode => mergeDropsValue(rangeNow.current, mode, (r, c) => source.input(r, c)) },
+      paint: painter === null ? "off" : painter.sticky ? "sticky" : "once",
+      armPaint: sticky => setPainter({ src: rangeNow.current, sticky }),
+      disarmPaint: () => setPainter(null),
     }),
-    [styleKey, canWrite],
+    [styleKey, canWrite, selectionIsSingle, selectionHasMerge, painter, source],
   );
   useEffect(() => {
     onApi?.(api);
@@ -419,6 +453,11 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         void ops.redo();
         return;
       }
+      if (event.key === "Escape" && painter !== null) {
+        event.cancel();
+        setPainter(null);
+        return;
+      }
       const arrow = ARROWS[event.key];
       if (arrow !== undefined && !mod && !event.shiftKey && !event.altKey && source.merges().length > 0) {
         event.cancel();
@@ -452,7 +491,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         startEditing(activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col), "edit");
       }
     },
-    [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, selection, send, source, startEditing],
+    [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, painter, selection, send, source, startEditing],
   );
 
   const marqueeBox = clip.region(theme.accentLight ?? theme.accentColor);

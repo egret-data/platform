@@ -325,3 +325,80 @@ describe("SheetTabGrid: merged cells", () => {
     expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("B2");
   });
 });
+
+describe("SheetTabGrid: formatting through the handle", () => {
+  const side = { style: "thin", color: "#000000" } as const;
+  const sent = (ops: ReturnType<typeof fakeOps>) => ops.submit.mock.calls.map(call => call[0] as CellOp[]);
+
+  it("Borders > Outer is one borders op for the selection", async () => {
+    const { ops } = await mount();
+    act(() => gridApi!.borders("outer", side));
+    expect(sent(ops)).toEqual([[{ op: "borders", range: { r0: 4, c0: 2, r1: 4, c1: 2 }, preset: "outer", side }]]);
+  });
+
+  it("Borders > None sends no side, merge and unmerge send their ops", async () => {
+    const { ops } = await mount();
+    act(() => gridApi!.borders("none"));
+    act(() => gridApi!.merge("all"));
+    act(() => gridApi!.unmerge());
+    const range = { r0: 4, c0: 2, r1: 4, c1: 2 };
+    expect(sent(ops)).toEqual([[{ op: "borders", range, preset: "none" }], [{ op: "merge", range, mode: "all" }], [{ op: "unmerge", range }]]);
+  });
+
+  it("reports one cell, a merged selection, and whether merging would drop a value", async () => {
+    const withValues: SheetSnapshot = {
+      ...snapshot,
+      merges: [{ r0: 8, c0: 0, r1: 9, c1: 0 }],
+      cells: [{ r: 0, c: 0, i: "keep", v: { t: "s", v: "keep" }, f: null, s: 0 }, { r: 1, c: 1, i: "gone", v: { t: "s", v: "gone" }, f: null, s: 0 }],
+    };
+    await mount(withValues, {}, undefined, undefined, { row: 0, col: 0 });
+    expect(gridApi!.selection).toMatchObject({ single: true, merged: false });
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("textbox", { name: "Name box" }));
+    await u.keyboard("{Control>}a{/Control}A1:B2{Enter}");
+    await vi.waitFor(() => expect(gridApi!.selection.single).toBe(false));
+    expect(gridApi!.selection.hiddenValues("all")).toBe(true);
+    expect(gridApi!.selection.hiddenValues("vertical")).toBe(true);
+    await u.click(screen.getByRole("textbox", { name: "Name box" }));
+    await u.keyboard("{Control>}a{/Control}A9{Enter}");
+    await vi.waitFor(() => expect(gridApi!.selection).toMatchObject({ single: true, merged: true }));
+  });
+
+  it("paint format armed sticky paints two selections with copy formats, and Esc disarms it", async () => {
+    const { ops, canvas } = await mount();
+    act(() => gridApi!.armPaint(true));
+    await vi.waitFor(() => expect(gridApi!.paint).toBe("sticky"));
+    const u = userEvent.setup();
+    const jump = async (address: string) => {
+      const box = screen.getByRole("textbox", { name: "Name box" });
+      await u.click(box);
+      await u.keyboard("{Control>}a{/Control}");
+      await u.keyboard(`${address}{Enter}`);
+      fireEvent.mouseUp(canvas);
+    };
+    await jump("C9");
+    await jump("D9");
+    const copies = sent(ops).flat().filter(op => op.op === "copy");
+    expect(copies).toEqual([
+      { op: "copy", src: { tab: "Sheet 1", range: { r0: 4, c0: 2, r1: 4, c1: 2 } }, dst: { r0: 8, c0: 2, r1: 8, c1: 2 }, mode: "formats" },
+      { op: "copy", src: { tab: "Sheet 1", range: { r0: 4, c0: 2, r1: 4, c1: 2 } }, dst: { r0: 8, c0: 3, r1: 8, c1: 3 }, mode: "formats" },
+    ]);
+    press(canvas, "Escape");
+    await vi.waitFor(() => expect(gridApi!.paint).toBe("off"));
+    await jump("E9");
+    expect(sent(ops).flat().filter(op => op.op === "copy")).toHaveLength(2);
+  });
+
+  it("paint format armed once disarms after one paint", async () => {
+    const { ops, canvas } = await mount();
+    act(() => gridApi!.armPaint(false));
+    await vi.waitFor(() => expect(gridApi!.paint).toBe("once"));
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("textbox", { name: "Name box" }));
+    await u.keyboard("{Control>}a{/Control}");
+    await u.keyboard("C9{Enter}");
+    fireEvent.mouseUp(canvas);
+    await vi.waitFor(() => expect(gridApi!.paint).toBe("off"));
+    expect(sent(ops).flat().filter(op => op.op === "copy")).toHaveLength(1);
+  });
+});

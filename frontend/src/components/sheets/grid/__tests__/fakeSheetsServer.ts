@@ -348,7 +348,7 @@ export class FakeSheetsServer {
             columns: [],
             data_as_of: this.dataAsOf,
             pinned: false,
-            sheet: { rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false },
+            sheet: { rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false, merges: [] },
           },
         };
       }

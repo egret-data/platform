@@ -74,3 +74,31 @@ export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenC
     </Dialog>
   );
 }
+
+/** Merge cells when hidden cells hold values: only the upper-left value survives. */
+export function MergeConfirmDialog({ open, onConfirm, onOpenChange }: { open: boolean; onConfirm: () => void; onOpenChange: (open: boolean) => void }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Merge cells?</DialogTitle>
+          <DialogDescription>Merging keeps only the upper-left value.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            onClick={() => {
+              onConfirm();
+              onOpenChange(false);
+            }}
+          >
+            OK
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

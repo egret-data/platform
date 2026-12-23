@@ -1,8 +1,30 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ActionItem, actsOnGrid } from "./ActionItem";
 import { isHidden, MENU_ORDER, type MenuName, type ShellAction, type ShellContext } from "./menuModel";
+
+type Entry = { kind: "item"; action: ShellAction } | { kind: "sub"; name: string; actions: ShellAction[] };
+
+/** A menu's rows in table order; the items of one submenu fold into a single entry where the first of them stands. */
+function menuEntries(list: readonly ShellAction[]): Entry[] {
+  const out: Entry[] = [];
+  const subs = new Map<string, ShellAction[]>();
+  for (const action of list) {
+    if (action.sub === undefined) {
+      out.push({ kind: "item", action });
+      continue;
+    }
+    const known = subs.get(action.sub);
+    if (known !== undefined) known.push(action);
+    else {
+      const actions = [action];
+      subs.set(action.sub, actions);
+      out.push({ kind: "sub", name: action.sub, actions });
+    }
+  }
+  return out;
+}
 
 interface MenuBarProps {
   actions: readonly ShellAction[];
@@ -76,7 +98,7 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="start"
-            className="min-w-52"
+            className="max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-52 overflow-y-auto"
             onCloseAutoFocus={event => {
               const keep = keepFocus.current;
               keepFocus.current = null;
@@ -87,18 +109,22 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
               }
             }}
           >
-            {actions
-              .filter(a => a.menu === name && !isHidden(a, ctx))
-              .map(a => (
-                <ActionItem
-                  key={a.id}
-                  action={a}
-                  ctx={ctx}
-                  onRan={ran => {
-                    if (actsOnGrid(ran) && ctx.sheetGrid !== null) keepFocus.current = "grid";
-                  }}
-                />
-              ))}
+            {menuEntries(actions.filter(a => a.menu === name && !isHidden(a, ctx))).map(entry => {
+              const onRan = (ran: ShellAction) => {
+                if (actsOnGrid(ran) && ctx.sheetGrid !== null) keepFocus.current = "grid";
+              };
+              if (entry.kind === "item") return <ActionItem key={entry.action.id} action={entry.action} ctx={ctx} onRan={onRan} />;
+              return (
+                <DropdownMenuSub key={`sub-${entry.name}`}>
+                  <DropdownMenuSubTrigger>{entry.name}</DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="max-h-80 overflow-y-auto">
+                    {entry.actions.map(a => (
+                      <ActionItem key={a.id} action={{ ...a, separatorBefore: false }} ctx={ctx} onRan={onRan} />
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              );
+            })}
           </DropdownMenuContent>
         </DropdownMenu>
       ))}

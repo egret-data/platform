@@ -1,4 +1,4 @@
-import type { CellStyle, CellStylePatch } from "../grid/sheet/types";
+import type { BorderPreset, BorderSide, CellStyle, CellStylePatch, MergeMode } from "../grid/sheet/types";
 
 /**
  * What the menu bar and the toolbar can do on the sheet tab's grid: format and clear the selection, copy and cut it.
@@ -13,4 +13,14 @@ export interface SheetGridApi {
   /** Cut or copy the selection through the grid's own clipboard handlers. */
   exec: (kind: "copy" | "cut") => void;
   focus: () => void;
+  /** One `borders` op for the selection: a preset drawn with `side`, or `none` (no side) to remove. */
+  borders: (preset: BorderPreset, side?: BorderSide) => void;
+  merge: (mode: MergeMode) => void;
+  unmerge: () => void;
+  /** What the selection is, for the merge items: one cell (or one whole merge), whether it holds a merge, and whether merging in `mode` would drop a value. */
+  selection: { single: boolean; merged: boolean; hiddenValues: (mode: MergeMode) => boolean };
+  /** Paint format: off, armed for one paste, or armed until Esc. */
+  paint: "off" | "once" | "sticky";
+  armPaint: (sticky: boolean) => void;
+  disarmPaint: () => void;
 }
