@@ -107,6 +107,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
     enabled: resolved.ok && supported && viz !== undefined,
     persisted,
     savedRev,
+    noun: "chart",
   });
 
   // A range has no columns until a run returns its headers; the first answer for a range is remembered, so a later

@@ -21,10 +21,21 @@ export interface SheetsProblem {
 /** Said for codes whose sentence has no variable part: the same words whatever the engine said (spec §6.3). */
 const FIXED: Record<string, string> = {
   too_many_runs: "Too many pivots are calculating at once. Try again in a moment.",
-  viz_timeout: "This pivot took more than 60 seconds. Add a filter or remove a field.",
   unsupported_engine: "Pivots and charts need a Trino connection.",
   viz_source_missing: "The data tab this chart uses was deleted.",
-  viz_too_heavy: "This pivot needs more memory than the engine allows. Remove a count distinct or add a filter.",
+};
+/** What a viz tab is called in the sentences that name it. */
+export type VizNoun = "pivot" | "chart";
+/** Fixed sentences that name the tab: a chart tab says "chart", as the server does for it (`viz/port.rs`). */
+const FIXED_BY_NOUN: Record<VizNoun, Record<string, string>> = {
+  pivot: {
+    viz_timeout: "This pivot took more than 60 seconds. Add a filter or remove a field.",
+    viz_too_heavy: "This pivot needs more memory than the engine allows. Remove a count distinct or add a filter.",
+  },
+  chart: {
+    viz_timeout: "This chart took more than 60 seconds. Add a filter or remove a field.",
+    viz_too_heavy: "This chart needs more memory than the engine allows. Remove a count distinct or add a filter.",
+  },
 };
 /** Said where the result would be while the run waits for the workbook to save (QA S4: an autosave that failed). */
 export const WAITING_FOR_SAVE_TEXT = "Waiting for the workbook to save…";
@@ -37,14 +48,14 @@ function namedFields(body: unknown): string[] {
 }
 
 /**
- * The problem a failed run shows. Codes with a fixed sentence say it; `viz_field_missing`,
+ * The problem a failed run shows, for a tab called `noun` (default pivot). Codes with a fixed sentence say it; `viz_field_missing`,
  * `viz_aggregate_not_allowed` and `source_forbidden` carry names the server filled in, so its sentence is kept;
  * anything else goes through `errorText`, which never lets SQL, a path or a stack trace reach the screen.
  */
-export function sheetsProblem(error: unknown): SheetsProblem {
+export function sheetsProblem(error: unknown, noun: VizNoun = "pivot"): SheetsProblem {
   if (!(error instanceof ApiError)) return { status: 0, code: null, message: errorText(error, FALLBACK), fields: [] };
   const code = error.code ?? null;
-  const fixed = code ? FIXED[code] : undefined;
+  const fixed = code ? (FIXED_BY_NOUN[noun][code] ?? FIXED[code]) : undefined;
   return {
     status: error.status,
     code,
@@ -72,6 +83,8 @@ export function useSheetViz(args: {
   persisted?: boolean;
   /** Changes whenever a save lands: a 404 that came before it is run again once. */
   savedRev?: number | null;
+  /** What the tab is called in fixed error sentences (`viz_too_heavy`, `viz_timeout`). Default pivot. */
+  noun?: VizNoun;
 }): {
   data?: VizRunResponse;
   error?: SheetsProblem;
@@ -80,7 +93,7 @@ export function useSheetViz(args: {
   waiting: boolean;
   cancel(): void;
 } {
-  const { workbookId, tabKey, session, draft, enabled, persisted = true, savedRev = null } = args;
+  const { workbookId, tabKey, session, draft, enabled, persisted = true, savedRev = null, noun = "pivot" } = args;
   const ws = useParams().workspace ?? "";
   const queryClient = useQueryClient();
   // The saved revision the latest run was made under: a 404 from it is run again only under a newer one.
@@ -122,7 +135,7 @@ export function useSheetViz(args: {
 
   return {
     data: query.data,
-    error: query.error ? sheetsProblem(query.error) : undefined,
+    error: query.error ? sheetsProblem(query.error, noun) : undefined,
     running: query.isFetching,
     waiting: enabled && !persisted && query.data === undefined,
     cancel,

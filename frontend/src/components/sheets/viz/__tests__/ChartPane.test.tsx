@@ -238,6 +238,29 @@ describe("ChartPane", () => {
     expect(await screen.findByText("Too many pivots are calculating at once. Try again in a moment.")).toBeInTheDocument();
   });
 
+  it("422 viz_too_heavy says the fixed chart sentence, never the pivot one or the engine's text", async () => {
+    h.run.mockImplementationOnce(async () => {
+      throw new ApiError(422, "Query exceeded per-node memory limit of 1GB [Allocated: 1.2GB]", "viz_too_heavy", { code: "viz_too_heavy" });
+    });
+    setup(chart());
+    expect(
+      await screen.findByText("This chart needs more memory than the engine allows. Remove a count distinct or add a filter."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/This pivot/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/per-node memory|Allocated/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chart")).not.toBeInTheDocument();
+  });
+
+  it("503 viz_timeout says the fixed chart sentence, never the pivot one or the engine's text", async () => {
+    h.run.mockImplementationOnce(async () => {
+      throw new ApiError(503, "Query exceeded the maximum execution time of 60.00s at io.trino.Foo(Foo.java:12)", "viz_timeout", { code: "viz_timeout" });
+    });
+    setup(chart());
+    expect(await screen.findByText("This chart took more than 60 seconds. Add a filter or remove a field.")).toBeInTheDocument();
+    expect(screen.queryByText(/This pivot/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/io\.trino|execution time/)).not.toBeInTheDocument();
+  });
+
   it("a source the viewer may not read says so instead of drawing", async () => {
     h.open.mockImplementation(async () => {
       throw new ApiError(403, "You do not have access to sales.orders.", "source_forbidden", { code: "source_forbidden", object: "sales.orders" });

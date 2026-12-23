@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import type { SheetViz, VizRunResponse } from "@/api/generated/model";
-import { useSheetViz } from "../useSheetViz";
+import { sheetsProblem, useSheetViz } from "../useSheetViz";
 
 interface Call { path: string; body: { session: string; draft?: SheetViz | null }; signal: AbortSignal | null | undefined; resolve: (r: unknown) => void; reject: (e: unknown) => void }
 const h = vi.hoisted(() => ({ calls: [] as Call[], auto: null as null | ((c: Call) => unknown) }));
@@ -185,6 +185,16 @@ describe("useSheetViz", () => {
         status: 422, code: "viz_too_heavy",
         message: "This pivot needs more memory than the engine allows. Remove a count distinct or add a filter.",
       });
+    });
+
+    it("a chart tab says chart, not pivot, for viz_too_heavy and viz_timeout; other codes are unchanged", () => {
+      const heavy = new ApiError(422, "Query exceeded per-node memory limit of 1GB", "viz_too_heavy", {});
+      const slow = new ApiError(503, "Query exceeded the maximum execution time of 60.00s", "viz_timeout", {});
+      expect(sheetsProblem(heavy, "chart").message).toBe("This chart needs more memory than the engine allows. Remove a count distinct or add a filter.");
+      expect(sheetsProblem(slow, "chart").message).toBe("This chart took more than 60 seconds. Add a filter or remove a field.");
+      expect(sheetsProblem(heavy).message).toBe("This pivot needs more memory than the engine allows. Remove a count distinct or add a filter.");
+      expect(sheetsProblem(slow, "pivot").message).toBe("This pivot took more than 60 seconds. Add a filter or remove a field.");
+      expect(sheetsProblem(new ApiError(400, "x", "viz_source_missing", {}), "chart").message).toBe("The data tab this chart uses was deleted.");
     });
 
     it("400 unsupported_engine and viz_source_missing", async () => {
