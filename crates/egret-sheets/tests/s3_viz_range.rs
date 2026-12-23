@@ -603,7 +603,7 @@ mod route {
     use axum::body::Body;
     use axum::http::{HeaderMap, Request, StatusCode};
     use axum::Router;
-    use egret_audit::AuditSink;
+    use egret_audit::{AuditEvent, AuditSink};
     use egret_auth::pdp::CedarPdp;
     use egret_auth::session::SessionService;
     use egret_metastore::Db;
@@ -627,6 +627,7 @@ mod route {
         editor_tok: String,
         outsider_tok: String,
         sheets: SheetService,
+        audit: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<AuditEvent>>,
     }
 
     async fn seed_user(db: &Db) -> Uuid {
@@ -681,7 +682,6 @@ mod route {
             chrono::Duration::minutes(60),
         );
         let (sink, rx) = AuditSink::new(4096);
-        std::mem::forget(rx);
         let sheets = SheetService::default();
         // The default `exec` is `NoEngine`: any engine call fails, so a range chart that answers
         // never asked the engine.
@@ -714,6 +714,7 @@ mod route {
             outsider_tok: tok(outsider).await,
             sheets,
             db,
+            audit: tokio::sync::Mutex::new(rx),
         }
     }
 
@@ -1028,6 +1029,40 @@ mod route {
             b["error"].as_str().unwrap_or_default().contains("Nope"),
             "{b}"
         );
+    }
+
+    /// B4 audited the range chart's open as an open of the sheet tab it reads. The chart tab is
+    /// what the person opened, so it is the one the audit names (as for a pivot's data tab).
+    #[tokio::test]
+    async fn opening_a_range_chart_audits_the_chart_tab() {
+        let f = fixture().await;
+        let (id, _) = f.workbook(&[(0, 0, "Region"), (1, 0, "North")]).await;
+        {
+            let mut rx = f.audit.lock().await;
+            while rx.try_recv().is_ok() {}
+        }
+        let (s, _, b) = f
+            .send(
+                "POST",
+                &format!("/{id}/tabs/c1/open"),
+                &f.owner_tok,
+                &[],
+                json!({}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert!(b["session"].is_string(), "{b}");
+        let mut opens = Vec::new();
+        let mut rx = f.audit.lock().await;
+        while let Ok(ev) = rx.try_recv() {
+            if let AuditEvent::Mutation { action, detail, .. } = ev {
+                if action == "sheet.open" {
+                    opens.push(detail);
+                }
+            }
+        }
+        assert_eq!(opens.len(), 1, "{opens:?}");
+        assert_eq!(opens[0]["tab"], "c1", "{opens:?}");
     }
 
     #[tokio::test]

@@ -176,6 +176,7 @@ pub(crate) async fn open_sheet(
     ctx: &WorkspaceContext,
     wb: &Workbook,
     tab: &SheetTab,
+    opened: &SheetTab,
     action: &str,
 ) -> SheetsResult<OpenTabResponse> {
     let now = chrono::Utc::now();
@@ -207,7 +208,7 @@ pub(crate) async fn open_sheet(
         action,
         wb.id,
         wb.version,
-        json!({ "tab": tab.key, "pinned": false }),
+        json!({ "tab": opened.key, "pinned": false }),
     );
     Ok(OpenTabResponse {
         kind: TabKind::Sheet,
