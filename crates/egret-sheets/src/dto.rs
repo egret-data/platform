@@ -1212,7 +1212,6 @@ pub struct VizWarning {
 pub struct VizRunResponse {
     pub columns: Vec<VizColumn>,
     /// Row-major cells as Explore returns them; DECIMAL values arrive as strings.
-    #[schema(value_type = Vec<Vec<Object>>)]
     pub rows: Vec<Vec<serde_json::Value>>,
     pub truncated: bool,
     pub warnings: Vec<VizWarning>,
