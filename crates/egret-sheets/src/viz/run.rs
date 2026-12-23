@@ -14,20 +14,24 @@ use egret_query_api::{Engine, Limits};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::dto::RangeSource;
 use crate::dto::ValidationError;
 use crate::dto::{
     SheetTab, TabKind, VizColumn, VizRunRequest, VizRunResponse, VizWarning, VizWarningCode,
     WorkbookDoc,
 };
+use crate::routes_cells::{check_session, with_model};
 use crate::routes_workbook::{
     calc_lookups, calc_plan, data_source, describe, domain, find_tab, readable_workbook,
     scrubbed_engine_error, session_error, source_error, LookupPins, SheetsApiState,
     SheetsHttpError, SheetsResult,
 };
 use crate::session::SessionClaims;
+use crate::sheet::cache::CacheKey;
 use crate::store;
 use crate::viz::cache::{CachedViz, VizCache, VizKey};
 use crate::viz::plan::{plan, VizInput};
+use crate::viz::range::{aggregate, check_range, range_table};
 use crate::viz::{parse_metric, Labels, MetricRef, SheetViz, VizError, PIVOT_TYPE};
 use crate::{calc, source};
 use egret_core::http::ApiError;
@@ -255,6 +259,9 @@ pub async fn run_viz(
         .or(tab.viz.as_ref())
         .ok_or_else(|| ValidationError::new("viz", "this tab has no viz to run"))?;
     let viz = to_internal(dto_viz)?;
+    if viz.source.range.is_some() {
+        return run_range(st, ctx, &wb, &viz, &req.session).await;
+    }
     let noun = if viz.viz_type == PIVOT_TYPE {
         "pivot"
     } else {
@@ -429,6 +436,65 @@ pub async fn run_viz(
     let out = response(&answer, as_of);
     vs.cache.put(key, answer);
     Ok(out)
+}
+
+/// A chart on a sheet-tab range (spec §6.4, S3-11): the viewer's own model, under the S2 sheet
+/// session of the range's tab (B4's `open` issues it), aggregated in Rust. No engine call, and
+/// nothing is cached here but the model the S2 routes already cache per viewer and session.
+async fn run_range(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &crate::dto::Workbook,
+    viz: &SheetViz,
+    session: &str,
+) -> SheetsResult<VizRunResponse> {
+    let raw = viz.source.range.clone().unwrap_or_default();
+    let src: RangeSource = serde_json::from_value(raw).map_err(|e| {
+        ValidationError::new("viz.source.range", format!("the range cannot be read: {e}"))
+    })?;
+    let mut labels = Labels::new("chart", "", &[]);
+    let Some(sheet) = wb
+        .doc
+        .tabs
+        .iter()
+        .find(|t| t.key == src.tab && t.kind == TabKind::Sheet)
+    else {
+        return Err(viz_http(VizError::SourceMissing, &labels));
+    };
+    labels.tab = sheet.name.clone();
+    check_range(&src.range).map_err(|e| viz_http(e, &labels))?;
+
+    let session = (!session.is_empty()).then_some(session);
+    let (pins, issued_at) = check_session(st, ctx, wb, &src.tab, session)?;
+    let viewer = ctx.principal.user_id.0;
+    let _slot = st
+        .sheets
+        .viz
+        .try_slot(viewer)
+        .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
+    // The same key as the S2 cell routes: per workbook revision, viewer and session.
+    let key = CacheKey::new(wb.id, wb.rev, viewer, session);
+    let read = src.clone();
+    let (model, table) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
+        let t = range_table(&m, &read);
+        Ok((m, t))
+    })
+    .await?;
+    st.sheets.cache.put(key, model);
+    let table = table.ok_or_else(|| {
+        ApiError::from(Error::Internal(anyhow::anyhow!(
+            "range chart: sheet tab is not in the model"
+        )))
+    })?;
+    let answer = aggregate(&table, viz, DEFAULT_MAX_ROWS).map_err(|e| viz_http(e, &labels))?;
+    Ok(VizRunResponse {
+        columns: answer.columns,
+        rows: answer.rows,
+        truncated: answer.truncated,
+        warnings: answer.warnings,
+        masked_fields: Vec::new(),
+        data_as_of: issued_at.unwrap_or_else(chrono::Utc::now),
+    })
 }
 
 /// The doc whose tabs answer a chart's pivot: the session's version for the data tab (its
