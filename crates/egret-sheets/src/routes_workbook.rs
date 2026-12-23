@@ -434,6 +434,8 @@ pub(crate) fn etag(version: i64) -> HeaderValue {
     HeaderValue::from_str(&format!("\"{version}\"")).expect("digits and quotes are a valid header")
 }
 
+/// `If-Match`: a quoted (`"n"`) or bare (`n`) version of ASCII digits. Absent → 428; anything
+/// else (an unbalanced quote, a sign) → 400.
 pub(crate) fn if_match(headers: &HeaderMap) -> SheetsResult<i64> {
     let Some(raw) = headers.get("if-match") else {
         return Err(domain(SheetsHttpError::PreconditionRequired));
@@ -445,11 +447,16 @@ pub(crate) fn if_match(headers: &HeaderMap) -> SheetsResult<i64> {
         )))
     };
     let s = raw.to_str().map_err(|_| bad())?.trim();
-    let s = s
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(s);
-    s.parse::<i64>().map_err(|_| bad())
+    // `"n"` (exactly one quote on each side) or bare `n`, ASCII digits only: `i64::parse` alone
+    // would take `+7` and `-7`.
+    let digits = match s.strip_prefix('"') {
+        Some(rest) => rest.strip_suffix('"'),
+        None => Some(s),
+    };
+    digits
+        .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|d| d.parse::<i64>().ok())
+        .ok_or_else(bad)
 }
 
 pub(crate) fn read_json(body: Result<Json<Value>, JsonRejection>) -> SheetsResult<Value> {
@@ -2392,4 +2399,41 @@ async fn open_or_refresh(
         pinned,
         sheet: None,
     })
+}
+
+#[cfg(test)]
+mod if_match_tests {
+    use super::*;
+
+    fn parse(v: &str) -> SheetsResult<i64> {
+        let mut h = HeaderMap::new();
+        h.insert("if-match", HeaderValue::from_str(v).unwrap());
+        if_match(&h)
+    }
+
+    #[test]
+    fn reads_a_quoted_and_a_bare_version() {
+        assert_eq!(parse("\"7\"").ok(), Some(7));
+        assert_eq!(parse("7").ok(), Some(7));
+        assert_eq!(parse(" \"12\" ").ok(), Some(12));
+    }
+
+    #[test]
+    fn rejects_an_unbalanced_or_signed_tag() {
+        for bad in [
+            "\"7",
+            "7\"",
+            "\"\"",
+            "\"",
+            "+7",
+            "-7",
+            "\"+7\"",
+            "\"-7\"",
+            "\"\"7\"\"",
+            "",
+            "*",
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?} must be refused");
+        }
+    }
 }
