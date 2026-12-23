@@ -27,10 +27,10 @@ const SETTINGS = {
   max_sheet_rows: 100000, viz_max_rows: 10000, paste_from_data: "allow",
   import_max_mb: 100, export_max_rows: 1000000, refresh_schedules: "allow",
 };
-const SCHEDULE = { cadence: "daily", minute: 0, hour: 8, weekday: null, timezone: "Asia/Bangkok" };
+const SCHEDULE = { cadence: "daily", minute: 15, hour: 8, weekday: null, timezone: "Asia/Bangkok" };
 const ITEM = {
   workbook_id: "w1", workbook_name: "Revenue by region", owner_id: "u1", owner_name: "Lan Pham", schedule: SCHEDULE,
-  enabled: true, next_run_at: "2026-12-24T01:00:00Z",
+  enabled: true, next_run_at: "2026-12-24T01:15:00Z",
   status: { state: "ok", at: "2026-12-23T01:00:00Z", via: "schedule", tabs: [] },
 };
 
@@ -97,6 +97,19 @@ describe("SheetsSettings: limits", () => {
     expect(screen.getByRole("button", { name: "Save limits" })).toBeDisabled();
   });
 
+  it.each([
+    ["Largest import (MB)", "1.5", "Enter a whole number from 1 to 100."],
+    ["Most rows in one export", "1000.5", "Enter a whole number from 1 to 1,000,000."],
+  ])("refuses a non-integer in %s (%s)", async (label, typed, message) => {
+    const user = userEvent.setup();
+    renderPage();
+    const field = await screen.findByLabelText(label);
+    await user.clear(field);
+    await user.type(field, typed);
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save limits" })).toBeDisabled();
+  });
+
   it("saves a lowered value together with the other two fields", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -140,9 +153,9 @@ describe("SheetsSettings: schedules", () => {
     renderPage();
     const row = (await screen.findByText("Revenue by region")).closest("tr")!;
     expect(within(row).getByText("Lan Pham")).toBeInTheDocument();
-    expect(within(row).getByText("Daily at 08:00")).toBeInTheDocument();
+    expect(within(row).getByText("Daily at 08:15")).toBeInTheDocument();
     expect(within(row).getByText(/Asia\/Bangkok/)).toBeInTheDocument();
-    expect(within(row).getByText(/08:00/, { selector: "time" })).toHaveAttribute("datetime", "2026-12-24T01:00:00Z");
+    expect(within(row).getByText(/08:15/, { selector: "time" })).toHaveAttribute("datetime", "2026-12-24T01:15:00Z");
     expect(within(row).getByText("Succeeded")).toBeInTheDocument();
   });
 
