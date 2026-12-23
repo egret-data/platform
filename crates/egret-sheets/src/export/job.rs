@@ -5,6 +5,11 @@
 //! user (a workspace admin included) gets nothing and the route answers 404. The file's object
 //! key is `<prefix>/<workspace>/<job id>` (a random UUID); it is claimed once by the download and
 //! deleted, or deleted by the sweeper after `expires_at`.
+//!
+//! Known edge case (QA S4 on B9, accepted): the download checks the creator, not the workbook.
+//! A creator who loses access to the workbook (or `sheet:export`) after the job finished can
+//! still download that one file until it expires, at most [`DEFAULT_TTL_SECS`] (1 h) after the
+//! start. The data is what they were allowed to read when they started; nothing new is read.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
