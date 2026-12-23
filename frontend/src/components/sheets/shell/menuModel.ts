@@ -215,6 +215,15 @@ export function buildActions(): ShellAction[] {
     { id: "edit.gotorow", menu: "Edit", label: "Go to row…", enabled: ctx => ctx.canGoToRow, why: () => NEEDS_DATA_WHY, run: ctx => ctx.goToRow(), separatorBefore: true },
     // View
     { id: "view.gridlines", menu: "View", label: "Gridlines", enabled: always, run: ctx => ctx.setGridlines(!ctx.gridlines), checked: ctx => ctx.gridlines },
+    {
+      id: "view.editor",
+      menu: "View",
+      label: "Pivot or chart editor",
+      enabled: ctx => ctx.tab === "pivot" || ctx.tab === "chart",
+      why: () => "Open a pivot table or chart tab to use this",
+      run: ctx => (ctx.tab === "pivot" || ctx.tab === "chart") && ctx.togglePanel(ctx.tab),
+      checked: ctx => ctx.panel === "pivot" || ctx.panel === "chart",
+    },
     { id: "view.connections", menu: "View", label: "Data connections panel", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
     // Insert
     { id: "insert.table", menu: "Insert", label: "Data table…", write: true, enabled: ctx => ctx.tabLimitWhy === null, why: ctx => ctx.tabLimitWhy ?? "", run: ctx => ctx.insertDataTab() },

@@ -27,6 +27,8 @@ export interface PivotTabPaneProps {
   persisted?: boolean;
   /** Changes with each save. */
   savedRev?: number | null;
+  /** The side panel's body, where the editor is drawn (`null`: closed). Omitted: inline. */
+  editorHost?: HTMLElement | null;
 }
 
 function Notice({ children }: { children: React.ReactNode }) {
@@ -37,7 +39,7 @@ function Notice({ children }: { children: React.ReactNode }) {
  * A pivot tab in the workbook: finds the data tab the pivot reads, takes that tab's shared session (`linking.ts`, so a
  * chart on the same tab and the grid itself use the same one) and hands both to `PivotPane`.
  */
-export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTabs, onDrilled, persisted = true, savedRev = null }: PivotTabPaneProps) {
+export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTabs, onDrilled, persisted = true, savedRev = null, editorHost }: PivotTabPaneProps) {
   const ws = useParams().workspace ?? "";
   const source = tab.viz?.source;
   const sourceTab = source !== undefined && "tab" in source ? tabs.find((t) => t.key === source.tab && (t.kind ?? "data") === "data") : undefined;
@@ -92,6 +94,7 @@ export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTab
         onDrill={writable ? drill : undefined}
         persisted={persisted}
         savedRev={savedRev}
+        editorHost={editorHost}
       />
     </>
   );

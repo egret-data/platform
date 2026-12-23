@@ -31,6 +31,8 @@ export function useSidePanel(): {
   panel: PanelState | null;
   open: (p: PanelState, opener?: HTMLElement | null) => void;
   close: () => void;
+  /** Follows the active tab with no focus move: a pivot or chart tab shows its editor; `null` closes a pivot or chart editor only. */
+  follow: (p: PanelState | null) => void;
 } {
   const [panel, setPanel] = useState<PanelState | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -50,5 +52,14 @@ export function useSidePanel(): {
     else focusGrid();
   }, []);
 
-  return { panel, open, close };
+  const follow = useCallback((next: PanelState | null) => {
+    opener.current = null;
+    setPanel(prev => {
+      // Leaving a pivot or chart tab closes only its editor; any other panel stays.
+      if (next === null) return prev !== null && (prev.kind === "pivot" || prev.kind === "chart") ? null : prev;
+      return prev !== null && prev.kind === next.kind && prev.tabKey === next.tabKey ? prev : next;
+    });
+  }, []);
+
+  return { panel, open, close, follow };
 }

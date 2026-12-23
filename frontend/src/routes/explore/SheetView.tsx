@@ -310,7 +310,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const sidePanel = useSidePanel();
   const historyOpen = sidePanel.panel?.kind === "history";
   const columnsOpen = sidePanel.panel?.kind === "columns";
-  const togglePanel = (kind: PanelKind) => (sidePanel.panel?.kind === kind ? sidePanel.close() : sidePanel.open({ kind }));
+  const vizPanelOpen = sidePanel.panel?.kind === "pivot" || sidePanel.panel?.kind === "chart";
+  const togglePanel = (kind: PanelKind) => (sidePanel.panel?.kind === kind ? sidePanel.close() : sidePanel.open({ kind, tabKey: kind === "pivot" || kind === "chart" ? activeKey : undefined }));
+  // Where a pivot or chart tab's editor is drawn: the body of the side panel while it shows this tab's editor.
+  const [editorHost, setEditorHost] = useState<HTMLElement | null>(null);
   const [optionsId, setOptionsId] = useState<string | null>(null);
   const [menu, setMenu] = useState<({ id: string } & MenuAnchor) | null>(null);
   // Why the last sort was undone, said inside the column menu it was picked from.
@@ -334,6 +337,12 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const sheetTab = tab !== undefined && tabKind(tab) === "sheet";
   // A pivot or chart tab draws a viz/run result; it has no rows of its own to open (spec §5, §6).
   const vizTab = tab !== undefined && (tabKind(tab) === "pivot" || tabKind(tab) === "chart");
+  // A pivot or chart tab opens its editor on arrival; closing it sticks until the tab is left and entered again.
+  const vizKind = tab !== undefined && vizTab ? (tabKind(tab) as "pivot" | "chart") : null;
+  const { follow: followPanel } = sidePanel;
+  useEffect(() => {
+    followPanel(vizKind === null ? null : { kind: vizKind, tabKey: activeKey });
+  }, [followPanel, vizKind, activeKey]);
   // `viz/run` and drill look the tab up in the saved document: a tab added a moment ago must be saved before it runs.
   const vizPersisted = tab === undefined || (savedTab !== undefined && tabKind(savedTab) === tabKind(tab));
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
@@ -859,6 +868,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
           {vizTab && tab.kind === "chart" ? (
             <ChartPane
+              editorHost={vizPanelOpen ? editorHost : null}
               workbookId={id}
               tab={tab}
               tabs={value.doc.tabs ?? []}
@@ -869,6 +879,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
             />
           ) : vizTab ? (
             <PivotTabPane
+              editorHost={vizPanelOpen ? editorHost : null}
               workbookId={id}
               tab={tab}
               tabs={value.doc.tabs ?? []}
@@ -1057,6 +1068,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               onApplyCopy={editor.applyCopy}
             />
           )}
+          {vizPanelOpen && <div ref={setEditorHost} data-name="viz-editor-host" />}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>
       </div>

@@ -33,7 +33,7 @@ describe("menuModel", () => {
     const labels = (menu: string) => actions.filter(a => a.menu === menu).map(a => a.label);
     expect(labels("File")).toEqual(["New workbook", "Open…", "Make a copy", "Import file…", "Export as Excel (.xlsx)", "Export current sheet as CSV", "Version history", "Move to trash"]);
     expect(labels("Edit")).toEqual(["Undo", "Redo", "Cut", "Copy", "Paste", "Delete values", "Go to row…"]);
-    expect(labels("View")).toEqual(["Gridlines", "Data connections panel"]);
+    expect(labels("View")).toEqual(["Gridlines", "Pivot or chart editor", "Data connections panel"]);
     expect(labels("Insert")).toEqual(["Data table…", "Pivot table", "Chart", "Sheet"]);
     expect(labels("Data")).toEqual(["Refresh", "Columns…"]);
     expect(labels("Help")).toEqual(["Keyboard shortcuts", "Egret Sheets docs"]);

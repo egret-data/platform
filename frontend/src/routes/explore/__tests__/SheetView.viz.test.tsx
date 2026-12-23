@@ -294,3 +294,45 @@ describe("workbook screen: refresh linking", () => {
     expect(within(bar as HTMLElement).queryByRole("textbox")).toBeNull();
   });
 });
+
+describe("workbook screen: pivot editor in the side panel", () => {
+  it("a pivot tab opens its editor in the panel; closing keeps the result; the View menu opens it again", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    const panel = await screen.findByRole("complementary", { name: "Pivot table" });
+    expect(await within(panel).findByRole("group", { name: "Rows" })).toBeInTheDocument();
+    expect(within(await screen.findByTestId("pivot-pane")).queryByRole("group", { name: "Rows" })).toBeNull();
+    await u.click(within(panel).getByRole("button", { name: "Close panel" }));
+    expect(screen.queryByRole("complementary", { name: "Pivot table" })).toBeNull();
+    expect(screen.getByTestId("pivot-result")).toBeInTheDocument();
+    await u.click(screen.getByRole("menuitem", { name: "View" }));
+    await u.click(await screen.findByRole("menuitemcheckbox", { name: "Pivot or chart editor" }));
+    expect(await screen.findByRole("complementary", { name: "Pivot table" })).toBeInTheDocument();
+  });
+
+  it("leaving for a data tab closes the editor, coming back opens it, and a closed editor stays closed on the same tab", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    await screen.findByRole("complementary", { name: "Pivot table" });
+    await u.click(screen.getByRole("tab", { name: /Orders/ }));
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Pivot table" })).toBeNull());
+    await u.click(screen.getByRole("tab", { name: /Revenue by region/ }));
+    const panel = await screen.findByRole("complementary", { name: "Pivot table" });
+    await u.click(within(panel).getByRole("button", { name: "Close panel" }));
+    await u.click(screen.getByRole("tab", { name: /Revenue chart/ }));
+    expect(await screen.findByRole("complementary", { name: "Chart" })).toBeInTheDocument();
+  });
+
+  it("Version history is not closed by staying on a data tab", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    await screen.findByRole("complementary", { name: "Pivot table" });
+    await u.click(screen.getByRole("tab", { name: /Orders/ }));
+    await u.click(screen.getByRole("menuitem", { name: "File" }));
+    await u.click(await screen.findByRole("menuitem", { name: "Version history" }));
+    expect(await screen.findByRole("complementary", { name: "Version history" })).toBeInTheDocument();
+  });
+});
