@@ -32,6 +32,8 @@ import { TabStrip } from "@/components/sheets/TabStrip";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
+import { useSidePanel, GRID_TEST_ID } from "@/components/sheets/shell/panels";
+import { SidePanel } from "@/components/sheets/shell/SidePanel";
 import { VersionHistory } from "@/components/sheets/VersionHistory";
 import { copyNotice, type CopyNotice } from "@/components/sheets/copyNotice";
 import {
@@ -301,8 +303,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const pickChangesSession = useRef(false);
   const gridArea = useRef<HTMLDivElement | null>(null);
   const giveFocusToGrid = useCallback(() => gridHandle.current?.focus(), []);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [columnsOpen, setColumnsOpen] = useState(false);
+  const sidePanel = useSidePanel();
+  const historyOpen = sidePanel.panel?.kind === "history";
+  const columnsOpen = sidePanel.panel?.kind === "columns";
+  const togglePanel = (kind: "history" | "columns", opener: HTMLElement) => (sidePanel.panel?.kind === kind ? sidePanel.close() : sidePanel.open({ kind }, opener));
   const [optionsId, setOptionsId] = useState<string | null>(null);
   const [menu, setMenu] = useState<({ id: string } & MenuAnchor) | null>(null);
   // Why the last sort was undone, said inside the column menu it was picked from.
@@ -716,15 +720,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               aria-label="Columns"
               aria-expanded={columnsOpen}
               disabled={columns.length === 0}
-              onClick={() => setColumnsOpen(o => !o)}
+              onClick={event => togglePanel("columns", event.currentTarget)}
             >
               <Columns3 aria-hidden className="mr-1 h-4 w-4" /> Columns
             </Button>
-            {columnsOpen && (
-              <div className="absolute right-0 z-20 mt-1">
-                <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />
-              </div>
-            )}
           </div>
           <InsertMenu
             tabs={value.doc.tabs ?? []}
@@ -735,7 +734,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
             onInsertPivot={key => edit(c => ({ ...c, doc: insertPivotTab(c.doc, key) }))}
             onInsertChart={viz => edit(c => ({ ...c, doc: insertChartTab(c.doc, viz) }))}
           />
-          <Button type="button" variant="outline" size="sm" aria-label="Version history" aria-pressed={historyOpen} onClick={() => setHistoryOpen(o => !o)}>
+          <Button type="button" variant="outline" size="sm" aria-label="Version history" aria-pressed={historyOpen} onClick={event => togglePanel("history", event.currentTarget)}>
             <HistoryIcon aria-hidden className="mr-1 h-4 w-4" /> History
           </Button>
           {canTrash && (
@@ -812,7 +811,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         </p>
       )}
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area" onKeyDownCapture={onGridAreaKeyDown}>
-        <div ref={gridArea} className="flex min-w-0 flex-1 flex-col">
+        <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
           {vizTab && tab.kind === "chart" ? (
             <ChartPane
               workbookId={id}
@@ -994,18 +993,20 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
             }
           />
         )}
-        {historyOpen && (
-          <VersionHistory
-            ws={ws}
-            id={id}
-            currentVersion={editor.version}
-            canRestore={writable && status === "saved"}
-            unsavedCopies={editor.unsavedCopies}
-            onRestore={editor.restoreVersion}
-            onApplyCopy={editor.applyCopy}
-            onClose={() => setHistoryOpen(false)}
-          />
-        )}
+        <SidePanel panel={sidePanel.panel} onClose={sidePanel.close}>
+          {historyOpen && (
+            <VersionHistory
+              ws={ws}
+              id={id}
+              currentVersion={editor.version}
+              canRestore={writable && status === "saved"}
+              unsavedCopies={editor.unsavedCopies}
+              onRestore={editor.restoreVersion}
+              onApplyCopy={editor.applyCopy}
+            />
+          )}
+          {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
+        </SidePanel>
       </div>
     </PageContainer>
   );

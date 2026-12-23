@@ -174,10 +174,10 @@ interface ColumnsPanelProps {
   onOpenChange: (id: string | null) => void;
 }
 
-/** The columns popover: every source column (hidden ones too), each opening its own options. */
+/** The columns pane of the side panel: every source column (hidden ones too), each opening its own options. */
 export function ColumnsPanel({ columns, sort, actions, canWrite, openId, onOpenChange }: ColumnsPanelProps) {
   return (
-    <div className="max-h-[60vh] w-[22rem] overflow-y-auto rounded-md border bg-popover text-popover-foreground shadow-md" data-name="columns-panel">
+    <div data-name="columns-panel">
       <ul>
         {columns.map(column => {
           const open = openId === column.id;
