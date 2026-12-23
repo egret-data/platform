@@ -107,6 +107,15 @@ describe("ChartPane", () => {
     expect(titles["sum:revenue"]?.column_title).toBe("Money");
   });
 
+  it("stacks the editor above the chart below 769 px and sits beside it above", async () => {
+    setup(chart());
+    await screen.findByTestId("chart");
+    const pane = screen.getByTestId("chart-pane");
+    expect(pane.className).toContain("flex-col");
+    expect(pane.className).toContain("min-[769px]:flex-row");
+    expect(screen.getByRole("complementary", { name: "Chart editor" }).className).toContain("min-[769px]:w-72");
+  });
+
   it("offers Save to dashboard on a drawable chart, also to a viewer, and not when its source is gone", async () => {
     const view = setup(chart(), { writable: false });
     await screen.findByTestId("chart");

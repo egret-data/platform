@@ -169,9 +169,9 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
   else if (!supported) blocker = "This chart type is not available in Sheets. Pick another chart type.";
 
   return (
-    <div className="flex min-h-0 flex-1 gap-3 p-3">
+    <div data-testid="chart-pane" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 min-[769px]:flex-row min-[769px]:overflow-visible">
       {writable && (
-        <aside className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto" aria-label="Chart editor">
+        <aside className="flex w-full shrink-0 flex-col gap-3 min-[769px]:w-72 min-[769px]:overflow-y-auto" aria-label="Chart editor">
           {viz !== undefined && <SourcePicker tabs={tabs as SheetTab[]} source={viz.source} writable={writable} onChange={onPickSource} />}
           <ChartTypeButton viz={vizType} onPick={onPickType} />
           {descriptor !== undefined && config !== undefined && fieldsReady && (
@@ -191,7 +191,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
           )}
         </aside>
       )}
-      <section className="flex min-w-0 flex-1 flex-col gap-2" aria-label={tab.name}>
+      <section className="flex min-h-[24rem] min-w-0 flex-1 flex-col gap-2 min-[769px]:min-h-0" aria-label={tab.name}>
         {viz !== undefined && blocker === null && (
           <div className="flex justify-end"><SaveToDashboard workbookId={workbookId} tabKey={tab.key} tabName={tab.name} /></div>
         )}
