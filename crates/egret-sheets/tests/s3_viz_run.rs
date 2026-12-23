@@ -1148,6 +1148,53 @@ async fn a_lookup_the_viewer_lost_is_not_served_from_the_cache() {
     assert!(v.get("rows").is_none(), "{v}");
 }
 
+/// QA M3, with the lookup mask re-read in place: a lookup that still resolves under the same
+/// name, to another table (its dataset re-pointed), is another answer even when its mask flags
+/// read the same. The lookup as resolved now, in the request key, is what misses.
+#[tokio::test]
+async fn a_lookup_whose_dataset_now_reads_another_table_is_not_served_from_the_cache() {
+    let f = fixture().await;
+    let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+        .bind(&f.slug)
+        .fetch_one(&f.db.pool)
+        .await
+        .expect("workspace");
+    let ds = seed_dataset(&f.db, ws, f.database).await;
+    let wb = lookup_workbook(
+        &f,
+        Some(json!({ "type": "dataset", "dataset_id": ds })),
+        "=SUM(Prices[amount])+[@amount]",
+    )
+    .await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "warm: {v}");
+    assert!(
+        f.engine.all().is_empty(),
+        "warm re-run: {:?}",
+        f.engine.all()
+    );
+
+    sqlx::query("UPDATE analytics.datasets SET table_name = 'prices_v2' WHERE id = $1")
+        .bind(ds)
+        .execute(&f.db.pool)
+        .await
+        .expect("re-point the dataset");
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let calls = f.engine.viz_calls();
+    assert_eq!(
+        calls.len(),
+        1,
+        "the answer over the old lookup table was served from the cache"
+    );
+    assert!(calls[0].sql.contains("prices_v2"), "{}", calls[0].sql);
+}
+
 /// QA M6: without a session, a formula reads its lookups at their *current* snapshot, which
 /// only the engine knows. Such a run keeps the probes: new data in the lookup table is read,
 /// never a re-run's cached answer over the old snapshot.
