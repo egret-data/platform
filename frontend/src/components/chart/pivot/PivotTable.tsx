@@ -7,6 +7,14 @@ import { pivotCellDrill, type DrillContext } from "../drill";
 // `TableHeaderControls.tsx` for why it is shared rather than copied.
 import { ResizeHandle, SortButton, ariaSort } from "../TableHeaderControls";
 
+/** A "show values as" cell: a share as a percent, 1 decimal unless the column sets its own
+ * decimals. The column's prefix, suffix or currency belong to the raw value and do not apply;
+ * a string (the engine's `—` for a zero or NULL denominator) shows as it is. */
+function formatShare(v: unknown, fmt: ColumnFormat | undefined): string {
+  if (typeof v !== "number") return v == null ? "" : String(v);
+  return formatValue(v, "double", { number_style: "percent", decimals: fmt?.decimals ?? 1 });
+}
+
 export interface PivotColumnWidths {
   /** by row-dimension position */
   left?: Record<number, number>;
@@ -205,7 +213,9 @@ export function PivotTable({
                 ))}
                 {br.values.map((v, vi) => {
                   const cl = p.colLeaves[vi];
-                  const text = formatValue(v, metricTypes[cl.metric] ?? "double", columnSettings[cl.metric]);
+                  const text = cl.showAs
+                    ? formatShare(v, columnSettings[cl.metric])
+                    : formatValue(v, metricTypes[cl.metric] ?? "double", columnSettings[cl.metric]);
                   const bg = cond.bg(v, cl.metric);
                   return (
                     <td

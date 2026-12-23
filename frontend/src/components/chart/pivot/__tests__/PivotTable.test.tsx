@@ -186,3 +186,33 @@ describe("PivotTable — a result with no rollup markers says so", () => {
     expect(screen.getByText("35")).toBeInTheDocument();
   });
 });
+
+describe("PivotTable show values as", () => {
+  const zeroEnt: PivotInput = {
+    ...input,
+    rows: [
+      ["EU", "SMB", 10, 0, 0], ["EU", "ENT", 0, 0, 0], ["EU", null, 10, 0, 1],
+      ["US", "SMB", 30, 0, 0], ["US", null, 30, 0, 1],
+      [null, "SMB", 40, 1, 0], [null, "ENT", 0, 1, 0], [null, null, 40, 1, 1],
+    ],
+  };
+  const cells = () => screen.getAllByRole("row").map((r) =>
+    Array.from(r.querySelectorAll("td")).map((td) => td.textContent));
+
+  it("formats a percent with one decimal and shows — for a zero denominator", () => {
+    render(<PivotTable input={{ ...zeroEnt, showValuesAs: { revenue: "pct_col" } }}
+      metricTypes={{ revenue: "double" }} columnSettings={{ revenue: { prefix: "$" } }} />);
+    const body = cells().filter((r) => r.length > 0);
+    // columns sort ascending: ENT, SMB, Total
+    expect(body).toEqual([
+      ["—", "25.0%", "25.0%"],
+      ["", "75.0%", "75.0%"],
+      ["—", "100.0%", "100.0%"],
+    ]);
+  });
+
+  it("keeps the column's own format on raw values (regression)", () => {
+    render(<PivotTable input={zeroEnt} metricTypes={{ revenue: "double" }} columnSettings={{ revenue: { prefix: "$" } }} />);
+    expect(cells().filter((r) => r.length > 0)[0]).toEqual(["$0", "$10", "$10"]);
+  });
+});
