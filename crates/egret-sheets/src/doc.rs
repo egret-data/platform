@@ -89,6 +89,268 @@ fn check_filter_ops(value: &Value) -> Result<(), ValidationError> {
     Ok(())
 }
 
+// ── S3: pivot and chart tabs (spec 2026-12-23 §5) ───────────────────────────
+
+/// Chart-tab viz types (S3 spec §6.1): Explore's `chartparams::VIZ_TYPES` minus `table`,
+/// `pivot_table` (a pivot tab), `object` and `map`. A private copy until B2's
+/// `egret_sheets::viz::CHART_TYPES` lands (this crate does not depend on `egret-bi` yet).
+const CHART_TYPES: &[&str] = &[
+    "bar",
+    "row",
+    "line",
+    "area",
+    "scatter",
+    "combo",
+    "pie",
+    "scalar",
+    "smartscalar",
+    "progress",
+    "gauge",
+    "funnel",
+    "waterfall",
+    "boxplot",
+    "sankey",
+];
+
+/// The viz type of every pivot tab.
+const PIVOT_VIZ_TYPE: &str = "pivot_table";
+/// Explore chart params version (`chartparams::PARAMS_VERSION`).
+const VIZ_PARAMS_VERSION: u64 = 2;
+/// Largest serialised `viz.params` of one tab (64 KiB).
+pub const MAX_VIZ_PARAMS_BYTES: usize = 64 * 1024;
+/// Largest sheet range a chart reads.
+pub const MAX_RANGE_CELLS: u64 = 10_000;
+
+const VIZ_KEYS: &[&str] = &["source", "viz_type", "params", "filters"];
+const RANGE_SOURCE_KEYS: &[&str] = &["tab", "range", "headers"];
+const CELL_RANGE_KEYS: &[&str] = &["r0", "c0", "r1", "c1"];
+
+fn unknown_key(obj: &Value, allowed: &[&str], at: &str) -> Result<(), ValidationError> {
+    let Some(map) = obj.as_object() else {
+        return Ok(());
+    };
+    match map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(k) => Err(ValidationError::new(
+            format!("{at}.{k}"),
+            format!("unknown field `{k}`"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Unknown fields in a `viz` or a range source, on the raw JSON: serde would drop them, and a
+/// misspelt `headers` would silently mean `true`.
+fn check_viz_fields(value: &Value) -> Result<(), ValidationError> {
+    let Some(tabs) = value.get("tabs").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for (ti, tab) in tabs.iter().enumerate() {
+        let Some(viz) = tab.get("viz") else {
+            continue;
+        };
+        let at = format!("tabs[{ti}].viz");
+        unknown_key(viz, VIZ_KEYS, &at)?;
+        if let Some(range) = viz.get("source").and_then(|s| s.get("range")) {
+            let at = format!("{at}.source.range");
+            unknown_key(range, RANGE_SOURCE_KEYS, &at)?;
+            if let Some(cells) = range.get("range") {
+                unknown_key(cells, CELL_RANGE_KEYS, &format!("{at}.range"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn kind_word(kind: TabKind) -> &'static str {
+    match kind {
+        TabKind::Data => "a data tab",
+        TabKind::Sheet => "a sheet tab",
+        TabKind::Pivot => "a pivot tab",
+        TabKind::Chart => "a chart tab",
+    }
+}
+
+/// The shape of `viz.params` (spec §5): an object with `version` 2, a `spec` object whose
+/// `filters` is `[]` and whose `metrics`/`dimensions`/`columns` are string lists, a `settings`
+/// object, at most 64 KiB serialised. A minimal stand-in for Explore's
+/// `chartparams::validate`, which B2 wires in with the `egret-bi` dependency. Field
+/// references are not checked here: a source column can disappear after the save (§6.3).
+fn check_viz_params(at: &str, params: &Value) -> Result<(), ValidationError> {
+    let at = format!("{at}.params");
+    let Some(obj) = params.as_object() else {
+        return Err(ValidationError::new(at, "params must be an object"));
+    };
+    match obj.get("version").and_then(Value::as_u64) {
+        Some(VIZ_PARAMS_VERSION) => {}
+        _ => {
+            return Err(ValidationError::new(
+                format!("{at}.version"),
+                format!("params.version must be {VIZ_PARAMS_VERSION}"),
+            ));
+        }
+    }
+    let spec_at = format!("{at}.spec");
+    let Some(spec) = obj.get("spec").and_then(Value::as_object) else {
+        return Err(ValidationError::new(
+            spec_at,
+            "params.spec must be an object",
+        ));
+    };
+    for list in ["metrics", "dimensions", "columns"] {
+        let ok = match spec.get(list) {
+            None => true,
+            Some(Value::Array(items)) => items.iter().all(Value::is_string),
+            Some(_) => false,
+        };
+        if !ok {
+            return Err(ValidationError::new(
+                spec_at,
+                format!("params.spec.{list} must be a list of names"),
+            ));
+        }
+    }
+    match spec.get("filters") {
+        None => {}
+        Some(Value::Array(f)) if f.is_empty() => {}
+        Some(_) => {
+            return Err(ValidationError::new(
+                format!("{spec_at}.filters"),
+                "params.spec.filters must be empty; a pivot or chart filters with viz.filters",
+            ));
+        }
+    }
+    if !obj.get("settings").is_some_and(Value::is_object) {
+        return Err(ValidationError::new(
+            format!("{at}.settings"),
+            "params.settings must be an object",
+        ));
+    }
+    let bytes = serde_json::to_vec(params).map_or(usize::MAX, |b| b.len());
+    if bytes > MAX_VIZ_PARAMS_BYTES {
+        return Err(ValidationError::new(
+            at,
+            format!("params are at most 64 KB per tab (got {bytes} bytes)"),
+        ));
+    }
+    Ok(())
+}
+
+/// Pivot and chart tab rules (S3 spec §5). A source naming a tab the document no longer has is
+/// a delete of a tab a pivot or chart uses: refused at `tabs`, naming the dependent.
+pub fn check_viz_tabs(doc: &WorkbookDoc) -> Result<(), ValidationError> {
+    use crate::dto::VizSource;
+
+    let kind_of = |key: &str| doc.tabs.iter().find(|t| t.key == key).map(|t| t.kind);
+    for (i, tab) in doc.tabs.iter().enumerate() {
+        let at = format!("tabs[{i}].viz");
+        let is_pivot = match tab.kind {
+            TabKind::Data | TabKind::Sheet => {
+                if tab.viz.is_some() {
+                    return Err(ValidationError::new(
+                        at,
+                        "only pivot and chart tabs have a viz",
+                    ));
+                }
+                continue;
+            }
+            TabKind::Pivot => true,
+            TabKind::Chart => false,
+        };
+        let what = if is_pivot {
+            "a pivot tab"
+        } else {
+            "a chart tab"
+        };
+        let Some(viz) = tab.viz.as_ref() else {
+            return Err(ValidationError::new(at, format!("{what} needs a viz")));
+        };
+        let data_fields = [
+            ("source", tab.source.is_some()),
+            ("calculated", !tab.calculated.is_empty()),
+            ("content", tab.content.is_some()),
+            ("columns", !tab.columns.is_empty()),
+            ("order", !tab.order.is_empty()),
+            ("sort", !tab.sort.is_empty()),
+            ("filters", !tab.filters.is_empty()),
+        ];
+        if let Some((field, _)) = data_fields.iter().find(|(_, set)| *set) {
+            return Err(ValidationError::new(
+                format!("tabs[{i}].{field}"),
+                format!("{what} has no {field}"),
+            ));
+        }
+
+        let (key, want, cells) = match &viz.source {
+            VizSource::Tab(k) => (k, TabKind::Data, None),
+            VizSource::Pivot(k) => (k, TabKind::Pivot, None),
+            VizSource::Range(r) => (&r.tab, TabKind::Sheet, Some(r.range)),
+        };
+        let source_at = format!("{at}.source");
+        if is_pivot && want != TabKind::Data {
+            return Err(ValidationError::new(source_at, "a pivot reads a data tab"));
+        }
+        let Some(found) = kind_of(key) else {
+            return Err(ValidationError::new(
+                "tabs",
+                format!("{} uses this tab", tab.name),
+            ));
+        };
+        if found != want {
+            return Err(ValidationError::new(
+                source_at,
+                format!(
+                    "`{key}` is {}; this source needs {}",
+                    kind_word(found),
+                    kind_word(want)
+                ),
+            ));
+        }
+        if let Some(r) = cells {
+            let rows = u64::from(r.r1).checked_sub(u64::from(r.r0));
+            let cols = u64::from(r.c1).checked_sub(u64::from(r.c0));
+            let n = rows.zip(cols).map(|(a, b)| (a + 1).saturating_mul(b + 1));
+            match n {
+                Some(n) if n <= MAX_RANGE_CELLS => {}
+                Some(n) => {
+                    return Err(ValidationError::new(
+                        format!("{source_at}.range"),
+                        format!("a chart range is at most 10,000 cells (got {n})"),
+                    ));
+                }
+                None => {
+                    return Err(ValidationError::new(
+                        format!("{source_at}.range"),
+                        "a range starts at its top-left cell",
+                    ));
+                }
+            }
+        }
+
+        let type_ok = if is_pivot {
+            viz.viz_type == PIVOT_VIZ_TYPE
+        } else {
+            CHART_TYPES.contains(&viz.viz_type.as_str())
+        };
+        if !type_ok {
+            let need = if is_pivot {
+                "a pivot tab's viz_type is pivot_table".to_string()
+            } else {
+                format!("unknown chart type `{}`", viz.viz_type)
+            };
+            return Err(ValidationError::new(format!("{at}.viz_type"), need));
+        }
+        // A chart on a pivot takes the pivot's filters; its own must stay empty (§5).
+        if want == TabKind::Pivot && !viz.filters.is_empty() {
+            return Err(ValidationError::new(
+                format!("{at}.filters"),
+                "a chart on a pivot uses the pivot's filters",
+            ));
+        }
+        check_viz_params(&at, &viz.params)?;
+    }
+    Ok(())
+}
+
 /// Parse and validate a saved workbook document against the spec §5 limits.
 pub fn parse(value: Value) -> Result<WorkbookDoc, ValidationError> {
     parse_with(value, &Limits::default())
@@ -97,6 +359,7 @@ pub fn parse(value: Value) -> Result<WorkbookDoc, ValidationError> {
 /// [`parse`] with the calling workspace's limits (its `sheets.max_tabs`).
 pub fn parse_with(value: Value, limits: &Limits) -> Result<WorkbookDoc, ValidationError> {
     check_filter_ops(&value)?;
+    check_viz_fields(&value)?;
     let doc: WorkbookDoc = serde_path_to_error::deserialize(value).map_err(|e| {
         let path = e.path().to_string();
         let field = if path == "." { "doc".to_string() } else { path };
@@ -296,20 +559,7 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
                     "content belongs to sheet tabs",
                 ));
             }
-            // S3 B1 froze the wire shape; the pivot/chart rules (spec §5) arrive with B4.
-            // Until then such tabs are refused, so nothing saved now can break those rules.
-            TabKind::Pivot | TabKind::Chart => {
-                return Err(ValidationError::new(
-                    format!("tabs[{i}].kind"),
-                    "pivot and chart tabs are not available yet",
-                ));
-            }
-            TabKind::Data | TabKind::Sheet if tab.viz.is_some() => {
-                return Err(ValidationError::new(
-                    format!("tabs[{i}].viz"),
-                    "only pivot and chart tabs have a viz",
-                ));
-            }
+            // Pivot and chart tabs: `check_viz_tabs` below.
             _ => {}
         }
         if tab.calculated.len() > limits.max_calc_columns {
@@ -335,6 +585,7 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
         }
     }
     validate_tab_names(&doc.tabs)?;
+    check_viz_tabs(doc)?;
     let mut seen = std::collections::HashSet::new();
     for (i, tab) in doc.tabs.iter().enumerate() {
         if !seen.insert(tab.key.as_str()) {

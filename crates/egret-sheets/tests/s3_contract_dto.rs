@@ -147,15 +147,7 @@ fn viz_run_response_uses_the_spec_field_names() {
     assert_eq!(serde_json::to_value(&parsed).unwrap(), literal);
 }
 
-// Until B4 lands the doc rules (spec §5), a document may not carry pivot or chart tabs, nor
-// a `viz` on a data or sheet tab: saved now, it could break B4's rules later.
-
-#[test]
-fn a_pivot_tab_is_refused_until_its_rules_exist() {
-    let err = doc::parse(doc_with_source(json!({ "tab": "t1" }))).expect_err("refused");
-    assert_eq!(err.code(), "invalid_input");
-    assert_eq!(err.field, "tabs[1].kind");
-}
+// The pivot/chart doc rules (spec §5) are in `s3_doc_viz.rs` (B4).
 
 #[test]
 fn a_viz_on_a_data_tab_is_refused() {
