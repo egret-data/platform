@@ -3194,7 +3194,7 @@ pub struct CardRunBody {
     responses(
         (status = 200, description = "The card's chart SAVED query (with dashboard filters), executed: columns + rows. A `sheet_chart` card runs its workbook chart tab as the viewer, ignores dashboard filters and carries `sheet_chart`", body = ChartRunResponse),
         (status = 400, description = "Card has no chart, its saved spec is invalid, or a filter references an unknown column", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`), or a `sheet_chart` card's chart needs more memory, CPU or time than the engine allows (`viz_too_heavy`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dashboard:read grant on this dashboard, or the card's dataset is Blocked for the caller", body = ErrorBody),
         (status = 404, description = "No such dashboard or card, the card is not on this dashboard, or the dashboard, card's chart or its dataset is in the trash and you cannot manage it", body = ErrorBody),

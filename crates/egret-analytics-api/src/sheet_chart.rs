@@ -49,6 +49,10 @@ pub enum SheetChartError {
     /// 503/502: the engine failed; the sentence is already plain words.
     #[error("{0}")]
     Engine(String),
+    /// 422 `viz_too_heavy`: the engine refused the chart for a resource limit (memory, CPU,
+    /// scanned bytes, time). The sentence is fixed; the engine's words never reach it.
+    #[error("This chart needs more memory than the engine allows. Remove a count distinct or add a filter.")]
+    TooHeavy,
 }
 
 #[async_trait]

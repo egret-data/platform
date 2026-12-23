@@ -2,8 +2,13 @@
 //! (`EGRET_SHEETS__VIZ_CACHE_MB`) and a short TTL.
 //!
 //! The viewer is part of every key, so one viewer's rows are never served to another. The key
-//! has no permission version: a changed grant or mask shows within [`TTL`] at the latest, the
-//! same bound the S2 model cache keeps for lifted values.
+//! has no permission version: a changed engine grant shows within [`TTL`] at the latest, the
+//! same bound the S2 model cache keeps for lifted values. Egret's own source rights and the
+//! session are checked before every lookup, and the viewer's mask flags on every hit.
+//!
+//! [`RunIndex`] lets a re-run reach its answer before the column probes (L1): it maps what the
+//! request alone decides to the [`VizKey`] the probed plan produced, plus the probe's column
+//! names and mask flags, which the hit re-checks.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -142,6 +147,79 @@ impl VizCache {
 
     pub fn len(&self) -> usize {
         self.inner.lock().unwrap().map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// What a re-run finds in [`RunIndex`]: the key of the answer the probed run stored, and the
+/// probe's column names and the viewer's mask flags on them at that time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunEntry {
+    pub key: VizKey,
+    pub columns: Vec<String>,
+    pub masked: Vec<Option<bool>>,
+}
+
+/// Request key (everything the answer depends on that is known before the engine is asked) →
+/// [`RunEntry`]. Holds no rows, only keys into [`VizCache`]; same [`TTL`], and at most `cap`
+/// entries (the oldest go first).
+pub struct RunIndex {
+    cap: usize,
+    ttl: Duration,
+    inner: Mutex<HashMap<VizKey, (RunEntry, Instant)>>,
+}
+
+impl Default for RunIndex {
+    fn default() -> Self {
+        Self::new(16_384)
+    }
+}
+
+impl RunIndex {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            ttl: TTL,
+            inner: Mutex::default(),
+        }
+    }
+
+    pub fn get(&self, key: &VizKey) -> Option<RunEntry> {
+        let mut g = self.inner.lock().unwrap();
+        match g.get(key) {
+            Some((e, at)) if at.elapsed() < self.ttl => Some(e.clone()),
+            Some(_) => {
+                g.remove(key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    pub fn put(&self, key: VizKey, entry: RunEntry) {
+        let mut g = self.inner.lock().unwrap();
+        if g.len() >= self.cap && !g.contains_key(&key) {
+            let ttl = self.ttl;
+            g.retain(|_, (_, at)| at.elapsed() < ttl);
+            while g.len() >= self.cap {
+                let Some(oldest) = g
+                    .iter()
+                    .min_by_key(|(_, (_, at))| *at)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                g.remove(&oldest);
+            }
+        }
+        g.insert(key, (entry, Instant::now()));
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().unwrap().len()
     }
 
     pub fn is_empty(&self) -> bool {

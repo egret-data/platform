@@ -230,6 +230,34 @@ pub trait QueryExecPort: Send + Sync {
         }
     }
 
+    /// [`Self::execute_as_with_params`] for a Sheets pivot or chart run: every
+    /// obligation is the same (workspace scope, running as `principal`, the
+    /// error table), except that an engine **resource refusal** comes back as
+    /// [`crate::ExecFailureKind::ResourceExhausted`] instead of `InvalidInput`
+    /// carrying the engine's words.
+    ///
+    /// A separate verb, not a change of the shared table: SQL Lab, the Data API
+    /// and workflows show those words to the author who wrote the SQL, and
+    /// would lose them (a typed failure is an `Internal`, a redacted 500) if
+    /// the shared table changed. A pivot's viewer did not write its SQL; Sheets
+    /// answers the refusal with a fixed `422 viz_too_heavy`.
+    ///
+    /// Defaulted to [`Self::execute_as_with_params`] for the test fakes, which
+    /// return a typed failure themselves when they mean one; the production
+    /// implementation overrides it.
+    async fn execute_viz_as(
+        &self,
+        ws: Uuid,
+        database_id: Uuid,
+        principal: egret_core::UserId,
+        sql: &str,
+        params: &[Param],
+        limits: Limits,
+    ) -> Result<TabularResult, egret_core::Error> {
+        self.execute_as_with_params(ws, database_id, principal, sql, params, limits)
+            .await
+    }
+
     /// Current Iceberg snapshot id of `catalog.schema.table`, read with the
     /// connection's own **service** identity rather than any viewer's.
     ///

@@ -2637,6 +2637,11 @@ export type sheetsRunVizResponse410 = {
   status: 410
 }
 
+export type sheetsRunVizResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type sheetsRunVizResponse429 = {
   data: ErrorBody
   status: 429
@@ -2660,7 +2665,7 @@ export type sheetsRunVizResponse503 = {
 export type sheetsRunVizResponseSuccess = (sheetsRunVizResponse200) & {
   headers: Headers;
 };
-export type sheetsRunVizResponseError = (sheetsRunVizResponse400 | sheetsRunVizResponse401 | sheetsRunVizResponse403 | sheetsRunVizResponse404 | sheetsRunVizResponse410 | sheetsRunVizResponse429 | sheetsRunVizResponse500 | sheetsRunVizResponse501 | sheetsRunVizResponse503) & {
+export type sheetsRunVizResponseError = (sheetsRunVizResponse400 | sheetsRunVizResponse401 | sheetsRunVizResponse403 | sheetsRunVizResponse404 | sheetsRunVizResponse410 | sheetsRunVizResponse422 | sheetsRunVizResponse429 | sheetsRunVizResponse500 | sheetsRunVizResponse501 | sheetsRunVizResponse503) & {
   headers: Headers;
 };
 
