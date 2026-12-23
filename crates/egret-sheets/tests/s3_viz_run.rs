@@ -48,6 +48,8 @@ struct FakeEngine {
     /// Viewers whose describe is refused (`Error::Forbidden`).
     forbid_describe: Mutex<Vec<Uuid>>,
     delay: Mutex<Duration>,
+    /// How long a describe takes (a slow metadata round trip).
+    describe_delay: Mutex<Duration>,
     snap: AtomicI64,
 }
 
@@ -86,6 +88,7 @@ impl FakeEngine {
             ]),
             forbid_describe: Mutex::new(Vec::new()),
             delay: Mutex::new(Duration::ZERO),
+            describe_delay: Mutex::new(Duration::ZERO),
             snap: AtomicI64::new(7),
         }
     }
@@ -126,6 +129,10 @@ impl QueryExecPort for FakeEngine {
         });
         if self.forbid_describe.lock().unwrap().contains(&principal.0) {
             return Err(Error::Forbidden);
+        }
+        let delay = *self.describe_delay.lock().unwrap();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
         }
         Ok(self.describe_cols.lock().unwrap().clone())
     }
@@ -1279,6 +1286,33 @@ async fn the_fifth_concurrent_run_of_one_viewer_is_429() {
     assert_eq!(s, StatusCode::OK, "{v}");
     // Another viewer was never limited by A's runs (checked separately: B has its own slots).
     let _ = f.b;
+}
+
+#[tokio::test]
+async fn describe_runs_under_the_same_four_slots_as_the_query() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    // A slow describe, an instant query: only a limiter that covers the describe can refuse.
+    *f.engine.describe_delay.lock().unwrap() = Duration::from_millis(600);
+    let out =
+        futures_util::future::join_all((0..5).map(|_| f.run_saved(wb, "t2", &f.a_tok, &sess)))
+            .await;
+    let ok = out.iter().filter(|(s, _)| *s == StatusCode::OK).count();
+    assert_eq!(
+        ok,
+        4,
+        "{:?}",
+        out.iter().map(|(s, _)| *s).collect::<Vec<_>>()
+    );
+    let limited = out
+        .iter()
+        .find(|(s, _)| *s == StatusCode::TOO_MANY_REQUESTS)
+        .expect("one 429");
+    assert_eq!(limited.1["code"], "too_many_runs");
+    let describes = f.engine.all().iter().filter(|c| c.describe).count();
+    assert_eq!(describes, 4, "the refused run must not describe");
 }
 
 #[tokio::test]

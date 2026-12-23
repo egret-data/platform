@@ -314,6 +314,13 @@ pub(crate) async fn run_loaded(
     if src.engine != Engine::Trino {
         return Err(domain(SheetsHttpError::VizUnsupportedEngine));
     }
+    // The engine, as the viewer, in one of their run slots: the describe is an engine round trip
+    // too, and the plan (so the cache key) needs its columns, so the slot is taken before it and
+    // held to the end. A cache hit therefore also counts as a run for the moment it takes.
+    let vs = &st.sheets.viz;
+    let _slot = vs
+        .try_slot(viewer)
+        .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
     let engine_columns = describe(st, ctx, &src, &pins).await?;
     let names: Vec<String> = engine_columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
@@ -359,15 +366,10 @@ pub(crate) async fn run_loaded(
         pins: hex::encode(Sha256::digest(format!("{pins:?}").as_bytes())),
         fingerprint: vp.fingerprint.clone(),
     };
-    let vs = &st.sheets.viz;
     if let Some(hit) = vs.cache.get(&key) {
         return Ok(response(&hit, as_of));
     }
 
-    // The engine, as the viewer, in one of their run slots.
-    let _slot = vs
-        .try_slot(viewer)
-        .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
     let ran = tokio::time::timeout(
         vs.timeout,
         st.exec.execute_as_with_params(
