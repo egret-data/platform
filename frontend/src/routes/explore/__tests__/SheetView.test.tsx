@@ -1288,3 +1288,39 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     expect(tabs[1]!.content).toBe("c-old");
   });
 });
+
+describe("workbook screen: Insert pivot and chart", () => {
+  it("Insert → Pivot table on the data tab adds Pivot 1 reading it, switches to it and saves", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Insert" }));
+    await u.click(await screen.findByRole("menuitem", { name: "Pivot table" }));
+    const strip = screen.getByRole("tablist");
+    expect(within(strip).getByRole("tab", { name: /Pivot 1/ })).toHaveAttribute("aria-selected", "true");
+    await pastDebounce();
+    await waitFor(() => expect(server.puts.length).toBeGreaterThan(0));
+    const pivot = lastPut().doc.tabs!.find(t => t.name === "Pivot 1")!;
+    expect(pivot).toMatchObject({ kind: "pivot", viz: { source: { tab: TAB }, viz_type: "pivot_table" } });
+    expect(lastPut().doc.active_tab).toBe(pivot.key);
+  });
+
+  it("Insert → Chart on the data tab adds Chart 1 and shows the chart editor instead of the grid", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Insert" }));
+    await u.click(await screen.findByRole("menuitem", { name: "Chart" }));
+    expect(within(screen.getByRole("tablist")).getByRole("tab", { name: /Chart 1/ })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("combobox", { name: "Chart source" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /formula/i })).toBeNull();
+  });
+
+  it("a viewer has no Insert menu", async () => {
+    h.perms = new Set(["sheet:read"]);
+    renderScreen("someone-else");
+    await screen.findByText("View only: you can read this workbook but not change it.");
+    expect(screen.getByRole("button", { name: "Version history" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Insert" })).toBeNull();
+  });
+});

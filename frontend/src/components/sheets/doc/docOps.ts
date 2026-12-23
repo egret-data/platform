@@ -166,7 +166,7 @@ export function sortFilterKey(tab: SheetTab | undefined): string {
 
 // ---- Tabs: names, kinds, add / duplicate / move (spec §4.1, §5, §7.2) ----
 
-/** Spec §7.2: a tab is a data tab (reads a source) or a sheet tab (cells of its own). */
+/** Spec §7.2: a data tab (reads a source), a sheet tab (cells of its own), or a pivot or chart tab (S3 §5). */
 export type TabKindName = TabKind;
 
 /** The longest tab name, in letters as a person sees them (spec §4.1). */
@@ -183,9 +183,9 @@ function sameName(a: string, b: string): boolean {
   return a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
 }
 
-/** `"data"` unless the tab says it is a sheet tab; S1 documents have only data tabs. */
+/** The tab's kind; `"data"` when it names none or an unknown one (S1 documents have only data tabs). */
 export function tabKind(tab: { kind?: string }): TabKindName {
-  return tab.kind === "sheet" ? "sheet" : "data";
+  return tab.kind === "sheet" || tab.kind === "pivot" || tab.kind === "chart" ? tab.kind : "data";
 }
 
 /**
