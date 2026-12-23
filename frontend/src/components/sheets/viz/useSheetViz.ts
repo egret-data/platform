@@ -76,6 +76,8 @@ export function useSheetViz(args: {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     staleTime: Infinity,
+    // Draft-keyed entries hold up to 10,000 rows each and every edit makes a new key; unread ones go after a minute.
+    gcTime: 60_000,
     placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
       const response = await sheetsRunViz(ws, workbookId, tabKey, { session: session!, draft }, { signal });

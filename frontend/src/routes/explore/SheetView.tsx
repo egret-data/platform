@@ -5,11 +5,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { EdgeDir, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, Workbook } from "@/api/generated/model";
+import type { CellRange, EdgeDir, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
-import { InsertMenu, insertChoices } from "@/components/sheets/chrome/InsertMenu";
+import { InsertMenu } from "@/components/sheets/chrome/InsertMenu";
 import { selectionFromGrid } from "@/components/sheets/chrome/selection";
 import { isUnsupportedEngine, StatusBar } from "@/components/sheets/chrome/StatusBar";
 import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
@@ -22,7 +22,7 @@ import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import { ChartPane } from "@/components/sheets/viz/ChartPane";
-import { refreshAllSources, seedSource } from "@/components/sheets/viz/linking";
+import { refreshSources, seedSource } from "@/components/sheets/viz/linking";
 import { DashboardWarnings } from "@/components/sheets/viz/DashboardWarnings";
 import { PivotTabPane } from "@/components/sheets/viz/PivotTabPane";
 import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs";
@@ -46,6 +46,7 @@ import {
   patchTab,
   removeFilter,
   removeTabWithDependents,
+  dataTabsOf,
   dependentsOf,
   addDrillTab,
   setColumnProp,
@@ -220,18 +221,20 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   }, []);
   // One Reload for both banners: with a sheet tab open, its ops re-read the workbook through the editor and re-open the session,
   // so the workbook banner and the tab's own banner clear together; with none open, the editor reloads alone.
-  const reloadAll = useCallback(() => {
-    const ops = sheetOps.current;
-    if (ops === null) void editor.reload();
-    else ops.reload();
-    // The pivots and charts hold sessions of the old data: open their data tabs again so they re-run (spec §8).
-    void refreshAllSources(queryClient, ws, id);
-  }, [editor, queryClient, ws, id]);
-  const [tabNotice, setTabNotice] = useState<string | null>(null);
   const valueRef = useRef(value);
   useEffect(() => {
     valueRef.current = value;
   });
+  const reloadAll = useCallback(() => {
+    const ops = sheetOps.current;
+    if (ops === null) void editor.reload();
+    else ops.reload();
+    // The open pivot or chart holds a session of the old data: open the data tab it reads again so it re-runs (spec §8).
+    // Only that tab: every open writes an audit row, so the workbook's other sources are left alone.
+    const doc = valueRef.current.doc;
+    void refreshSources(queryClient, ws, id, dataTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
+  }, [editor, queryClient, ws, id]);
+  const [tabNotice, setTabNotice] = useState<string | null>(null);
   const onDocStep = useCallback<NonNullable<UseSheetOpsOptions["onDocStep"]>>(
     (direction, step) => {
       const target = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
@@ -324,6 +327,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // A pivot or chart tab draws a viz/run result; it has no rows of its own to open (spec §5, §6).
   const vizTab = tab !== undefined && (tabKind(tab) === "pivot" || tabKind(tab) === "chart");
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
+  // The sheet tab's selected range feeds Insert > Chart (a range source); it clears when the tab closes.
+  const [sheetRange, setSheetRange] = useState<CellRange | null>(null);
   // The mixed stack first; the document's own history for what never went on it.
   const undoAny = () => (sheetOps.current?.canUndo === true ? void sheetOps.current.undo() : editor.undo());
   const redoAny = () => (sheetOps.current?.canRedo === true ? void sheetOps.current.redo() : editor.redo());
@@ -619,8 +624,6 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const status = editor.status;
   const writable = canWrite && status !== "readonly";
   const maxTabs = useSheetsMaxTabs(ws);
-  // The sheet grid does not report its selection yet, so Insert → Chart from a sheet waits for a range (B5).
-  const inserts = insertChoices(value.doc.tabs ?? [], activeKey, null, maxTabs);
 
   // Ctrl+PgDn/PgUp and Alt+Down/Up in a grid switch tabs, as they do on the strip; a cell or formula editor keeps
   // its keys. Focus moves to the new tab's grid so the next press works too.
@@ -709,7 +712,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           <InsertMenu
             tabs={value.doc.tabs ?? []}
             activeKey={activeKey}
-            range={null}
+            range={sheetTab ? sheetRange : null}
             writable={writable}
             maxTabs={maxTabs}
             onInsertPivot={key => edit(c => ({ ...c, doc: insertPivotTab(c.doc, key) }))}
@@ -752,12 +755,6 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
         onNewDataTab={() => setNewDataTabOpen(true)}
         maxTabs={maxTabs}
-        insert={writable ? {
-          pivotWhy: inserts.pivot.why,
-          chartWhy: inserts.chart.why,
-          onNewPivot: () => inserts.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, inserts.pivot.sourceKey!) })),
-          onNewChart: () => inserts.chart.source !== null && edit(c => ({ ...c, doc: insertChartTab(c.doc, inserts.chart.source!) })),
-        } : undefined}
         trailing={
           current?.asOf != null && (
             <span
@@ -837,6 +834,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               exclusive={editor.exclusive}
               onDocStep={onDocStep}
               onOps={onOps}
+              onRange={setSheetRange}
             />
           ) : forbidden !== null ? (
             <div className="p-4">

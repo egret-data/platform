@@ -390,21 +390,6 @@ describe("TabStrip", () => {
     expect(new Set([pivotIcon, chartIcon, dataIcon].map(i => i.getAttribute("class")?.match(/lucide-[a-z0-9-]+/g)?.join(" "))).size).toBe(3);
   });
 
-  it("offers Pivot table and Chart in the + menu, each saying why when it is off", async () => {
-    const onNewPivot = vi.fn();
-    const onNewChart = vi.fn();
-    const { u } = setup({ insert: { pivotWhy: null, chartWhy: "Select cells on this sheet to chart them.", onNewPivot, onNewChart } });
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
-    await u.click(await screen.findByRole("menuitem", { name: "Pivot table" }));
-    expect(onNewPivot).toHaveBeenCalledTimes(1);
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
-    const chart = await screen.findByRole("menuitem", { name: "Chart" });
-    expect(chart).toHaveAttribute("aria-disabled", "true");
-    expect(chart).toHaveAccessibleDescription("Select cells on this sheet to chart them.");
-    await u.click(chart);
-    expect(onNewChart).not.toHaveBeenCalled();
-  });
-
   describe("deleting a tab other tabs read", () => {
     const withPivot = [...tabs, { key: "p1", name: "Revenue by region", kind: "pivot" as const }, { key: "c1", name: "Revenue chart", kind: "chart" as const }];
     const dependents = (key: string) => (key === "t1" ? ["Revenue by region", "Revenue chart"] : []);

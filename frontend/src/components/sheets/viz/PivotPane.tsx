@@ -1,10 +1,11 @@
 import { createElement, useEffect, useMemo, useState } from "react";
 import { DndContext, KeyboardSensor, PointerSensor, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { useParams } from "react-router-dom";
-import { AlertTriangle, Plus, X } from "lucide-react";
+import { AlertTriangle, Plus, Sigma, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { PivotTable } from "@/components/chart/pivot/PivotTable";
@@ -34,10 +35,10 @@ function ZoneBox({ zone, children, hint }: { zone: Zone; children: React.ReactNo
   const id = `pivot-zone-${zone}`;
   return (
     <div ref={setNodeRef} role="group" aria-labelledby={id}
-      className={cn("space-y-1.5 rounded-md border border-dashed p-2", isOver && "border-primary bg-primary/5")}>
-      <div id={id} className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{ZONE_LABEL[zone]}</div>
+      className={cn("min-h-[5.5rem] space-y-1.5 rounded-lg border border-dashed bg-muted/20 p-2 transition-colors", isOver && "border-primary bg-primary/10")}>
+      <div id={id} className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{ZONE_LABEL[zone]}</div>
       {children}
-      {hint && <p className="text-xs italic text-muted-foreground">{hint}</p>}
+      {hint && <p className="text-xs text-muted-foreground/80">{hint}</p>}
     </div>
   );
 }
@@ -46,7 +47,7 @@ function Chip({ label, children, removeLabel, onRemove, canWrite }: {
   label?: string; children?: React.ReactNode; removeLabel: string; onRemove: () => void; canWrite: boolean;
 }) {
   return (
-    <div className="flex min-h-9 items-center gap-1 rounded-md border bg-muted/40 pl-2 pr-0.5 text-sm">
+    <div className="flex min-h-9 items-center gap-1 rounded-md border bg-card pl-2 pr-0.5 text-sm shadow-sm">
       {/* Delete on the focused name removes the field from its zone: the keyboard path next to the × button. */}
       {label !== undefined && (
         <button type="button" aria-label={`${label}, press Delete to remove`} title={label}
@@ -200,18 +201,19 @@ export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWri
   const columnTypes = Object.fromEntries(dsColumns.map((c) => [c.column_name, c.data_type]));
 
   const stale = run.running && run.data !== undefined;
-  const warnings = run.data?.warnings ?? [];
   const masked = (run.data?.masked_fields ?? []).map(labelOf);
+  // The server may send both the `masked` warning and `masked_fields`; the pane's own sentence names them once.
+  const warnings = (run.data?.warnings ?? []).filter((w) => !(w.code === "masked" && masked.length > 0));
 
   return (
     <DndContext sensors={sensors} onDragEnd={onDragEnd}>
-      <div className="flex flex-col gap-4 p-3 min-[769px]:flex-row" data-testid="pivot-pane">
-        <aside className="w-full shrink-0 space-y-3 min-[769px]:w-64">
+      <div className="flex h-full min-h-0 flex-col gap-4 overflow-auto p-4 min-[769px]:flex-row" data-testid="pivot-pane">
+        <aside className="w-full shrink-0 space-y-3 min-[769px]:w-60 min-[769px]:border-r min-[769px]:pr-4">
           <FieldList fields={fields} sourceName={sourceTab.name} canWrite={canWrite} onAdd={addField} />
         </aside>
         <div className="min-w-0 flex-1 space-y-3">
           {problem && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">{problem}</p>}
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-2">
             {(["rows", "cols"] as const).map((zone) => (
               <ZoneBox key={zone} zone={zone} hint={cfg[zone].length === 0 ? `Drop a field here (up to ${PIVOT_LIMITS[zone]}).` : undefined}>
                 {cfg[zone].map((id) => (
@@ -263,14 +265,29 @@ export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWri
             </ZoneBox>
           </div>
 
-          {canWrite && (
-            <div className="rounded-md border p-2">
-              {createElement(totalsControl.render, {
-                config: cfg, onChange: (patch: Partial<PivotConfig>) => onChange(patchPivot(viz, patch)),
-                columns: dsColumns, metrics: dsMetrics, resultColumns: [], rows: [], temporalUnits: unitsNow, unitRow: () => null,
-              } as unknown as VizControlProps<PivotConfig>)}
-            </div>
-          )}
+          <div className="flex min-h-9 flex-wrap items-center gap-2">
+            {canWrite && (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button type="button" size="sm" variant="outline" aria-label="Totals" className="gap-1.5">
+                    <Sigma aria-hidden className="h-4 w-4" /> Totals
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="start" className="w-80 p-3">
+                  {createElement(totalsControl.render, {
+                    config: cfg, onChange: (patch: Partial<PivotConfig>) => onChange(patchPivot(viz, patch)),
+                    columns: dsColumns, metrics: dsMetrics, resultColumns: [], rows: [], temporalUnits: unitsNow, unitRow: () => null,
+                  } as unknown as VizControlProps<PivotConfig>)}
+                </PopoverContent>
+              </Popover>
+            )}
+            {slow && (
+              <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+                <span>Calculating the pivot…</span>
+                <Button type="button" size="sm" variant="outline" onClick={run.cancel}>Cancel</Button>
+              </div>
+            )}
+          </div>
 
           {runProblem?.code === "source_forbidden" && <SourceForbidden ws={ws} object={sourceTab.name} />}
           {missing !== null && (
@@ -285,23 +302,16 @@ export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWri
           )}
 
           {(warnings.length > 0 || masked.length > 0) && (
-            <ul role="status" aria-label="Pivot warnings" className="space-y-1 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+            <ul role="status" aria-label="Pivot warnings" className="flex flex-col gap-1 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
               {warnings.map((w) => <li key={`${w.code}:${w.field ?? ""}`}>{w.message}</li>)}
               {masked.length > 0 && <li>{masked.join(", ")} {masked.length > 1 ? "are" : "is"} masked for you, so totals use the masked values.</li>}
             </ul>
           )}
 
-          {slow && (
-            <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-              <span>Calculating the pivot…</span>
-              <Button type="button" size="sm" variant="outline" onClick={run.cancel}>Cancel</Button>
-            </div>
-          )}
-
           {!ready && <p className="text-sm text-muted-foreground">Add a field to Rows and one to Values to see the pivot.</p>}
           {ready && run.data && (
             <div data-testid="pivot-result" data-stale={stale ? "true" : "false"} aria-busy={stale}
-              className={cn("overflow-auto transition-opacity", stale && "opacity-50")}>
+              className={cn("min-h-[16rem] overflow-auto transition-opacity", stale && "opacity-50")}>
               <PivotTable
                 input={{
                   columns: run.data.columns.map((c) => c.name), rows: run.data.rows,

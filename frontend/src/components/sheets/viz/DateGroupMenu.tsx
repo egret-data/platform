@@ -14,7 +14,7 @@ export function DateGroupMenu({ field, unit, disabled, onChange }: {
 }) {
   return (
     <Select value={unit} onValueChange={onChange} disabled={disabled}>
-      <SelectTrigger aria-label={`Group ${field} by`} className="h-7 w-28 text-xs">
+      <SelectTrigger aria-label={`Group ${field} by`} className="h-7 w-[6.5rem] gap-1 border-0 bg-muted/60 px-2 text-xs shadow-none hover:bg-muted">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

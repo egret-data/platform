@@ -48,13 +48,22 @@ function setup(initial: Parameters<typeof useSheetViz>[0]) {
       </MemoryRouter>
     </QueryClientProvider>
   );
-  return renderHook((p: Parameters<typeof useSheetViz>[0]) => useSheetViz(p), { wrapper, initialProps: initial });
+  const hook = renderHook((p: Parameters<typeof useSheetViz>[0]) => useSheetViz(p), { wrapper, initialProps: initial });
+  return Object.assign(hook, { client });
 }
 const base = { workbookId: "wb1", tabKey: "p1", session: "s1", draft: null as SheetViz | null, enabled: true };
 
 beforeEach(() => { h.calls.length = 0; h.auto = null; });
 
 describe("useSheetViz", () => {
+  it("keeps a draft-keyed answer for only a short while once nothing reads it (up to 10k rows each)", async () => {
+    h.auto = () => RESPONSE;
+    const { result, client } = setup({ ...base, draft: DRAFT });
+    await waitFor(() => expect(result.current.data).toBeDefined());
+    const gc = client.getQueryCache().getAll()[0]!.gcTime;
+    expect(gc).toBeLessThanOrEqual(60_000);
+  });
+
   it("posts the session and the draft to the tab's viz/run", async () => {
     h.auto = () => RESPONSE;
     const { result } = setup({ ...base, draft: DRAFT });

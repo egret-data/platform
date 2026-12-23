@@ -82,11 +82,12 @@ export function FieldList({ fields, sourceName, canWrite, onAdd }: {
   const shown = fields.filter((f) => fold(f.label).includes(fold(query.trim())) || fold(f.id).includes(fold(query.trim())));
   return (
     <section aria-label="Fields" className="flex min-h-0 flex-col gap-2">
+      <h3 className="px-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Fields</h3>
       <Input type="search" value={text} aria-label="Search fields" placeholder={`Search ${fields.length} fields…`}
         onChange={(e) => { setText(e.target.value); if (!composing) setQuery(e.target.value); }}
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={(e) => { setComposing(false); setQuery(e.currentTarget.value); }} />
-      <ul className="flex max-h-[50vh] flex-col gap-0.5 overflow-y-auto">
+      <ul className="flex max-h-48 flex-col gap-0.5 overflow-y-auto min-[769px]:max-h-[55vh]">
         {shown.map((f) => <FieldRow key={f.id} field={f} sourceName={sourceName} canWrite={canWrite} onAdd={onAdd} />)}
       </ul>
       {shown.length === 0 && <p className="px-1 text-xs text-muted-foreground">No field matches “{query.trim()}”.</p>}

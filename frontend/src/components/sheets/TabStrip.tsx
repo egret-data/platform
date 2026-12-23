@@ -35,14 +35,6 @@ const NOT_SAVED_MS = 8000;
 const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Sheet tab", pivot: "Pivot tab", chart: "Chart tab" };
 const KIND_ICON: Record<TabKindName, LucideIcon> = { data: Table2, sheet: Grid3x3, pivot: TableProperties, chart: BarChart3 };
 
-/** Insert → Pivot table / Chart in the + menu: each is off with the reason when `…Why` is set (see `insertChoices`). */
-export interface TabStripInsert {
-  pivotWhy: string | null;
-  chartWhy: string | null;
-  onNewPivot: () => void;
-  onNewChart: () => void;
-}
-
 interface TabStripProps {
   /** `kind` is spec §7.2's "data" | "sheet" | "pivot" | "chart"; a tab without one is a data tab. */
   tabs: readonly { key: string; name: string; kind?: string }[];
@@ -65,8 +57,6 @@ interface TabStripProps {
   maxTabs?: number;
   /** Right-aligned content, such as the "Data as of" chip. */
   trailing?: ReactNode;
-  /** Pivot table and Chart in the + menu; left out, the menu offers only sheet and data tabs. */
-  insert?: TabStripInsert;
 }
 
 /** A menu item whose name is `label` and whose description, when it is off, says why. */
@@ -126,7 +116,6 @@ export function TabStrip({
   onNewDataTab,
   maxTabs = DEFAULT_MAX_TABS,
   trailing,
-  insert,
 }: TabStripProps) {
   const atLimit = tabs.length >= maxTabs;
   const limitWhy = atLimit ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
@@ -313,13 +302,6 @@ export function TabStrip({
           <DropdownMenuContent align="start">
             <ExplainedItem icon={<Grid3x3 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="New sheet tab" why={limitWhy} onSelect={onNewSheetTab} />
             <ExplainedItem icon={<Table2 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="New data tab…" why={limitWhy} onSelect={onNewDataTab} />
-            {insert !== undefined && (
-              <>
-                <DropdownMenuSeparator />
-                <ExplainedItem icon={<TableProperties aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="Pivot table" why={insert.pivotWhy} onSelect={insert.onNewPivot} />
-                <ExplainedItem icon={<BarChart3 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="Chart" why={insert.chartWhy} onSelect={insert.onNewChart} />
-              </>
-            )}
           </DropdownMenuContent>
         </DropdownMenu>
       )}

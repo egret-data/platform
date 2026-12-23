@@ -392,6 +392,28 @@ describe("run", () => {
     expect(bar).toHaveTextContent("3 rows with errors in Margin were left out.");
     expect(bar).toHaveTextContent("SSN is masked for you");
   });
+
+  it("says a masked field once when the server sends both the masked warning and masked_fields", async () => {
+    wrap(<Host initial={withRegionAmount()} />);
+    await waitFor(() => expect(calls()).toHaveLength(1));
+    act(() => calls()[0]!.resolve({
+      ...RESULT, masked_fields: ["ssn"],
+      warnings: [{ code: "masked", message: "SSN is masked for you, so totals use the masked values.", field: "ssn", count: null }],
+    }));
+    const bar = await screen.findByRole("status", { name: "Pivot warnings" });
+    expect(within(bar).getAllByRole("listitem")).toHaveLength(1);
+    expect(bar.textContent?.match(/masked for you/g)).toHaveLength(1);
+  });
+
+  it("keeps the server's masked warning when masked_fields is empty", async () => {
+    wrap(<Host initial={withRegionAmount()} />);
+    await waitFor(() => expect(calls()).toHaveLength(1));
+    act(() => calls()[0]!.resolve({
+      ...RESULT, masked_fields: [],
+      warnings: [{ code: "masked", message: "SSN is masked for you, so totals use the masked values.", field: "ssn", count: null }],
+    }));
+    expect(await screen.findByRole("status", { name: "Pivot warnings" })).toHaveTextContent("SSN is masked for you");
+  });
 });
 
 describe("error states", () => {
@@ -460,7 +482,8 @@ describe("totals", () => {
     const onDoc = vi.fn();
     const initial = withRegionAmount();
     wrap(<Host initial={initial} onDoc={onDoc} />);
-    await u.click(screen.getByRole("switch", { name: "Show row totals" }));
+    await u.click(screen.getByRole("button", { name: "Totals" }));
+    await u.click(await screen.findByRole("switch", { name: "Show row totals" }));
     expect(settings(lastViz(onDoc))["pivot.showRowTotals"]).toBe(false);
     expect(specOf(lastViz(onDoc))).toEqual(specOf(initial));
   });

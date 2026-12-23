@@ -1290,6 +1290,16 @@ describe("workbook screen: tab strip (S2 F4)", () => {
 });
 
 describe("workbook screen: Insert pivot and chart", () => {
+  it("offers Pivot table and Chart only in the toolbar Insert menu; the + menu adds sheet and data tabs", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Pivot table" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Chart" })).not.toBeInTheDocument();
+  });
+
   it("Insert → Pivot table on the data tab adds Pivot 1 reading it, switches to it and saves", async () => {
     const u = user();
     renderScreen();
