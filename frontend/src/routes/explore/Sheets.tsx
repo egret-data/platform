@@ -24,7 +24,7 @@ import { EntityLink } from "@/components/ui/entity-link";
 import { Input } from "@/components/ui/input";
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
-import { errorText } from "@/lib/errorText";
+import { copyOrRestoreErrorText } from "@/components/sheets/sheetErrors";
 
 type SortKey = "name" | "updated_at";
 const NOUN = { singular: "workbook", plural: "workbooks" };
@@ -87,7 +87,7 @@ export default function Sheets() {
 
   const notEnabled = isSheetsNotEnabled(error);
   const hasData = visible.length > 0;
-  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(errorText(e)));
+  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(copyOrRestoreErrorText(e, "The change could not be saved.")));
   const onSort = (key: SortKey) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
   const closeDialog = (open: boolean) => {
     setDialogOpen(open);

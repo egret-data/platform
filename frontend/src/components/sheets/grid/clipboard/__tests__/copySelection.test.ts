@@ -21,7 +21,7 @@ function views(n: number): ViewColumn[] {
     widthStored: true,
     format: undefined,
     type: "s",
-    masked: false,
+    masked: false, calc: false, formula: null, error: null,
     // Visible column i shows source column n-1-i, so the mapping is exercised.
     index: n - 1 - index,
   }));

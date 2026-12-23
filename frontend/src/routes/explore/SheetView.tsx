@@ -1,27 +1,42 @@
 import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Clock3, Columns3, History as HistoryIcon, Redo2, Sheet, Trash2, Undo2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
-import { isSheetsNotEnabled, sourceForbiddenObject, useWorkbookMutations } from "@/api/sheets";
+import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
 import type { EdgeDir, OpenTabResponse, SheetColumnMeta, SortSpec, Workbook } from "@/api/generated/model";
-import { getSheetsListVersionsQueryKey, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
+import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
 import { selectionFromGrid } from "@/components/sheets/chrome/selection";
 import { isUnsupportedEngine, StatusBar } from "@/components/sheets/chrome/StatusBar";
 import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
 import { ColumnsPanel, FilterChips, type ColumnActions } from "@/components/sheets/ColumnsPanel";
+import { AddCalcColumn } from "@/components/sheets/calc/AddCalcColumn";
+import { BrokenFormulas } from "@/components/sheets/calc/BrokenFormulas";
+import { addCalcColumn, calcNameError, canAddCalc, deleteCalcColumn, renameCalcColumn, resolveCalcRejection, setCalcFormula } from "@/components/sheets/calc/calcOps";
+import { useFormulaTools } from "@/components/sheets/calc/formulaTools";
+import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
+import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
+import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
+import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
+import { ContentReadError, latestContent } from "@/components/sheets/doc/duplicateSheetTab";
 import { TabStrip } from "@/components/sheets/TabStrip";
+import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
 import { VersionHistory } from "@/components/sheets/VersionHistory";
 import { copyNotice, type CopyNotice } from "@/components/sheets/copyNotice";
 import {
   addFilter,
+  addTab,
   columnTitle,
+  duplicateTab,
   moveColumn,
+  moveTab,
+  newSheetTab,
+  newTabKey,
   patchTab,
   removeFilter,
   removeTab,
@@ -30,6 +45,8 @@ import {
   setSort,
   sortFilterKey,
   tabByKey,
+  tabKind,
+  uniqueTabName,
   viewColumns,
 } from "@/components/sheets/doc/docOps";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
@@ -182,7 +199,84 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     etag,
     onSaved: () => void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) }),
   });
-  const { value, saved, edit } = editor;
+  const { value, saved, edit: editRaw } = editor;
+  // The open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
+  // open goes on it too (spec §9). A change that only moves `active_tab`, or one coalesced into the previous (typing a name), stays in
+  // the document's own history.
+  const sheetOps = useRef<SheetOps | null>(null);
+  const [sheetUndo, setSheetUndo] = useState({ canUndo: false, canRedo: false });
+  const applyingDocStep = useRef(false);
+  const onOps = useCallback((ops: SheetOps | null) => {
+    sheetOps.current = ops;
+    setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
+  }, []);
+  // One Reload for both banners: with a sheet tab open, its ops re-read the workbook through the editor and re-open the session,
+  // so the workbook banner and the tab's own banner clear together; with none open, the editor reloads alone.
+  const reloadAll = useCallback(() => {
+    const ops = sheetOps.current;
+    if (ops === null) void editor.reload();
+    else ops.reload();
+  }, [editor]);
+  const [tabNotice, setTabNotice] = useState<string | null>(null);
+  const valueRef = useRef(value);
+  useEffect(() => {
+    valueRef.current = value;
+  });
+  const onDocStep = useCallback<NonNullable<UseSheetOpsOptions["onDocStep"]>>(
+    (direction, step) => {
+      const target = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
+      const apply = (doc: typeof target) => {
+        applyingDocStep.current = true;
+        try {
+          // The mixed stack owns this step: the editor's history follows it without recording it a second time.
+          editRaw(() => doc, { now: true, replace: true });
+        } finally {
+          applyingDocStep.current = false;
+        }
+      };
+      // A sheet tab this step brings back carries the content ref the document held when the step was recorded; cell ops since then
+      // moved the server's, so take the server's before putting the tab back (the old ref is still stored, and would bring old content).
+      const present = valueRef.current.doc.tabs ?? [];
+      const back = (target.doc.tabs ?? []).filter(t => tabKind(t) === "sheet" && !present.some(p => p.key === t.key));
+      if (back.length === 0) {
+        apply(target);
+        return;
+      }
+      void (async () => {
+        try {
+          const reply = await sheetsGetWorkbook(ws, id);
+          if (reply.status !== 200) throw new Error("workbook not read");
+          const held = reply.data.doc.tabs ?? [];
+          // A tab the server no longer holds has no current ref to read, and the recorded one may be older than cell ops it took: do not restore it on a guess.
+          const lost = back.filter(t => !held.some(h => h.key === t.key));
+          if (lost.length > 0) {
+            setTabNotice(`${lost.map(t => t.name).join(", ")} was not restored: the server no longer holds its content.`);
+            return;
+          }
+          apply({ ...target, doc: { ...target.doc, tabs: (target.doc.tabs ?? []).map(t => (back.includes(t) ? { ...t, content: held.find(h => h.key === t.key)!.content } : t)) } });
+          setTabNotice(null);
+        } catch {
+          setTabNotice(`${back.map(t => t.name).join(", ")} was not restored: its latest content could not be read.`);
+        }
+      })();
+    },
+    [editRaw, id, ws],
+  );
+  const edit = useCallback<typeof editRaw>(
+    (change, options) => {
+      editRaw(change, {
+        ...options,
+        // A change that goes on the sheet tab's stack is not also a step of the document's own history.
+        replace: (before, after) => {
+          const ops = sheetOps.current;
+          if (ops === null || applyingDocStep.current || options?.coalesce !== undefined || before.doc.active_tab !== after.doc.active_tab) return false;
+          ops.recordDocStep(before, after);
+          return true;
+        },
+      });
+    },
+    [editRaw],
+  );
   useUnsavedChangesWarning(editor.status === "dirty" || editor.status === "saving" || editor.status === "offline" || editor.status === "conflict" || editor.status === "too_large");
 
   const gridHandle = useRef<SheetGridHandle | null>(null);
@@ -213,7 +307,40 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
   const activeKey = value.doc.active_tab ?? value.doc.tabs?.[0]?.key ?? "";
   const tab = tabByKey(value.doc, activeKey);
+  const copyOrigin = useMemo(() => ({ ws, workbook: id, tab: activeKey, kind: "data" as const }), [ws, id, activeKey]);
   const savedTab = tabByKey(saved.doc, activeKey);
+  // A sheet tab has no source to open a session on: SheetTabPane opens it and mounts its cell grid (spec §9).
+  const sheetTab = tab !== undefined && tabKind(tab) === "sheet";
+  const [newDataTabOpen, setNewDataTabOpen] = useState(false);
+  // The mixed stack first; the document's own history for what never went on it.
+  const undoAny = () => (sheetOps.current?.canUndo === true ? void sheetOps.current.undo() : editor.undo());
+  const redoAny = () => (sheetOps.current?.canRedo === true ? void sheetOps.current.redo() : editor.redo());
+  // A copy of a sheet tab takes the content the server holds now: cell ops move it and their replies do not say where to.
+  const duplicate = async (key: string) => {
+    const source = tabByKey(value.doc, key);
+    if (source === undefined || tabKind(source) !== "sheet") {
+      edit(c => ({ ...c, doc: duplicateTab(c.doc, key) }));
+      return;
+    }
+    setTabNotice(null);
+    let content: string | null;
+    try {
+      content = await latestContent(key, {
+        flush: () => (key === activeKey ? (sheetOps.current?.idle() ?? Promise.resolve()) : Promise.resolve()),
+        fetchWorkbook: async () => {
+          const reply = await sheetsGetWorkbook(ws, id);
+          if (reply.status !== 200) throw new Error("workbook not read");
+          return reply.data;
+        },
+      });
+    } catch (error) {
+      // No silent fallback: the client's ref may be stale, and a copy of it would carry old content.
+      if (!(error instanceof ContentReadError)) throw error;
+      setTabNotice(`${source.name} was not copied: its latest content could not be read. Try again.`);
+      return;
+    }
+    edit(c => ({ ...c, doc: duplicateTab(c.doc, key, content) }));
+  };
   // The server reads sort and filters from the saved tab: a different key is a different session.
   const sessionKey = sortFilterKey(savedTab);
 
@@ -224,6 +351,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   );
   const [open, setOpen] = useState<OpenState>({ source, meta: null, asOf: null, error: null });
   useEffect(() => {
+    if (sheetTab) return;
     let live = true;
     source
       .open()
@@ -236,7 +364,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     return () => {
       live = false;
     };
-  }, [source]);
+  }, [source, sheetTab]);
   const loadError = failedLoad?.source === source ? failedLoad.error : null;
   const setLoadError = useCallback((error: unknown) => setFailedLoad({ source, error }), [source]);
   const current = open.source === source ? open : null;
@@ -282,6 +410,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     };
   }, []);
 
+  const rejection = editor.rejection;
+  const rejected = useMemo(() => resolveCalcRejection(rejection, editor.value), [editor.value, rejection]);
   const columns = useMemo(() => (tab !== undefined && meta !== null ? viewColumns(tab, meta) : []), [tab, meta]);
   const visible = useMemo(() => columns.filter(c => !c.hidden), [columns]);
 
@@ -374,8 +504,37 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     [change, menu, tab?.sort],
   );
 
+  // Calculated columns: the add dialog, and the formula bar that follows the selected column.
+  const formulaTools = useFormulaTools(ws, id);
+  const [addCalcAfter, setAddCalcAfter] = useState<{ after: string | null } | null>(null);
+  const [barFocus, setBarFocus] = useState(0);
+  const selectedCol = gridSelection.current?.cell[0] ?? gridSelection.columns.first() ?? null;
+  const selectedColumn = selectedCol === null ? null : (visible[selectedCol] ?? null);
+  const selectedRow = gridSelection.current?.cell[1] ?? 0;
+  const focusFormula = useCallback(
+    (col: string) => {
+      const at = visible.findIndex(c => c.id === col);
+      if (at >= 0) setPicked({ source, selection: cellSelection(at, selectedRow) });
+      setBarFocus(n => n + 1);
+    },
+    [selectedRow, source, visible],
+  );
+
   const actions: ColumnActions = useMemo(
     () => ({
+      addCalc: after => setAddCalcAfter({ after }),
+      editFormula: focusFormula,
+      renameCalc: (col, name) => {
+        if (tab === undefined || meta === null) return null;
+        const problem = calcNameError(name, tab, meta, col);
+        if (problem !== null) return problem;
+        change(t => renameCalcColumn(t, col, name), true);
+        return null;
+      },
+      deleteCalc: col => {
+        pickChangesSession.current = true;
+        change(t => deleteCalcColumn(t, col), true);
+      },
       hide: (col, hidden) => change(t => setColumnProp(t, col, { hidden })),
       sort: startSort,
       label: (col, label) => change(t => setColumnProp(t, col, { label })),
@@ -390,7 +549,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       },
       filter: filter => change(t => addFilter(t, filter), true),
     }),
-    [change, columns, meta, startSort, visible],
+    [change, columns, focusFormula, meta, startSort, tab, visible],
   );
 
   // A refused sort column: put the sort back as it was before the pick, disable Sort for that column, and say why at the
@@ -433,6 +592,40 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
   const status = editor.status;
   const writable = canWrite && status !== "readonly";
+  const maxTabs = useSheetsMaxTabs(ws);
+
+  // Ctrl+PgDn/PgUp and Alt+Down/Up in a grid switch tabs, as they do on the strip; a cell or formula editor keeps
+  // its keys. Focus moves to the new tab's grid so the next press works too.
+  const focusGridFor = useRef<string | null>(null);
+  const onGridAreaKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || isTextEntry(event.target)) return;
+    const step = tabStep(event);
+    if (step === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const tabs = value.doc.tabs ?? [];
+    const next = tabs[tabs.findIndex(t => t.key === activeKey) + step];
+    if (next === undefined) return;
+    focusGridFor.current = next.key;
+    edit(c => ({ ...c, doc: { ...c.doc, active_tab: next.key } }));
+  };
+  useEffect(() => {
+    if (focusGridFor.current !== activeKey) return;
+    // A sheet tab's grid can mount a moment later (after its first save); look for it for a few seconds.
+    const until = Date.now() + 3000;
+    let frame = 0;
+    const tryFocus = () => {
+      const canvas = gridArea.current?.querySelector<HTMLElement>('canvas[tabindex="0"]');
+      if (canvas) {
+        canvas.focus();
+        focusGridFor.current = null;
+      } else if (Date.now() < until) {
+        frame = requestAnimationFrame(tryFocus);
+      }
+    };
+    tryFocus();
+    return () => cancelAnimationFrame(frame);
+  }, [activeKey]);
 
   return (
     // A full-height column inside <main>: the grid takes whatever the header, tabs and chips leave, so the status bar
@@ -452,7 +645,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           {status === "conflict" ? (
             <span className="inline-flex items-center gap-2">
               This workbook changed elsewhere. Your edit is kept as an unsaved copy.
-              <Button type="button" size="sm" variant="outline" onClick={() => void editor.reload()}>
+              <Button type="button" size="sm" variant="outline" onClick={reloadAll}>
                 Reload
               </Button>
             </span>
@@ -461,10 +654,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           )}
         </div>
         <div className="ml-auto flex items-center gap-1">
-          <Button type="button" variant="ghost" size="sm" aria-label="Undo" disabled={!editor.canUndo} onClick={editor.undo}>
+          <Button type="button" variant="ghost" size="sm" aria-label="Undo" disabled={!editor.canUndo && !sheetUndo.canUndo} onClick={undoAny}>
             <Undo2 aria-hidden className="h-4 w-4" />
           </Button>
-          <Button type="button" variant="ghost" size="sm" aria-label="Redo" disabled={!editor.canRedo} onClick={editor.redo}>
+          <Button type="button" variant="ghost" size="sm" aria-label="Redo" disabled={!editor.canRedo && !sheetUndo.canRedo} onClick={redoAny}>
             <Redo2 aria-hidden className="h-4 w-4" />
           </Button>
           <div className="relative">
@@ -515,6 +708,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
         onRename={(key, name) => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }))}
         onDelete={key => edit(c => ({ ...c, doc: removeTab(c.doc, key) }))}
+        onDuplicate={key => void duplicate(key)}
+        onMove={(key, toIndex) => edit(c => ({ ...c, doc: moveTab(c.doc, key, toIndex) }))}
+        onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
+        onNewDataTab={() => setNewDataTabOpen(true)}
+        maxTabs={maxTabs}
         trailing={
           current?.asOf != null && (
             <span
@@ -529,13 +727,55 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         }
       />
 
+      {tab !== undefined && !sheetTab && (
+        <div className="mt-2">
+          <BrokenFormulas columns={columns} onFix={focusFormula} canWrite={writable} rejected={rejected} />
+          <FormulaBar
+            column={selectedColumn}
+            tab={activeKey}
+            functions={formulaTools.functions}
+            check={formulaTools.check}
+            canWrite={writable}
+            unavailable={formulaTools.unavailable}
+            focusKey={barFocus}
+            onSave={(col, formula) => change(t => setCalcFormula(t, col, formula), true)}
+          />
+        </div>
+      )}
+
       <div className="mt-2">
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
-      <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area">
+      {tabNotice !== null && (
+        <p role="alert" className="mt-2 text-sm text-destructive" data-name="tab-notice">
+          {tabNotice}
+        </p>
+      )}
+      <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area" onKeyDownCapture={onGridAreaKeyDown}>
         <div ref={gridArea} className="flex min-w-0 flex-1 flex-col">
-          {forbidden !== null ? (
+          {sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
+            // The server opens a tab from the saved document: a sheet tab added a moment ago waits for its first save.
+            <Skeleton className="h-full w-full" data-name="sheet-tab-saving" />
+          ) : sheetTab ? (
+            <SheetTabPane
+              ws={ws}
+              workbookId={id}
+              tab={activeKey}
+              mode={prefersDark(theme) ? "dark" : "light"}
+              canWrite={writable}
+              functions={formulaTools.functions}
+              check={formulaTools.check}
+              currentRev={editor.currentRev}
+              onRev={editor.adoptRev}
+              onConflict={editor.noteConflict}
+              reloadWorkbook={editor.reload}
+              refreshRev={editor.refreshRev}
+              exclusive={editor.exclusive}
+              onDocStep={onDocStep}
+              onOps={onOps}
+            />
+          ) : forbidden !== null ? (
             <div className="p-4">
               <SourceForbidden ws={ws} object={forbidden} />
             </div>
@@ -610,6 +850,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                   onLoadError={setLoadError}
                   selection={gridSelection}
                   onSelectionChange={setGridSelection}
+                  copyOrigin={copyOrigin}
                   onEdgeKey={onEdgeKey}
                   onGoToRowKey={() => setGoToOpen(true)}
                   jump={jump}
@@ -639,6 +880,36 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               if (menuFromGrid.current && pickChangesSession.current) refocusClaim.current = true;
               setTimeout(giveFocusToGrid, 0);
             }}
+          />
+        )}
+        {addCalcAfter !== null && tab !== undefined && meta !== null && (
+          <AddCalcColumn
+            tab={activeKey}
+            functions={formulaTools.functions}
+            check={formulaTools.check}
+            unavailable={formulaTools.unavailable}
+            afterTitle={addCalcAfter.after === null ? null : (titles.get(addCalcAfter.after) ?? null)}
+            nameError={name => (canAddCalc(tab) ? calcNameError(name, tab, meta) : "A tab can have at most 50 calculated columns.")}
+            onSubmit={input => {
+              change(t => addCalcColumn(t, meta, input, addCalcAfter.after)?.tab ?? t, true);
+              setAddCalcAfter(null);
+            }}
+            onClose={() => setAddCalcAfter(null)}
+          />
+        )}
+        {writable && (
+          <OpenSourceDialog
+            ws={ws}
+            open={newDataTabOpen}
+            onOpenChange={setNewDataTabOpen}
+            onCreated={() => undefined}
+            tabs={value.doc.tabs ?? []}
+            onPicked={(picked, name) =>
+              edit(c => ({
+                ...c,
+                doc: addTab(c.doc, { key: newTabKey(c.doc), name: uniqueTabName(name, c.doc.tabs ?? []), kind: "data", source: picked }),
+              }))
+            }
           />
         )}
         {historyOpen && (

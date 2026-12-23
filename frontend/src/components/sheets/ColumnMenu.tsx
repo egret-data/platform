@@ -1,8 +1,9 @@
-import { ArrowDownAZ, ArrowDownZA, Eye, EyeOff, Filter, Hash, Pencil, Snowflake, X } from "lucide-react";
+import { ArrowDownAZ, ArrowDownZA, Eye, EyeOff, Filter, Hash, Pencil, Plus, Sigma, Snowflake, Trash2, X } from "lucide-react";
 import { useState } from "react";
 
 import type { SheetFilterOp, SortSpec } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -20,7 +21,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
-import { FILTER_OPS, type ColumnActions } from "./ColumnsPanel";
+import { FILTER_OPS, filterOpsFor, type ColumnActions } from "./ColumnsPanel";
 import { columnTitle, type ViewColumn } from "./doc/docOps";
 import { FORMAT_CHOICES } from "./doc/formatCell";
 
@@ -43,7 +44,7 @@ interface ColumnMenuProps {
   onClose: () => void;
 }
 
-type Dialogue = "rename" | "filter" | null;
+type Dialogue = "rename" | "filter" | "delete" | null;
 
 /**
  * The compact menu one column header opens (its chevron, or a right-click): sort, filter, hide, freeze, rename,
@@ -115,6 +116,11 @@ export function ColumnMenu({ column, anchor, sort, actions, canWrite, sortable =
               <DropdownMenuItem onSelect={openDialogue("rename")}>
                 <Pencil aria-hidden className="mr-2 h-4 w-4" /> Rename…
               </DropdownMenuItem>
+              {column.calc && actions.editFormula !== undefined && (
+                <DropdownMenuItem onSelect={done(() => actions.editFormula?.(column.id))}>
+                  <Sigma aria-hidden className="mr-2 h-4 w-4" /> Edit formula
+                </DropdownMenuItem>
+              )}
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>
                   <Hash aria-hidden className="mr-2 h-4 w-4" /> Format
@@ -129,6 +135,19 @@ export function ColumnMenu({ column, anchor, sort, actions, canWrite, sortable =
                   </DropdownMenuRadioGroup>
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
+              {actions.addCalc !== undefined && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={done(() => actions.addCalc?.(column.id))}>
+                    <Plus aria-hidden className="mr-2 h-4 w-4" /> Add calculated column
+                  </DropdownMenuItem>
+                </>
+              )}
+              {column.calc && actions.deleteCalc !== undefined && (
+                <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={openDialogue("delete")}>
+                  <Trash2 aria-hidden className="mr-2 h-4 w-4" /> Delete column
+                </DropdownMenuItem>
+              )}
             </>
           ) : (
             <DropdownMenuLabel className="font-normal text-muted-foreground">View only: you can read this workbook but not change it.</DropdownMenuLabel>
@@ -136,14 +155,43 @@ export function ColumnMenu({ column, anchor, sort, actions, canWrite, sortable =
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {dialogue === "rename" && <RenameDialog column={column} onSubmit={name => actions.label(column.id, name)} onClose={onClose} />}
+      {dialogue === "rename" && (
+        <RenameDialog
+          column={column}
+          onSubmit={name => (column.calc && actions.renameCalc !== undefined ? actions.renameCalc(column.id, name ?? "") : (actions.label(column.id, name), null))}
+          onClose={onClose}
+        />
+      )}
+      {dialogue === "delete" && (
+        <AlertDialog open onOpenChange={open => !open && onClose()}>
+          <AlertDialogContent onCloseAutoFocus={event => event.preventDefault()}>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete column “{title}”?</AlertDialogTitle>
+              <AlertDialogDescription>The column and its formula are removed from this tab. Other formulas that use it will show an error. You can undo this.</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={() => {
+                  actions.deleteCalc?.(column.id);
+                  onClose();
+                }}
+              >
+                Delete
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
       {dialogue === "filter" && <FilterDialog column={column} onSubmit={filter => actions.filter(filter)} onClose={onClose} />}
     </>
   );
 }
 
-function RenameDialog({ column, onSubmit, onClose }: { column: ViewColumn; onSubmit: (label: string | null) => void; onClose: () => void }) {
-  const [value, setValue] = useState(column.label ?? "");
+function RenameDialog({ column, onSubmit, onClose }: { column: ViewColumn; onSubmit: (label: string | null) => string | null | void; onClose: () => void }) {
+  // A calculated column is renamed, not relabelled: the dialog starts from its name and a refused name stays open.
+  const [value, setValue] = useState(column.calc ? column.title : (column.label ?? ""));
+  const [refused, setRefused] = useState<string | null>(null);
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
       <DialogContent className="sm:max-w-sm" onCloseAutoFocus={event => event.preventDefault()}>
@@ -154,11 +202,20 @@ function RenameDialog({ column, onSubmit, onClose }: { column: ViewColumn; onSub
           className="space-y-3"
           onSubmit={event => {
             event.preventDefault();
-            onSubmit(value.trim() === "" ? null : value.trim());
+            const reason = onSubmit(value.trim() === "" ? null : value.trim());
+            if (typeof reason === "string") {
+              setRefused(reason);
+              return;
+            }
             onClose();
           }}
         >
           <Input aria-label="Column name" autoFocus value={value} onChange={event => setValue(event.target.value)} placeholder={column.title} />
+          {refused !== null && (
+            <p role="alert" className="text-xs text-destructive">
+              {refused}
+            </p>
+          )}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onClose}>
               Cancel
@@ -195,7 +252,7 @@ function FilterDialog({ column, onSubmit, onClose }: { column: ViewColumn; onSub
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {FILTER_OPS.map(o => (
+              {filterOpsFor(column).map(o => (
                 <SelectItem key={o.op} value={o.op}>
                   {o.label}
                 </SelectItem>

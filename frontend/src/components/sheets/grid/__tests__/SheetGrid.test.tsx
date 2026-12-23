@@ -19,7 +19,7 @@ const view: ViewColumn[] = COLUMNS.map((c, index) => ({
   widthStored: true,
   format: undefined,
   type: c.type,
-  masked: false,
+  masked: false, calc: false, formula: null, error: null,
   index,
 }));
 
@@ -526,5 +526,22 @@ describe("SheetGrid: go to row and Ctrl+Arrow", () => {
     await vi.waitFor(() => expect(source.peek(731, 0)).toEqual(server.cellAt(731, 0)));
     const later = server.windows.slice(before);
     expect(later.some(w => w.offset <= 731 && w.offset + w.limit > 731)).toBe(true);
+  });
+  it("says the active error cell's message in a status line, so the keyboard reaches what the hover tip shows", async () => {
+    const real = ServerWindowSource.prototype.peek;
+    vi.spyOn(ServerWindowSource.prototype, "peek").mockImplementation(function (this: ServerWindowSource, row: number, col: number) {
+      return row === 3 && col === 1 ? { t: "e", v: "#DIV/0!", m: "Division by zero: Cost is 0" } : real.call(this, row, col);
+    });
+    const { container } = await ready({ selection: at(1, 3), onSelectionChange: () => {} });
+    const line = await screen.findByRole("status", { name: /active cell error/i });
+    expect(line).toHaveTextContent("Division by zero: Cost is 0 in row 4");
+    const frame = container.querySelector('[data-name="sheet-grid"]')!;
+    expect(frame.getAttribute("aria-describedby")).toBe(line.id);
+    vi.restoreAllMocks();
+  });
+
+  it("shows no error line when the active cell is not an error", async () => {
+    await ready({ selection: at(1, 3), onSelectionChange: () => {} });
+    expect(screen.queryByRole("status", { name: /active cell error/i })).toBeNull();
   });
 });

@@ -35,7 +35,7 @@ const view: ViewColumn[] = ["a", "b", "c"].map((id, index) => ({
   widthStored: true,
   format: undefined,
   type: "s",
-  masked: false,
+  masked: false, calc: false, formula: null, error: null,
   index,
 }));
 
