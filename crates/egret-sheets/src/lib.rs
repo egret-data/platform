@@ -40,6 +40,7 @@ pub mod source;
 pub mod store;
 pub mod summary;
 pub mod tab;
+pub mod viz;
 pub mod window;
 
 pub use dto::*;
