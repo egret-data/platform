@@ -145,6 +145,40 @@ fn kind_word(kind: TabKind) -> &'static str {
     }
 }
 
+/// Keys of `viz.params`.
+const PARAMS_KEYS: &[&str] = &["version", "spec", "settings"];
+/// Fields of `egret_bi::chartquery::QuerySpec`.
+const SPEC_KEYS: &[&str] = &[
+    "metrics",
+    "dimensions",
+    "columns",
+    "filters",
+    "orderby",
+    "row_limit",
+    "rollup_groups",
+    "temporal_units",
+    "boxplot",
+];
+
+/// Refuses a key of the object `v` outside `known`. A non-object is left to `chartparams`.
+fn check_known_keys(
+    field: &str,
+    v: &Value,
+    known: &[&str],
+    what: &str,
+) -> Result<(), ValidationError> {
+    let Some(obj) = v.as_object() else {
+        return Ok(());
+    };
+    match obj.keys().find(|k| !known.contains(&k.as_str())) {
+        None => Ok(()),
+        Some(k) => Err(ValidationError::new(
+            field.to_string(),
+            format!("{what} has an unknown key {k:?}"),
+        )),
+    }
+}
+
 /// The shape of `viz.params` (spec §5): Explore's `chartparams::validate` (version 2, a query
 /// `spec`, a `settings` object), plus the Sheets rules that `spec.filters` is `[]` (filters
 /// live in `viz.filters`, bound) and the whole is at most 64 KiB serialised. Field references
@@ -160,6 +194,12 @@ fn check_viz_params(at: &str, viz_type: &str, params: &Value) -> Result<(), Vali
                 "params.spec.filters must be empty; a pivot or chart filters with viz.filters",
             ));
         }
+    }
+    // `chartparams::validate` (Explore) ignores unknown keys; a workbook refuses them so a typo
+    // never saves silently (QA B4 S4).
+    check_known_keys(&at, params, PARAMS_KEYS, "params")?;
+    if let Some(spec) = params.get("spec") {
+        check_known_keys(&format!("{at}.spec"), spec, SPEC_KEYS, "params.spec")?;
     }
     if let Err(e) = egret_bi::chartparams::validate(viz_type, params) {
         let msg = match e {
