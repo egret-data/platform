@@ -1,11 +1,12 @@
 //! S3 viz routes: run a pivot or chart tab, drill through a pivot cell, and list the
 //! dashboards that hold a workbook's charts (spec 2026-12-23-r5-sheets-s3-design.md §7.1).
 //!
-//! B1 froze the contract: every handler answers `501 not_implemented`. B3 builds the run,
-//! B6 the drill-through and B8 the dashboards list, each in its own function here.
+//! B1 froze the contract: every handler answered `501 not_implemented`. B3 built the run
+//! (`viz::run`); B6 builds the drill-through and B8 the dashboards list, each in its own function here.
 
-use axum::extract::Path;
-use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use axum::{Extension, Json};
 use egret_core::http::ErrorBody;
 use egret_workspace::context::WsContext;
 use uuid::Uuid;
@@ -13,7 +14,8 @@ use uuid::Uuid;
 use crate::dto::{
     VizDrillRequest, VizDrillResponse, VizRunRequest, VizRunResponse, WorkbookDashboards,
 };
-use crate::routes_workbook::{domain, SheetsHttpError, SheetsResult};
+use crate::routes_workbook::{domain, parse_body, SheetsApiState, SheetsHttpError, SheetsResult};
+use crate::settings;
 
 #[utoipa::path(
     post,
@@ -41,11 +43,16 @@ use crate::routes_workbook::{domain, SheetsHttpError, SheetsResult};
     ),
 )]
 pub(crate) async fn run_viz(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id, _tab)): Path<(String, Uuid, String)>,
-    Json(_req): Json<VizRunRequest>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
+    Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
+    body: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> SheetsResult<Json<VizRunResponse>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    let req: VizRunRequest = parse_body(body)?;
+    crate::viz::run::run_viz(&st, &ctx, id, &tab, req, limits.max_calc_columns)
+        .await
+        .map(Json)
 }
 
 #[utoipa::path(

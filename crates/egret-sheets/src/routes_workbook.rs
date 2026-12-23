@@ -193,6 +193,19 @@ pub enum SheetsHttpError {
     /// 403 `paste_blocked`: op `index` pastes data-tab values and the workspace has
     /// `sheets.paste_from_data = block` (decision O2).
     PasteBlocked { index: usize },
+    /// 400 `viz_field_missing`, `viz_aggregate_not_allowed`, `viz_source_missing` (spec §6.3):
+    /// `fields` names the ids of a missing field.
+    Viz {
+        code: &'static str,
+        message: String,
+        fields: Vec<String>,
+    },
+    /// 400 `unsupported_engine`: pivots and charts build Trino SQL.
+    VizUnsupportedEngine,
+    /// 429 `too_many_runs`: the viewer already has the maximum of viz runs going.
+    TooManyRuns,
+    /// 503 `viz_timeout`: the engine took longer than the run timeout.
+    VizTimeout,
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -300,6 +313,47 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: "the session has expired; open the tab again".into(),
                     code: Some("session_expired".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::Viz {
+                code,
+                message,
+                fields,
+            } => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: message,
+                    code: Some(code.into()),
+                    details: (!fields.is_empty()).then(|| serde_json::json!({ "fields": fields })),
+                }),
+            )
+                .into_response(),
+            Self::VizUnsupportedEngine => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "Pivots and charts need a Trino connection.".into(),
+                    code: Some("unsupported_engine".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::TooManyRuns => (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(ErrorBody {
+                    error: "Too many pivots are calculating at once. Try again in a moment.".into(),
+                    code: Some("too_many_runs".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::VizTimeout => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "This pivot took more than 60 seconds. Add a filter or remove a field."
+                        .into(),
+                    code: Some("viz_timeout".into()),
                     details: None,
                 }),
             )
@@ -1817,7 +1871,7 @@ struct TabContext {
     cache_key: String,
 }
 
-fn parse_body<T: serde::de::DeserializeOwned>(
+pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<T> {
     let raw = read_json(body)?;
@@ -2002,7 +2056,7 @@ fn tab_error(e: TabQueryError, src: &ResolvedSource) -> ApiError<SheetsHttpError
 /// `source_forbidden` and a rate limit stays 429; anything else is logged and
 /// answered as a generic 500, so engine text (table names, SQL positions)
 /// never reaches the client.
-fn scrubbed_engine_error(e: Error, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+pub(crate) fn scrubbed_engine_error(e: Error, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
     match e {
         Error::Forbidden => domain(SheetsHttpError::SourceForbidden {
             object: src.object.clone(),

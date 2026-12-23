@@ -47,5 +47,6 @@ egret-policy.workspace = true
 egret-perm.workspace = true
 egret-events.workspace = true
 tower.workspace = true
+futures-util.workspace = true
 rand.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }

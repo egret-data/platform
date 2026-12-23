@@ -1,0 +1,495 @@
+//! Run a pivot or chart as the viewer on the source tab's session pins (S3 spec §6.2, §6.5).
+//!
+//! Order of checks: read on the workbook → the tab → the source tab's session → the source
+//! resolves for the viewer (`source_forbidden`) → Trino only → the viewer's columns → plan →
+//! cache → a run slot → the engine as the viewer. Nothing evaluated is stored; the cache holds
+//! answers per viewer and per session pins, for [`super::cache::TTL`].
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use egret_core::{Error, WorkspaceContext};
+use egret_query_api::{Engine, Limits};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::dto::ValidationError;
+use crate::dto::{
+    SheetTab, TabKind, VizColumn, VizRunRequest, VizRunResponse, VizWarning, VizWarningCode,
+    WorkbookDoc,
+};
+use crate::routes_workbook::{
+    calc_lookups, calc_plan, data_source, describe, domain, find_tab, readable_workbook,
+    scrubbed_engine_error, session_error, source_error, LookupPins, SheetsApiState,
+    SheetsHttpError, SheetsResult,
+};
+use crate::session::SessionClaims;
+use crate::store;
+use crate::viz::cache::{CachedViz, VizCache, VizKey};
+use crate::viz::plan::{plan, VizInput};
+use crate::viz::{parse_metric, Labels, MetricRef, SheetViz, VizError, PIVOT_TYPE};
+use crate::{calc, source};
+use egret_core::http::ApiError;
+
+/// 4 concurrent viz runs per viewer (spec §6.2).
+pub const MAX_CONCURRENT_RUNS: usize = 4;
+/// Engine timeout (S1 `TAB_QUERY_TIMEOUT`).
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(60);
+/// `sheets.viz_max_rows` default and ceiling (spec §7.4).
+pub const DEFAULT_MAX_ROWS: i64 = 10_000;
+
+/// Cache, per-viewer run limit and timeout of the viz routes. Lives in `SheetService`.
+#[derive(Clone)]
+pub struct VizService {
+    pub cache: Arc<VizCache>,
+    pub timeout: Duration,
+    pub max_concurrent: usize,
+    running: Arc<Mutex<HashMap<Uuid, usize>>>,
+}
+
+impl Default for VizService {
+    fn default() -> Self {
+        Self::with_cache_bytes(64 * 1024 * 1024)
+    }
+}
+
+/// One of a viewer's run slots; released on drop (also when the request is cancelled).
+pub struct RunSlot {
+    running: Arc<Mutex<HashMap<Uuid, usize>>>,
+    viewer: Uuid,
+}
+
+impl Drop for RunSlot {
+    fn drop(&mut self) {
+        let mut g = self.running.lock().unwrap();
+        if let Some(n) = g.get_mut(&self.viewer) {
+            *n -= 1;
+            if *n == 0 {
+                g.remove(&self.viewer);
+            }
+        }
+    }
+}
+
+impl VizService {
+    pub fn with_cache_bytes(bytes: usize) -> Self {
+        Self {
+            cache: Arc::new(VizCache::new(bytes)),
+            timeout: RUN_TIMEOUT,
+            max_concurrent: MAX_CONCURRENT_RUNS,
+            running: Arc::default(),
+        }
+    }
+
+    pub fn with_timeout(mut self, t: Duration) -> Self {
+        self.timeout = t;
+        self
+    }
+
+    /// A slot for `viewer`, or `None` when they already hold the maximum.
+    pub fn try_slot(&self, viewer: Uuid) -> Option<RunSlot> {
+        let mut g = self.running.lock().unwrap();
+        let n = g.entry(viewer).or_insert(0);
+        if *n >= self.max_concurrent {
+            return None;
+        }
+        *n += 1;
+        Some(RunSlot {
+            running: self.running.clone(),
+            viewer,
+        })
+    }
+}
+
+/// The viz the engine answers and the data tab it reads (spec §6.2): a chart on a pivot is the
+/// chart's own spec with the pivot's filters and temporal units, over the pivot's source tab.
+/// `viz` is the saved viz or the draft. A sheet-range source is B5's.
+pub(crate) fn effective_viz(
+    doc: &WorkbookDoc,
+    viz: &SheetViz,
+) -> Result<(SheetTab, SheetViz), VizError> {
+    let data_tab = |key: &str| -> Result<SheetTab, VizError> {
+        doc.tabs
+            .iter()
+            .find(|t| t.key == key && t.kind == TabKind::Data)
+            .cloned()
+            .ok_or(VizError::SourceMissing)
+    };
+    if let Some(key) = &viz.source.tab {
+        return Ok((data_tab(key)?, viz.clone()));
+    }
+    if let Some(pivot_key) = &viz.source.pivot {
+        let pivot = doc
+            .tabs
+            .iter()
+            .find(|t| t.key == *pivot_key && t.kind == TabKind::Pivot)
+            .ok_or(VizError::SourceMissing)?;
+        let p: SheetViz = pivot
+            .viz
+            .as_ref()
+            .and_then(|v| serde_json::to_value(v).ok())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .ok_or(VizError::SourceMissing)?;
+        let tab = data_tab(p.source.tab.as_deref().ok_or(VizError::SourceMissing)?)?;
+        let mut eff = viz.clone();
+        eff.source = p.source.clone();
+        eff.filters = p.filters.clone();
+        for (k, u) in &p.params.spec.temporal_units {
+            eff.params
+                .spec
+                .temporal_units
+                .entry(k.clone())
+                .or_insert_with(|| u.clone());
+        }
+        return Ok((tab, eff));
+    }
+    Err(VizError::RangeSource)
+}
+
+fn to_internal(v: &crate::dto::SheetViz) -> SheetsResult<SheetViz> {
+    serde_json::to_value(v)
+        .and_then(serde_json::from_value)
+        .map_err(|e| ValidationError::new("viz", format!("the viz cannot be read: {e}")).into())
+}
+
+fn viz_http(e: VizError, labels: &Labels) -> ApiError<SheetsHttpError> {
+    match e {
+        VizError::RangeSource => domain(SheetsHttpError::NotImplemented),
+        VizError::FieldMissing(ref ids) => domain(SheetsHttpError::Viz {
+            code: e.code(),
+            message: e.message(labels),
+            fields: ids.clone(),
+        }),
+        VizError::AggregateNotAllowed { .. } | VizError::SourceMissing => {
+            domain(SheetsHttpError::Viz {
+                code: e.code(),
+                message: e.message(labels),
+                fields: Vec::new(),
+            })
+        }
+        other => ValidationError::new("viz", other.message(labels)).into(),
+    }
+}
+
+fn thousands(n: i64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn count_of(v: &serde_json::Value) -> u64 {
+    match v {
+        serde_json::Value::Number(n) => n.as_u64().or_else(|| n.as_f64().map(|f| f as u64)),
+        serde_json::Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
+    .unwrap_or(0)
+}
+
+/// Rows of detail: when the result carries rollup flags (`__grp_*`), only the rows where no
+/// field is rolled up, so a row is counted once whatever the subtotals are.
+fn detail_rows<'a>(
+    columns: &[VizColumn],
+    rows: &'a [Vec<serde_json::Value>],
+) -> Vec<&'a Vec<serde_json::Value>> {
+    let grp: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.name.starts_with("__grp_"))
+        .map(|(i, _)| i)
+        .collect();
+    rows.iter()
+        .filter(|r| grp.iter().all(|&i| r.get(i).map(count_of) == Some(0)))
+        .collect()
+}
+
+/// The fields the viz selects, in order, once each.
+fn used_fields(viz: &SheetViz) -> Vec<String> {
+    let s = &viz.params.spec;
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |id: &str| {
+        if !out.iter().any(|o| o == id) {
+            out.push(id.to_string());
+        }
+    };
+    for d in s.dimensions.iter().chain(&s.columns) {
+        push(d);
+    }
+    for m in &s.metrics {
+        if let Ok(MetricRef::Field { field, .. }) = parse_metric(m) {
+            push(&field);
+        }
+    }
+    if let Some(b) = &s.boxplot {
+        push(&b.category);
+        push(&b.value);
+    }
+    out
+}
+
+/// `POST …/tabs/{tab}/viz/run`.
+pub async fn run_viz(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    tab_key: &str,
+    req: VizRunRequest,
+    max_calc_columns: usize,
+) -> SheetsResult<VizRunResponse> {
+    // Rights first: the workbook is readable by the viewer or nothing else runs.
+    let wb = readable_workbook(st, ctx, id).await?;
+    let tab = find_tab(&wb.doc, tab_key)?;
+    if !matches!(tab.kind, TabKind::Pivot | TabKind::Chart) {
+        return Err(ValidationError::new("tab", "only pivot and chart tabs can be run").into());
+    }
+    let dto_viz = req
+        .draft
+        .as_ref()
+        .or(tab.viz.as_ref())
+        .ok_or_else(|| ValidationError::new("viz", "this tab has no viz to run"))?;
+    let viz = to_internal(dto_viz)?;
+    let noun = if viz.viz_type == PIVOT_TYPE {
+        "pivot"
+    } else {
+        "chart"
+    };
+    let (probe_tab, _) =
+        effective_viz(&wb.doc, &viz).map_err(|e| viz_http(e, &Labels::new(noun, "", &[])))?;
+
+    // The session is the source data tab's.
+    let viewer = ctx.principal.user_id.0;
+    let session = (!req.session.is_empty()).then_some(req.session.as_str());
+    let (doc, pins, as_of) = match session {
+        Some(token) => {
+            let claims: SessionClaims = st
+                .signer
+                .validate(token, wb.id, &probe_tab.key, viewer, chrono::Utc::now())
+                .map_err(session_error)?;
+            let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
+                .await?
+                .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
+            if !claims.matches_tab(find_tab(&doc, &probe_tab.key)?) {
+                return Err(domain(SheetsHttpError::SessionExpired));
+            }
+            let as_of = claims.issued_at();
+            (doc, claims.snaps, as_of)
+        }
+        None => (wb.doc.clone(), BTreeMap::new(), chrono::Utc::now()),
+    };
+    let source_tab = find_tab(&doc, &probe_tab.key)?.clone();
+    let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(&source_tab)?)
+        .await
+        .map_err(source_error)?;
+    // Before describe and plan: no SQL is built for another engine.
+    if src.engine != Engine::Trino {
+        return Err(domain(SheetsHttpError::VizUnsupportedEngine));
+    }
+    let engine_columns = describe(st, ctx, &src, &pins).await?;
+    let names: Vec<String> = engine_columns.iter().map(|c| c.name.clone()).collect();
+    let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
+    let lookup_pins = if session.is_some() {
+        LookupPins::Session(&pins)
+    } else {
+        LookupPins::Current
+    };
+    let lookups = calc_lookups(st, ctx, &doc, &source_tab, true, lookup_pins).await;
+    let calc = calc_plan(
+        &source_tab,
+        &src,
+        &pins,
+        &engine_columns,
+        &lookups,
+        calc::now_for(session.map(|_| as_of), as_of),
+        max_calc_columns,
+    );
+    let columns = calc.open_columns(&source_tab, &masked, &lookups);
+    let labels = Labels::new(noun, &source_tab.name, &columns).with_titles(
+        source_tab.columns.iter().filter_map(|c| {
+            c.label
+                .clone()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| (c.id.clone(), l))
+        }),
+    );
+    let (_, eff) = effective_viz(&doc_with_current_viz(&doc, &wb.doc), &viz)
+        .map_err(|e| viz_http(e, &labels))?;
+    let max_rows = DEFAULT_MAX_ROWS;
+    let vp = plan(&VizInput {
+        calc: &calc,
+        columns: &columns,
+        viz: &eff,
+        max_rows,
+    })
+    .map_err(|e| viz_http(e, &labels))?;
+
+    let key = VizKey {
+        viewer,
+        workspace: ctx.workspace_id.0,
+        database: src.database_id,
+        pins: hex::encode(Sha256::digest(format!("{pins:?}").as_bytes())),
+        fingerprint: vp.fingerprint.clone(),
+    };
+    let vs = &st.sheets.viz;
+    if let Some(hit) = vs.cache.get(&key) {
+        return Ok(response(&hit, as_of));
+    }
+
+    // The engine, as the viewer, in one of their run slots.
+    let _slot = vs
+        .try_slot(viewer)
+        .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
+    let ran = tokio::time::timeout(
+        vs.timeout,
+        st.exec.execute_as_with_params(
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &vp.sql,
+            &vp.params,
+            Limits {
+                max_rows: vp.row_limit as usize,
+                timeout: vs.timeout,
+            },
+        ),
+    )
+    .await
+    .map_err(|_| domain(SheetsHttpError::VizTimeout))?
+    .map_err(|e: Error| scrubbed_engine_error(e, &src))?;
+
+    let result_columns: Vec<VizColumn> = ran
+        .columns
+        .iter()
+        .map(|c| VizColumn {
+            name: c.name.clone(),
+            ty: c.ty.clone(),
+        })
+        .collect();
+    let mut rows = ran.rows;
+    // Spec §4.3 step 6. `row_limit` is `max_rows + 1` capped at Explore's ceiling, so a result
+    // of exactly the ceiling cannot be told from a cut one: it counts as cut.
+    let truncated = ran.truncated || rows.len() as i64 >= vp.row_limit;
+    rows.truncate(max_rows as usize);
+
+    let mut warnings: Vec<VizWarning> = Vec::new();
+    let detail = detail_rows(&result_columns, &rows);
+    for (field, alias) in &vp.error_probes {
+        let Some(at) = result_columns.iter().position(|c| &c.name == alias) else {
+            continue;
+        };
+        let count: u64 = detail.iter().map(|r| r.get(at).map_or(0, count_of)).sum();
+        if count > 0 {
+            let label = labels.label(field);
+            let message = if count == 1 {
+                format!("1 row of {label} has an error and is left out")
+            } else {
+                format!("{count} rows of {label} have errors and are left out")
+            };
+            warnings.push(VizWarning {
+                code: VizWarningCode::CalcErrors,
+                message,
+                field: Some(field.clone()),
+                count: Some(count),
+            });
+        }
+    }
+    let masked_fields = masked_used(used_fields(&eff), &columns);
+    if !masked_fields.is_empty() {
+        warnings.push(VizWarning {
+            code: VizWarningCode::Masked,
+            message: "Some values are masked for you".into(),
+            field: None,
+            count: None,
+        });
+    }
+    if truncated {
+        warnings.push(VizWarning {
+            code: VizWarningCode::TooManyRows,
+            message: format!(
+                "This {noun} has more than {} rows. Add a filter or remove a field.",
+                thousands(max_rows)
+            ),
+            field: None,
+            count: None,
+        });
+    }
+    let answer = CachedViz {
+        columns: result_columns,
+        rows,
+        truncated,
+        warnings,
+        masked_fields,
+    };
+    let out = response(&answer, as_of);
+    vs.cache.put(key, answer);
+    Ok(out)
+}
+
+/// The doc whose tabs answer a chart's pivot: the session's version for the data tab (its
+/// columns and calculated columns), with the current doc's pivot and chart definitions.
+fn doc_with_current_viz(session_doc: &WorkbookDoc, current: &WorkbookDoc) -> WorkbookDoc {
+    let mut doc = session_doc.clone();
+    for t in &current.tabs {
+        if matches!(t.kind, TabKind::Pivot | TabKind::Chart) {
+            doc.tabs.retain(|o| o.key != t.key);
+            doc.tabs.push(t.clone());
+        }
+    }
+    doc
+}
+
+fn response(c: &CachedViz, as_of: chrono::DateTime<chrono::Utc>) -> VizRunResponse {
+    VizRunResponse {
+        columns: c.columns.clone(),
+        rows: c.rows.clone(),
+        truncated: c.truncated,
+        warnings: c.warnings.clone(),
+        masked_fields: c.masked_fields.clone(),
+        data_as_of: as_of,
+    }
+}
+
+/// The fields a viz uses whose values the viewer sees masked (`masked == Some(true)`).
+/// `None` (unknown) never raises the warning: only a confirmed mask does.
+fn masked_used(used: Vec<String>, columns: &[crate::dto::ColumnMeta]) -> Vec<String> {
+    used.into_iter()
+        .filter(|f| columns.iter().any(|c| &c.id == f && c.masked == Some(true)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dto::{ColumnMeta, ColumnType};
+
+    fn col(id: &str, masked: Option<bool>) -> ColumnMeta {
+        ColumnMeta {
+            id: id.into(),
+            title: id.into(),
+            ty: ColumnType::S,
+            key: false,
+            masked,
+            calc: false,
+            formula: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn only_a_confirmed_mask_on_a_used_field_counts() {
+        let cols = vec![
+            col("email", Some(true)),
+            col("name", Some(false)),
+            col("note", None),
+            col("other", Some(true)),
+        ];
+        let used = vec!["email".into(), "name".into(), "note".into()];
+        assert_eq!(masked_used(used, &cols), vec!["email".to_string()]);
+    }
+}

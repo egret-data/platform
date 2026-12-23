@@ -15,8 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::dto::{ColumnMeta, ColumnType, FilterSpec};
 
+pub mod cache;
 pub mod fields;
 pub mod plan;
+pub mod run;
 
 /// Allowed `viz_type` of a chart tab (spec §6.1): `chartparams::VIZ_TYPES` minus `table`,
 /// `pivot_table` (use a pivot tab), `object` and `map`.
@@ -228,6 +230,10 @@ pub enum VizError {
     BadVizType(String),
     BadTemporalUnit(String),
     Unsupported(String),
+    /// The data tab (or pivot) the viz reads was deleted (`viz_source_missing`).
+    SourceMissing,
+    /// A sheet-range chart: built by B5.
+    RangeSource,
 }
 
 /// What error sentences call things: built from the viewer's columns by the caller.
@@ -262,6 +268,15 @@ impl Labels {
         }
     }
 
+    /// Titles for ids the viewer's columns no longer have (a column dropped upstream keeps the
+    /// label the tab gave it). Never replaces a title already known.
+    pub fn with_titles(mut self, extra: impl IntoIterator<Item = (String, String)>) -> Self {
+        for (id, title) in extra {
+            self.titles.entry(id).or_insert(title);
+        }
+        self
+    }
+
     pub fn label(&self, id: &str) -> String {
         self.titles
             .get(id)
@@ -294,6 +309,7 @@ impl VizError {
         match self {
             VizError::FieldMissing(_) => "viz_field_missing",
             VizError::AggregateNotAllowed { .. } => "viz_aggregate_not_allowed",
+            VizError::SourceMissing => "viz_source_missing",
             _ => "invalid_input",
         }
     }
@@ -363,7 +379,10 @@ impl VizError {
             VizError::BadTemporalUnit(_) => {
                 "Dates can be grouped by day, week, month, quarter or year.".to_string()
             }
-            VizError::Unsupported(_) => format!("This {noun} cannot be calculated."),
+            VizError::Unsupported(_) | VizError::RangeSource => {
+                format!("This {noun} cannot be calculated.")
+            }
+            VizError::SourceMissing => "The data tab this chart uses was deleted.".to_string(),
         }
     }
 }

@@ -3994,9 +3994,16 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ),
         // Sheet-tab model cache (per viewer, byte-capped by `sheets.model_cache_mb`) and the
         // default cell limits (the workspace's `sheets.*` settings override them per request).
-        sheets: egret_sheets::sheet::SheetService::with_cache_bytes(
-            config.sheets.model_cache_bytes(),
-        ),
+        sheets: {
+            let mut svc = egret_sheets::sheet::SheetService::with_cache_bytes(
+                config.sheets.model_cache_bytes(),
+            );
+            // Pivot/chart result cache (per viewer, byte-capped by `sheets.viz_cache_mb`).
+            svc.viz = egret_sheets::viz::run::VizService::with_cache_bytes(
+                config.sheets.viz_cache_bytes(),
+            );
+            svc
+        },
     });
 
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.

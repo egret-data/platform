@@ -1,0 +1,1140 @@
+//! S3 B3 — `POST …/tabs/{tab}/viz/run`: sessions, rights, cache, limits (spec §6.2, §6.3, §6.5).
+//! DB-gated on `egret_test`; a real `CedarPdp` and a fake `QueryExecPort` that records every
+//! statement with the viewer it ran as and answers each viewer with its own rows.
+//!
+//! B4 (doc rules for pivot/chart tabs) is not merged yet, so the pivot and chart tabs are written
+//! straight into the stored version: the wire shape is B1's.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use egret_audit::AuditSink;
+use egret_auth::pdp::CedarPdp;
+use egret_auth::session::SessionService;
+use egret_core::{ColumnMeta, Error, TabularResult, UserId};
+use egret_metastore::Db;
+use egret_query_api::{Limits, Param, QueryExecPort};
+use egret_sheets::viz::run::VizService;
+use egret_sheets::{sheets_app, SheetsApiState};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+struct Call {
+    sql: String,
+    params: Vec<Param>,
+    describe: bool,
+    viewer: Uuid,
+}
+
+#[derive(Clone)]
+enum Answer {
+    Rows(TabularResult),
+    Fail(String),
+}
+
+struct FakeEngine {
+    log: Mutex<Vec<Call>>,
+    /// What a viz statement answers, per viewer; `default` otherwise.
+    answers: Mutex<HashMap<Uuid, Answer>>,
+    default: Mutex<Answer>,
+    describe_cols: Mutex<Vec<ColumnMeta>>,
+    /// Viewers whose describe is refused (`Error::Forbidden`).
+    forbid_describe: Mutex<Vec<Uuid>>,
+    delay: Mutex<Duration>,
+    snap: AtomicI64,
+}
+
+fn col(name: &str, ty: &str) -> ColumnMeta {
+    ColumnMeta {
+        name: name.into(),
+        ty: ty.into(),
+    }
+}
+
+fn table(cols: Vec<ColumnMeta>, rows: Vec<Vec<Value>>) -> TabularResult {
+    TabularResult {
+        columns: cols,
+        row_count: rows.len() as u64,
+        rows,
+        ..Default::default()
+    }
+}
+
+fn totals(n: &str) -> TabularResult {
+    table(
+        vec![col("name", "varchar"), col("sum:amount", "decimal(38,2)")],
+        vec![vec![json!("a"), json!(n)]],
+    )
+}
+
+impl FakeEngine {
+    fn new() -> Self {
+        Self {
+            log: Mutex::new(Vec::new()),
+            answers: Mutex::new(HashMap::new()),
+            default: Mutex::new(Answer::Rows(totals("1.00"))),
+            describe_cols: Mutex::new(vec![
+                col("amount", "decimal(12, 2)"),
+                col("name", "varchar"),
+            ]),
+            forbid_describe: Mutex::new(Vec::new()),
+            delay: Mutex::new(Duration::ZERO),
+            snap: AtomicI64::new(7),
+        }
+    }
+    fn viz_calls(&self) -> Vec<Call> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| !c.describe && !c.sql.contains("$history"))
+            .cloned()
+            .collect()
+    }
+    fn all(&self) -> Vec<Call> {
+        self.log.lock().unwrap().clone()
+    }
+    fn clear(&self) {
+        self.log.lock().unwrap().clear();
+    }
+    fn answer_for(&self, who: Uuid, a: Answer) {
+        self.answers.lock().unwrap().insert(who, a);
+    }
+}
+
+#[async_trait::async_trait]
+impl QueryExecPort for FakeEngine {
+    async fn describe_as(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        principal: UserId,
+        sql: &str,
+    ) -> Result<Vec<ColumnMeta>, Error> {
+        self.log.lock().unwrap().push(Call {
+            sql: sql.to_string(),
+            params: Vec::new(),
+            describe: true,
+            viewer: principal.0,
+        });
+        if self.forbid_describe.lock().unwrap().contains(&principal.0) {
+            return Err(Error::Forbidden);
+        }
+        Ok(self.describe_cols.lock().unwrap().clone())
+    }
+
+    async fn execute_as(
+        &self,
+        ws: Uuid,
+        database_id: Uuid,
+        principal: UserId,
+        sql: &str,
+        limits: Limits,
+    ) -> Result<TabularResult, Error> {
+        self.execute_as_with_params(ws, database_id, principal, sql, &[], limits)
+            .await
+    }
+
+    async fn execute_as_with_params(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        principal: UserId,
+        sql: &str,
+        params: &[Param],
+        _limits: Limits,
+    ) -> Result<TabularResult, Error> {
+        self.log.lock().unwrap().push(Call {
+            sql: sql.to_string(),
+            params: params.to_vec(),
+            describe: false,
+            viewer: principal.0,
+        });
+        let holes = sql.matches('?').count();
+        if holes != params.len() {
+            return Err(Error::InvalidInput(format!(
+                "{holes} placeholders, {} params",
+                params.len()
+            )));
+        }
+        if sql.contains("$history") {
+            return Ok(table(
+                vec![col("snapshot_id", "bigint")],
+                vec![vec![json!(self.snap.load(Ordering::SeqCst))]],
+            ));
+        }
+        let delay = *self.delay.lock().unwrap();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let answer = self
+            .answers
+            .lock()
+            .unwrap()
+            .get(&principal.0)
+            .cloned()
+            .unwrap_or_else(|| self.default.lock().unwrap().clone());
+        match answer {
+            Answer::Rows(t) => Ok(t),
+            Answer::Fail(m) => Err(Error::Internal(anyhow::anyhow!(m))),
+        }
+    }
+}
+
+struct Fixture {
+    app: Router,
+    db: Db,
+    slug: String,
+    database: Uuid,
+    starrocks: Uuid,
+    owner_tok: String,
+    a: Uuid,
+    a_tok: String,
+    b: Uuid,
+    b_tok: String,
+    noread_tok: String,
+    other_slug: String,
+    other_tok: String,
+    engine: Arc<FakeEngine>,
+}
+
+async fn connect() -> Db {
+    let url = egret_test_db::url().await.expect("DATABASE_URL");
+    let db = Db::connect(&url, 5).await.expect("connect");
+    db.migrate().await.expect("migrate");
+    db
+}
+
+async fn seed_user(db: &Db) -> Uuid {
+    sqlx::query_scalar("INSERT INTO users (provider, email) VALUES ('local', $1) RETURNING id")
+        .bind(format!("u_{}@egret.local", Uuid::new_v4().simple()))
+        .fetch_one(&db.pool)
+        .await
+        .expect("insert user")
+}
+
+async fn seed_workspace(db: &Db, owner: Uuid) -> (Uuid, String) {
+    let slug = format!("ws-{}", Uuid::new_v4().simple());
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name, created_by, status) \
+         VALUES ($1, 'Viz Test', $2, 'active') RETURNING id",
+    )
+    .bind(&slug)
+    .bind(owner)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert workspace");
+    (id, slug)
+}
+
+async fn add_member(db: &Db, ws: Uuid, uid: Uuid, role: &str) {
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', $2, r.id, 'workspace', $1 FROM roles r \
+         WHERE r.scope = 'workspace' AND r.name = $3 ON CONFLICT DO NOTHING",
+    )
+    .bind(ws)
+    .bind(uid)
+    .bind(role)
+    .execute(&db.pool)
+    .await
+    .expect("add member");
+}
+
+/// A workspace role that can run queries but not read workbooks.
+async fn no_sheet_role(db: &Db) -> String {
+    let name = format!("no_sheet_{}", Uuid::new_v4().simple());
+    let role: Uuid = sqlx::query_scalar(
+        "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 't') RETURNING id",
+    )
+    .bind(&name)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert role");
+    sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, 'query:run')")
+        .bind(role)
+        .execute(&db.pool)
+        .await
+        .expect("grant");
+    name
+}
+
+async fn token_for(sessions: &SessionService, uid: Uuid) -> String {
+    sessions
+        .create(egret_core::ids::UserId(uid), "test", "127.0.0.1")
+        .await
+        .expect("create session")
+        .token
+}
+
+async fn insert_engine_database(db: &Db, ws: Uuid, engine: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO query.databases (workspace_id, name, engine, host, port) \
+         VALUES ($1, $2, $3, 'localhost', 8080) RETURNING id",
+    )
+    .bind(ws)
+    .bind(format!("db_{}", Uuid::new_v4().simple()))
+    .bind(engine)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert database")
+}
+
+async fn fixture() -> Fixture {
+    fixture_with(VizService::default()).await
+}
+
+async fn fixture_with(viz: VizService) -> Fixture {
+    let db = connect().await;
+    let owner = seed_user(&db).await;
+    let a = seed_user(&db).await;
+    let b = seed_user(&db).await;
+    let noread = seed_user(&db).await;
+    let stranger = seed_user(&db).await;
+    let (ws, slug) = seed_workspace(&db, owner).await;
+    let (ws2, other_slug) = seed_workspace(&db, stranger).await;
+    add_member(&db, ws, owner, "ws_editor").await;
+    add_member(&db, ws, a, "ws_viewer").await;
+    add_member(&db, ws, b, "ws_viewer").await;
+    let role = no_sheet_role(&db).await;
+    add_member(&db, ws, noread, &role).await;
+    add_member(&db, ws2, stranger, "ws_editor").await;
+    let database = insert_engine_database(&db, ws, "trino").await;
+    let starrocks = insert_engine_database(&db, ws, "starrocks").await;
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        CedarPdp::build(db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("build CedarPdp"),
+    );
+    let sessions = SessionService::new(
+        db.clone(),
+        chrono::Duration::hours(24),
+        chrono::Duration::minutes(60),
+    );
+    let (sink, _rx) = AuditSink::new(4096);
+    let engine = Arc::new(FakeEngine::new());
+    let st = SheetsApiState {
+        db: db.clone(),
+        sessions: sessions.clone(),
+        workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
+        authz: egret_workspace::rbac::Authorizer::new(db.clone()),
+        pdp,
+        audit: sink,
+        exec: engine.clone(),
+        signer: egret_sheets::session::SessionSigner::new(b"viz-run-test-secret"),
+        windows: egret_sheets::deep::WindowService::default(),
+        sheets: egret_sheets::sheet::SheetService {
+            viz,
+            ..Default::default()
+        },
+    };
+    Fixture {
+        owner_tok: token_for(&sessions, owner).await,
+        a_tok: token_for(&sessions, a).await,
+        b_tok: token_for(&sessions, b).await,
+        noread_tok: token_for(&sessions, noread).await,
+        other_tok: token_for(&sessions, stranger).await,
+        app: sheets_app(st),
+        db,
+        slug,
+        other_slug,
+        database,
+        starrocks,
+        a,
+        b,
+        engine,
+    }
+}
+
+fn spec(metrics: Value, dims: Value) -> Value {
+    json!({ "metrics": metrics, "dimensions": dims, "columns": [], "filters": [], "orderby": [],
+            "row_limit": 10000, "rollup_groups": [], "temporal_units": {} })
+}
+
+fn viz_json(source: Value, viz_type: &str, spec: Value, filters: Value) -> Value {
+    json!({ "source": source, "viz_type": viz_type,
+            "params": { "version": 2, "spec": spec, "settings": {} }, "filters": filters })
+}
+
+fn pivot_viz() -> Value {
+    viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["sum:amount"]), json!(["name"])),
+        json!([]),
+    )
+}
+
+impl Fixture {
+    async fn req(
+        &self,
+        method: &str,
+        slug: &str,
+        path: &str,
+        tok: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("/v1/ws/{slug}/sheets{path}"))
+            .header("Cookie", format!("egret_session={tok}"));
+        let body = match body {
+            Some(b) => {
+                req = req.header("content-type", "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let resp = self
+            .app
+            .clone()
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    fn source(&self, db: Uuid, catalog: &str) -> Value {
+        json!({ "type": "table", "database_id": db, "catalog": catalog,
+                "schema": "sales", "table": "orders" })
+    }
+
+    fn data_tab(
+        &self,
+        key: &str,
+        name: &str,
+        db: Uuid,
+        calculated: Value,
+        columns: Value,
+    ) -> Value {
+        json!({ "key": key, "name": name, "kind": "data", "source": self.source(db, "iceberg"),
+                "calculated": calculated, "columns": columns, "order": [],
+                "frozen": { "columns": 0 }, "sort": [], "filters": [] })
+    }
+
+    fn viz_tab(key: &str, name: &str, kind: &str, viz: Value) -> Value {
+        json!({ "key": key, "name": name, "kind": kind, "calculated": [], "columns": [],
+                "order": [], "frozen": { "columns": 0 }, "sort": [], "filters": [], "viz": viz })
+    }
+
+    /// A workbook of data tabs, then `viz_tabs` written straight into the stored version.
+    async fn workbook(&self, data_tabs: Vec<Value>, viz_tabs: Vec<Value>) -> Uuid {
+        let doc = json!({ "schema": 1, "active_tab": data_tabs[0]["key"], "tabs": data_tabs });
+        let (s, v) = self
+            .req(
+                "POST",
+                &self.slug,
+                "",
+                &self.owner_tok,
+                Some(json!({ "name": format!("wb {}", Uuid::new_v4()), "doc": doc })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let id = Uuid::parse_str(v["id"].as_str().unwrap()).unwrap();
+        if !viz_tabs.is_empty() {
+            let mut full = doc.clone();
+            full["tabs"].as_array_mut().unwrap().extend(viz_tabs);
+            sqlx::query(
+                "UPDATE sheets.workbook_versions SET doc = $2 \
+                 WHERE workbook_id = $1 AND version = (SELECT version FROM sheets.workbooks WHERE id = $1)",
+            )
+            .bind(id)
+            .bind(&full)
+            .execute(&self.db.pool)
+            .await
+            .expect("write viz tabs");
+        }
+        id
+    }
+
+    /// The usual workbook: data tab `t1` (Orders), pivot `t2`, chart on the pivot `t3`, chart on
+    /// the data tab `t4`.
+    async fn standard(&self) -> Uuid {
+        self.workbook(
+            vec![self.data_tab("t1", "Orders", self.database, json!([]), json!([]))],
+            vec![
+                Self::viz_tab("t2", "Revenue by name", "pivot", pivot_viz()),
+                Self::viz_tab(
+                    "t3",
+                    "Revenue chart",
+                    "chart",
+                    viz_json(
+                        json!({ "pivot": "t2" }),
+                        "bar",
+                        spec(json!(["sum:amount"]), json!(["name"])),
+                        json!([]),
+                    ),
+                ),
+                Self::viz_tab(
+                    "t4",
+                    "Direct chart",
+                    "chart",
+                    viz_json(
+                        json!({ "tab": "t1" }),
+                        "bar",
+                        spec(json!(["sum:amount"]), json!(["name"])),
+                        json!([]),
+                    ),
+                ),
+            ],
+        )
+        .await
+    }
+
+    /// The session of the source data tab, as `open` returns it.
+    async fn session(&self, wb: Uuid, tab: &str, tok: &str) -> String {
+        let (s, v) = self
+            .req(
+                "POST",
+                &self.slug,
+                &format!("/{wb}/tabs/{tab}/open"),
+                tok,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["session"].as_str().expect("pinned session").to_string()
+    }
+
+    async fn run(&self, wb: Uuid, tab: &str, tok: &str, body: Value) -> (StatusCode, Value) {
+        self.req(
+            "POST",
+            &self.slug,
+            &format!("/{wb}/tabs/{tab}/viz/run"),
+            tok,
+            Some(body),
+        )
+        .await
+    }
+
+    async fn run_saved(
+        &self,
+        wb: Uuid,
+        tab: &str,
+        tok: &str,
+        session: &str,
+    ) -> (StatusCode, Value) {
+        self.run(wb, tab, tok, json!({ "session": session })).await
+    }
+}
+
+// ── session, pins, draft ────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn saved_viz_runs_on_the_source_tabs_session_pins() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["columns"][1]["name"], "sum:amount", "{v}");
+    assert_eq!(v["rows"], json!([["a", "1.00"]]), "{v}");
+    assert_eq!(v["truncated"], false);
+    assert_eq!(v["warnings"], json!([]));
+    assert_eq!(v["masked_fields"], json!([]));
+    let calls = f.engine.viz_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(
+        calls[0].sql.contains("FOR VERSION AS OF 7"),
+        "the pinned FROM: {}",
+        calls[0].sql
+    );
+    assert!(calls[0].sql.contains("sum("), "{}", calls[0].sql);
+    assert_eq!(calls[0].viewer, f.a, "the engine runs as the viewer");
+}
+
+#[tokio::test]
+async fn draft_runs_instead_of_the_saved_viz() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    let draft = viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["max:amount"]), json!(["name"])),
+        json!([]),
+    );
+    let (s, v) = f
+        .run(
+            wb,
+            "t2",
+            &f.a_tok,
+            json!({ "session": sess, "draft": draft }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sql = &f.engine.viz_calls()[0].sql;
+    assert!(sql.contains("max(") && !sql.contains("sum("), "{sql}");
+}
+
+#[tokio::test]
+async fn a_session_for_another_tab_is_refused() {
+    let f = fixture().await;
+    let wb = f
+        .workbook(
+            vec![
+                f.data_tab("t1", "Orders", f.database, json!([]), json!([])),
+                f.data_tab("t5", "Other", f.database, json!([]), json!([])),
+            ],
+            vec![Fixture::viz_tab("t2", "P", "pivot", pivot_viz())],
+        )
+        .await;
+    let other = f.session(wb, "t5", &f.a_tok).await;
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &other).await;
+    // S1 `validate`: a token of another tab is `invalid_session`; 410 is an expired one.
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "invalid_session");
+    assert!(f.engine.viz_calls().is_empty());
+    // Another viewer's session is `session_forbidden`.
+    let b_sess = f.session(wb, "t1", &f.b_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &b_sess).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], "session_forbidden");
+}
+
+#[tokio::test]
+async fn a_tab_that_is_not_pivot_or_chart_is_invalid_input() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "t1", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "invalid_input");
+    let (s, _) = f.run_saved(wb, "nope", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+// ── rights ──────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_viewer_without_read_gets_403_and_the_engine_is_never_called() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.noread_tok, &sess).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert!(f.engine.all().is_empty(), "{:?}", f.engine.all());
+    // A user of another workspace: no such workbook.
+    let (s, _) = f
+        .req(
+            "POST",
+            &f.other_slug,
+            &format!("/{wb}/tabs/t2/viz/run"),
+            &f.other_tok,
+            Some(json!({ "session": sess })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert!(f.engine.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_source_the_viewer_cannot_read_is_source_forbidden() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.forbid_describe.lock().unwrap().push(f.a);
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], "source_forbidden");
+    assert!(f.engine.viz_calls().is_empty());
+}
+
+#[tokio::test]
+async fn each_viewer_gets_their_own_numbers() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    f.engine.answer_for(f.a, Answer::Rows(totals("100.00")));
+    f.engine.answer_for(f.b, Answer::Rows(totals("200.00")));
+    let sa = f.session(wb, "t1", &f.a_tok).await;
+    let sb = f.session(wb, "t1", &f.b_tok).await;
+    f.engine.clear();
+    let (_, va) = f.run_saved(wb, "t2", &f.a_tok, &sa).await;
+    let (_, vb) = f.run_saved(wb, "t2", &f.b_tok, &sb).await;
+    assert_eq!(va["rows"], json!([["a", "100.00"]]));
+    assert_eq!(vb["rows"], json!([["a", "200.00"]]));
+    let calls = f.engine.viz_calls();
+    assert_eq!(
+        calls.iter().map(|c| c.viewer).collect::<Vec<_>>(),
+        vec![f.a, f.b]
+    );
+}
+
+#[tokio::test]
+async fn cache_never_serves_another_viewer() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    f.engine.answer_for(f.a, Answer::Rows(totals("100.00")));
+    f.engine.answer_for(f.b, Answer::Rows(totals("200.00")));
+    let sa = f.session(wb, "t1", &f.a_tok).await;
+    let sb = f.session(wb, "t1", &f.b_tok).await;
+    // A runs twice (warm cache), then B opens right after A.
+    let (_, a1) = f.run_saved(wb, "t2", &f.a_tok, &sa).await;
+    let (_, a2) = f.run_saved(wb, "t2", &f.a_tok, &sa).await;
+    let (s, b1) = f.run_saved(wb, "t2", &f.b_tok, &sb).await;
+    assert_eq!(s, StatusCode::OK, "{b1}");
+    assert_eq!(a1["rows"], a2["rows"]);
+    assert_eq!(
+        b1["rows"],
+        json!([["a", "200.00"]]),
+        "B got A's cached rows"
+    );
+}
+
+// ── cache ───────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn same_viewer_same_pins_same_viz_hits_the_cache_and_new_pins_miss() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let s1 = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    let (_, first) = f.run_saved(wb, "t2", &f.a_tok, &s1).await;
+    let (_, second) = f.run_saved(wb, "t2", &f.a_tok, &s1).await;
+    assert_eq!(first, second);
+    assert_eq!(f.engine.viz_calls().len(), 1, "second run is a cache hit");
+    // Refresh: the source moved to snapshot 8, a new session pins it.
+    f.engine.snap.store(8, Ordering::SeqCst);
+    let (s, v) = f
+        .req(
+            "POST",
+            &f.slug,
+            &format!("/{wb}/tabs/t1/refresh"),
+            &f.a_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let s2 = v["session"].as_str().unwrap().to_string();
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &s2).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let calls = f.engine.viz_calls();
+    assert_eq!(calls.len(), 1, "new pins miss the cache");
+    assert!(
+        calls[0].sql.contains("FOR VERSION AS OF 8"),
+        "{}",
+        calls[0].sql
+    );
+}
+
+// ── field errors ────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_saved_pivot_with_a_dropped_column_returns_viz_field_missing() {
+    let f = fixture().await;
+    let labels = json!([{ "id": "amount", "label": "Revenue", "hidden": false, "width": 100,
+                          "format": { "kind": "general" } }]);
+    let wb = f
+        .workbook(
+            vec![f.data_tab("t1", "Orders", f.database, json!([]), labels)],
+            vec![Fixture::viz_tab("t2", "P", "pivot", pivot_viz())],
+        )
+        .await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    // Upstream drops `amount`.
+    *f.engine.describe_cols.lock().unwrap() = vec![col("name", "varchar")];
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "viz_field_missing");
+    assert_eq!(
+        v["error"],
+        "This pivot uses Revenue, which is no longer in Orders. Remove it or pick another field."
+    );
+    assert_eq!(v["details"]["fields"], json!(["amount"]));
+    assert!(f.engine.viz_calls().is_empty());
+}
+
+#[tokio::test]
+async fn aggregate_not_allowed_is_a_plain_400() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let draft = viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["sum:name"]), json!([])),
+        json!([]),
+    );
+    let (s, v) = f
+        .run(
+            wb,
+            "t2",
+            &f.a_tok,
+            json!({ "session": sess, "draft": draft }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "viz_aggregate_not_allowed");
+    assert_eq!(
+        v["error"],
+        "Sum works on numbers; name is text. Use Count or Count distinct."
+    );
+}
+
+#[tokio::test]
+async fn a_hidden_column_is_still_usable() {
+    // Spec §4.1: hiding is a display choice; the field list marks it "hidden in Orders".
+    let f = fixture().await;
+    let cols = json!([{ "id": "amount", "label": null, "hidden": true, "width": 100,
+                        "format": { "kind": "general" } }]);
+    let wb = f
+        .workbook(
+            vec![f.data_tab("t1", "Orders", f.database, json!([]), cols)],
+            vec![Fixture::viz_tab("t2", "P", "pivot", pivot_viz())],
+        )
+        .await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(f.engine.viz_calls()[0].sql.contains("sum("));
+}
+
+#[tokio::test]
+async fn a_chart_on_a_pivot_merges_the_pivot_filters() {
+    let f = fixture().await;
+    let pivot = viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["sum:amount"]), json!(["name"])),
+        json!([{ "column": "name", "op": "eq", "values": ["east"] }]),
+    );
+    let wb = f
+        .workbook(
+            vec![f.data_tab("t1", "Orders", f.database, json!([]), json!([]))],
+            vec![
+                Fixture::viz_tab("t2", "P", "pivot", pivot),
+                Fixture::viz_tab(
+                    "t3",
+                    "C",
+                    "chart",
+                    viz_json(
+                        json!({ "pivot": "t2" }),
+                        "bar",
+                        spec(json!(["sum:amount"]), json!(["name"])),
+                        json!([]),
+                    ),
+                ),
+            ],
+        )
+        .await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t3", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let c = &f.engine.viz_calls()[0];
+    assert!(
+        c.params.contains(&Param::Str("east".into())),
+        "{:?}",
+        c.params
+    );
+    assert!(
+        !c.sql.contains("east"),
+        "values are bound, never inlined: {}",
+        c.sql
+    );
+}
+
+#[tokio::test]
+async fn a_chart_whose_pivot_source_was_deleted_is_viz_source_missing() {
+    let f = fixture().await;
+    let wb = f
+        .workbook(
+            vec![f.data_tab("t1", "Orders", f.database, json!([]), json!([]))],
+            vec![Fixture::viz_tab(
+                "t3",
+                "C",
+                "chart",
+                viz_json(
+                    json!({ "pivot": "t9" }),
+                    "bar",
+                    spec(json!(["sum:amount"]), json!(["name"])),
+                    json!([]),
+                ),
+            )],
+        )
+        .await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "t3", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "viz_source_missing");
+    assert_eq!(v["error"], "The data tab this chart uses was deleted.");
+}
+
+// ── warnings ────────────────────────────────────────────────────────────────
+
+fn rows_n(n: usize) -> TabularResult {
+    table(
+        vec![col("name", "varchar"), col("sum:amount", "decimal(38,2)")],
+        (0..n)
+            .map(|i| vec![json!(format!("n{i}")), json!("1.00")])
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn a_result_at_the_row_limit_is_truncated_with_a_warning() {
+    // `row_limit` is `max_rows + 1` capped at Explore's ceiling (10,000), so at the default
+    // max a result of exactly 10,000 rows cannot be told from a cut one: it is reported cut.
+    // That edge is documented and pinned here.
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    for (n, truncated) in [(9_999usize, false), (10_000, true)] {
+        f.engine.answer_for(f.a, Answer::Rows(rows_n(n)));
+        // A new draft each time defeats the cache.
+        let draft = viz_json(
+            json!({ "tab": "t1" }),
+            "pivot_table",
+            spec(json!(["sum:amount"]), json!(["name"])),
+            json!([{ "column": "name", "op": "ne", "values": [format!("x{n}")] }]),
+        );
+        let (s, v) = f
+            .run(
+                wb,
+                "t2",
+                &f.a_tok,
+                json!({ "session": sess, "draft": draft }),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["truncated"], truncated, "n={n}");
+        assert_eq!(v["rows"].as_array().unwrap().len(), n);
+        let codes: Vec<&Value> = v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| &w["code"])
+            .collect();
+        assert_eq!(codes.contains(&&json!("too_many_rows")), truncated, "{v}");
+    }
+    let (_, v) = {
+        let draft = viz_json(
+            json!({ "tab": "t1" }),
+            "pivot_table",
+            spec(json!(["sum:amount"]), json!(["name"])),
+            json!([{ "column": "name", "op": "ne", "values": ["zz"] }]),
+        );
+        f.engine.answer_for(f.a, Answer::Rows(rows_n(10_000)));
+        f.run(
+            wb,
+            "t2",
+            &f.a_tok,
+            json!({ "session": sess, "draft": draft }),
+        )
+        .await
+    };
+    let w = v["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["code"] == "too_many_rows")
+        .unwrap();
+    assert_eq!(
+        w["message"],
+        "This pivot has more than 10,000 rows. Add a filter or remove a field."
+    );
+}
+
+fn calc_tab(f: &Fixture) -> Value {
+    f.data_tab(
+        "t1",
+        "Orders",
+        f.database,
+        json!([{ "id": "c_net", "name": "Net", "formula": "=[@amount]*2" }]),
+        json!([]),
+    )
+}
+
+#[tokio::test]
+async fn calc_errors_in_a_value_become_a_warning_with_count_and_field() {
+    let f = fixture().await;
+    let viz = viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["sum:c_net"]), json!(["name"])),
+        json!([]),
+    );
+    let wb = f
+        .workbook(
+            vec![calc_tab(&f)],
+            vec![Fixture::viz_tab("t2", "P", "pivot", viz)],
+        )
+        .await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.answer_for(
+        f.a,
+        Answer::Rows(table(
+            vec![
+                col("name", "varchar"),
+                col("sum:c_net", "double"),
+                col("__err:c_net", "bigint"),
+            ],
+            vec![
+                vec![json!("a"), json!(10.0), json!(7)],
+                vec![json!("b"), json!(5.0), json!(5)],
+            ],
+        )),
+    );
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let w = &v["warnings"][0];
+    assert_eq!(w["code"], "calc_errors", "{v}");
+    assert_eq!(w["count"], 12);
+    assert_eq!(w["field"], "c_net");
+    assert_eq!(w["message"], "12 rows of Net have errors and are left out");
+    // The probe column stays in the result; the client hides it.
+    assert_eq!(v["columns"][2]["name"], "__err:c_net");
+}
+
+#[tokio::test]
+async fn calc_error_rows_in_a_dimension_land_in_the_blank_group_without_a_warning() {
+    // Spec S3-8 probes values only. A calculated *dimension* is projected as
+    // `CASE WHEN e IS NULL THEN v END`, so an error row is the NULL ("(blank)") group and its
+    // totals still equal SQL. Pinned: no `calc_errors` warning for a dimension.
+    let f = fixture().await;
+    let viz = viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["sum:amount"]), json!(["c_net"])),
+        json!([]),
+    );
+    let wb = f
+        .workbook(
+            vec![calc_tab(&f)],
+            vec![Fixture::viz_tab("t2", "P", "pivot", viz)],
+        )
+        .await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["warnings"], json!([]));
+    let sql = &f.engine.viz_calls()[0].sql;
+    assert!(sql.contains("IS NULL THEN"), "guarded projection: {sql}");
+    assert!(!sql.contains("__err:"), "no probe for a dimension: {sql}");
+}
+
+// ── engine and limits ───────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn another_engine_is_unsupported_before_anything_is_planned_or_run() {
+    let f = fixture().await;
+    let wb = f
+        .workbook(
+            vec![f.data_tab("t1", "Orders", f.starrocks, json!([]), json!([]))],
+            vec![Fixture::viz_tab("t2", "P", "pivot", pivot_viz())],
+        )
+        .await;
+    // A non-Trino source has no pins, so the run goes with an empty session (live read) and
+    // must fail on the engine before anything is described or planned.
+    let (s, v) = f
+        .run(
+            wb,
+            "t2",
+            &f.a_tok,
+            json!({ "session": "", "draft": viz_json(json!({"tab":"t1"}), "bogus", spec(json!(["sum:nope"]), json!([])), json!([])) }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "unsupported_engine", "{v}");
+    assert!(f.engine.viz_calls().is_empty());
+}
+
+#[tokio::test]
+async fn the_fifth_concurrent_run_of_one_viewer_is_429() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    *f.engine.delay.lock().unwrap() = Duration::from_millis(600);
+    let mut runs = Vec::new();
+    for i in 0..5 {
+        let draft = viz_json(
+            json!({ "tab": "t1" }),
+            "pivot_table",
+            spec(json!(["sum:amount"]), json!(["name"])),
+            json!([{ "column": "name", "op": "ne", "values": [format!("q{i}")] }]),
+        );
+        runs.push(f.run(
+            wb,
+            "t2",
+            &f.a_tok,
+            json!({ "session": sess, "draft": draft }),
+        ));
+    }
+    let out = futures_util::future::join_all(runs).await;
+    let codes: Vec<StatusCode> = out.iter().map(|(s, _)| *s).collect();
+    assert_eq!(
+        codes.iter().filter(|s| **s == StatusCode::OK).count(),
+        4,
+        "{codes:?}"
+    );
+    let limited = out
+        .iter()
+        .find(|(s, _)| *s == StatusCode::TOO_MANY_REQUESTS)
+        .expect("one 429");
+    assert_eq!(limited.1["code"], "too_many_runs");
+    assert_eq!(
+        limited.1["error"],
+        "Too many pivots are calculating at once. Try again in a moment."
+    );
+    // The slots are free again.
+    *f.engine.delay.lock().unwrap() = Duration::ZERO;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // Another viewer was never limited by A's runs (checked separately: B has its own slots).
+    let _ = f.b;
+}
+
+#[tokio::test]
+async fn an_engine_that_takes_too_long_is_503_viz_timeout() {
+    let f = fixture_with(VizService::default().with_timeout(Duration::from_millis(150))).await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    *f.engine.delay.lock().unwrap() = Duration::from_secs(5);
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["code"], "viz_timeout");
+    assert_eq!(
+        v["error"],
+        "This pivot took more than 60 seconds. Add a filter or remove a field."
+    );
+}
+
+#[tokio::test]
+async fn engine_text_never_reaches_the_body() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.answer_for(
+        f.a,
+        Answer::Fail("Line 1:8: Column 'secret_col' cannot be resolved at 10.1.2.3:8080".into()),
+    );
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    let text = v.to_string();
+    assert!(
+        !text.contains("secret_col") && !text.contains("10.1.2.3") && !text.contains("Line 1"),
+        "{text}"
+    );
+}

@@ -705,17 +705,28 @@ pub struct SheetsConfig {
     /// Byte cap of the per-viewer sheet-tab model cache, in MB
     /// (`EGRET_SHEETS__MODEL_CACHE_MB`, default 512, 16–65,536).
     pub model_cache_mb: u32,
+    /// Byte cap of the per-viewer pivot/chart result cache, in MB
+    /// (`EGRET_SHEETS__VIZ_CACHE_MB`, default 64, 1–16,384).
+    pub viz_cache_mb: u32,
 }
 
 impl SheetsConfig {
     /// Default `model_cache_mb`.
     pub const DEFAULT_MODEL_CACHE_MB: u32 = 512;
+    /// Default `viz_cache_mb`.
+    pub const DEFAULT_VIZ_CACHE_MB: u32 = 64;
 
     fn validate(&self) -> Result<(), String> {
         if !(16..=65_536).contains(&self.model_cache_mb) {
             return Err(format!(
                 "sheets.model_cache_mb must be between 16 and 65536 (got {})",
                 self.model_cache_mb
+            ));
+        }
+        if !(1..=16_384).contains(&self.viz_cache_mb) {
+            return Err(format!(
+                "sheets.viz_cache_mb must be between 1 and 16384 (got {})",
+                self.viz_cache_mb
             ));
         }
         Ok(())
@@ -725,12 +736,18 @@ impl SheetsConfig {
     pub fn model_cache_bytes(&self) -> usize {
         self.model_cache_mb as usize * 1024 * 1024
     }
+
+    /// The viz result cache cap in bytes.
+    pub fn viz_cache_bytes(&self) -> usize {
+        self.viz_cache_mb as usize * 1024 * 1024
+    }
 }
 
 impl Default for SheetsConfig {
     fn default() -> Self {
         Self {
             model_cache_mb: Self::DEFAULT_MODEL_CACHE_MB,
+            viz_cache_mb: Self::DEFAULT_VIZ_CACHE_MB,
         }
     }
 }
@@ -3753,12 +3770,28 @@ mod tests {
             for bad in [15, 65_537] {
                 let s = SheetsConfig {
                     model_cache_mb: bad,
+                    ..SheetsConfig::default()
                 };
                 let err = s.validate().expect_err("out of range");
                 assert!(err.contains("sheets.model_cache_mb"), "{err}");
             }
             for ok in [16, 65_536] {
-                assert!(SheetsConfig { model_cache_mb: ok }.validate().is_ok());
+                let s = SheetsConfig {
+                    model_cache_mb: ok,
+                    ..SheetsConfig::default()
+                };
+                assert!(s.validate().is_ok());
+            }
+            assert_eq!(Config::load()?.sheets.viz_cache_mb, 64);
+            jail.set_env("EGRET_SHEETS__VIZ_CACHE_MB", "8");
+            assert_eq!(Config::load()?.sheets.viz_cache_bytes(), 8 * 1024 * 1024);
+            for bad in [0, 16_385] {
+                let s = SheetsConfig {
+                    viz_cache_mb: bad,
+                    ..SheetsConfig::default()
+                };
+                let err = s.validate().expect_err("out of range");
+                assert!(err.contains("sheets.viz_cache_mb"), "{err}");
             }
             Ok(())
         });
