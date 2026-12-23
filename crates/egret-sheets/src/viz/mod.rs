@@ -20,6 +20,7 @@ pub mod drill;
 pub mod fields;
 pub mod plan;
 pub mod port;
+pub mod range;
 pub mod run;
 
 /// Allowed `viz_type` of a chart tab (spec §6.1): `chartparams::VIZ_TYPES` minus `table`,
@@ -234,8 +235,10 @@ pub enum VizError {
     Unsupported(String),
     /// The data tab (or pivot) the viz reads was deleted (`viz_source_missing`).
     SourceMissing,
-    /// A sheet-range chart: built by B5.
+    /// A sheet-range source reached a path that reads data tabs (the run branches before).
     RangeSource,
+    /// Something a sheet-range chart cannot do (`invalid_input`); the sentence is the message.
+    RangeInput(&'static str),
 }
 
 /// What error sentences call things: built from the viewer's columns by the caller.
@@ -385,6 +388,7 @@ impl VizError {
                 format!("This {noun} cannot be calculated.")
             }
             VizError::SourceMissing => "The data tab this chart uses was deleted.".to_string(),
+            VizError::RangeInput(sentence) => (*sentence).to_string(),
         }
     }
 }

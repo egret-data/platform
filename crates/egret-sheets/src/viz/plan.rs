@@ -45,11 +45,53 @@ pub struct VizPlan {
     pub fingerprint: String,
 }
 
-fn zone_len(settings: &serde_json::Value, key: &str) -> Option<usize> {
-    settings
-        .get(key)
-        .and_then(|v| v.as_array())
-        .map(|a| a.len())
+/// Most rollup groups a viz may carry: a pivot's `[rows, cols]` (spec §4.2). Each more group
+/// multiplies the grouping sets the engine computes.
+pub const MAX_ROLLUP_GROUPS: usize = 2;
+
+/// The Rows/Columns caps (spec §4.3), read from the spec the engine runs and never from the
+/// client's `settings`. Rows = the first rollup group plus every dimension in no group (a
+/// chart has no groups, so all its dimensions); Columns = the second group. Raw-record
+/// `columns` count against Columns too.
+pub(crate) fn check_zones(spec: &super::VizSpec) -> Result<(), VizError> {
+    fn distinct<'a>(it: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
+        let mut out: Vec<&String> = Vec::new();
+        for s in it {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        out
+    }
+    let groups = &spec.rollup_groups;
+    if groups.len() > MAX_ROLLUP_GROUPS {
+        return Err(VizError::Unsupported(format!(
+            "{} rollup groups",
+            groups.len()
+        )));
+    }
+    let empty = Vec::new();
+    let first = groups.first().unwrap_or(&empty);
+    let second = groups.get(1).unwrap_or(&empty);
+    let ungrouped = spec
+        .dimensions
+        .iter()
+        .filter(|d| !first.contains(d) && !second.contains(d));
+    let rows = distinct(first.iter().chain(ungrouped));
+    if rows.len() > MAX_ROWS_ZONE {
+        return Err(VizError::TooManyFields {
+            zone: "rows",
+            max: MAX_ROWS_ZONE,
+        });
+    }
+    let cols = distinct(second.iter());
+    if cols.len() > MAX_COLUMNS_ZONE || distinct(spec.columns.iter()).len() > MAX_COLUMNS_ZONE {
+        return Err(VizError::TooManyFields {
+            zone: "columns",
+            max: MAX_COLUMNS_ZONE,
+        });
+    }
+    Ok(())
 }
 
 fn push_missing(missing: &mut Vec<String>, id: &str) {
@@ -70,23 +112,7 @@ pub fn plan(input: &VizInput) -> Result<VizPlan, VizError> {
     if !spec.filters.is_empty() {
         return Err(VizError::FiltersInSpec);
     }
-    if is_pivot {
-        let s = &viz.params.settings;
-        let rows = zone_len(s, "pivot.rows").unwrap_or(spec.dimensions.len());
-        let cols = zone_len(s, "pivot.cols").unwrap_or(0);
-        if rows > MAX_ROWS_ZONE {
-            return Err(VizError::TooManyFields {
-                zone: "rows",
-                max: MAX_ROWS_ZONE,
-            });
-        }
-        if cols > MAX_COLUMNS_ZONE {
-            return Err(VizError::TooManyFields {
-                zone: "columns",
-                max: MAX_COLUMNS_ZONE,
-            });
-        }
-    }
+    check_zones(spec)?;
     if spec.metrics.len() > MAX_VALUES_ZONE {
         return Err(VizError::TooManyFields {
             zone: "values",
