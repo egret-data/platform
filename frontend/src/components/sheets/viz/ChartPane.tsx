@@ -19,7 +19,7 @@ import { labelBlankDimensions } from "./blank";
 import { SaveToDashboard } from "./SaveToDashboard";
 import { SourcePicker } from "./SourcePicker";
 import { withMetricTitles } from "./fields";
-import { useSheetViz } from "./useSheetViz";
+import { WAITING_FOR_SAVE_TEXT, useSheetViz } from "./useSheetViz";
 import {
   SHEET_CHART_TYPES, VIZ_ROW_LIMIT, chartEditorFields, emptyVizParams, isSheetChartType, missingFieldText, rangeColumns,
   removeFieldsFromParams, vizSourceOf,
@@ -236,26 +236,30 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
               data-running={String(run.running)}
               className={`flex min-h-0 flex-1 flex-col transition-opacity ${run.running && result !== undefined ? "opacity-60" : ""}`}
             >
-              <PreviewPane
-                viz={vizType as VizType}
-                params={titledParams}
-                columns={result?.columns ?? []}
-                rows={drawnRows}
-                metricTypes={metricTypes}
-                columnSettings={NO_SETTINGS}
-                conditionalFormatting={[]}
-                isRunning={run.running && result === undefined}
-                error={missing !== undefined ? null : (problem?.message ?? (open.error && forbidden === null ? "The source could not be opened. Try again." : null))}
-                finished={result !== undefined}
-                onRetry={() => {
-                  void open.refresh();
-                  void queryClient.invalidateQueries({ queryKey: ["sheetsRunViz", ws, workbookId, tab.key] });
-                }}
-                onCellDrill={noDrill}
-                emptyIcon={BarChart3}
-                emptyTitle="No chart yet"
-                emptyHint={writable ? "Pick fields on the left to draw a chart." : "This chart has no fields yet."}
-              />
+              {run.waiting ? (
+                <p role="status" className="px-3 py-2 text-sm text-muted-foreground">{WAITING_FOR_SAVE_TEXT}</p>
+              ) : (
+                <PreviewPane
+                  viz={vizType as VizType}
+                  params={titledParams}
+                  columns={result?.columns ?? []}
+                  rows={drawnRows}
+                  metricTypes={metricTypes}
+                  columnSettings={NO_SETTINGS}
+                  conditionalFormatting={[]}
+                  isRunning={run.running && result === undefined}
+                  error={missing !== undefined ? null : (problem?.message ?? (open.error && forbidden === null ? "The source could not be opened. Try again." : null))}
+                  finished={result !== undefined}
+                  onRetry={() => {
+                    void open.refresh();
+                    void queryClient.invalidateQueries({ queryKey: ["sheetsRunViz", ws, workbookId, tab.key] });
+                  }}
+                  onCellDrill={noDrill}
+                  emptyIcon={BarChart3}
+                  emptyTitle="No chart yet"
+                  emptyHint={writable ? "Pick fields on the left to draw a chart." : "This chart has no fields yet."}
+                />
+              )}
             </div>
           </>
         )}

@@ -23,7 +23,7 @@ import {
   setDateUnit, setShowAs, type OpResult, type PivotField, type Zone,
 } from "./pivotOps";
 import { pivotCellKeys } from "./linking";
-import { useSheetViz } from "./useSheetViz";
+import { WAITING_FOR_SAVE_TEXT, useSheetViz } from "./useSheetViz";
 import { ValueMenu } from "./ValueMenu";
 
 const SHOW_PROGRESS_AFTER_MS = 1000;
@@ -315,6 +315,7 @@ export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWri
           )}
 
           {!ready && <p className="text-sm text-muted-foreground">Add a field to Rows and one to Values to see the pivot.</p>}
+          {ready && run.waiting && <p role="status" className="text-sm text-muted-foreground">{WAITING_FOR_SAVE_TEXT}</p>}
           {ready && run.data && (
             <div data-testid="pivot-result" data-stale={stale ? "true" : "false"} aria-busy={stale}
               className={cn("min-h-[16rem] overflow-auto transition-opacity", stale && "opacity-50")}>

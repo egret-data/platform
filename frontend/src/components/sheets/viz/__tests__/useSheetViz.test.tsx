@@ -257,4 +257,61 @@ describe("useSheetViz: a tab the server has not saved yet", () => {
     expect(h.calls).toHaveLength(2);
     expect(result.current.error).toBeUndefined();
   });
+
+  it("a 404 that persists runs again exactly once per saved revision, on every save (QA S3)", async () => {
+    h.auto = () => new ApiError(404, "not found: tab");
+    const { result, rerender } = setup({ ...base, draft: DRAFT, persisted: true, savedRev: 1 });
+    await waitFor(() => expect(result.current.error?.status).toBe(404));
+    expect(h.calls).toHaveLength(1);
+    for (const rev of [2, 3, 4]) {
+      rerender({ ...base, draft: DRAFT, persisted: true, savedRev: rev });
+      await waitFor(() => expect(h.calls).toHaveLength(rev));
+      await waitFor(() => expect(result.current.running).toBe(false));
+    }
+    // a re-render under the same revision runs nothing more
+    rerender({ ...base, draft: DRAFT, persisted: true, savedRev: 4 });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(h.calls).toHaveLength(4);
+  });
+
+  it("a 404 whose run began before a save landed runs again under that save's revision", async () => {
+    // the first run is answered by hand, after the save; later ones answer at once
+    const { result, rerender } = setup({ ...base, draft: DRAFT, persisted: true, savedRev: 1 });
+    await waitFor(() => expect(h.calls).toHaveLength(1));
+    h.auto = () => RESPONSE;
+    rerender({ ...base, draft: DRAFT, persisted: true, savedRev: 2 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.calls).toHaveLength(1);
+    act(() => h.calls[0]!.reject(new ApiError(404, "not found: tab")));
+    await waitFor(() => expect(result.current.data).toEqual(RESPONSE));
+    expect(h.calls).toHaveLength(2);
+  });
+
+  it("a 404 for an edit made under the current revision waits for the next save, not an earlier one", async () => {
+    h.auto = () => RESPONSE;
+    const { result, rerender } = setup({ ...base, draft: DRAFT, persisted: true, savedRev: 1 });
+    await waitFor(() => expect(result.current.data).toEqual(RESPONSE));
+    rerender({ ...base, draft: DRAFT, persisted: true, savedRev: 3 });
+    // an edit (new draft key) runs under revision 3 and the server answers 404
+    h.auto = () => new ApiError(404, "not found: tab");
+    const edited = { ...DRAFT, viz_type: "bar" };
+    rerender({ ...base, draft: edited, persisted: true, savedRev: 3 });
+    await waitFor(() => expect(result.current.error?.status).toBe(404));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(h.calls).toHaveLength(2);
+    h.auto = () => RESPONSE;
+    rerender({ ...base, draft: edited, persisted: true, savedRev: 4 });
+    await waitFor(() => expect(h.calls).toHaveLength(3));
+  });
+
+  it("says it is waiting for the save while the tab is not persisted (a failed autosave), and stops once it is (QA S4)", async () => {
+    h.auto = () => RESPONSE;
+    const { result, rerender } = setup({ ...base, draft: DRAFT, persisted: false });
+    expect(result.current.waiting).toBe(true);
+    rerender({ ...base, draft: DRAFT, persisted: true });
+    await waitFor(() => expect(result.current.data).toEqual(RESPONSE));
+    expect(result.current.waiting).toBe(false);
+    const off = setup({ ...base, draft: DRAFT, persisted: false, enabled: false });
+    expect(off.result.current.waiting).toBe(false);
+  });
 });

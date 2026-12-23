@@ -57,13 +57,13 @@ function withRegionAmount(): SheetViz {
 }
 
 /** Host stand-in: holds the viz in S1 doc history, so Undo/Redo are the real step functions. */
-function Host({ initial, canWrite = true, onDoc }: { initial: SheetViz; canWrite?: boolean; onDoc?: (v: SheetViz) => void }) {
+function Host({ initial, canWrite = true, onDoc, persisted }: { initial: SheetViz; canWrite?: boolean; onDoc?: (v: SheetViz) => void; persisted?: boolean }) {
   const [hist, setHist] = useState<History<SheetViz>>(() => createHistory(initial));
   return (
     <>
       <button onClick={() => setHist(undo(hist))} disabled={!canUndo(hist)}>Undo</button>
       <button onClick={() => setHist(redo(hist))} disabled={!canRedo(hist)}>Redo</button>
-      <PivotPane workbookId="wb1" tab={pivotTab(hist.present)} sourceTab={SOURCE} columns={META} session="s1" canWrite={canWrite}
+      <PivotPane workbookId="wb1" tab={pivotTab(hist.present)} sourceTab={SOURCE} columns={META} session="s1" canWrite={canWrite} persisted={persisted}
         onChange={(v) => { onDoc?.(v); setHist(commit(hist, v)); }} />
     </>
   );
@@ -105,8 +105,11 @@ describe("field list", () => {
     const view = render(ui(false));
     await new Promise((r) => setTimeout(r, 30));
     expect(calls()).toHaveLength(0);
+    // a held run says why instead of leaving the pane blank (QA S4: an autosave that failed keeps it held)
+    expect(screen.getByText("Waiting for the workbook to save…")).toBeInTheDocument();
     view.rerender(ui(true));
     await waitFor(() => expect(calls()).toHaveLength(1));
+    expect(screen.queryByText("Waiting for the workbook to save…")).toBeNull();
   });
 
   it("lists the source fields by their tab label with type names and the hidden / masked marks", () => {

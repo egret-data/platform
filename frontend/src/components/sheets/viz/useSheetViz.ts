@@ -25,6 +25,8 @@ const FIXED: Record<string, string> = {
   unsupported_engine: "Pivots and charts need a Trino connection.",
   viz_source_missing: "The data tab this chart uses was deleted.",
 };
+/** Said where the result would be while the run waits for the workbook to save (QA S4: an autosave that failed). */
+export const WAITING_FOR_SAVE_TEXT = "Waiting for the workbook to save…";
 const FALLBACK = "The pivot could not be calculated. Try again; if it keeps failing, contact your admin.";
 
 function namedFields(body: unknown): string[] {
@@ -69,10 +71,19 @@ export function useSheetViz(args: {
   persisted?: boolean;
   /** Changes whenever a save lands: a 404 that came before it is run again once. */
   savedRev?: number | null;
-}): { data?: VizRunResponse; error?: SheetsProblem; running: boolean; cancel(): void } {
+}): {
+  data?: VizRunResponse;
+  error?: SheetsProblem;
+  running: boolean;
+  /** The run is held until the workbook saves (the tab is not in the saved document yet, or its autosave failed). */
+  waiting: boolean;
+  cancel(): void;
+} {
   const { workbookId, tabKey, session, draft, enabled, persisted = true, savedRev = null } = args;
   const ws = useParams().workspace ?? "";
   const queryClient = useQueryClient();
+  // The saved revision the latest run was made under: a 404 from it is run again only under a newer one.
+  const ranAt = useRef<number | null>(savedRev);
   const queryKey = ["sheetsRunViz", ws, workbookId, tabKey, session, draft ? JSON.stringify(draft) : null] as const;
 
   const query = useQuery({
@@ -87,30 +98,20 @@ export function useSheetViz(args: {
     gcTime: 60_000,
     placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
+      ranAt.current = savedRev;
       const response = await sheetsRunViz(ws, workbookId, tabKey, { session: session!, draft }, { signal });
       return response.data as VizRunResponse;
     },
   });
 
   // A 404 means the server did not have the tab yet (the save was still on its way). The error would stay forever
-  // (`staleTime: Infinity`, no retry), so the next save re-runs it, once per revision.
-  const failedAt = useRef<{ rev: number | null } | null>(null);
+  // (`staleTime: Infinity`, no retry), so a save that lands after the failed run started runs it again: once per saved
+  // revision, keyed on the revision the run was made under, so a 404 that persists re-runs on every save, not every
+  // second one (QA S3).
   const notFound = query.error instanceof ApiError && query.error.status === 404;
   const { refetch } = query;
   useEffect(() => {
-    if (!notFound) {
-      failedAt.current = null;
-      return;
-    }
-    // The revision the failed run was made under; a different one means a save landed since, so run once more.
-    if (failedAt.current === null) {
-      failedAt.current = { rev: savedRev };
-      return;
-    }
-    if (persisted && failedAt.current.rev !== savedRev) {
-      failedAt.current = null;
-      void refetch();
-    }
+    if (notFound && persisted && ranAt.current !== savedRev) void refetch();
   }, [notFound, persisted, savedRev, refetch]);
 
   const cancel = useCallback(() => {
@@ -122,6 +123,7 @@ export function useSheetViz(args: {
     data: query.data,
     error: query.error ? sheetsProblem(query.error) : undefined,
     running: query.isFetching,
+    waiting: enabled && !persisted && query.data === undefined,
     cancel,
   };
 }

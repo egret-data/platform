@@ -58,7 +58,7 @@ function chart(over: Partial<SheetViz> = {}): SheetTab {
   return { key: "c1", name: "Revenue chart", kind: "chart", viz: { source: { tab: "t1" }, viz_type: "bar", params: emptyVizParams("bar"), filters: [], ...over } } as SheetTab;
 }
 
-function setup(tab: SheetTab, over: { tabs?: SheetTab[]; writable?: boolean } = {}) {
+function setup(tab: SheetTab, over: { tabs?: SheetTab[]; writable?: boolean; persisted?: boolean } = {}) {
   const onChange = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tabs = over.tabs ?? [data, pivot, sheet, tab];
@@ -66,7 +66,7 @@ function setup(tab: SheetTab, over: { tabs?: SheetTab[]; writable?: boolean } = 
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/explore/acme/sheets/wb1"]}>
         <Routes>
-          <Route path="/explore/:workspace/sheets/:id" element={<ChartPane workbookId="wb1" tab={t} tabs={tabs.map(x => (x.key === t.key ? t : x))} writable={over.writable ?? true} onChange={onChange} />} />
+          <Route path="/explore/:workspace/sheets/:id" element={<ChartPane workbookId="wb1" tab={t} tabs={tabs.map(x => (x.key === t.key ? t : x))} writable={over.writable ?? true} onChange={onChange} persisted={over.persisted} />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>
@@ -97,6 +97,12 @@ describe("ChartPane", () => {
     setup(chart({ params: { version: 2, spec: { dimensions: ["region"], metrics: ["sum:revenue"] }, settings: {} } as unknown as SheetViz["params"] }));
     const drawn = await screen.findByTestId("chart");
     expect(JSON.parse(drawn.dataset.rows!)).toEqual([["EMEA", "10"], ["(blank)", "29475.88"]]);
+  });
+
+  it("says it is waiting for the save, not a blank pane, while the tab is not saved (a failed autosave, QA S4)", async () => {
+    setup(chart({ params: { version: 2, spec: { dimensions: ["region"], metrics: ["sum:revenue"] }, settings: {} } as unknown as SheetViz["params"] }), { persisted: false });
+    expect(await screen.findByText("Waiting for the workbook to save…")).toBeInTheDocument();
+    expect(h.run).not.toHaveBeenCalled();
   });
 
   it("labels the metric on the axis and legend like the picker does, not by its raw id", async () => {
