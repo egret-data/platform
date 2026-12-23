@@ -29,19 +29,25 @@ import { CHART_TYPES } from "./chartTypes";
  * matter: the scroll makes every type reachable, the filter makes finding one not a scan.
  */
 export function ChartTypeGallery({
-  selected, onSelect,
-}: { selected?: VizType; onSelect: (key: VizType) => void }) {
+  selected, onSelect, types,
+}: {
+  selected?: VizType;
+  onSelect: (key: VizType) => void;
+  /** Only these types, in the gallery's own order (Sheets chart tabs offer spec §6.1's list). All when left out. */
+  types?: readonly VizType[];
+}) {
   const [query, setQuery] = useState("");
+  const offered = useMemo(() => (types ? CHART_TYPES.filter((t) => types.includes(t.key)) : CHART_TYPES), [types]);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return CHART_TYPES;
+    if (!q) return offered;
     // Name AND description: "distribution" finds the box plot and "share" finds the pie, neither of
     // which says so in its name. The descriptions are already written and already on screen; not
     // searching them would make the filter narrower than the reader's own eyes.
-    return CHART_TYPES.filter(
+    return offered.filter(
       (t) => t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q),
     );
-  }, [query]);
+  }, [query, offered]);
 
   return (
     <div className="flex min-h-0 flex-col gap-3">

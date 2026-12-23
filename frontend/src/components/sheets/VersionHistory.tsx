@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { errorText } from "@/lib/errorText";
 
+import { copyOrRestoreErrorText } from "./sheetErrors";
+
 import type { UnsavedCopy } from "./doc/useWorkbookEditor";
 
 /** One line about a document, for previews: tabs, hidden columns, sort and filters. */
@@ -106,7 +108,7 @@ export function VersionHistory({ ws, id, currentVersion, canRestore, unsavedCopi
                     disabled={!canRestore || v.version === currentVersion}
                     onClick={() => {
                       setRestoreError(null);
-                      onRestore(v.version).catch((error: unknown) => setRestoreError(errorText(error, "Failed to restore the version.")));
+                      onRestore(v.version).catch((error: unknown) => setRestoreError(copyOrRestoreErrorText(error, "Failed to restore the version.")));
                     }}
                   >
                     Restore

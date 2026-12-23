@@ -8,6 +8,10 @@ import { columnLabels, metricLabels } from "@/components/chart/config/field-name
 import { SectionLabel } from "@/components/chart/settings/SectionLabel";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import type { ShowValuesAs } from "@/components/chart/pivot/engine";
 import { isParamsV2 } from "@/api/charts";
 import type { AnyChartParams, QuerySpec, VizSettings } from "@/api/charts";
 import type { SharedQueryState, VizControlProps, VizDescriptor } from "./types";
@@ -28,12 +32,15 @@ export interface PivotConfig {
   /** Dragged column widths in px. `left` is indexed by row-dimension position, `value` by column
    * leaf index — the same split Metabase persists as `leftHeaderWidths`/`valueHeaderWidths`. */
   columnWidths?: { left?: Record<number, number>; value?: Record<number, number> };
+  /** Metric name -> how its cells are expressed (spec §4.4). Absent or `value` = the raw
+   * aggregate. Presentation only: computed in the browser from the rollup rows, never in the spec. */
+  showValuesAs?: Record<string, ShowValuesAs>;
 }
 
 const P = "pivot.";
 const KEYS = [
   "rows", "cols", "metrics", "showRowTotals", "showColTotals", "condense", "collapsedRows", "sort",
-  "dimTotals", "columnWidths",
+  "dimTotals", "columnWidths", "showValuesAs",
 ] as const;
 
 export function pivotToSettings(cfg: PivotConfig): VizSettings {
@@ -118,6 +125,74 @@ function ValuesControl({ config, onChange, metrics }: VizControlProps<PivotConfi
   );
 }
 
+const SHOW_AS_OPTIONS: { value: ShowValuesAs; label: string }[] = [
+  { value: "value", label: "Value" },
+  { value: "pct_total", label: "% of grand total" },
+  { value: "pct_row", label: "% of row total" },
+  { value: "pct_col", label: "% of column total" },
+];
+
+/** A share of an average, minimum or maximum adds up to nothing (QA S4). Sheets metrics are `agg:column`; an Explore
+ *  saved metric says it in its expression. */
+const NON_ADDITIVE = /^(avg|min|max):/i;
+const NON_ADDITIVE_EXPR = /^\s*(avg|min|max)\s*\(/i;
+export function percentsMeaningful(metric: string, metrics: readonly { metric_name: string; expression?: string }[]): boolean {
+  if (NON_ADDITIVE.test(metric)) return false;
+  const expression = metrics.find((m) => m.metric_name === metric)?.expression ?? "";
+  return !NON_ADDITIVE_EXPR.test(expression);
+}
+
+/** One picker per value field. Explore's pivot and the Sheets pivot tab share this descriptor, so
+ * both get it. Going back to Value drops the key rather than storing the default. */
+function ShowValuesAsControl({ config, onChange, metrics }: VizControlProps<PivotConfig>) {
+  if (config.metrics.length === 0) return null;
+  const labels = metricLabels(metrics);
+  const modes = config.showValuesAs ?? {};
+  const set = (metric: string, mode: ShowValuesAs) => {
+    const next = { ...modes };
+    if (mode === "value") delete next[metric];
+    else next[metric] = mode;
+    onChange({ showValuesAs: next });
+  };
+  return (
+    <div className="space-y-1">
+      <SectionLabel>Show values as</SectionLabel>
+      <div className="space-y-2 pt-1.5">
+        {config.metrics.map((m) => {
+          const name = labels[m]?.trim() || m;
+          const current = modes[m] ?? "value";
+          const meaningful = percentsMeaningful(m, metrics);
+          // Value only for avg/min/max; a percent saved before this rule stays visible, marked, so it can be undone.
+          const options = meaningful ? SHOW_AS_OPTIONS : SHOW_AS_OPTIONS.filter((o) => o.value === "value" || o.value === current);
+          const noteId = `show-as-note-${m}`;
+          return (
+            <div key={m} className="space-y-1">
+              <Select value={current} onValueChange={(v) => set(m, v as ShowValuesAs)}>
+                <SelectTrigger aria-label={`Show ${name} as`} aria-describedby={meaningful ? undefined : noteId} className="w-full">
+                  <span className="flex min-w-0 items-baseline gap-1">
+                    <span className="truncate text-muted-foreground">{name}:</span>
+                    <SelectValue />
+                  </span>
+                </SelectTrigger>
+                <SelectContent>
+                  {options.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {!meaningful && o.value !== "value" ? `${o.label} (not meaningful here)` : o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {!meaningful && (
+                <p id={noteId} className="text-xs text-muted-foreground">Percents are not offered for an average, minimum or maximum.</p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function TotalsControl({ config, onChange, columns }: VizControlProps<PivotConfig>) {
   const row = (id: string, label: string, checked: boolean, key: keyof PivotConfig, hint?: string) => (
     <div className="space-y-0.5">
@@ -191,7 +266,7 @@ export function pivotDescriptor(): VizDescriptor<PivotConfig> {
       if (!cfg.metrics.length) out.push("a value");
       return out;
     },
-    // Note what is absent: collapsedRows and sort are interactive state, so they stay out
+    // Note what is absent: collapsedRows, sort and showValuesAs are presentation state, so they stay out
     // of the spec — otherwise collapsing a row group would change the query signature and
     // re-run the query underneath the user.
     buildSpec: (cfg, shared: SharedQueryState): QuerySpec => {
@@ -210,6 +285,7 @@ export function pivotDescriptor(): VizDescriptor<PivotConfig> {
       { id: "rows", section: "data", render: RowsControl },
       { id: "cols", section: "data", render: ColsControl },
       { id: "values", section: "data", render: ValuesControl },
+      { id: "showValuesAs", section: "data", render: ShowValuesAsControl },
       { id: "totals", section: "display", render: TotalsControl },
     ],
   };

@@ -5,7 +5,7 @@ import { MASKED_NOTE, MaskedColumnsA11y, MaskedHeaderTip, maskedHeaderNote } fro
 
 const column = (masked: boolean | null): ViewColumn => ({
   id: "email", title: "email", label: null, hidden: false, width: 100, widthStored: false,
-  format: undefined, type: "s", masked, index: 1,
+  format: undefined, type: "s", masked, calc: false, formula: null, error: null, index: 1,
 });
 
 describe("the masked indicator in a column header", () => {

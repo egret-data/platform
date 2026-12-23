@@ -1,4 +1,5 @@
 import type {
+  ColumnError,
   ColumnFormat,
   ColumnType,
   FilterSpec,
@@ -6,6 +7,7 @@ import type {
   SheetTab,
   SortDir,
   TabColumn,
+  TabKind,
   WorkbookDoc,
 } from "@/api/generated/model";
 
@@ -27,6 +29,12 @@ export interface ViewColumn {
   masked: boolean | null;
   /** Position in the source's own column order, which is the column index the window rows use. */
   index: number;
+  /** A calculated column (S2): its cells come from a formula, not from the source. */
+  calc: boolean;
+  /** The formula of a calculated column; `null` for a source column. */
+  formula: string | null;
+  /** Why a calculated column cannot be computed (every cell is an error); `null` when it works. */
+  error: ColumnError | null;
 }
 
 export function tabByKey(doc: WorkbookDoc, key: string): SheetTab | undefined {
@@ -87,6 +95,9 @@ export function viewColumns(tab: SheetTab, meta: readonly SheetColumnMeta[]): Vi
       type: m.type,
       masked: m.masked,
       index,
+      calc: m.calc === true,
+      formula: m.formula ?? null,
+      error: m.error ?? null,
     };
   });
 }
@@ -145,9 +156,173 @@ export function removeFilter(tab: SheetTab, column: string): SheetTab {
 }
 
 /**
- * What the server reads the rows from: sort and filters of the *saved* tab. A different key means a
- * different session is needed, so the grid reopens; widths, labels and hidden columns do not change it.
+ * What the server reads the rows from: sort, filters and calculated columns of the *saved* tab. A different key
+ * means a different session is needed, so the grid reopens; widths, labels and hidden columns do not change it.
  */
 export function sortFilterKey(tab: SheetTab | undefined): string {
-  return JSON.stringify([tab?.sort ?? [], tab?.filters ?? []]);
+  const calculated = tab?.calculated ?? [];
+  return JSON.stringify(calculated.length === 0 ? [tab?.sort ?? [], tab?.filters ?? []] : [tab?.sort ?? [], tab?.filters ?? [], calculated]);
+}
+
+// ---- Tabs: names, kinds, add / duplicate / move (spec §4.1, §5, §7.2) ----
+
+/** Spec §7.2: a data tab (reads a source), a sheet tab (cells of its own), or a pivot or chart tab (S3 §5). */
+export type TabKindName = TabKind;
+
+/** The longest tab name, in letters as a person sees them (spec §4.1). */
+export const MAX_TAB_NAME = 31;
+const FORBIDDEN_TAB_CHARS = /[[\]:*?/\\]/;
+
+/** Letters as a person sees them: a composed Vietnamese "ệ" and its decomposed form both count once. */
+function letters(name: string): number {
+  return [...name.normalize("NFC")].length;
+}
+
+/** Tab names are unique without regard to case (spec §4.1). */
+function sameName(a: string, b: string): boolean {
+  return a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
+}
+
+/** The tab's kind; `"data"` when it names none or an unknown one (S1 documents have only data tabs). */
+export function tabKind(tab: { kind?: string }): TabKindName {
+  return tab.kind === "sheet" || tab.kind === "pivot" || tab.kind === "chart" ? tab.kind : "data";
+}
+
+/**
+ * Why `name` cannot be a tab's name, in plain words, or `null` when it can. `selfKey` is the tab being renamed: it
+ * may keep its own name in another case.
+ */
+export function validateTabName(name: string, tabs: readonly { key: string; name: string }[], selfKey: string | null): string | null {
+  const trimmed = name.trim();
+  if (trimmed === "") return "Type a name for the tab.";
+  if (letters(trimmed) > MAX_TAB_NAME) return `A tab name can be at most ${MAX_TAB_NAME} characters.`;
+  if (FORBIDDEN_TAB_CHARS.test(trimmed)) return "A tab name can't contain any of these characters: [ ] : * ? / \\";
+  if (trimmed.startsWith("__")) return "A tab name can't start with two underscores (__).";
+  if (trimmed.startsWith("'") || trimmed.endsWith("'")) return "A tab name can't start or end with an apostrophe (').";
+  const other = tabs.find(t => t.key !== selfKey && sameName(t.name, trimmed));
+  if (other !== undefined) return `Another tab is already called “${other.name}”. Choose a different name.`;
+  return null;
+}
+
+/** `base` when no tab has it, else `base (2)`, `base (3)`, …, with `base` shortened so the result fits 31 letters. */
+export function uniqueTabName(base: string, tabs: readonly { name: string }[]): string {
+  const taken = (name: string) => tabs.some(t => sameName(t.name, name));
+  const fit = (text: string, room: number) => [...text.normalize("NFC")].slice(0, room).join("");
+  const trimmed = fit(base.trim(), MAX_TAB_NAME);
+  if (!taken(trimmed)) return trimmed;
+  for (let n = 2; ; n++) {
+    const suffix = ` (${n})`;
+    const name = `${fit(trimmed, MAX_TAB_NAME - suffix.length).trimEnd()}${suffix}`;
+    if (!taken(name)) return name;
+  }
+}
+
+/**
+ * A name the user did not type (a table's or dataset's name) made into a valid tab name: forbidden characters become
+ * spaces, leading underscores go, an empty result is "Data", and `uniqueTabName` makes it free and short enough.
+ */
+export function defaultTabName(base: string, tabs: readonly { name: string }[]): string {
+  const cleaned = base.replace(new RegExp(FORBIDDEN_TAB_CHARS.source, "g"), " ").replace(/\s+/g, " ").trim().replace(/^[_'\s]+/, "").replace(/[\s']+$/, "").trim();
+  return uniqueTabName(cleaned === "" ? "Data" : cleaned, tabs);
+}
+
+/** A key no tab of the document uses, `[a-z0-9]{1,16}`. */
+export function newTabKey(doc: WorkbookDoc): string {
+  const used = new Set((doc.tabs ?? []).map(t => t.key));
+  for (let n = (doc.tabs?.length ?? 0) + 1; ; n++) {
+    const key = `t${n}`;
+    if (!used.has(key)) return key;
+  }
+}
+
+/** An empty sheet tab named after the first free `SheetN`. */
+/** A new sheet tab as the client sends it: no `source`, no `content` (the server gives it the empty-content hash on save, spec §5). */
+export function newSheetTab(doc: WorkbookDoc): SheetTab {
+  const tabs = doc.tabs ?? [];
+  let n = 1;
+  while (tabs.some(t => sameName(t.name, `Sheet${n}`))) n++;
+  return { key: newTabKey(doc), name: `Sheet${n}`, kind: "sheet" };
+}
+
+/** `tab` appended to the document and made the active tab. */
+export function addTab(doc: WorkbookDoc, tab: SheetTab): WorkbookDoc {
+  return { ...doc, tabs: [...(doc.tabs ?? []), tab], active_tab: tab.key };
+}
+
+/**
+ * A copy of the tab right after it, under a unique name and a new key, made active. A sheet tab's copy keeps the source
+ * tab's `content` ref: the server keeps it when that content is stored for this workbook (B6), so the two share content
+ * until one is edited. `content` overrides the copied ref (the client's own may be stale after cell ops). No existing tab's `content` is touched.
+ */
+export function duplicateTab(doc: WorkbookDoc, key: string, content?: string | null): WorkbookDoc {
+  const tabs = doc.tabs ?? [];
+  const at = tabs.findIndex(t => t.key === key);
+  if (at < 0) return doc;
+  const copy: SheetTab = { ...structuredClone(tabs[at]!), key: newTabKey(doc), name: uniqueTabName(tabs[at]!.name, tabs) };
+  // The copy takes `content` (the source tab's latest ref, read after its cell ops) when given; the source tab is not touched.
+  if (content !== undefined && content !== null) copy.content = content;
+  return { ...doc, tabs: [...tabs.slice(0, at + 1), copy, ...tabs.slice(at + 1)], active_tab: copy.key };
+}
+
+/** The tab moved to position `toIndex` (clamped); the same document when nothing moves. */
+export function moveTab(doc: WorkbookDoc, key: string, toIndex: number): WorkbookDoc {
+  const tabs = [...(doc.tabs ?? [])];
+  const from = tabs.findIndex(t => t.key === key);
+  const to = Math.max(0, Math.min(tabs.length - 1, Math.floor(toIndex)));
+  if (from < 0 || from === to) return doc;
+  const [moved] = tabs.splice(from, 1);
+  tabs.splice(to, 0, moved!);
+  return { ...doc, tabs };
+}
+
+// ---- Pivot and chart tabs (S3 §5, §9) ----
+
+/** The tab a viz reads: a data tab, a pivot tab, or the sheet tab of a range. */
+function vizSourceKey(tab: SheetTab): string | null {
+  const source = tab.viz?.source;
+  if (source === undefined) return null;
+  if ("tab" in source) return source.tab;
+  if ("pivot" in source) return source.pivot;
+  return source.range.tab;
+}
+
+/** Every pivot and chart that reads the tab `key`, directly or through a pivot, in tab order (deleting the tab deletes them). */
+export function dependentsOf(doc: WorkbookDoc, key: string): SheetTab[] {
+  const tabs = doc.tabs ?? [];
+  const gone = new Set([key]);
+  // A chart on a pivot reads the pivot's tab, which may come later in the strip than the chart: repeat until no more join.
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const tab of tabs) {
+      const source = vizSourceKey(tab);
+      if (!gone.has(tab.key) && source !== null && gone.has(source)) {
+        gone.add(tab.key);
+        grew = true;
+      }
+    }
+  }
+  gone.delete(key);
+  return tabs.filter(t => gone.has(t.key));
+}
+
+/**
+ * The tab and its dependents removed in one document change (one undo step); the active tab moves to the nearest
+ * survivor when it went. The same document when the tab is unknown or the change would leave no tab.
+ */
+export function removeTabWithDependents(doc: WorkbookDoc, key: string): WorkbookDoc {
+  const tabs = doc.tabs ?? [];
+  const at = tabs.findIndex(t => t.key === key);
+  if (at < 0) return doc;
+  const gone = new Set([key, ...dependentsOf(doc, key).map(t => t.key)]);
+  const rest = tabs.filter(t => !gone.has(t.key));
+  if (rest.length === 0) return doc;
+  const keepActive = doc.active_tab !== undefined && !gone.has(doc.active_tab);
+  const nearest = tabs.slice(at).find(t => !gone.has(t.key)) ?? rest.at(-1)!;
+  return { ...doc, tabs: rest, active_tab: keepActive ? doc.active_tab : nearest.key };
+}
+
+/** The data tab a drill-through returned (the server leaves its key to us), appended under a free key and name and made active. */
+export function addDrillTab(doc: WorkbookDoc, tab: SheetTab): WorkbookDoc {
+  const tabs = doc.tabs ?? [];
+  return addTab(doc, { ...tab, key: newTabKey(doc), name: uniqueTabName(tab.name, tabs), kind: "data" });
 }

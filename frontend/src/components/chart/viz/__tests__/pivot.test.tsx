@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { pivotDescriptor, type PivotConfig } from "../pivot";
 import { EMPTY_SPEC } from "@/api/charts";
@@ -105,5 +106,94 @@ describe("the pivot's totals switches, as the panel spells them", () => {
     renderTotals({ showRowTotals: false, showColTotals: false });
     expect(screen.getByLabelText("Show row totals")).toHaveAttribute("data-state", "unchecked");
     expect(screen.getByLabelText("Show column totals")).toHaveAttribute("data-state", "unchecked");
+  });
+});
+
+describe("show values as (R5 S3 F2)", () => {
+  it("persists the mode map as pivot.showValuesAs and reads it back", () => {
+    const cfg: PivotConfig = { rows: ["region"], cols: ["seg"], metrics: ["sum:revenue"], showValuesAs: { "sum:revenue": "pct_total" } };
+    const s = d.toSettings(cfg);
+    expect(s["pivot.showValuesAs"]).toEqual({ "sum:revenue": "pct_total" });
+    expect(d.fromParams({ version: 2, spec: EMPTY_SPEC, settings: s })).toEqual(cfg);
+  });
+
+  it("leaves a v1 params object without a mode, so it renders raw values as before", () => {
+    const cfg = d.fromParams({ spec: EMPTY_SPEC, rows: ["region"], cols: [], metrics: ["m"] });
+    expect(cfg.showValuesAs).toBeUndefined();
+  });
+
+  it("keeps the mode out of the spec so switching it never re-queries", () => {
+    const a = d.buildSpec({ rows: ["region"], cols: ["seg"], metrics: ["m"] }, SHARED);
+    const b = d.buildSpec({ rows: ["region"], cols: ["seg"], metrics: ["m"], showValuesAs: { m: "pct_row" } }, SHARED);
+    expect(b).toEqual(a);
+  });
+
+  const control = () => d.controls.find((c) => c.id === "showValuesAs")!;
+  const renderControl = (config: Partial<PivotConfig>, onChange = vi.fn()) => {
+    render(createElement(control().render, {
+      config: { rows: ["region"], cols: [], metrics: [], ...config },
+      onChange,
+      columns: [], metrics: [{ metric_name: "sum:revenue", verbose_name: "Revenue" }, { metric_name: "count:*" }],
+      resultColumns: [], rows: [], temporalUnits: {}, unitRow: () => null,
+    } as unknown as VizControlProps<PivotConfig>));
+    return onChange;
+  };
+
+  it("offers one picker per value field, named after it, defaulting to Value", () => {
+    renderControl({ metrics: ["sum:revenue", "count:*"] });
+    expect(screen.getByRole("combobox", { name: "Show Revenue as" })).toHaveTextContent("Value");
+    expect(screen.getByRole("combobox", { name: "Show count:* as" })).toHaveTextContent("Value");
+  });
+
+  it("renders nothing until there is a value field", () => {
+    renderControl({ metrics: [] });
+    expect(screen.queryByText("Show values as")).not.toBeInTheDocument();
+  });
+
+  it("offers the four modes and writes the picked one for that field only", async () => {
+    const onChange = renderControl({ metrics: ["sum:revenue", "count:*"], showValuesAs: { "count:*": "pct_col" } });
+    expect(screen.getByRole("combobox", { name: "Show count:* as" })).toHaveTextContent("% of column total");
+    await userEvent.click(screen.getByRole("combobox", { name: "Show Revenue as" }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(
+      ["Value", "% of grand total", "% of row total", "% of column total"],
+    );
+    await userEvent.click(screen.getByRole("option", { name: "% of row total" }));
+    expect(onChange).toHaveBeenLastCalledWith({ showValuesAs: { "count:*": "pct_col", "sum:revenue": "pct_row" } });
+  });
+
+  // QA S4 on F2: a share of an average, minimum or maximum adds up to nothing, so those fields offer Value only.
+  const renderWith = (metrics: object[], config: Partial<PivotConfig>) => {
+    render(createElement(control().render, {
+      config: { rows: ["region"], cols: [], metrics: [], ...config },
+      onChange: vi.fn(), columns: [], metrics, resultColumns: [], rows: [], temporalUnits: {}, unitRow: () => null,
+    } as unknown as VizControlProps<PivotConfig>));
+  };
+
+  it.each([
+    ["avg:price", ""], ["min:price", ""], ["max:price", ""], ["avg_price", "AVG(price)"], ["top", " max (price) "],
+  ])("offers only Value for %s, saying why", async (name, expression) => {
+    renderWith([{ metric_name: name, expression }], { metrics: [name] });
+    await userEvent.click(screen.getByRole("combobox", { name: `Show ${name} as` }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Value"]);
+    expect(screen.getByText("Percents are not offered for an average, minimum or maximum.")).toBeInTheDocument();
+  });
+
+  it("still offers percents for sum, count and count distinct", async () => {
+    renderWith([{ metric_name: "count_distinct:user", expression: "" }, { metric_name: "rev", expression: "SUM(amount)" }], { metrics: ["count_distinct:user", "rev"] });
+    await userEvent.click(screen.getByRole("combobox", { name: "Show count_distinct:user as" }));
+    expect(screen.getAllByRole("option")).toHaveLength(4);
+    expect(screen.queryByText(/Percents are not offered/)).toBeNull();
+  });
+
+  it("marks a percent already saved on an average instead of hiding it", () => {
+    renderWith([{ metric_name: "avg:price", expression: "" }], { metrics: ["avg:price"], showValuesAs: { "avg:price": "pct_total" } });
+    expect(screen.getByRole("combobox", { name: "Show avg:price as" })).toHaveTextContent("% of grand total (not meaningful here)");
+  });
+
+  it("drops the key when a field goes back to Value", async () => {
+    const onChange = renderControl({ metrics: ["sum:revenue"], showValuesAs: { "sum:revenue": "pct_total" } });
+    await userEvent.click(screen.getByRole("combobox", { name: "Show Revenue as" }));
+    await userEvent.click(screen.getByRole("option", { name: "Value" }));
+    expect(onChange).toHaveBeenLastCalledWith({ showValuesAs: {} });
   });
 });

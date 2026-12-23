@@ -5,7 +5,7 @@ import { toGridCell } from "../cellMapping";
 
 const column = (over: Partial<ViewColumn> = {}): ViewColumn => ({
   id: "paid", title: "paid", label: null, hidden: false, width: 100, widthStored: false,
-  format: undefined, type: "b", masked: false, index: 2, ...over,
+  format: undefined, type: "b", masked: false, calc: false, formula: null, error: null, index: 2, ...over,
 });
 
 describe("toGridCell: booleans", () => {

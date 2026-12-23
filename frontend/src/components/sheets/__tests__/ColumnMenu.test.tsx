@@ -14,7 +14,7 @@ const column: ViewColumn = {
   widthStored: false,
   format: undefined,
   type: "n",
-  masked: false,
+  masked: false, calc: false, formula: null, error: null,
   index: 0,
 };
 

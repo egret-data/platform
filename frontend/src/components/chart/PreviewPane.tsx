@@ -7,6 +7,7 @@ import { ChartRenderer } from "./ChartRenderer";
 import { ChartErrorBoundary } from "./ChartErrorBoundary";
 import { ChartTable } from "./ChartTable";
 import { PivotTable, type PivotColumnWidths } from "./pivot/PivotTable";
+import type { ShowValuesAs } from "./pivot/engine";
 import { ChartEmptyState, ChartLoadingState, ChartErrorState } from "./ChartPreviewStates";
 
 interface ResultColumn { name: string; type: string }
@@ -21,6 +22,7 @@ interface PivotProps {
   collapsed: Set<string>;
   sortDims: Record<string, "asc" | "desc">;
   dimTotals?: Record<string, boolean>;
+  showValuesAs?: Record<string, ShowValuesAs>;
   columnWidths?: PivotColumnWidths;
   temporalUnits?: Record<string, string>;
   onToggleCollapse: (path: string) => void;
@@ -92,6 +94,7 @@ export function PreviewPane({
               showRowTotals: pivot.showRowTotals, showColTotals: pivot.showColTotals,
               condense: pivot.condense, collapsed: pivot.collapsed, sortDims: pivot.sortDims,
               dimTotals: pivot.dimTotals,
+              showValuesAs: pivot.showValuesAs,
             }}
             columnSettings={columnSettings}
             conditionalFormatting={conditionalFormatting}

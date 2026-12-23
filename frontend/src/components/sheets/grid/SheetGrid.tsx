@@ -8,13 +8,14 @@ import {
   type Item,
   type Rectangle,
 } from "@glide-grid";
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
 import type { FilterSpec, SortSpec } from "@/api/generated/model";
 import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
 import { cellDisplayText, toGridCell } from "./cellMapping";
 import {
   copyPayload,
+  planRange,
   CopyPayloadTooLarge,
   loadCopyGrid,
   peekCopyGrid,
@@ -22,10 +23,12 @@ import {
   COPY_MAX_CELLS,
   type CopyOutcome,
 } from "./clipboard/copySelection";
+import { errorTipText } from "./errorTip";
 import { drawMaskMark, MASK_MARK_WIDTH, MaskedColumnsA11y, MaskedHeaderTip } from "./maskedHeader";
 import { ROW_GUTTER_WIDTH, rowGutterOptions } from "./RowGutter";
 import type { CellSource } from "./source/CellSource";
 import { drawTypeIcon, TYPE_ICON_WIDTH } from "./typeIcons";
+import type { EgretOrigin } from "./clipboard/egretAttrs";
 import { readSheetTokens } from "./theme/cssTokens";
 import {
   columnLetter,
@@ -73,6 +76,8 @@ export interface SheetGridProps {
   handleRef?: Ref<SheetGridHandle>;
   /** What a Ctrl+C on the grid did: copied, refused over `copy_max_cells`, or failed. */
   onCopy?: (outcome: CopyOutcome) => void;
+  /** Where a copy comes from (S2 F5): the HTML carries it so a sheet tab's paste knows it came from a data tab. */
+  copyOrigin?: Omit<EgretOrigin, "range" | "inputs">;
 }
 
 export interface SheetGridHandle {
@@ -127,6 +132,7 @@ export function SheetGrid({
   jump,
   handleRef,
   onCopy,
+  copyOrigin,
 }: SheetGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   useImperativeHandle(handleRef, () => ({ focus: () => gridRef.current?.focus() }), []);
@@ -143,6 +149,8 @@ export function SheetGrid({
   const draggingRef = useRef(false);
   // The header the pointer rests on, for the masked tooltip (the canvas draws the mark, the DOM explains it).
   const [hoverHeader, setHoverHeader] = useState<{ id: string; x: number; y: number } | null>(null);
+  // The error cell the pointer rests on: the server's sentence and the row, as a DOM tooltip (the canvas has none).
+  const [hoverError, setHoverError] = useState<{ text: string; x: number; y: number } | null>(null);
 
   // The selection Ctrl+C copies: the controlled one, or the grid's own when the screen does not hold it.
   const [ownSelection, setOwnSelection] = useState<GridSelection | undefined>(undefined);
@@ -180,11 +188,12 @@ export function SheetGrid({
         onCopy?.({ kind: "too_large", cells: plan.cells, max: COPY_MAX_CELLS });
         return;
       }
+      const origin = copyOrigin === undefined ? undefined : { ...copyOrigin, range: planRange(plan) };
       const cached = peekCopyGrid(plan, source, columns);
       if (cached !== null && event.clipboardData != null) {
         let payload: { text: string; html: string };
         try {
-          payload = copyPayload(cached);
+          payload = copyPayload(cached, undefined, undefined, origin);
         } catch (error) {
           onCopy?.(copyRefusal(error));
           return;
@@ -201,7 +210,7 @@ export function SheetGrid({
       const live = () => copyAbortRef.current === controller && !controller.signal.aborted;
       onCopy?.({ kind: "copying", cells: plan.cells });
       const payloadP = (cached !== null ? Promise.resolve(cached) : loadCopyGrid(plan, source, columns, controller.signal)).then(grid =>
-        copyPayload(grid),
+        copyPayload(grid, undefined, undefined, origin),
       );
       payloadP.catch(() => {});
       let writeP: Promise<void> | null = null;
@@ -245,7 +254,7 @@ export function SheetGrid({
     };
     window.addEventListener("copy", handler);
     return () => window.removeEventListener("copy", handler);
-  }, [columns, copySource, onCopy, source]);
+  }, [columns, copyOrigin, copySource, onCopy, source]);
   // A copy still loading stops when the session changes or the grid goes away.
   useEffect(
     () => () => {
@@ -361,6 +370,24 @@ export function SheetGrid({
   const shown = useMemo(
     () => columns.map(c => (c.widthStored ? c : { ...c, width: fitted[c.id] ?? c.width })),
     [columns, fitted],
+  );
+
+  // The active cell's error sentence, said in the DOM as well as on hover: the keyboard reaches it (aria-describedby on the frame).
+  const errorLineId = useId();
+  const [, bumpErrorLine] = useState(0);
+  const activeCell = copySource?.current?.cell;
+  const activeError = (() => {
+    if (activeCell === undefined) return null;
+    const view = shown[activeCell[0]];
+    return view === undefined ? null : errorTipText(source.peek(activeCell[1], view.index), activeCell[1], undefined);
+  })();
+  const activeRowForError = activeCell?.[1];
+  useEffect(
+    () =>
+      source.subscribe(({ from, to }) => {
+        if (activeRowForError !== undefined && activeRowForError >= from && activeRowForError < to) bumpErrorLine(n => n + 1);
+      }),
+    [source, activeRowForError],
   );
 
   const fitOf = useCallback(
@@ -511,6 +538,7 @@ export function SheetGrid({
     <div
       ref={frameRef}
       data-name="sheet-grid"
+      aria-describedby={activeError === null ? undefined : errorLineId}
       className="relative h-full min-h-[240px] w-full overflow-hidden bg-background"
       // Chromium draws canvas text with the canvas element's inherited letter-spacing, and dark mode sets 0.025em on
       // <body>: cells came out ~5% wider than the widths fitted for them. The grid's text is unspaced in both modes.
@@ -552,6 +580,15 @@ export function SheetGrid({
           onKeyDown={onKeyDown}
           onVisibleRegionChanged={onVisibleRegionChanged}
           onItemHovered={args => {
+            if (args.kind === "cell") {
+              const [col, row] = args.location;
+              const view = shown[col];
+              const text = view === undefined ? null : errorTipText(source.peek(row, view.index), row, undefined);
+              const frame = frameRef.current?.getBoundingClientRect();
+              setHoverError(text === null || frame === undefined ? null : { text, x: Math.max(0, args.bounds.x - frame.left), y: args.bounds.y - frame.top + args.bounds.height + 4 });
+            } else {
+              setHoverError(e => (e === null ? e : null));
+            }
             if (args.kind !== "header") {
               setHoverHeader(h => (h === null ? h : null));
               return;
@@ -599,6 +636,27 @@ export function SheetGrid({
         />
       )}
       <MaskedColumnsA11y columns={columns} />
+      {activeError !== null && (
+        <div
+          id={errorLineId}
+          role="status"
+          aria-label="Active cell error"
+          data-name="active-cell-error"
+          className="absolute bottom-1 left-1 z-10 max-w-[480px] rounded border bg-background px-2 py-0.5 text-xs text-destructive shadow"
+        >
+          {activeError}
+        </div>
+      )}
+      {hoverError !== null && (
+        <div
+          role="tooltip"
+          data-name="error-cell-tip"
+          className="pointer-events-none absolute z-20 max-w-[320px] rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md"
+          style={{ left: hoverError.x, top: hoverError.y }}
+        >
+          {hoverError.text}
+        </div>
+      )}
       {hoverHeader !== null && <MaskedHeaderTip column={columns.find(c => c.id === hoverHeader.id)} x={hoverHeader.x} y={hoverHeader.y} />}
       {frozen > 0 && (
         <div

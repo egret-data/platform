@@ -393,3 +393,169 @@ describe("pivotProblem — a result with no rollup markers", () => {
     expect(pivotProblem({ ...unmarked, rowDims: [] })).toBeDefined();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// Show values as (R5 S3 F2). 2×2 fixture with every rollup row, two metrics; only `revenue`
+// is re-expressed, `orders` stays raw.
+//              P    Q | Total
+//   EU        10   30 |  40
+//   US        20   40 |  60
+//   Grand     30   70 | 100
+// ---------------------------------------------------------------------------------------------
+describe("buildPivot showValuesAs", () => {
+  const base: PivotInput = {
+    columns: ["region", "seg", "revenue", "orders", "__grp_0", "__grp_1"],
+    rows: [
+      ["EU", "P", 10, 1, 0, 0], ["EU", "Q", 30, 2, 0, 0], ["EU", null, 40, 3, 0, 1],
+      ["US", "P", 20, 4, 0, 0], ["US", "Q", 40, 5, 0, 0], ["US", null, 60, 9, 0, 1],
+      [null, "P", 30, 5, 1, 0], [null, "Q", 70, 7, 1, 0], [null, null, 100, 12, 1, 1],
+    ],
+    rowDims: ["region"], colDims: ["seg"], metrics: ["revenue", "orders"],
+    showRowTotals: true, showColTotals: true, condense: true, collapsed: new Set<string>(),
+  };
+  // colLeaves: P.revenue, P.orders, Q.revenue, Q.orders, Total.revenue, Total.orders
+  const rev = (vals: unknown[]) => [vals[0], vals[2], vals[4]];
+  const ord = (vals: unknown[]) => [vals[1], vals[3], vals[5]];
+  const close = (got: unknown[], want: (number | string | null)[]) => {
+    expect(got).toHaveLength(want.length);
+    want.forEach((w, i) => {
+      if (typeof w === "number") expect(got[i] as number).toBeCloseTo(w, 10);
+      else expect(got[i]).toBe(w);
+    });
+  };
+  const byKind = (p: ReturnType<typeof buildPivot>) => p.bodyRows.map((b) => b.values);
+
+  it("leaves values raw by default and for an explicit `value` mode (regression)", () => {
+    const plain = buildPivot(base);
+    expect(byKind(plain)[0]).toEqual([10, 1, 30, 2, 40, 3]);
+    expect(buildPivot({ ...base, showValuesAs: { revenue: "value" } })).toEqual(plain);
+    expect(plain.colLeaves.every((c) => c.showAs === undefined)).toBe(true);
+  });
+
+  it("pct_total divides every cell by the grand total; the grand cell is 100%", () => {
+    const rows = byKind(buildPivot({ ...base, showValuesAs: { revenue: "pct_total" } }));
+    close(rev(rows[0]), [0.1, 0.3, 0.4]);
+    close(rev(rows[1]), [0.2, 0.4, 0.6]);
+    close(rev(rows[2]), [0.3, 0.7, 1]);
+    expect(ord(rows[0])).toEqual([1, 2, 3]); // the other value field is untouched
+  });
+
+  it("pct_row divides by the row's own total, not the grand total", () => {
+    const rows = byKind(buildPivot({ ...base, showValuesAs: { revenue: "pct_row" } }));
+    close(rev(rows[0]), [0.25, 0.75, 1]);
+    close(rev(rows[1]), [1 / 3, 2 / 3, 1]);
+    close(rev(rows[2]), [0.3, 0.7, 1]);
+  });
+
+  it("pct_col divides by the column's total; the grand row is 100%", () => {
+    const rows = byKind(buildPivot({ ...base, showValuesAs: { revenue: "pct_col" } }));
+    close(rev(rows[0]), [1 / 3, 3 / 7, 0.4]);
+    close(rev(rows[1]), [2 / 3, 4 / 7, 0.6]);
+    close(rev(rows[2]), [1, 1, 1]);
+  });
+
+  it("marks re-expressed column leaves so the renderer formats them as percents", () => {
+    const p = buildPivot({ ...base, showValuesAs: { revenue: "pct_col", orders: "value" } });
+    expect(p.colLeaves.map((c) => c.showAs)).toEqual(["pct_col", undefined, "pct_col", undefined, "pct_col", undefined]);
+  });
+
+  it("each value field can carry its own mode", () => {
+    const rows = byKind(buildPivot({ ...base, showValuesAs: { revenue: "pct_row", orders: "pct_total" } }));
+    close(rev(rows[0]), [0.25, 0.75, 1]);
+    close(ord(rows[0]), [1 / 12, 2 / 12, 3 / 12]);
+  });
+
+  it("a zero grand total shows — rather than NaN or Infinity", () => {
+    const zero = { ...base, rows: base.rows.map((r) => (r[4] === 1 && r[5] === 1 ? [null, null, 0, 12, 1, 1] : r)) };
+    const rows = byKind(buildPivot({ ...zero, showValuesAs: { revenue: "pct_total" } }));
+    for (const r of rows) expect(rev(r)).toEqual(["—", "—", "—"]);
+  });
+
+  it("a NULL denominator shows —; a NULL numerator stays blank", () => {
+    const holes = {
+      ...base,
+      rows: base.rows.map((r) => {
+        if (r[0] === "EU" && r[1] === null) return ["EU", null, null, 3, 0, 1]; // EU row total NULL
+        if (r[0] === "US" && r[1] === "P") return ["US", "P", null, 4, 0, 0]; // a NULL cell
+        return r;
+      }),
+    };
+    const rows = byKind(buildPivot({ ...holes, showValuesAs: { revenue: "pct_row" } }));
+    expect(rev(rows[0])).toEqual(["—", "—", null]); // the Total cell IS the NULL row total
+    close(rev(rows[1]), [null, 40 / 60, 1]);
+  });
+
+  it("a NULL numerator is blank even when the denominator is zero", () => {
+    const rows = byKind(buildPivot({
+      ...base,
+      rows: [["EU", "P", null, 1, 0, 0], ["EU", null, 0, 1, 0, 1], [null, "P", 0, 1, 1, 0], [null, null, 0, 1, 1, 1]],
+      showValuesAs: { revenue: "pct_row" },
+    }));
+    expect(rows[0][0]).toBeNull();
+  });
+
+  // Two row dims, condense off so every subtotal band shows. Q sums to zero across a negative.
+  //                   P    Q | Total
+  //   EU  A          10   30 |  40
+  //       B          20  -30 | -10
+  //   Totals for EU  30    0 |  30
+  //   US  C          40    0 |  40
+  //   Totals for US  40    0 |  40
+  //   Grand          70    0 |  70
+  const nested: PivotInput = {
+    columns: ["region", "city", "seg", "revenue", "__grp_0", "__grp_1", "__grp_2"],
+    rows: [
+      ["EU", "A", "P", 10, 0, 0, 0], ["EU", "A", "Q", 30, 0, 0, 0], ["EU", "A", null, 40, 0, 0, 1],
+      ["EU", "B", "P", 20, 0, 0, 0], ["EU", "B", "Q", -30, 0, 0, 0], ["EU", "B", null, -10, 0, 0, 1],
+      ["EU", null, "P", 30, 0, 1, 0], ["EU", null, "Q", 0, 0, 1, 0], ["EU", null, null, 30, 0, 1, 1],
+      ["US", "C", "P", 40, 0, 0, 0], ["US", "C", "Q", 0, 0, 0, 0], ["US", "C", null, 40, 0, 0, 1],
+      ["US", null, "P", 40, 0, 1, 0], ["US", null, "Q", 0, 0, 1, 0], ["US", null, null, 40, 0, 1, 1],
+      [null, null, "P", 70, 1, 1, 0], [null, null, "Q", 0, 1, 1, 0], [null, null, null, 70, 1, 1, 1],
+    ],
+    rowDims: ["region", "city"], colDims: ["seg"], metrics: ["revenue"],
+    showRowTotals: true, showColTotals: true, condense: false, collapsed: new Set<string>(),
+  };
+  const kinds = (p: ReturnType<typeof buildPivot>) => p.bodyRows.map((b) => `${b.kind}:${JSON.stringify(b.rowPath)}`);
+
+  it("a subtotal row under pct_col divides by the column total, not by itself", () => {
+    const p = buildPivot({ ...nested, showValuesAs: { revenue: "pct_col" } });
+    expect(kinds(p)).toEqual([
+      'leaf:["EU","A"]', 'leaf:["EU","B"]', 'subtotal:["EU"]', 'leaf:["US","C"]', 'subtotal:["US"]', "grand:[]",
+    ]);
+    const v = p.bodyRows.map((b) => b.values);
+    close(v[2], [30 / 70, "—", 30 / 70]);          // Totals for EU
+    close(v[1], [20 / 70, "—", -10 / 70]);         // negative cell; Q column total is 0
+    close(v[5], [1, "—", 1]);                      // grand row
+  });
+
+  it("a subtotal row under pct_row divides by its own row total; negatives keep their sign", () => {
+    const v = buildPivot({ ...nested, showValuesAs: { revenue: "pct_row" } }).bodyRows.map((b) => b.values);
+    close(v[1], [-2, 3, 1]);                       // B: 20/-10, -30/-10, -10/-10
+    close(v[2], [1, 0, 1]);                        // Totals for EU: 30/30, 0/30
+  });
+
+  it("pct_total keeps negatives and a zero cell over a non-zero total is 0%", () => {
+    const v = buildPivot({ ...nested, showValuesAs: { revenue: "pct_total" } }).bodyRows.map((b) => b.values);
+    close(v[1], [20 / 70, -30 / 70, -10 / 70]);
+    close(v[3], [40 / 70, 0, 40 / 70]);
+  });
+
+  it("without column dimensions pct_row is 100% and pct_col is the share of the grand total", () => {
+    const flat: PivotInput = {
+      columns: ["region", "revenue", "__grp_0"],
+      rows: [["EU", 10, 0], ["US", 30, 0], [null, 40, 1]],
+      rowDims: ["region"], colDims: [], metrics: ["revenue"],
+      showRowTotals: true, showColTotals: true, condense: true, collapsed: new Set(),
+    };
+    const row = buildPivot({ ...flat, showValuesAs: { revenue: "pct_row" } }).bodyRows.map((b) => b.values[0]);
+    expect(row).toEqual([1, 1, 1]);
+    const col = buildPivot({ ...flat, showValuesAs: { revenue: "pct_col" } }).bodyRows.map((b) => b.values[0]);
+    close(col, [0.25, 0.75, 1]);
+  });
+
+  it("reads numeric strings (DECIMAL arrives as text) as numbers", () => {
+    const str = { ...base, rows: base.rows.map((r) => [r[0], r[1], r[2] == null ? null : String(r[2]), r[3], r[4], r[5]]) };
+    const v = buildPivot({ ...str, showValuesAs: { revenue: "pct_total" } }).bodyRows.map((b) => b.values);
+    close(rev(v[0]), [0.1, 0.3, 0.4]);
+  });
+});

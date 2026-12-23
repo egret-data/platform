@@ -7,6 +7,14 @@ import { pivotCellDrill, type DrillContext } from "../drill";
 // `TableHeaderControls.tsx` for why it is shared rather than copied.
 import { ResizeHandle, SortButton, ariaSort } from "../TableHeaderControls";
 
+/** A "show values as" cell: a share as a percent, 1 decimal unless the column sets its own
+ * decimals. The column's prefix, suffix or currency belong to the raw value and do not apply;
+ * a string (the engine's `—` for a zero or NULL denominator) shows as it is. */
+function formatShare(v: unknown, fmt: ColumnFormat | undefined): string {
+  if (typeof v !== "number") return v == null ? "" : String(v);
+  return formatValue(v, "double", { number_style: "percent", decimals: fmt?.decimals ?? 1 });
+}
+
 export interface PivotColumnWidths {
   /** by row-dimension position */
   left?: Record<number, number>;
@@ -16,7 +24,7 @@ export interface PivotColumnWidths {
 
 export function PivotTable({
   input, columnSettings = {}, conditionalFormatting = [], metricTypes = {},
-  onToggleCollapse, onCycleSort, onCellDrill, columnWidths, onResizeColumn, temporalUnits = {},
+  onToggleCollapse, onCycleSort, onCellDrill, onCellOpen, columnWidths, onResizeColumn, temporalUnits = {},
   columnTypes = {},
 }: {
   input: PivotInput;
@@ -26,6 +34,8 @@ export function PivotTable({
   onToggleCollapse?: (serializedPath: string) => void;
   onCycleSort?: (dimName: string) => void;
   onCellDrill?: (ctx: DrillContext, x: number, y: number) => void;
+  /** Double-click on any value cell, totals included, with the dimension values it sits under (Sheets drill-through). */
+  onCellOpen?: (rowPath: (string | null)[], colPath: (string | null)[]) => void;
   columnWidths?: PivotColumnWidths;
   /** Omitted in read-only surfaces (a dashboard card), which disables the handles. */
   onResizeColumn?: (kind: "left" | "value", index: number, width: number) => void;
@@ -63,7 +73,8 @@ export function PivotTable({
     if (t) metricTitles[m] = t;
   }
   const p = buildPivot({ ...input, metricTitles });
-  const condRows = p.bodyRows.filter((br) => br.kind === "leaf").map((br) => br.values);
+  // Conditional formatting reads the raw values, never the shown percent: a rule says `> 1000` about revenue.
+  const condRows = p.bodyRows.filter((br) => br.kind === "leaf").map((br) => br.raw ?? br.values);
   const condColIndex: Record<string, number> = {};
   p.colLeaves.forEach((cl, i) => { if (!(cl.metric in condColIndex)) condColIndex[cl.metric] = i; });
   const cond = buildConditional(condRows, condColIndex, conditionalFormatting, { isPivot: true });
@@ -205,8 +216,10 @@ export function PivotTable({
                 ))}
                 {br.values.map((v, vi) => {
                   const cl = p.colLeaves[vi];
-                  const text = formatValue(v, metricTypes[cl.metric] ?? "double", columnSettings[cl.metric]);
-                  const bg = cond.bg(v, cl.metric);
+                  const text = cl.showAs
+                    ? formatShare(v, columnSettings[cl.metric])
+                    : formatValue(v, metricTypes[cl.metric] ?? "double", columnSettings[cl.metric]);
+                  const bg = cond.bg(br.raw ? br.raw[vi] : v, cl.metric);
                   return (
                     <td
                       key={vi}
@@ -220,6 +233,7 @@ export function PivotTable({
                             e.clientX, e.clientY,
                           )
                         : undefined}
+                      onDoubleClick={onCellOpen ? () => onCellOpen(br.rowPath, cl.colPath) : undefined}
                     >
                       {text}
                     </td>

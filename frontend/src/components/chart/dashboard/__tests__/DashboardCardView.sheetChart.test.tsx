@@ -1,0 +1,155 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ApiError } from "@/api/client";
+import type { DashboardCard } from "@/api/dashboards";
+import type { ChartRunResponse } from "@/api/generated/model";
+import { DashboardCardView } from "../DashboardCardView";
+
+const cardRun = vi.fn<(...a: unknown[]) => Promise<{ data: unknown; status: number }>>();
+vi.mock("@/api/generated/dashboards/dashboards", () => ({
+  dashboardsDbCardRun: (...a: unknown[]) => cardRun(...a),
+}));
+// The Explore chart paths must never run for a sheet tile; they throw if they do.
+const savedChartData = vi.fn(() => { throw new Error("useDashboardCardData called for a sheet tile"); });
+vi.mock("@/api/useSavedChartData", () => ({ useDashboardCardData: () => savedChartData() }));
+vi.mock("@/api/useChartData", () => ({ useChartData: () => { throw new Error("useChartData called for a sheet tile"); } }));
+const renderer = vi.fn();
+vi.mock("@/components/chart/ChartRenderer", () => ({
+  ChartRenderer: (p: { vizType: string; params: unknown; columns: unknown; rows: unknown }) => {
+    renderer(p);
+    return <div data-testid="chart" data-viz={p.vizType} />;
+  },
+}));
+
+const sheetCard = (over: Partial<DashboardCard> = {}): DashboardCard => ({
+  id: "k9", chart_id: null, card_type: "sheet_chart", grid_col: 0, grid_row: 0, size_x: 6, size_y: 4,
+  options: { workbook_id: "wb1", tab_key: "t4" }, tab_id: null, ...over,
+});
+const info = {
+  workbook_id: "wb1", workbook_name: "Sales plan", tab_name: "Revenue chart", viz_type: "bar",
+  params: { version: 2, spec: { dimensions: ["region"], metrics: ["sum:amount"] }, settings: {} },
+};
+const ok = (over: Partial<Record<keyof ChartRunResponse, unknown>> = {}) => ({
+  status: 200,
+  data: { columns: [{ name: "region", type: "varchar" }, { name: "sum:amount", type: "double" }], rows: [["EU", 5], ["US", 7]], sheet_chart: info, ...over },
+});
+
+function renderTile(card: DashboardCard = sheetCard(), extra: Record<string, unknown> = {}) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter>
+        <DashboardCardView ws="eng" dashboardId="d1" card={card} chart={undefined} {...extra} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe("sheet chart tile", () => {
+  beforeEach(() => { cardRun.mockReset(); renderer.mockClear(); savedChartData.mockClear(); });
+
+  it("shows a loading line while the card data runs", async () => {
+    cardRun.mockReturnValue(new Promise(() => {}));
+    renderTile();
+    expect(await screen.findByText("Loading…")).toBeInTheDocument();
+    expect(screen.queryByTestId("chart")).toBeNull();
+  });
+
+  it("draws ChartRenderer from sheet_chart viz_type and params with the run rows, not from a Chart object", async () => {
+    cardRun.mockResolvedValue(ok());
+    renderTile();
+    const chart = await screen.findByTestId("chart");
+    expect(chart.dataset.viz).toBe("bar");
+    const props = renderer.mock.calls.at(-1)![0] as { params: unknown; rows: unknown; columns: unknown };
+    expect(props.params).toEqual(info.params);
+    expect(props.rows).toEqual([["EU", 5], ["US", 7]]);
+    expect(props.columns).toEqual([{ name: "region", type: "varchar" }, { name: "sum:amount", type: "double" }]);
+    expect(savedChartData).not.toHaveBeenCalled();
+  });
+
+  it("titles the tile with the tab name and links the workbook name to Sheets", async () => {
+    cardRun.mockResolvedValue(ok());
+    renderTile();
+    expect(await screen.findByText("Revenue chart")).toBeInTheDocument();
+    expect(screen.getByText("Sales plan")).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Open in Sheets" });
+    expect(link).toHaveAttribute("href", "/explore/eng/sheets/wb1");
+  });
+
+  it("keeps an author's title override", async () => {
+    cardRun.mockResolvedValue(ok());
+    renderTile(sheetCard({ options: { workbook_id: "wb1", tab_key: "t4", title: "EU revenue" } }));
+    expect(await screen.findByText("EU revenue")).toBeInTheDocument();
+    expect(screen.queryByText("Revenue chart")).toBeNull();
+  });
+
+  it("sends no dashboard filters or temporal overrides, even when the dashboard has some (O6)", async () => {
+    cardRun.mockResolvedValue(ok());
+    renderTile(sheetCard(), { paramFilters: [{ col: "region", op: "eq", value: "EU" }], paramTemporal: { created_at: "month" } });
+    await screen.findByTestId("chart");
+    expect(cardRun).toHaveBeenCalledWith("eng", "d1", "k9", { filters: [], temporal_units: {} }, expect.anything());
+  });
+
+  it("says in its menu that it is not linked to dashboard filters", async () => {
+    cardRun.mockResolvedValue(ok());
+    renderTile();
+    await screen.findByTestId("chart");
+    await userEvent.click(screen.getByRole("button", { name: "Card menu" }));
+    expect(await screen.findByText("Not linked to dashboard filters")).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Open in Sheets" })).toBeInTheDocument();
+  });
+
+  it("410 sheet_chart_gone shows the server's sentence naming the workbook, and no chart", async () => {
+    cardRun.mockRejectedValue(new ApiError(410, "This chart was removed from the workbook Sales plan", "sheet_chart_gone"));
+    renderTile();
+    expect(await screen.findByText("This chart was removed from the workbook Sales plan")).toBeInTheDocument();
+    expect(screen.queryByTestId("chart")).toBeNull();
+    expect(screen.queryByText("Loading…")).toBeNull();
+  });
+
+  it("410 without a readable sentence still says the chart was removed", async () => {
+    cardRun.mockRejectedValue(new ApiError(410, "Gone", "sheet_chart_gone"));
+    renderTile();
+    expect(await screen.findByText("This chart was removed from its workbook.")).toBeInTheDocument();
+  });
+
+  it("403 source_forbidden shows the Ask-for-access panel naming the source", async () => {
+    cardRun.mockRejectedValue(new ApiError(403, "You do not have access to sales.orders. Ask for access", "source_forbidden", { object: "sales.orders" }));
+    renderTile();
+    expect(await screen.findByText("sales.orders")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Access requests" })).toHaveAttribute("href", "/explore/eng/settings/requests");
+    expect(screen.queryByTestId("chart")).toBeNull();
+  });
+
+  it("403 on the workbook shows the access panel, not a raw error", async () => {
+    cardRun.mockRejectedValue(new ApiError(403, "forbidden", "forbidden"));
+    renderTile();
+    expect(await screen.findByText(/You do not have access to the data behind this chart\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Access requests" })).toBeInTheDocument();
+    expect(screen.queryByText("forbidden")).toBeNull();
+  });
+
+  it("a 500 shows the plain server sentence, never the body", async () => {
+    cardRun.mockRejectedValue(new ApiError(500, "panicked at src/run.rs:12", "internal"));
+    renderTile();
+    expect(await screen.findByText(/Something went wrong on the server/)).toBeInTheDocument();
+    expect(screen.queryByText(/panicked/)).toBeNull();
+  });
+
+  it("a 200 without sheet_chart info says the chart cannot be drawn instead of a blank tile", async () => {
+    cardRun.mockResolvedValue(ok({ sheet_chart: null }));
+    renderTile();
+    expect(await screen.findByText("This chart could not be drawn. Try again.")).toBeInTheDocument();
+    expect(screen.queryByTestId("chart")).toBeNull();
+  });
+
+  it("an Explore chart card still uses the Explore path", () => {
+    savedChartData.mockImplementationOnce(() => ({ columns: [], rows: [], isLoading: true, error: null }) as never);
+    renderTile({ ...sheetCard(), card_type: "chart", chart_id: "c1", options: {} });
+    expect(savedChartData).toHaveBeenCalled();
+    expect(cardRun).not.toHaveBeenCalled();
+  });
+});
