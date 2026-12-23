@@ -509,6 +509,8 @@ pub(crate) fn etag(version: i64) -> HeaderValue {
     HeaderValue::from_str(&format!("\"{version}\"")).expect("digits and quotes are a valid header")
 }
 
+/// `If-Match`: a quoted (`"n"`) or bare (`n`) version of ASCII digits. Absent → 428; anything
+/// else (an unbalanced quote, a sign) → 400.
 pub(crate) fn if_match(headers: &HeaderMap) -> SheetsResult<i64> {
     let Some(raw) = headers.get("if-match") else {
         return Err(domain(SheetsHttpError::PreconditionRequired));
@@ -521,13 +523,20 @@ pub(crate) fn if_match(headers: &HeaderMap) -> SheetsResult<i64> {
     };
     let s = raw.to_str().map_err(|_| bad())?.trim();
     // A gzipping proxy (nginx) weakens our `"n"` to `W/"n"` and the browser echoes it back. The
-    // tag is the revision number, so the weak comparison is the same comparison.
-    let s = s.strip_prefix("W/").unwrap_or(s);
-    let s = s
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(s);
-    s.parse::<i64>().map_err(|_| bad())
+    // tag is the revision number, so the weak comparison is the same comparison. `"n"` needs
+    // exactly one quote on each side, a weak tag must be quoted, and only ASCII digits count:
+    // `i64::parse` alone would take `+7` and `-7`.
+    fn quoted(t: &str) -> Option<&str> {
+        t.strip_prefix('"')?.strip_suffix('"')
+    }
+    let digits = match s.strip_prefix("W/") {
+        Some(weak) => quoted(weak),
+        None => quoted(s).or(Some(s)),
+    };
+    digits
+        .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|d| d.parse::<i64>().ok())
+        .ok_or_else(bad)
 }
 
 pub(crate) fn read_json(body: Result<Json<Value>, JsonRejection>) -> SheetsResult<Value> {
@@ -2557,10 +2566,32 @@ mod if_match_tests {
     fn reads_a_strong_a_bare_and_a_weak_revision_tag() {
         assert_eq!(parse("\"7\"").ok(), Some(7));
         assert_eq!(parse("7").ok(), Some(7));
+        assert_eq!(parse(" \"12\" ").ok(), Some(12));
         assert_eq!(parse("W/\"7\"").ok(), Some(7));
         assert_eq!(parse(" W/\"7\" ").ok(), Some(7));
-        assert!(parse("W/\"x\"").is_err());
-        assert!(parse("W/").is_err());
-        assert!(parse("*").is_err());
+    }
+
+    #[test]
+    fn rejects_an_unbalanced_signed_or_bare_weak_tag() {
+        for bad in [
+            "\"7",
+            "7\"",
+            "\"\"",
+            "\"",
+            "+7",
+            "-7",
+            "\"+7\"",
+            "\"-7\"",
+            "\"\"7\"\"",
+            "",
+            "*",
+            "W/7",
+            "W/\"x\"",
+            "W/",
+            "W/\"7",
+            "W/\"+7\"",
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?} must be refused");
+        }
     }
 }
