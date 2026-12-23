@@ -45,6 +45,12 @@ export interface SheetsSettingsUpdate {
      */
   max_sheet_rows?: number;
   /**
+     * Result rows of one pivot or chart run (100–10,000). Omit to keep; `null` is refused.
+     * @minimum 100
+     * @maximum 10000
+     */
+  viz_max_rows?: number;
+  /**
      * `allow` or `block` (advisory: applies to pastes the client declares with
      * `from_data_tab`). Omit to keep; `null` is refused.
      */

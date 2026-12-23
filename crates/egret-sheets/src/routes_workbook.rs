@@ -1037,6 +1037,7 @@ fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
         max_cells: s.max_cells,
         max_calc_columns: s.max_calc_columns as u32,
         max_sheet_rows: s.max_sheet_rows,
+        viz_max_rows: s.viz_max_rows,
         paste_from_data: match s.paste_from_data {
             settings::PasteFromData::Allow => crate::dto::PasteFromDataMode::Allow,
             settings::PasteFromData::Block => crate::dto::PasteFromDataMode::Block,
@@ -2380,7 +2381,7 @@ async fn open_or_refresh(
     let wb = readable_workbook(st, ctx, id).await?;
     let tab = find_tab(&wb.doc, tab_key)?;
     match tab.kind {
-        TabKind::Sheet => crate::routes_cells::open_sheet(st, ctx, &wb, tab, action).await,
+        TabKind::Sheet => crate::routes_cells::open_sheet(st, ctx, &wb, tab, tab, action).await,
         TabKind::Data => open_data(st, ctx, &wb, tab, tab, action, max_calc_columns).await,
         TabKind::Pivot | TabKind::Chart => {
             open_viz(st, ctx, &wb, tab, action, max_calc_columns).await
@@ -2407,7 +2408,7 @@ async fn open_viz(
         || ValidationError::new("viz.source", "The data tab this chart uses was deleted.");
     let resolved = viz_source_tab(&wb.doc, &viz.source).ok_or_else(missing)?;
     let mut resp = if resolved.kind == TabKind::Sheet {
-        let mut r = crate::routes_cells::open_sheet(st, ctx, wb, resolved, action).await?;
+        let mut r = crate::routes_cells::open_sheet(st, ctx, wb, resolved, tab, action).await?;
         // The grid belongs to the sheet tab; a range chart is computed on the server.
         r.sheet = None;
         r

@@ -85,6 +85,9 @@ pub struct SheetsSettingsResponse {
     pub max_calc_columns: u32,
     /// Rows a sheet tab may use (1–100,000, default 100,000).
     pub max_sheet_rows: u32,
+    /// Result rows of one pivot or chart run (100–10,000, default 10,000); a larger result is
+    /// cut and flagged `too_many_rows`.
+    pub viz_max_rows: u32,
     /// Whether data-tab values may be pasted into sheet tabs (default `allow`). Applies to
     /// pastes the client declares with `from_data_tab`; an advisory control.
     pub paste_from_data: PasteFromDataMode,
@@ -130,6 +133,10 @@ pub struct SheetsSettingsUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, minimum = 1, maximum = 100000)]
     pub max_sheet_rows: Option<u32>,
+    /// Result rows of one pivot or chart run (100–10,000). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 100, maximum = 10000)]
+    pub viz_max_rows: Option<u32>,
     /// `allow` or `block` (advisory: applies to pastes the client declares with
     /// `from_data_tab`). Omit to keep; `null` is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -320,7 +320,12 @@ pub async fn run_viz(
     );
     let (_, eff) = effective_viz(&doc_with_current_viz(&doc, &wb.doc), &viz)
         .map_err(|e| viz_http(e, &labels))?;
-    let max_rows = DEFAULT_MAX_ROWS;
+    // `sheets.viz_max_rows` (spec §7.4), read here so every caller of the run obeys it.
+    let max_rows = i64::from(
+        crate::settings::load(&st.db, ctx.workspace_id)
+            .await?
+            .viz_max_rows,
+    );
     let vp = plan(&VizInput {
         calc: &calc,
         columns: &columns,

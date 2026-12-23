@@ -42,6 +42,12 @@ export interface SheetsSettingsResponse {
      */
   max_sheet_rows: number;
   /**
+     * Result rows of one pivot or chart run (100–10,000, default 10,000); a larger result is
+     * cut and flagged `too_many_rows`.
+     * @minimum 0
+     */
+  viz_max_rows: number;
+  /**
      * Whether data-tab values may be pasted into sheet tabs (default `allow`). Applies to
      * pastes the client declares with `from_data_tab`; an advisory control.
      */

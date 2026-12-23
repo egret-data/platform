@@ -171,11 +171,15 @@ fn check_session(
 
 /// `open` of a sheet tab: a session (no pins: sheet tabs have no source) and the first
 /// [`SNAPSHOT_MAX_CELLS`] cells by row, computed for the viewer.
+///
+/// `opened` is the tab the caller opened, which the audit names: `tab` itself, or a range
+/// chart over it (S3 spec §6.2).
 pub(crate) async fn open_sheet(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
     tab: &SheetTab,
+    opened: &SheetTab,
     action: &str,
 ) -> SheetsResult<OpenTabResponse> {
     let now = chrono::Utc::now();
@@ -207,7 +211,7 @@ pub(crate) async fn open_sheet(
         action,
         wb.id,
         wb.version,
-        json!({ "tab": tab.key, "pinned": false }),
+        json!({ "tab": opened.key, "pinned": false }),
     );
     Ok(OpenTabResponse {
         kind: TabKind::Sheet,
