@@ -627,10 +627,12 @@ async fn a_tab_that_is_not_pivot_or_chart_is_invalid_input() {
 async fn a_viewer_without_read_gets_403_and_the_engine_is_never_called() {
     let f = fixture().await;
     let wb = f.standard().await;
-    let sess = f.session(wb, "t1", &f.a_tok).await;
     f.engine.clear();
-    let (s, v) = f.run_saved(wb, "t2", &f.noread_tok, &sess).await;
+    // An empty session (live read) so only the read check can refuse: a token of another viewer
+    // would be refused as `session_forbidden` whether or not the read check ran.
+    let (s, v) = f.run_saved(wb, "t2", &f.noread_tok, "").await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_ne!(v["code"], "session_forbidden", "{v}");
     assert!(f.engine.all().is_empty(), "{:?}", f.engine.all());
     // A user of another workspace: no such workbook.
     let (s, _) = f
@@ -639,7 +641,7 @@ async fn a_viewer_without_read_gets_403_and_the_engine_is_never_called() {
             &f.other_slug,
             &format!("/{wb}/tabs/t2/viz/run"),
             &f.other_tok,
-            Some(json!({ "session": sess })),
+            Some(json!({ "session": "" })),
         )
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
