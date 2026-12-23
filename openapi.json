@@ -31265,7 +31265,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "201": {
             "description": "The new card",
             "content": {
               "application/json": {

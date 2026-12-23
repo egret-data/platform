@@ -3076,7 +3076,7 @@ pub fn dashboard_router() -> Router<BiState> {
     ),
     request_body = SheetChartCardCreate,
     responses(
-        (status = 200, description = "The new card", body = DashboardCardDto),
+        (status = 201, description = "The new card", body = DashboardCardDto),
         (status = 400, description = "The tab is not a chart tab, or `dashboard_tab_id` is not a tab of this dashboard (`invalid_input`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No manage access to the dashboard or no read access to the workbook", body = ErrorBody),
@@ -3094,7 +3094,7 @@ async fn db_add_sheet_chart_card(
     port: crate::sheet_chart::SheetPort,
     Path((_w, id)): Path<(String, Uuid)>,
     Json(body): Json<SheetChartCardCreate>,
-) -> Result<Json<DashboardCardDto>, BiApiError> {
+) -> Result<(axum::http::StatusCode, Json<DashboardCardDto>), BiApiError> {
     let obj = crate::shares::resolve(&st, &ctx, "dashboard", id).await?;
     egret_core::authz::require_object(&*st.pdp, &ctx, DB_MANAGE, obj)
         .await
@@ -3153,7 +3153,10 @@ async fn db_add_sheet_chart_card(
         Some(body.workbook_id.to_string()),
         serde_json::json!({ "tab": body.tab_key, "dashboard_id": id }),
     ));
-    Ok(Json(crate::model::dashboard_card_dto(card)))
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(crate::model::dashboard_card_dto(card)),
+    ))
 }
 
 /// Optional body for the card-data endpoint: resolved dashboard-parameter filters

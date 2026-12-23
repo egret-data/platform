@@ -428,7 +428,7 @@ async fn an_editor_adds_a_chart_tab_as_a_tile_below_the_last_card() {
     .await
     .unwrap();
     let (s, v) = f.add(Some(&f.editor_tok), wb, "revenue").await;
-    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(s, StatusCode::CREATED, "{v}");
     assert_eq!(v["card_type"], "sheet_chart");
     assert_eq!(v["chart_id"], Value::Null);
     assert_eq!(
@@ -465,7 +465,7 @@ async fn adding_a_tile_is_audited_on_the_workbook_without_values() {
     let wb = Uuid::new_v4();
     f.audit().await;
     let (s, _) = f.add(Some(&f.editor_tok), wb, "revenue").await;
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::CREATED);
     let adds: Vec<_> = f
         .audit()
         .await

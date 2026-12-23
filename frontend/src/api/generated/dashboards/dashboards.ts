@@ -893,9 +893,9 @@ export const useDashboardsDbBookmarkRemove = <TError = ErrorBody,
       > => {
       return useMutation(getDashboardsDbBookmarkRemoveMutationOptions(options), queryClient);
     }
-    export type dashboardsDbAddSheetChartCardResponse200 = {
+    export type dashboardsDbAddSheetChartCardResponse201 = {
   data: DashboardCardDto
-  status: 200
+  status: 201
 }
 
 export type dashboardsDbAddSheetChartCardResponse400 = {
@@ -933,7 +933,7 @@ export type dashboardsDbAddSheetChartCardResponse503 = {
   status: 503
 }
 
-export type dashboardsDbAddSheetChartCardResponseSuccess = (dashboardsDbAddSheetChartCardResponse200) & {
+export type dashboardsDbAddSheetChartCardResponseSuccess = (dashboardsDbAddSheetChartCardResponse201) & {
   headers: Headers;
 };
 export type dashboardsDbAddSheetChartCardResponseError = (dashboardsDbAddSheetChartCardResponse400 | dashboardsDbAddSheetChartCardResponse401 | dashboardsDbAddSheetChartCardResponse403 | dashboardsDbAddSheetChartCardResponse404 | dashboardsDbAddSheetChartCardResponse410 | dashboardsDbAddSheetChartCardResponse500 | dashboardsDbAddSheetChartCardResponse503) & {
