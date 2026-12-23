@@ -62675,7 +62675,7 @@
             }
           },
           "404": {
-            "description": "No such object in this workspace, or it is a trashed dataset, chart or dashboard you cannot manage",
+            "description": "No such object in this workspace, or it is a trashed dataset, chart, dashboard, sheet, app, workflow or alert you cannot manage",
             "content": {
               "application/json": {
                 "schema": {

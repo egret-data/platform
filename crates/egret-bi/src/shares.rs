@@ -643,7 +643,7 @@ async fn grant_list(
         (status = 400, description = "Unknown kind", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing <kind>:read on the object", body = egret_core::http::ErrorBody),
-        (status = 404, description = "No such object in this workspace, or it is a trashed dataset, chart or dashboard you cannot manage", body = egret_core::http::ErrorBody),
+        (status = 404, description = "No such object in this workspace, or it is a trashed dataset, chart, dashboard, sheet, app, workflow or alert you cannot manage", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
 )]
