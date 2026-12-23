@@ -83,7 +83,7 @@ describe("sheet chart tile", () => {
   });
 
   it("labels metric columns by their meaning, not the raw id, and keeps the author's own title", async () => {
-    const params = { ...info.params, settings: { column_settings: { "count:*": { column_title: "Orders" } } } };
+    const params = { ...info.params, settings: { column_settings: { "avg:unit_price": { column_title: "Price" } } } };
     cardRun.mockResolvedValue(ok({
       columns: [{ name: "region", type: "varchar" }, { name: "sum:amount", type: "double" }, { name: "count:*", type: "bigint" }, { name: "avg:unit_price", type: "double" }],
       rows: [["EU", 5, 2, 1.5]],
@@ -94,8 +94,8 @@ describe("sheet chart tile", () => {
     const p = renderer.mock.calls.at(-1)![0] as { params: { settings: { column_settings: Record<string, { column_title?: string }> } } };
     const cs = p.params.settings.column_settings;
     expect(cs["sum:amount"]?.column_title).toBe("Sum of amount");
-    expect(cs["avg:unit_price"]?.column_title).toBe("Average of unit_price");
-    expect(cs["count:*"]?.column_title).toBe("Orders");
+    expect(cs["count:*"]?.column_title).toBe("Count of rows");
+    expect(cs["avg:unit_price"]?.column_title).toBe("Price");
     expect(cs.region).toBeUndefined();
   });
 
