@@ -175,6 +175,43 @@ pub(crate) fn execute_error(e: EngineError) -> Error {
     }
 }
 
+/// Trino's `INSUFFICIENT_RESOURCES` codes that mean **this statement** is too heavy for the
+/// engine as configured: memory (per node, cluster-wide, out of memory, spill), CPU, scanned
+/// bytes and execution time. From `io.trino.spi.StandardErrorCode`.
+///
+/// Not listed, on purpose: `QUERY_QUEUE_FULL` and `ADMINISTRATIVELY_PREEMPTED` (the same
+/// statement runs a moment later; "remove a field" would be wrong advice),
+/// `EXCEEDED_WRITE_LIMIT` (a viz never writes) and
+/// `EXCEEDED_TASK_DESCRIPTOR_STORAGE_CAPACITY` (the coordinator's load, not this query).
+pub(crate) const TRINO_RESOURCE_LIMITS: &[&str] = &[
+    "EXCEEDED_LOCAL_MEMORY_LIMIT",
+    "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+    "CLUSTER_OUT_OF_MEMORY",
+    "EXCEEDED_SPILL_LIMIT",
+    "EXCEEDED_CPU_LIMIT",
+    "EXCEEDED_SCAN_LIMIT",
+    "EXCEEDED_TIME_LIMIT",
+];
+
+/// [`execute_error`] for `execute_viz_as`: the same table, except that a Trino resource
+/// refusal ([`TRINO_RESOURCE_LIMITS`], matched on the engine's `errorName`, never on its
+/// words) is a typed [`egret_query_api::ExecFailureKind::ResourceExhausted`]. The words go to
+/// the detail, which `Internal` logs and never sends.
+pub(crate) fn viz_execute_error(e: EngineError) -> Error {
+    match e {
+        EngineError::EngineCode { code, message }
+            if TRINO_RESOURCE_LIMITS.contains(&code.as_str()) =>
+        {
+            egret_query_api::ExecFailure::new(
+                egret_query_api::ExecFailureKind::ResourceExhausted,
+                format!("{code}: {message}"),
+            )
+            .into_error()
+        }
+        other => execute_error(other),
+    }
+}
+
 /// Collapse the route-shaped error the shared delegation path returns back to a
 /// core `Error`. The `Auth` arm already carries the exact core error the route
 /// would have rendered (notably `Forbidden` for a non-OIDC caller on a delegated
@@ -341,6 +378,20 @@ impl egret_query_api::QueryExecPort for EngineState {
         run_bounded(&spec, sql, params, limits).await
     }
 
+    async fn execute_viz_as(
+        &self,
+        ws: Uuid,
+        database_id: Uuid,
+        principal: UserId,
+        sql: &str,
+        params: &[egret_query_api::Param],
+        limits: Limits,
+    ) -> Result<TabularResult, Error> {
+        // The same prelude as every verb; only the error table differs.
+        let spec = connect_as(self, ws, database_id, principal).await?;
+        run_bounded_mapped(&spec, sql, params, limits, viz_execute_error).await
+    }
+
     async fn current_snapshot_as_service(
         &self,
         ws: Uuid,
@@ -456,21 +507,33 @@ async fn run_bounded(
     params: &[egret_query_api::Param],
     limits: Limits,
 ) -> Result<TabularResult, Error> {
+    run_bounded_mapped(spec, sql, params, limits, execute_error).await
+}
+
+/// [`run_bounded`] with the error table as an argument: `execute_viz_as` passes
+/// [`viz_execute_error`], every other verb [`execute_error`].
+async fn run_bounded_mapped(
+    spec: &ConnSpec,
+    sql: &str,
+    params: &[egret_query_api::Param],
+    limits: Limits,
+    map: fn(EngineError) -> Error,
+) -> Result<TabularResult, Error> {
     let cancel = CancellationToken::new();
     let connector = build_connector(spec);
     let fut = connector.execute_with_params(sql, params, &limits, cancel.clone());
     match tokio::time::timeout(limits.timeout, fut).await {
-        Ok(r) => r.map_err(execute_error),
+        Ok(r) => r.map_err(map),
         Err(_) => {
             cancel.cancel();
-            Err(execute_error(EngineError::Timeout))
+            Err(map(EngineError::Timeout))
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{describe_error, execute_error};
+    use super::{describe_error, execute_error, viz_execute_error, TRINO_RESOURCE_LIMITS};
     use crate::execution::EngineError;
     use egret_core::{ColumnMeta, Error};
     use egret_query_api::{ExecFailure, ExecFailureKind};
@@ -649,6 +712,77 @@ mod tests {
         // And it stays `Internal` on the wire, so nothing that does not ask for
         // the kind changes behaviour.
         assert!(matches!(e, Error::Internal(_)));
+    }
+
+    /// L1: a Trino resource refusal (`INSUFFICIENT_RESOURCES`: memory, CPU, scan, time) on
+    /// a viz run is typed `ResourceExhausted`, so Sheets answers a fixed 422 instead of 500.
+    /// The engine's words ride in the detail for the log only.
+    #[test]
+    fn a_resource_refusal_on_a_viz_run_is_typed() {
+        for code in TRINO_RESOURCE_LIMITS {
+            let e = viz_execute_error(EngineError::EngineCode {
+                code: (*code).into(),
+                message: "Query exceeded per-node memory limit of 307.20MB".into(),
+            });
+            assert_eq!(
+                ExecFailure::kind_of(&e),
+                Some(ExecFailureKind::ResourceExhausted),
+                "{code}"
+            );
+            assert!(matches!(e, Error::Internal(_)), "{code}");
+        }
+        for code in [
+            "EXCEEDED_LOCAL_MEMORY_LIMIT",
+            "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+            "CLUSTER_OUT_OF_MEMORY",
+        ] {
+            assert!(TRINO_RESOURCE_LIMITS.contains(&code), "{code}");
+        }
+    }
+
+    /// Only those codes: a statement error, a full queue (try again, not too heavy), a policy
+    /// deny and an untyped engine message answer exactly what `execute_error` answers.
+    #[test]
+    fn every_other_viz_failure_is_what_execute_answers() {
+        for code in [
+            "TABLE_NOT_FOUND",
+            "QUERY_QUEUE_FULL",
+            "ADMINISTRATIVELY_PREEMPTED",
+            "GENERIC_INTERNAL_ERROR",
+        ] {
+            let e = viz_execute_error(EngineError::EngineCode {
+                code: code.into(),
+                message: "Query exceeded per-node memory limit".into(),
+            });
+            assert_eq!(ExecFailure::kind_of(&e), None, "{code}");
+            assert!(matches!(e, Error::InvalidInput(_)), "{code}: {e:?}");
+        }
+        assert!(matches!(
+            viz_execute_error(EngineError::EngineCode {
+                code: "PERMISSION_DENIED".into(),
+                message: "Access Denied".into()
+            }),
+            Error::Forbidden
+        ));
+        // No code, only words that look like a limit: never matched on text.
+        let e = viz_execute_error(EngineError::Engine(
+            "Query exceeded per-node memory limit".into(),
+        ));
+        assert_eq!(ExecFailure::kind_of(&e), None);
+    }
+
+    /// The other port verbs are unchanged: SQL Lab, the Data API and workflows still get the
+    /// engine's own words as `InvalidInput` for the same refusal.
+    #[test]
+    fn execute_still_answers_a_resource_refusal_as_the_engine_words() {
+        let e = execute_error(EngineError::EngineCode {
+            code: "EXCEEDED_LOCAL_MEMORY_LIMIT".into(),
+            message: "Query exceeded per-node memory limit of 307.20MB".into(),
+        });
+        assert!(
+            matches!(e, Error::InvalidInput(ref m) if m.contains("307.20MB")),
+            "{e:?}"
+        );
     }
 
     /// Infrastructure failures are 500s, and must NOT leak the coordinator's

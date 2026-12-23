@@ -37,6 +37,9 @@ struct Call {
 enum Answer {
     Rows(TabularResult),
     Fail(String),
+    /// The engine ran out of a resource (Trino `EXCEEDED_LOCAL_MEMORY_LIMIT`), as the port
+    /// reports it: a typed failure whose detail is the engine's own words.
+    TooHeavy(String),
 }
 
 struct FakeEngine {
@@ -191,6 +194,11 @@ impl QueryExecPort for FakeEngine {
         match answer {
             Answer::Rows(t) => Ok(t),
             Answer::Fail(m) => Err(Error::Internal(anyhow::anyhow!(m))),
+            Answer::TooHeavy(m) => Err(egret_query_api::ExecFailure::new(
+                egret_query_api::ExecFailureKind::ResourceExhausted,
+                m,
+            )
+            .into_error()),
         }
     }
 }
@@ -914,6 +922,157 @@ async fn same_viewer_same_pins_same_viz_hits_the_cache_and_new_pins_miss() {
     );
 }
 
+/// L1: a re-run of the same viz on the same session is served before the column probes. Not a
+/// describe, not a `$history` read, not a viz statement: the engine sees nothing at all.
+#[tokio::test]
+async fn a_cache_hit_makes_no_engine_call() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, first) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{first}");
+    f.engine.clear();
+    let (s, second) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{second}");
+    assert_eq!(first, second);
+    assert!(
+        f.engine.all().is_empty(),
+        "a hit must make zero engine calls: {:?}",
+        f.engine.all()
+    );
+    // A chart on the pivot and a chart on the data tab are hits of their own, also with none.
+    for tab in ["t3", "t4"] {
+        let (s, v) = f.run_saved(wb, tab, &f.a_tok, &sess).await;
+        assert_eq!(s, StatusCode::OK, "{tab}: {v}");
+        f.engine.clear();
+        let (s, v) = f.run_saved(wb, tab, &f.a_tok, &sess).await;
+        assert_eq!(s, StatusCode::OK, "{tab}: {v}");
+        assert!(f.engine.all().is_empty(), "{tab}: {:?}", f.engine.all());
+    }
+}
+
+/// Permission is checked on every hit: a viewer whose source grant was revoked gets 403, never
+/// the answer the cache still holds for them.
+#[tokio::test]
+async fn a_viewer_whose_source_grant_was_revoked_gets_403_not_the_cached_answer() {
+    let f = fixture().await;
+    let wb = f.dataset_workbook().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "warm: {v}");
+    // `a` keeps the workbook (sheet:read) but loses dataset:read.
+    let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+        .bind(&f.slug)
+        .fetch_one(&f.db.pool)
+        .await
+        .expect("workspace");
+    sqlx::query(
+        "DELETE FROM access_grants WHERE principal_type = 'user' AND principal_id = $1 \
+         AND scope_type = 'workspace' AND scope_id = $2",
+    )
+    .bind(f.a)
+    .bind(ws)
+    .execute(&f.db.pool)
+    .await
+    .expect("revoke");
+    // The fixture's sheet-only role: the PDP compiled it at build, a role made now it would not know.
+    let role: String = sqlx::query_scalar(
+        "SELECT r.name FROM roles r JOIN access_grants g ON g.role_id = r.id \
+         WHERE g.scope_type = 'workspace' AND g.scope_id = $1 AND r.name LIKE 'sheet_only_%'",
+    )
+    .bind(ws)
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("sheet-only role");
+    add_member(&f.db, ws, f.a, &role).await;
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "the cached answer was served: {v}"
+    );
+    assert_eq!(v["code"], "source_forbidden", "{v}");
+    assert!(v.get("rows").is_none(), "{v}");
+    assert!(f.engine.all().is_empty(), "{:?}", f.engine.all());
+}
+
+/// What the probes feed and the key does not hold is re-checked on a hit: the viewer's mask
+/// flags. A mask that stops applying is not answered from the cache as still masked.
+#[tokio::test]
+async fn a_changed_mask_flag_is_not_served_from_the_cache() {
+    let f = fixture().await;
+    let catalog = mask_email_for_a_not_b(&f).await;
+    *f.engine.describe_cols.lock().unwrap() =
+        vec![col("amount", "decimal(12, 2)"), col("email", "varchar")];
+    f.engine.answer_for(
+        f.a,
+        Answer::Rows(table(
+            vec![col("email", "varchar"), col("sum:amount", "decimal(38,2)")],
+            vec![vec![json!("x"), json!("1.00")]],
+        )),
+    );
+    let tab = json!({ "key": "t1", "name": "Orders", "kind": "data",
+        "source": f.source(f.database, &catalog), "calculated": [], "columns": [], "order": [],
+        "frozen": { "columns": 0 }, "sort": [], "filters": [] });
+    let viz = viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["sum:amount"]), json!(["email"])),
+        json!([]),
+    );
+    let wb = f
+        .workbook(vec![tab], vec![Fixture::viz_tab("t2", "P", "pivot", viz)])
+        .await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["masked_fields"], json!(["email"]), "{v}");
+    // The connection stops being delegated: the viewer's mask is no longer known to apply.
+    sqlx::query("UPDATE query.databases SET delegated = false WHERE id = $1")
+        .bind(f.database)
+        .execute(&f.db.pool)
+        .await
+        .expect("undelegate");
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["masked_fields"],
+        json!([]),
+        "a stale mask was served: {v}"
+    );
+}
+
+/// The workspace's `viz_max_rows` is part of the answer (the cut and its warning): a change of
+/// it is not served from the cache.
+#[tokio::test]
+async fn a_changed_viz_max_rows_is_not_served_from_the_cache() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    sqlx::query(
+        "UPDATE workspaces SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{sheets}', \
+         COALESCE(settings -> 'sheets', '{}'::jsonb) || '{\"viz_max_rows\": 500}'::jsonb) \
+         WHERE slug = $1",
+    )
+    .bind(&f.slug)
+    .execute(&f.db.pool)
+    .await
+    .expect("viz_max_rows");
+    f.engine.clear();
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        f.engine.viz_calls().len(),
+        1,
+        "a new row cap must miss the cache"
+    );
+}
+
 // ── field errors ────────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -1405,6 +1564,61 @@ async fn engine_text_never_reaches_the_body() {
         !text.contains("secret_col") && !text.contains("10.1.2.3") && !text.contains("Line 1"),
         "{text}"
     );
+}
+
+/// L1: count distinct at 10M rows on a 2 GiB node stops at Trino's per-node memory limit. That
+/// is the pivot being too heavy, not egret failing: a fixed 422 with a sentence, and not one word
+/// of the engine's (its SQL, operator names, sizes).
+#[tokio::test]
+async fn an_engine_memory_limit_is_422_viz_too_heavy_without_engine_text() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.answer_for(
+        f.a,
+        Answer::TooHeavy(
+            "EXCEEDED_LOCAL_MEMORY_LIMIT: Query exceeded per-node memory limit of 307.20MB \
+             [Top Consumers: {MarkDistinctOperator=229MB}] SELECT count(DISTINCT secret_col)"
+                .into(),
+        ),
+    );
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["code"], "viz_too_heavy", "{v}");
+    assert_eq!(
+        v["error"],
+        "This pivot needs more memory than the engine allows. Remove a count distinct or add a filter."
+    );
+    let text = v.to_string();
+    for word in [
+        "307",
+        "MarkDistinct",
+        "secret_col",
+        "SELECT",
+        "EXCEEDED",
+        "per-node",
+    ] {
+        assert!(!text.contains(word), "{word} reached the body: {text}");
+    }
+    // Nothing is cached: the next run asks the engine again.
+    f.engine.clear();
+    let _ = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(f.engine.viz_calls().len(), 1);
+}
+
+/// Every other engine failure stays the redacted 500 it was: only a resource refusal is a 422.
+#[tokio::test]
+async fn an_engine_failure_that_is_not_a_resource_limit_stays_500() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    f.engine.answer_for(
+        f.a,
+        Answer::Fail("Query exceeded per-node memory limit".into()),
+    );
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    assert_ne!(v["code"], "viz_too_heavy", "{v}");
 }
 
 // ── masked columns (spec §6.2: `masked_fields`, warning `masked`) ───────────

@@ -41,6 +41,8 @@ struct Call {
 enum Answer {
     Rows(TabularResult),
     Fail(String),
+    /// A resource refusal as the port types it (Trino `EXCEEDED_LOCAL_MEMORY_LIMIT`).
+    TooHeavy(String),
 }
 
 struct FakeEngine {
@@ -197,6 +199,11 @@ impl QueryExecPort for FakeEngine {
         match answer {
             Answer::Rows(t) => Ok(t),
             Answer::Fail(m) => Err(Error::Internal(anyhow::anyhow!(m))),
+            Answer::TooHeavy(m) => Err(egret_query_api::ExecFailure::new(
+                egret_query_api::ExecFailureKind::ResourceExhausted,
+                m,
+            )
+            .into_error()),
         }
     }
 }
@@ -1064,6 +1071,30 @@ async fn engine_text_never_reaches_the_tile_error() {
         "{v}"
     );
     assert!(!v.to_string().contains("secret_host"), "{v}");
+}
+
+/// L1: a tile whose chart needs more memory than the engine allows is `TooHeavy` (the 422
+/// `viz_too_heavy` of `egret-bi`) with a fixed sentence, never the engine's words.
+#[tokio::test]
+async fn a_tile_over_the_engine_memory_limit_is_too_heavy() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    f.engine.answer_for(
+        f.a,
+        Answer::TooHeavy("Query exceeded per-node memory limit of 307.20MB secret_col".into()),
+    );
+    let (_, v) = f.tile(wb, "t4", &f.a_tok).await;
+    assert_eq!(err_of(&v), "TooHeavy", "{v}");
+    assert_eq!(
+        v["msg"],
+        "This chart needs more memory than the engine allows. Remove a count distinct or add a filter.",
+        "{v}"
+    );
+    let text = v.to_string();
+    assert!(
+        !text.contains("307") && !text.contains("secret_col"),
+        "{text}"
+    );
 }
 
 #[tokio::test]

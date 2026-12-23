@@ -329,6 +329,11 @@ impl Sql {
                     "{TYPE_ID}: the statement outran its {}s budget",
                     budget.as_secs()
                 ),
+                // Only `execute_viz_as` reports it, which this handler never calls;
+                // named so the match stays exhaustive and the author still reads why.
+                ExecFailureKind::ResourceExhausted => {
+                    format!("{TYPE_ID}: the statement needed more than the engine allows")
+                }
             }));
         }
         if matches!(e, Error::Internal(_)) {

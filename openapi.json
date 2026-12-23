@@ -24903,6 +24903,16 @@
               }
             }
           },
+          "422": {
+            "description": "The engine refused the run for a resource limit: memory, CPU, scanned bytes or time (`viz_too_heavy`); remove a count distinct or add a filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many pivots are calculating at once for this viewer (`too_many_runs`)",
             "content": {
@@ -31487,7 +31497,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`), or a `sheet_chart` card's chart needs more memory, CPU or time than the engine allows (`viz_too_heavy`)",
             "content": {
               "application/json": {
                 "schema": {
