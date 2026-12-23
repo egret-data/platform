@@ -6,6 +6,14 @@ export const DEFAULT_COL_WIDTH = 120;
 export const DEFAULT_ROW_HEIGHT = 21;
 const DEFAULT_STYLE: CellStyle = { id: 0, num_fmt: null, b: false, i: false, u: false, h: null };
 
+/** What the status bar shows for a range: non-empty cells, numeric ones and their sum. `complete` is false when rows of the range are not loaded. */
+export interface SelectionStats {
+  count: number;
+  numeric: number;
+  sum: number;
+  complete: boolean;
+}
+
 type Listener = (rows: { from: number; to: number }) => void;
 
 export interface SheetCellSourceOptions {
@@ -136,6 +144,52 @@ export class SheetCellSource implements CellSource {
       if (text !== "") out.push(text);
     }
     return out;
+  }
+
+  /**
+   * Count, numeric count and sum of the loaded cells in a range. Only number cells (`t: "n"`) are summed: text that looks
+   * numeric ("1,200") is counted, never added. Reads the stored cells when the range holds more addresses than there are
+   * cells, so a whole-sheet selection stays cheap.
+   */
+  selectionStats(range: CellRange): SelectionStats {
+    const r1 = Math.min(range.r1, this.rows - 1);
+    const c1 = Math.min(range.c1, this.cols - 1);
+    const { r0, c0 } = range;
+    let complete = true;
+    for (let r = r0; r <= r1; r++) {
+      if (!this.isLoaded(r)) {
+        complete = false;
+        break;
+      }
+    }
+    const area = Math.max(0, r1 - r0 + 1) * Math.max(0, c1 - c0 + 1);
+    const addresses: [number, number][] = [];
+    if (area <= this.cells.size + this.pending.size) {
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) addresses.push([r, c]);
+    } else {
+      const seen = new Set<string>();
+      for (const k of [...this.cells.keys(), ...this.pending.keys()]) {
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const [r, c] = k.split(":").map(Number) as [number, number];
+        if (r >= r0 && r <= r1 && c >= c0 && c <= c1) addresses.push([r, c]);
+      }
+    }
+    let count = 0;
+    let numeric = 0;
+    let sum = 0;
+    for (const [r, c] of addresses) {
+      const cell = this.peek(r, c);
+      if (cell === undefined || cell.t === "null") continue;
+      count += 1;
+      if (cell.t !== "n") continue;
+      const n = Number(cell.v);
+      if (!Number.isFinite(n)) continue;
+      numeric += 1;
+      sum += n;
+    }
+    // `-0 + 0` is `0`: a sum of negative zeros must not print as "-0".
+    return { count, numeric, sum: sum + 0, complete };
   }
 
   isPending(row: number, col: number): boolean {

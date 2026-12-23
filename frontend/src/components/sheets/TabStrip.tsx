@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, BarChart3, Copy, Grid3x3, Pencil, Plus, Table2, TableProperties, Trash2, type LucideIcon } from "lucide-react";
+import { ArrowLeft, ArrowRight, BarChart3, Copy, Grid3x3, List, Pencil, Plus, Table2, TableProperties, Trash2, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import {
@@ -19,6 +19,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -55,8 +57,6 @@ interface TabStripProps {
   onNewDataTab: () => void;
   /** The workspace's `max_tabs`: at this many tabs nothing adds another. */
   maxTabs?: number;
-  /** Right-aligned content, such as the "Data as of" chip. */
-  trailing?: ReactNode;
 }
 
 /** A menu item whose name is `label` and whose description, when it is off, says why. */
@@ -98,7 +98,7 @@ function KindIcon({ kind, id }: { kind: TabKindName; id: string }) {
 
 /**
  * The tab strip: click to switch, double-click or the right-click menu to rename, the menu to duplicate, move or
- * delete, drag to reorder, + to add a sheet or data tab. Ctrl+PgDn/PgUp (also with Shift) and Alt+Down/Up switch tabs.
+ * delete, drag to reorder, + to add a sheet or data tab, ≡ to list every tab. It sits at the bottom of the workbook. Ctrl+PgDn/PgUp (also with Shift) and Alt+Down/Up switch tabs.
  * No control of its own looks like a tab.
  */
 export function TabStrip({
@@ -115,7 +115,6 @@ export function TabStrip({
   onNewSheetTab,
   onNewDataTab,
   maxTabs = DEFAULT_MAX_TABS,
-  trailing,
 }: TabStripProps) {
   const atLimit = tabs.length >= maxTabs;
   const limitWhy = atLimit ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
@@ -141,6 +140,11 @@ export function TabStrip({
     strip.current?.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(refocus.current)}"]`)?.focus();
     refocus.current = null;
   }, [renaming, menuFor]);
+
+  // 30 tabs overflow the strip sideways; the active one is brought into view whenever it changes.
+  useEffect(() => {
+    strip.current?.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(activeKey)}"]`)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeKey, tabs.length]);
 
   const focusTab = (key: string) => strip.current?.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(key)}"]`)?.focus();
 
@@ -201,11 +205,40 @@ export function TabStrip({
   const deletingTab = tabs.find(t => t.key === deleting);
 
   return (
-    <div className="mt-3 flex items-end gap-0.5 border-b">
-      <div ref={strip} role="tablist" aria-label="Workbook tabs" className="flex min-w-0 items-end gap-0.5">
+    <div className="flex min-w-0 items-center gap-0.5 px-1" data-name="tab-strip">
+      {writable && (
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="ghost" size="sm" aria-label="Add sheet" title="Add sheet" className="h-7 w-7 shrink-0 p-0">
+              <Plus aria-hidden className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" side="top">
+            <ExplainedItem icon={<Grid3x3 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="New sheet tab" why={limitWhy} onSelect={onNewSheetTab} />
+            <ExplainedItem icon={<Table2 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="New data tab…" why={limitWhy} onSelect={onNewDataTab} />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="ghost" size="sm" aria-label="All sheets" title="All sheets" className="h-7 w-7 shrink-0 p-0">
+            <List aria-hidden className="h-4 w-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" side="top" className="max-h-72 overflow-y-auto">
+          <DropdownMenuRadioGroup value={activeKey} onValueChange={onSelect}>
+            {tabs.map(t => (
+              <DropdownMenuRadioItem key={t.key} value={t.key}>
+                {t.name}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <div ref={strip} role="tablist" aria-label="Workbook tabs" className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
       {tabs.map(t =>
         renaming === t.key ? (
-          <span key={t.key} className="relative mb-0.5 inline-flex">
+          <span key={t.key} className="relative inline-flex shrink-0">
             <Input
               autoFocus
               aria-label="Tab name"
@@ -258,6 +291,7 @@ export function TabStrip({
             aria-selected={t.key === activeKey}
             data-tab-key={t.key}
             aria-label={t.name}
+            title={t.name}
             aria-describedby={`${idBase}-kind-${t.key}`}
             tabIndex={t.key === activeKey ? 0 : -1}
             draggable={writable}
@@ -281,36 +315,22 @@ export function TabStrip({
               if (writable) setMenuFor({ key: t.key, x: event.clientX, y: event.clientY });
             }}
             className={cn(
-              "-mb-px inline-flex items-center rounded-t-md border-b-2 px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "-mt-px inline-flex max-w-[12rem] shrink-0 items-center rounded-b-md border-t-2 px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               dragging === t.key && "opacity-50",
               t.key === activeKey ? "border-primary bg-muted/60 font-medium text-foreground" : "border-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground",
             )}
           >
             <KindIcon kind={tabKind(t)} id={`${idBase}-kind-${t.key}`} />
-            {t.name}
+            <span className="truncate">{t.name}</span>
           </button>
         ),
       )}
       </div>
-      {writable && (
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="sm" aria-label="Add tab" title="Add tab" className="mb-0.5 h-7 w-7 p-0">
-              <Plus aria-hidden className="h-4 w-4" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <ExplainedItem icon={<Grid3x3 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="New sheet tab" why={limitWhy} onSelect={onNewSheetTab} />
-            <ExplainedItem icon={<Table2 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="New data tab…" why={limitWhy} onSelect={onNewDataTab} />
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
       {notSaved !== "" && (
-        <span role="status" className="mb-1.5 ml-2 min-w-0 truncate text-xs text-destructive">
+        <span role="status" className="ml-2 min-w-0 truncate text-xs text-destructive">
           {notSaved}
         </span>
       )}
-      {trailing !== undefined && <div className="mb-1 ml-auto">{trailing}</div>}
 
       {menuFor !== null && menuTab !== undefined && (
         <DropdownMenu open modal={false} onOpenChange={open => {

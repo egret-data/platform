@@ -514,6 +514,41 @@ describe("workbook screen: undo and redo", () => {
   });
 });
 
+describe("workbook screen: layout (G1 T2)", () => {
+  it("the tab strip and the status bar sit after the grid area, in one bottom bar", async () => {
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    const grid = await screen.findByTestId("workbook-grid");
+    const tabs = screen.getByRole("tablist", { name: "Workbook tabs" });
+    const status = document.querySelector('[data-name="sheet-status-bar"]')!;
+    expect(grid.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(grid.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tabs.closest('[data-name="bottom-bar"]')).toBe(status.closest('[data-name="bottom-bar"]'));
+  });
+
+  it("Data as of appears exactly once in the page, at the right end of the status bar", async () => {
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(screen.getAllByText(/Data as of/)).toHaveLength(1));
+    const stamp = screen.getByText(/Data as of/);
+    expect(stamp.closest('[data-name="sheet-status-bar"]')).not.toBeNull();
+    expect(screen.getByRole("tablist", { name: "Workbook tabs" }).parentElement).not.toContainElement(stamp);
+  });
+
+  it("a sheet tab has no Data as of stamp: its cells are not a snapshot of a source", async () => {
+    const doc = server.workbook.doc;
+    server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!, { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" }] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(screen.getAllByText(/Data as of/)).toHaveLength(1));
+    await u.click(screen.getByRole("tab", { name: "Plan" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true"));
+    expect(screen.queryByText(/Data as of/)).toBeNull();
+    expect(document.querySelector('[data-name="sheet-status-bar"]')).not.toBeNull();
+  });
+});
+
 describe("workbook screen: version history", () => {
   it("lists versions, previews one without changing the workbook, and restores it", async () => {
     const u = user();
@@ -945,7 +980,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
     await waitFor(() => expect(server.opens).toBe(1));
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
     const added = screen.getByRole("tab", { name: "Sheet1" });
     expect(added).toHaveAttribute("aria-selected", "true");
@@ -967,7 +1002,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
     const bar = await screen.findByRole("textbox", { name: "Formula bar" });
     await pastDebounce();
@@ -990,7 +1025,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
     const added = screen.getByRole("tab", { name: "Sheet1" });
     await waitFor(() => expect(document.querySelector("[data-name='sheet-formula-bar']")).not.toBeNull());
@@ -1013,7 +1048,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
         : inner(input, init),
     );
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     await u.click(await screen.findByRole("menuitem", { name: "New data tab…" }));
     return screen.findByRole("dialog", { name: "New data tab" });
   }
@@ -1084,7 +1119,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
     await waitFor(() => expect(server.requests.some(r => r.path.endsWith("/sheets/settings"))).toBe(true));
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     const item = await screen.findByRole("menuitem", { name: "New sheet tab" });
     await waitFor(() => expect(item).toHaveAttribute("aria-disabled", "true"));
     expect(item).toHaveAccessibleDescription("This workbook already has the most tabs allowed (1).");
@@ -1102,7 +1137,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
     await waitFor(() => expect(server.requests.some(r => r.path.endsWith("/sheets/settings"))).toBe(true));
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("menuitem", { name: "New sheet tab" })).toHaveAccessibleDescription("This workbook already has the most tabs allowed (20).");
   });
@@ -1294,7 +1329,7 @@ describe("workbook screen: Insert pivot and chart", () => {
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Pivot table" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Chart" })).not.toBeInTheDocument();

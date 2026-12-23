@@ -1,6 +1,6 @@
 import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Clock3, Columns3, History as HistoryIcon, Redo2, RefreshCw, Sheet, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, Columns3, History as HistoryIcon, Redo2, RefreshCw, Sheet, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
@@ -20,6 +20,7 @@ import { addCalcColumn, calcNameError, canAddCalc, deleteCalcColumn, renameCalcC
 import { useFormulaTools } from "@/components/sheets/calc/formulaTools";
 import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
+import type { SelectionStats } from "@/components/sheets/grid/sheet/SheetCellSource";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import { ChartPane } from "@/components/sheets/viz/ChartPane";
 import { refreshSources, seedSource } from "@/components/sheets/viz/linking";
@@ -85,15 +86,6 @@ const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
   offline: "Not saved: reconnecting",
   readonly: "View only",
 };
-
-const pad = (n: number) => String(n).padStart(2, "0");
-
-/** The same UTC clock the `timestamp` cells show, with the zone named. */
-function formatUtc(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
-}
 
 const NO_SELECTION: GridSelection = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
 
@@ -335,6 +327,15 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
   // The sheet tab's selected range feeds Insert > Chart (a range source); it clears when the tab closes.
   const [sheetRange, setSheetRange] = useState<CellRange | null>(null);
+  // The same tab's count, sum and average for the status bar.
+  const [sheetStats, setSheetStats] = useState<SelectionStats | null>(null);
+  const onSheetStats = useCallback(
+    (next: SelectionStats | null) =>
+      setSheetStats(prev => (prev === next || (prev !== null && next !== null && prev.count === next.count && prev.numeric === next.numeric && prev.sum === next.sum && prev.complete === next.complete) ? prev : next)),
+    [],
+  );
+  // "Data as of" per data tab, kept when a pivot or chart reads through that tab.
+  const [asOfByTab, setAsOfByTab] = useState<Record<string, string>>({});
   // The mixed stack first; the document's own history for what never went on it.
   const undoAny = () => (sheetOps.current?.canUndo === true ? void sheetOps.current.undo() : editor.undo());
   const redoAny = () => (sheetOps.current?.canRedo === true ? void sheetOps.current.redo() : editor.redo());
@@ -381,6 +382,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       .then((opened: OpenTabResponse) => {
         if (!live) return;
         setOpen({ source, meta: opened.columns, asOf: opened.data_as_of, error: null });
+        if (opened.data_as_of != null) setAsOfByTab(m => (m[activeKey] === opened.data_as_of ? m : { ...m, [activeKey]: opened.data_as_of as string }));
         // The pivots and charts on this data tab read through the session its grid just opened (spec S3-7).
         seedSource(queryClient, ws, id, activeKey, opened);
       })
@@ -757,34 +759,6 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       )}
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}
 
-      <TabStrip
-        tabs={value.doc.tabs ?? []}
-        activeKey={activeKey}
-        writable={writable}
-        onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
-        onRename={(key, name) => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }))}
-        onDelete={deleteTabWithDependents}
-        dependents={key => dependentsOf(value.doc, key).map(t => t.name)}
-        deleteExtra={key => <DashboardWarnings workbookId={id} going={[tabByKey(value.doc, key), ...dependentsOf(value.doc, key)].filter((t): t is SheetTab => t !== undefined)} />}
-        onDuplicate={key => void duplicate(key)}
-        onMove={(key, toIndex) => edit(c => ({ ...c, doc: moveTab(c.doc, key, toIndex) }))}
-        onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
-        onNewDataTab={() => setNewDataTabOpen(true)}
-        maxTabs={maxTabs}
-        trailing={
-          current?.asOf != null && (
-            <span
-              data-name="data-as-of"
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border bg-background px-2 py-0.5 text-xs text-muted-foreground tabular-nums"
-              title={current.asOf}
-            >
-              <Clock3 aria-hidden className="h-3 w-3" />
-              Data as of {formatUtc(current.asOf)}
-            </span>
-          )
-        }
-      />
-
       {tab !== undefined && !sheetTab && !vizTab && (
         <div className="mt-2">
           <BrokenFormulas columns={columns} onFix={focusFormula} canWrite={writable} rejected={rejected} />
@@ -855,6 +829,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               onDocStep={onDocStep}
               onOps={onOps}
               onRange={setSheetRange}
+              onStats={onSheetStats}
             />
           ) : forbidden !== null ? (
             <div className="p-4">
@@ -938,8 +913,6 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                   onCopy={onCopy}
                 />
               </div>
-              <StatusBar selection={sheetSelection} rowCount={rowCount} countUnavailable={countUnavailable} summarize={summarize} onGoToRow={() => setGoToOpen(true)} />
-              <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
             </>
           )}
         </div>
@@ -1008,6 +981,31 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>
       </div>
+      <div data-name="bottom-bar" className="flex min-w-0 items-center border-t">
+        <TabStrip
+          tabs={value.doc.tabs ?? []}
+          activeKey={activeKey}
+          writable={writable}
+          onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
+          onRename={(key, name) => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }))}
+          onDelete={deleteTabWithDependents}
+          dependents={key => dependentsOf(value.doc, key).map(t => t.name)}
+          deleteExtra={key => <DashboardWarnings workbookId={id} going={[tabByKey(value.doc, key), ...dependentsOf(value.doc, key)].filter((t): t is SheetTab => t !== undefined)} />}
+          onDuplicate={key => void duplicate(key)}
+          onMove={(key, toIndex) => edit(c => ({ ...c, doc: moveTab(c.doc, key, toIndex) }))}
+          onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
+          onNewDataTab={() => setNewDataTabOpen(true)}
+          maxTabs={maxTabs}
+        />
+        {sheetTab ? (
+          <StatusBar kind="sheet" stats={sheetStats} />
+        ) : vizTab ? (
+          <StatusBar kind="viz" asOf={dataTabsOf(value.doc, activeKey)[0] === undefined ? null : (asOfByTab[dataTabsOf(value.doc, activeKey)[0]!] ?? null)} />
+        ) : (
+          <StatusBar selection={sheetSelection} rowCount={rowCount} countUnavailable={countUnavailable} summarize={summarize} onGoToRow={() => setGoToOpen(true)} asOf={current?.asOf ?? asOfByTab[activeKey] ?? null} />
+        )}
+      </div>
+      <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
     </PageContainer>
   );
 }

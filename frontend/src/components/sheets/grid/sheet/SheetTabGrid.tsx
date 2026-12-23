@@ -18,7 +18,7 @@ import { useFillHandle } from "./fillWiring";
 import { refRegions } from "./refBorders";
 import { sheetOpsErrorText } from "./sheetOpsErrors";
 import { SheetOpsBanner } from "./SheetOpsBanner";
-import type { SheetCellSource } from "./SheetCellSource";
+import type { SelectionStats, SheetCellSource } from "./SheetCellSource";
 import type { CellOp, CellRange } from "./types";
 import type { SheetOps } from "./useSheetOps";
 
@@ -39,6 +39,8 @@ export interface SheetTabGridProps {
   initialEdit?: { row: number; col: number; value: string; mode: "enter" | "edit" };
   /** The selected range, each time it changes (Insert > Chart reads it); null when the grid unmounts. */
   onRange?: (range: CellRange | null) => void;
+  /** Count, sum and average of the selection for the status bar; null when the tab closes. */
+  onStats?: (stats: SelectionStats | null) => void;
   /** Tests and screenshots: start with this cell selected (jsdom cannot click the canvas). */
   initialCell?: { row: number; col: number };
 }
@@ -60,7 +62,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -214,6 +216,14 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     onRange?.({ r0, c0, r1, c1 });
   }, [onRange, r0, c0, r1, c1]);
   useEffect(() => () => onRange?.(null), [onRange]);
+  // The status bar's figures follow the selection and the cells as they load or change.
+  useEffect(() => {
+    if (onStats === undefined) return;
+    const send = () => onStats(source.selectionStats({ r0, c0, r1, c1 }));
+    send();
+    return source.subscribe(send);
+  }, [onStats, source, r0, c0, r1, c1]);
+  useEffect(() => () => onStats?.(null), [onStats]);
   const selectRange = useCallback((r: CellRange) => {
     setSel({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [r.c0, r.r0], range: { x: r.c0, y: r.r0, width: r.c1 - r.c0 + 1, height: r.r1 - r.r0 + 1 }, rangeStack: [] } });
   }, []);

@@ -149,3 +149,47 @@ describe("SheetCellSource: a CellSource over a sheet snapshot", () => {
     expect(source.input(1, 1)).toBe("=1+2");
   });
 });
+
+describe("SheetCellSource.selectionStats: what the status bar sums", () => {
+  const n = (r: number, c: number, v: string) => cell(r, c, v, { t: "n", v });
+  const s = (r: number, c: number, v: string) => cell(r, c, v, { t: "s", v });
+  const make = (cells: SheetCell[], over: Partial<SheetSnapshot> = {}) => new SheetCellSource(snapshot({ cells, ...over }), { tab: "Sheet 1" });
+
+  it("a 2x2 of 1, 2, 'x' and an empty cell: sum 3, 2 numeric, count 3", () => {
+    const source = make([n(0, 0, "1"), n(0, 1, "2"), s(1, 0, "x")]);
+    expect(source.selectionStats({ r0: 0, c0: 0, r1: 1, c1: 1 })).toEqual({ count: 3, numeric: 2, sum: 3, complete: true });
+  });
+
+  it("text that looks numeric ('1,200', '5') is counted but never summed", () => {
+    const source = make([s(0, 0, "1,200"), s(0, 1, "5"), n(1, 0, "7")]);
+    const stats = source.selectionStats({ r0: 0, c0: 0, r1: 1, c1: 1 });
+    expect(stats).toMatchObject({ count: 3, numeric: 1, sum: 7 });
+  });
+
+  it("-0 and 1e21 are numbers; a sum of negative zeros is 0, not -0", () => {
+    const source = make([n(0, 0, "-0"), n(0, 1, "-0"), n(1, 0, "1e21")]);
+    const stats = source.selectionStats({ r0: 0, c0: 0, r1: 0, c1: 1 });
+    expect(Object.is(stats.sum, 0)).toBe(true);
+    expect(source.selectionStats({ r0: 1, c0: 0, r1: 1, c1: 0 }).sum).toBe(1e21);
+  });
+
+  it("a selection reaching rows a truncated snapshot did not load is not complete", () => {
+    const source = make([n(0, 0, "1"), n(1, 0, "2"), n(2, 0, "3")], { rows: 100000, truncated: true });
+    expect(source.selectionStats({ r0: 0, c0: 0, r1: 1, c1: 0 }).complete).toBe(true);
+    const wide = source.selectionStats({ r0: 0, c0: 0, r1: 99999, c1: 0 });
+    expect(wide.complete).toBe(false);
+    expect(wide.count).toBeGreaterThan(0);
+  });
+
+  it("a whole-sheet selection reads the stored cells, not every cell address", () => {
+    const source = make([n(5, 5, "4"), n(900, 20, "6")]);
+    expect(source.selectionStats({ r0: 0, c0: 0, r1: 999, c1: 25 })).toEqual({ count: 2, numeric: 2, sum: 10, complete: true });
+  });
+
+  it("typed text still pending counts as a cell and is not summed", () => {
+    const source = make([n(0, 0, "1")]);
+    source.setPending([{ r: 0, c: 1, input: "9" }]);
+    const stats = source.selectionStats({ r0: 0, c0: 0, r1: 0, c1: 1 });
+    expect(stats).toMatchObject({ count: 2, numeric: 1, sum: 1 });
+  });
+});
