@@ -12,7 +12,8 @@ import { cellFontStyle, contextTarget, drawUnderline } from "./cellPaint";
 import { formatShortcut } from "./formats";
 import { HeaderMenu } from "./HeaderMenus";
 import type { SheetGridApi } from "../../shell/gridApi";
-import { SheetFormulaBar } from "./SheetFormulaBar";
+import { WorkbookFormulaBar } from "../../shell/WorkbookFormulaBar";
+import { formatAddress, type Jump } from "../../shell/nameBoxParse";
 import { autofitWidths, clampSize, resizeOp } from "./headerOps";
 import { useFillHandle } from "./fillWiring";
 import { refRegions } from "./refBorders";
@@ -45,6 +46,12 @@ export interface SheetTabGridProps {
   onApi?: (api: SheetGridApi | null) => void;
   /** False hides the grid lines (View > Gridlines). */
   gridlines?: boolean;
+  /** Every tab's name, for the name box's list and `Sheet2!C3`. */
+  tabNames?: string[];
+  /** The name box asked for another tab (a tab name or `Other!C3`): the workbook switches there. */
+  onJumpTab?: (jump: Jump) => void;
+  /** A jump that arrived with this tab (the name box on another tab asked for `Here!C3`); `seq` makes each one new. */
+  jumpRequest?: { seq: number; r0: number; c0: number; r1: number; c1: number } | null;
   /** Tests and screenshots: start with this cell selected (jsdom cannot click the canvas). */
   initialCell?: { row: number; col: number };
 }
@@ -66,7 +73,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gridlines = true }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -231,6 +238,14 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     return source.subscribe(send);
   }, [onStats, source, r0, c0, r1, c1]);
   useEffect(() => () => onStats?.(null), [onStats]);
+  // A screen reader hears where the cursor went ("B5, 1200"), once the cursor has rested 150 ms. Not role="status": the
+  // cell-error note owns that role on this screen.
+  const spoken = `${formatAddress(r0, c0, r1, c1)}, ${source.display(activeRow, activeCol)}`;
+  const [announced, setAnnounced] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setAnnounced(spoken), 150);
+    return () => window.clearTimeout(timer);
+  }, [spoken]);
   // The menu bar and toolbar act on the selection through this; the style is the active cell's.
   const activeStyle = source.style(activeRow, activeCol);
   const styleKey = JSON.stringify(activeStyle);
@@ -266,6 +281,25 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const selectRange = useCallback((r: CellRange) => {
     setSel({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [r.c0, r.r0], range: { x: r.c0, y: r.r0, width: r.c1 - r.c0 + 1, height: r.r1 - r.r0 + 1 }, rangeStack: [] } });
   }, []);
+  // The name box: a cell or range on this tab selects it and scrolls to its top-left; another tab is the workbook's call.
+  const jumpTo = useCallback(
+    (j: Jump) => {
+      if (j.kind === "tab" || (j.tab !== undefined && j.tab !== tab)) {
+        onJumpTab?.(j);
+        return;
+      }
+      const r = j.kind === "cell" ? { r0: j.r, c0: j.c, r1: j.r, c1: j.c } : { r0: j.r0, c0: j.c0, r1: j.r1, c1: j.c1 };
+      gridRef.current?.scrollTo(r.c0, r.r0);
+      selectRange(r);
+    },
+    [onJumpTab, selectRange, tab],
+  );
+  const lastJump = useRef<number | null>(null);
+  useEffect(() => {
+    if (jumpRequest === null || lastJump.current === jumpRequest.seq) return;
+    lastJump.current = jumpRequest.seq;
+    jumpTo({ kind: "range", ...jumpRequest });
+  }, [jumpRequest, jumpTo]);
   const clip = useSheetClipboard({ ws, workbookId, tab, canWrite, source, frameRef, editing: editing !== null, range: () => rangeNow.current, send, onPasted: selectRange });
   const fill = useFillHandle({ canWrite, source, frameRef, range: () => rangeNow.current, send, onFilled: selectRange });
 
@@ -378,10 +412,20 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
 
   return (
     <div className="flex h-full min-h-[240px] w-full flex-col">
+    <div aria-live="polite" data-name="active-cell-live" className="sr-only">
+      {announced}
+    </div>
     <div className="flex items-start border-b bg-background">
       <div className="min-w-0 flex-1">
-        <SheetFormulaBar
-          address={`${columnLetter(activeCol)}${activeRow + 1}`}
+        <WorkbookFormulaBar
+          mode="cell"
+          nameBox={{
+            address: formatAddress(r0, c0, r1, c1),
+            tabNames,
+            limits: { rows: source.rowCount(), cols: source.colCount() },
+            onJump: jumpTo,
+            onDone: () => gridRef.current?.focus(),
+          }}
           row={activeRow}
           col={activeCol}
           rows={source.rowCount()}

@@ -685,6 +685,28 @@ describe("workbook screen: status bar, go to row, Ctrl+Arrow", () => {
     await waitFor(() => expect(canvas()).not.toBeNull());
   }
 
+  it("the name box on a data tab jumps to the typed row, like Go to row", async () => {
+    const u = user();
+    await ready();
+    const box = await screen.findByRole("textbox", { name: "Name box" });
+    expect(box).toHaveValue("A1");
+    await u.click(box);
+    await u.keyboard("{Control>}a{/Control}B732{Enter}");
+    await waitFor(() => expect(hasRow(731)).toBe(true));
+    expect(box).not.toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("the name box on a data tab refuses a row past the end and does not read it", async () => {
+    const u = user();
+    await ready();
+    const box = await screen.findByRole("textbox", { name: "Name box" });
+    await u.click(box);
+    await u.keyboard("{Control>}a{/Control}A5000{Enter}");
+    expect(box).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("alert")).toHaveTextContent(/1000 rows/);
+    expect(hasRow(4999)).toBe(false);
+  });
+
   it("shows the row count under the grid", async () => {
     await ready();
     expect(screen.getByRole("button", { name: "Go to row" })).toBeInTheDocument();

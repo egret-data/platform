@@ -5,7 +5,10 @@ import { FUNCTIONS } from "../../formula/fixtures";
 import type { FormulaCheckFn } from "../../formula/types";
 import { viewColumns } from "../../doc/docOps";
 import { META_WITH_NET, dataTab } from "../../calc/calcFixtures";
-import { FormulaBar, type FormulaBarProps } from "../FormulaBar";
+import { WorkbookFormulaBar, type ColumnBarProps } from "../WorkbookFormulaBar";
+
+type FormulaBarProps = Omit<ColumnBarProps, "mode">;
+const FormulaBar = (props: FormulaBarProps) => <WorkbookFormulaBar mode="column" {...props} />;
 
 const cols = viewColumns(dataTab(), META_WITH_NET);
 const net = cols.find(c => c.id === "c_net")!;
@@ -93,5 +96,49 @@ describe("FormulaBar", () => {
     const { view, props } = setup({ focusKey: 0 });
     view.rerender(<FormulaBar {...props} focusKey={1} />);
     expect(screen.getByRole("textbox", { name: "Formula" })).toHaveFocus();
+  });
+});
+
+describe("WorkbookFormulaBar: sheet cell mode", () => {
+  const cell = (over: Partial<Extract<React.ComponentProps<typeof WorkbookFormulaBar>, { mode: "cell" }>> = {}) => {
+    const props = { onCommit: vi.fn(), onDone: vi.fn(), ...over };
+    render(<WorkbookFormulaBar mode="cell" row={4} col={2} rows={100} cols={26} input="=1+2" tab="Sheet 1" functions={FUNCTIONS} canWrite {...props} />);
+    return { props, u: userEvent.setup() };
+  };
+
+  it("shows the active cell's input and commits a changed one with the move", async () => {
+    const { props, u } = cell();
+    const box = screen.getByRole("textbox", { name: "Formula bar" });
+    expect(box).toHaveValue("=1+2");
+    await u.click(box);
+    await u.keyboard("{End}3{Enter}");
+    expect(props.onCommit).toHaveBeenCalledWith("=1+23", expect.objectContaining({ dRow: expect.any(Number) }));
+  });
+
+  it("Enter on an unchanged input commits nothing and hands focus back", async () => {
+    const { props, u } = cell();
+    await u.click(screen.getByRole("textbox", { name: "Formula bar" }));
+    await u.keyboard("{Enter}");
+    expect(props.onCommit).not.toHaveBeenCalled();
+    expect(props.onDone).toHaveBeenCalled();
+  });
+
+  it("a viewer sees the input as text, with no editor", () => {
+    cell({ canWrite: false });
+    expect(screen.queryByRole("textbox", { name: "Formula bar" })).toBeNull();
+    expect(screen.getByText("=1+2")).toBeVisible();
+  });
+
+  it("holds the name box when given one", () => {
+    cell({ nameBox: { address: "C5", tabNames: ["Sheet 1"], limits: { rows: 100, cols: 26 }, onJump: vi.fn(), onDone: vi.fn() } });
+    expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("C5");
+  });
+});
+
+describe("WorkbookFormulaBar: pivot and chart mode", () => {
+  it("names the tab and has no editor", () => {
+    render(<WorkbookFormulaBar mode="viz" kind="Pivot table" />);
+    expect(screen.getByText("Pivot table")).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 });

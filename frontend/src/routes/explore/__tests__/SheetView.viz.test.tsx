@@ -274,4 +274,23 @@ describe("workbook screen: refresh linking", () => {
     await waitFor(() => expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(opens + 1));
     expect(server.puts).toHaveLength(0);
   });
+
+  it("the name box switches to a tab by name, whatever the case", async () => {
+    seedDoc(TAB);
+    const u = user();
+    renderScreen();
+    const box = await screen.findByRole("textbox", { name: "Name box" });
+    await u.click(box);
+    await u.keyboard("{Control>}a{/Control}revenue chart{Enter}");
+    await waitFor(() => expect(within(screen.getByRole("tablist")).getByRole("tab", { name: /Revenue chart/ })).toHaveAttribute("aria-selected", "true"));
+  });
+
+  it("a pivot or chart tab shows what it is where the formula would be", async () => {
+    seedDoc("p1");
+    renderScreen();
+    await screen.findByTestId("pivot-result");
+    const bar = document.querySelector("[data-name='formula-bar']")!;
+    expect(bar).toHaveTextContent("Pivot table");
+    expect(within(bar as HTMLElement).queryByRole("textbox")).toBeNull();
+  });
 });

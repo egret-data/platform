@@ -24,7 +24,8 @@ import { AddCalcColumn } from "@/components/sheets/calc/AddCalcColumn";
 import { BrokenFormulas } from "@/components/sheets/calc/BrokenFormulas";
 import { addCalcColumn, calcNameError, canAddCalc, deleteCalcColumn, renameCalcColumn, resolveCalcRejection, setCalcFormula } from "@/components/sheets/calc/calcOps";
 import { useFormulaTools } from "@/components/sheets/calc/formulaTools";
-import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
+import { WorkbookFormulaBar } from "@/components/sheets/shell/WorkbookFormulaBar";
+import { formatAddress, type Jump } from "@/components/sheets/shell/nameBoxParse";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import type { SelectionStats } from "@/components/sheets/grid/sheet/SheetCellSource";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
@@ -511,6 +512,36 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   );
   const activeCol = gridSelection.current?.cell[0] ?? 0;
   const goToRow = useCallback((row: number) => landOn(activeCol, row), [activeCol, landOn]);
+  // The name box (G1 T4). A jump to another tab switches there first; a cell on that tab is applied once it is open.
+  const [pendingJump, setPendingJump] = useState<{ key: string; seq: number; r0: number; c0: number; r1: number; c1: number } | null>(null);
+  const jumpToTab = useCallback(
+    (j: Jump) => {
+      const name = (j.tab ?? "").toLowerCase();
+      const target = (value.doc.tabs ?? []).find(t => t.name.toLowerCase() === name);
+      if (target === undefined) return;
+      if (j.kind !== "tab") {
+        const r = j.kind === "cell" ? { r0: j.r, c0: j.c, r1: j.r, c1: j.c } : j;
+        setPendingJump(p => ({ key: target.key, seq: (p?.seq ?? 0) + 1, r0: r.r0, c0: r.c0, r1: r.r1, c1: r.c1 }));
+      }
+      edit(c => ({ ...c, doc: { ...c.doc, active_tab: target.key } }));
+    },
+    [edit, value.doc.tabs],
+  );
+  useEffect(() => {
+    // A cell asked for on a data tab from another tab: land on it once that tab's rows are there.
+    if (pendingJump === null || pendingJump.key !== activeKey || tab === undefined || sheetTab || vizTab || !rowCount) return;
+    landOn(pendingJump.c0, pendingJump.r0);
+    setPendingJump(null);
+  }, [pendingJump, activeKey, tab, sheetTab, vizTab, rowCount, landOn]);
+  const jumpOnData = useCallback(
+    (j: Jump) => {
+      if (j.kind === "tab" || (j.tab !== undefined && j.tab.toLowerCase() !== (tab?.name ?? "").toLowerCase())) return jumpToTab(j);
+      // On a data tab a range lands on its top-left cell: the grid has no programmatic range selection.
+      if (j.kind === "cell") landOn(j.c, j.r);
+      else landOn(j.c0, j.r0);
+    },
+    [jumpToTab, landOn, tab?.name],
+  );
   const lastEdge = useRef<{ col: number; row: number; dir: EdgeDir } | null>(null);
   const onEdgeKey = useCallback(
     (col: number, row: number, dir: EdgeDir) => {
@@ -789,7 +820,15 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       {tab !== undefined && !sheetTab && !vizTab && (
         <div className="mt-2">
           <BrokenFormulas columns={columns} onFix={focusFormula} canWrite={writable} rejected={rejected} />
-          <FormulaBar
+          <WorkbookFormulaBar
+            mode="column"
+            nameBox={{
+              address: formatAddress(selectedRow, activeCol),
+              tabNames: tabsNow.map(t => t.name),
+              limits: { rows: Math.max(1, rowCount ?? 1), cols: Math.max(1, visible.length) },
+              onJump: jumpOnData,
+              onDone: giveFocusToGrid,
+            }}
             column={selectedColumn}
             tab={activeKey}
             functions={formulaTools.functions}
@@ -799,6 +838,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
             focusKey={barFocus}
             onSave={(col, formula) => change(t => setCalcFormula(t, col, formula), true)}
           />
+        </div>
+      )}
+      {vizTab && tab !== undefined && (
+        <div className="mt-2">
+          <WorkbookFormulaBar mode="viz" kind={tabKind(tab) === "pivot" ? "Pivot table" : "Chart"} />
         </div>
       )}
 
@@ -859,6 +903,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               onStats={onSheetStats}
               onApi={setSheetGrid}
               gridlines={gridlines}
+              tabNames={tabsNow.map(t => t.name)}
+              onJumpTab={jumpToTab}
+              jumpRequest={pendingJump !== null && pendingJump.key === activeKey ? pendingJump : null}
             />
           ) : forbidden !== null ? (
             <div className="p-4">
