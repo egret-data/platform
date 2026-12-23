@@ -881,6 +881,31 @@ mod route {
         assert_eq!(w["count"], 1);
     }
 
+    /// B5 S3 (merged base): the session the client holds on a range chart tab is the one it opened
+    /// on that chart tab itself, not on the source sheet. Running with it must work.
+    #[tokio::test]
+    async fn a_session_opened_on_the_range_chart_tab_runs_it() {
+        let f = fixture().await;
+        let (id, _) = f.workbook(SALES).await;
+        let (s, _, b) = f
+            .send(
+                "POST",
+                &format!("/{id}/tabs/c1/open"),
+                &f.owner_tok,
+                &[],
+                json!({}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "open chart tab: {b}");
+        let session = b["session"]
+            .as_str()
+            .expect("a chart tab session")
+            .to_string();
+        let (s, b) = f.run(id, &f.owner_tok, &session, None).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b["rows"], json!([["North", 30], ["South", 5]]));
+    }
+
     #[tokio::test]
     async fn without_a_session_the_range_chart_still_reads_the_viewers_model() {
         let f = fixture().await;
