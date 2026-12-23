@@ -1644,3 +1644,144 @@ async fn a_deleted_or_unnamed_creator_is_a_null_name_never_an_email_or_id() {
         assert_eq!(item["created_by_name"], Value::Null, "{who}: {item}");
     }
 }
+
+/// S4 B1: the refresh, export, import and schedules routes are frozen in the contract and
+/// answer `501 not_implemented` to a signed-in owner until B3/B4/B6/B9/B11 build them.
+#[tokio::test]
+async fn s4_stub_routes_answer_501_not_implemented() {
+    let f = fixture().await;
+    let (status, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let id = created["id"].as_str().expect("id").to_string();
+    let base = format!("/v1/ws/{}/sheets/{id}", f.slug);
+    let job = Uuid::new_v4();
+    let import = Uuid::new_v4();
+    for (method, uri, body) in [
+        ("GET", format!("{base}/refresh"), None),
+        (
+            "PUT",
+            format!("{base}/refresh"),
+            Some(json!({ "mode": "manual", "schedule": null, "enabled": true })),
+        ),
+        ("POST", format!("{base}/refresh/run"), None),
+        (
+            "POST",
+            format!("{base}/tabs/t1/export"),
+            Some(json!({ "format": "csv", "scope": "tab" })),
+        ),
+        ("GET", format!("{base}/exports/{job}"), None),
+        ("GET", format!("{base}/exports/{job}/file"), None),
+        ("DELETE", format!("{base}/exports/{job}"), None),
+        ("GET", format!("{base}/imports/{import}"), None),
+        (
+            "POST",
+            format!("{base}/imports/{import}/commit"),
+            Some(json!({ "sheet": null, "header": true, "columns": [],
+                         "date_order": "ymd", "decimal_sep": ".", "tab_name": "Imported" })),
+        ),
+        ("DELETE", format!("{base}/imports/{import}"), None),
+        ("GET", format!("/v1/ws/{}/sheets/schedules", f.slug), None),
+    ] {
+        let (status, _, body) = send(&f.app, method, &uri, Some(&f.owner_tok), &[], body).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_IMPLEMENTED,
+            "{method} {uri}: {body}"
+        );
+        assert_eq!(body["code"], "not_implemented", "{method} {uri}: {body}");
+    }
+}
+
+/// A multipart body of `size` bytes holding one `file` part.
+fn multipart_upload(size: usize) -> (String, Vec<u8>) {
+    let boundary = "egret-s4-b1-boundary";
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.csv\"\r\nContent-Type: text/csv\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend(std::iter::repeat_n(b'a', size));
+    body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+async fn post_upload(f: &Fixture, uri: &str, size: usize) -> (StatusCode, Value) {
+    let (content_type, bytes) = multipart_upload(size);
+    let req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("Cookie", format!("egret_session={}", f.owner_tok))
+        .header("Content-Type", content_type)
+        .body(Body::from(bytes))
+        .unwrap();
+    let resp = f.app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let raw = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&raw).unwrap_or(Value::Null))
+}
+
+/// `POST /imports` carries its own body limit (100 MiB + 1 MiB): a 2 MB file — over the
+/// 1 MiB document cap every other sheets route keeps — reaches the stub (501), not a 413.
+#[tokio::test]
+async fn import_upload_over_the_doc_cap_reaches_the_stub_and_other_routes_keep_the_cap() {
+    let f = fixture().await;
+    let (status, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let id = created["id"].as_str().expect("id").to_string();
+    let base = format!("/v1/ws/{}/sheets/{id}", f.slug);
+    let two_mb = 2 * 1024 * 1024;
+    let (status, body) = post_upload(&f, &format!("{base}/imports"), two_mb).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(body["code"], "not_implemented", "{body}");
+    // The per-route limit is scoped: the doc cap still guards the workbook PUT.
+    let big_name = "x".repeat(two_mb);
+    let (status, _, body) = send(
+        &f.app,
+        "PUT",
+        &base,
+        Some(&f.owner_tok),
+        &[("If-Match", "\"1\"")],
+        Some(json!({ "name": big_name, "doc": minimal_doc() })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+}
+
+/// `GET /{id}` always carries `refresh_status`; `null` until B3 stores a run.
+#[tokio::test]
+async fn get_workbook_carries_a_null_refresh_status() {
+    let f = fixture().await;
+    let (status, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {created}");
+    let obj = created.as_object().expect("object");
+    assert!(obj.contains_key("refresh_status"), "{created}");
+    assert_eq!(created["refresh_status"], Value::Null);
+    let id = created["id"].as_str().expect("id");
+    let (status, _, got) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets/{id}", f.slug),
+        Some(&f.viewer_tok),
+        &[],
+        None,
+    )
+    .await;
+    if status == StatusCode::OK {
+        assert_eq!(got["refresh_status"], Value::Null, "{got}");
+    }
+    let (status, _, got) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets/{id}", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert!(
+        got.as_object().unwrap().contains_key("refresh_status"),
+        "{got}"
+    );
+}

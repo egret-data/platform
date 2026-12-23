@@ -26,10 +26,13 @@ async-trait.workspace = true
 # which `execute_as_with_params`'s refusing default does — means naming anyhow.
 # egret-core already exposes it in its public API; this is not new weight.
 anyhow.workspace = true
-
-# Test-only. `serde_json` is NOT a runtime dependency of this leaf and must not
-# become one — it is here so the crate can assert the WIRE SPELLING of its own
-# `ConnOptions` fields, which another crate reads out of jsonb by name. See
-# `wire_names` in lib.rs.
-[dev-dependencies]
+# S4 `execute_stream_as` (Sheets exports): its batches are `Vec<Vec<serde_json::Value>>`,
+# the row type `egret_core::TabularResult` already exposes, so naming it adds no new
+# crate to the build. `futures-util` names `Stream` (already in the tree under axum).
 serde_json.workspace = true
+futures-util.workspace = true
+
+# `serde_json` is also what the `wire_names` tests in lib.rs use to assert the WIRE
+# SPELLING of `ConnOptions`, which another crate reads out of jsonb by name.
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

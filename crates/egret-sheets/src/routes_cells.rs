@@ -25,7 +25,7 @@ use uuid::Uuid;
 use crate::audit;
 use crate::dto::{
     ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, OpenTabResponse, ReadCellsRequest,
-    ReadCellsResponse, SheetCell, SheetTab, TabKind, ValidationError, Workbook,
+    ReadCellsResponse, RefreshMode, SheetCell, SheetTab, TabKind, ValidationError, Workbook,
 };
 use crate::routes_workbook::{
     domain, etag, find_tab, if_match, read_json, readable_workbook, resolve, session_error,
@@ -221,6 +221,11 @@ pub(crate) async fn open_sheet(
         pinned: false,
         sheet: Some(sheet),
         viz_source: None,
+        // S4 B1: the contract only; B2 fills `stale`, B3 the refresh mode and point.
+        stale: Vec::new(),
+        warnings: Vec::new(),
+        refresh_mode: RefreshMode::OnOpen,
+        point_at: None,
     })
 }
 

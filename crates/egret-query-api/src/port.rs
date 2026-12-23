@@ -17,9 +17,39 @@
 
 use uuid::Uuid;
 
+use std::pin::Pin;
 use std::time::Duration;
 
+use futures_util::Stream;
+
 use crate::{quote_ident, ColumnMeta, Engine, Limits, Param, TabularResult};
+
+/// Batches of row-major cells aligned to [`StreamStart::columns`], in result order.
+/// An `Err` item ends the stream: the caller stops writing and reports it.
+pub type RowStream =
+    Pin<Box<dyn Stream<Item = Result<Vec<Vec<serde_json::Value>>, egret_core::Error>> + Send>>;
+
+/// The start of a streamed result: the column schema, then the rows as they arrive.
+pub struct StreamStart {
+    pub columns: Vec<ColumnMeta>,
+    pub rows: RowStream,
+    /// The engine's query id when it has one, so the caller can cancel the query
+    /// (Sheets `cancel.rs`) when the stream is dropped early.
+    pub query_id: Option<String>,
+}
+
+impl std::fmt::Debug for StreamStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamStart")
+            .field("columns", &self.columns)
+            .field("query_id", &self.query_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The most rows the defaulted [`QueryExecPort::execute_stream_as`] reads: it holds the
+/// whole result in memory as one batch, so it is capped well below an export's limit.
+pub const STREAM_DEFAULT_MAX_ROWS: usize = 100_000;
 
 /// The one statement [`QueryExecPort::current_snapshot_as_service`] runs: the
 /// current Iceberg snapshot id of `catalog.schema.table`, read from Trino's
@@ -230,6 +260,48 @@ pub trait QueryExecPort: Send + Sync {
         }
     }
 
+    /// [`Self::execute_as_with_params`] read as a stream of row batches, for a Sheets
+    /// export (S4 spec §6.2) that may run to `limits.max_rows` (up to 1,048,575 rows)
+    /// without holding the result in memory.
+    ///
+    /// Every obligation of [`Self::execute_as_with_params`] holds unchanged: the
+    /// workspace scope check, running as `principal`, and the error table — for the
+    /// call itself and for an `Err` item in the stream. The stream ends after at most
+    /// `limits.max_rows` rows; `limits.timeout` bounds the whole read.
+    ///
+    /// # The default
+    ///
+    /// Defaulted so the hand-written test fakes keep compiling: it runs
+    /// [`Self::execute_as_with_params`] once with `max_rows` capped at
+    /// [`STREAM_DEFAULT_MAX_ROWS`] and yields the rows as exactly one batch (cut to that
+    /// cap if the implementation returned more), with no query id. The production
+    /// implementation (Trino, S4 task B7) overrides it with a real paged stream.
+    async fn execute_stream_as(
+        &self,
+        ws: Uuid,
+        database_id: Uuid,
+        principal: egret_core::UserId,
+        sql: &str,
+        params: &[Param],
+        limits: Limits,
+    ) -> Result<StreamStart, egret_core::Error> {
+        let cap = limits.max_rows.min(STREAM_DEFAULT_MAX_ROWS);
+        let capped = Limits {
+            max_rows: cap,
+            ..limits
+        };
+        let result = self
+            .execute_as_with_params(ws, database_id, principal, sql, params, capped)
+            .await?;
+        let mut rows = result.rows;
+        rows.truncate(cap);
+        Ok(StreamStart {
+            columns: result.columns,
+            rows: Box::pin(futures_util::stream::once(async move { Ok(rows) })),
+            query_id: None,
+        })
+    }
+
     /// [`Self::execute_as_with_params`] for a Sheets pivot or chart run: every
     /// obligation is the same (workspace scope, running as `principal`, the
     /// error table), except that an engine **resource refusal** comes back as
@@ -293,5 +365,126 @@ pub trait QueryExecPort: Send + Sync {
         Err(egret_core::Error::DependencyUnavailable(
             "this engine port has no service snapshot read".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use futures_util::StreamExt;
+
+    /// A fake that ignores `limits` and always returns `rows` rows, the way a careless
+    /// test port would.
+    struct Fake {
+        rows: usize,
+        seen_max: std::sync::Mutex<Option<usize>>,
+    }
+
+    #[async_trait::async_trait]
+    impl QueryExecPort for Fake {
+        async fn describe_as(
+            &self,
+            _ws: Uuid,
+            _database_id: Uuid,
+            _principal: egret_core::UserId,
+            _sql: &str,
+        ) -> Result<Vec<ColumnMeta>, egret_core::Error> {
+            Ok(vec![])
+        }
+
+        async fn execute_as(
+            &self,
+            _ws: Uuid,
+            _database_id: Uuid,
+            _principal: egret_core::UserId,
+            _sql: &str,
+            limits: Limits,
+        ) -> Result<TabularResult, egret_core::Error> {
+            *self.seen_max.lock().unwrap() = Some(limits.max_rows);
+            Ok(TabularResult {
+                columns: vec![ColumnMeta {
+                    name: "n".into(),
+                    ty: "integer".into(),
+                }],
+                rows: (0..self.rows).map(|i| vec![serde_json::json!(i)]).collect(),
+                row_count: self.rows as u64,
+                bytes_scanned: None,
+                truncated: false,
+            })
+        }
+    }
+
+    fn limits(max_rows: usize) -> Limits {
+        Limits {
+            max_rows,
+            timeout: Duration::from_secs(600),
+        }
+    }
+
+    async fn drain(port: &Fake, max_rows: usize) -> (Vec<usize>, StreamStart) {
+        let start = port
+            .execute_stream_as(
+                Uuid::nil(),
+                Uuid::nil(),
+                egret_core::UserId(Uuid::nil()),
+                "SELECT n FROM t",
+                &[],
+                limits(max_rows),
+            )
+            .await
+            .expect("stream starts");
+        let mut start = start;
+        let mut batches = Vec::new();
+        while let Some(batch) = start.rows.next().await {
+            batches.push(batch.expect("batch").len());
+        }
+        (batches, start)
+    }
+
+    #[tokio::test]
+    async fn default_stream_yields_exactly_one_batch_and_stops_at_max_rows() {
+        let port = Fake {
+            rows: 25,
+            seen_max: Default::default(),
+        };
+        let (batches, start) = drain(&port, 10).await;
+        assert_eq!(batches, [10], "one batch, cut at max_rows");
+        assert_eq!(start.columns[0].name, "n");
+        assert_eq!(start.query_id, None);
+        assert_eq!(*port.seen_max.lock().unwrap(), Some(10));
+    }
+
+    #[tokio::test]
+    async fn default_stream_caps_the_engine_read_at_100_000_rows() {
+        let port = Fake {
+            rows: 3,
+            seen_max: Default::default(),
+        };
+        let (batches, _) = drain(&port, 1_048_575).await;
+        assert_eq!(batches, [3]);
+        assert_eq!(
+            *port.seen_max.lock().unwrap(),
+            Some(STREAM_DEFAULT_MAX_ROWS)
+        );
+    }
+
+    #[tokio::test]
+    async fn default_stream_refuses_bound_parameters_like_its_delegate() {
+        let port = Fake {
+            rows: 1,
+            seen_max: Default::default(),
+        };
+        let err = port
+            .execute_stream_as(
+                Uuid::nil(),
+                Uuid::nil(),
+                egret_core::UserId(Uuid::nil()),
+                "SELECT ?",
+                &[Param::I64(1)],
+                limits(10),
+            )
+            .await
+            .expect_err("params refused by the default delegate");
+        assert!(matches!(err, egret_core::Error::Internal(_)), "{err:?}");
     }
 }

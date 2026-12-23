@@ -22640,6 +22640,97 @@
         ]
       }
     },
+    "/api/v1/ws/{ws}/sheets/schedules": {
+      "get": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "List the workspace's workbook schedules",
+        "description": "For workspace admins (`sheet:manage`): every scheduled workbook with its owner, next run and last status, including paused ones.",
+        "operationId": "list_schedules",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scheduled workbooks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SheetSchedules"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing `sheet:manage`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/v1/ws/{ws}/sheets/settings": {
       "get": {
         "tags": [
@@ -23433,6 +23524,362 @@
         ]
       }
     },
+    "/api/v1/ws/{ws}/sheets/{id}/exports/{job}": {
+      "get": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Read an export job",
+        "description": "Only the job's creator sees it; anyone else gets 404, a workspace admin included.",
+        "operationId": "get_export",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "job",
+            "in": "path",
+            "description": "Export job id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job's state and progress; `export_timeout` arrives as the job's `error`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job for you",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Cancel an export",
+        "description": "Stops a running job (and its engine query) or deletes a finished job's file. Only the job's creator may cancel it.",
+        "operationId": "cancel_export",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "job",
+            "in": "path",
+            "description": "Export job id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cancelled"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job for you",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/exports/{job}/file": {
+      "get": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Download an export's file",
+        "description": "Streams the file once, then deletes it. Only the job's creator may download it.",
+        "operationId": "download_export",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "job",
+            "in": "path",
+            "description": "Export job id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file, with a `Content-Disposition: attachment` header naming it",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job for you",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The job is not `done` yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "`export_gone`: this download has expired or was already used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/v1/ws/{ws}/sheets/{id}/formula/check": {
       "post": {
         "tags": [
@@ -23514,6 +23961,937 @@
           },
           "404": {
             "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/imports": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Upload a file to import",
+        "description": "Needs write on the workbook and `sheet:write`. The file is recognised by its content, not its name. Values only: formulas arrive as their last values and text starting with `=` stays text. Nothing is added to the workbook until the commit.",
+        "operationId": "upload_import",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "One `file` part: an `.xlsx`, `.csv` or `.tsv` file of at most `import_max_mb` (default 100 MB).",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The upload, parsed, with a preview of its first rows and detected column types",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input`: no `file` part",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No write access to the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`import_too_large`: the file is over the workspace's `import_max_mb`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`import_format`: not an XLSX, CSV or TSV file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/imports/{import}": {
+      "get": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Preview an upload again",
+        "description": "Re-reads the upload with another worksheet, encoding or delimiter. Only the uploader sees it.",
+        "operationId": "get_import",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "import",
+            "in": "path",
+            "description": "Upload id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "sheet",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "encoding",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "delimiter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input`: no such worksheet, encoding or delimiter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such upload for you",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "`import_expired`: this upload has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Drop an upload",
+        "description": "Deletes the uploaded file. Only the uploader may drop it.",
+        "operationId": "delete_import",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "import",
+            "in": "path",
+            "description": "Upload id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Dropped"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such upload for you",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/imports/{import}/commit": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Turn an upload into a new sheet tab",
+        "description": "Converts the upload with the confirmed column types and returns the new sheet tab. Not saved: the client adds it with the workbook PUT. Needs write on the workbook; only the uploader may commit.",
+        "operationId": "commit_import",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "import",
+            "in": "path",
+            "description": "Upload id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportCommit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The new sheet tab and what was converted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input`, or `import_too_many_cells`: the sheet would be over the workbook's cell limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No write access to the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such upload for you",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "`import_expired`: this upload has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/refresh": {
+      "get": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Get a workbook's refresh policy",
+        "description": "The refresh mode, schedule, current refresh point and last run. Readers see it too, for the status bar and the failure banner.",
+        "operationId": "get_refresh",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The refresh policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshPolicy"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Change a workbook's refresh mode or schedule",
+        "description": "Needs write on the workbook. Only the owner sets or changes a schedule; a workspace admin may only pause it (`enabled: false`). Switching to `scheduled` or `manual` takes a refresh point at once; switching to `on_open` removes the point and the schedule.",
+        "operationId": "put_refresh",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshPolicyUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The refresh policy as stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshPolicy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input`: a schedule that does not fit its cadence, an unknown time zone, or `scheduled` without a schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No write access; `not_owner`: only the owner of this workbook can change its schedule; `schedules_blocked`: a workspace admin has turned off refresh schedules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/refresh/run": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Update the workbook's data for everyone",
+        "description": "Needs write on the workbook. Validates every data tab as the caller (the owner's run is `run_now`, anyone else's `update`) and, when all pass, moves the shared refresh point. Runs inline, at most 60 seconds per tab.",
+        "operationId": "run_refresh",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run's result; a failed run keeps the old point and lists each failed tab's reason",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No write access to the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`refresh_running`: a refresh of this workbook is already running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24230,6 +25608,168 @@
           },
           "503": {
             "description": "`sheets_not_enabled` (Sheets are off for this workspace); `window_build_too_large` (the engine cannot index this sort/filter); `window_build_unavailable` (the row index could not be built; retry)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/export": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Export a tab as CSV or XLSX",
+        "description": "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. Pivot and chart tabs export their flat result and offer no `selection`.",
+        "operationId": "start_export",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "path",
+            "description": "Tab key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The job, queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input` (a selection on a pivot or chart tab, a range outside the tab) or `invalid_session`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook or its source (`source_forbidden`), or `export_forbidden`: you can open this workbook but not download its data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The session expired (`session_expired`); open the tab again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`too_many_exports`: 2 downloads are already in progress for you",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -83638,6 +85178,14 @@
         },
         "additionalProperties": false
       },
+      "Cadence": {
+        "type": "string",
+        "enum": [
+          "hourly",
+          "daily",
+          "weekly"
+        ]
+      },
       "CalcColumn": {
         "type": "object",
         "description": "One calculated column of a data tab (S2 spec §5). `id` matches `c_[a-z0-9_]{1,30}`.",
@@ -104690,6 +106238,150 @@
           "column"
         ]
       },
+      "ExportFormat": {
+        "type": "string",
+        "enum": [
+          "csv",
+          "xlsx"
+        ]
+      },
+      "ExportJob": {
+        "type": "object",
+        "description": "An export job, visible only to its creator (S4 spec §6.2).",
+        "required": [
+          "id",
+          "state",
+          "format",
+          "rows_written",
+          "truncated",
+          "file_name",
+          "bytes",
+          "error",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ExportState"
+          },
+          "format": {
+            "$ref": "#/components/schemas/ExportFormat"
+          },
+          "rows_written": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The workspace row cap stopped the export early."
+          },
+          "file_name": {
+            "type": "string",
+            "description": "Sanitised download name, e.g. `Sales - Orders.xlsx`."
+          },
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "File size once `done`; `null` before.",
+            "minimum": 0
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExportJobError"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the file is deleted if never downloaded."
+          }
+        }
+      },
+      "ExportJobError": {
+        "type": "object",
+        "description": "Why an export job failed: a fixed `code` (spec §6.3) and a sentence.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "ExportRequest": {
+        "type": "object",
+        "description": "`POST …/tabs/{tab}/export` body (S4 spec §6.2).",
+        "required": [
+          "format",
+          "scope"
+        ],
+        "properties": {
+          "format": {
+            "$ref": "#/components/schemas/ExportFormat"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ExportScope"
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellRange",
+                "description": "The range for `scope = selection`."
+              }
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The data tab's open session, so the export reads the snapshot on screen."
+          }
+        }
+      },
+      "ExportScope": {
+        "type": "string",
+        "enum": [
+          "tab",
+          "selection"
+        ]
+      },
+      "ExportState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "done",
+          "failed",
+          "cancelled",
+          "expired"
+        ]
+      },
       "FeatureDto": {
         "type": "object",
         "description": "One module and whether this workspace has it switched on.",
@@ -106529,6 +108221,129 @@
           }
         }
       },
+      "ImportColumn": {
+        "type": "object",
+        "description": "One column of an import preview with its detected type (S4 spec §5.2).",
+        "required": [
+          "index",
+          "name",
+          "detected",
+          "samples",
+          "mismatches"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "detected": {
+            "$ref": "#/components/schemas/ImportColumnType"
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "A few values as they appear in the file."
+          },
+          "mismatches": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cells that do not fit `detected` (imported as text).",
+            "minimum": 0
+          }
+        }
+      },
+      "ImportColumnType": {
+        "type": "string",
+        "enum": [
+          "text",
+          "number",
+          "percent",
+          "date",
+          "datetime",
+          "boolean"
+        ]
+      },
+      "ImportCommit": {
+        "type": "object",
+        "description": "`POST …/imports/{import}/commit` body: store the upload as a new sheet tab.",
+        "required": [
+          "sheet",
+          "header",
+          "columns",
+          "date_order",
+          "decimal_sep",
+          "tab_name"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "header": {
+            "type": "boolean"
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportCommitColumn"
+            }
+          },
+          "date_order": {
+            "$ref": "#/components/schemas/ImportDateOrder"
+          },
+          "decimal_sep": {
+            "$ref": "#/components/schemas/ImportDecimalSep"
+          },
+          "tab_name": {
+            "type": "string"
+          }
+        }
+      },
+      "ImportCommitColumn": {
+        "type": "object",
+        "description": "One column as the user confirmed it.",
+        "required": [
+          "index",
+          "type",
+          "name"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "type": {
+            "$ref": "#/components/schemas/ImportColumnType"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ImportDateOrder": {
+        "type": "string",
+        "enum": [
+          "dmy",
+          "mdy",
+          "ymd"
+        ]
+      },
+      "ImportDecimalSep": {
+        "type": "string",
+        "enum": [
+          ".",
+          ","
+        ]
+      },
       "ImportFailedDto": {
         "type": "object",
         "required": [
@@ -106579,6 +108394,250 @@
             }
           }
         }
+      },
+      "ImportFormat": {
+        "type": "string",
+        "enum": [
+          "xlsx",
+          "csv",
+          "tsv"
+        ]
+      },
+      "ImportPreview": {
+        "type": "object",
+        "description": "An uploaded file, parsed but not stored as a tab yet (S4 spec §5.1).",
+        "required": [
+          "id",
+          "format",
+          "bytes",
+          "sheets",
+          "sheet",
+          "encoding",
+          "delimiter",
+          "header",
+          "date_order",
+          "decimal_sep",
+          "columns",
+          "rows",
+          "total_rows",
+          "cells",
+          "warnings",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "format": {
+            "$ref": "#/components/schemas/ImportFormat"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sheets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportSheetInfo"
+            },
+            "description": "Worksheets of an XLSX file; empty for CSV/TSV."
+          },
+          "sheet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The worksheet previewed; `null` for CSV/TSV."
+          },
+          "encoding": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text encoding of a CSV/TSV file; `null` for XLSX."
+          },
+          "delimiter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Field delimiter of a CSV/TSV file; `null` for XLSX."
+          },
+          "header": {
+            "type": "boolean",
+            "description": "Whether the first row is read as column names."
+          },
+          "date_order": {
+            "$ref": "#/components/schemas/ImportDateOrder"
+          },
+          "decimal_sep": {
+            "$ref": "#/components/schemas/ImportDecimalSep"
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportColumn"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/Cell"
+              }
+            },
+            "description": "The first rows as cells."
+          },
+          "total_rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cells": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportWarning"
+            }
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the upload is deleted if not committed."
+          }
+        }
+      },
+      "ImportResult": {
+        "type": "object",
+        "description": "The new sheet tab (not saved: the client adds it with the workbook PUT).",
+        "required": [
+          "tab",
+          "rows",
+          "cols",
+          "cells",
+          "warnings"
+        ],
+        "properties": {
+          "tab": {
+            "$ref": "#/components/schemas/SheetTab"
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cols": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cells": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportWarning"
+            }
+          }
+        }
+      },
+      "ImportSheetInfo": {
+        "type": "object",
+        "description": "One worksheet of an uploaded XLSX file.",
+        "required": [
+          "name",
+          "rows",
+          "cols",
+          "hidden"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cols": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "hidden": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ImportUpload": {
+        "type": "object",
+        "description": "The multipart body of `POST …/{id}/imports`: one `file` part.",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "description": "The `.xlsx`, `.csv` or `.tsv` file."
+          }
+        }
+      },
+      "ImportWarning": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "column",
+          "count"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ImportWarningCode"
+          },
+          "message": {
+            "type": "string"
+          },
+          "column": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The column it is about; `null` for the whole file.",
+            "minimum": 0
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many cells it affects; `null` when not counted.",
+            "minimum": 0
+          }
+        }
+      },
+      "ImportWarningCode": {
+        "type": "string",
+        "enum": [
+          "formulas_as_values",
+          "merged_cells",
+          "import_type_mismatch",
+          "text_truncated",
+          "fake_leap_day",
+          "too_many_cells"
+        ]
       },
       "ImportedFlowDto": {
         "type": "object",
@@ -109517,7 +111576,11 @@
           "kind",
           "columns",
           "data_as_of",
-          "pinned"
+          "pinned",
+          "stale",
+          "warnings",
+          "refresh_mode",
+          "point_at"
         ],
         "properties": {
           "kind": {
@@ -109566,6 +111629,32 @@
                 "description": "What a pivot or chart tab reads from (S3); absent for data and sheet tabs, whose\n`session` and `columns` are their own. On a pivot/chart tab they are the source's."
               }
             ]
+          },
+          "stale": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StaleRef"
+            },
+            "description": "References the server skipped on this read because their column is gone (S4\nspec §4.7). Always sent: `[]` when there are none."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TabWarning"
+            },
+            "description": "Notes about the data shown (`point_partial`, `point_expired`, `stale_refs`,\n`live_source`). Always sent: `[]` when there are none."
+          },
+          "refresh_mode": {
+            "$ref": "#/components/schemas/RefreshMode",
+            "description": "The workbook's refresh mode (S4 spec §4.1)."
+          },
+          "point_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the refresh point this read is pinned to was taken; `null` when the tab read\nthe latest data. Always sent."
           }
         }
       },
@@ -112177,6 +114266,221 @@
           "tab_column"
         ]
       },
+      "RefreshMode": {
+        "type": "string",
+        "description": "How a workbook's data tabs get their data (S4 spec §4.1). One mode per workbook.",
+        "enum": [
+          "on_open",
+          "scheduled",
+          "manual"
+        ]
+      },
+      "RefreshPolicy": {
+        "type": "object",
+        "description": "A workbook's refresh policy (`GET/PUT …/{id}/refresh`).",
+        "required": [
+          "mode",
+          "schedule",
+          "enabled",
+          "owner_id",
+          "point_at",
+          "next_run_at",
+          "status",
+          "can_edit_schedule"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/RefreshMode"
+          },
+          "schedule": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RefreshSchedule"
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "`false` = the schedule is paused."
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "point_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the current refresh point was taken; `null` without one."
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RefreshStatus"
+              }
+            ]
+          },
+          "can_edit_schedule": {
+            "type": "boolean",
+            "description": "Whether the caller may change the schedule (only the owner may)."
+          }
+        }
+      },
+      "RefreshPolicyUpdate": {
+        "type": "object",
+        "description": "`PUT …/{id}/refresh` body.",
+        "required": [
+          "mode",
+          "schedule",
+          "enabled"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/RefreshMode"
+          },
+          "schedule": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RefreshSchedule"
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RefreshSchedule": {
+        "type": "object",
+        "description": "When a scheduled workbook refreshes (S4 spec §4.2). Which fields a cadence needs is\nchecked by the refresh policy, not by the wire type.",
+        "required": [
+          "cadence",
+          "minute",
+          "hour",
+          "weekday",
+          "timezone"
+        ],
+        "properties": {
+          "cadence": {
+            "$ref": "#/components/schemas/Cadence"
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 59,
+            "minimum": 0
+          },
+          "hour": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hour of the day for `daily` and `weekly`; `null` for `hourly`.",
+            "maximum": 23,
+            "minimum": 0
+          },
+          "weekday": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Weekday",
+                "description": "Day of the week for `weekly`; `null` otherwise."
+              }
+            ]
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA time zone the schedule is read in, e.g. `Asia/Ho_Chi_Minh`."
+          }
+        }
+      },
+      "RefreshState": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "failed",
+          "running",
+          "skipped"
+        ]
+      },
+      "RefreshStatus": {
+        "type": "object",
+        "description": "The last refresh run of a workbook (S4 spec §4.5).",
+        "required": [
+          "state",
+          "at",
+          "via",
+          "tabs"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/RefreshState"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "via": {
+            "$ref": "#/components/schemas/RefreshVia"
+          },
+          "tabs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefreshTabStatus"
+            }
+          }
+        }
+      },
+      "RefreshTabStatus": {
+        "type": "object",
+        "description": "One tab a refresh run could not validate: a fixed `code` (spec §6.3) and a sentence.",
+        "required": [
+          "key",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "RefreshVia": {
+        "type": "string",
+        "description": "What moved a workbook's refresh point: the schedule (as the owner), a writer's\n\"Update for everyone\", or the owner's \"Run now\". Wire spelling as spec §7.2 `via`.",
+        "enum": [
+          "schedule",
+          "update",
+          "run_now"
+        ]
+      },
       "RegisterExternalEngine": {
         "type": "object",
         "description": "`POST /api/control-plane/engines/external`.",
@@ -112416,6 +114720,17 @@
           "dataset": {
             "$ref": "#/components/schemas/RenderDataset",
             "description": "The chart's dataset's semantic layer: each column's and metric's\ndisplay name and format. The print page layers it under the chart's own\nsettings with the SAME functions the dashboard and the chart page use\n(`datasetColumnDefaults` / `withDatasetDefaults`), so a report says\n**Revenue** where they do rather than `revenue` (KI-301). Raw rows, not\na server-built format map: building that map here would be a second\nimplementation of those rules. Empty when the dataset is not in the\ngrant's workspace, and for non-chart cards."
+          },
+          "sheet_chart": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SheetChartInfo",
+                "description": "A `sheet_chart` card's chart (viz type and params, workbook and tab names), so the\nprint page draws it without a second call (R5 Sheets S4 spec §9). Absent on every\nother card. S4 B1 froze the field; B10 fills it."
+              }
+            ]
           }
         }
       },
@@ -115083,6 +117398,73 @@
           }
         }
       },
+      "SheetSchedule": {
+        "type": "object",
+        "description": "One scheduled workbook in the admin list (`GET …/sheets/schedules`).",
+        "required": [
+          "workbook_id",
+          "workbook_name",
+          "owner_id",
+          "owner_name",
+          "schedule",
+          "enabled",
+          "next_run_at",
+          "status"
+        ],
+        "properties": {
+          "workbook_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workbook_name": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner_name": {
+            "type": "string"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/RefreshSchedule"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RefreshStatus"
+              }
+            ]
+          }
+        }
+      },
+      "SheetSchedules": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SheetSchedule"
+            }
+          }
+        }
+      },
       "SheetSnapshot": {
         "type": "object",
         "description": "A sheet tab as opened by one viewer (values computed for them).",
@@ -116039,6 +118421,54 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "StaleKind": {
+        "type": "string",
+        "enum": [
+          "filter",
+          "sort",
+          "column",
+          "frozen",
+          "pivot_field",
+          "chart_field"
+        ]
+      },
+      "StaleRef": {
+        "type": "object",
+        "description": "A reference to a column that is no longer in the tab's source (S4 spec §4.7); the\nserver skipped it on this read and never rewrites the doc.",
+        "required": [
+          "kind",
+          "tab",
+          "column",
+          "label",
+          "index"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/StaleKind"
+          },
+          "tab": {
+            "type": "string",
+            "description": "Key of the tab holding the reference."
+          },
+          "column": {
+            "type": "string",
+            "description": "The missing column's id."
+          },
+          "label": {
+            "type": "string",
+            "description": "The column's label as the user last saw it."
+          },
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Position in the tab's filter/sort/column list; `null` where there is none.",
+            "minimum": 0
           }
         }
       },
@@ -117013,6 +119443,30 @@
           }
         ],
         "description": "Where a tab's rows come from."
+      },
+      "TabWarning": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/TabWarningCode"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "TabWarningCode": {
+        "type": "string",
+        "enum": [
+          "point_partial",
+          "point_expired",
+          "stale_refs",
+          "live_source"
+        ]
       },
       "TableState": {
         "type": "string",
@@ -120068,6 +122522,18 @@
           }
         }
       },
+      "Weekday": {
+        "type": "string",
+        "enum": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri",
+          "sat",
+          "sun"
+        ]
+      },
       "WhoCanAccess": {
         "type": "object",
         "description": "Reverse of `EffectiveAccess`: for one object, every principal who can reach it\nand why (`who_can_access`). Mirror of the principal→access resolver.",
@@ -122035,7 +124501,8 @@
           "created_at",
           "updated_at",
           "version",
-          "doc"
+          "doc",
+          "refresh_status"
         ],
         "properties": {
           "id": {
@@ -122077,6 +124544,17 @@
           },
           "doc": {
             "$ref": "#/components/schemas/WorkbookDoc"
+          },
+          "refresh_status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RefreshStatus",
+                "description": "The last refresh run of a `scheduled`/`manual` workbook (S4 spec §4.5), for the\nbanner; `null` for `on_open` or before the first run. Always sent."
+              }
+            ]
           }
         }
       },
@@ -122806,7 +125284,7 @@
     },
     {
       "name": "sheets",
-      "description": "Egret Sheets: workbooks, data and sheet tabs, formulas, windows, summaries and version history; pivot and chart tabs"
+      "description": "Egret Sheets: workbooks, data and sheet tabs, formulas, windows, summaries and version history; pivot and chart tabs; refresh points and schedules, exports and imports"
     },
     {
       "name": "dbt",

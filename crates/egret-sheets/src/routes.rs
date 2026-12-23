@@ -4,7 +4,9 @@
 //! Handlers live by area: [`crate::routes_workbook`] (S1 workbooks, versions, data-tab
 //! windows), [`crate::routes_formula`] (S2 function list and formula check) and
 //! [`crate::routes_cells`] (S2 sheet-tab ops and range reads) and [`crate::routes_viz`]
-//! (S3 pivot/chart runs, drill-through, workbook dashboards).
+//! (S3 pivot/chart runs, drill-through, workbook dashboards). S4 adds
+//! [`crate::routes_refresh`] (refresh policy, run, admin schedules),
+//! [`crate::routes_export`] (export jobs) and [`crate::routes_import`] (file imports).
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, post};
@@ -13,7 +15,10 @@ use egret_core::http::ErrorBody;
 
 use crate::dto::*;
 use crate::routes_cells::*;
+use crate::routes_export::*;
 use crate::routes_formula::*;
+use crate::routes_import::*;
+use crate::routes_refresh::*;
 use crate::routes_viz::*;
 use crate::routes_workbook::*;
 use crate::settings;
@@ -22,6 +27,12 @@ pub use crate::routes_workbook::{SheetsApiState, SheetsHttpError};
 
 /// Request body cap for sheets routes: the 1 MiB document cap plus room for the envelope.
 pub const SHEETS_BODY_LIMIT_BYTES: usize = crate::doc::MAX_DOC_BYTES + 64 * 1024;
+
+/// Request body cap for `POST …/{id}/imports` only (S4 spec §5.3): the largest
+/// `import_max_mb` (100 MiB) plus 1 MiB for the multipart envelope. Every other sheets
+/// route keeps [`SHEETS_BODY_LIMIT_BYTES`]; the workspace's own, smaller `import_max_mb`
+/// is checked by the handler.
+pub const IMPORT_BODY_LIMIT_BYTES: usize = 100 * 1024 * 1024 + 1024 * 1024;
 
 pub(crate) fn sheets_router() -> Router<SheetsApiState> {
     Router::new()
@@ -113,6 +124,41 @@ pub(crate) fn sheets_router() -> Router<SheetsApiState> {
             "/v1/ws/{workspace}/sheets/{id}/dashboards",
             get(list_workbook_dashboards),
         )
+        .route("/v1/ws/{workspace}/sheets/schedules", get(list_schedules))
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/refresh",
+            get(get_refresh).put(put_refresh),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/refresh/run",
+            post(run_refresh),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/export",
+            post(start_export),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/exports/{job}",
+            get(get_export).delete(cancel_export),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/exports/{job}/file",
+            get(download_export),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/imports",
+            // The route's own limit sits inside the router-wide one below, so it is the
+            // one the body extractor sees.
+            post(upload_import).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT_BYTES)),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/imports/{import}",
+            get(get_import).delete(delete_import),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/imports/{import}/commit",
+            post(commit_import),
+        )
         .layer(DefaultBodyLimit::max(SHEETS_BODY_LIMIT_BYTES))
 }
 
@@ -170,6 +216,18 @@ where
         run_viz,
         drill_viz,
         list_workbook_dashboards,
+        get_refresh,
+        put_refresh,
+        run_refresh,
+        list_schedules,
+        start_export,
+        get_export,
+        download_export,
+        cancel_export,
+        upload_import,
+        get_import,
+        commit_import,
+        delete_import,
     ),
     components(schemas(
         WorkbookSummary,
@@ -253,8 +311,43 @@ where
         VizDrillResponse,
         WorkbookDashboards,
         WorkbookDashboard,
+        RefreshMode,
+        Cadence,
+        Weekday,
+        RefreshSchedule,
+        RefreshPolicy,
+        RefreshPolicyUpdate,
+        RefreshState,
+        RefreshVia,
+        RefreshTabStatus,
+        RefreshStatus,
+        StaleKind,
+        StaleRef,
+        TabWarningCode,
+        TabWarning,
+        ExportFormat,
+        ExportScope,
+        ExportRequest,
+        ExportState,
+        ExportJobError,
+        ExportJob,
+        ImportColumnType,
+        ImportColumn,
+        ImportFormat,
+        ImportDateOrder,
+        ImportDecimalSep,
+        ImportSheetInfo,
+        ImportWarningCode,
+        ImportWarning,
+        ImportPreview,
+        ImportUpload,
+        ImportCommitColumn,
+        ImportCommit,
+        ImportResult,
+        SheetSchedule,
+        SheetSchedules,
         ErrorBody,
     )),
-    tags((name = "sheets", description = "Egret Sheets: workbooks, data and sheet tabs, formulas, windows, summaries and version history; pivot and chart tabs")),
+    tags((name = "sheets", description = "Egret Sheets: workbooks, data and sheet tabs, formulas, windows, summaries and version history; pivot and chart tabs; refresh points and schedules, exports and imports")),
 )]
 pub struct SheetsApi;

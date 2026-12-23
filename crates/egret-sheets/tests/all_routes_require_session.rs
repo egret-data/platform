@@ -103,14 +103,63 @@ const ROUTES: &[(&str, &str)] = &[
         "GET",
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/dashboards",
     ),
+    // S4 (B1 stubs until B3/B4/B6/B9/B11).
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/refresh",
+    ),
+    (
+        "PUT",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/refresh",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/refresh/run",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/export",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/exports/00000000-0000-0000-0000-000000000002",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/exports/00000000-0000-0000-0000-000000000002/file",
+    ),
+    (
+        "DELETE",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/exports/00000000-0000-0000-0000-000000000002",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/imports",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/imports/00000000-0000-0000-0000-000000000002",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/imports/00000000-0000-0000-0000-000000000002/commit",
+    ),
+    (
+        "DELETE",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/imports/00000000-0000-0000-0000-000000000002",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/schedules",
+    ),
 ];
 
 #[tokio::test]
 async fn every_sheets_route_without_a_session_returns_401() {
     assert_eq!(
         ROUTES.len(),
-        25,
-        "precondition: 18 S1 operations + 4 S2 operations + 3 S3 operations"
+        37,
+        "precondition: 18 S1 operations + 4 S2 operations + 3 S3 operations + 12 S4 operations"
     );
     let app = sheets_app(SheetsApiState::default());
     let mut problems = Vec::new();
@@ -119,6 +168,7 @@ async fn every_sheets_route_without_a_session_returns_401() {
             uri.contains(ID)
                 || *uri == "/v1/ws/ws1/sheets"
                 || *uri == "/v1/ws/ws1/sheets/functions"
+                || *uri == "/v1/ws/ws1/sheets/schedules"
         );
         let req = Request::builder()
             .method(*method)

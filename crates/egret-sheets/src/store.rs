@@ -193,6 +193,8 @@ async fn load(
             rev: r.rev,
             deleted_at: r.deleted_at,
             doc: doc_from_json(r.doc)?,
+            // S4 B1: the contract only; B3 reads the last run from the refresh point.
+            refresh_status: None,
         })
     })
     .transpose()
