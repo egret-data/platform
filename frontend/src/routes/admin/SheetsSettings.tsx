@@ -220,7 +220,9 @@ function SchedulesSection({ ws }: { ws: string }) {
               <TableHead>Schedule</TableHead>
               <TableHead>Next run</TableHead>
               <TableHead>Last run</TableHead>
-              <TableHead className="w-28"><span className="sr-only">Actions</span></TableHead>
+              {/* `relative`: the sr-only label is absolute; without a positioned cell it escapes the table's sideways
+                  scroller and widens the page at 375px. */}
+              <TableHead className="relative w-28"><span className="sr-only">Actions</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

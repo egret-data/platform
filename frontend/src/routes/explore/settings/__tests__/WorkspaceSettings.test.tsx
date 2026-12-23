@@ -97,12 +97,12 @@ function renderAt(path: string) {
 // ── Setup ─────────────────────────────────────────────────────────────────────
 
 /** `/me/workspaces` as the server sends it; `permissions` omitted = an older server. */
-function serveWorkspaces(permissions?: string[]) {
+function serveWorkspaces(permissions?: string[], features: string[] = []) {
   vi.spyOn(globalThis, "fetch").mockImplementation(() =>
     Promise.resolve(
       new Response(
         JSON.stringify([
-          { id: "1", slug: "demo", name: "Demo", features: [], ...(permissions ? { permissions } : {}) },
+          { id: "1", slug: "demo", name: "Demo", features, ...(permissions ? { permissions } : {}) },
         ]),
         { status: 200, headers: { "content-type": "application/json" } },
       ),
@@ -253,6 +253,18 @@ describe("WorkspaceSettings sections follow the reader's permissions", () => {
     renderAt("/explore/demo/settings");
     await waitFor(() => expect(links("Members").some(isActive)).toBe(true), { timeout: 5000 });
     for (const name of [...ADMIN_ONLY, "General"]) expect(links(name).length).toBeGreaterThan(0);
+  });
+
+  it("lists Egret Sheets only while the Sheets module is on, even when sheet:manage is held", async () => {
+    serveWorkspaces(["sheet:manage"], ["sheets"]);
+    renderAt("/explore/demo/settings/general");
+    await waitFor(() => expect(links("Egret Sheets").length).toBeGreaterThan(0));
+    cleanup();
+    vi.restoreAllMocks();
+    serveWorkspaces(["sheet:manage"], []);
+    renderAt("/explore/demo/settings/general");
+    await waitFor(() => expect(links("General").length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Egret Sheets" })).not.toBeInTheDocument());
   });
 
   it("a section opened by URL that the server refuses shows the shared refusal", async () => {

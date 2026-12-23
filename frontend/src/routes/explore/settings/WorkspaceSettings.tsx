@@ -15,7 +15,7 @@ import { Navigate, NavLink, Outlet, useParams } from "react-router-dom";
 
 import { useMyWorkspaces } from "@/api/hooks";
 import { LEGACY_WORKFLOWS_SETTINGS_PATH } from "@/lib/legacyWorkflowsRoutes";
-import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { DetailHeader } from "@/components/layout/DetailHeader";
 import { tabsListClass, tabsTriggerClass } from "@/components/ui/tabs";
@@ -25,7 +25,17 @@ import { ScrollStrip } from "@/components/ui/scroll-cue";
  *  server's `PAGE_PERMISSIONS`); a section the reader cannot open is left out
  *  of the nav (KI-231). The routes stay the gate: a typed URL still gets the
  *  section's own refusal. */
-type SettingsItem = { to: string; label: string; icon: LucideIcon; perm?: string; /** Its sub-pages keep it active. */ prefix?: boolean };
+type SettingsItem = {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  perm?: string;
+  /** The module the section belongs to: left out while the workspace has it switched off. The PDP answers `perm`
+   *  whether or not the module is on, so `perm` alone would list a section whose route only says it is off. */
+  feature?: string;
+  /** Its sub-pages keep it active. */
+  prefix?: boolean;
+};
 type SettingsGroup = { heading: string; items: SettingsItem[] };
 
 /** Members, roles, requests, shares, connections and notification
@@ -59,7 +69,7 @@ const GROUPS: SettingsGroup[] = [
     heading: "Workspace",
     items: [
       { to: "notifications", label: "Notifications", icon: Mail, perm: MANAGE },
-      { to: "sheets", label: "Egret Sheets", icon: Table2, perm: "sheet:manage" },
+      { to: "sheets", label: "Egret Sheets", icon: Table2, perm: "sheet:manage", feature: "sheets" },
       { to: "general", label: "General", icon: Settings2 },
     ],
   },
@@ -80,7 +90,9 @@ const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible
 /** The sections this reader may open, groups left empty dropped. */
 function useVisibleGroups(): SettingsGroup[] {
   const holds = useWorkspacePermission();
-  return GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => holds(i.perm)) })).filter(
+  const features = useWorkspaceFeatures();
+  const open = (i: SettingsItem) => holds(i.perm) && (i.feature === undefined || features.includes(i.feature));
+  return GROUPS.map((g) => ({ ...g, items: g.items.filter(open) })).filter(
     (g) => g.items.length > 0,
   );
 }
