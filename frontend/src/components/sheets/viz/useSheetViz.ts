@@ -24,6 +24,7 @@ const FIXED: Record<string, string> = {
   viz_timeout: "This pivot took more than 60 seconds. Add a filter or remove a field.",
   unsupported_engine: "Pivots and charts need a Trino connection.",
   viz_source_missing: "The data tab this chart uses was deleted.",
+  viz_too_heavy: "This pivot needs more memory than the engine allows. Remove a count distinct or add a filter.",
 };
 /** Said where the result would be while the run waits for the workbook to save (QA S4: an autosave that failed). */
 export const WAITING_FOR_SAVE_TEXT = "Waiting for the workbook to save…";

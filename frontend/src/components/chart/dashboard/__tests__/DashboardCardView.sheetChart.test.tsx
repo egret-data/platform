@@ -158,6 +158,15 @@ describe("sheet chart tile", () => {
     expect(screen.queryByText("Loading…")).toBeNull();
   });
 
+  it("422 viz_too_heavy shows the fixed chart sentence, never the engine's text, and no chart", async () => {
+    cardRun.mockRejectedValue(new ApiError(422, "Query exceeded per-node memory limit of 1GB [Allocated: 1.2GB]", "viz_too_heavy"));
+    renderTile();
+    expect(await screen.findByText("This chart needs more memory than the engine allows. Remove a count distinct or add a filter.")).toBeInTheDocument();
+    expect(screen.queryByText(/per-node memory/)).toBeNull();
+    expect(screen.queryByTestId("chart")).toBeNull();
+    expect(screen.queryByText("Loading…")).toBeNull();
+  });
+
   it("410 without a readable sentence says the same fixed sentence", async () => {
     cardRun.mockRejectedValue(new ApiError(410, "Gone", "sheet_chart_gone"));
     renderTile();

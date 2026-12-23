@@ -24,6 +24,8 @@ import { errorText } from "@/lib/errorText";
 export const SHEET_CHART_GONE_TEXT = "This chart's workbook or tab was deleted.";
 export const SHEET_CHART_FORBIDDEN_TEXT = "You do not have access to the data behind this chart.";
 export const SHEET_CHART_NO_INFO_TEXT = "This chart could not be drawn. Try again.";
+/** 422 `viz_too_heavy`: fixed words, so an engine memory message never reaches the tile. */
+export const SHEET_CHART_TOO_HEAVY_TEXT = "This chart needs more memory than the engine allows. Remove a count distinct or add a filter.";
 export const SHEET_CHART_NEUTRAL_TITLE = "Chart from Sheets";
 export const NOT_LINKED_TEXT = "Not linked to dashboard filters";
 
@@ -78,6 +80,8 @@ export function SheetChartTile({ ws, dashboardId, card, refreshNonce, blocked, e
     const forbiddenObject = sourceForbiddenObject(q.error);
     if (status === 410 || errorCode(q.error) === "sheet_chart_gone") {
       body = <p className="text-sm text-muted-foreground">{SHEET_CHART_GONE_TEXT}</p>;
+    } else if (errorCode(q.error) === "viz_too_heavy") {
+      body = <p role="alert" className="text-sm text-destructive">{SHEET_CHART_TOO_HEAVY_TEXT}</p>;
     } else if (forbiddenObject !== null) {
       body = <SourceForbidden ws={ws} object={forbiddenObject} />;
     } else if (status === 403) {

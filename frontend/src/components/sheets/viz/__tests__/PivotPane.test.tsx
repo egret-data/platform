@@ -511,6 +511,15 @@ describe("error states", () => {
     act(() => calls()[0]!.reject(e));
   };
 
+  it("viz_too_heavy: an error state with the fixed sentence, not a spinner or the engine's text", async () => {
+    await fail(new ApiError(422, "Query exceeded per-node memory limit of 1GB [Allocated: 1.2GB]", "viz_too_heavy", {}));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This pivot needs more memory than the engine allows. Remove a count distinct or add a filter.",
+    );
+    expect(screen.queryByText(/per-node memory/)).toBeNull();
+    expect(screen.queryByText("Calculating the pivot…")).toBeNull();
+  });
+
   it("viz_field_missing: the server's sentence and a Remove action that drops the field", async () => {
     const onDoc = vi.fn();
     wrap(<Host initial={withRegionAmount()} onDoc={onDoc} />);

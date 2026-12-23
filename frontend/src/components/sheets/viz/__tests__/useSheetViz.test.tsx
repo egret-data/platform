@@ -179,6 +179,14 @@ describe("useSheetViz", () => {
       expect(p.message).toBe("This pivot took more than 60 seconds. Add a filter or remove a field.");
     });
 
+    it("422 viz_too_heavy says the fixed pivot sentence, not the engine's text", async () => {
+      const p = await fail(new ApiError(422, "Query exceeded per-node memory limit of 1GB [Allocated: 1.2GB, Top Consumers: {HashAggregationOperator=1GB}]", "viz_too_heavy", {}));
+      expect(p).toMatchObject({
+        status: 422, code: "viz_too_heavy",
+        message: "This pivot needs more memory than the engine allows. Remove a count distinct or add a filter.",
+      });
+    });
+
     it("400 unsupported_engine and viz_source_missing", async () => {
       expect((await fail(new ApiError(400, "x", "unsupported_engine", {}))).message).toBe("Pivots and charts need a Trino connection.");
       h.calls.length = 0;
