@@ -123,7 +123,7 @@ fn guard_zip(path: &Path, limits: &Limits) -> Result<Parts, ImportError> {
                 kept.extend_from_slice(&buf[..n]);
             }
             chunks += 1;
-            if chunks % 64 == 0 {
+            if chunks.is_multiple_of(64) {
                 limits.check_deadline()?;
             }
         }
@@ -179,7 +179,7 @@ fn read_inner(
         let mut seen: u64 = 0;
         while let Some(cell) = reader.next_formula().map_err(fmt)? {
             seen += 1;
-            if seen % CHECK_EVERY == 0 {
+            if seen.is_multiple_of(CHECK_EVERY) {
                 limits.check_deadline()?;
             }
             if !cell.get_value().is_empty() {
@@ -201,7 +201,7 @@ fn read_inner(
         let mut seen: u64 = 0;
         while let Some(cell) = reader.next_cell().map_err(fmt)? {
             seen += 1;
-            if seen % CHECK_EVERY == 0 {
+            if seen.is_multiple_of(CHECK_EVERY) {
                 limits.check_deadline()?;
             }
             let (row, col) = cell.get_position();
@@ -244,7 +244,7 @@ fn read_inner(
                         c0..=c1.min(u32::try_from(b.width).unwrap_or(u32::MAX).saturating_sub(1))
                     {
                         work += 1;
-                        if work % CHECK_EVERY == 0 {
+                        if work.is_multiple_of(CHECK_EVERY) {
                             limits.check_deadline()?;
                         }
                         if (r, c) != (r0, c0) && b.stored(r, c) {
@@ -514,7 +514,7 @@ fn percent_cells(
                 }
                 "c" => {
                     seen += 1;
-                    if seen % CHECK_EVERY == 0 {
+                    if seen.is_multiple_of(CHECK_EVERY) {
                         limits.check_deadline()?;
                     }
                     let pos = attr(&e, "r")

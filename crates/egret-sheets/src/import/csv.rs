@@ -17,7 +17,7 @@ pub struct CsvOpts {
 }
 
 /// Delimiters the sniffer considers, in tie-break order (highest first).
-const DELIMITERS: [u8; 4] = [b'\t', b';', b'|', b','];
+const DELIMITERS: [u8; 4] = *b"\t;|,";
 /// Bytes of text the delimiter sniffer reads.
 const SNIFF_BYTES: usize = 64 * 1024;
 /// Lines the delimiter sniffer reads.
@@ -55,7 +55,7 @@ pub fn read_csv(path: &Path, opts: &CsvOpts, limits: &Limits) -> Result<RawSheet
             Ok(false) => break,
             Err(_) => return Err(ImportError::format()),
         }
-        if row % 1024 == 0 {
+        if row.is_multiple_of(1024) {
             limits.check_deadline()?;
         }
         let r = u32::try_from(row).unwrap_or(u32::MAX);
