@@ -1544,3 +1544,45 @@ fn committed_document_carries_the_s4_contract() {
         "RenderCard.sheet_chart missing: {card}"
     );
 }
+
+/// S4 §7.2/§7.5: `GET/PUT /settings` gains `import_max_mb`, `export_max_rows` and
+/// `refresh_schedules`. Required on the response; optional, non-nullable and bounded on the
+/// update.
+#[test]
+fn sheets_settings_carry_the_s4_admin_settings() {
+    let doc = doc();
+    let schemas = &doc["components"]["schemas"];
+    let response = &schemas["SheetsSettingsResponse"];
+    for field in ["import_max_mb", "export_max_rows", "refresh_schedules"] {
+        assert!(
+            response["required"]
+                .as_array()
+                .is_some_and(|r| r.contains(&json!(field))),
+            "SheetsSettingsResponse.{field} required: {response}"
+        );
+        assert!(
+            response["properties"][field].is_object(),
+            "SheetsSettingsResponse.{field} missing: {response}"
+        );
+    }
+    let update = &schemas["SheetsSettingsUpdate"];
+    for (field, max) in [("import_max_mb", 100), ("export_max_rows", 1_000_000)] {
+        let prop = &update["properties"][field];
+        assert_eq!(prop["type"], json!("integer"), "{field}: {prop}");
+        assert_eq!(prop["minimum"], json!(1), "{field} minimum 1: {prop}");
+        assert_eq!(prop["maximum"], json!(max), "{field} maximum {max}: {prop}");
+        assert!(prop.get("nullable").is_none(), "{field}: {prop}");
+    }
+    let sched = &update["properties"]["refresh_schedules"];
+    assert!(
+        sched.is_object(),
+        "SheetsSettingsUpdate.refresh_schedules missing: {update}"
+    );
+    assert!(
+        sched.get("nullable").is_none(),
+        "refresh_schedules: {sched}"
+    );
+    let mode = &schemas["RefreshSchedulesMode"];
+    assert_eq!(mode["enum"], json!(["allow", "block"]), "{mode}");
+    assert!(update.get("required").is_none(), "partial update: {update}");
+}

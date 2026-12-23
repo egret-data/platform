@@ -1167,6 +1167,7 @@ export * from './refreshMode';
 export * from './refreshPolicy';
 export * from './refreshPolicyUpdate';
 export * from './refreshSchedule';
+export * from './refreshSchedulesMode';
 export * from './refreshState';
 export * from './refreshStatus';
 export * from './refreshTabStatus';

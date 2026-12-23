@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { PasteFromDataMode } from './pasteFromDataMode';
+import type { RefreshSchedulesMode } from './refreshSchedulesMode';
 
 /**
  * Effective Egret Sheets limits for one workspace.
@@ -52,4 +53,20 @@ export interface SheetsSettingsResponse {
      * pastes the client declares with `from_data_tab`; an advisory control.
      */
   paste_from_data: PasteFromDataMode;
+  /**
+     * Largest import file in MB (1–100, default 100). S4; absent in a pre-S4 body → default.
+     * @minimum 0
+     */
+  import_max_mb: number;
+  /**
+     * Rows one export may write (1–1,000,000, default 1,000,000); more rows are cut and the
+     * job is flagged `truncated`. S4; absent in a pre-S4 body → default.
+     * @minimum 0
+     */
+  export_max_rows: number;
+  /**
+     * Whether new refresh schedules may be set (default `allow`); `block` refuses them with
+     * `403 schedules_blocked` and pauses none. S4; absent in a pre-S4 body → default.
+     */
+  refresh_schedules: RefreshSchedulesMode;
 }

@@ -91,6 +91,43 @@ pub struct SheetsSettingsResponse {
     /// Whether data-tab values may be pasted into sheet tabs (default `allow`). Applies to
     /// pastes the client declares with `from_data_tab`; an advisory control.
     pub paste_from_data: PasteFromDataMode,
+    /// Largest import file in MB (1–100, default 100). S4; absent in a pre-S4 body → default.
+    #[serde(default = "default_import_max_mb")]
+    #[schema(required = true)]
+    pub import_max_mb: u32,
+    /// Rows one export may write (1–1,000,000, default 1,000,000); more rows are cut and the
+    /// job is flagged `truncated`. S4; absent in a pre-S4 body → default.
+    #[serde(default = "default_export_max_rows")]
+    #[schema(required = true)]
+    pub export_max_rows: u32,
+    /// Whether new refresh schedules may be set (default `allow`); `block` refuses them with
+    /// `403 schedules_blocked` and pauses none. S4; absent in a pre-S4 body → default.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub refresh_schedules: RefreshSchedulesMode,
+}
+
+/// Default `import_max_mb` (S4 spec §7.5).
+pub const DEFAULT_IMPORT_MAX_MB: u32 = 100;
+/// Default `export_max_rows` (S4 spec §7.5).
+pub const DEFAULT_EXPORT_MAX_ROWS: u32 = 1_000_000;
+
+fn default_import_max_mb() -> u32 {
+    DEFAULT_IMPORT_MAX_MB
+}
+
+fn default_export_max_rows() -> u32 {
+    DEFAULT_EXPORT_MAX_ROWS
+}
+
+/// `sheets.refresh_schedules` (S4 spec §4.2, §7.5): `allow` (default) or `block`, which
+/// refuses new schedules (`403 schedules_blocked`) and leaves existing ones running.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshSchedulesMode {
+    #[default]
+    Allow,
+    Block,
 }
 
 /// `sheets.paste_from_data` (S2 decision O2): `allow` writes the paste and audits it as
@@ -107,7 +144,7 @@ pub enum PasteFromDataMode {
 }
 
 /// Partial update of the workspace limits; absent fields are unchanged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SheetsSettingsUpdate {
     /// Tabs one workbook may hold (1–20). Omit to keep; `null` is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,6 +179,18 @@ pub struct SheetsSettingsUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub paste_from_data: Option<PasteFromDataMode>,
+    /// Largest import file in MB (1–100). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1, maximum = 100)]
+    pub import_max_mb: Option<u32>,
+    /// Rows one export may write (1–1,000,000). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1, maximum = 1000000)]
+    pub export_max_rows: Option<u32>,
+    /// `allow` or `block` new refresh schedules. Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub refresh_schedules: Option<RefreshSchedulesMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

@@ -235,6 +235,7 @@ where
         SheetsSettingsResponse,
         SheetsSettingsUpdate,
         PasteFromDataMode,
+        RefreshSchedulesMode,
         Workbook,
         WorkbookCreate,
         WorkbookUpdate,

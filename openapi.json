@@ -114415,6 +114415,14 @@
           }
         }
       },
+      "RefreshSchedulesMode": {
+        "type": "string",
+        "description": "`sheets.refresh_schedules` (S4 spec §4.2, §7.5): `allow` (default) or `block`, which\nrefuses new schedules (`403 schedules_blocked`) and leaves existing ones running.",
+        "enum": [
+          "allow",
+          "block"
+        ]
+      },
       "RefreshState": {
         "type": "string",
         "enum": [
@@ -117658,7 +117666,10 @@
           "max_calc_columns",
           "max_sheet_rows",
           "viz_max_rows",
-          "paste_from_data"
+          "paste_from_data",
+          "import_max_mb",
+          "export_max_rows",
+          "refresh_schedules"
         ],
         "properties": {
           "max_tabs": {
@@ -117706,6 +117717,22 @@
           "paste_from_data": {
             "$ref": "#/components/schemas/PasteFromDataMode",
             "description": "Whether data-tab values may be pasted into sheet tabs (default `allow`). Applies to\npastes the client declares with `from_data_tab`; an advisory control."
+          },
+          "import_max_mb": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Largest import file in MB (1–100, default 100). S4; absent in a pre-S4 body → default.",
+            "minimum": 0
+          },
+          "export_max_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rows one export may write (1–1,000,000, default 1,000,000); more rows are cut and the\njob is flagged `truncated`. S4; absent in a pre-S4 body → default.",
+            "minimum": 0
+          },
+          "refresh_schedules": {
+            "$ref": "#/components/schemas/RefreshSchedulesMode",
+            "description": "Whether new refresh schedules may be set (default `allow`); `block` refuses them with\n`403 schedules_blocked` and pauses none. S4; absent in a pre-S4 body → default."
           }
         }
       },
@@ -117762,6 +117789,24 @@
           "paste_from_data": {
             "$ref": "#/components/schemas/PasteFromDataMode",
             "description": "`allow` or `block` (advisory: applies to pastes the client declares with\n`from_data_tab`). Omit to keep; `null` is refused."
+          },
+          "import_max_mb": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Largest import file in MB (1–100). Omit to keep; `null` is refused.",
+            "maximum": 100,
+            "minimum": 1
+          },
+          "export_max_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rows one export may write (1–1,000,000). Omit to keep; `null` is refused.",
+            "maximum": 1000000,
+            "minimum": 1
+          },
+          "refresh_schedules": {
+            "$ref": "#/components/schemas/RefreshSchedulesMode",
+            "description": "`allow` or `block` new refresh schedules. Omit to keep; `null` is refused."
           }
         }
       },

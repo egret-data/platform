@@ -10,6 +10,7 @@ use egret_sheets::{
     RefreshPolicyUpdate, RefreshSchedule, RefreshStatus, StaleKind, StaleRef, TabKind, TabWarning,
     TabWarningCode, Weekday,
 };
+use egret_sheets::{RefreshSchedulesMode, SheetsSettingsResponse, SheetsSettingsUpdate};
 use serde_json::{json, Value};
 
 /// An S3 document: a data tab, a sheet tab, a pivot and a chart. S4 adds no doc field (the
@@ -203,4 +204,37 @@ fn import_commit_parses_type_and_decimal_separator() {
     assert_eq!(back["decimal_sep"], ",");
     assert_eq!(back["date_order"], "dmy");
     assert_eq!(back["columns"][0]["type"], "text");
+}
+
+/// A settings body written before S4 (no `import_max_mb`, `export_max_rows`,
+/// `refresh_schedules`) still parses, with the spec defaults (§7.5).
+#[test]
+fn pre_s4_settings_json_parses_with_the_s4_defaults() {
+    let old = json!({
+        "max_tabs": 20, "window_max_rows": 500, "copy_max_cells": 100000,
+        "max_cells": 200000, "max_calc_columns": 50, "max_sheet_rows": 100000,
+        "viz_max_rows": 10000, "paste_from_data": "allow"
+    });
+    let s: SheetsSettingsResponse = serde_json::from_value(old).expect("pre-S4 settings parse");
+    assert_eq!(s.import_max_mb, 100);
+    assert_eq!(s.export_max_rows, 1_000_000);
+    assert_eq!(s.refresh_schedules, RefreshSchedulesMode::Allow);
+}
+
+#[test]
+fn s4_settings_spell_and_round_trip() {
+    let text = r#"{"max_tabs":20,"window_max_rows":500,"copy_max_cells":100000,"max_cells":200000,"max_calc_columns":50,"max_sheet_rows":100000,"viz_max_rows":10000,"paste_from_data":"allow","import_max_mb":25,"export_max_rows":1000,"refresh_schedules":"block"}"#;
+    let s: SheetsSettingsResponse = serde_json::from_str(text).unwrap();
+    assert_eq!(s.refresh_schedules, RefreshSchedulesMode::Block);
+    assert_eq!(serde_json::to_string(&s).unwrap(), text);
+    let u: SheetsSettingsUpdate =
+        serde_json::from_value(json!({ "refresh_schedules": "block", "import_max_mb": 5 }))
+            .unwrap();
+    assert_eq!(u.refresh_schedules, Some(RefreshSchedulesMode::Block));
+    assert_eq!(u.import_max_mb, Some(5));
+    assert_eq!(u.export_max_rows, None);
+    assert_eq!(
+        serde_json::to_value(SheetsSettingsUpdate::default()).unwrap(),
+        json!({})
+    );
 }
