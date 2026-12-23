@@ -3083,20 +3083,77 @@ pub fn dashboard_router() -> Router<BiState> {
         (status = 404, description = "No such dashboard, workbook or tab", body = ErrorBody),
         (status = 410, description = "The workbook is in the trash (`sheet_chart_gone`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "This server has no workbook module (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
-/// R5 Sheets S3 B1: the contract is frozen; B7 builds the card through `SheetChartPort`.
+/// Needs `dashboard:manage` on the dashboard itself, then asks the sheets port as the caller
+/// (`sheet:read` on the workbook, chart tab, same workspace) before anything is written.
 async fn db_add_sheet_chart_card(
-    WsContext(_ctx): WsContext,
-    Path((_w, _id)): Path<(String, Uuid)>,
-    Json(_body): Json<SheetChartCardCreate>,
+    State(st): State<BiState>,
+    WsContext(ctx): WsContext,
+    port: crate::sheet_chart::SheetPort,
+    Path((_w, id)): Path<(String, Uuid)>,
+    Json(body): Json<SheetChartCardCreate>,
 ) -> Result<Json<DashboardCardDto>, BiApiError> {
-    Err(crate::error::BiError::Coded {
-        status: axum::http::StatusCode::NOT_IMPLEMENTED,
-        body: serde_json::json!({ "error": "not implemented yet", "code": "not_implemented" }),
+    let obj = crate::shares::resolve(&st, &ctx, "dashboard", id).await?;
+    egret_core::authz::require_object(&*st.pdp, &ctx, DB_MANAGE, obj)
+        .await
+        .map_err(BiApiError::from)?;
+    let dash = st
+        .dashboards
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .filter(|d| d.deleted_at.is_none())
+        .ok_or(Error::NotFound("dashboard".into()))?;
+    if let Some(t) = body.dashboard_tab_id {
+        let tabs = st
+            .dashboards
+            .tabs(dash.id)
+            .await
+            .map_err(BiApiError::from)?;
+        if !tabs.iter().any(|x| x.id == t) {
+            return Err(Error::InvalidInput(
+                "dashboard_tab_id is not a tab of this dashboard".into(),
+            )
+            .into());
+        }
     }
-    .into())
+    port.require()?
+        .check(&ctx, body.workbook_id, &body.tab_key)
+        .await
+        .map_err(crate::sheet_chart::http_error)?;
+
+    // Held, not written — see pending_baseline.
+    let baseline = pending_baseline(&st, id, ctx.workspace_id.0).await;
+    let options = serde_json::json!({ "workbook_id": body.workbook_id, "tab_key": body.tab_key });
+    let card = st
+        .dashboards
+        .append_card(
+            id,
+            body.dashboard_tab_id,
+            crate::sheet_chart::CARD_TYPE,
+            (6, 4),
+            &options,
+        )
+        .await
+        .map_err(BiApiError::from)?;
+    if let Some((snap, actor, at)) = baseline {
+        capture_revision(&st, id, actor, "baseline", &snap, Some(at)).await;
+    }
+    if let Ok(Some(snap)) = st.dashboards.snapshot_current(id, ctx.workspace_id.0).await {
+        capture_revision(&st, id, Some(ctx.principal.user_id.0), "edit", &snap, None).await;
+    }
+    // The workbook is the resource: its owner sees where it is shown. No values, only ids.
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        crate::sheet_chart::AUDIT_DASHBOARD_ADD,
+        "sheet",
+        Some(body.workbook_id.to_string()),
+        serde_json::json!({ "tab": body.tab_key, "dashboard_id": id }),
+    ));
+    Ok(Json(crate::model::dashboard_card_dto(card)))
 }
 
 /// Optional body for the card-data endpoint: resolved dashboard-parameter filters
@@ -3159,6 +3216,7 @@ pub struct CardRunBody {
 async fn db_card_run(
     State(st): State<BiState>,
     WsContext(ctx): WsContext,
+    port: crate::sheet_chart::SheetPort,
     Path((_w, id, card_id)): Path<(String, Uuid, Uuid)>,
     // OPTIONAL body, read as raw bytes so an empty POST (with or without a JSON
     // content-type) is treated as "no filters" rather than a parse error. A
@@ -3195,8 +3253,9 @@ async fn db_card_run(
 
     // The card must belong to THIS dashboard (a foreign / random card_id → 404).
     // The row's chart_id may be NULL for a virtual card (heading/text/link).
-    let chart_id: Option<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
-        "SELECT chart_id FROM analytics.dashboard_cards WHERE id = $1 AND dashboard_id = $2",
+    let (card_type, chart_id, options): (String, Option<Uuid>, serde_json::Value) = sqlx::query_as(
+        "SELECT card_type, chart_id, options FROM analytics.dashboard_cards \
+             WHERE id = $1 AND dashboard_id = $2",
     )
     .bind(card_id)
     .bind(id)
@@ -3204,6 +3263,23 @@ async fn db_card_run(
     .await
     .map_err(|e| BiApiError::from(crate::BiError::from(e)))?
     .ok_or(Error::NotFound("card".into()))?;
+    if card_type == crate::sheet_chart::CARD_TYPE {
+        // A workbook chart tile: run through the sheets port AS THE VIEWER (O3: `dashboard:read`
+        // is the gate here, the numbers are the viewer's own). Dashboard filters do not apply
+        // (O6), so the body parsed above is not used.
+        let (wb, tab) = crate::sheet_chart::target(&options)
+            .ok_or_else(|| Error::InvalidInput("sheet chart card has no workbook or tab".into()))?;
+        let run = port
+            .require()?
+            .run(&ctx, id, wb, &tab)
+            .await
+            .map_err(crate::sheet_chart::http_error)?;
+        return Ok(Json(ChartRunResponse {
+            columns: run.columns,
+            rows: run.rows,
+            sheet_chart: Some(run.info),
+        }));
+    }
     let chart_id = chart_id.ok_or_else(|| Error::InvalidInput("card has no chart".into()))?;
 
     // Load the card's chart and run ONLY its saved query. NOTE: there is
@@ -3614,6 +3690,7 @@ async fn apply_dashboard_update(
     id: Uuid,
     mut b: UpdateDashboard,
     kind: &str,
+    port: &crate::sheet_chart::SheetPort,
 ) -> Result<DashboardDetailDto, BiApiError> {
     let current = st
         .dashboards
@@ -3625,6 +3702,13 @@ async fn apply_dashboard_update(
         crate::validation::validate_name_change("dashboard", "dashboard", &current.name, &b.name)?;
     require_cards_in_ws(st, ctx, &b.cards).await?;
     crate::model::validate_layout(&b.tabs, &b.cards).map_err(BiApiError::from)?;
+    if b.cards
+        .iter()
+        .any(|c| c.card_type == crate::sheet_chart::CARD_TYPE)
+    {
+        let existing = st.dashboards.cards(id).await.map_err(BiApiError::from)?;
+        crate::sheet_chart::validate_cards(port, ctx, &existing, &b.cards).await?;
+    }
     if b.width != "fixed" && b.width != "full" {
         return Err(
             egret_core::Error::InvalidInput("width must be 'fixed' or 'full'".into()).into(),
@@ -3709,6 +3793,7 @@ async fn apply_dashboard_update(
 async fn db_update(
     State(st): State<BiState>,
     WsContext(ctx): WsContext,
+    port: crate::sheet_chart::SheetPort,
     Path((_w, id)): Path<(String, Uuid)>,
     Json(b): Json<UpdateDashboard>,
 ) -> Result<Json<DashboardDetailDto>, BiApiError> {
@@ -3717,7 +3802,7 @@ async fn db_update(
         .await
         .map_err(BiApiError::from)?;
     Ok(Json(
-        apply_dashboard_update(&st, &ctx, id, b, "edit").await?,
+        apply_dashboard_update(&st, &ctx, id, b, "edit", &port).await?,
     ))
 }
 
@@ -3836,6 +3921,7 @@ async fn db_revisions(
 async fn db_revision_revert(
     State(st): State<BiState>,
     WsContext(ctx): WsContext,
+    port: crate::sheet_chart::SheetPort,
     Path((_w, id, revision_id)): Path<(String, Uuid, Uuid)>,
 ) -> Result<Json<DashboardDetailDto>, BiApiError> {
     let obj = crate::shares::resolve(&st, &ctx, "dashboard", id).await?;
@@ -3856,7 +3942,7 @@ async fn db_revision_revert(
         )))
     })?;
     Ok(Json(
-        apply_dashboard_update(&st, &ctx, id, body, "revert").await?,
+        apply_dashboard_update(&st, &ctx, id, body, "revert", &port).await?,
     ))
 }
 

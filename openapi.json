@@ -31345,8 +31345,8 @@
               }
             }
           },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
+          "503": {
+            "description": "This server has no workbook module (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {

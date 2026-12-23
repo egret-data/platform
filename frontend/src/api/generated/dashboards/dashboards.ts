@@ -928,15 +928,15 @@ export type dashboardsDbAddSheetChartCardResponse500 = {
   status: 500
 }
 
-export type dashboardsDbAddSheetChartCardResponse501 = {
+export type dashboardsDbAddSheetChartCardResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dashboardsDbAddSheetChartCardResponseSuccess = (dashboardsDbAddSheetChartCardResponse200) & {
   headers: Headers;
 };
-export type dashboardsDbAddSheetChartCardResponseError = (dashboardsDbAddSheetChartCardResponse400 | dashboardsDbAddSheetChartCardResponse401 | dashboardsDbAddSheetChartCardResponse403 | dashboardsDbAddSheetChartCardResponse404 | dashboardsDbAddSheetChartCardResponse410 | dashboardsDbAddSheetChartCardResponse500 | dashboardsDbAddSheetChartCardResponse501) & {
+export type dashboardsDbAddSheetChartCardResponseError = (dashboardsDbAddSheetChartCardResponse400 | dashboardsDbAddSheetChartCardResponse401 | dashboardsDbAddSheetChartCardResponse403 | dashboardsDbAddSheetChartCardResponse404 | dashboardsDbAddSheetChartCardResponse410 | dashboardsDbAddSheetChartCardResponse500 | dashboardsDbAddSheetChartCardResponse503) & {
   headers: Headers;
 };
 
