@@ -527,7 +527,8 @@ pub async fn doc_sheet_cells(db: &Db, workbook_id: Uuid, doc: &WorkbookDoc) -> R
 
 /// Store an imported sheet's content for the workbook and return its ref (S4 import commit).
 /// Not yet in the document: the client adds a tab with this ref in the next PUT, which keeps
-/// it because the content is stored for this workbook.
+/// it because the content is stored for this workbook. It is pinned for [`IMPORT_PIN`] from
+/// now, even when the same content was stored before, so saves in between leave it.
 pub async fn put_import_content(
     db: &Db,
     workbook_id: Uuid,
@@ -535,8 +536,21 @@ pub async fn put_import_content(
     cells: u32,
 ) -> Result<String> {
     let c = NewContent::of(content, cells);
-    let mut conn = db.pool.acquire().await.map_err(row_err)?;
-    put_content(&mut conn, workbook_id, &c).await?;
+    let json = serde_json::to_value(&c.content)
+        .map_err(|e| Error::Internal(anyhow::anyhow!("sheet content serialise: {e}")))?;
+    sqlx::query(
+        "INSERT INTO sheets.tab_contents (workbook_id, hash, content, cells, pinned_until) \
+         VALUES ($1, $2, $3, $4, now() + $5::interval) \
+         ON CONFLICT (workbook_id, hash) DO UPDATE SET pinned_until = EXCLUDED.pinned_until",
+    )
+    .bind(workbook_id)
+    .bind(c.hash.as_slice())
+    .bind(&json)
+    .bind(c.cells as i32)
+    .bind(IMPORT_PIN)
+    .execute(&db.pool)
+    .await
+    .map_err(row_err)?;
     Ok(content::content_ref(&c.hash))
 }
 
@@ -612,11 +626,17 @@ async fn tab_rows_breach(
     }))
 }
 
-/// Delete the workbook's contents no remaining version refers to.
+/// How long an import commit pins its content: it is stored before the client's PUT adds the
+/// tab, and a save in between must not prune it.
+const IMPORT_PIN: &str = "10 minutes";
+
+/// Delete the workbook's contents no remaining version refers to, unless an import commit
+/// pinned them less than [`IMPORT_PIN`] ago.
 async fn prune_contents(conn: &mut sqlx::PgConnection, workbook_id: Uuid) -> Result<()> {
     sqlx::query(
         "DELETE FROM sheets.tab_contents c \
-          WHERE c.workbook_id = $1 AND NOT EXISTS ( \
+          WHERE c.workbook_id = $1 \
+            AND (c.pinned_until IS NULL OR c.pinned_until <= now()) AND NOT EXISTS ( \
                 SELECT 1 FROM sheets.workbook_versions v, \
                        jsonb_array_elements(v.doc -> 'tabs') t \
                  WHERE v.workbook_id = $1 \

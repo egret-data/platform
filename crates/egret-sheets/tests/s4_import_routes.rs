@@ -121,6 +121,19 @@ impl T {
         file_name: &str,
         bytes: &[u8],
     ) -> (StatusCode, Value) {
+        self.upload_watched(wb, tok, file_name, bytes, |_| {}).await
+    }
+
+    /// [`T::upload_to`], calling `on_frame` with the bytes handed over so far each time the
+    /// server pulls the next frame of the body.
+    async fn upload_watched(
+        &self,
+        wb: Uuid,
+        tok: &str,
+        file_name: &str,
+        bytes: &[u8],
+        mut on_frame: impl FnMut(usize) + Send + 'static,
+    ) -> (StatusCode, Value) {
         let boundary = "egretB6boundary7MA4YWxkTrZu0gW";
         let mut body = format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\n\
@@ -135,6 +148,23 @@ impl T {
             .chunks(64 * 1024)
             .map(|c| Ok(axum::body::Bytes::copy_from_slice(c)))
             .collect();
+        // Each frame arrives after a pause, as over a socket; an always-ready stream would be
+        // read whole into the multipart buffer before the handler sees its first chunk.
+        let frames = futures_util::StreamExt::then(
+            futures_util::stream::iter(frames.into_iter().enumerate()),
+            |(i, f)| async move {
+                if i > 0 {
+                    tokio::task::yield_now().await;
+                }
+                f
+            },
+        );
+        let mut sent = 0usize;
+        let frames = futures_util::StreamExt::map(frames, move |f| {
+            on_frame(sent);
+            sent += f.as_ref().map_or(0, |b| b.len());
+            f
+        });
         let (s, _, v) = self
             .send(
                 "POST",
@@ -147,7 +177,7 @@ impl T {
                     ),
                     ("content-length", len.to_string()),
                 ],
-                Body::from_stream(futures_util::stream::iter(frames)),
+                Body::from_stream(frames),
             )
             .await;
         (s, v)
@@ -174,6 +204,74 @@ impl T {
             .fetch_one(&self.f.db.pool)
             .await
             .unwrap()
+    }
+
+    /// Save the workbook's document unchanged with a PUT as `tok` (a save prunes contents).
+    async fn resave(&self, wb: Uuid, tok: &str) {
+        let (s, h, w) = self
+            .send("GET", &format!("/{wb}"), tok, &[], Body::empty())
+            .await;
+        assert_eq!(s, StatusCode::OK, "{w}");
+        let rev = h["etag"].to_str().unwrap().to_string();
+        let (s, _, v) = self
+            .send(
+                "PUT",
+                &format!("/{wb}"),
+                tok,
+                &[
+                    ("content-type", "application/json".into()),
+                    ("if-match", rev),
+                ],
+                Body::from(json!({ "doc": w["doc"] }).to_string()),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+
+    /// Whether the workbook stores the content behind `content_ref` (`sha256:<hex>`).
+    async fn has_content(&self, wb: Uuid, content_ref: &str) -> bool {
+        let hex = content_ref.strip_prefix("sha256:").unwrap();
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sheets.tab_contents \
+              WHERE workbook_id = $1 AND encode(hash, 'hex') = $2)",
+        )
+        .bind(wb)
+        .bind(hex)
+        .fetch_one(&self.f.db.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Move the import commit of the content behind `content_ref` `minutes` into the past.
+    async fn age_content(&self, wb: Uuid, content_ref: &str, minutes: i32) {
+        let hex = content_ref.strip_prefix("sha256:").unwrap();
+        sqlx::query(
+            "UPDATE sheets.tab_contents \
+                SET pinned_until = pinned_until - make_interval(mins => $3) \
+              WHERE workbook_id = $1 AND encode(hash, 'hex') = $2",
+        )
+        .bind(wb)
+        .bind(hex)
+        .bind(minutes)
+        .execute(&self.f.db.pool)
+        .await
+        .unwrap();
+    }
+
+    /// Upload `bytes` as `name` and commit it as is; returns the new tab.
+    async fn import_tab(&self, wb: Uuid, tok: &str, name: &str, bytes: &[u8]) -> Value {
+        let (s, p) = self.upload_to(wb, tok, name, bytes).await;
+        assert_eq!(s, StatusCode::CREATED, "{p}");
+        let (s, r) = self
+            .json(
+                "POST",
+                &format!("/{wb}/imports/{}/commit", id_of(&p)),
+                tok,
+                Some(accept(&p, name)),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        r["tab"].clone()
     }
 
     async fn contents(&self, wb: Uuid) -> i64 {
@@ -932,4 +1030,207 @@ async fn sweeper_deletes_expired_uploads_objects_and_rows() {
     assert_eq!(keys.len(), 1);
     assert!(keys[0].ends_with(fresh["id"].as_str().unwrap()), "{keys:?}");
     assert!(!keys[0].ends_with(old["id"].as_str().unwrap()));
+}
+
+// ── QA follow-ups ───────────────────────────────────────────────────────────────────────────
+
+/// A workspace editor (`ws_editor` on the workspace) who also holds `ws_editor` on workbook
+/// `wb` itself; their user id and session token.
+async fn editor_with_object_grant(t: &T, wb: Uuid) -> (Uuid, String) {
+    let db = &t.f.db;
+    let uid: Uuid =
+        sqlx::query_scalar("INSERT INTO users (provider, email) VALUES ('local', $1) RETURNING id")
+            .bind(format!("u_{}@egret.local", Uuid::new_v4().simple()))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', $2, r.id, 'workspace', $1 FROM roles r \
+          WHERE r.scope = 'workspace' AND r.name = 'ws_editor'",
+    )
+    .bind(t.ws)
+    .bind(uid)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, scope_id, object_type) \
+         SELECT 'user', $2, r.id, 'object', $1, 'sheet' FROM roles r \
+          WHERE r.scope = 'workspace' AND r.name = 'ws_editor'",
+    )
+    .bind(wb)
+    .bind(uid)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let tok = egret_auth::session::SessionService::new(
+        db.clone(),
+        chrono::Duration::hours(1),
+        chrono::Duration::minutes(5),
+    )
+    .create(egret_core::ids::UserId(uid), "test", "127.0.0.1")
+    .await
+    .unwrap()
+    .token;
+    (uid, tok)
+}
+
+#[tokio::test]
+async fn commit_after_sheet_write_is_revoked_is_403_and_stores_nothing() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (uid, tok) = editor_with_object_grant(&t, wb).await;
+    let (s, p) = t.upload_to(wb, &tok, "r.csv", &csv_rows(3)).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let before = t.contents(wb).await;
+
+    // sheet:write is revoked in the workspace (editor -> viewer); the grant on the workbook
+    // itself stays, so only the workspace-wide check can refuse the commit.
+    sqlx::query(
+        "UPDATE access_grants SET role_id = (SELECT id FROM roles \
+                WHERE scope = 'workspace' AND name = 'ws_viewer') \
+          WHERE principal_id = $1 AND scope_type = 'workspace'",
+    )
+    .bind(uid)
+    .execute(&t.f.db.pool)
+    .await
+    .unwrap();
+    let (s, v) = t
+        .json(
+            "POST",
+            &format!("/{wb}/imports/{}/commit", id_of(&p)),
+            &tok,
+            Some(accept(&p, "x")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(t.contents(wb).await, before, "nothing stored");
+    assert_eq!(
+        t.uploads().await,
+        1,
+        "the upload is left for its owner to drop"
+    );
+}
+
+#[tokio::test]
+async fn the_spool_never_holds_more_than_import_max_mb_and_reading_stops_at_the_cap() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (s, v) = t
+        .json(
+            "PUT",
+            "/settings",
+            &t.f.admin_tok,
+            Some(json!({ "import_max_mb": 5 })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mut six = csv_rows(3);
+    six.resize(6 * MIB, b'x');
+    let max_spool = Arc::new(Mutex::new(0u64));
+    let pulled = Arc::new(Mutex::new(0usize));
+    let (m, p, dir) = (max_spool.clone(), pulled.clone(), t.tmp.clone());
+    let (s, v) = t
+        .upload_watched(wb, &t.f.editor_tok, "six.csv", &six, move |sent| {
+            *p.lock().unwrap() = sent;
+            for e in std::fs::read_dir(&dir).unwrap() {
+                // A spool removed between listing and stat is fine.
+                if let Ok(md) = e.unwrap().metadata() {
+                    let mut m = m.lock().unwrap();
+                    *m = (*m).max(md.len());
+                }
+            }
+        })
+        .await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
+    assert_eq!(v["code"], "import_too_large");
+    assert_eq!(v["error"], "This file is 6 MB; the limit is 5 MB.");
+    let max_spool = *max_spool.lock().unwrap();
+    assert!(max_spool > 0, "the spool was watched while it filled");
+    assert!(
+        max_spool <= 5 * MIB as u64,
+        "the spool grew to {max_spool} bytes, past the 5 MB cap"
+    );
+    let pulled = *pulled.lock().unwrap();
+    assert!(
+        pulled <= 5 * MIB + 128 * 1024,
+        "the server read {pulled} bytes of a 6 MB body after the cap was passed"
+    );
+    assert!(t.temp_files().is_empty(), "{:?}", t.temp_files());
+    assert_eq!(t.uploads().await, 0);
+    assert!(t.store.keys().is_empty());
+}
+
+#[tokio::test]
+async fn a_save_between_commit_and_put_keeps_the_fresh_import_content() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let tab = t
+        .import_tab(wb, &t.f.editor_tok, "a.csv", &csv_rows(4))
+        .await;
+    let content = tab["content"].as_str().unwrap().to_string();
+    assert!(t.has_content(wb, &content).await);
+
+    // Another editor saves first: the content is in no version yet, but it is fresh.
+    t.resave(wb, &t.f.owner_tok).await;
+    assert!(
+        t.has_content(wb, &content).await,
+        "a save pruned an import committed moments ago"
+    );
+    let (s, v) = t.add_tab(wb, &t.f.editor_tok, &tab).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, o) =
+        t.f.open(wb, tab["key"].as_str().unwrap(), &t.f.editor_tok)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{o}");
+    assert_eq!(
+        cell_at(&o["sheet"]["cells"], 1, 0),
+        Some(&json!({ "t": "s", "v": "R0" }))
+    );
+}
+
+#[tokio::test]
+async fn an_import_left_uncommitted_for_over_10_minutes_is_pruned() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let tab = t
+        .import_tab(wb, &t.f.editor_tok, "a.csv", &csv_rows(5))
+        .await;
+    let content = tab["content"].as_str().unwrap().to_string();
+    t.age_content(wb, &content, 11).await;
+    t.resave(wb, &t.f.owner_tok).await;
+    assert!(
+        !t.has_content(wb, &content).await,
+        "an orphan older than 10 minutes stays"
+    );
+}
+
+#[tokio::test]
+async fn re_importing_content_an_old_orphan_already_has_makes_it_fresh_again() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let file = csv_rows(6);
+    let first = t.import_tab(wb, &t.f.editor_tok, "a.csv", &file).await;
+    let content = first["content"].as_str().unwrap().to_string();
+    // The first import was never added and is 9 minutes old; the same file is imported
+    // again now, so its content must count as fresh from now.
+    t.age_content(wb, &content, 9).await;
+    let again = t.import_tab(wb, &t.f.editor_tok, "a.csv", &file).await;
+    assert_eq!(
+        again["content"], first["content"],
+        "same file, same content"
+    );
+    // Two minutes pass: 11 minutes after the first import, 2 after the second.
+    sqlx::query(
+        "UPDATE sheets.tab_contents SET pinned_until = pinned_until - interval '2 minutes' \
+          WHERE workbook_id = $1",
+    )
+    .bind(wb)
+    .execute(&t.f.db.pool)
+    .await
+    .unwrap();
+    t.resave(wb, &t.f.owner_tok).await;
+    assert!(t.has_content(wb, &content).await);
 }

@@ -10,7 +10,7 @@
 //!
 //! The upload route carries its own body limit ([`crate::routes::IMPORT_BODY_LIMIT_BYTES`])
 //! instead of the 1 MiB document cap; the workspace's `import_max_mb` is checked on the bytes
-//! of the `file` part as they arrive.
+//! of the `file` part as they arrive, and the rest of the body is left unread once it is passed.
 
 use std::path::{Path as FsPath, PathBuf};
 use std::time::Instant;
@@ -18,7 +18,7 @@ use std::time::Instant;
 use axum::extract::multipart::{Multipart, MultipartError, MultipartRejection};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use egret_core::authz::{require, require_object};
@@ -174,9 +174,20 @@ fn body_err(e: &MultipartError, counted: u64, max_bytes: u64) -> ImportHttpError
     }
 }
 
-/// Stream the `file` part into `spool`; returns its size. Past `max_bytes` nothing more is
-/// written, but the part is still counted to the end so the answer can say how large it is.
-async fn receive(mut mp: Multipart, spool: &Spool, max_bytes: u64) -> ImportRes<u64> {
+/// Multipart framing that can surround the `file` part in a request: its part headers (the
+/// file name included) and the closing boundary. Taken off the request's `Content-Length` to
+/// tell how large a refused file is.
+const FRAMING_ALLOWANCE: u64 = 2048;
+
+/// Stream the `file` part into `spool`; returns its size. Once the part passes `max_bytes`
+/// the rest of the body is not read: the answer gives the file's size from the request's
+/// `Content-Length` (`content_length`, less [`FRAMING_ALLOWANCE`]), or from what was read.
+async fn receive(
+    mut mp: Multipart,
+    spool: &Spool,
+    max_bytes: u64,
+    content_length: Option<u64>,
+) -> ImportRes<u64> {
     let mut out = tokio::fs::File::create(&spool.path).await.map_err(io_err)?;
     let mut total: u64 = 0;
     loop {
@@ -194,22 +205,22 @@ async fn receive(mut mp: Multipart, spool: &Spool, max_bytes: u64) -> ImportRes<
             match field.chunk().await {
                 Ok(Some(chunk)) => {
                     total += chunk.len() as u64;
-                    if total <= max_bytes {
-                        out.write_all(&chunk).await.map_err(io_err)?;
+                    if total > max_bytes {
+                        let told =
+                            content_length.map_or(0, |n| n.saturating_sub(FRAMING_ALLOWANCE));
+                        return Err(ImportError::TooLarge {
+                            bytes: total.max(told),
+                            limit: max_bytes,
+                        }
+                        .into());
                     }
+                    out.write_all(&chunk).await.map_err(io_err)?;
                 }
                 Ok(None) => break,
                 Err(e) => return Err(body_err(&e, total, max_bytes)),
             }
         }
         break;
-    }
-    if total > max_bytes {
-        return Err(ImportError::TooLarge {
-            bytes: total,
-            limit: max_bytes,
-        }
-        .into());
     }
     out.flush().await.map_err(io_err)?;
     Ok(total)
@@ -339,6 +350,7 @@ pub(crate) async fn upload_import(
     WsContext(ctx): WsContext,
     Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> ImportRes<(StatusCode, Json<ImportPreview>)> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
@@ -350,7 +362,11 @@ pub(crate) async fn upload_import(
         .map_err(|_| ValidationError::new("file", "send the file as multipart/form-data"))?;
     let max_bytes = u64::from(limits.import_max_mb) * MIB;
     let spool = Spool::new(&svc.temp_dir);
-    let bytes = receive(mp, &spool, max_bytes).await?;
+    let content_length = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    let bytes = receive(mp, &spool, max_bytes, content_length).await?;
     let parsed = parse(
         svc,
         &spool.path,
