@@ -118,13 +118,31 @@ function PrintChartCard({ card, data, headingLevel, onFinished, onError }: {
   );
 }
 
+/** The sentence a Sheets chart card shows in an export until the render payload carries its rows. */
+const SHEET_CHART_PRINT_PLACEHOLDER = "Sheets charts are not included in exports yet";
+
 /** Text, heading, link and iframe cards as the dashboard draws them, without card chrome.
- *  An iframe card is never embedded on the print page: it shows the title or the link address. */
-function PrintNonChartCard({ card, parameters, values }: {
+ *  An iframe card is never embedded on the print page: it shows the title or the link address.
+ *  A Sheets chart card has no rows in the render payload yet, so it holds its slot with a bordered
+ *  placeholder instead of vanishing from the report. Only the card's own title override is shown:
+ *  workbook and tab names are never printed, because the report's recipient may not be allowed to
+ *  read the workbook. */
+function PrintNonChartCard({ card, headingLevel, parameters, values }: {
   card: RenderCard;
+  headingLevel: "h2" | "h3";
   parameters: DashboardParameter[];
   values: Record<string, unknown>;
 }) {
+  if (card.card_type === "sheet_chart") {
+    const title = (optionString(card, "title") ?? "").trim();
+    const TitleTag = headingLevel;
+    return (
+      <div data-print-sheet-chart className="mb-8 break-inside-avoid rounded border border-gray-200 bg-white p-4">
+        {title && <TitleTag className="mb-2 text-base font-medium text-black">{title}</TitleTag>}
+        <p className="text-sm text-gray-600">{SHEET_CHART_PRINT_PLACEHOLDER}</p>
+      </div>
+    );
+  }
   if (card.card_type === "text") {
     const text = interpolateParams(optionString(card, "text") ?? "", parameters, values);
     return <div className="mb-8 break-inside-avoid"><TextCard text={text} /></div>;
@@ -285,6 +303,7 @@ export default function PrintObject() {
       <PrintNonChartCard
         key={card.card_id}
         card={card}
+        headingLevel={headingLevel}
         parameters={parameters}
         values={values}
       />
