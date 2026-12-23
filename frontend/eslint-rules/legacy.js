@@ -30,11 +30,6 @@ export const legacy = {
     "src/routes/control-plane/warehouse-tabs/BrowseTab.tsx",
     "src/routes/explore/SqlLab.tsx",
   ],
-  "jsx-a11y/aria-role": [
-    "src/routes/control-plane/StarRocksConfigTab.tsx",
-    "src/routes/control-plane/config/CoordinatorSection.tsx",
-    "src/routes/control-plane/config/WorkerSection.tsx",
-  ],
   "jsx-a11y/click-events-have-key-events": [
     "src/components/chart/ObjectDetail.tsx",
     "src/components/chart/dashboard/CardInlineFilters.tsx",

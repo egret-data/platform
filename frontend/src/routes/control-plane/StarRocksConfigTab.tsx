@@ -313,24 +313,25 @@ const SR_RES_FIELDS: {
 
 /** One role's CPU/memory request+limit inputs, as a config table. */
 function ResourceFields({
-  role,
+  engineRole,
   prefix,
   value,
   onChange,
 }: {
-  role: string;
+  /** The StarRocks role shown as the heading and label prefix ("FE" / "CN"). */
+  engineRole: string;
   prefix: string;
   value: RoleResourcesForm;
   onChange: (v: RoleResourcesForm) => void;
 }) {
   return (
     <div className="space-y-3">
-      <p className="text-sm font-medium">{role}</p>
+      <p className="text-sm font-medium">{engineRole}</p>
       <ConfigTable>
         {SR_RES_FIELDS.map((f) => (
           <ConfigTableRow
             key={f.key}
-            label={`${role} ${f.label}`}
+            label={`${engineRole} ${f.label}`}
             htmlFor={`${prefix}-${f.key}`}
             details={f.details}
           >
@@ -353,13 +354,13 @@ function ResourcesSection({ cfg }: { cfg: StarRocksConfigForm }) {
     <div className="space-y-6">
       <p className="text-sm font-medium">Resources</p>
       <ResourceFields
-        role="FE"
+        engineRole="FE"
         prefix="sr-fe-res"
         value={cfg.feResources}
         onChange={cfg.setFeResources}
       />
       <ResourceFields
-        role="CN"
+        engineRole="CN"
         prefix="sr-cn-res"
         value={cfg.cnResources}
         onChange={cfg.setCnResources}

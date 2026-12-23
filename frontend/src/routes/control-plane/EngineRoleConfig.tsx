@@ -379,7 +379,7 @@ function RoleConfigEditor({
  * optional `gs*` props (present only for the worker role).
  */
 export function EngineRoleConfig({
-  role,
+  engineRole,
   value,
   onChange,
   gsEnabled,
@@ -387,7 +387,7 @@ export function EngineRoleConfig({
   gracePeriod,
   onGracePeriodChange,
 }: {
-  role: "coordinator" | "worker";
+  engineRole: "coordinator" | "worker";
   value: RoleForm;
   onChange: React.Dispatch<React.SetStateAction<RoleForm>>;
   // worker-only graceful shutdown (undefined for coordinator):
@@ -396,9 +396,9 @@ export function EngineRoleConfig({
   gracePeriod?: string;
   onGracePeriodChange?: (v: string) => void;
 }) {
-  const idPrefix = role === "coordinator" ? "ced-coord" : "ced-worker";
+  const idPrefix = engineRole === "coordinator" ? "ced-coord" : "ced-worker";
 
-  if (role === "coordinator") {
+  if (engineRole === "coordinator") {
     return (
       <RoleConfigEditor
         idPrefix={idPrefix}
