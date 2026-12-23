@@ -938,3 +938,353 @@ describe("workbook screen: copy progress and build progress", () => {
     expect(await screen.findByText("1,000 rows")).toBeInTheDocument();
   });
 });
+
+describe("workbook screen: tab strip (S2 F4)", () => {
+  it("+ New sheet tab saves a sheet tab with no content or source and mounts its cell grid on its own session", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.opens).toBe(1));
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
+    const added = screen.getByRole("tab", { name: "Sheet1" });
+    expect(added).toHaveAttribute("aria-selected", "true");
+    expect(added).toHaveAccessibleDescription("Sheet tab");
+    // The sheet tab is opened on its own session and its cell grid mounts in the grid area.
+    await waitFor(() => expect(document.querySelector("[data-name='workbook-grid-area'] canvas[data-testid='data-grid-canvas']")).not.toBeNull());
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const doc = lastPut().doc;
+    const sheet = doc.tabs!.find(t => t.name === "Sheet1")!;
+    expect(sheet).toEqual({ key: expect.any(String), name: "Sheet1", kind: "sheet" });
+    expect(doc.active_tab).toBe(sheet.key);
+    expect(server.openedTabs[server.openedTabs.length - 1]).toBe(sheet.key);
+    expect(server.opens).toBe(2); // the data tab's session and the sheet tab's own
+  });
+
+  it("one Reload clears the workbook banner and the sheet tab's banner together", async () => {
+    Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
+    const bar = await screen.findByRole("textbox", { name: "Formula bar" });
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    server.strictCellRev = true;
+    server.rev += 5; // someone else wrote the workbook
+    fireEvent.change(bar, { target: { value: "hello" } });
+    fireEvent.keyDown(bar, { key: "Enter" });
+    expect(await screen.findByText(/This sheet was changed by someone else/)).toBeInTheDocument();
+    expect(await screen.findByText(/This workbook changed elsewhere/)).toBeInTheDocument();
+    const opens = server.opens;
+    const workbookBanner = screen.getByText(/This workbook changed elsewhere/);
+    await u.click(within(workbookBanner).getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(screen.queryByText(/This sheet was changed by someone else/)).toBeNull());
+    expect(screen.queryByText(/This workbook changed elsewhere/)).toBeNull();
+    await waitFor(() => expect(server.opens).toBe(opens + 1));
+  });
+
+  it("tab keys from the grid area switch tabs, but not while typing in the formula bar", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
+    const added = screen.getByRole("tab", { name: "Sheet1" });
+    await waitFor(() => expect(document.querySelector("[data-name='sheet-formula-bar']")).not.toBeNull());
+    const typing = document.querySelector("[data-name='sheet-formula-bar'] [contenteditable], [data-name='sheet-formula-bar'] textarea, [data-name='sheet-formula-bar'] input") as HTMLElement;
+    expect(typing).not.toBeNull();
+    typing.focus();
+    fireEvent.keyDown(typing, { key: "PageUp", ctrlKey: true });
+    expect(added).toHaveAttribute("aria-selected", "true");
+    const canvas = document.querySelector("[data-name='workbook-grid-area'] canvas[data-testid='data-grid-canvas']") as HTMLElement;
+    fireEvent.keyDown(canvas, { key: "PageUp", ctrlKey: true });
+    expect(added).toHaveAttribute("aria-selected", "false");
+  });
+
+  /** Serves the picker's database list, which the fake sheets server does not, then opens + New data tab. */
+  async function openNewDataTab(u: ReturnType<typeof user>) {
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
+      new URL(String(input), "http://x").pathname.endsWith("/databases")
+        ? new Response(JSON.stringify([{ id: "db1", name: "Warehouse" }]), { status: 200, headers: { "content-type": "application/json" } })
+        : inner(input, init),
+    );
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(await screen.findByRole("menuitem", { name: "New data tab…" }));
+    return screen.findByRole("dialog", { name: "New data tab" });
+  }
+
+  it("+ New data tab opens the source picker; Add tab saves a data tab with that source", async () => {
+    const u = user();
+    renderScreen();
+    const dialog = await openNewDataTab(u);
+    await u.click(within(dialog).getByRole("tab", { name: "SQL" }));
+    await pick(u, "Database", "Warehouse");
+    await u.type(within(dialog).getByRole("textbox", { name: "SQL" }), "select 1");
+    const name = within(dialog).getByRole("textbox", { name: "Tab name" });
+    await u.clear(name);
+    await u.type(name, "Q4 orders");
+    await u.click(within(dialog).getByRole("button", { name: "Add tab" }));
+    expect(await screen.findByRole("tab", { name: "Q4 orders" })).toHaveAttribute("aria-selected", "true");
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const tab = lastPut().doc.tabs!.find(t => t.name === "Q4 orders")!;
+    expect(tab).toMatchObject({ kind: "data", source: { type: "sql", database_id: "db1", sql: "select 1" } });
+  });
+
+  it("a typed tab name spec §4.1 refuses shows the rename error and keeps Add tab off", async () => {
+    const u = user();
+    renderScreen();
+    const dialog = await openNewDataTab(u);
+    await u.click(within(dialog).getByRole("tab", { name: "SQL" }));
+    await pick(u, "Database", "Warehouse");
+    await u.type(within(dialog).getByRole("textbox", { name: "SQL" }), "select 1");
+    const name = within(dialog).getByRole("textbox", { name: "Tab name" });
+    const add = within(dialog).getByRole("button", { name: "Add tab" });
+    for (const [typed, why] of [
+      ["a/b", "A tab name can't contain any of these characters: [ ] : * ? / \\"],
+      ["Q1:Q2", "A tab name can't contain any of these characters: [ ] : * ? / \\"],
+      ["__x", "A tab name can't start with two underscores (__)."],
+      ["orders", "Another tab is already called “Orders”. Choose a different name."],
+    ] as const) {
+      await u.clear(name);
+      await u.type(name, typed);
+      expect(name).toHaveAttribute("aria-invalid", "true");
+      expect(name).toHaveAccessibleDescription(why);
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(why);
+      expect(add).toBeDisabled();
+    }
+    await u.clear(name);
+    await u.type(name, "Fine");
+    expect(name).toHaveAttribute("aria-invalid", "false");
+    expect(add).toBeEnabled();
+  });
+
+  it("a default tab name taken from the source is made valid and unique", async () => {
+    const u = user();
+    renderScreen();
+    const dialog = await openNewDataTab(u);
+    await pick(u, "Database", "Warehouse");
+    await u.type(within(dialog).getByRole("textbox", { name: "Catalog" }), "c");
+    await u.type(within(dialog).getByRole("textbox", { name: "Schema" }), "s");
+    await u.type(within(dialog).getByRole("textbox", { name: "Table" }), "__orders");
+    expect(within(dialog).getByRole("textbox", { name: "Tab name" })).toHaveValue("orders (2)");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    await u.click(within(dialog).getByRole("button", { name: "Add tab" }));
+    expect(await screen.findByRole("tab", { name: "orders (2)" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("the workspace's max_tabs turns off adding a tab once the workbook has that many", async () => {
+    server.settingsOverride = { status: 200, body: { max_tabs: 1, window_max_rows: 500, copy_max_cells: 100000 } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.requests.some(r => r.path.endsWith("/sheets/settings"))).toBe(true));
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    const item = await screen.findByRole("menuitem", { name: "New sheet tab" });
+    await waitFor(() => expect(item).toHaveAttribute("aria-disabled", "true"));
+    expect(item).toHaveAccessibleDescription("This workbook already has the most tabs allowed (1).");
+  });
+
+  it("settings that cannot be read fall back to 20 tabs", async () => {
+    server.settingsOverride = { status: 500, body: { error: "boom", code: "internal" } };
+    const doc = server.workbook.doc;
+    const first = doc.tabs![0]!;
+    server.workbook = {
+      ...server.workbook,
+      doc: { ...doc, tabs: [first, ...Array.from({ length: 19 }, (_, i) => ({ ...first, key: `x${i}`, name: `Extra ${i}` }))] },
+    };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.requests.some(r => r.path.endsWith("/sheets/settings"))).toBe(true));
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("menuitem", { name: "New sheet tab" })).toHaveAccessibleDescription("This workbook already has the most tabs allowed (20).");
+  });
+
+  it("Duplicate from the tab menu saves a copy right after the tab", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(lastPut().doc.tabs!.map(t => t.name)).toEqual(["Orders", "Orders (2)"]);
+  });
+
+  it("Duplicate on a sheet tab saves a new key with the source tab's content ref and leaves the source alone", async () => {
+    const doc = server.workbook.doc;
+    const plan: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" };
+    server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!, plan] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const tabs = lastPut().doc.tabs! as unknown as Record<string, unknown>[];
+    expect(tabs.map(t => t.name)).toEqual(["Orders", "Plan", "Plan (2)"]);
+    expect(tabs[1]).toEqual({ key: "t9", name: "Plan", kind: "sheet", content: "c-plan" });
+    expect(tabs[2]).toEqual({ key: expect.any(String), name: "Plan (2)", kind: "sheet", content: "c-plan" });
+    expect(tabs[2]!.key).not.toBe("t9");
+  });
+
+  it("Duplicate on a sheet tab says so and copies nothing when the latest content cannot be read", async () => {
+    const doc = server.workbook.doc;
+    const plan: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-old" };
+    server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!, plan] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    server.getWorkbookOverride = { status: 500, body: { error: "down", code: "internal" } };
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+    expect(await screen.findByText("Plan was not copied: its latest content could not be read. Try again.")).toBeInTheDocument();
+    await pastDebounce();
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(server.puts).toHaveLength(0);
+    // A later try that reads the workbook copies it and clears the line.
+    server.getWorkbookOverride = null;
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(3));
+    expect(screen.queryByText(/was not copied/)).toBeNull();
+  });
+
+  it("undoing the delete of a sheet tab brings it back with the content ref the server holds now", async () => {
+    const doc = server.workbook.doc;
+    const open: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" };
+    const gone: import("@/api/generated/model").SheetTab = { key: "t8", name: "Extra", kind: "sheet", content: "c-old" };
+    server.workbook = { ...server.workbook, doc: { ...doc, active_tab: "t9", tabs: [...doc.tabs!, open, gone] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(document.querySelector("[data-name='sheet-tab-grid']")).not.toBeNull());
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Extra" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await u.click(within(dialog).getAllByRole("button").find(b => /delete/i.test(b.textContent ?? ""))!);
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull());
+    // Cell ops moved the tab's content on the server after the document the client holds was read.
+    server.workbook = { ...server.workbook, doc: { ...server.workbook.doc, tabs: server.workbook.doc.tabs!.map(t => (t.key === "t8" ? { ...gone, content: "c-new" } : t)) } };
+    await u.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Extra" })).toBeInTheDocument());
+    await pastDebounce();
+    await waitFor(() => expect(server.puts.length).toBeGreaterThan(0));
+    expect((lastPut().doc.tabs as unknown as { key: string; content?: string }[]).find(t => t.key === "t8")?.content).toBe("c-new");
+  });
+
+  it("undoing the delete of a sheet tab says so and brings nothing back when the latest content cannot be read", async () => {
+    const doc = server.workbook.doc;
+    const open: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" };
+    const gone: import("@/api/generated/model").SheetTab = { key: "t8", name: "Extra", kind: "sheet", content: "c-old" };
+    server.workbook = { ...server.workbook, doc: { ...doc, active_tab: "t9", tabs: [...doc.tabs!, open, gone] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(document.querySelector("[data-name='sheet-tab-grid']")).not.toBeNull());
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Extra" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await u.click(within(dialog).getAllByRole("button").find(b => /delete/i.test(b.textContent ?? ""))!);
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull());
+    server.getWorkbookOverride = { status: 500, body: { error: "down", code: "internal" } };
+    await u.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Extra was not restored: its latest content could not be read.")).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull();
+  });
+
+  it("undoing the delete of a sheet tab the server has already dropped says so and does not put the old content ref back", async () => {
+    const doc = server.workbook.doc;
+    const open: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" };
+    const gone: import("@/api/generated/model").SheetTab = { key: "t8", name: "Extra", kind: "sheet", content: "c-old" };
+    server.workbook = { ...server.workbook, doc: { ...doc, active_tab: "t9", tabs: [...doc.tabs!, open, gone] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(document.querySelector("[data-name='sheet-tab-grid']")).not.toBeNull());
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Extra" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await u.click(within(dialog).getAllByRole("button").find(b => /delete/i.test(b.textContent ?? ""))!);
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull());
+    await pastDebounce();
+    await waitFor(() => expect(server.puts.length).toBeGreaterThan(0));
+    // The delete is saved: the server's document no longer has the tab, so there is no current ref to read.
+    server.workbook = { ...server.workbook, doc: { ...server.workbook.doc, tabs: server.workbook.doc.tabs!.filter(t => t.key !== "t8") } };
+    const puts = server.puts.length;
+    await u.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Extra was not restored: the server no longer holds its content.")).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull();
+    await pastDebounce();
+    expect(server.puts).toHaveLength(puts);
+  });
+
+  it("document steps made while a sheet tab is open undo and redo once each, and Undo ends disabled (no bounce through the editor's own history)", async () => {
+    const doc = server.workbook.doc;
+    const plan: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" };
+    server.workbook = { ...server.workbook, doc: { ...doc, active_tab: "t9", tabs: [...doc.tabs!, plan] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(document.querySelector("[data-name='sheet-tab-grid']")).not.toBeNull());
+    const names = () => screen.getAllByRole("tab").map(t => t.textContent);
+    const store = new Map<string, string>();
+    const dataTransfer = { setData: (k: string, v: string) => store.set(k, v), getData: (k: string) => store.get(k) ?? "", effectAllowed: "", dropEffect: "", types: ["text/x-egret-tab"] };
+    // Moving a tab keeps the active tab, so the step goes on the sheet tab's undo stack.
+    const move = (from: string, onto: string) => {
+      const source = screen.getByRole("tab", { name: from });
+      const target = screen.getByRole("tab", { name: onto });
+      fireEvent.dragStart(source, { dataTransfer });
+      fireEvent.dragOver(target, { dataTransfer });
+      fireEvent.drop(target, { dataTransfer });
+    };
+    const start = names();
+    move("Orders", "Plan");
+    const afterOne = names();
+    expect(afterOne).not.toEqual(start);
+    move("Orders", "Plan");
+    const afterTwo = names();
+    expect(afterTwo).toEqual(start);
+    const undo = screen.getByRole("button", { name: "Undo" });
+    const redo = screen.getByRole("button", { name: "Redo" });
+    await u.click(undo);
+    expect(names()).toEqual(afterOne);
+    await u.click(undo);
+    expect(names()).toEqual(start);
+    // Nothing is left to undo: the third press must not re-apply a change, and the button says so.
+    expect(undo).toBeDisabled();
+    expect(names()).toEqual(start);
+    expect(redo).toBeEnabled();
+    await u.click(redo);
+    expect(names()).toEqual(afterOne);
+    await u.click(redo);
+    expect(names()).toEqual(afterTwo);
+    expect(redo).toBeDisabled();
+  });
+
+  it("Duplicate on a sheet tab gives the copy the content ref the server holds now, not the stale one the client has", async () => {
+    const doc = server.workbook.doc;
+    const plan: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-old" };
+    server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!, plan] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    // Cell ops since the document was read moved the tab's content on the server.
+    server.workbook = { ...server.workbook, doc: { ...server.workbook.doc, tabs: server.workbook.doc.tabs!.map(t => (t.key === "t9" ? { ...plan, content: "c-new" } : t)) } };
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const tabs = lastPut().doc.tabs! as unknown as Record<string, unknown>[];
+    expect(tabs[2]).toEqual({ key: expect.any(String), name: "Plan (2)", kind: "sheet", content: "c-new" });
+    expect(tabs[1]!.content).toBe("c-old");
+  });
+});

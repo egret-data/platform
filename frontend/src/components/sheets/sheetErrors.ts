@@ -2,6 +2,8 @@ import { ApiError } from "@/api/client";
 import type { SortSpec } from "@/api/generated/model";
 import { errorText } from "@/lib/errorText";
 
+import { sheetOpsErrorText } from "./grid/sheet/sheetOpsErrors";
+
 /** Said when the engine cannot build the row index for this sort and filter (503 `window_build_too_large`). */
 export const TOO_LARGE_TEXT = "This view is too large to sort or scroll deeply. Add a filter or pick fewer columns.";
 
@@ -68,4 +70,14 @@ export function sheetErrorText(error: unknown, fallback: string): string {
 /** The inline sentence at the column menu after the server refused to sort by `title`. */
 export function unsortableText(title: string): string {
   return `“${title}” can't be sorted: its type has no order. The sort was undone.`;
+}
+
+/**
+ * The sentence for a failed Duplicate or Restore of a workbook or version: 413 `sheet_too_large` (`details.kind`, `limit`, `would`)
+ * in the numbers the server sent, 400 `invalid_input` (the document is over a workspace limit lowered since it was saved) in the
+ * server's own sentence, anything else through `errorText`.
+ */
+export function copyOrRestoreErrorText(error: unknown, fallback: string): string {
+  if (error instanceof ApiError && error.status === 413 && error.code === "sheet_too_large") return sheetOpsErrorText(error, fallback);
+  return errorText(error, fallback);
 }

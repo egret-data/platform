@@ -9,6 +9,7 @@ import {
   sheetsDuplicateWorkbook,
   sheetsRestoreWorkbook,
   sheetsTrashWorkbook,
+  useSheetsGetSettings,
   useSheetsListWorkbooks,
 } from "./generated/sheets/sheets";
 
@@ -17,6 +18,18 @@ export function useWorkbooks(ws: string, opts?: { trashed?: boolean }) {
   return useSheetsListWorkbooks<WorkbookSummary[], ApiError>(ws, opts?.trashed ? { trash: true } : undefined, {
     query: { retry: false, select: (r) => (r.data as { items: WorkbookSummary[] }).items },
   });
+}
+
+/** Tabs one workbook may hold when the workspace's settings cannot be read (the server's default). */
+export const DEFAULT_MAX_TABS = 20;
+
+/** The workspace's `max_tabs`; `DEFAULT_MAX_TABS` while loading or when the settings cannot be read. */
+export function useSheetsMaxTabs(ws: string): number {
+  const query = useSheetsGetSettings(ws, {
+    query: { retry: false, staleTime: 5 * 60_000, select: (r) => (r.status === 200 ? r.data.max_tabs : null) },
+  });
+  const max = query.data;
+  return typeof max === "number" && Number.isInteger(max) && max >= 1 ? max : DEFAULT_MAX_TABS;
 }
 
 /** Key of the one tab a new workbook starts with (`[a-z0-9]{1,16}`). */

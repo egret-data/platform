@@ -1,6 +1,6 @@
 export type Cell =
   | { t: "n"; v: string } | { t: "s"; v: string } | { t: "b"; v: boolean }
-  | { t: "d"; v: string } | { t: "ts"; v: string } | { t: "null" } | { t: "e"; v: string };
+  | { t: "d"; v: string } | { t: "ts"; v: string } | { t: "null" } | { t: "e"; v: string; m?: string | null };
 
 export interface CellSource {
   readonly columns: readonly { id: string; title: string; width: number }[];

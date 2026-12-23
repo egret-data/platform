@@ -1,0 +1,109 @@
+import { useEffect, useMemo, useState } from "react";
+import { sheetsOpenTab, sheetsReadCells } from "@/api/generated/sheets/sheets";
+import type { SheetSnapshot } from "@/api/generated/model";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
+import type { SheetThemeMode } from "../theme/sheetTheme";
+import { createReadCells } from "./readCells";
+import { SheetCellSource } from "./SheetCellSource";
+import { SheetTabGrid } from "./SheetTabGrid";
+import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
+
+export interface SheetTabPaneProps {
+  ws: string;
+  workbookId: string;
+  /** The sheet tab's key. */
+  tab: string;
+  mode: SheetThemeMode;
+  canWrite: boolean;
+  functions: readonly FunctionDoc[];
+  check?: FormulaCheckFn;
+  /** The workbook revision the document editor holds, and the way to tell it about a newer one (cell ops share the revision). */
+  currentRev: () => number | null;
+  onRev: (rev: number) => void;
+  onConflict?: (currentVersion?: number) => void;
+  reloadWorkbook?: () => Promise<void>;
+  /** Re-reads the workbook's revision (ETag) from the server. */
+  refreshRev?: () => Promise<number | null>;
+  /** The workbook editor's write turn, shared with the document autosave. */
+  exclusive?: UseSheetOpsOptions["exclusive"];
+  /** The mixed undo stack's doc side: the workbook screen applies a doc step the stack hands back. */
+  onDocStep?: UseSheetOpsOptions["onDocStep"];
+  /** The open tab's ops (undo, redo, flush, doc steps) for the screen around it; null when the tab closes. */
+  onOps?: (ops: SheetOps | null) => void;
+}
+
+interface Opened {
+  session: string | null;
+  snapshot: SheetSnapshot;
+}
+
+/** Opens a sheet tab (`POST …/open`) and mounts its grid over the snapshot; Reload and a 410 open it again. */
+export function SheetTabPane(props: SheetTabPaneProps) {
+  const { ws, workbookId, tab } = props;
+  const [opens, setOpens] = useState(0);
+  const [state, setState] = useState<{ key: string; opened: Opened | null; failed: boolean }>({ key: "", opened: null, failed: false });
+  const key = `${ws}:${workbookId}:${tab}:${opens}`;
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        // The generated fetcher: the session is opened once per mount, not cached as a query (FE-DATA-2 exception).
+        const response = await sheetsOpenTab(ws, workbookId, tab);
+        if (cancelled) return;
+        const reply = response.status === 200 ? response.data : null;
+        const snapshot = reply?.sheet ?? null;
+        setState({ key, opened: reply === null || snapshot === null ? null : { session: reply.session ?? null, snapshot }, failed: snapshot === null });
+      } catch {
+        if (!cancelled) setState({ key, opened: null, failed: true });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [ws, workbookId, tab, key]);
+
+  if (state.key !== key) return <Skeleton className="h-full w-full" data-name="sheet-tab-loading" />;
+  if (state.opened === null || state.failed) {
+    return (
+      <p role="alert" className="flex items-center gap-2 p-4 text-sm text-destructive">
+        Failed to open this sheet tab.
+        <Button variant="outline" size="sm" onClick={() => setOpens(n => n + 1)}>
+          Retry
+        </Button>
+      </p>
+    );
+  }
+  return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
+}
+
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+  const source = useMemo(
+    () =>
+      new SheetCellSource(opened.snapshot, {
+        tab,
+        readCells: createReadCells({
+          post: async (body, signal) => (await sheetsReadCells(ws, workbookId, tab, body, { signal })).data as { cells: SheetSnapshot["cells"] },
+          getSession: () => opened.session,
+          reopen: async () => {
+            onReopen();
+            return null;
+          },
+        }),
+      }),
+    // The snapshot is this open's; a new open remounts this component.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onReload: onReopen, onDocStep });
+  const { canUndo, canRedo, undo, redo, idle, recordDocStep } = ops;
+  useEffect(() => {
+    onOps?.({ ...ops });
+    // `ops` is a new object each render; what the screen uses is below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canUndo, canRedo, undo, redo, idle, recordDocStep, onOps]);
+  useEffect(() => () => onOps?.(null), [onOps]);
+  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} />;
+}

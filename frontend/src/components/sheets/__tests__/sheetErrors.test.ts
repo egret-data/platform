@@ -4,6 +4,7 @@ import { ApiError } from "@/api/client";
 
 import {
   NOTHING_ORDERABLE_TEXT,
+  copyOrRestoreErrorText,
   TOO_LARGE_TEXT,
   UNAVAILABLE_TEXT,
   isWindowTooLarge,
@@ -55,5 +56,16 @@ describe("sheet error codes", () => {
     expect(sortRefusal(new ApiError(400, "x", "unsupported_engine", { details: { field: "sort" } }), [])).toBeNull();
     expect(sortRefusal(new ApiError(400, "x", "invalid_input"), [])).toBeNull();
     expect(sortRefusal(new Error("sort"), [])).toBeNull();
+  });
+});
+
+describe("copyOrRestoreErrorText: 400 and 413 on Duplicate and Restore", () => {
+  it("413 sheet_too_large with details.kind filled says the numbers; the message is not read", () => {
+    const e = new ApiError(413, "raw words", "sheet_too_large", { details: { kind: "filled", limit: 200000, would: 230000 } });
+    expect(copyOrRestoreErrorText(e, "f")).toBe("Not saved: this workbook can hold 200,000 filled cells and this change would make 230,000. Remove some content, then try again.");
+  });
+  it("400 invalid_input keeps the server's sentence", () => {
+    const e = new ApiError(400, "The restored document has more calculated columns than this workspace allows (10).", "invalid_input");
+    expect(copyOrRestoreErrorText(e, "f")).toContain("more calculated columns than this workspace allows");
   });
 });

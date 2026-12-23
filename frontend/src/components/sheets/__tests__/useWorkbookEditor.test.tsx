@@ -59,6 +59,18 @@ describe("useWorkbookEditor: If-Match is the ETag, not the version", () => {
     await waitFor(() => expect(r.result.current.status).toBe("saved"));
   });
 
+  it("a cell-ops revision adopted by the sheet tab is the one the next save sends, and currentRev reads it back", async () => {
+    const r = mount();
+    expect(r.result.current.currentRev()).toBe(3);
+    server.rev = 12; // cell ops saved the workbook behind the editor's back
+    act(() => r.result.current.adoptRev(12));
+    expect(r.result.current.currentRev()).toBe(12);
+    rename(r, "after ops");
+    await advance(1600);
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0]!.ifMatch).toBe('"12"');
+  });
+
   it("a restore reply without an ETag makes the editor refetch the workbook to get one", async () => {
     const r = mount();
     server.restoreSendsEtag = false;
@@ -136,5 +148,99 @@ describe("useWorkbookEditor: restoreVersion", () => {
     held.release();
     await act(() => done);
     expect(r.result.current.unsavedCopies.map(c => c.value.name)).toEqual(["typed during restore"]);
+  });
+});
+
+describe("useWorkbookEditor: adoptRev, refreshRev and exclusive", () => {
+  it("adoptRev only moves the revision forward and ignores NaN and undefined", () => {
+    const r = mount();
+    act(() => r.result.current.adoptRev(9));
+    expect(r.result.current.currentRev()).toBe(9);
+    act(() => r.result.current.adoptRev(5));
+    expect(r.result.current.currentRev()).toBe(9);
+    act(() => r.result.current.adoptRev(Number.NaN));
+    act(() => r.result.current.adoptRev(undefined as unknown as number));
+    act(() => r.result.current.adoptRev(Number.POSITIVE_INFINITY));
+    expect(r.result.current.currentRev()).toBe(9);
+  });
+
+  it("refreshRev reads the server's ETag, even a lower one, and the next save sends it", async () => {
+    const r = mount();
+    act(() => r.result.current.adoptRev(50));
+    server.rev = 8;
+    await act(async () => { expect(await r.result.current.refreshRev()).toBe(8); });
+    expect(r.result.current.currentRev()).toBe(8);
+  });
+
+  it("a document save waits for a cell-ops write in flight and then sends the revision that write left", async () => {
+    const r = mount();
+    const held = gate();
+    let cell!: Promise<void>;
+    act(() => {
+      cell = r.result.current.exclusive(async () => {
+        await held.wait;
+        r.result.current.adoptRev(4);
+        server.rev = 4;
+      });
+    });
+    rename(r, "A", true);
+    await advance(50);
+    expect(server.puts).toHaveLength(0);
+    held.release();
+    await act(async () => { await cell; });
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0]!.ifMatch).toBe('"4"');
+    await waitFor(() => expect(r.result.current.status).toBe("saved"));
+  });
+
+  it("a failed write does not block the next one in the queue", async () => {
+    const r = mount();
+    await act(async () => { await r.result.current.exclusive(async () => { throw new Error("x"); }).catch(() => undefined); });
+    await act(async () => { expect(await r.result.current.exclusive(async () => 7)).toBe(7); });
+  });
+});
+
+describe("useWorkbookEditor: refreshRev never overwrites a newer token", () => {
+  it("a GET that answers after a save finished leaves the save's ETag in place", async () => {
+    const r = mount();
+    const real = globalThis.fetch;
+    const hold = gate();
+    let held = false;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const isGet = (init?.method ?? "GET") === "GET" && String(input).endsWith(WB_URL) && !held;
+      if (!isGet) return real(input, init);
+      held = true;
+      const response = await real(input, init); // read now: the server holds rev 3
+      await hold.wait;
+      return response;
+    });
+    let refreshed!: Promise<number | null>;
+    act(() => { refreshed = r.result.current.refreshRev(); });
+    rename(r, "A", true);
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await waitFor(() => expect(r.result.current.currentRev()).toBe(4));
+    hold.release();
+    await act(async () => { await refreshed; });
+    expect(r.result.current.currentRev()).toBe(4);
+  });
+});
+
+describe("useWorkbookEditor: a 400 on save keeps the server's field and sentence", () => {
+  it("records details.field and the message, and clears it once a save works", async () => {
+    const r = mount();
+    server.putOverride = () => ({
+      status: 400,
+      body: { error: "The formula cannot be parsed.", code: "invalid_input", details: { field: "tabs[0].calculated[1].formula" } },
+    });
+    rename(r, "A");
+    await advance(1600);
+    await waitFor(() => expect(r.result.current.rejection).toMatchObject({ field: "tabs[0].calculated[1].formula", message: "The formula cannot be parsed." }));
+    // It carries the document that was sent, so a column can be found by id after the document changed.
+    expect(r.result.current.rejection?.sent.name).toBe("A");
+    server.putOverride = null;
+    rename(r, "B", true);
+    await advance(100);
+    await waitFor(() => expect(r.result.current.status).toBe("saved"));
+    expect(r.result.current.rejection).toBeNull();
   });
 });
