@@ -887,6 +887,10 @@ async fn the_dashboards_list_names_each_dashboard_with_this_workbooks_tabs() {
         .execute(&f.db.pool)
         .await
         .unwrap();
+    // Another workspace's dashboard naming this workbook's id: absent.
+    let (other_ws, _) = seed_workspace(&f.db, f.a).await;
+    let foreign = dashboard(&f.db, other_ws, "Foreign board").await;
+    sheet_card(&f.db, foreign, wb, "t3").await;
 
     let (s, v) = f.list(wb, &f.a_tok).await;
     assert_eq!(s, StatusCode::OK, "{v}");
