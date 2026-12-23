@@ -188,5 +188,16 @@ test.describe("Sheets admin settings (S4 F6), mock API", () => {
     expect(overflow).toBeLessThanOrEqual(0);
     const mainOverflow = await page.locator("main").evaluate((m) => m.scrollWidth - m.clientWidth);
     expect(mainOverflow).toBeLessThanOrEqual(0);
+    // The schedules table still scrolls sideways inside its own box: the fix kept it from widening the page,
+    // not from scrolling.
+    const scroller = page
+      .getByRole("table")
+      .filter({ has: page.getByRole("row", { name: /Revenue by region/ }) })
+      .locator("xpath=ancestor::div[@data-slot='table-container'][1]");
+    const { scrollWidth, clientWidth } = await scroller.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    expect(scrollWidth).toBeGreaterThan(clientWidth);
   });
 });

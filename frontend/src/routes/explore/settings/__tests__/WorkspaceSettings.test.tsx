@@ -267,6 +267,14 @@ describe("WorkspaceSettings sections follow the reader's permissions", () => {
     await waitFor(() => expect(screen.queryByRole("link", { name: "Egret Sheets" })).not.toBeInTheDocument());
   });
 
+  it("keeps Egret Sheets out of the nav while /me/workspaces is loading, so it cannot flash in and vanish", () => {
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise<Response>(() => {}));
+    renderAt("/explore/demo/settings/general");
+    expect(links("General").length).toBeGreaterThan(0);
+    expect(screen.queryAllByRole("link", { name: "Egret Sheets" })).toHaveLength(0);
+  });
+
   it("a section opened by URL that the server refuses shows the shared refusal", async () => {
     serveWorkspaces([]);
     membersMock.mockReturnValue({

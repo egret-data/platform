@@ -91,7 +91,12 @@ const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible
 function useVisibleGroups(): SettingsGroup[] {
   const holds = useWorkspacePermission();
   const features = useWorkspaceFeatures();
-  const open = (i: SettingsItem) => holds(i.perm) && (i.feature === undefined || features.includes(i.feature));
+  // `useWorkspaceFeatures` lists every key while `/me/workspaces` loads; a module entry waits for the real list
+  // instead, or it would flash in and vanish when the module is off.
+  const { data: workspaces } = useMyWorkspaces(true);
+  const featuresLoaded = workspaces !== undefined;
+  const open = (i: SettingsItem) =>
+    holds(i.perm) && (i.feature === undefined || (featuresLoaded && features.includes(i.feature)));
   return GROUPS.map((g) => ({ ...g, items: g.items.filter(open) })).filter(
     (g) => g.items.length > 0,
   );
