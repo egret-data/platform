@@ -1141,11 +1141,6 @@ export type sheetsListWorkbookDashboardsResponse500 = {
   status: 500
 }
 
-export type sheetsListWorkbookDashboardsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsListWorkbookDashboardsResponse503 = {
   data: ErrorBody
   status: 503
@@ -1154,7 +1149,7 @@ export type sheetsListWorkbookDashboardsResponse503 = {
 export type sheetsListWorkbookDashboardsResponseSuccess = (sheetsListWorkbookDashboardsResponse200) & {
   headers: Headers;
 };
-export type sheetsListWorkbookDashboardsResponseError = (sheetsListWorkbookDashboardsResponse401 | sheetsListWorkbookDashboardsResponse403 | sheetsListWorkbookDashboardsResponse404 | sheetsListWorkbookDashboardsResponse500 | sheetsListWorkbookDashboardsResponse501 | sheetsListWorkbookDashboardsResponse503) & {
+export type sheetsListWorkbookDashboardsResponseError = (sheetsListWorkbookDashboardsResponse401 | sheetsListWorkbookDashboardsResponse403 | sheetsListWorkbookDashboardsResponse404 | sheetsListWorkbookDashboardsResponse500 | sheetsListWorkbookDashboardsResponse503) & {
   headers: Headers;
 };
 

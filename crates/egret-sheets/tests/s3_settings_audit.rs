@@ -233,7 +233,6 @@ async fn add_member(db: &Db, ws: Uuid, uid: Uuid, role: &str) {
     .expect("add member");
 }
 
-/// A workspace role that can run queries but not read workbooks.
 async fn token_for(sessions: &SessionService, uid: Uuid) -> String {
     sessions
         .create(egret_core::ids::UserId(uid), "test", "127.0.0.1")
@@ -266,6 +265,11 @@ struct Fixture {
     a: Uuid,
     a_tok: String,
     engine: Arc<FakeEngine>,
+    sessions: SessionService,
+    /// Holds a role with `sheet:read` only.
+    sheets_only_tok: String,
+    /// Holds a role with `dashboard:read` only.
+    dash_only_tok: String,
     audit_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<AuditEvent>>,
 }
 
@@ -278,6 +282,13 @@ async fn fixture() -> Fixture {
     add_member(&db, ws, owner, "ws_editor").await;
     add_member(&db, ws, admin, "ws_admin").await;
     add_member(&db, ws, a, "ws_viewer").await;
+    // Custom roles exist before the PDP is built: it loads role permissions at build time.
+    let sheets_only = seed_user(&db).await;
+    let role = role_with(&db, &["sheet:read"]).await;
+    add_member(&db, ws, sheets_only, &role).await;
+    let dash_only = seed_user(&db).await;
+    let role = role_with(&db, &["dashboard:read"]).await;
+    add_member(&db, ws, dash_only, &role).await;
     let database = insert_engine_database(&db, ws, "trino").await;
     let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
         CedarPdp::build(db.clone(), &egret_events::EventBus::new())
@@ -307,6 +318,8 @@ async fn fixture() -> Fixture {
         owner_tok: token_for(&sessions, owner).await,
         admin_tok: token_for(&sessions, admin).await,
         a_tok: token_for(&sessions, a).await,
+        sheets_only_tok: token_for(&sessions, sheets_only).await,
+        dash_only_tok: token_for(&sessions, dash_only).await,
         app: sheets_app(st),
         db,
         ws,
@@ -314,6 +327,7 @@ async fn fixture() -> Fixture {
         database,
         a,
         engine,
+        sessions,
         audit_rx: tokio::sync::Mutex::new(rx),
     }
 }
@@ -760,4 +774,184 @@ async fn no_value_or_filter_value_reaches_any_audit_row() {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
     }
+}
+
+// ── GET /{id}/dashboards ────────────────────────────────────────────────────
+
+async fn role_with(db: &Db, perms: &[&str]) -> String {
+    let name = format!("b8_{}", Uuid::new_v4().simple());
+    let role: Uuid = sqlx::query_scalar(
+        "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 't') RETURNING id",
+    )
+    .bind(&name)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert role");
+    for p in perms {
+        sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, $2)")
+            .bind(role)
+            .bind(p)
+            .execute(&db.pool)
+            .await
+            .expect("grant");
+    }
+    name
+}
+
+async fn dashboard(db: &Db, ws: Uuid, name: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO analytics.dashboards (workspace_id, name, description) \
+         VALUES ($1, $2, '') RETURNING id",
+    )
+    .bind(ws)
+    .bind(name)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert dashboard")
+}
+
+async fn sheet_card(db: &Db, dash: Uuid, workbook: Uuid, tab: &str) {
+    sqlx::query(
+        "INSERT INTO analytics.dashboard_cards \
+           (dashboard_id, chart_id, card_type, grid_col, grid_row, size_x, size_y, options, ordinal) \
+         VALUES ($1, NULL, 'sheet_chart', 0, 0, 6, 4, $2, 0)",
+    )
+    .bind(dash)
+    .bind(json!({ "workbook_id": workbook, "tab_key": tab }))
+    .execute(&db.pool)
+    .await
+    .expect("insert sheet chart card");
+}
+
+async fn block_dashboard(db: &Db, uid: Uuid, dash: Uuid) {
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect) \
+         SELECT 'user', $1, r.id, 'object', 'dashboard', $2, 'deny' FROM roles r \
+         WHERE r.scope = 'workspace' AND r.name = 'ws_viewer'",
+    )
+    .bind(uid)
+    .bind(dash)
+    .execute(&db.pool)
+    .await
+    .expect("seed deny grant");
+}
+
+impl Fixture {
+    async fn list(&self, wb: Uuid, tok: &str) -> (StatusCode, Value) {
+        self.req("GET", &format!("/{wb}/dashboards"), tok, None)
+            .await
+    }
+}
+
+fn names_and_tabs(v: &Value) -> Vec<(String, Vec<String>)> {
+    v["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("items: {v}"))
+        .iter()
+        .map(|i| {
+            (
+                i["name"].as_str().unwrap().to_string(),
+                i["tab_keys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.as_str().unwrap().to_string())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_dashboards_list_names_each_dashboard_with_this_workbooks_tabs() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let other_wb = f.standard().await;
+    let sales = dashboard(&f.db, f.ws, "Sales board").await;
+    sheet_card(&f.db, sales, wb, "t4").await;
+    sheet_card(&f.db, sales, wb, "t3").await;
+    // The same tab twice is one key.
+    sheet_card(&f.db, sales, wb, "t4").await;
+    let ops = dashboard(&f.db, f.ws, "Ops board").await;
+    sheet_card(&f.db, ops, wb, "t6").await;
+    sheet_card(&f.db, ops, other_wb, "t3").await;
+    // Only another workbook's tiles: absent.
+    let other = dashboard(&f.db, f.ws, "Other board").await;
+    sheet_card(&f.db, other, other_wb, "t4").await;
+    // In the trash: absent.
+    let trashed = dashboard(&f.db, f.ws, "Old board").await;
+    sheet_card(&f.db, trashed, wb, "t3").await;
+    sqlx::query("UPDATE analytics.dashboards SET deleted_at = now() WHERE id = $1")
+        .bind(trashed)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    let (s, v) = f.list(wb, &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        names_and_tabs(&v),
+        vec![
+            ("Ops board".to_string(), vec!["t6".to_string()]),
+            (
+                "Sales board".to_string(),
+                vec!["t3".to_string(), "t4".to_string()]
+            ),
+        ]
+    );
+    let ids: Vec<&Value> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["dashboard_id"])
+        .collect();
+    assert_eq!(ids, vec![&json!(ops), &json!(sales)]);
+
+    // A workbook on no dashboard: an empty list, not 404.
+    let lone = f.standard().await;
+    let (s, v) = f.list(lone, &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({ "items": [] }));
+}
+
+#[tokio::test]
+async fn a_dashboard_the_caller_cannot_read_is_absent() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let open = dashboard(&f.db, f.ws, "Open board").await;
+    sheet_card(&f.db, open, wb, "t3").await;
+    let hidden = dashboard(&f.db, f.ws, "Hidden board").await;
+    sheet_card(&f.db, hidden, wb, "t4").await;
+    // Blocked on one dashboard for viewer A.
+    block_dashboard(&f.db, f.a, hidden).await;
+    let (s, v) = f.list(wb, &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        names_and_tabs(&v),
+        vec![("Open board".to_string(), vec!["t3".to_string()])]
+    );
+    // The owner still sees both.
+    let (_, v) = f.list(wb, &f.owner_tok).await;
+    assert_eq!(names_and_tabs(&v).len(), 2, "{v}");
+
+    // A member who reads workbooks but not dashboards sees none.
+    let (s, v) = f.list(wb, &f.sheets_only_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({ "items": [] }));
+}
+
+#[tokio::test]
+async fn the_dashboards_list_needs_read_on_the_workbook() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let d = dashboard(&f.db, f.ws, "Sales board").await;
+    sheet_card(&f.db, d, wb, "t3").await;
+    // Dashboards but no workbooks: 403, and nothing about the dashboards leaks.
+    let (s, v) = f.list(wb, &f.dash_only_tok).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert!(!v.to_string().contains("Sales board"), "{v}");
+    // No such workbook: 404.
+    let (s, _) = f.list(Uuid::new_v4(), &f.a_tok).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }

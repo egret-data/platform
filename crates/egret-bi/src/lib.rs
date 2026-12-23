@@ -27,6 +27,7 @@ pub use catalog_tags::{resource_tags_router, CatalogTagAssignment, CatalogTagRep
 pub use chart::{Chart, ChartRepo};
 pub use dashboard::{
     Dashboard, DashboardCard, DashboardRepo, DashboardRevision, DashboardTab, NewCard, NewTab,
+    SheetChartUsage,
 };
 pub use dataset::{
     Dataset, DatasetColumn, DatasetRepo, DatasetUsage, Metric, NewColumn, RefreshChanges,

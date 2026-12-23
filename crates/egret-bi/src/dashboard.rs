@@ -148,6 +148,17 @@ fn map_conflict_err(e: sqlx::Error) -> BiError {
     BiError::Db(e)
 }
 
+/// One live dashboard showing chart tabs of a workbook (R5 Sheets S3 spec §6.7), for the
+/// workbook's trash and tab-delete warnings. Read rights are the caller's to apply.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct SheetChartUsage {
+    pub dashboard_id: Uuid,
+    pub name: String,
+    pub folder_id: Option<Uuid>,
+    /// Distinct `tab_key`s of the workbook's `sheet_chart` cards on it, sorted.
+    pub tab_keys: Vec<String>,
+}
+
 impl DashboardRepo {
     pub fn new(db: Db) -> Self {
         Self { db }
@@ -608,6 +619,30 @@ impl DashboardRepo {
 
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Live dashboards of `workspace_id` holding `sheet_chart` cards of `workbook_id`, by name.
+    /// Uses `dashboard_cards_sheet_workbook_idx` (migration 0305), so the id is compared as text.
+    pub async fn sheet_chart_usage(
+        &self,
+        workspace_id: Uuid,
+        workbook_id: Uuid,
+    ) -> Result<Vec<SheetChartUsage>, BiError> {
+        Ok(sqlx::query_as::<_, SheetChartUsage>(
+            "SELECT d.id AS dashboard_id, d.name, d.folder_id, \
+                    array_agg(DISTINCT c.options->>'tab_key' ORDER BY c.options->>'tab_key') AS tab_keys \
+             FROM analytics.dashboard_cards c \
+             JOIN analytics.dashboards d ON d.id = c.dashboard_id \
+             WHERE c.card_type = 'sheet_chart' AND c.options->>'workbook_id' = $2 \
+               AND c.options->>'tab_key' IS NOT NULL \
+               AND d.workspace_id = $1 AND d.deleted_at IS NULL \
+             GROUP BY d.id, d.name, d.folder_id \
+             ORDER BY d.name, d.id",
+        )
+        .bind(workspace_id)
+        .bind(workbook_id.to_string())
+        .fetch_all(&self.db.pool)
+        .await?)
     }
 
     /// The workspace a dashboard belongs to (for the nested-ownership guard). None if absent.
