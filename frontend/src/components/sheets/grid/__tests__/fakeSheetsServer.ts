@@ -71,6 +71,17 @@ export interface IssuedRequest {
 export class FakeSheetsServer {
   columns: readonly SheetColumnMeta[] = COLUMNS;
   total: number | null = 1000;
+  /**
+   * The real row count when `total` is null, as the demo stack answers: first-screen windows carry `total: null`,
+   * yet end where the rows end, and the count route answers the figure.
+   */
+  trueTotal: number | null = null;
+  /** Every count body, in order. */
+  counts: { session?: string | null }[] = [];
+  /** Overrides the count reply for a call (1-based); `null` keeps the default. */
+  onCount: ((call: number) => Reply | null) | null = null;
+  /** Awaited before a count reply; never resolving it is a count that hangs. */
+  countReplyDelay: (() => Promise<void>) | null = null;
   totalExact = true;
   dataAsOf = "2026-12-22T07:45:00Z";
   /** Sessions handed out so far, oldest first; each `open` appends one. */
@@ -324,7 +335,7 @@ export class FakeSheetsServer {
         };
       }
       const offset = Math.max(0, request.offset);
-      const end = Math.min(offset + request.limit, this.total ?? offset + request.limit);
+      const end = Math.min(offset + request.limit, this.total ?? this.trueTotal ?? offset + request.limit);
       const rows: Cell[][] = [];
       for (let row = offset; row < end; row += 1) {
         const source = this.rowFor(row, request.session);
@@ -341,6 +352,12 @@ export class FakeSheetsServer {
           data_as_of: this.dataAsOf,
         },
       };
+    }
+    if (method === "POST" && routeTab !== null && tabRoute![1] === "count") {
+      this.counts.push(body as { session?: string | null });
+      const override = this.onCount?.(this.counts.length) ?? null;
+      if (override) return override;
+      return { status: 200, body: { total: this.total ?? this.trueTotal ?? 0, exact: true } };
     }
     if (method === "POST" && routeTab !== null && tabRoute![1] === "summary") {
       const request = body as SummaryRequest;
@@ -380,6 +397,7 @@ export class FakeSheetsServer {
       this.requests.push({ method, path: String(input), body, signal: init?.signal ?? null });
       const reply = this.handle(method, String(input), body, new Headers(init?.headers));
       if (String(input).endsWith("/window") && this.windowReplyDelay !== null) await this.windowReplyDelay();
+      if (String(input).endsWith("/count") && this.countReplyDelay !== null) await this.countReplyDelay();
       await this.delay?.(method, String(input));
       return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
         status: reply.status,

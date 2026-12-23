@@ -112,6 +112,10 @@ export interface PivotPaneProps {
   onChange: (viz: SheetViz) => void;
   /** Double-click on a value or total: the cell's dimension values by field id (`null` = blank). Omitted: no drill. */
   onDrill?: (cell: Record<string, string | null>) => void;
+  /** The server holds this tab in the saved document (it runs a viz from there); `false` holds the run. Default true. */
+  persisted?: boolean;
+  /** Changes with each save: a "tab not found" answer that came before it is run again once. */
+  savedRev?: number | null;
 }
 
 /**
@@ -120,7 +124,7 @@ export interface PivotPaneProps {
  * gives undo/redo and the S1 autosave saves it. The run uses the current viz as a draft, so edits are live before
  * they are saved.
  */
-export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWrite, onChange, onDrill }: PivotPaneProps) {
+export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWrite, onChange, onDrill, persisted = true, savedRev = null }: PivotPaneProps) {
   const ws = useParams().workspace ?? "";
   const viz = tab.viz!;
   const cfg = useMemo(() => pivotConfigOf(viz), [viz]);
@@ -160,7 +164,7 @@ export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWri
   };
 
   const ready = cfg.rows.length > 0 && cfg.metrics.length > 0;
-  const run = useSheetViz({ workbookId, tabKey: tab.key, session, draft: viz, enabled: ready });
+  const run = useSheetViz({ workbookId, tabKey: tab.key, session, draft: viz, enabled: ready, persisted, savedRev });
 
   const [slow, setSlow] = useState(false);
   useEffect(() => {

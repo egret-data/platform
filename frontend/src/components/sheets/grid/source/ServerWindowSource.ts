@@ -1,7 +1,8 @@
 import { ApiError } from "@/api/client";
-import { sheetsFindEdge, sheetsGetSettings, sheetsOpenTab, sheetsReadWindow, sheetsSummarizeColumn } from "@/api/generated/sheets/sheets";
+import { sheetsCountRows, sheetsFindEdge, sheetsGetSettings, sheetsOpenTab, sheetsReadWindow, sheetsSummarizeColumn } from "@/api/generated/sheets/sheets";
 import type {
   ColumnType,
+  CountResponse,
   EdgeDir,
   EdgeResponse,
   OpenTabResponse,
@@ -31,6 +32,11 @@ export const MIN_RETRY_AFTER_MS = 250;
 /** `202 building` replies one request takes before it gives up, whatever `Retry-After` says. */
 export const MAX_BUILD_ATTEMPTS = 120;
 
+/** The count route's patience: past this the footer says the count is unavailable and the grid keeps working. */
+export const COUNT_TIMEOUT_MS = 30_000;
+
+export type CountState = "pending" | "done" | "unavailable";
+
 const DEFAULT_WIDTHS: Record<ColumnType, number> = { n: 110, s: 140, b: 80, d: 110, ts: 170 };
 
 type ColumnHeader = CellSource["columns"][number];
@@ -48,6 +54,8 @@ export interface ServerWindowSourceOptions {
   onProgress?: (building: WindowBuilding) => void;
   /** The open reply, for the "Data as of" chip and the pinned flag. */
   onOpen?: (opened: OpenTabResponse) => void;
+  /** How long the count route may take before it is given up on (default `COUNT_TIMEOUT_MS`). */
+  countTimeoutMs?: number;
 }
 
 interface PendingRequest {
@@ -173,6 +181,11 @@ export class ServerWindowSource implements CellSource {
   private dataAsOfValue: string | null = null;
   private total: number | null = null;
   private header: readonly ColumnHeader[] = [];
+  private readonly countTimeoutMs: number;
+  private countStatus: CountState = "pending";
+  private counting = false;
+  private loadedEnd = 0;
+  private readonly totalListeners = new Set<() => void>();
 
   constructor(options: ServerWindowSourceOptions) {
     this.ws = options.ws;
@@ -182,6 +195,66 @@ export class ServerWindowSource implements CellSource {
     this.wait = options.sleep ?? sleepMs;
     this.onProgress = options.onProgress;
     this.onOpen = options.onOpen;
+    this.countTimeoutMs = options.countTimeoutMs ?? COUNT_TIMEOUT_MS;
+  }
+
+  /**
+   * What the grid sizes itself by: the real total once known, else enough rows to ask for the first window and,
+   * after a full window, one more window beyond what is loaded. Never 0, so an unknown total never hides the rows.
+   */
+  rowEstimate(): number {
+    if (this.total !== null) return this.total;
+    return this.loadedEnd === 0 ? this.maxRows : this.loadedEnd + this.maxRows;
+  }
+
+  /** `pending` until the count route answers; `unavailable` when it failed or timed out. */
+  countState(): CountState {
+    return this.countStatus;
+  }
+
+  /** Fires when the total, the estimate or the count state changes. */
+  subscribeTotal(onChange: () => void): () => void {
+    this.totalListeners.add(onChange);
+    return () => {
+      this.totalListeners.delete(onChange);
+    };
+  }
+
+  private notifyTotal(): void {
+    for (const listener of this.totalListeners) listener();
+  }
+
+  /** One count per source (a sort or filter opens a new source with its own session); the grid never waits on it. */
+  private startCount(): void {
+    if (this.counting) return;
+    this.counting = true;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.countTimeoutMs);
+    const timedOut = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener("abort", () => reject(abortError()), { once: true });
+    });
+    const counted = this.call<CountResponse>(
+      "count",
+      session => sheetsCountRows(this.ws, this.workbookId, this.tab, { session }, { signal: controller.signal }),
+      controller.signal,
+    );
+    void Promise.race([counted, timedOut])
+      .then(reply => {
+        if (typeof reply.total === "number" && Number.isInteger(reply.total) && reply.total >= 0) {
+          this.total = reply.total;
+          this.countStatus = "done";
+        } else {
+          this.countStatus = "unavailable";
+        }
+      })
+      .catch(() => {
+        this.countStatus = "unavailable";
+      })
+      .finally(() => {
+        clearTimeout(timer);
+        controller.abort();
+        this.notifyTotal();
+      });
   }
 
   get columns(): readonly ColumnHeader[] {
@@ -370,7 +443,7 @@ export class ServerWindowSource implements CellSource {
       }
       return;
     }
-    this.applyWindow(window);
+    this.applyWindow(window, limit);
   }
 
   /**
@@ -477,7 +550,7 @@ export class ServerWindowSource implements CellSource {
     }
   }
 
-  private applyWindow(window: WindowResponse): void {
+  private applyWindow(window: WindowResponse, limit?: number): void {
     for (let index = 0; index < window.rows.length; index += 1) {
       const row = window.offset + index;
       if (this.total !== null && row >= this.total) break;
@@ -485,6 +558,10 @@ export class ServerWindowSource implements CellSource {
     }
     if (typeof window.total === "number") this.total = window.total;
     const to = window.offset + window.rows.length;
+    this.loadedEnd = Math.max(this.loadedEnd, to);
+    // First-screen windows carry `total: null`; one that ends short of its `limit` has reached the last row.
+    if (this.total === null && limit !== undefined && window.rows.length < limit) this.total = to;
+    this.notifyTotal();
     if (to > window.offset) this.notify({ from: window.offset, to });
     this.evict();
   }
@@ -509,6 +586,7 @@ export class ServerWindowSource implements CellSource {
     this.header = opened.columns.map(headerOf);
     this.dataAsOfValue = opened.data_as_of;
     this.onOpen?.(opened);
+    this.startCount();
     return opened;
   }
 

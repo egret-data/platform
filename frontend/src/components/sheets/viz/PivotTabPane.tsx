@@ -23,6 +23,10 @@ export interface PivotTabPaneProps {
   maxTabs: number;
   /** The data tab a drill-through returned; the caller adds it to the document and switches to it (one undo step). */
   onDrilled: (tab: SheetTab) => void;
+  /** The saved document holds this tab: the server runs and drills a viz from there. Default true. */
+  persisted?: boolean;
+  /** Changes with each save. */
+  savedRev?: number | null;
 }
 
 function Notice({ children }: { children: React.ReactNode }) {
@@ -33,7 +37,7 @@ function Notice({ children }: { children: React.ReactNode }) {
  * A pivot tab in the workbook: finds the data tab the pivot reads, takes that tab's shared session (`linking.ts`, so a
  * chart on the same tab and the grid itself use the same one) and hands both to `PivotPane`.
  */
-export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTabs, onDrilled }: PivotTabPaneProps) {
+export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTabs, onDrilled, persisted = true, savedRev = null }: PivotTabPaneProps) {
   const ws = useParams().workspace ?? "";
   const source = tab.viz?.source;
   const sourceTab = source !== undefined && "tab" in source ? tabs.find((t) => t.key === source.tab && (t.kind ?? "data") === "data") : undefined;
@@ -43,7 +47,7 @@ export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTab
   const sessionId = session.data?.session;
 
   const drill = async (cell: Record<string, string | null>) => {
-    if (drilling.current || sessionId == null) return;
+    if (drilling.current || sessionId == null || !persisted) return;
     if (tabs.length >= maxTabs) {
       setDrillProblem({ text: `A workbook can have at most ${maxTabs} tabs. Delete one to open these rows.`, changed: false });
       return;
@@ -86,6 +90,8 @@ export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTab
         canWrite={writable}
         onChange={onChange}
         onDrill={writable ? drill : undefined}
+        persisted={persisted}
+        savedRev={savedRev}
       />
     </>
   );

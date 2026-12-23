@@ -232,3 +232,29 @@ describe("useSheetViz", () => {
     });
   });
 });
+
+describe("useSheetViz: a tab the server has not saved yet", () => {
+  it("does not run until the document holding the tab is saved", async () => {
+    h.auto = () => RESPONSE;
+    const { result, rerender } = setup({ ...base, draft: DRAFT, persisted: false });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(h.calls).toHaveLength(0);
+    expect(result.current.data).toBeUndefined();
+    rerender({ ...base, draft: DRAFT, persisted: true });
+    await waitFor(() => expect(result.current.data).toEqual(RESPONSE));
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("runs again once when a 404 for the tab arrives before the save lands", async () => {
+    let n = 0;
+    h.auto = () => (++n === 1 ? new ApiError(404, "not found: tab") : RESPONSE);
+    const { result, rerender } = setup({ ...base, draft: DRAFT, persisted: true });
+    await waitFor(() => expect(result.current.error?.status).toBe(404));
+    expect(h.calls).toHaveLength(1);
+    // the save lands: the host reports the tab as persisted under a new revision
+    rerender({ ...base, draft: DRAFT, persisted: true, savedRev: 2 });
+    await waitFor(() => expect(result.current.data).toEqual(RESPONSE));
+    expect(h.calls).toHaveLength(2);
+    expect(result.current.error).toBeUndefined();
+  });
+});

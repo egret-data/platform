@@ -10,5 +10,9 @@ export interface CellSource {
   peek(row: number, col: number): Cell | undefined;
   /** Load rows [offset, offset+limit). Resolves when cached. Aborts on signal. */
   ensure(offset: number, limit: number, signal?: AbortSignal): Promise<void>;
+  /** Rows to size the grid by while `rowCount()` is null; a source that never counts lazily leaves it out. */
+  rowEstimate?(): number;
+  /** Fires when the total or the estimate changes. */
+  subscribeTotal?(onChange: () => void): () => void;
   subscribe(onChange: (rows: { from: number; to: number }) => void): () => void;
 }

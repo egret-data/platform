@@ -326,6 +326,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const sheetTab = tab !== undefined && tabKind(tab) === "sheet";
   // A pivot or chart tab draws a viz/run result; it has no rows of its own to open (spec §5, §6).
   const vizTab = tab !== undefined && (tabKind(tab) === "pivot" || tabKind(tab) === "chart");
+  // `viz/run` and drill look the tab up in the saved document: a tab added a moment ago must be saved before it runs.
+  const vizPersisted = tab === undefined || (savedTab !== undefined && tabKind(savedTab) === tabKind(tab));
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
   // The sheet tab's selected range feeds Insert > Chart (a range source); it clears when the tab closes.
   const [sheetRange, setSheetRange] = useState<CellRange | null>(null);
@@ -437,8 +439,15 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
   // The row count follows the window replies; the status bar and Go to row read it.
   const rowCount = useSyncExternalStore(
-    useCallback(notify => source.subscribe(() => notify()), [source]),
+    useCallback(notify => {
+      const stops = [source.subscribe(() => notify()), source.subscribeTotal(notify)];
+      return () => stops.forEach(stop => stop());
+    }, [source]),
     () => source.rowCount(),
+  );
+  const countUnavailable = useSyncExternalStore(
+    useCallback(notify => source.subscribeTotal(notify), [source]),
+    () => source.countState() === "unavailable",
   );
   // Selection, jumps and edge errors belong to the session they were made in, like a load error.
   const [picked, setPicked] = useState<{ source: ServerWindowSource; selection: GridSelection } | null>(null);
@@ -811,6 +820,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               tabs={value.doc.tabs ?? []}
               writable={writable}
               onChange={viz => edit(c => ({ ...c, doc: patchTab(c.doc, tab.key, t => ({ ...t, viz })) }))}
+              persisted={vizPersisted}
+              savedRev={editor.version}
             />
           ) : vizTab ? (
             <PivotTabPane
@@ -820,6 +831,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               writable={writable}
               onChange={viz => edit(c => ({ ...c, doc: patchTab(c.doc, tab.key, t => ({ ...t, viz })) }))}
               maxTabs={maxTabs}
+              persisted={vizPersisted}
+              savedRev={editor.version}
               onDrilled={drilled => edit(c => ({ ...c, doc: addDrillTab(c.doc, drilled) }))}
             />
           ) : sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
@@ -926,7 +939,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                   onCopy={onCopy}
                 />
               </div>
-              <StatusBar selection={sheetSelection} rowCount={rowCount} summarize={summarize} onGoToRow={() => setGoToOpen(true)} />
+              <StatusBar selection={sheetSelection} rowCount={rowCount} countUnavailable={countUnavailable} summarize={summarize} onGoToRow={() => setGoToOpen(true)} />
               <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
             </>
           )}

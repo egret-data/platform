@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 
@@ -62,15 +62,22 @@ export function useSheetViz(args: {
   session: string | null;
   draft: SheetViz | null;
   enabled: boolean;
+  /**
+   * The server runs a viz tab from the saved document (`viz/run` looks the tab up there), so a tab added a moment ago
+   * has to be saved first; `false` holds the run. Default true.
+   */
+  persisted?: boolean;
+  /** Changes whenever a save lands: a 404 that came before it is run again once. */
+  savedRev?: number | null;
 }): { data?: VizRunResponse; error?: SheetsProblem; running: boolean; cancel(): void } {
-  const { workbookId, tabKey, session, draft, enabled } = args;
+  const { workbookId, tabKey, session, draft, enabled, persisted = true, savedRev = null } = args;
   const ws = useParams().workspace ?? "";
   const queryClient = useQueryClient();
   const queryKey = ["sheetsRunViz", ws, workbookId, tabKey, session, draft ? JSON.stringify(draft) : null] as const;
 
   const query = useQuery({
     queryKey,
-    enabled: enabled && session !== null && ws !== "",
+    enabled: enabled && persisted && session !== null && ws !== "",
     retry: false,
     // A viz answer is a snapshot of the session; re-reading it on focus would spend one of the viewer's four runs.
     refetchOnWindowFocus: false,
@@ -84,6 +91,27 @@ export function useSheetViz(args: {
       return response.data as VizRunResponse;
     },
   });
+
+  // A 404 means the server did not have the tab yet (the save was still on its way). The error would stay forever
+  // (`staleTime: Infinity`, no retry), so the next save re-runs it, once per revision.
+  const failedAt = useRef<{ rev: number | null } | null>(null);
+  const notFound = query.error instanceof ApiError && query.error.status === 404;
+  const { refetch } = query;
+  useEffect(() => {
+    if (!notFound) {
+      failedAt.current = null;
+      return;
+    }
+    // The revision the failed run was made under; a different one means a save landed since, so run once more.
+    if (failedAt.current === null) {
+      failedAt.current = { rev: savedRev };
+      return;
+    }
+    if (persisted && failedAt.current.rev !== savedRev) {
+      failedAt.current = null;
+      void refetch();
+    }
+  }, [notFound, persisted, savedRev, refetch]);
 
   const cancel = useCallback(() => {
     void queryClient.cancelQueries({ queryKey });

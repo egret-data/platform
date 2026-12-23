@@ -33,6 +33,10 @@ interface Props {
   writable: boolean;
   /** A new viz for this tab (the caller writes it into the doc, which autosaves). */
   onChange: (viz: SheetViz) => void;
+  /** The saved document holds this tab (the server runs a viz from there); `false` holds the run. Default true. */
+  persisted?: boolean;
+  /** Changes with each save: a "tab not found" answer that came before it is run again once. */
+  savedRev?: number | null;
 }
 
 /** What the chart reads, resolved against the workbook's tabs, or why it cannot read anything. */
@@ -81,7 +85,7 @@ const noUnitRow = () => null;
  * drawing the server's `viz/run` result. It opens the tab the chart reads (a data tab, a pivot's data tab or a sheet),
  * so the run uses that tab's session (S3-7), and posts the chart as a draft, so an unsaved edit draws at once.
  */
-export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) {
+export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted = true, savedRev = null }: Props) {
   const ws = useParams().workspace ?? "";
   const queryClient = useQueryClient();
   const viz = tab.viz ?? undefined;
@@ -100,6 +104,8 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange }: Props) 
     session: open.data?.session ?? null,
     draft: viz ?? null,
     enabled: resolved.ok && supported && viz !== undefined,
+    persisted,
+    savedRev,
   });
 
   // A range has no columns until a run returns its headers; the first answer for a range is remembered, so a later

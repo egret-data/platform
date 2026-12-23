@@ -24,6 +24,15 @@ function setup(selection: SheetSelection | null, rowCount: number | null = 1000,
 }
 
 describe("StatusBar", () => {
+  it("says Counting rows while the count is pending and that the count is unavailable when it failed", () => {
+    const base = { selection: null, summarize: vi.fn(), onGoToRow: vi.fn() };
+    const { rerender } = render(<StatusBar {...base} rowCount={null} />);
+    expect(screen.getByText("Counting rows…")).toBeTruthy();
+    rerender(<StatusBar {...base} rowCount={null} countUnavailable />);
+    expect(screen.getByText("Row count unavailable")).toBeTruthy();
+    expect(screen.queryByText("Counting rows…")).toBeNull();
+  });
+
   it("summarises a one-column range with /summary rows {from,to} and shows the decimals as the server sent them", async () => {
     const { server } = setup({ kind: "cells", column: "order_id", from: 10, to: 25 });
 
