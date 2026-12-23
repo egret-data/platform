@@ -246,6 +246,72 @@ async fn the_sweeper_keeps_a_file_still_in_its_hour() {
     assert_eq!(f.file(wb, id, &f.a_tok).await.status, StatusCode::OK);
 }
 
+/// A finished job straight from the store, without the route's 410 check in front.
+async fn done_job(f: &Fixture) -> Uuid {
+    f.engine.set_rows(f.a, rows(2));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    assert_eq!(f.wait(wb, id, &f.a_tok).await["state"], "done");
+    id
+}
+
+#[tokio::test]
+async fn two_claims_at_once_on_one_done_job_give_the_file_to_exactly_one() {
+    // QA S4 on B9 (M3/M5/M10): the store's guards, not the route's 410, decide the race.
+    for _ in 0..10 {
+        let f = fixture().await;
+        let id = done_job(&f).await;
+        let now = f.st.sheets.exports.now();
+        let (a, b) = tokio::join!(
+            job::claim_download(&f.db, id, now),
+            job::claim_download(&f.db, id, now)
+        );
+        let got: Vec<String> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
+        assert_eq!(got.len(), 1, "{got:?}");
+        let row = job::get(&f.db, id).await.unwrap().unwrap();
+        assert_eq!(row.state, "expired");
+        assert!(row.object_key.is_none());
+        assert_eq!(job::claim_download(&f.db, id, now).await.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn a_claim_on_a_job_that_is_not_done_gets_nothing_even_with_a_key() {
+    let f = fixture().await;
+    let id = done_job(&f).await;
+    let now = f.st.sheets.exports.now();
+    for state in ["queued", "running", "failed", "cancelled", "expired"] {
+        sqlx::query("UPDATE sheets.export_jobs SET state = $2 WHERE id = $1")
+            .bind(id)
+            .bind(state)
+            .execute(&f.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            job::claim_download(&f.db, id, now).await.unwrap(),
+            None,
+            "{state}"
+        );
+    }
+    let row = job::get(&f.db, id).await.unwrap().unwrap();
+    assert!(row.object_key.is_some(), "a refused claim keeps the key");
+}
+
+#[tokio::test]
+async fn a_claim_on_a_done_job_without_a_key_gets_nothing() {
+    let f = fixture().await;
+    let id = done_job(&f).await;
+    sqlx::query("UPDATE sheets.export_jobs SET object_key = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let now = f.st.sheets.exports.now();
+    assert_eq!(job::claim_download(&f.db, id, now).await.unwrap(), None);
+    let row = job::get(&f.db, id).await.unwrap().unwrap();
+    assert_eq!(row.state, "done", "nothing was claimed");
+}
+
 // ── sessions and scope ──────────────────────────────────────────────────────
 
 #[tokio::test]
