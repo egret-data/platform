@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::dto::{
     ColumnMeta, TabKind, ValidationError, VizDrillRequest, VizDrillResponse, VizRunRequest,
-    VizRunResponse, VizSource, WorkbookDashboards,
+    VizRunResponse, VizSource, WorkbookDashboard, WorkbookDashboards,
 };
 use crate::routes_workbook::{
     calc_lookups, calc_plan, data_source, describe, domain, find_tab, parse_body, read_json,
@@ -27,6 +27,10 @@ use crate::routes_workbook::{
 use crate::viz::drill::{drill_tab, DrillError, AUDIT_DRILL};
 use crate::viz::VizError;
 use crate::{audit, calc, settings, source};
+use egret_core::authz::{AuthTarget, ObjectRef, Resource};
+
+/// The dashboard read action (`egret-bi`'s `dashboard:read`).
+const DASHBOARD_READ: &str = "dashboard:read";
 
 #[utoipa::path(
     post,
@@ -210,13 +214,44 @@ fn drill_error(e: DrillError, columns: &[ColumnMeta], source_name: &str) -> Resp
         (status = 403, description = "No read access to the workbook", body = ErrorBody),
         (status = 404, description = "No such workbook", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn list_workbook_dashboards(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
 ) -> SheetsResult<Json<WorkbookDashboards>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    // Read on the workbook first: a non-reader learns nothing about its dashboards.
+    let wb = readable_workbook(&st, &ctx, id).await?;
+    let rows = egret_bi::DashboardRepo::new(st.db.clone())
+        .sheet_chart_usage(ctx.workspace_id.0, wb.id)
+        .await
+        .map_err(|e| egret_core::Error::Internal(anyhow::anyhow!("dashboard usage: {e}")))?;
+    // The dashboard detail route's own decision, per dashboard (workspace grant, object grant,
+    // Blocked). `probe`: a list filter records no denied decision per hidden row. An error
+    // fails the request, never shows the row.
+    let subject = ctx.principal.subject();
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let obj = ObjectRef {
+            kind: "dashboard".to_string(),
+            id: row.dashboard_id,
+            folder_id: row.folder_id,
+            workspace_id: ctx.workspace_id,
+        };
+        if st
+            .pdp
+            .probe(&subject, DASHBOARD_READ, &Resource::Object(obj))
+            .await?
+            .allow
+        {
+            items.push(WorkbookDashboard {
+                dashboard_id: row.dashboard_id,
+                name: row.name,
+                tab_keys: row.tab_keys,
+            });
+        }
+    }
+    Ok(Json(WorkbookDashboards { items }))
 }

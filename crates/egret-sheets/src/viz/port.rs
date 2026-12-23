@@ -4,21 +4,24 @@
 //! * `check` is for adding a tile: the caller must read the workbook (`sheet:read` and the
 //!   object), and the tab must be a chart tab.
 //! * `run` is for viewing one: whoever may read the dashboard sees the tile (O3), so no read
-//!   check on the workbook, but the data is the **viewer's** own: the same run as the Sheets
+//!   check on the workbook (except a range chart: typed cells have no source rights, so it needs
+//!   the workbook read), but the data is the **viewer's** own: the same run as the Sheets
 //!   route ([`super::run::run_loaded`]) on the current version with fresh pins, as the viewer,
 //!   through the viewer's cache and run slots, with the viewer's source rights and masks.
-//!   Dashboard filters are not applied (O6).
+//!   Dashboard filters are not applied (O6). A viewer without the workbook read gets the rows
+//!   and the chart's params (its field names need the viewer's own source rights anyway), but
+//!   not the workbook's names: no workbook or tab name (absent, not empty), no name in `Gone`.
 
 use async_trait::async_trait;
 use egret_analytics_api::bi::SheetChartInfo;
 use egret_analytics_api::{SheetChartError, SheetChartPort, SheetChartRun};
-use egret_core::authz::require_object;
+use egret_core::authz::{require_object, AuthTarget, Resource};
 use egret_core::http::ApiError;
 use egret_core::{ColumnMeta, Error, WorkspaceContext};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::dto::{SheetTab, TabKind, VizRunRequest, Workbook};
+use crate::dto::{SheetTab, TabKind, VizRunRequest, VizSource, Workbook};
 use crate::routes_workbook::{object_ref_for, SheetsApiState, SheetsHttpError, PERM_READ};
 use crate::{audit, settings, store};
 
@@ -127,19 +130,44 @@ impl SheetChartPort for SheetsChartPort {
         tab_key: &str,
     ) -> Result<SheetChartRun, SheetChartError> {
         self.require_enabled(ctx).await?;
-        let gone = |name: Option<&str>| SheetChartError::Gone {
-            workbook: name.map(str::to_string),
-        };
         let wb = self
             .workbook(ctx, workbook_id)
             .await?
-            .ok_or_else(|| gone(None))?;
+            .ok_or(SheetChartError::Gone { workbook: None })?;
+        // The workbook and tab names are its own words: only a reader of it gets them. A
+        // `probe`, so a dashboard reader without it records no denied decision per tile.
+        let reader = self
+            .st
+            .pdp
+            .probe(
+                &ctx.principal.subject(),
+                PERM_READ,
+                &Resource::Object(object_ref_for(ctx, &wb)),
+            )
+            .await
+            .map_err(|e| engine_failed(e.to_string()))?
+            .allow;
+        let gone = || SheetChartError::Gone {
+            workbook: reader.then(|| wb.name.clone()),
+        };
         if wb.deleted_at.is_some() {
-            return Err(gone(Some(&wb.name)));
+            return Err(gone());
         }
-        let tab = chart_tab(&wb, tab_key).ok_or_else(|| gone(Some(&wb.name)))?;
+        let tab = chart_tab(&wb, tab_key).ok_or_else(gone)?;
         if tab.kind != TabKind::Chart {
             return Err(SheetChartError::NotAChart);
+        }
+        // A range chart reads typed cells, which have no source rights of their own: O3's "run
+        // as the viewer" does not guard them, the workbook read does.
+        if matches!(
+            tab.viz.as_ref().map(|v| &v.source),
+            Some(VizSource::Range(_))
+        ) {
+            match require_object(&*self.st.pdp, ctx, PERM_READ, object_ref_for(ctx, &wb)).await {
+                Ok(()) => {}
+                Err(Error::Forbidden) => return Err(SheetChartError::Forbidden),
+                Err(e) => return Err(engine_failed(e.to_string())),
+            }
         }
         let tab_name = tab.name.clone();
         let viz = tab
@@ -156,7 +184,12 @@ impl SheetChartPort for SheetsChartPort {
             session: String::new(),
             draft: None,
         };
-        let ran = super::run::run_loaded(&self.st, ctx, wb, tab_key, req, limits.max_calc_columns)
+        // Tiles of one dashboard run at once: they wait for the viewer's run slots.
+        let ran = super::run::SLOT_WAIT
+            .scope(
+                super::run::TILE_SLOT_WAIT,
+                super::run::run_loaded(&self.st, ctx, wb, tab_key, req, limits.max_calc_columns),
+            )
             .await
             .map_err(map_run_error)?;
         // Spec §7.3: who opened which chart through which dashboard; no values.
@@ -180,14 +213,14 @@ impl SheetChartPort for SheetsChartPort {
             rows: ran.rows,
             info: SheetChartInfo {
                 workbook_id: id,
-                workbook_name: name,
-                tab_name,
+                workbook_name: reader.then_some(name),
+                tab_name: reader.then_some(tab_name),
                 viz_type: viz
                     .get("viz_type")
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string(),
-                params: viz.get("params").cloned().unwrap_or_default(),
+                params: viz.get("params").cloned().unwrap_or_else(|| json!({})),
             },
         })
     }

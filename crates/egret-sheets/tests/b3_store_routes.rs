@@ -1620,23 +1620,3 @@ async fn a_deleted_or_unnamed_creator_is_a_null_name_never_an_email_or_id() {
         assert_eq!(item["created_by_name"], Value::Null, "{who}: {item}");
     }
 }
-
-/// S3 B1: the dashboards route is frozen in the contract and answers `501
-/// not_implemented` to a signed-in reader until B8 builds it (B3 built `viz/run`, B6 `viz/drill`).
-#[tokio::test]
-async fn s3_stub_routes_answer_501_not_implemented() {
-    let f = fixture().await;
-    let (status, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
-    assert_eq!(status, StatusCode::CREATED, "create: {created}");
-    let id = created["id"].as_str().expect("id").to_string();
-    let base = format!("/v1/ws/{}/sheets/{id}", f.slug);
-    for (method, uri, body) in [("GET", format!("{base}/dashboards"), None)] {
-        let (status, _, body) = send(&f.app, method, &uri, Some(&f.owner_tok), &[], body).await;
-        assert_eq!(
-            status,
-            StatusCode::NOT_IMPLEMENTED,
-            "{method} {uri}: {body}"
-        );
-        assert_eq!(body["code"], "not_implemented", "{method} {uri}");
-    }
-}

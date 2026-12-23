@@ -91,31 +91,6 @@ fn check_filter_ops(value: &Value) -> Result<(), ValidationError> {
 
 // ── S3: pivot and chart tabs (spec 2026-12-23 §5) ───────────────────────────
 
-/// Chart-tab viz types (S3 spec §6.1): Explore's `chartparams::VIZ_TYPES` minus `table`,
-/// `pivot_table` (a pivot tab), `object` and `map`. A private copy until B2's
-/// `egret_sheets::viz::CHART_TYPES` lands (this crate does not depend on `egret-bi` yet).
-const CHART_TYPES: &[&str] = &[
-    "bar",
-    "row",
-    "line",
-    "area",
-    "scatter",
-    "combo",
-    "pie",
-    "scalar",
-    "smartscalar",
-    "progress",
-    "gauge",
-    "funnel",
-    "waterfall",
-    "boxplot",
-    "sankey",
-];
-
-/// The viz type of every pivot tab.
-const PIVOT_VIZ_TYPE: &str = "pivot_table";
-/// Explore chart params version (`chartparams::PARAMS_VERSION`).
-const VIZ_PARAMS_VERSION: u64 = 2;
 /// Largest serialised `viz.params` of one tab (64 KiB).
 pub const MAX_VIZ_PARAMS_BYTES: usize = 64 * 1024;
 /// Largest sheet range a chart reads.
@@ -170,60 +145,73 @@ fn kind_word(kind: TabKind) -> &'static str {
     }
 }
 
-/// The shape of `viz.params` (spec §5): an object with `version` 2, a `spec` object whose
-/// `filters` is `[]` and whose `metrics`/`dimensions`/`columns` are string lists, a `settings`
-/// object, at most 64 KiB serialised. A minimal stand-in for Explore's
-/// `chartparams::validate`, which B2 wires in with the `egret-bi` dependency. Field
-/// references are not checked here: a source column can disappear after the save (§6.3).
-fn check_viz_params(at: &str, params: &Value) -> Result<(), ValidationError> {
+/// Keys of `viz.params`.
+const PARAMS_KEYS: &[&str] = &["version", "spec", "settings"];
+/// Fields of `egret_bi::chartquery::QuerySpec`.
+const SPEC_KEYS: &[&str] = &[
+    "metrics",
+    "dimensions",
+    "columns",
+    "filters",
+    "orderby",
+    "row_limit",
+    "rollup_groups",
+    "temporal_units",
+    "boxplot",
+];
+
+/// Refuses a key of the object `v` outside `known`. A non-object is left to `chartparams`.
+fn check_known_keys(
+    field: &str,
+    v: &Value,
+    known: &[&str],
+    what: &str,
+) -> Result<(), ValidationError> {
+    let Some(obj) = v.as_object() else {
+        return Ok(());
+    };
+    match obj.keys().find(|k| !known.contains(&k.as_str())) {
+        None => Ok(()),
+        Some(k) => Err(ValidationError::new(
+            field.to_string(),
+            format!("{what} has an unknown key {k:?}"),
+        )),
+    }
+}
+
+/// The shape of `viz.params` (spec §5): Explore's `chartparams::validate` (version 2, a query
+/// `spec`, a `settings` object), plus the Sheets rules that `spec.filters` is `[]` (filters
+/// live in `viz.filters`, bound) and the whole is at most 64 KiB serialised. Field references
+/// are not checked here: a source column can disappear after the save (§6.3).
+fn check_viz_params(at: &str, viz_type: &str, params: &Value) -> Result<(), ValidationError> {
     let at = format!("{at}.params");
-    let Some(obj) = params.as_object() else {
-        return Err(ValidationError::new(at, "params must be an object"));
-    };
-    match obj.get("version").and_then(Value::as_u64) {
-        Some(VIZ_PARAMS_VERSION) => {}
-        _ => {
-            return Err(ValidationError::new(
-                format!("{at}.version"),
-                format!("params.version must be {VIZ_PARAMS_VERSION}"),
-            ));
-        }
-    }
-    let spec_at = format!("{at}.spec");
-    let Some(spec) = obj.get("spec").and_then(Value::as_object) else {
-        return Err(ValidationError::new(
-            spec_at,
-            "params.spec must be an object",
-        ));
-    };
-    for list in ["metrics", "dimensions", "columns"] {
-        let ok = match spec.get(list) {
-            None => true,
-            Some(Value::Array(items)) => items.iter().all(Value::is_string),
-            Some(_) => false,
-        };
-        if !ok {
-            return Err(ValidationError::new(
-                spec_at,
-                format!("params.spec.{list} must be a list of names"),
-            ));
-        }
-    }
-    match spec.get("filters") {
+    match params.get("spec").and_then(|s| s.get("filters")) {
         None => {}
         Some(Value::Array(f)) if f.is_empty() => {}
         Some(_) => {
             return Err(ValidationError::new(
-                format!("{spec_at}.filters"),
+                format!("{at}.spec.filters"),
                 "params.spec.filters must be empty; a pivot or chart filters with viz.filters",
             ));
         }
     }
-    if !obj.get("settings").is_some_and(Value::is_object) {
-        return Err(ValidationError::new(
-            format!("{at}.settings"),
-            "params.settings must be an object",
-        ));
+    // `chartparams::validate` (Explore) ignores unknown keys; a workbook refuses them so a typo
+    // never saves silently (QA B4 S4).
+    check_known_keys(&at, params, PARAMS_KEYS, "params")?;
+    if let Some(spec) = params.get("spec") {
+        check_known_keys(&format!("{at}.spec"), spec, SPEC_KEYS, "params.spec")?;
+    }
+    if let Err(e) = egret_bi::chartparams::validate(viz_type, params) {
+        let msg = match e {
+            egret_bi::BiError::BadRequest(m) => m,
+            other => other.to_string(),
+        };
+        // Point at the part `chartparams` names ("params.version …", "params.spec …").
+        let field = ["version", "spec", "settings"]
+            .into_iter()
+            .find(|part| msg.starts_with(&format!("params.{part}")))
+            .map_or_else(|| at.clone(), |part| format!("{at}.{part}"));
+        return Err(ValidationError::new(field, msg));
     }
     let bytes = serde_json::to_vec(params).map_or(usize::MAX, |b| b.len());
     if bytes > MAX_VIZ_PARAMS_BYTES {
@@ -327,9 +315,9 @@ pub fn check_viz_tabs(doc: &WorkbookDoc) -> Result<(), ValidationError> {
         }
 
         let type_ok = if is_pivot {
-            viz.viz_type == PIVOT_VIZ_TYPE
+            viz.viz_type == crate::viz::PIVOT_TYPE
         } else {
-            CHART_TYPES.contains(&viz.viz_type.as_str())
+            crate::viz::CHART_TYPES.contains(&viz.viz_type.as_str())
         };
         if !type_ok {
             let need = if is_pivot {
@@ -346,7 +334,7 @@ pub fn check_viz_tabs(doc: &WorkbookDoc) -> Result<(), ValidationError> {
                 "a chart on a pivot uses the pivot's filters",
             ));
         }
-        check_viz_params(&at, &viz.params)?;
+        check_viz_params(&at, &viz.viz_type, &viz.params)?;
     }
     Ok(())
 }
@@ -614,6 +602,23 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
 
 #[cfg(test)]
 mod tests {
+    /// Drift guard: `SPEC_KEYS` is exactly the field set of `QuerySpec` (its OpenAPI schema).
+    #[test]
+    fn spec_keys_mirror_query_spec() {
+        use utoipa::PartialSchema;
+        let schema = serde_json::to_value(egret_bi::chartquery::QuerySpec::schema()).unwrap();
+        let mut fields: Vec<&str> = schema["properties"]
+            .as_object()
+            .expect("QuerySpec schema has properties")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        let mut keys = super::SPEC_KEYS.to_vec();
+        keys.sort_unstable();
+        assert_eq!(keys, fields);
+    }
+
     use super::*;
     use crate::dto::{FrozenConfig, SheetTab, TabKind, TabSource};
     use uuid::Uuid;

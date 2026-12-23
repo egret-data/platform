@@ -343,12 +343,39 @@ fn params_must_be_version_two_with_empty_spec_filters_and_settings() {
             Box::new(|p| p["settings"] = json!([])),
         ),
         ("tabs[2].viz.params", Box::new(|p| *p = json!([]))),
+        // Explore's own `chartparams::validate` rules, not a private copy.
+        (
+            "tabs[2].viz.params.spec",
+            Box::new(|p| p["spec"]["row_limit"] = json!(0)),
+        ),
+        (
+            "tabs[2].viz.params.spec",
+            Box::new(|p| p["spec"]["orderby"] = json!("region")),
+        ),
     ];
     for (field, edit) in cases {
         let mut tabs = full();
         edit(&mut tabs[2]["viz"]["params"]);
         refused(tabs, field);
     }
+}
+
+/// QA B4 S4: `chartparams::validate` refuses an unknown key, at the top of `params` and in `spec`.
+#[test]
+fn unknown_params_and_spec_keys_are_refused() {
+    let mut tabs = full();
+    tabs[2]["viz"]["params"]["colour"] = json!("red");
+    let msg = refused(tabs, "tabs[2].viz.params");
+    assert!(msg.contains("colour"), "{msg}");
+    let mut tabs = full();
+    tabs[2]["viz"]["params"]["spec"]["colour"] = json!("red");
+    let msg = refused(tabs, "tabs[2].viz.params.spec");
+    assert!(msg.contains("colour"), "{msg}");
+    // Every `QuerySpec` field is known, `boxplot` included.
+    let mut tabs = full();
+    tabs[2]["viz"]["params"]["spec"]["boxplot"] =
+        json!({ "category": "region", "value": "revenue" });
+    doc::parse(wb(tabs)).expect("boxplot is a spec field");
 }
 
 #[test]

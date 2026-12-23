@@ -191,8 +191,8 @@ impl SheetChartPort for FakePort {
             rows: vec![vec![json!("north"), json!(user.to_string())]],
             info: SheetChartInfo {
                 workbook_id,
-                workbook_name: "Sales plan".into(),
-                tab_name: "Revenue".into(),
+                workbook_name: Some("Sales plan".into()),
+                tab_name: Some("Revenue".into()),
                 viz_type: "bar".into(),
                 params: json!({ "version": 2, "spec": { "metrics": ["sum:amount"] } }),
             },
@@ -428,7 +428,7 @@ async fn an_editor_adds_a_chart_tab_as_a_tile_below_the_last_card() {
     .await
     .unwrap();
     let (s, v) = f.add(Some(&f.editor_tok), wb, "revenue").await;
-    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(s, StatusCode::CREATED, "{v}");
     assert_eq!(v["card_type"], "sheet_chart");
     assert_eq!(v["chart_id"], Value::Null);
     assert_eq!(
@@ -465,7 +465,7 @@ async fn adding_a_tile_is_audited_on_the_workbook_without_values() {
     let wb = Uuid::new_v4();
     f.audit().await;
     let (s, _) = f.add(Some(&f.editor_tok), wb, "revenue").await;
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::CREATED);
     let adds: Vec<_> = f
         .audit()
         .await
@@ -593,6 +593,39 @@ async fn a_save_accepts_a_tile_the_port_accepts() {
     );
 }
 
+/// QA B8 S3: `Uuid::parse` takes uppercase, braced and hyphenless spellings, but the usage list
+/// (and the trash / tab-delete warnings built on it) compares `options->>'workbook_id'` as text
+/// against the canonical spelling, so a tile must be stored canonical whatever the client sent.
+#[tokio::test]
+async fn a_tile_saved_with_an_odd_workbook_id_spelling_is_stored_canonical_and_listed() {
+    let f = fx().await;
+    for spell in [
+        |wb: Uuid| wb.to_string().to_uppercase(),
+        |wb: Uuid| format!("{{{wb}}}"),
+        |wb: Uuid| wb.simple().to_string(),
+    ] {
+        let wb = Uuid::new_v4();
+        let mut card = tile_card(wb, "revenue");
+        card["options"]["workbook_id"] = json!(spell(wb));
+        let (s, v) = f.put_layout(&f.editor_tok, json!([card])).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let cards = f.st.dashboards.cards(f.dash).await.unwrap();
+        assert_eq!(
+            cards[0].options["workbook_id"],
+            json!(wb.to_string()),
+            "stored as sent: {}",
+            spell(wb)
+        );
+        let usage = f.st.dashboards.sheet_chart_usage(f.ws, wb).await.unwrap();
+        assert_eq!(
+            usage.iter().map(|u| u.dashboard_id).collect::<Vec<_>>(),
+            vec![f.dash],
+            "the usage list misses a tile saved as {}",
+            spell(wb)
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_save_with_a_workbook_of_another_workspace_is_400_naming_the_card() {
     let f = fx().await;
@@ -644,6 +677,49 @@ async fn a_tile_whose_workbook_was_trashed_does_not_block_saving_the_rest() {
         .put_layout(&f.editor_tok, json!([tile_card(wb, "revenue")]))
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn re_pointing_a_tile_to_a_workbook_the_editor_cannot_read_is_refused() {
+    let f = fx().await;
+    let (readable, secret) = (Uuid::new_v4(), Uuid::new_v4());
+    let card = f.seed_tile(readable, "revenue").await;
+    f.port.forbidden.lock().unwrap().insert(secret);
+    f.port.seen.lock().unwrap().clear();
+    // Same card id, another workbook: a new target, so it is checked as the editor.
+    let mut c = tile_card(secret, "revenue");
+    c["id"] = json!(card);
+    let (s, v) = f.put_layout(&f.editor_tok, json!([c])).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v.to_string()
+            .contains("cards[0]: you cannot read this workbook"),
+        "{v}"
+    );
+    assert_eq!(
+        f.port.log(),
+        vec![Seen::Check {
+            user: f.editor,
+            workbook: secret,
+            tab: "revenue".into()
+        }]
+    );
+    // Same card id and workbook, another tab: checked too.
+    let mut c = tile_card(readable, "pivot");
+    c["id"] = json!(card);
+    let (s, v) = f.put_layout(&f.editor_tok, json!([c])).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    // The tile still points where it did.
+    let options: Value =
+        sqlx::query_scalar("SELECT options FROM analytics.dashboard_cards WHERE id = $1")
+            .bind(card)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        options,
+        json!({ "workbook_id": readable, "tab_key": "revenue" })
+    );
 }
 
 // ── view a tile ─────────────────────────────────────────────────────────────

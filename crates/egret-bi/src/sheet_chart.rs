@@ -122,13 +122,17 @@ fn save_error(i: usize, e: SheetChartError) -> BiApiError {
 /// with the same target is left alone, so a tile whose workbook was trashed (or whose access was
 /// lost) never stops the rest of the dashboard being saved; a new or re-pointed one must pass
 /// [`SheetChartPort::check`] as the caller, which also keeps another workspace's workbook out.
+///
+/// `options.workbook_id` is rewritten to the canonical lowercase-hyphenated spelling: `Uuid::parse`
+/// also takes uppercase, braced and hyphenless ids, and the usage list compares the stored text
+/// (so it can use the 0305 index), so a tile stored as sent would be missed there.
 pub(crate) async fn validate_cards(
     port: &SheetPort,
     ctx: &egret_core::WorkspaceContext,
     existing: &[crate::dashboard::DashboardCard],
-    cards: &[crate::model::CardInput],
+    cards: &mut [crate::model::CardInput],
 ) -> Result<(), BiApiError> {
-    for (i, c) in cards.iter().enumerate() {
+    for (i, c) in cards.iter_mut().enumerate() {
         if c.card_type != CARD_TYPE {
             continue;
         }
@@ -137,6 +141,7 @@ pub(crate) async fn validate_cards(
                 "cards[{i}]: a sheet chart needs options.workbook_id and options.tab_key"
             )))
         })?;
+        c.options["workbook_id"] = Value::String(wb.to_string());
         let unchanged = c.id.is_some_and(|id| {
             existing.iter().any(|e| {
                 e.id == id

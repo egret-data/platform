@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,7 +51,11 @@ struct FakeEngine {
     describe_cols: Mutex<Vec<ColumnMeta>>,
     /// Viewers whose describe is refused (`Error::Forbidden`).
     forbid_describe: Mutex<Vec<Uuid>>,
-    delay: Mutex<Duration>,
+    /// When set, a viz statement waits for a permit here: the test decides when runs finish.
+    gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Viz statements at the engine right now, and the most there ever were at once.
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
     snap: AtomicI64,
 }
 
@@ -89,7 +93,9 @@ impl FakeEngine {
                 col("name", "varchar"),
             ]),
             forbid_describe: Mutex::new(Vec::new()),
-            delay: Mutex::new(Duration::ZERO),
+            gate: Mutex::new(None),
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
             snap: AtomicI64::new(7),
         }
     }
@@ -174,10 +180,13 @@ impl QueryExecPort for FakeEngine {
                 vec![vec![json!(self.snap.load(Ordering::SeqCst))]],
             ));
         }
-        let delay = *self.delay.lock().unwrap();
-        if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+        let gate = self.gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("gate open").forget();
         }
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
         let answer = self
             .answers
             .lock()
@@ -255,7 +264,7 @@ async fn add_member(db: &Db, ws: Uuid, uid: Uuid, role: &str) {
     .expect("add member");
 }
 
-/// A workspace role that can run queries but not read workbooks.
+/// A workspace role that can run queries and read dashboards but not read workbooks.
 async fn no_sheet_role(db: &Db) -> String {
     let name = format!("no_sheet_{}", Uuid::new_v4().simple());
     let role: Uuid = sqlx::query_scalar(
@@ -265,11 +274,14 @@ async fn no_sheet_role(db: &Db) -> String {
     .fetch_one(&db.pool)
     .await
     .expect("insert role");
-    sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, 'query:run')")
-        .bind(role)
-        .execute(&db.pool)
-        .await
-        .expect("grant");
+    for perm in ["query:run", "dashboard:read"] {
+        sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, $2)")
+            .bind(role)
+            .bind(perm)
+            .execute(&db.pool)
+            .await
+            .expect("grant");
+    }
     name
 }
 
@@ -505,6 +517,67 @@ impl Fixture {
         .await
     }
 
+    /// A workbook with sheet tab `s1` holding `cells` (typed through the cells route) and chart
+    /// tab `c1` on the range `A1:B10` of it, written straight into the stored version.
+    async fn range_workbook(&self, cells: &[(u32, u32, &str)]) -> Uuid {
+        let tab = json!({ "key": "s1", "name": "Clients", "kind": "sheet", "columns": [],
+                          "order": [], "frozen": { "columns": 0 }, "sort": [], "filters": [] });
+        let doc = json!({ "schema": 1, "tabs": [tab], "active_tab": "s1" });
+        let (s, v) = self
+            .req(
+                "POST",
+                &self.slug,
+                "",
+                &self.owner_tok,
+                Some(json!({ "name": format!("wb {}", Uuid::new_v4()), "doc": doc })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let id = Uuid::parse_str(v["id"].as_str().unwrap()).unwrap();
+        let version = v["version"].as_i64().expect("version");
+        let ops: Vec<Value> = cells
+            .iter()
+            .map(|(r, c, i)| json!({ "op": "set", "r": r, "c": c, "input": i }))
+            .collect();
+        let resp = self
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/ws/{}/sheets/{id}/tabs/s1/cells", self.slug))
+                    .header("Cookie", format!("egret_session={}", self.owner_tok))
+                    .header("If-Match", format!("\"{version}\""))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "ops": ops }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "cells");
+        let chart = Self::viz_tab(
+            "c1",
+            "Client chart",
+            "chart",
+            json!({ "source": { "range": { "tab": "s1",
+                        "range": { "r0": 0, "c0": 0, "r1": 9, "c1": 1 }, "headers": true } },
+                    "viz_type": "bar",
+                    "params": { "version": 2, "spec": spec(json!(["sum:Amount"]), json!(["Client"])),
+                                "settings": {} },
+                    "filters": [] }),
+        );
+        sqlx::query(
+            "UPDATE sheets.workbook_versions SET doc = jsonb_set(doc, '{tabs}', (doc->'tabs') || $2) \
+             WHERE workbook_id = $1 AND version = (SELECT version FROM sheets.workbooks WHERE id = $1)",
+        )
+        .bind(id)
+        .bind(json!([chart]))
+        .execute(&self.db.pool)
+        .await
+        .expect("write chart tab");
+        id
+    }
+
     /// The session of the source data tab, as `open` returns it.
     async fn session(&self, wb: Uuid, tab: &str, tok: &str) -> String {
         let (s, v) = self
@@ -681,6 +754,98 @@ async fn a_viewer_without_read_on_the_workbook_still_runs_it_as_themselves() {
     let (s, v) = f.check(wb, "t4", &f.noread_tok).await;
     assert_eq!(s, StatusCode::IM_A_TEAPOT);
     assert_eq!(err_of(&v), "Forbidden");
+}
+
+const CLIENTS: &[(u32, u32, &str)] = &[
+    (0, 0, "Client"),
+    (0, 1, "Amount"),
+    (1, 0, "SECRET-CLIENT"),
+    (1, 1, "123456"),
+];
+
+#[tokio::test]
+async fn a_range_chart_tile_needs_read_on_the_workbook() {
+    // Typed cells have no source rights of their own: the workbook read is what guards them.
+    let f = fixture().await;
+    let wb = f.range_workbook(CLIENTS).await;
+    let (s, v) = f.tile(wb, "c1", &f.noread_tok).await;
+    assert_eq!(s, StatusCode::IM_A_TEAPOT, "{v}");
+    assert_eq!(err_of(&v), "Forbidden", "{v}");
+    for secret in ["SECRET-CLIENT", "123456", "Client chart", "wb "] {
+        assert!(!v.to_string().contains(secret), "{secret} in {v}");
+    }
+    // A viewer who reads the workbook sees the tile.
+    let (s, v) = f.tile(wb, "c1", &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rows"], json!([["SECRET-CLIENT", 123456]]));
+    assert!(
+        f.engine.all().is_empty(),
+        "a range chart never reaches the engine"
+    );
+}
+
+#[tokio::test]
+async fn a_viewer_without_read_on_the_workbook_gets_params_but_no_names() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    // O3: the numbers still come, as the viewer's own…
+    let (s, v) = f.tile(wb, "t4", &f.noread_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rows"], json!([["a", "1.00"]]));
+    // …with the chart's params, so the tile can be drawn (its field names need the viewer's own
+    // source rights anyway)…
+    let (_, va) = f.tile(wb, "t4", &f.a_tok).await;
+    assert!(va["info"]["params"]["spec"].is_object(), "{va}");
+    assert_eq!(v["info"]["params"], va["info"]["params"], "{v}");
+    assert_eq!(v["info"]["viz_type"], "bar");
+    // …but no names the workbook alone tells: absent, not empty, so "hidden" reads as such.
+    let info = v["info"].as_object().expect("info");
+    assert!(!info.contains_key("workbook_name"), "{v}");
+    assert!(!info.contains_key("tab_name"), "{v}");
+    assert_eq!(va["info"]["tab_name"], "Direct chart", "{va}");
+    // Gone without the name: a deleted tab, then a trashed workbook.
+    let (_, v) = f.tile(wb, "t9", &f.noread_tok).await;
+    assert_eq!(err_of(&v), "Gone { workbook: None }", "{v}");
+    f.trash(wb).await;
+    let (_, v) = f.tile(wb, "t4", &f.noread_tok).await;
+    assert_eq!(err_of(&v), "Gone { workbook: None }", "{v}");
+    // A reader still gets the name.
+    let (_, v) = f.tile(wb, "t4", &f.a_tok).await;
+    assert!(err_of(&v).contains("wb "), "{v}");
+}
+
+#[tokio::test]
+async fn six_tiles_of_one_viewer_wait_for_a_run_slot_instead_of_failing() {
+    // A dashboard shows many tiles at once; past the 4 run slots they queue (spec §6.2's limit
+    // still holds: never more than 4 at the engine for one viewer). No timing is assumed: the
+    // engine holds every run until 4 are in, so nothing is cached yet and the other two must
+    // queue for a slot; only then are the runs let go.
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.engine.gate.lock().unwrap() = Some(gate.clone());
+    let tiles = futures_util::future::join_all(
+        (0..6).map(|i| f.tile(wb, if i % 2 == 0 { "t3" } else { "t4" }, &f.a_tok)),
+    );
+    let release = async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while f.engine.in_flight.load(Ordering::SeqCst) < 4 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "4 runs never reached the engine"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Give the other two time to reach the full slots (only matters for catching a
+        // regression: without the wait they fail right here, while the gate is shut).
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        gate.add_permits(64);
+    };
+    let (out, ()) = tokio::join!(tiles, release);
+    for (s, v) in &out {
+        assert_eq!(*s, StatusCode::OK, "{v}");
+    }
+    assert_eq!(f.engine.max_in_flight.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]
