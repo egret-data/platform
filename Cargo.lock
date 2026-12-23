@@ -4052,6 +4052,7 @@ dependencies = [
  "egret-dbt",
  "egret-engine-mgmt",
  "egret-engine-mgmt-api",
+ "egret-events",
  "egret-machine-idp",
  "egret-metastore",
  "egret-perm-compile",
