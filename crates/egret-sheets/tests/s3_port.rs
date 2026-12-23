@@ -1,0 +1,857 @@
+//! S3 B7 — `SheetsChartPort` (spec §6.6, decisions O3 and O6): a dashboard tile runs a chart tab
+//! as the dashboard viewer. DB-gated on `egret_test`; a real `CedarPdp` and a fake `QueryExecPort`
+//! that records every statement with the viewer it ran as. The port is driven through a tiny
+//! router so the context is the real `WsContext` of a signed-in user.
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{Request, StatusCode};
+use axum::routing::post;
+use axum::{Json, Router};
+use egret_analytics_api::SheetChartPort;
+use egret_audit::AuditSink;
+use egret_auth::pdp::CedarPdp;
+use egret_auth::session::SessionService;
+use egret_core::{ColumnMeta, Error, TabularResult, UserId};
+use egret_metastore::Db;
+use egret_query_api::{Limits, Param, QueryExecPort};
+use egret_sheets::viz::port::SheetsChartPort;
+use egret_sheets::viz::run::VizService;
+use egret_sheets::{sheets_app, SheetsApiState};
+use egret_workspace::context::WsContext;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+struct Call {
+    sql: String,
+    params: Vec<Param>,
+    describe: bool,
+    viewer: Uuid,
+}
+
+#[derive(Clone)]
+enum Answer {
+    Rows(TabularResult),
+    Fail(String),
+}
+
+struct FakeEngine {
+    log: Mutex<Vec<Call>>,
+    /// What a viz statement answers, per viewer; `default` otherwise.
+    answers: Mutex<HashMap<Uuid, Answer>>,
+    default: Mutex<Answer>,
+    describe_cols: Mutex<Vec<ColumnMeta>>,
+    /// Viewers whose describe is refused (`Error::Forbidden`).
+    forbid_describe: Mutex<Vec<Uuid>>,
+    delay: Mutex<Duration>,
+    snap: AtomicI64,
+}
+
+fn col(name: &str, ty: &str) -> ColumnMeta {
+    ColumnMeta {
+        name: name.into(),
+        ty: ty.into(),
+    }
+}
+
+fn table(cols: Vec<ColumnMeta>, rows: Vec<Vec<Value>>) -> TabularResult {
+    TabularResult {
+        columns: cols,
+        row_count: rows.len() as u64,
+        rows,
+        ..Default::default()
+    }
+}
+
+fn totals(n: &str) -> TabularResult {
+    table(
+        vec![col("name", "varchar"), col("sum:amount", "decimal(38,2)")],
+        vec![vec![json!("a"), json!(n)]],
+    )
+}
+
+impl FakeEngine {
+    fn new() -> Self {
+        Self {
+            log: Mutex::new(Vec::new()),
+            answers: Mutex::new(HashMap::new()),
+            default: Mutex::new(Answer::Rows(totals("1.00"))),
+            describe_cols: Mutex::new(vec![
+                col("amount", "decimal(12, 2)"),
+                col("name", "varchar"),
+            ]),
+            forbid_describe: Mutex::new(Vec::new()),
+            delay: Mutex::new(Duration::ZERO),
+            snap: AtomicI64::new(7),
+        }
+    }
+    fn viz_calls(&self) -> Vec<Call> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| !c.describe && !c.sql.contains("$history"))
+            .cloned()
+            .collect()
+    }
+    fn all(&self) -> Vec<Call> {
+        self.log.lock().unwrap().clone()
+    }
+    fn clear(&self) {
+        self.log.lock().unwrap().clear();
+    }
+    fn answer_for(&self, who: Uuid, a: Answer) {
+        self.answers.lock().unwrap().insert(who, a);
+    }
+}
+
+#[async_trait::async_trait]
+impl QueryExecPort for FakeEngine {
+    async fn describe_as(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        principal: UserId,
+        sql: &str,
+    ) -> Result<Vec<ColumnMeta>, Error> {
+        self.log.lock().unwrap().push(Call {
+            sql: sql.to_string(),
+            params: Vec::new(),
+            describe: true,
+            viewer: principal.0,
+        });
+        if self.forbid_describe.lock().unwrap().contains(&principal.0) {
+            return Err(Error::Forbidden);
+        }
+        Ok(self.describe_cols.lock().unwrap().clone())
+    }
+
+    async fn execute_as(
+        &self,
+        ws: Uuid,
+        database_id: Uuid,
+        principal: UserId,
+        sql: &str,
+        limits: Limits,
+    ) -> Result<TabularResult, Error> {
+        self.execute_as_with_params(ws, database_id, principal, sql, &[], limits)
+            .await
+    }
+
+    async fn execute_as_with_params(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        principal: UserId,
+        sql: &str,
+        params: &[Param],
+        _limits: Limits,
+    ) -> Result<TabularResult, Error> {
+        self.log.lock().unwrap().push(Call {
+            sql: sql.to_string(),
+            params: params.to_vec(),
+            describe: false,
+            viewer: principal.0,
+        });
+        let holes = sql.matches('?').count();
+        if holes != params.len() {
+            return Err(Error::InvalidInput(format!(
+                "{holes} placeholders, {} params",
+                params.len()
+            )));
+        }
+        if sql.contains("$history") {
+            return Ok(table(
+                vec![col("snapshot_id", "bigint")],
+                vec![vec![json!(self.snap.load(Ordering::SeqCst))]],
+            ));
+        }
+        let delay = *self.delay.lock().unwrap();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let answer = self
+            .answers
+            .lock()
+            .unwrap()
+            .get(&principal.0)
+            .cloned()
+            .unwrap_or_else(|| self.default.lock().unwrap().clone());
+        match answer {
+            Answer::Rows(t) => Ok(t),
+            Answer::Fail(m) => Err(Error::Internal(anyhow::anyhow!(m))),
+        }
+    }
+}
+
+struct Fixture {
+    app: Router,
+    db: Db,
+    slug: String,
+    database: Uuid,
+    starrocks: Uuid,
+    owner_tok: String,
+    a: Uuid,
+    a_tok: String,
+    b: Uuid,
+    b_tok: String,
+    noread: Uuid,
+    noread_tok: String,
+    other_slug: String,
+    other_tok: String,
+    engine: Arc<FakeEngine>,
+    port_app: Router,
+    audit_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>,
+}
+
+async fn connect() -> Db {
+    let url = egret_test_db::url().await.expect("DATABASE_URL");
+    let db = Db::connect(&url, 5).await.expect("connect");
+    db.migrate().await.expect("migrate");
+    db
+}
+
+async fn seed_user(db: &Db) -> Uuid {
+    sqlx::query_scalar("INSERT INTO users (provider, email) VALUES ('local', $1) RETURNING id")
+        .bind(format!("u_{}@egret.local", Uuid::new_v4().simple()))
+        .fetch_one(&db.pool)
+        .await
+        .expect("insert user")
+}
+
+async fn seed_workspace(db: &Db, owner: Uuid) -> (Uuid, String) {
+    let slug = format!("ws-{}", Uuid::new_v4().simple());
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name, created_by, status) \
+         VALUES ($1, 'Viz Test', $2, 'active') RETURNING id",
+    )
+    .bind(&slug)
+    .bind(owner)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert workspace");
+    (id, slug)
+}
+
+async fn add_member(db: &Db, ws: Uuid, uid: Uuid, role: &str) {
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', $2, r.id, 'workspace', $1 FROM roles r \
+         WHERE r.scope = 'workspace' AND r.name = $3 ON CONFLICT DO NOTHING",
+    )
+    .bind(ws)
+    .bind(uid)
+    .bind(role)
+    .execute(&db.pool)
+    .await
+    .expect("add member");
+}
+
+/// A workspace role that can run queries but not read workbooks.
+async fn no_sheet_role(db: &Db) -> String {
+    let name = format!("no_sheet_{}", Uuid::new_v4().simple());
+    let role: Uuid = sqlx::query_scalar(
+        "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 't') RETURNING id",
+    )
+    .bind(&name)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert role");
+    sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, 'query:run')")
+        .bind(role)
+        .execute(&db.pool)
+        .await
+        .expect("grant");
+    name
+}
+
+async fn token_for(sessions: &SessionService, uid: Uuid) -> String {
+    sessions
+        .create(egret_core::ids::UserId(uid), "test", "127.0.0.1")
+        .await
+        .expect("create session")
+        .token
+}
+
+async fn insert_engine_database(db: &Db, ws: Uuid, engine: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO query.databases (workspace_id, name, engine, host, port) \
+         VALUES ($1, $2, $3, 'localhost', 8080) RETURNING id",
+    )
+    .bind(ws)
+    .bind(format!("db_{}", Uuid::new_v4().simple()))
+    .bind(engine)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert database")
+}
+
+async fn fixture() -> Fixture {
+    fixture_with(VizService::default()).await
+}
+
+async fn fixture_with(viz: VizService) -> Fixture {
+    let db = connect().await;
+    let owner = seed_user(&db).await;
+    let a = seed_user(&db).await;
+    let b = seed_user(&db).await;
+    let noread = seed_user(&db).await;
+    let stranger = seed_user(&db).await;
+    let (ws, slug) = seed_workspace(&db, owner).await;
+    let (ws2, other_slug) = seed_workspace(&db, stranger).await;
+    add_member(&db, ws, owner, "ws_editor").await;
+    add_member(&db, ws, a, "ws_viewer").await;
+    add_member(&db, ws, b, "ws_viewer").await;
+    let role = no_sheet_role(&db).await;
+    add_member(&db, ws, noread, &role).await;
+    add_member(&db, ws2, stranger, "ws_editor").await;
+    let database = insert_engine_database(&db, ws, "trino").await;
+    let starrocks = insert_engine_database(&db, ws, "starrocks").await;
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        CedarPdp::build(db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("build CedarPdp"),
+    );
+    let sessions = SessionService::new(
+        db.clone(),
+        chrono::Duration::hours(24),
+        chrono::Duration::minutes(60),
+    );
+    let (sink, rx) = AuditSink::new(4096);
+    let engine = Arc::new(FakeEngine::new());
+    let st = SheetsApiState {
+        db: db.clone(),
+        sessions: sessions.clone(),
+        workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
+        authz: egret_workspace::rbac::Authorizer::new(db.clone()),
+        pdp,
+        audit: sink,
+        exec: engine.clone(),
+        signer: egret_sheets::session::SessionSigner::new(b"viz-run-test-secret"),
+        windows: egret_sheets::deep::WindowService::default(),
+        sheets: egret_sheets::sheet::SheetService {
+            viz,
+            ..Default::default()
+        },
+    };
+    Fixture {
+        owner_tok: token_for(&sessions, owner).await,
+        a_tok: token_for(&sessions, a).await,
+        b_tok: token_for(&sessions, b).await,
+        noread_tok: token_for(&sessions, noread).await,
+        noread,
+        other_tok: token_for(&sessions, stranger).await,
+        port_app: port_router(st.clone()),
+        audit_rx: tokio::sync::Mutex::new(rx),
+        app: sheets_app(st),
+        db,
+        slug,
+        other_slug,
+        database,
+        starrocks,
+        a,
+        b,
+        engine,
+    }
+}
+
+fn spec(metrics: Value, dims: Value) -> Value {
+    json!({ "metrics": metrics, "dimensions": dims, "columns": [], "filters": [], "orderby": [],
+            "row_limit": 10000, "rollup_groups": [], "temporal_units": {} })
+}
+
+fn viz_json(source: Value, viz_type: &str, spec: Value, filters: Value) -> Value {
+    json!({ "source": source, "viz_type": viz_type,
+            "params": { "version": 2, "spec": spec, "settings": {} }, "filters": filters })
+}
+
+fn pivot_viz() -> Value {
+    viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["sum:amount"]), json!(["name"])),
+        json!([]),
+    )
+}
+
+impl Fixture {
+    async fn req(
+        &self,
+        method: &str,
+        slug: &str,
+        path: &str,
+        tok: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("/v1/ws/{slug}/sheets{path}"))
+            .header("Cookie", format!("egret_session={tok}"));
+        let body = match body {
+            Some(b) => {
+                req = req.header("content-type", "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let resp = self
+            .app
+            .clone()
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    fn source(&self, db: Uuid, catalog: &str) -> Value {
+        json!({ "type": "table", "database_id": db, "catalog": catalog,
+                "schema": "sales", "table": "orders" })
+    }
+
+    fn data_tab(
+        &self,
+        key: &str,
+        name: &str,
+        db: Uuid,
+        calculated: Value,
+        columns: Value,
+    ) -> Value {
+        json!({ "key": key, "name": name, "kind": "data", "source": self.source(db, "iceberg"),
+                "calculated": calculated, "columns": columns, "order": [],
+                "frozen": { "columns": 0 }, "sort": [], "filters": [] })
+    }
+
+    fn viz_tab(key: &str, name: &str, kind: &str, viz: Value) -> Value {
+        json!({ "key": key, "name": name, "kind": kind, "calculated": [], "columns": [],
+                "order": [], "frozen": { "columns": 0 }, "sort": [], "filters": [], "viz": viz })
+    }
+
+    /// A workbook of data tabs, then `viz_tabs` written straight into the stored version.
+    async fn workbook(&self, data_tabs: Vec<Value>, viz_tabs: Vec<Value>) -> Uuid {
+        let doc = json!({ "schema": 1, "active_tab": data_tabs[0]["key"], "tabs": data_tabs });
+        let (s, v) = self
+            .req(
+                "POST",
+                &self.slug,
+                "",
+                &self.owner_tok,
+                Some(json!({ "name": format!("wb {}", Uuid::new_v4()), "doc": doc })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let id = Uuid::parse_str(v["id"].as_str().unwrap()).unwrap();
+        if !viz_tabs.is_empty() {
+            let mut full = doc.clone();
+            full["tabs"].as_array_mut().unwrap().extend(viz_tabs);
+            sqlx::query(
+                "UPDATE sheets.workbook_versions SET doc = $2 \
+                 WHERE workbook_id = $1 AND version = (SELECT version FROM sheets.workbooks WHERE id = $1)",
+            )
+            .bind(id)
+            .bind(&full)
+            .execute(&self.db.pool)
+            .await
+            .expect("write viz tabs");
+        }
+        id
+    }
+
+    /// The usual workbook: data tab `t1` (Orders), pivot `t2`, chart on the pivot `t3`, chart on
+    /// the data tab `t4`.
+    async fn standard(&self) -> Uuid {
+        self.workbook(
+            vec![self.data_tab("t1", "Orders", self.database, json!([]), json!([]))],
+            vec![
+                Self::viz_tab("t2", "Revenue by name", "pivot", pivot_viz()),
+                Self::viz_tab(
+                    "t3",
+                    "Revenue chart",
+                    "chart",
+                    viz_json(
+                        json!({ "pivot": "t2" }),
+                        "bar",
+                        spec(json!(["sum:amount"]), json!(["name"])),
+                        json!([]),
+                    ),
+                ),
+                Self::viz_tab(
+                    "t4",
+                    "Direct chart",
+                    "chart",
+                    viz_json(
+                        json!({ "tab": "t1" }),
+                        "bar",
+                        spec(json!(["sum:amount"]), json!(["name"])),
+                        json!([]),
+                    ),
+                ),
+            ],
+        )
+        .await
+    }
+
+    /// The session of the source data tab, as `open` returns it.
+    async fn session(&self, wb: Uuid, tab: &str, tok: &str) -> String {
+        let (s, v) = self
+            .req(
+                "POST",
+                &self.slug,
+                &format!("/{wb}/tabs/{tab}/open"),
+                tok,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["session"].as_str().expect("pinned session").to_string()
+    }
+
+    async fn run(&self, wb: Uuid, tab: &str, tok: &str, body: Value) -> (StatusCode, Value) {
+        self.req(
+            "POST",
+            &self.slug,
+            &format!("/{wb}/tabs/{tab}/viz/run"),
+            tok,
+            Some(body),
+        )
+        .await
+    }
+
+    async fn run_saved(
+        &self,
+        wb: Uuid,
+        tab: &str,
+        tok: &str,
+        session: &str,
+    ) -> (StatusCode, Value) {
+        self.run(wb, tab, tok, json!({ "session": session })).await
+    }
+}
+
+// ── session, pins, draft ────────────────────────────────────────────────────
+
+// ── the port, driven as a signed-in user ────────────────────────────────────
+
+fn port_router(st: SheetsApiState) -> Router {
+    async fn call(
+        State(st): State<SheetsApiState>,
+        WsContext(ctx): WsContext,
+        Path((_ws, op, dash, wb, tab)): Path<(String, String, Uuid, Uuid, String)>,
+    ) -> (StatusCode, Json<Value>) {
+        let port = SheetsChartPort::new(st);
+        let out = if op == "check" {
+            port.check(&ctx, wb, &tab).await.map(|()| json!({}))
+        } else {
+            port.run(&ctx, dash, wb, &tab).await.map(|r| {
+                json!({ "columns": r.columns.iter().map(|c| &c.name).collect::<Vec<_>>(),
+                        "rows": r.rows, "info": r.info })
+            })
+        };
+        match out {
+            Ok(v) => (StatusCode::OK, Json(v)),
+            Err(e) => (
+                StatusCode::IM_A_TEAPOT,
+                Json(json!({ "err": format!("{e:?}"), "msg": e.to_string() })),
+            ),
+        }
+    }
+    Router::new()
+        .route("/ws/{workspace}/port/{op}/{dash}/{wb}/{tab}", post(call))
+        .with_state(st)
+}
+
+impl Fixture {
+    async fn port(
+        &self,
+        op: &str,
+        slug: &str,
+        wb: Uuid,
+        tab: &str,
+        tok: &str,
+    ) -> (StatusCode, Value) {
+        let resp = self
+            .port_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/ws/{slug}/port/{op}/{}/{wb}/{tab}", Uuid::nil()))
+                    .header("Cookie", format!("egret_session={tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+    async fn tile(&self, wb: Uuid, tab: &str, tok: &str) -> (StatusCode, Value) {
+        self.port("run", &self.slug, wb, tab, tok).await
+    }
+    async fn check(&self, wb: Uuid, tab: &str, tok: &str) -> (StatusCode, Value) {
+        self.port("check", &self.slug, wb, tab, tok).await
+    }
+    async fn drain(&self) -> Vec<egret_audit::AuditEvent> {
+        let mut rx = self.audit_rx.lock().await;
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+    async fn trash(&self, wb: Uuid) {
+        sqlx::query("UPDATE sheets.workbooks SET deleted_at = now() WHERE id = $1")
+            .bind(wb)
+            .execute(&self.db.pool)
+            .await
+            .unwrap();
+    }
+}
+
+fn err_of(v: &Value) -> &str {
+    v["err"].as_str().unwrap_or("")
+}
+
+// ── run ─────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_tile_runs_as_each_dashboard_viewer_with_their_own_numbers() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    f.engine.answer_for(f.a, Answer::Rows(totals("100.00")));
+    f.engine.answer_for(f.b, Answer::Rows(totals("200.00")));
+    f.engine.clear();
+    let (sa, va) = f.tile(wb, "t4", &f.a_tok).await;
+    let (sb, vb) = f.tile(wb, "t4", &f.b_tok).await;
+    assert_eq!((sa, sb), (StatusCode::OK, StatusCode::OK), "{va} {vb}");
+    assert_eq!(va["rows"], json!([["a", "100.00"]]));
+    assert_eq!(vb["rows"], json!([["a", "200.00"]]));
+    let viewers: Vec<Uuid> = f.engine.viz_calls().iter().map(|c| c.viewer).collect();
+    assert_eq!(viewers, vec![f.a, f.b], "each statement ran as its viewer");
+    // The owner who saved the workbook (and the tile) is never the one the engine sees.
+    assert_eq!(va["info"]["tab_name"], "Direct chart");
+    assert_eq!(va["info"]["viz_type"], "bar");
+    assert_eq!(va["info"]["workbook_id"], json!(wb));
+    assert_eq!(
+        va["info"]["params"]["spec"]["metrics"],
+        json!(["sum:amount"])
+    );
+}
+
+#[tokio::test]
+async fn a_chart_on_a_pivot_runs_through_the_same_plan() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let (s, v) = f.tile(wb, "t3", &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(f.engine.viz_calls().len(), 1, "one SQL path, one statement");
+}
+
+#[tokio::test]
+async fn a_viewer_without_read_on_the_workbook_still_runs_it_as_themselves() {
+    // O3: reading the dashboard is enough to see the tile; the data is still theirs.
+    let f = fixture().await;
+    let wb = f.standard().await;
+    f.engine.answer_for(f.noread, Answer::Rows(totals("7.00")));
+    let (s, v) = f.tile(wb, "t4", &f.noread_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rows"], json!([["a", "7.00"]]));
+    assert!(f.engine.viz_calls().iter().all(|c| c.viewer == f.noread));
+    // …but they cannot add the tile: that needs read on the workbook.
+    let (s, v) = f.check(wb, "t4", &f.noread_tok).await;
+    assert_eq!(s, StatusCode::IM_A_TEAPOT);
+    assert_eq!(err_of(&v), "Forbidden");
+}
+
+#[tokio::test]
+async fn a_source_the_viewer_cannot_read_is_forbidden_not_a_blank_tile() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    f.engine.forbid_describe.lock().unwrap().push(f.b);
+    let (_, v) = f.tile(wb, "t4", &f.b_tok).await;
+    assert_eq!(err_of(&v), "Forbidden", "{v}");
+    let (s, v) = f.tile(wb, "t4", &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn a_trashed_workbook_or_a_deleted_tab_is_gone() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let (_, v) = f.tile(wb, "t9", &f.a_tok).await;
+    assert!(err_of(&v).starts_with("Gone"), "deleted tab: {v}");
+    assert!(err_of(&v).contains("wb "), "names the workbook: {v}");
+    f.trash(wb).await;
+    f.engine.clear();
+    let (_, v) = f.tile(wb, "t4", &f.a_tok).await;
+    assert!(err_of(&v).starts_with("Gone"), "trashed: {v}");
+    assert!(err_of(&v).contains("wb "), "names the workbook: {v}");
+    assert!(
+        f.engine.all().is_empty(),
+        "nothing ran for a trashed workbook"
+    );
+    let (_, v) = f.tile(Uuid::new_v4(), "t4", &f.a_tok).await;
+    assert_eq!(err_of(&v), "Gone { workbook: None }", "never existed: {v}");
+}
+
+#[tokio::test]
+async fn a_pivot_or_data_tab_is_not_a_chart() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    for tab in ["t1", "t2"] {
+        let (_, v) = f.tile(wb, tab, &f.a_tok).await;
+        assert_eq!(err_of(&v), "NotAChart", "{tab}: {v}");
+        let (_, v) = f.check(wb, tab, &f.a_tok).await;
+        assert_eq!(err_of(&v), "NotAChart", "check {tab}: {v}");
+    }
+    assert!(f.engine.viz_calls().is_empty());
+}
+
+#[tokio::test]
+async fn another_workspaces_workbook_is_never_reached() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    // The stranger is an editor of their own workspace; the workbook is in `f.slug`'s.
+    let (_, v) = f.port("run", &f.other_slug, wb, "t4", &f.other_tok).await;
+    assert_eq!(err_of(&v), "Gone { workbook: None }", "{v}");
+    let (_, v) = f.port("check", &f.other_slug, wb, "t4", &f.other_tok).await;
+    assert_eq!(err_of(&v), "NotFound", "{v}");
+    assert!(f.engine.viz_calls().is_empty());
+}
+
+#[tokio::test]
+async fn check_accepts_a_chart_the_caller_may_read_and_names_what_is_missing() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    for tab in ["t3", "t4"] {
+        let (s, v) = f.check(wb, tab, &f.a_tok).await;
+        assert_eq!(s, StatusCode::OK, "{tab}: {v}");
+    }
+    let (_, v) = f.check(wb, "nope", &f.a_tok).await;
+    assert_eq!(err_of(&v), "NotFound");
+    let (_, v) = f.check(Uuid::new_v4(), "t4", &f.a_tok).await;
+    assert_eq!(err_of(&v), "NotFound");
+    f.trash(wb).await;
+    let (_, v) = f.check(wb, "t4", &f.owner_tok).await;
+    assert!(err_of(&v).starts_with("Gone"));
+}
+
+#[tokio::test]
+async fn a_run_is_audited_as_a_dashboard_open_without_values() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    f.drain().await;
+    let (s, _) = f.tile(wb, "t4", &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK);
+    let events = f.drain().await;
+    let opens: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            egret_audit::AuditEvent::Mutation {
+                action,
+                actor,
+                resource_id,
+                detail,
+                ..
+            } if action == "sheet.open" => Some((actor, resource_id, detail)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opens.len(), 1, "{events:?}");
+    let (actor, resource, detail) = opens[0];
+    assert_eq!(*actor, Some(f.a), "the viewer, not the card's creator");
+    assert_eq!(resource.as_deref(), Some(wb.to_string().as_str()));
+    assert_eq!(detail["via"], "dashboard");
+    assert_eq!(detail["tab"], "t4");
+    assert!(detail["dashboard_id"].is_string());
+    assert!(
+        !detail.to_string().contains("1.00"),
+        "no result values: {detail}"
+    );
+}
+
+#[tokio::test]
+async fn engine_text_never_reaches_the_tile_error() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    f.engine
+        .answer_for(f.a, Answer::Fail("catalog secret_host failed".into()));
+    let (_, v) = f.tile(wb, "t4", &f.a_tok).await;
+    assert!(err_of(&v).starts_with("Engine("), "{v}");
+    assert!(
+        v["msg"]
+            .as_str()
+            .unwrap()
+            .contains("could not be calculated"),
+        "{v}"
+    );
+    assert!(!v.to_string().contains("secret_host"), "{v}");
+}
+
+#[tokio::test]
+async fn a_tile_on_another_engine_says_pivots_and_charts_need_trino() {
+    let f = fixture().await;
+    let wb = f
+        .workbook(
+            vec![f.data_tab("t1", "Orders", f.starrocks, json!([]), json!([]))],
+            vec![Fixture::viz_tab(
+                "t4",
+                "Direct chart",
+                "chart",
+                viz_json(
+                    json!({ "tab": "t1" }),
+                    "bar",
+                    spec(json!(["sum:amount"]), json!(["name"])),
+                    json!([]),
+                ),
+            )],
+        )
+        .await;
+    let (_, v) = f.tile(wb, "t4", &f.a_tok).await;
+    assert_eq!(
+        err_of(&v),
+        "Invalid(\"Pivots and charts need a Trino connection\")",
+        "{v}"
+    );
+    assert!(f.engine.viz_calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_workspace_with_sheets_switched_off_is_not_enabled_for_tiles_too() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    sqlx::query(
+        "INSERT INTO workspace_features (workspace_id, feature, enabled) \
+         SELECT id, 'sheets', false FROM workspaces WHERE slug = $1",
+    )
+    .bind(&f.slug)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    f.engine.clear();
+    let (_, v) = f.tile(wb, "t4", &f.a_tok).await;
+    assert_eq!(err_of(&v), "NotEnabled", "{v}");
+    let (_, v) = f.check(wb, "t4", &f.a_tok).await;
+    assert_eq!(err_of(&v), "NotEnabled", "{v}");
+    assert!(f.engine.viz_calls().is_empty());
+}

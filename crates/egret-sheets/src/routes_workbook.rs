@@ -587,7 +587,7 @@ fn parse_doc(body: &Value, limits: &doc::Limits) -> Result<WorkbookDoc, Validati
     doc::parse_with(value, limits)
 }
 
-fn object_ref_for(ctx: &WorkspaceContext, wb: &Workbook) -> ObjectRef {
+pub(crate) fn object_ref_for(ctx: &WorkspaceContext, wb: &Workbook) -> ObjectRef {
     ObjectRef {
         kind: "sheet".into(),
         id: wb.id,

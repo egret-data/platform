@@ -23,6 +23,7 @@ egret-policy.workspace = true
 # recompiles in the same transaction as its write.
 egret-perm-compile.workspace = true
 egret-query.workspace = true
+egret-analytics-api.workspace = true
 egret-bi.workspace = true
 egret-automation.workspace = true
 egret-apps.workspace = true
