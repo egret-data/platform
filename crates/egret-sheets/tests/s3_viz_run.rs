@@ -1140,3 +1140,189 @@ async fn engine_text_never_reaches_the_body() {
         "{text}"
     );
 }
+
+// ── masked columns (spec §6.2: `masked_fields`, warning `masked`) ───────────
+
+/// A Ranger-backed catalog `sales.orders` with a mask on `email` that applies to everyone but
+/// user `b` (exempt); both users get a username. Returns the catalog name.
+async fn mask_email_for_a_not_b(f: &Fixture) -> String {
+    let pool = &f.db.pool;
+    let t = Uuid::new_v4().simple().to_string()[..12].to_string();
+    let policy = egret_policy::PolicyStore::new(f.db.clone());
+    egret_policy::seed_starrocks(&policy).await.expect("seed");
+    let service = policy
+        .create_service(&format!("sr_vm_{t}"), "starrocks", &json!({}))
+        .await
+        .expect("service");
+    let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+        .bind(&f.slug)
+        .fetch_one(pool)
+        .await
+        .expect("workspace");
+    let sc: Uuid = sqlx::query_scalar(
+        "INSERT INTO storage.storage_connections (name, region, bucket, access_key) \
+         VALUES ($1, 'us-east-1', 'egret-vm-test', 'AKIATEST') RETURNING id",
+    )
+    .bind(format!("vm-sc-{t}"))
+    .fetch_one(pool)
+    .await
+    .expect("storage connection");
+    let wh: Uuid = sqlx::query_scalar(
+        "INSERT INTO catalog.warehouses (name, workspace_id, storage_conn_id) \
+         VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(format!("vm_wh_{t}"))
+    .bind(ws)
+    .bind(sc)
+    .fetch_one(pool)
+    .await
+    .expect("warehouse");
+    let engine: Uuid = sqlx::query_scalar(
+        "INSERT INTO engine_mgmt.engines (name, type, namespace, spec, authz_service_id) \
+         VALUES ($1, 'starrocks', 'egret', \
+                 '{\"starrocksConfig\":{\"feImage\":\"ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2\"}}'::jsonb, $2) \
+         RETURNING id",
+    )
+    .bind(format!("vm-eng-{t}"))
+    .bind(service.id)
+    .fetch_one(pool)
+    .await
+    .expect("engine");
+    let catalog = format!("vm_cat_{t}");
+    let catalog_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO registry.catalogs (name, kind, config, warehouse_id) \
+         VALUES ($1, 'iceberg', jsonb_build_object('metastore', \
+                 jsonb_build_object('type', 'egret', 'warehouse_id', $2::uuid::text)), $2) \
+         RETURNING id",
+    )
+    .bind(&catalog)
+    .bind(wh)
+    .fetch_one(pool)
+    .await
+    .expect("catalog");
+    sqlx::query(
+        "INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) VALUES ($1, $2)",
+    )
+    .bind(engine)
+    .bind(catalog_id)
+    .execute(pool)
+    .await
+    .expect("attach");
+    let (a_name, b_name) = (format!("vma_{t}"), format!("vmb_{t}"));
+    for (id, name) in [(f.a, &a_name), (f.b, &b_name)] {
+        sqlx::query("UPDATE users SET username = $2 WHERE id = $1")
+            .bind(id)
+            .bind(name)
+            .execute(pool)
+            .await
+            .expect("username");
+    }
+    // The masked column is a delegated connection's: the viewer's flag is only known there.
+    sqlx::query("UPDATE query.databases SET delegated = true WHERE id = $1")
+        .bind(f.database)
+        .execute(pool)
+        .await
+        .expect("delegated");
+
+    let admin = seed_user(&f.db).await;
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type) \
+         SELECT 'user', $1, id, 'platform' FROM roles \
+          WHERE scope = 'platform' AND name = 'platform_admin'",
+    )
+    .bind(admin)
+    .execute(pool)
+    .await
+    .expect("platform_admin");
+    let sessions = SessionService::new(
+        f.db.clone(),
+        chrono::Duration::hours(24),
+        chrono::Duration::minutes(60),
+    );
+    let token = token_for(&sessions, admin).await;
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        CedarPdp::build(f.db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("pdp"),
+    );
+    let app = egret_perm_compile::perm_router().with_state(egret_perm_compile::PermState {
+        opa_cache: None,
+        perm: egret_perm::PermStore::new(pool.clone()),
+        policy,
+        sessions,
+        pdp,
+    });
+    let body = json!({
+        "name": format!("mask-email-{t}"),
+        "kind": { "type": "mask", "mask_type": "MASK_HASH", "value_expr": null },
+        "selector": { "type": "path", "catalog_id": catalog_id,
+                      "schema": "sales", "table": "orders", "column": "email" },
+        "exempt": { "include": [{ "kind": "user", "ref": b_name }], "exclude": [] }
+    });
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/perm/rules")
+                .header("Cookie", format!("egret_session={token}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    catalog
+}
+
+#[tokio::test]
+async fn a_masked_column_in_the_viz_is_reported_as_masked_fields_and_a_warning() {
+    let f = fixture().await;
+    let catalog = mask_email_for_a_not_b(&f).await;
+    *f.engine.describe_cols.lock().unwrap() =
+        vec![col("amount", "decimal(12, 2)"), col("email", "varchar")];
+    f.engine.answer_for(
+        f.a,
+        Answer::Rows(table(
+            vec![col("email", "varchar"), col("sum:amount", "decimal(38,2)")],
+            vec![vec![json!("x"), json!("1.00")]],
+        )),
+    );
+    let tab = json!({ "key": "t1", "name": "Orders", "kind": "data",
+        "source": f.source(f.database, &catalog), "calculated": [], "columns": [], "order": [],
+        "frozen": { "columns": 0 }, "sort": [], "filters": [] });
+    let viz = viz_json(
+        json!({ "tab": "t1" }),
+        "pivot_table",
+        spec(json!(["sum:amount"]), json!(["email"])),
+        json!([]),
+    );
+    let wb = f
+        .workbook(vec![tab], vec![Fixture::viz_tab("t2", "P", "pivot", viz)])
+        .await;
+    // `a` reads email masked.
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["masked_fields"], json!(["email"]), "{v}");
+    let masked: Vec<&Value> = v["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "masked")
+        .collect();
+    assert_eq!(masked.len(), 1, "{v}");
+    // `b` is exempt: nothing is masked for them, so neither field nor warning.
+    let sess = f.session(wb, "t1", &f.b_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.b_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["masked_fields"], json!([]), "{v}");
+    assert!(
+        v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["code"] != "masked"),
+        "{v}"
+    );
+}
