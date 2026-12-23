@@ -242,6 +242,10 @@ pub struct SheetTab {
     pub sort: Vec<SortSpec>,
     #[serde(default)]
     pub filters: Vec<FilterSpec>,
+    /// What a pivot or chart tab shows (S3 spec §5); never on data or sheet tabs. Absent,
+    /// not `null`, when unset, so S1/S2 documents re-serialise byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viz: Option<SheetViz>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -251,6 +255,55 @@ pub enum TabKind {
     Data,
     /// A free grid of typed cells evaluated by IronCalc.
     Sheet,
+    /// A pivot over a data tab, computed on the engine as the viewer (S3).
+    Pivot,
+    /// A chart over a data tab, a pivot tab or a sheet range (S3).
+    Chart,
+}
+
+// ── S3: pivot and chart tabs (spec §5, §7.2) ────────────────────────────────
+
+/// The definition of a pivot or chart tab. Nothing evaluated is stored here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct SheetViz {
+    pub source: VizSource,
+    /// `pivot_table` on a pivot tab; one of `egret_sheets::viz::CHART_TYPES` on a chart tab.
+    pub viz_type: String,
+    /// Explore `ChartParamsV2` (`version: 2`, `spec`, `settings`); `spec.filters` is always `[]`.
+    #[schema(value_type = Object)]
+    pub params: serde_json::Value,
+    /// The tab's own filters, sent to the engine as bound parameters.
+    #[serde(default)]
+    pub filters: Vec<FilterSpec>,
+}
+
+/// Where a pivot or chart reads from: exactly one of a data tab, a pivot tab or a sheet
+/// range, as `{"tab":"t1"}`, `{"pivot":"t3"}` or `{"range":{…}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VizSource {
+    /// Key of a data tab.
+    Tab(String),
+    /// Key of a pivot tab (charts only).
+    Pivot(String),
+    /// A range of a sheet tab (charts only).
+    Range(RangeSource),
+}
+
+/// A sheet-tab range a chart reads (≤ 10,000 cells).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RangeSource {
+    /// Key of a sheet tab.
+    pub tab: String,
+    pub range: CellRange,
+    /// The first row holds the headers. Defaults to `true`.
+    #[serde(default = "default_true")]
+    #[schema(default = true)]
+    pub headers: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// One calculated column of a data tab (S2 spec §5). `id` matches `c_[a-z0-9_]{1,30}`.
@@ -446,6 +499,10 @@ pub struct OpenTabResponse {
     /// The grid of a sheet tab; absent for data tabs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet: Option<SheetSnapshot>,
+    /// What a pivot or chart tab reads from (S3); absent for data and sheet tabs, whose
+    /// `session` and `columns` are their own. On a pivot/chart tab they are the source's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viz_source: Option<VizSource>,
 }
 
 // ── Window (S0 §4.1 contract) ───────────────────────────────────────────────
@@ -1170,4 +1227,90 @@ pub struct ReadCellsRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ReadCellsResponse {
     pub cells: Vec<SheetCell>,
+}
+
+// ── S3: viz run, drill-through, workbook dashboards (spec §4.5, §6.2, §6.6, §7.2) ──
+
+/// `POST …/tabs/{tab}/viz/run`: runs the saved `viz`, or `draft` (an unsaved edit).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VizRunRequest {
+    /// The session of the source tab, from `open`.
+    pub session: String,
+    /// An unsaved edit, validated as a saved one; `null` runs the saved `viz`.
+    #[serde(default)]
+    pub draft: Option<SheetViz>,
+}
+
+/// One result column, as Explore's `ResultColumn`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct VizColumn {
+    pub name: String,
+    /// Engine type name (`varchar`, `bigint`, `decimal(18,2)`, …).
+    #[serde(rename = "type")]
+    #[schema(rename = "type")]
+    pub ty: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VizWarningCode {
+    /// The result was cut at `sheets.viz_max_rows`.
+    TooManyRows,
+    /// Rows whose calculated column has an error were left out of the aggregates.
+    CalcErrors,
+    /// Some values are masked for the viewer.
+    Masked,
+}
+
+/// A 200 warning shown as a banner. `field` and `count` are always sent, `null` when unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct VizWarning {
+    pub code: VizWarningCode,
+    pub message: String,
+    #[schema(required = true)]
+    pub field: Option<String>,
+    #[schema(required = true, minimum = 0)]
+    pub count: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VizRunResponse {
+    pub columns: Vec<VizColumn>,
+    /// Row-major cells as Explore returns them; DECIMAL values arrive as strings.
+    #[schema(value_type = Vec<Vec<Object>>)]
+    pub rows: Vec<Vec<serde_json::Value>>,
+    pub truncated: bool,
+    pub warnings: Vec<VizWarning>,
+    /// Fields whose values are masked for the viewer.
+    pub masked_fields: Vec<String>,
+    pub data_as_of: DateTime<Utc>,
+}
+
+/// `POST …/tabs/{tab}/viz/drill`: the row and column keys of the double-clicked cell (a
+/// total leaves out the rolled-up fields); `null` is the blank key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VizDrillRequest {
+    pub session: String,
+    #[schema(value_type = Object)]
+    pub cell: BTreeMap<String, serde_json::Value>,
+}
+
+/// A new, unsaved data tab holding the rows behind a pivot cell.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VizDrillResponse {
+    pub tab: SheetTab,
+}
+
+/// `GET /{id}/dashboards`: dashboards the caller may read that hold a chart of this workbook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkbookDashboards {
+    pub items: Vec<WorkbookDashboard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkbookDashboard {
+    pub dashboard_id: Uuid,
+    pub name: String,
+    /// Keys of this workbook's chart tabs on the dashboard.
+    pub tab_keys: Vec<String>,
 }

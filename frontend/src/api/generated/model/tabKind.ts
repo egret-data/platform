@@ -12,4 +12,6 @@ export type TabKind = typeof TabKind[keyof typeof TabKind];
 export const TabKind = {
   data: 'data',
   sheet: 'sheet',
+  pivot: 'pivot',
+  chart: 'chart',
 } as const;

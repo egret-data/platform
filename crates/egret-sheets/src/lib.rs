@@ -31,6 +31,7 @@ pub mod resolved;
 pub mod routes;
 pub mod routes_cells;
 pub mod routes_formula;
+pub mod routes_viz;
 pub mod routes_workbook;
 pub mod seek;
 pub mod session;

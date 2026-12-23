@@ -8,6 +8,7 @@
 import type { SheetColumnMeta } from './sheetColumnMeta';
 import type { SheetSnapshot } from './sheetSnapshot';
 import type { TabKind } from './tabKind';
+import type { VizSource } from './vizSource';
 
 export interface OpenTabResponse {
   /** Which kind of tab was opened; a sheet tab has no columns and carries `sheet`. */
@@ -22,4 +23,5 @@ export interface OpenTabResponse {
   /** Whether the tab's Iceberg tables are pinned to the session's snapshot ids. */
   pinned: boolean;
   sheet?: null | SheetSnapshot;
+  viz_source?: null | VizSource;
 }

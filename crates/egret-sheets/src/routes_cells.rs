@@ -216,6 +216,7 @@ pub(crate) async fn open_sheet(
         data_as_of: now,
         pinned: false,
         sheet: Some(sheet),
+        viz_source: None,
     })
 }
 

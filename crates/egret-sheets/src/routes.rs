@@ -3,7 +3,8 @@
 //!
 //! Handlers live by area: [`crate::routes_workbook`] (S1 workbooks, versions, data-tab
 //! windows), [`crate::routes_formula`] (S2 function list and formula check) and
-//! [`crate::routes_cells`] (S2 sheet-tab ops and range reads).
+//! [`crate::routes_cells`] (S2 sheet-tab ops and range reads) and [`crate::routes_viz`]
+//! (S3 pivot/chart runs, drill-through, workbook dashboards).
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, post};
@@ -13,6 +14,7 @@ use egret_core::http::ErrorBody;
 use crate::dto::*;
 use crate::routes_cells::*;
 use crate::routes_formula::*;
+use crate::routes_viz::*;
 use crate::routes_workbook::*;
 use crate::settings;
 
@@ -99,6 +101,18 @@ pub(crate) fn sheets_router() -> Router<SheetsApiState> {
             "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/refresh",
             post(refresh_tab),
         )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/viz/run",
+            post(run_viz),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/viz/drill",
+            post(drill_viz),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/dashboards",
+            get(list_workbook_dashboards),
+        )
         .layer(DefaultBodyLimit::max(SHEETS_BODY_LIMIT_BYTES))
 }
 
@@ -153,6 +167,9 @@ where
         check_formula,
         apply_ops,
         read_cells,
+        run_viz,
+        drill_viz,
+        list_workbook_dashboards,
     ),
     components(schemas(
         WorkbookSummary,
@@ -224,8 +241,20 @@ where
         ApplyOpsResponse,
         ReadCellsRequest,
         ReadCellsResponse,
+        SheetViz,
+        VizSource,
+        RangeSource,
+        VizRunRequest,
+        VizColumn,
+        VizWarningCode,
+        VizWarning,
+        VizRunResponse,
+        VizDrillRequest,
+        VizDrillResponse,
+        WorkbookDashboards,
+        WorkbookDashboard,
         ErrorBody,
     )),
-    tags((name = "sheets", description = "Egret Sheets: workbooks, data and sheet tabs, formulas, windows, summaries and version history")),
+    tags((name = "sheets", description = "Egret Sheets: workbooks, data and sheet tabs, formulas, windows, summaries and version history; pivot and chart tabs")),
 )]
 pub struct SheetsApi;
