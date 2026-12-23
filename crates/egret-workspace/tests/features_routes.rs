@@ -648,6 +648,10 @@ async fn my_workspaces_reports_each_workspaces_own_disabled_set_when_batched() {
 /// Clients, Workflows and the admin-only settings sections for a viewer. The
 /// answer must be the PDP's, per workspace: a viewer holds none of them, an
 /// admin of another workspace holds all of them THERE and still none here.
+fn admin_perms_has(perms: &[String], key: &str) -> bool {
+    perms.iter().any(|p| p == key)
+}
+
 #[tokio::test]
 async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_workspace() {
     let Some(db) = connect().await else {
@@ -722,7 +726,11 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
     // admin only, 0009) from here.
     assert_eq!(
         perms_of(viewed.id.0),
-        vec!["dataset:read".to_string(), "sheet:read".to_string()]
+        vec![
+            "dashboard:read".to_string(),
+            "dataset:read".to_string(),
+            "sheet:read".to_string()
+        ]
     );
     // dbt Studio: an editor reads and develops, and sees environments, jobs and run history
     // (like dbt Cloud), but does not manage or run; the UI gates the page on exactly these keys,
@@ -733,6 +741,9 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
         vec![
             "alert:manage".to_string(),
             "chart:manage".to_string(),
+            // Dashboards: "Save to dashboard" in Sheets reads `dashboard:manage` from here.
+            "dashboard:manage".to_string(),
+            "dashboard:read".to_string(),
             "dataset:manage".to_string(),
             "dataset:read".to_string(),
             "dbt:ci:run".to_string(),
@@ -766,6 +777,14 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             "admin must hold {dbt}: {every:?}"
         );
     }
+    // "Save to dashboard" (Sheets) is enabled by `dashboard:manage`: admin and editor hold it, a
+    // viewer reads dashboards only.
+    assert!(admin_perms_has(
+        &perms_of(administered.id.0),
+        "dashboard:manage"
+    ));
+    assert!(admin_perms_has(&perms_of(edited.id.0), "dashboard:manage"));
+    assert!(!admin_perms_has(&perms_of(viewed.id.0), "dashboard:manage"));
     // F-03 (#1145): the Pipelines buttons (Run now, Backfill, Pause, Resume, Cancel, Edit) read
     // these two from here. `ws_admin` holds both (migration 0272); a viewer and an editor hold neither.
     let admin_perms = perms_of(administered.id.0);
@@ -885,6 +904,8 @@ fn page_permissions_list_every_key_the_ui_gates_on() {
         "sheet:read",
         "sheet:write",
         "sheet:manage",
+        "dashboard:read",
+        "dashboard:manage",
     ] {
         assert!(
             egret_workspace::routes::PAGE_PERMISSIONS.contains(&key),
