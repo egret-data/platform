@@ -162,6 +162,17 @@ pub const SETTINGS: &[SettingSpec] = &[
         },
     },
     SettingSpec {
+        key: "import_max_mb",
+        label: "Maximum size of an imported file (MB)",
+        description: "An XLSX or CSV upload over this size is refused with `import_too_large` \
+                      (S4 spec §5.1).",
+        kind: SettingKind::Int {
+            default: crate::dto::DEFAULT_IMPORT_MAX_MB as i64,
+            min: 1,
+            max: crate::dto::DEFAULT_IMPORT_MAX_MB as i64,
+        },
+    },
+    SettingSpec {
         key: "paste_from_data",
         label: "Paste data-tab values into sheet tabs",
         description:
@@ -267,6 +278,8 @@ pub struct SheetsSettings {
     pub max_sheet_rows: u32,
     /// Result rows of one pivot or chart run (100…10,000).
     pub viz_max_rows: u32,
+    /// Largest import upload, in MiB (1…100).
+    pub import_max_mb: u32,
     pub paste_from_data: PasteFromData,
     /// `block` refuses new schedules (`403 schedules_blocked`).
     pub refresh_schedules: crate::dto::RefreshSchedulesMode,
@@ -282,6 +295,7 @@ impl Default for SheetsSettings {
             max_calc_columns: int_default("max_calc_columns") as usize,
             max_sheet_rows: int_default("max_sheet_rows") as u32,
             viz_max_rows: int_default("viz_max_rows") as u32,
+            import_max_mb: int_default("import_max_mb") as u32,
             paste_from_data: PasteFromData::default(),
             refresh_schedules: crate::dto::RefreshSchedulesMode::default(),
         }
@@ -311,6 +325,7 @@ impl SheetsSettings {
                 "max_calc_columns" => out.max_calc_columns = n as usize,
                 "max_sheet_rows" => out.max_sheet_rows = n as u32,
                 "viz_max_rows" => out.viz_max_rows = n as u32,
+                "import_max_mb" => out.import_max_mb = n as u32,
                 "paste_from_data" => {
                     out.paste_from_data = if v.as_str() == Some(PASTE_BLOCK) {
                         PasteFromData::Block

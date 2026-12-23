@@ -1120,7 +1120,7 @@ fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
             settings::PasteFromData::Block => crate::dto::PasteFromDataMode::Block,
         },
         // Stored and enforced from B11; until then the effective values are the S4 defaults.
-        import_max_mb: crate::dto::DEFAULT_IMPORT_MAX_MB,
+        import_max_mb: s.import_max_mb,
         export_max_rows: crate::dto::DEFAULT_EXPORT_MAX_ROWS,
         refresh_schedules: s.refresh_schedules,
     }

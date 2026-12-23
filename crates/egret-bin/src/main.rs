@@ -4002,6 +4002,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             svc.viz = egret_sheets::viz::run::VizService::with_cache_bytes(
                 config.sheets.viz_cache_bytes(),
             );
+            // File imports (S4 B6) spool to the same `[storage]` bucket as Data Apps.
+            svc.imports = egret_sheets::import::store::ImportService::new(
+                apps_storage.clone(),
+                config.storage.bucket.clone(),
+            );
             // A workbook's refresh schedule is a hidden workflow flow (`egret.sheets`), and a
             // failed scheduled run emails its owner through the workspace's SMTP settings.
             svc.refresh_flow = Some(std::sync::Arc::new(
@@ -4027,6 +4032,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         egret_workflow::worker::handlers::sheets_refresh::install(std::sync::Arc::new(
             egret_sheets::refresh::schedule::ScheduledRefresh::new(state.clone()),
         ));
+    }
+    // Expired import uploads: their objects and rows go every 5 minutes.
+    if let Some(api) = &sheets_api {
+        egret_sheets::import::store::spawn_sweeper(db.clone(), api.sheets.imports.clone());
     }
 
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.

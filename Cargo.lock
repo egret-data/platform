@@ -4174,6 +4174,7 @@ dependencies = [
  "egret-policy",
  "egret-query-api",
  "egret-sheets-formula",
+ "egret-storage",
  "egret-test-db",
  "egret-workflow",
  "egret-workspace",

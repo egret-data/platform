@@ -699,6 +699,52 @@ pub fn convert(
     Ok((grid.to_content(), warnings))
 }
 
+/// Note on a preview cell that does not fit its column type (spec §5.2: shown red; the commit
+/// keeps it as text).
+pub const MISMATCH_NOTE: &str = "Doesn't match the column type; it will be imported as text.";
+
+/// How a raw value shows in the preview when its column is read as `ty` (spec §5.1 "first 20
+/// rows as typed cells"). Text shows exactly as in the file; a value that fails `ty` is an error
+/// cell carrying its text and [`MISMATCH_NOTE`].
+pub fn preview_cell(cell: &RawCell, ty: T, dec: char, order: DateOrder) -> crate::dto::Cell {
+    use crate::dto::Cell;
+    let input = match typed(cell, ty, &Settings { dec, order }) {
+        Typed::Blank => return Cell::Null,
+        Typed::Mismatch(_) => {
+            return Cell::E {
+                v: display(cell),
+                m: Some(MISMATCH_NOTE.into()),
+            }
+        }
+        Typed::Value(input, _) => input,
+    };
+    match (cell, ty) {
+        (RawCell::Error(e), _) => Cell::E {
+            v: e.clone(),
+            m: None,
+        },
+        (_, T::Text) => Cell::S { v: display(cell) },
+        (_, T::Number | T::Percent) => Cell::N { v: input },
+        (_, T::Boolean) => Cell::B { v: input == "TRUE" },
+        (_, T::Date | T::Datetime) => {
+            let dt = match cell {
+                RawCell::Date(dt, _) => Some(*dt),
+                RawCell::Text(s) => parse_date(s, order).map(|(dt, _)| dt),
+                _ => None,
+            };
+            match dt {
+                Some(dt) if ty == T::Date => Cell::D {
+                    v: dt.format("%Y-%m-%d").to_string(),
+                },
+                Some(dt) => Cell::Ts {
+                    v: dt.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                },
+                None => Cell::S { v: display(cell) },
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

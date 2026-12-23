@@ -50,6 +50,8 @@ pub struct SheetService {
     pub cache: Arc<cache::ModelCache>,
     pub gate: Arc<gate::EvalGate>,
     pub limits: SheetLimits,
+    /// File imports: where uploads are kept and for how long (S4 spec §5).
+    pub imports: crate::import::store::ImportService,
     /// Pivot and chart runs: result cache, per-viewer run limit, engine timeout (S3).
     pub viz: crate::viz::run::VizService,
     /// Keeps a workbook's hidden refresh flow in step with its schedule (S4 spec §4.2).
@@ -68,6 +70,7 @@ impl SheetService {
             cache: Arc::new(cache::ModelCache::new(bytes)),
             gate: Arc::default(),
             limits: SheetLimits::default(),
+            imports: Default::default(),
             viz: Default::default(),
             refresh_flow: None,
             notifier: None,

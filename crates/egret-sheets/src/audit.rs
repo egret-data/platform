@@ -25,6 +25,9 @@ pub const REFRESH_SETTINGS: &str = "sheet.refresh_settings";
 /// Data-tab values pasted into a sheet tab (S2 spec §7.3, decision O2): `detail` carries the
 /// target `tab`, `from_data_tab` and the `cells` count, never a value.
 pub const PASTE: &str = "sheet.paste";
+/// A file was imported as a new sheet tab (S4 spec §5.1): `detail` carries `format`, `bytes`,
+/// `rows`, `cols`, `cells` and `sheet_count`, never the file name or a value.
+pub const IMPORT: &str = "sheet.import";
 /// A workspace admin changed the sheets limits (`resource_type` `workspace`).
 pub const SETTINGS_UPDATE: &str = "sheet.settings_update";
 

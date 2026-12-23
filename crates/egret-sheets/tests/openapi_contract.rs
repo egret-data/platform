@@ -1474,9 +1474,12 @@ fn s4_routes_declare_their_statuses() {
                 "{method} {path} must declare {status}: {responses}"
             );
         }
-        assert!(
+        // B6 built the import routes: they no longer declare the stub's 501.
+        let built = path.contains("/imports");
+        assert_eq!(
             responses["501"].is_object(),
-            "{method} {path}: stub declares 501 not_implemented"
+            !built,
+            "{method} {path}: 501 not_implemented only while a stub"
         );
     }
     // The spec's error codes are named where a client can find them.

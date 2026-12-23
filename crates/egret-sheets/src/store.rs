@@ -518,6 +518,28 @@ async fn sheet_cells(
         .sum())
 }
 
+/// Filled cells across the sheet tabs of `doc`, a workbook's saved document (S4 import: the
+/// room an imported sheet has under `max_cells`).
+pub async fn doc_sheet_cells(db: &Db, workbook_id: Uuid, doc: &WorkbookDoc) -> Result<u64> {
+    let mut conn = db.pool.acquire().await.map_err(row_err)?;
+    sheet_cells(&mut conn, workbook_id, doc).await
+}
+
+/// Store an imported sheet's content for the workbook and return its ref (S4 import commit).
+/// Not yet in the document: the client adds a tab with this ref in the next PUT, which keeps
+/// it because the content is stored for this workbook.
+pub async fn put_import_content(
+    db: &Db,
+    workbook_id: Uuid,
+    content: SheetContent,
+    cells: u32,
+) -> Result<String> {
+    let c = NewContent::of(content, cells);
+    let mut conn = db.pool.acquire().await.map_err(row_err)?;
+    put_content(&mut conn, workbook_id, &c).await?;
+    Ok(content::content_ref(&c.hash))
+}
+
 /// Check `doc` (whose sheet contents are stored under `workbook_id`) against `caps`.
 /// `previous` is the document it replaces, for the calculated-column rule
 /// ([`doc::check_calc_columns`]); `None` for a new workbook.

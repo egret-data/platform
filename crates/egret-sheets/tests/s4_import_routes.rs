@@ -1,0 +1,935 @@
+//! S4 B6: import routes — upload, preview, commit, delete (spec 2026-12-23-r5-sheets-s4-design.md
+//! §5.1, §7.1; plan §B6). A real `CedarPdp` over a private test database; uploads kept in the
+//! in-memory object store.
+
+mod common;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode};
+use chrono::Utc;
+use common::{fixture_with, sheet_mutation, Fixture};
+use egret_sheets::import::store::{sweep_expired, ImportService};
+use egret_storage::MemStore;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const NFC_NAME: &str = "Nguy\u{1ec5}n V\u{103}n \u{1ea2}";
+const NFD_NAME: &str = "Nguye\u{302}\u{303}n Va\u{306}n A\u{309}";
+const MIB: usize = 1024 * 1024;
+
+struct T {
+    f: Fixture,
+    store: MemStore,
+    tmp: PathBuf,
+    /// Added to the import clock.
+    skew: Arc<Mutex<chrono::Duration>>,
+    ws: Uuid,
+}
+
+fn fx(name: &str) -> Vec<u8> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/import")
+        .join(name);
+    std::fs::read(p).expect("fixture")
+}
+
+async fn setup() -> T {
+    setup_with(|_| {}).await
+}
+
+async fn setup_with(tune: impl FnOnce(&mut ImportService)) -> T {
+    let store = MemStore::new();
+    let tmp = std::env::temp_dir().join(format!("egret-b6-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let skew = Arc::new(Mutex::new(chrono::Duration::zero()));
+    let mut svc = ImportService::new(Arc::new(store.clone()), "test-bucket");
+    svc.temp_dir = tmp.clone();
+    let s2 = skew.clone();
+    svc.clock = Some(Arc::new(move || Utc::now() + *s2.lock().unwrap()));
+    tune(&mut svc);
+    let f = fixture_with(move |st| st.sheets.imports = svc).await;
+    let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+        .bind(&f.slug)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    T {
+        f,
+        store,
+        tmp,
+        skew,
+        ws,
+    }
+}
+
+impl T {
+    fn advance(&self, d: chrono::Duration) {
+        *self.skew.lock().unwrap() = d;
+    }
+
+    fn temp_files(&self) -> Vec<String> {
+        std::fs::read_dir(&self.tmp)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        tok: &str,
+        headers: &[(&str, String)],
+        body: Body,
+    ) -> (StatusCode, HeaderMap, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("/v1/ws/{}/sheets{path}", self.f.slug))
+            .header("Cookie", format!("egret_session={tok}"));
+        for (k, v) in headers {
+            req = req.header(*k, v);
+        }
+        let resp = self
+            .f
+            .app
+            .clone()
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let h = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+            .await
+            .unwrap();
+        let v = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        };
+        (status, h, v)
+    }
+
+    async fn upload_to(
+        &self,
+        wb: Uuid,
+        tok: &str,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> (StatusCode, Value) {
+        let boundary = "egretB6boundary7MA4YWxkTrZu0gW";
+        let mut body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let len = body.len();
+        // In 64 KiB frames, as hyper delivers a real upload.
+        let frames: Vec<Result<axum::body::Bytes, std::io::Error>> = body
+            .chunks(64 * 1024)
+            .map(|c| Ok(axum::body::Bytes::copy_from_slice(c)))
+            .collect();
+        let (s, _, v) = self
+            .send(
+                "POST",
+                &format!("/{wb}/imports"),
+                tok,
+                &[
+                    (
+                        "content-type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    ),
+                    ("content-length", len.to_string()),
+                ],
+                Body::from_stream(futures_util::stream::iter(frames)),
+            )
+            .await;
+        (s, v)
+    }
+
+    async fn json(
+        &self,
+        method: &str,
+        path: &str,
+        tok: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        self.f.call(method, path, tok, body).await
+    }
+
+    /// A workbook the owner creates, shared with every workspace editor by role.
+    async fn workbook(&self) -> Uuid {
+        self.f.workbook(&[("t1", "orders")]).await
+    }
+
+    async fn uploads(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM sheets.import_uploads WHERE workspace_id = $1")
+            .bind(self.ws)
+            .fetch_one(&self.f.db.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn contents(&self, wb: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM sheets.tab_contents WHERE workbook_id = $1")
+            .bind(wb)
+            .fetch_one(&self.f.db.pool)
+            .await
+            .unwrap()
+    }
+
+    /// Add `tab` to the workbook's document with a PUT as `tok`.
+    async fn add_tab(&self, wb: Uuid, tok: &str, tab: &Value) -> (StatusCode, Value) {
+        let (s, h, w) = self
+            .send("GET", &format!("/{wb}"), tok, &[], Body::empty())
+            .await;
+        assert_eq!(s, StatusCode::OK, "{w}");
+        let mut doc = w["doc"].clone();
+        doc["tabs"].as_array_mut().unwrap().push(tab.clone());
+        let rev: i64 = h["etag"]
+            .to_str()
+            .unwrap()
+            .trim_matches('"')
+            .parse()
+            .unwrap();
+        let (s, _, v) = self
+            .send(
+                "PUT",
+                &format!("/{wb}"),
+                tok,
+                &[
+                    ("content-type", "application/json".into()),
+                    ("if-match", format!("\"{rev}\"")),
+                ],
+                Body::from(json!({ "doc": doc }).to_string()),
+            )
+            .await;
+        (s, v)
+    }
+}
+
+/// The commit body that accepts the preview as it is.
+fn accept(p: &Value, tab_name: &str) -> Value {
+    let columns: Vec<Value> = p["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| json!({ "index": c["index"], "type": c["detected"], "name": c["name"] }))
+        .collect();
+    json!({ "sheet": p["sheet"], "header": p["header"], "columns": columns,
+            "date_order": p["date_order"], "decimal_sep": p["decimal_sep"], "tab_name": tab_name })
+}
+
+fn id_of(p: &Value) -> String {
+    p["id"].as_str().expect("preview id").to_string()
+}
+
+fn cell_at(cells: &Value, r: u64, c: u64) -> Option<&Value> {
+    cells
+        .as_array()?
+        .iter()
+        .find(|x| x["r"] == r && x["c"] == c)
+        .map(|x| &x["v"])
+}
+
+fn csv_rows(n: usize) -> Vec<u8> {
+    let mut s = String::from("Region,Amount\n");
+    for i in 0..n {
+        s.push_str(&format!("R{i},{i}\n"));
+    }
+    s.into_bytes()
+}
+
+async fn role_with(db: &egret_metastore::Db, perms: &[&str]) -> String {
+    let name = format!("b6_role_{}", Uuid::new_v4().simple());
+    let role: Uuid = sqlx::query_scalar(
+        "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 't') RETURNING id",
+    )
+    .bind(&name)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    for p in perms {
+        sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, $2)")
+            .bind(role)
+            .bind(p)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    name
+}
+
+/// A workspace member holding only `perms`, and their session token.
+async fn member_with(t: &T, perms: &[&str]) -> String {
+    let db = &t.f.db;
+    let role = role_with(db, perms).await;
+    let uid: Uuid =
+        sqlx::query_scalar("INSERT INTO users (provider, email) VALUES ('local', $1) RETURNING id")
+            .bind(format!("u_{}@egret.local", Uuid::new_v4().simple()))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', $2, r.id, 'workspace', $1 FROM roles r WHERE r.name = $3",
+    )
+    .bind(t.ws)
+    .bind(uid)
+    .bind(&role)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    egret_auth::session::SessionService::new(
+        db.clone(),
+        chrono::Duration::hours(1),
+        chrono::Duration::minutes(5),
+    )
+    .create(egret_core::ids::UserId(uid), "test", "127.0.0.1")
+    .await
+    .unwrap()
+    .token
+}
+
+// ── Red: the whole path ─────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn editor_imports_xlsx_preview_commit_save_open_and_audit() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let file = fx("import_vi.xlsx");
+    let before = Utc::now();
+    let (s, p) = t
+        .upload_to(wb, &t.f.editor_tok, "import_vi.xlsx", &file)
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    assert_eq!(p["format"], "xlsx");
+    assert_eq!(p["bytes"], file.len() as u64);
+    let sheets: Vec<&str> = p["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(sheets, ["Secret", "Data", "Leap"]);
+    assert_eq!(p["sheets"][0]["hidden"], true);
+    assert_eq!(p["sheet"], "Data", "first visible worksheet");
+    assert_eq!(p["header"], true);
+    let types: Vec<&str> = p["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["detected"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, ["text", "text", "date", "number", "text", "percent"]);
+    assert_eq!(p["columns"][4]["name"], "Code");
+    let rows = p["rows"].as_array().unwrap();
+    assert_eq!(rows.len() as u64, p["total_rows"].as_u64().unwrap().min(20));
+    assert_eq!(rows[0][0], json!({ "t": "s", "v": NFC_NAME }));
+    assert_eq!(rows[0][2], json!({ "t": "d", "v": "2024-02-28" }));
+    assert_eq!(rows[0][3], json!({ "t": "n", "v": "0.1" }));
+    assert_eq!(rows[0][4], json!({ "t": "s", "v": "00123" }));
+    assert_eq!(
+        rows[1][0],
+        json!({ "t": "s", "v": NFD_NAME }),
+        "NFD kept byte-exact"
+    );
+    let expires = chrono::DateTime::parse_from_rfc3339(p["expires_at"].as_str().unwrap()).unwrap();
+    let ttl = expires.with_timezone(&Utc) - before;
+    assert!(
+        ttl > chrono::Duration::minutes(59) && ttl < chrono::Duration::minutes(61),
+        "expires in an hour: {ttl}"
+    );
+    let id = id_of(&p);
+    assert_eq!(
+        t.store.keys(),
+        [format!("s3://test-bucket/sheets-imports/{}/{id}", t.ws)],
+        "the upload is kept under sheets-imports/<ws>/<id>"
+    );
+    assert!(
+        t.temp_files().is_empty(),
+        "no temp file left: {:?}",
+        t.temp_files()
+    );
+
+    let (s, r) = t
+        .json(
+            "POST",
+            &format!("/{wb}/imports/{id}/commit"),
+            &t.f.editor_tok,
+            Some(accept(&p, "Sales")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let tab = &r["tab"];
+    assert_eq!(tab["kind"], "sheet");
+    assert_eq!(tab["name"], "Sales");
+    assert!(
+        tab["content"].as_str().unwrap().starts_with("sha256:"),
+        "{tab}"
+    );
+    let key = tab["key"].as_str().unwrap();
+    assert!(
+        !key.is_empty()
+            && key.len() <= 16
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
+        "{key}"
+    );
+    assert_eq!(r["cols"], 6);
+    assert!(r["rows"].as_u64().unwrap() >= 3);
+    assert!(r["cells"].as_u64().unwrap() >= 18);
+    assert_eq!(t.uploads().await, 0, "the upload row goes with the commit");
+    assert!(t.store.keys().is_empty(), "the object goes with the commit");
+
+    let (s, v) = t.add_tab(wb, &t.f.editor_tok, tab).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, o) = t.f.open(wb, key, &t.f.editor_tok).await;
+    assert_eq!(s, StatusCode::OK, "{o}");
+    let cells = &o["sheet"]["cells"];
+    assert_eq!(
+        cell_at(cells, 0, 0),
+        Some(&json!({ "t": "s", "v": "Name" })),
+        "{cells}"
+    );
+    assert_eq!(
+        cell_at(cells, 1, 0),
+        Some(&json!({ "t": "s", "v": NFC_NAME }))
+    );
+    assert_eq!(
+        cell_at(cells, 2, 0),
+        Some(&json!({ "t": "s", "v": NFD_NAME }))
+    );
+    assert_eq!(
+        cell_at(cells, 1, 4),
+        Some(&json!({ "t": "s", "v": "00123" }))
+    );
+    assert_eq!(cell_at(cells, 1, 3).unwrap()["t"], "n");
+
+    let events = t.f.drain_audit().await;
+    let d = sheet_mutation(&events, "sheet.import", wb).expect("sheet.import audited");
+    assert_eq!(d["format"], "xlsx");
+    assert_eq!(d["bytes"], file.len() as u64);
+    assert_eq!(d["rows"], r["rows"]);
+    assert_eq!(d["cols"], 6);
+    assert_eq!(d["cells"], r["cells"]);
+    assert_eq!(d["sheet_count"], 3);
+    let all = format!("{events:?}");
+    assert!(!all.contains("import_vi"), "no file name in any audit row");
+    assert!(!all.contains(NFC_NAME), "no values in any audit row");
+}
+
+#[tokio::test]
+async fn csv_preview_has_the_first_20_rows_and_the_total() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (s, p) = t
+        .upload_to(wb, &t.f.editor_tok, "r.csv", &csv_rows(50))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    assert_eq!(p["format"], "csv");
+    assert_eq!(p["sheets"], json!([]));
+    assert_eq!(p["sheet"], Value::Null);
+    assert_eq!(p["encoding"], "UTF-8");
+    assert_eq!(p["delimiter"], ",");
+    assert_eq!(p["rows"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        p["rows"][0],
+        json!([{ "t": "s", "v": "R0" }, { "t": "n", "v": "0" }])
+    );
+    assert_eq!(p["total_rows"], 50);
+    assert_eq!(p["cells"], 102);
+}
+
+// ── Red (negative) ──────────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn viewer_and_user_without_sheet_write_get_403() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (s, v) = t
+        .upload_to(wb, &t.f.viewer_tok, "r.csv", &csv_rows(3))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "viewer: {v}");
+    let reader = member_with(&t, &["sheet:read"]).await;
+    let (s, v) = t.upload_to(wb, &reader, "r.csv", &csv_rows(3)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "no sheet:write: {v}");
+    assert_eq!(t.uploads().await, 0);
+    assert!(t.store.keys().is_empty());
+}
+
+#[tokio::test]
+async fn another_workspaces_workbook_is_404() {
+    let t = setup().await;
+    let other = fixture_with(|_| {}).await;
+    let theirs = other.workbook(&[("t1", "orders")]).await;
+    let (s, v) = t
+        .upload_to(theirs, &t.f.editor_tok, "r.csv", &csv_rows(3))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    let (s, v) = t
+        .upload_to(Uuid::new_v4(), &t.f.editor_tok, "r.csv", &csv_rows(3))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+}
+
+#[tokio::test]
+async fn another_users_upload_is_404_on_get_commit_and_delete() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (s, p) = t.upload_to(wb, &t.f.owner_tok, "r.csv", &csv_rows(3)).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let id = id_of(&p);
+    let path = format!("/{wb}/imports/{id}");
+    for tok in [&t.f.editor_tok, &t.f.admin_tok] {
+        let (s, v) = t.json("GET", &path, tok, None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "GET {v}");
+        let (s, v) = t
+            .json(
+                "POST",
+                &format!("{path}/commit"),
+                tok,
+                Some(accept(&p, "x")),
+            )
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "commit {v}");
+        let (s, v) = t.json("DELETE", &path, tok, None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "DELETE {v}");
+    }
+    assert_eq!(t.uploads().await, 1, "still there for its uploader");
+    assert_eq!(t.store.keys().len(), 1);
+    let (s, _) = t.json("GET", &path, &t.f.owner_tok, None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = t.json("DELETE", &path, &t.f.owner_tok, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(t.uploads().await, 0);
+    assert!(t.store.keys().is_empty());
+    let (s, _) = t.json("GET", &path, &t.f.owner_tok, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "gone after DELETE");
+}
+
+#[tokio::test]
+async fn a_101_mb_body_is_413_import_too_large() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let mut big = csv_rows(3);
+    big.resize(101 * MIB, b'x');
+    let (s, v) = t.upload_to(wb, &t.f.editor_tok, "big.csv", &big).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
+    assert_eq!(v["code"], "import_too_large");
+    assert_eq!(v["error"], "This file is 101 MB; the limit is 100 MB.");
+    assert_eq!(t.uploads().await, 0);
+    assert!(t.store.keys().is_empty());
+    assert!(t.temp_files().is_empty(), "{:?}", t.temp_files());
+}
+
+#[tokio::test]
+async fn an_xls_file_is_415() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let mut xls = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    xls.resize(4096, 0);
+    let (s, v) = t.upload_to(wb, &t.f.editor_tok, "old.xlsx", &xls).await;
+    assert_eq!(s, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{v}");
+    assert_eq!(v["code"], "import_format");
+    assert_eq!(v["error"], "Save the file as .xlsx or .csv and try again.");
+    assert_eq!(t.uploads().await, 0);
+    assert!(t.store.keys().is_empty());
+    assert!(t.temp_files().is_empty());
+}
+
+#[tokio::test]
+async fn commit_after_expiry_is_410() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (s, p) = t
+        .upload_to(wb, &t.f.editor_tok, "r.csv", &csv_rows(3))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let id = id_of(&p);
+    t.advance(chrono::Duration::minutes(61));
+    let (s, v) = t
+        .json(
+            "POST",
+            &format!("/{wb}/imports/{id}/commit"),
+            &t.f.editor_tok,
+            Some(accept(&p, "x")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::GONE, "{v}");
+    assert_eq!(v["code"], "import_expired");
+    let (s, v) = t
+        .json("GET", &format!("/{wb}/imports/{id}"), &t.f.editor_tok, None)
+        .await;
+    assert_eq!(s, StatusCode::GONE, "{v}");
+    assert_eq!(t.contents(wb).await, 0);
+}
+
+#[tokio::test]
+async fn commit_over_max_cells_is_400_and_stores_nothing() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (s, v) = t
+        .json(
+            "PUT",
+            "/settings",
+            &t.f.admin_tok,
+            Some(json!({ "max_cells": 10 })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, p) = t
+        .upload_to(wb, &t.f.editor_tok, "r.csv", &csv_rows(20))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "preview still shows the file: {p}");
+    let sentence =
+        "This sheet has 42 filled cells; a workbook holds 10. Import fewer rows or columns.";
+    assert!(
+        p["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "too_many_cells" && w["message"] == sentence),
+        "preview warns in advance: {p}"
+    );
+    let before = t.contents(wb).await;
+    let (s, v) = t
+        .json(
+            "POST",
+            &format!("/{wb}/imports/{}/commit", id_of(&p)),
+            &t.f.editor_tok,
+            Some(accept(&p, "x")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "import_too_many_cells");
+    assert_eq!(v["error"], sentence);
+    assert_eq!(t.contents(wb).await, before, "nothing stored");
+}
+
+#[tokio::test]
+async fn commit_over_max_cells_with_the_workbooks_own_cells_is_400_and_stores_nothing() {
+    // The file alone fits (8 ≤ 10) but the workbook already holds 4 sheet cells: 12 > 10.
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (s, v) = t
+        .json(
+            "PUT",
+            "/settings",
+            &t.f.admin_tok,
+            Some(json!({ "max_cells": 10 })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, p) = t
+        .upload_to(wb, &t.f.editor_tok, "a.csv", &csv_rows(1))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let (s, r) = t
+        .json(
+            "POST",
+            &format!("/{wb}/imports/{}/commit", id_of(&p)),
+            &t.f.editor_tok,
+            Some(accept(&p, "A")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["cells"], 4);
+    let (s, v) = t.add_tab(wb, &t.f.editor_tok, &r["tab"]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let (s, p) = t
+        .upload_to(wb, &t.f.editor_tok, "b.csv", &csv_rows(3))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    assert!(
+        p["warnings"].as_array().unwrap().is_empty(),
+        "the file alone fits: {p}"
+    );
+    let before = t.contents(wb).await;
+    let (s, v) = t
+        .json(
+            "POST",
+            &format!("/{wb}/imports/{}/commit", id_of(&p)),
+            &t.f.editor_tok,
+            Some(accept(&p, "B")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "import_too_many_cells");
+    assert_eq!(
+        v["error"],
+        "This sheet has 8 filled cells; a workbook holds 10. Import fewer rows or columns."
+    );
+    assert_eq!(t.contents(wb).await, before, "nothing stored");
+    assert_eq!(t.uploads().await, 1, "the upload stays for another try");
+}
+
+#[tokio::test]
+async fn import_max_mb_5_refuses_a_6_mb_file() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (s, v) = t
+        .json(
+            "PUT",
+            "/settings",
+            &t.f.admin_tok,
+            Some(json!({ "import_max_mb": 5 })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["import_max_mb"], 5);
+    let mut six = csv_rows(3);
+    six.resize(6 * MIB, b'x');
+    let (s, v) = t.upload_to(wb, &t.f.editor_tok, "six.csv", &six).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
+    assert_eq!(v["code"], "import_too_large");
+    assert_eq!(v["error"], "This file is 6 MB; the limit is 5 MB.");
+    assert!(t.temp_files().is_empty());
+    let mut four = csv_rows(3);
+    four.resize(4 * MIB, b'\n');
+    let (s, v) = t.upload_to(wb, &t.f.editor_tok, "four.csv", &four).await;
+    assert_eq!(s, StatusCode::CREATED, "under the limit: {v}");
+}
+
+// ── Edge cases ──────────────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn re_preview_another_xlsx_sheet() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (_, p) = t
+        .upload_to(wb, &t.f.editor_tok, "a.xlsx", &fx("import_vi.xlsx"))
+        .await;
+    let id = id_of(&p);
+    let (s, q) = t
+        .json(
+            "GET",
+            &format!("/{wb}/imports/{id}?sheet=Leap"),
+            &t.f.editor_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{q}");
+    assert_eq!(q["id"], p["id"]);
+    assert_eq!(q["sheet"], "Leap");
+    assert_eq!(q["columns"][0]["name"], "Day");
+    assert_eq!(
+        q["expires_at"], p["expires_at"],
+        "a re-preview keeps the expiry"
+    );
+    let (s, v) = t
+        .json(
+            "GET",
+            &format!("/{wb}/imports/{id}?sheet=Nope"),
+            &t.f.editor_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "invalid_input");
+}
+
+#[tokio::test]
+async fn csv_encoding_override() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (s, p) = t
+        .upload_to(wb, &t.f.editor_tok, "vn.csv", &fx("cp1258.csv"))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    assert_eq!(p["encoding"], "windows-1258");
+    let id = id_of(&p);
+    let (s, q) = t
+        .json(
+            "GET",
+            &format!("/{wb}/imports/{id}?encoding=windows-1252"),
+            &t.f.editor_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{q}");
+    assert_eq!(q["encoding"], "windows-1252");
+    assert_ne!(
+        q["rows"][0][0], p["rows"][0][0],
+        "read with the other encoding"
+    );
+    let (s, q) = t
+        .json(
+            "GET",
+            &format!("/{wb}/imports/{id}?encoding=windows-1258"),
+            &t.f.editor_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{q}");
+    assert_eq!(
+        q["rows"][0][0],
+        json!({ "t": "s", "v": "Nguy\u{ea}\u{303}n" })
+    );
+    let (s, v) = t
+        .json(
+            "GET",
+            &format!("/{wb}/imports/{id}?encoding=klingon"),
+            &t.f.editor_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, q) = t
+        .json(
+            "GET",
+            &format!("/{wb}/imports/{id}?delimiter=%3B"),
+            &t.f.editor_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{q}");
+    assert_eq!(q["delimiter"], ";");
+
+    // The commit reads the file the way it was last previewed.
+    let (s, q) = t
+        .json(
+            "GET",
+            &format!("/{wb}/imports/{id}?encoding=windows-1252&delimiter=%2C"),
+            &t.f.editor_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{q}");
+    let (s, r) = t
+        .json(
+            "POST",
+            &format!("/{wb}/imports/{id}/commit"),
+            &t.f.editor_tok,
+            Some(accept(&q, "VN")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, v) = t.add_tab(wb, &t.f.editor_tok, &r["tab"]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, o) =
+        t.f.open(wb, r["tab"]["key"].as_str().unwrap(), &t.f.editor_tok)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{o}");
+    assert_eq!(
+        cell_at(&o["sheet"]["cells"], 1, 0),
+        Some(&q["rows"][0][0]),
+        "windows-1252, as previewed"
+    );
+}
+
+#[tokio::test]
+async fn commit_with_a_number_column_overridden_to_text() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (_, p) = t
+        .upload_to(wb, &t.f.editor_tok, "r.csv", &csv_rows(3))
+        .await;
+    assert_eq!(p["columns"][1]["detected"], "number");
+    let mut body = accept(&p, "Typed");
+    body["columns"][1]["type"] = json!("text");
+    let (s, r) = t
+        .json(
+            "POST",
+            &format!("/{wb}/imports/{}/commit", id_of(&p)),
+            &t.f.editor_tok,
+            Some(body),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, v) = t.add_tab(wb, &t.f.editor_tok, &r["tab"]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, o) =
+        t.f.open(wb, r["tab"]["key"].as_str().unwrap(), &t.f.editor_tok)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{o}");
+    assert_eq!(
+        cell_at(&o["sheet"]["cells"], 2, 1),
+        Some(&json!({ "t": "s", "v": "1" }))
+    );
+}
+
+#[tokio::test]
+async fn tab_name_defaults_to_imported_and_avoids_a_clash() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let commit = |name: &'static str| {
+        let t = &t;
+        async move {
+            let (_, p) = t
+                .upload_to(wb, &t.f.editor_tok, "r.csv", &csv_rows(2))
+                .await;
+            let (s, r) = t
+                .json(
+                    "POST",
+                    &format!("/{wb}/imports/{}/commit", id_of(&p)),
+                    &t.f.editor_tok,
+                    Some(accept(&p, name)),
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{r}");
+            r
+        }
+    };
+    let r = commit("  ").await;
+    assert_eq!(r["tab"]["name"], "Imported");
+    let (s, v) = t.add_tab(wb, &t.f.editor_tok, &r["tab"]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let r2 = commit("").await;
+    assert_eq!(r2["tab"]["name"], "Imported (2)");
+    assert_ne!(r2["tab"]["key"], r["tab"]["key"]);
+    let r3 = commit("imported").await;
+    assert_eq!(
+        r3["tab"]["name"], "imported (2)",
+        "the clash check ignores case"
+    );
+}
+
+#[tokio::test]
+async fn a_parse_over_the_time_limit_is_503_and_leaves_no_temp_file() {
+    let t = setup_with(|svc| {
+        svc.parse_timeout = Duration::from_millis(200);
+        svc.parse_delay = Some(Duration::from_secs(2));
+    })
+    .await;
+    let wb = t.workbook().await;
+    let (s, v) = t
+        .upload_to(wb, &t.f.editor_tok, "r.csv", &csv_rows(3))
+        .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["code"], "import_timeout");
+    assert!(t.temp_files().is_empty(), "{:?}", t.temp_files());
+    assert_eq!(t.uploads().await, 0);
+    assert!(t.store.keys().is_empty());
+}
+
+#[tokio::test]
+async fn sweeper_deletes_expired_uploads_objects_and_rows() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let (_, old) = t
+        .upload_to(wb, &t.f.editor_tok, "a.csv", &csv_rows(2))
+        .await;
+    t.advance(chrono::Duration::minutes(30));
+    let (_, fresh) = t
+        .upload_to(wb, &t.f.editor_tok, "b.csv", &csv_rows(2))
+        .await;
+    t.advance(chrono::Duration::minutes(61));
+    let n = sweep_expired(&t.f.db, &t.f.state.sheets.imports)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(t.uploads().await, 1);
+    let keys = t.store.keys();
+    assert_eq!(keys.len(), 1);
+    assert!(keys[0].ends_with(fresh["id"].as_str().unwrap()), "{keys:?}");
+    assert!(!keys[0].ends_with(old["id"].as_str().unwrap()));
+}

@@ -1646,7 +1646,8 @@ async fn a_deleted_or_unnamed_creator_is_a_null_name_never_an_email_or_id() {
 }
 
 /// S4 B1: the refresh, export, import and schedules routes are frozen in the contract and
-/// answer `501 not_implemented` to a signed-in owner until B4/B6/B9/B11 build them (B3 built the refresh policy and run).
+/// answer `501 not_implemented` to a signed-in owner until B4/B9/B11 build them (B3 built the refresh policy and run,
+/// B6 the import routes: `s4_import_routes.rs`).
 #[tokio::test]
 async fn s4_stub_routes_answer_501_not_implemented() {
     let f = fixture().await;
@@ -1655,7 +1656,6 @@ async fn s4_stub_routes_answer_501_not_implemented() {
     let id = created["id"].as_str().expect("id").to_string();
     let base = format!("/v1/ws/{}/sheets/{id}", f.slug);
     let job = Uuid::new_v4();
-    let import = Uuid::new_v4();
     for (method, uri, body) in [
         (
             "POST",
@@ -1665,14 +1665,6 @@ async fn s4_stub_routes_answer_501_not_implemented() {
         ("GET", format!("{base}/exports/{job}"), None),
         ("GET", format!("{base}/exports/{job}/file"), None),
         ("DELETE", format!("{base}/exports/{job}"), None),
-        ("GET", format!("{base}/imports/{import}"), None),
-        (
-            "POST",
-            format!("{base}/imports/{import}/commit"),
-            Some(json!({ "sheet": null, "header": true, "columns": [],
-                         "date_order": "ymd", "decimal_sep": ".", "tab_name": "Imported" })),
-        ),
-        ("DELETE", format!("{base}/imports/{import}"), None),
         ("GET", format!("/v1/ws/{}/sheets/schedules", f.slug), None),
     ] {
         let (status, _, body) = send(&f.app, method, &uri, Some(&f.owner_tok), &[], body).await;
@@ -1715,7 +1707,8 @@ async fn post_upload(f: &Fixture, uri: &str, size: usize) -> (StatusCode, Value)
 }
 
 /// `POST /imports` carries its own body limit (100 MiB + 1 MiB): a 2 MB file — over the
-/// 1 MiB document cap every other sheets route keeps — reaches the stub (501), not a 413.
+/// 1 MiB document cap every other sheets route keeps — reaches the handler (here `503
+/// import_unavailable`: the fixture has no object store), not a 413.
 #[tokio::test]
 async fn import_upload_over_the_doc_cap_reaches_the_stub_and_other_routes_keep_the_cap() {
     let f = fixture().await;
@@ -1725,8 +1718,8 @@ async fn import_upload_over_the_doc_cap_reaches_the_stub_and_other_routes_keep_t
     let base = format!("/v1/ws/{}/sheets/{id}", f.slug);
     let two_mb = 2 * 1024 * 1024;
     let (status, body) = post_upload(&f, &format!("{base}/imports"), two_mb).await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
-    assert_eq!(body["code"], "not_implemented", "{body}");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "import_unavailable", "{body}");
     // The per-route limit is scoped: the doc cap still guards the workbook PUT.
     let big_name = "x".repeat(two_mb);
     let (status, _, body) = send(

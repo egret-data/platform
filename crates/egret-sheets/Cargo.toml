@@ -21,7 +21,10 @@ hmac = "0.12"
 sha2.workspace = true
 base64.workspace = true
 chrono-tz.workspace = true
-axum.workspace = true
+# S4 import (spec §5.1): the upload arrives as `multipart/form-data`, streamed part by part.
+axum = { workspace = true, features = ["multipart"] }
+# S4 import uploads are kept in object storage (`sheets-imports/<ws>/<id>`) until commit or expiry.
+egret-storage.workspace = true
 sqlx.workspace = true
 serde.workspace = true
 # `arbitrary_precision`: the shipping binary already resolves serde_json with it (see
@@ -66,3 +69,5 @@ tower.workspace = true
 futures-util.workspace = true
 rand.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
+# `s4_import_routes.rs` keeps uploads in the in-memory object store.
+egret-storage = { workspace = true, features = ["test-util"] }

@@ -2130,11 +2130,6 @@ export type sheetsUploadImportResponse500 = {
   status: 500
 }
 
-export type sheetsUploadImportResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsUploadImportResponse503 = {
   data: ErrorBody
   status: 503
@@ -2143,7 +2138,7 @@ export type sheetsUploadImportResponse503 = {
 export type sheetsUploadImportResponseSuccess = (sheetsUploadImportResponse201) & {
   headers: Headers;
 };
-export type sheetsUploadImportResponseError = (sheetsUploadImportResponse400 | sheetsUploadImportResponse401 | sheetsUploadImportResponse403 | sheetsUploadImportResponse404 | sheetsUploadImportResponse413 | sheetsUploadImportResponse415 | sheetsUploadImportResponse500 | sheetsUploadImportResponse501 | sheetsUploadImportResponse503) & {
+export type sheetsUploadImportResponseError = (sheetsUploadImportResponse400 | sheetsUploadImportResponse401 | sheetsUploadImportResponse403 | sheetsUploadImportResponse404 | sheetsUploadImportResponse413 | sheetsUploadImportResponse415 | sheetsUploadImportResponse500 | sheetsUploadImportResponse503) & {
   headers: Headers;
 };
 
@@ -2255,11 +2250,6 @@ export type sheetsGetImportResponse500 = {
   status: 500
 }
 
-export type sheetsGetImportResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsGetImportResponse503 = {
   data: ErrorBody
   status: 503
@@ -2268,7 +2258,7 @@ export type sheetsGetImportResponse503 = {
 export type sheetsGetImportResponseSuccess = (sheetsGetImportResponse200) & {
   headers: Headers;
 };
-export type sheetsGetImportResponseError = (sheetsGetImportResponse400 | sheetsGetImportResponse401 | sheetsGetImportResponse404 | sheetsGetImportResponse410 | sheetsGetImportResponse500 | sheetsGetImportResponse501 | sheetsGetImportResponse503) & {
+export type sheetsGetImportResponseError = (sheetsGetImportResponse400 | sheetsGetImportResponse401 | sheetsGetImportResponse404 | sheetsGetImportResponse410 | sheetsGetImportResponse500 | sheetsGetImportResponse503) & {
   headers: Headers;
 };
 
@@ -2426,11 +2416,6 @@ export type sheetsDeleteImportResponse500 = {
   status: 500
 }
 
-export type sheetsDeleteImportResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsDeleteImportResponse503 = {
   data: ErrorBody
   status: 503
@@ -2439,7 +2424,7 @@ export type sheetsDeleteImportResponse503 = {
 export type sheetsDeleteImportResponseSuccess = (sheetsDeleteImportResponse204) & {
   headers: Headers;
 };
-export type sheetsDeleteImportResponseError = (sheetsDeleteImportResponse401 | sheetsDeleteImportResponse404 | sheetsDeleteImportResponse500 | sheetsDeleteImportResponse501 | sheetsDeleteImportResponse503) & {
+export type sheetsDeleteImportResponseError = (sheetsDeleteImportResponse401 | sheetsDeleteImportResponse404 | sheetsDeleteImportResponse500 | sheetsDeleteImportResponse503) & {
   headers: Headers;
 };
 
@@ -2555,11 +2540,6 @@ export type sheetsCommitImportResponse500 = {
   status: 500
 }
 
-export type sheetsCommitImportResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsCommitImportResponse503 = {
   data: ErrorBody
   status: 503
@@ -2568,7 +2548,7 @@ export type sheetsCommitImportResponse503 = {
 export type sheetsCommitImportResponseSuccess = (sheetsCommitImportResponse200) & {
   headers: Headers;
 };
-export type sheetsCommitImportResponseError = (sheetsCommitImportResponse400 | sheetsCommitImportResponse401 | sheetsCommitImportResponse403 | sheetsCommitImportResponse404 | sheetsCommitImportResponse410 | sheetsCommitImportResponse500 | sheetsCommitImportResponse501 | sheetsCommitImportResponse503) & {
+export type sheetsCommitImportResponseError = (sheetsCommitImportResponse400 | sheetsCommitImportResponse401 | sheetsCommitImportResponse403 | sheetsCommitImportResponse404 | sheetsCommitImportResponse410 | sheetsCommitImportResponse500 | sheetsCommitImportResponse503) & {
   headers: Headers;
 };
 
