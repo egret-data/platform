@@ -90,6 +90,25 @@ beforeEach(() => { h.calls.length = 0; h.drag = null; });
 afterEach(() => { vi.useRealTimers(); });
 
 describe("field list", () => {
+  it("holds the run while the tab is not saved yet (a slow save) and runs once it is", async () => {
+    const viz = withRegionAmount();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = (persisted: boolean) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/w/acme/sheets/wb1"]}>
+          <Routes><Route path="/w/:workspace/sheets/:id" element={
+            <PivotPane workbookId="wb1" tab={pivotTab(viz)} sourceTab={SOURCE} columns={META} session="s1" canWrite onChange={() => {}} persisted={persisted} />
+          } /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const view = render(ui(false));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls()).toHaveLength(0);
+    view.rerender(ui(true));
+    await waitFor(() => expect(calls()).toHaveLength(1));
+  });
+
   it("lists the source fields by their tab label with type names and the hidden / masked marks", () => {
     wrap(<Host initial={emptyPivot("t1")} />);
     const list = within(screen.getByRole("region", { name: "Fields" }));

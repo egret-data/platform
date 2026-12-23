@@ -326,6 +326,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const sheetTab = tab !== undefined && tabKind(tab) === "sheet";
   // A pivot or chart tab draws a viz/run result; it has no rows of its own to open (spec §5, §6).
   const vizTab = tab !== undefined && (tabKind(tab) === "pivot" || tabKind(tab) === "chart");
+  // `viz/run` and drill look the tab up in the saved document: a tab added a moment ago must be saved before it runs.
+  const vizPersisted = tab === undefined || (savedTab !== undefined && tabKind(savedTab) === tabKind(tab));
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
   // The sheet tab's selected range feeds Insert > Chart (a range source); it clears when the tab closes.
   const [sheetRange, setSheetRange] = useState<CellRange | null>(null);
@@ -810,6 +812,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               tabs={value.doc.tabs ?? []}
               writable={writable}
               onChange={viz => edit(c => ({ ...c, doc: patchTab(c.doc, tab.key, t => ({ ...t, viz })) }))}
+              persisted={vizPersisted}
+              savedRev={editor.version}
             />
           ) : vizTab ? (
             <PivotTabPane
@@ -819,6 +823,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               writable={writable}
               onChange={viz => edit(c => ({ ...c, doc: patchTab(c.doc, tab.key, t => ({ ...t, viz })) }))}
               maxTabs={maxTabs}
+              persisted={vizPersisted}
+              savedRev={editor.version}
               onDrilled={drilled => edit(c => ({ ...c, doc: addDrillTab(c.doc, drilled) }))}
             />
           ) : sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
