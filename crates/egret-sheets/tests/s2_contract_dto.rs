@@ -31,6 +31,11 @@ fn every_op_literal() -> Vec<Value> {
         json!({ "op": "delete_cols", "at": 2, "count": 1 }),
         json!({ "op": "resize", "cols": { "0": 140 }, "rows": { "4": 0 } }),
         json!({ "op": "freeze", "rows": 1, "columns": 0 }),
+        // G7a (spec 2026-12-23-r5-sheets-grid-first-ui.md §12), appended after `freeze`.
+        json!({ "op": "borders", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 }, "preset": "outer",
+                "side": { "color": "#000000", "style": "thin" } }),
+        json!({ "op": "merge", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 }, "mode": "all" }),
+        json!({ "op": "unmerge", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 } }),
     ]
 }
 

@@ -5,7 +5,10 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { BordersPatch } from './bordersPatch';
 import type { HAlign } from './hAlign';
+import type { VAlign } from './vAlign';
+import type { Wrap } from './wrap';
 
 /**
  * A style patch: an absent field keeps its value, `null` resets it, a value sets it.
@@ -20,4 +23,33 @@ export interface StylePatch {
   /** @nullable */
   u?: boolean | null;
   h?: null | HAlign;
+  /**
+     * One of the allowed font families.
+     * @nullable
+     */
+  font?: string | null;
+  /**
+     * Font size in pt, 6–72.
+     * @minimum 0
+     * @nullable
+     */
+  size?: number | null;
+  /**
+     * Text colour `#rrggbb`.
+     * @nullable
+     */
+  color?: string | null;
+  /**
+     * Fill colour `#rrggbb`.
+     * @nullable
+     */
+  fill?: string | null;
+  /**
+     * Strikethrough.
+     * @nullable
+     */
+  strike?: boolean | null;
+  v?: null | VAlign;
+  wrap?: null | Wrap;
+  borders?: null | BordersPatch;
 }

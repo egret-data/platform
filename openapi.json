@@ -84007,6 +84007,13 @@
           "reload": {
             "type": "boolean",
             "description": "More than 20,000 cells changed: re-open the tab instead of patching."
+          },
+          "merges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TabMerges"
+            },
+            "description": "The full merge list of every tab whose merges changed; absent when none did."
           }
         }
       },
@@ -84643,6 +84650,149 @@
           "reason": {
             "type": "string",
             "description": "The first blocker sentence from classification, for the operator."
+          }
+        }
+      },
+      "BorderPreset": {
+        "type": "string",
+        "description": "Which sides of which cells a `borders` op sets (Google Sheets' border menu).",
+        "enum": [
+          "all",
+          "outer",
+          "inner",
+          "horizontal",
+          "vertical",
+          "top",
+          "bottom",
+          "left",
+          "right",
+          "none"
+        ]
+      },
+      "BorderSide": {
+        "type": "object",
+        "description": "One border side. Fields in alphabetical order (stored content is canonical JSON).",
+        "required": [
+          "color",
+          "style"
+        ],
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "`#rrggbb`, stored lower-case."
+          },
+          "style": {
+            "$ref": "#/components/schemas/BorderStyle"
+          }
+        }
+      },
+      "BorderStyle": {
+        "type": "string",
+        "description": "Line style of one border side (G7a).",
+        "enum": [
+          "thin",
+          "medium",
+          "thick",
+          "dashed",
+          "dotted",
+          "double"
+        ]
+      },
+      "Borders": {
+        "type": "object",
+        "description": "The four sides of a cell; `null` is no border on that side.",
+        "required": [
+          "top",
+          "right",
+          "bottom",
+          "left"
+        ],
+        "properties": {
+          "top": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BorderSide"
+              }
+            ]
+          },
+          "right": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BorderSide"
+              }
+            ]
+          },
+          "bottom": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BorderSide"
+              }
+            ]
+          },
+          "left": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BorderSide"
+              }
+            ]
+          }
+        }
+      },
+      "BordersPatch": {
+        "type": "object",
+        "description": "One edit of a cell's borders, per side: an absent side keeps it, `null` removes it, a value\nsets it.",
+        "properties": {
+          "top": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BorderSide"
+              }
+            ]
+          },
+          "right": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BorderSide"
+              }
+            ]
+          },
+          "bottom": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BorderSide"
+              }
+            ]
+          },
+          "left": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BorderSide"
+              }
+            ]
           }
         }
       },
@@ -86252,6 +86402,99 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Set or clear border sides over `range` by `preset`; `side` is required unless the preset\nis `none`.",
+            "required": [
+              "range",
+              "preset",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "range": {
+                "$ref": "#/components/schemas/CellRange"
+              },
+              "preset": {
+                "$ref": "#/components/schemas/BorderPreset"
+              },
+              "side": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/BorderSide"
+                  }
+                ]
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "borders"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Merge `range` into one area (`all`), one per row or one per column; the top-left input\nof each area is kept, the others are cleared.",
+            "required": [
+              "range",
+              "mode",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "range": {
+                "$ref": "#/components/schemas/CellRange"
+              },
+              "mode": {
+                "$ref": "#/components/schemas/MergeMode"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "merge"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Remove every merge that intersects `range`; cleared inputs are not restored.",
+            "required": [
+              "range",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "range": {
+                "$ref": "#/components/schemas/CellRange"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "unmerge"
+                ]
+              }
+            }
           }
         ],
         "description": "One edit of a sheet tab (spec §6.3). Every op may name another `tab`; the default is the\npath's tab.",
@@ -86346,6 +86589,73 @@
               },
               {
                 "$ref": "#/components/schemas/HAlign"
+              }
+            ]
+          },
+          "font": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Font family (G7a); absent means the grid font (Inter)."
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Font size in pt, 6–72; absent means 10.",
+            "maximum": 72,
+            "minimum": 6
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text colour `#rrggbb` (lower-case); absent means the theme text colour."
+          },
+          "fill": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Fill colour `#rrggbb` (lower-case); absent means no fill."
+          },
+          "strike": {
+            "type": "boolean"
+          },
+          "v": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VAlign",
+                "description": "Vertical alignment; absent means bottom."
+              }
+            ]
+          },
+          "wrap": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Wrap",
+                "description": "Text wrapping; absent means overflow."
+              }
+            ]
+          },
+          "borders": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Borders",
+                "description": "Borders of this cell's own sides. An edge shared by two cells is drawn if either side\nhas it; when both do, the top/left cell's side wins."
               }
             ]
           }
@@ -87596,7 +87906,8 @@
         "enum": [
           "all",
           "values",
-          "formulas"
+          "formulas",
+          "formats"
         ]
       },
       "CountRequest": {
@@ -109926,6 +110237,15 @@
         ],
         "description": "The scope of an `access_grants` row."
       },
+      "MergeMode": {
+        "type": "string",
+        "description": "How a `merge` op groups its range: one area, one per row, or one per column.",
+        "enum": [
+          "all",
+          "horizontal",
+          "vertical"
+        ]
+      },
       "MetaContract": {
         "oneOf": [
           {
@@ -117404,7 +117724,8 @@
           "col_widths",
           "row_heights",
           "frozen",
-          "truncated"
+          "truncated",
+          "merges"
         ],
         "properties": {
           "rows": {
@@ -117459,6 +117780,13 @@
           "truncated": {
             "type": "boolean",
             "description": "More cells exist than the snapshot carries; read the rest by range."
+          },
+          "merges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellRange"
+            },
+            "description": "Merged areas, sorted by top-left cell; `[]` when none."
           }
         }
       },
@@ -119083,6 +119411,76 @@
                 "$ref": "#/components/schemas/HAlign"
               }
             ]
+          },
+          "font": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One of the allowed font families."
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Font size in pt, 6–72.",
+            "minimum": 0
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text colour `#rrggbb`."
+          },
+          "fill": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Fill colour `#rrggbb`."
+          },
+          "strike": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Strikethrough."
+          },
+          "v": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VAlign",
+                "description": "Vertical alignment."
+              }
+            ]
+          },
+          "wrap": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Wrap",
+                "description": "Text wrapping."
+              }
+            ]
+          },
+          "borders": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BordersPatch",
+                "description": "Per-side border edit; `null` removes all four sides."
+              }
+            ]
           }
         }
       },
@@ -119311,6 +119709,25 @@
           "pivot",
           "chart"
         ]
+      },
+      "TabMerges": {
+        "type": "object",
+        "description": "The full merge list of one sheet tab.",
+        "required": [
+          "tab",
+          "ranges"
+        ],
+        "properties": {
+          "tab": {
+            "type": "string"
+          },
+          "ranges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellRange"
+            }
+          }
+        }
       },
       "TabSource": {
         "oneOf": [
@@ -121653,6 +122070,15 @@
             "description": "When migration 0209 took the baseline; `null` when it kept no row."
           }
         }
+      },
+      "VAlign": {
+        "type": "string",
+        "description": "Vertical alignment of a cell (G7a).",
+        "enum": [
+          "top",
+          "middle",
+          "bottom"
+        ]
       },
       "ValidateFlowRequest": {
         "type": "object",
@@ -124922,6 +125348,15 @@
             "format": "int64"
           }
         }
+      },
+      "Wrap": {
+        "type": "string",
+        "description": "What text longer than its cell does (G7a): spill into empty neighbours, wrap, or clip.",
+        "enum": [
+          "overflow",
+          "wrap",
+          "clip"
+        ]
       },
       "WsAssignmentMigration": {
         "type": "object",

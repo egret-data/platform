@@ -9,7 +9,7 @@ vi.mock("@/api/client", async importOriginal => ({ ...(await importOriginal<type
 
 import { useSheetOps } from "./useSheetOps";
 
-const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false });
+const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false, merges: [] });
 
 let rejects: ((e: unknown) => void)[];
 beforeEach(() => {

@@ -7,7 +7,7 @@ import { useSheetOps } from "../grid/sheet/useSheetOps";
 import { useWorkbookEditor } from "../doc/useWorkbookEditor";
 import type { CellOp, SheetSnapshot } from "../grid/sheet/types";
 
-const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false });
+const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false, merges: [] });
 const set = (r: number, c: number, input: string): CellOp => ({ op: "set", r, c, input });
 
 let server: FakeSheetsServer;

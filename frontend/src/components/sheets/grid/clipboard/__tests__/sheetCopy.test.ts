@@ -21,7 +21,7 @@ const snapshot: SheetSnapshot = {
   col_widths: {},
   row_heights: {},
   frozen: { rows: 0, columns: 0 },
-  truncated: false,
+  truncated: false, merges: [],
 };
 
 const text = (v: string): ClipboardCell => ({ value: { t: "s", v }, display: v });

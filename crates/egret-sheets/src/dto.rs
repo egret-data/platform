@@ -951,6 +951,158 @@ pub struct CellStyle {
     pub u: bool,
     #[schema(required = true)]
     pub h: Option<HAlign>,
+    /// Font family (G7a); absent means the grid font (Inter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// Font size in pt, 6–72; absent means 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 6, maximum = 72)]
+    pub size: Option<u8>,
+    /// Text colour `#rrggbb` (lower-case); absent means the theme text colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Fill colour `#rrggbb` (lower-case); absent means no fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strike: bool,
+    /// Vertical alignment; absent means bottom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v: Option<VAlign>,
+    /// Text wrapping; absent means overflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<Wrap>,
+    /// Borders of this cell's own sides. An edge shared by two cells is drawn if either side
+    /// has it; when both do, the top/left cell's side wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub borders: Option<Borders>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Vertical alignment of a cell (G7a).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum VAlign {
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// What text longer than its cell does (G7a): spill into empty neighbours, wrap, or clip.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Wrap {
+    Overflow,
+    Wrap,
+    Clip,
+}
+
+/// Line style of one border side (G7a).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum BorderStyle {
+    Thin,
+    Medium,
+    Thick,
+    Dashed,
+    Dotted,
+    Double,
+}
+
+/// One border side. Fields in alphabetical order (stored content is canonical JSON).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+pub struct BorderSide {
+    /// `#rrggbb`, stored lower-case.
+    pub color: String,
+    pub style: BorderStyle,
+}
+
+/// The four sides of a cell; `null` is no border on that side.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Borders {
+    #[schema(required = true)]
+    pub top: Option<BorderSide>,
+    #[schema(required = true)]
+    pub right: Option<BorderSide>,
+    #[schema(required = true)]
+    pub bottom: Option<BorderSide>,
+    #[schema(required = true)]
+    pub left: Option<BorderSide>,
+}
+
+/// One edit of a cell's borders, per side: an absent side keeps it, `null` removes it, a value
+/// sets it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BordersPatch {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<BorderSide>)]
+    pub top: Option<Option<BorderSide>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<BorderSide>)]
+    pub right: Option<Option<BorderSide>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<BorderSide>)]
+    pub bottom: Option<Option<BorderSide>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<BorderSide>)]
+    pub left: Option<Option<BorderSide>>,
+}
+
+/// Which sides of which cells a `borders` op sets (Google Sheets' border menu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BorderPreset {
+    All,
+    Outer,
+    Inner,
+    Horizontal,
+    Vertical,
+    Top,
+    Bottom,
+    Left,
+    Right,
+    None,
+}
+
+/// How a `merge` op groups its range: one area, one per row, or one per column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMode {
+    All,
+    Horizontal,
+    Vertical,
+}
+
+/// The full merge list of one sheet tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TabMerges {
+    pub tab: String,
+    pub ranges: Vec<CellRange>,
 }
 
 /// One computed cell of a sheet tab.
@@ -1002,6 +1154,10 @@ pub struct SheetSnapshot {
     pub frozen: SheetFrozen,
     /// More cells exist than the snapshot carries; read the rest by range.
     pub truncated: bool,
+    /// Merged areas, sorted by top-left cell; `[]` when none.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub merges: Vec<CellRange>,
 }
 
 /// Source of an internal paste or move.
@@ -1017,6 +1173,8 @@ pub enum CopyMode {
     All,
     Values,
     Formulas,
+    /// Styles and merges only, inputs unchanged (paint format).
+    Formats,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -1075,6 +1233,70 @@ pub struct StylePatch {
     )]
     #[schema(value_type = Option<HAlign>)]
     pub h: Option<Option<HAlign>>,
+    /// One of the allowed font families.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>)]
+    pub font: Option<Option<String>>,
+    /// Font size in pt, 6–72.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<u8>)]
+    pub size: Option<Option<u8>>,
+    /// Text colour `#rrggbb`.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>)]
+    pub color: Option<Option<String>>,
+    /// Fill colour `#rrggbb`.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>)]
+    pub fill: Option<Option<String>>,
+    /// Strikethrough.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<bool>)]
+    pub strike: Option<Option<bool>>,
+    /// Vertical alignment.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<VAlign>)]
+    pub v: Option<Option<VAlign>>,
+    /// Text wrapping.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<Wrap>)]
+    pub wrap: Option<Option<Wrap>>,
+    /// Per-side border edit; `null` removes all four sides.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<BordersPatch>)]
+    pub borders: Option<Option<BordersPatch>>,
 }
 
 /// One edit of a sheet tab (spec §6.3). Every op may name another `tab`; the default is the
@@ -1205,6 +1427,30 @@ pub enum CellOp {
         #[schema(minimum = 0)]
         columns: u32,
     },
+    /// Set or clear border sides over `range` by `preset`; `side` is required unless the preset
+    /// is `none`.
+    Borders {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        range: CellRange,
+        preset: BorderPreset,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<BorderSide>,
+    },
+    /// Merge `range` into one area (`all`), one per row or one per column; the top-left input
+    /// of each area is kept, the others are cleared.
+    Merge {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        range: CellRange,
+        mode: MergeMode,
+    },
+    /// Remove every merge that intersects `range`; cleared inputs are not restored.
+    Unmerge {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        range: CellRange,
+    },
 }
 
 /// The `op` tags of [`CellOp`], in spec §6.3 order.
@@ -1223,6 +1469,9 @@ pub const CELL_OP_TAGS: &[&str] = &[
     "delete_cols",
     "resize",
     "freeze",
+    "borders",
+    "merge",
+    "unmerge",
 ];
 
 /// `POST …/tabs/{tab}/cells` (≤ 500 ops).
@@ -1276,6 +1525,19 @@ impl ApplyOpsRequest {
                 ),
             ));
         }
+        for (i, op) in self.ops.iter().enumerate() {
+            if let CellOp::Borders {
+                preset, side: None, ..
+            } = op
+            {
+                if *preset != BorderPreset::None {
+                    return Err(ValidationError::new(
+                        format!("ops[{i}].side"),
+                        "Pick a border style and colour; only the preset none needs neither.",
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -1298,6 +1560,9 @@ pub struct ApplyOpsResponse {
     pub cols: u32,
     /// More than 20,000 cells changed: re-open the tab instead of patching.
     pub reload: bool,
+    /// The full merge list of every tab whose merges changed; absent when none did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merges: Vec<TabMerges>,
 }
 
 /// `POST …/tabs/{tab}/cells/read`.

@@ -8,6 +8,7 @@
 import type { CellOp } from './cellOp';
 import type { CellStyle } from './cellStyle';
 import type { SheetCell } from './sheetCell';
+import type { TabMerges } from './tabMerges';
 
 export interface ApplyOpsResponse {
   /** New workbook rev (the next `If-Match`). */
@@ -26,4 +27,6 @@ export interface ApplyOpsResponse {
   cols: number;
   /** More than 20,000 cells changed: re-open the tab instead of patching. */
   reload: boolean;
+  /** The full merge list of every tab whose merges changed; absent when none did. */
+  merges?: TabMerges[];
 }

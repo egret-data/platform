@@ -539,6 +539,7 @@ impl SheetModel {
                 rows: content.frozen.rows,
                 columns: content.frozen.columns,
             },
+            merges: Vec::new(),
         })
     }
 
