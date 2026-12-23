@@ -22,18 +22,10 @@ import {
   useSheetsGetSettings,
   useSheetsListSchedules,
 } from "@/api/generated/sheets/sheets";
-import type { RefreshState, SheetSchedule, SheetsSettingsResponse, SheetsSettingsUpdate } from "@/api/generated/model";
+import type { RefreshSchedulesMode, RefreshState, SheetSchedule } from "@/api/generated/model";
 import { errorText } from "@/lib/errorText";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { EXPORT_MAX_ROWS, IMPORT_MAX_MB, boundError, scheduleText } from "./SheetsSettingsText";
-
-/**
- * The S4 settings (spec §7.5). B1's generated `SheetsSettingsResponse`/`SheetsSettingsUpdate` do not carry them
- * yet (the server side lands with B11), so they are typed here; when `gen:api` adds them these intersections
- * collapse into the generated types and this block can go.
- */
-type RefreshSchedulesMode = "allow" | "block";
-type S4Settings = { import_max_mb?: number; export_max_rows?: number; refresh_schedules?: RefreshSchedulesMode };
 
 const STATE_LABEL: Record<RefreshState, { text: string; tone: StatusTone }> = {
   ok: { text: "Succeeded", tone: "success" },
@@ -52,8 +44,7 @@ function nextRunText(item: SheetSchedule): string | null {
 
 function LimitsSection({ ws }: { ws: string }) {
   const settings = useSheetsGetSettings(ws, { query: { retry: false } });
-  const server: (SheetsSettingsResponse & S4Settings) | undefined =
-    settings.data?.status === 200 ? settings.data.data : undefined;
+  const server = settings.data?.status === 200 ? settings.data.data : undefined;
   if (settings.isLoading) return <Skeleton className="h-40 w-full" />;
   if (settings.isError || !server) {
     return (
@@ -63,9 +54,9 @@ function LimitsSection({ ws }: { ws: string }) {
     );
   }
   const saved = {
-    importMb: String(server.import_max_mb ?? IMPORT_MAX_MB.max),
-    exportRows: String(server.export_max_rows ?? EXPORT_MAX_ROWS.max),
-    mode: server.refresh_schedules ?? "allow",
+    importMb: String(server.import_max_mb),
+    exportRows: String(server.export_max_rows),
+    mode: server.refresh_schedules,
   };
   // Keyed on the saved values: after a save the refetch remounts the form with the new baseline.
   return <LimitsForm key={JSON.stringify(saved)} ws={ws} saved={saved} />;
@@ -89,12 +80,11 @@ function LimitsForm({ ws, saved }: { ws: string; saved: { importMb: string; expo
     setSaving(true);
     setSaveError(null);
     try {
-      const body: SheetsSettingsUpdate & S4Settings = {
+      await sheetsPutSettings(ws, {
         import_max_mb: Number(importMb),
         export_max_rows: Number(exportRows),
         refresh_schedules: mode,
-      };
-      await sheetsPutSettings(ws, body);
+      });
       await qc.invalidateQueries({ queryKey: getSheetsGetSettingsQueryKey(ws) });
       toast.success("Limits saved");
     } catch (e) {
