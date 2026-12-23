@@ -327,7 +327,10 @@ test.describe("Sheets S3 visuals, mock API", () => {
         await page.getByText("Add y-axis…").click();
         await page.getByText("Sum of Amount", { exact: true }).click();
         await page.keyboard.press("Escape");
-        await page.waitForTimeout(1500);
+        // Wait for the run to finish (the pane shows a skeleton while it runs, or "Waiting for the workbook to save…" until the tab is saved).
+        await expect(page.getByTestId("chart-preview")).toHaveAttribute("data-running", "false", { timeout: 30_000 });
+        await expect(page.getByText("Waiting for the workbook to save…")).toHaveCount(0);
+        await page.waitForTimeout(1000);
         await page.screenshot({ path: `${SHOTS}/chart-pivot-${tag}.png` });
 
         // 5. Save to dashboard.
