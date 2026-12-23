@@ -1416,7 +1416,6 @@ export * from './vizDrillRequestCell';
 export * from './vizDrillResponse';
 export * from './vizRunRequest';
 export * from './vizRunResponse';
-export * from './vizRunResponseRowsItemItem';
 export * from './vizSource';
 export * from './vizWarning';
 export * from './vizWarningCode';

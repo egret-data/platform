@@ -6,13 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { VizColumn } from './vizColumn';
-import type { VizRunResponseRowsItemItem } from './vizRunResponseRowsItemItem';
 import type { VizWarning } from './vizWarning';
 
 export interface VizRunResponse {
   columns: VizColumn[];
   /** Row-major cells as Explore returns them; DECIMAL values arrive as strings. */
-  rows: VizRunResponseRowsItemItem[][];
+  rows: unknown[][];
   truncated: boolean;
   warnings: VizWarning[];
   /** Fields whose values are masked for the viewer. */

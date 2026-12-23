@@ -119811,9 +119811,7 @@
             "type": "array",
             "items": {
               "type": "array",
-              "items": {
-                "type": "object"
-              }
+              "items": {}
             },
             "description": "Row-major cells as Explore returns them; DECIMAL values arrive as strings."
           },
