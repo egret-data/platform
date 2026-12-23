@@ -110,6 +110,8 @@ struct Page {
     columns: bool,
     rows: Vec<Vec<Value>>,
     error: bool,
+    /// A `nextUri` to answer instead of the next page's.
+    next: Option<String>,
 }
 
 fn page(columns: bool, rows: std::ops::Range<i64>) -> Page {
@@ -118,7 +120,7 @@ fn page(columns: bool, rows: std::ops::Range<i64>) -> Page {
         rows: rows
             .map(|i| vec![json!(i), json!(format!("r{i}"))])
             .collect(),
-        error: false,
+        ..Page::default()
     }
 }
 
@@ -136,6 +138,8 @@ struct Seen {
 struct Coord {
     pages: Arc<Vec<Page>>,
     seen: Arc<Mutex<Seen>>,
+    /// How long a `DELETE` takes to answer (recorded on arrival).
+    delete_delay: Duration,
 }
 
 const QUERY_ID: &str = "20261223_000000_00000_strm0";
@@ -159,7 +163,9 @@ fn answer(c: &Coord, n: usize) -> Json<Value> {
     if !p.rows.is_empty() {
         body["data"] = json!(p.rows);
     }
-    if n + 1 < c.pages.len() {
+    if let Some(next) = &p.next {
+        body["nextUri"] = json!(next);
+    } else if n + 1 < c.pages.len() {
         // Absolute and on another host, as a coordinator behind a proxy answers: the
         // connector must follow only its path.
         body["nextUri"] = json!(format!(
@@ -178,9 +184,17 @@ fn user(h: &HeaderMap) -> String {
 }
 
 async fn coordinator(pages: Vec<Page>) -> (u16, Arc<Mutex<Seen>>, tokio::task::JoinHandle<()>) {
+    coordinator_with(pages, Duration::ZERO).await
+}
+
+async fn coordinator_with(
+    pages: Vec<Page>,
+    delete_delay: Duration,
+) -> (u16, Arc<Mutex<Seen>>, tokio::task::JoinHandle<()>) {
     let c = Coord {
         pages: Arc::new(pages),
         seen: Arc::default(),
+        delete_delay,
     };
     let app = Router::new()
         .route(
@@ -215,13 +229,31 @@ async fn coordinator(pages: Vec<Page>) -> (u16, Arc<Mutex<Seen>>, tokio::task::J
             )
             .delete(
                 |State(c): State<Coord>, Path(n): Path<usize>, h: HeaderMap| async move {
+                    {
+                        let mut s = c.seen.lock().unwrap();
+                        s.events.push(format!("DELETE {n}"));
+                        s.users.push(user(&h));
+                    }
+                    tokio::time::sleep(c.delete_delay).await;
+                    axum::http::StatusCode::NO_CONTENT
+                },
+            ),
+        )
+        .route(
+            "/v1/query/{id}",
+            axum::routing::delete(
+                |State(c): State<Coord>, Path(id): Path<String>, h: HeaderMap| async move {
                     let mut s = c.seen.lock().unwrap();
-                    s.events.push(format!("DELETE {n}"));
+                    s.events.push(format!("KILL {id}"));
                     s.users.push(user(&h));
                     axum::http::StatusCode::NO_CONTENT
                 },
             ),
         )
+        .fallback(|State(c): State<Coord>, uri: axum::http::Uri| async move {
+            c.seen.lock().unwrap().events.push(format!("OTHER {uri}"));
+            axum::http::StatusCode::NOT_FOUND
+        })
         .with_state(c.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
@@ -424,6 +456,8 @@ async fn max_rows_stops_at_the_cap_cancels_and_marks_truncated() {
     let f = fixture(port).await;
     let mut s = start(&f, "SELECT id, label FROM t", &[], 5).await;
     let (sizes, err) = drain(&mut s).await;
+    // The cancel runs on its own task.
+    assert!(wait_for(&seen, "DELETE 3").await);
     srv.abort();
     assert!(err.is_none(), "{err:?}");
     assert_eq!(sizes, [2, 2, 1]);
@@ -464,6 +498,99 @@ async fn dropping_the_stream_after_page_one_cancels_the_query() {
     drop(s);
     assert!(
         wait_for(&seen, "DELETE 1").await,
+        "{:?}",
+        seen.lock().unwrap().events
+    );
+    srv.abort();
+}
+
+/// An empty page that still has a `nextUri` (Trino answers these while the query runs)
+/// is followed, and never yielded as an empty batch.
+#[tokio::test]
+async fn an_empty_page_with_a_next_uri_is_followed_and_not_yielded() {
+    let pages = vec![page(true, 0..2), page(false, 0..0), page(false, 2..4)];
+    let (port, seen, srv) = coordinator(pages).await;
+    let f = fixture(port).await;
+    let mut s = start(&f, "SELECT id, label FROM t", &[], 1_000).await;
+    let (sizes, err) = drain(&mut s).await;
+    srv.abort();
+    assert!(err.is_none(), "{err:?}");
+    assert_eq!(sizes, [2, 2], "no empty batch");
+    assert_eq!(seen.lock().unwrap().events, ["POST", "GET 1", "GET 2"]);
+}
+
+/// QA S3-1 on B7: a `nextUri` that would move the authority (`@evil.host/x` appended
+/// to our base makes our host the userinfo) is neither followed nor DELETEd. The
+/// stream ends with an error, and the query is stopped through `/v1/query/{id}` on
+/// our own base.
+#[tokio::test]
+async fn a_next_uri_that_moves_the_authority_is_refused_and_the_query_killed() {
+    for bad in ["@evil.host/x", "//evil.host/x"] {
+        let mut pages = three_pages_of_two();
+        pages[1].next = Some(bad.into());
+        let (port, seen, srv) = coordinator(pages).await;
+        let f = fixture(port).await;
+        let mut s = start(&f, "SELECT id, label FROM t", &[], 1_000).await;
+        let (sizes, err) = drain(&mut s).await;
+        // The page that carries the bad nextUri fails as a whole.
+        assert_eq!(sizes, [2], "{bad}");
+        let err = err.unwrap_or_else(|| panic!("{bad}: the stream must fail"));
+        assert!(
+            !format!("{err} {err:?}").contains("evil"),
+            "redacted: {err:?}"
+        );
+        let kill = format!("KILL {QUERY_ID}");
+        assert!(
+            wait_for(&seen, &kill).await,
+            "{bad}: {:?}",
+            seen.lock().unwrap().events
+        );
+        srv.abort();
+        assert_eq!(
+            seen.lock().unwrap().events,
+            ["POST", "GET 1", kill.as_str()],
+            "{bad}: never followed"
+        );
+    }
+}
+
+/// The same refusal before the columns are known: `start` fails and the query is killed.
+#[tokio::test]
+async fn a_refused_next_uri_before_the_columns_fails_the_start() {
+    let mut pages = three_pages_of_two();
+    pages[0].columns = false;
+    pages[0].next = Some("@evil.host/x".into());
+    let (port, seen, srv) = coordinator(pages).await;
+    let f = fixture(port).await;
+    let p: &dyn QueryExecPort = &f.st;
+    let res = p
+        .execute_stream_as(f.ws, f.database_id, f.user, "SELECT 1", &[], limits(10))
+        .await;
+    assert!(res.is_err());
+    let kill = format!("KILL {QUERY_ID}");
+    assert!(
+        wait_for(&seen, &kill).await,
+        "{:?}",
+        seen.lock().unwrap().events
+    );
+    srv.abort();
+    assert_eq!(seen.lock().unwrap().events, ["POST", kill.as_str()]);
+}
+
+/// QA S4-2 on B7: the cap's `DELETE` runs on its own task. A slow coordinator does not
+/// hold the last batch back, and a consumer that stops waiting can't lose the cancel.
+#[tokio::test]
+async fn the_cap_delete_does_not_hold_the_last_batch_back() {
+    let (port, seen, srv) = coordinator_with(three_pages_of_two(), Duration::from_secs(3)).await;
+    let f = fixture(port).await;
+    let mut s = start(&f, "SELECT id, label FROM t", &[], 3).await;
+    let (sizes, err) = tokio::time::timeout(Duration::from_secs(1), drain(&mut s))
+        .await
+        .expect("the capped batch arrives before the DELETE answers");
+    assert!(err.is_none(), "{err:?}");
+    assert_eq!(sizes, [2, 1]);
+    assert!(
+        wait_for(&seen, "DELETE 2").await,
         "{:?}",
         seen.lock().unwrap().events
     );

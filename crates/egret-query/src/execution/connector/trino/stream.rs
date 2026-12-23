@@ -10,9 +10,11 @@
 //! # Cancel
 //!
 //! The query is cancelled with a `DELETE` on its current `nextUri` when the read stops
-//! early: awaited when the cap is reached, and spawned from [`Drop`] when the consumer
-//! drops the stream before its end (a cancelled export, a writer failure, an outer
-//! timeout). A stream read to its end sends nothing.
+//! early: when the cap is reached, and from [`Drop`] when the consumer drops the stream
+//! before its end (a cancelled export, a writer failure, an outer timeout). Both run on
+//! their own task. A stream read to its end sends nothing. A `nextUri` the connector
+//! refuses ([`TrinoConnector::rebase`]) is never followed nor DELETEd: the query is
+//! stopped through `/v1/query/{id}` on the connection's own base instead.
 
 use std::time::Duration;
 
@@ -70,6 +72,18 @@ struct Pager {
     page_timeout: Duration,
     truncated: Truncation,
     done: bool,
+    /// The engine query id, for a cancel that can't use the `nextUri`.
+    query_id: Option<String>,
+}
+
+/// Send a best-effort request on its own task, so a consumer that drops the stream
+/// meanwhile can't lose it.
+fn spawn_send(req: reqwest::RequestBuilder) {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(async move {
+            let _ = req.send().await;
+        });
+    }
 }
 
 impl Pager {
@@ -78,6 +92,18 @@ impl Pager {
             self.conn.auth(self.client.delete(uri)),
             QUERY_CONTROL_TIMEOUT,
         )
+    }
+
+    /// A refused `nextUri` is never followed nor DELETEd: stop the query through
+    /// `/v1/query/{id}` on our own base instead, on its own task.
+    fn cancel_by_id(&mut self) {
+        self.next = None;
+        if let Some(req) = self
+            .conn
+            .cancel_by_id(&self.client, self.query_id.as_deref())
+        {
+            spawn_send(req);
+        }
     }
 
     async fn next_batch(&mut self) -> Option<Result<Vec<Row>, EngineError>> {
@@ -110,7 +136,15 @@ impl Pager {
                     self.done = true;
                     return Some(Err(engine_error(err)));
                 }
-                self.next = resp.next_uri.take().map(|u| self.conn.rebase(&u));
+                self.next = match resp.next_uri.take().map(|u| self.conn.rebase(&u)) {
+                    None => None,
+                    Some(Ok(uri)) => Some(uri),
+                    Some(Err(e)) => {
+                        self.done = true;
+                        self.cancel_by_id();
+                        return Some(Err(e));
+                    }
+                };
                 resp.data.take().unwrap_or_default()
             } else {
                 std::mem::take(&mut self.buffered)
@@ -128,7 +162,9 @@ impl Pager {
                 self.truncated.mark();
                 self.done = true;
                 if let Some(uri) = self.next.take() {
-                    let _ = self.delete(&uri).send().await;
+                    // On its own task: a consumer that drops the stream while it is
+                    // in flight can't lose the cancel (QA S4-2 on B7).
+                    spawn_send(self.delete(&uri));
                 }
                 return (!data.is_empty()).then_some(Ok(data));
             }
@@ -145,12 +181,7 @@ impl Drop for Pager {
         };
         // Best effort, like the connector's other DELETEs: the consumer has stopped
         // waiting, so the cancel runs on its own task.
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            let req = self.delete(&uri);
-            rt.spawn(async move {
-                let _ = req.send().await;
-            });
-        }
+        spawn_send(self.delete(&uri));
     }
 }
 
@@ -204,6 +235,7 @@ impl TrinoConnector {
             page_timeout,
             truncated: Truncation::new(),
             done: false,
+            query_id: query_id.clone(),
         };
         let mut columns = Vec::new();
         // Until the columns are known: Trino may name them only on a later page.
@@ -213,7 +245,14 @@ impl TrinoConnector {
                 pager.next = None;
                 return Err(engine_error(err));
             }
-            pager.next = resp.next_uri.take().map(|u| pager.conn.rebase(&u));
+            pager.next = match resp.next_uri.take().map(|u| pager.conn.rebase(&u)) {
+                None => None,
+                Some(Ok(uri)) => Some(uri),
+                Some(Err(e)) => {
+                    pager.cancel_by_id();
+                    return Err(e);
+                }
+            };
             if let Some(data) = resp.data.take() {
                 pager.buffered.extend(data);
             }
