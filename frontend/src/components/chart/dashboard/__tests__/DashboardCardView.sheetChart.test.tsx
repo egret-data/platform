@@ -82,6 +82,17 @@ describe("sheet chart tile", () => {
     expect(container.textContent).not.toMatch(/\s\/\s|·/);
   });
 
+  it("O3 viewer: real params and NO name keys at all draw the chart, titled Chart from Sheets, with no link and no 403 text", async () => {
+    const { workbook_name: _w, tab_name: _t, ...bare } = info;
+    cardRun.mockResolvedValue(ok({ sheet_chart: bare }));
+    renderTile();
+    expect((await screen.findByTestId("chart")).dataset.viz).toBe("bar");
+    expect((renderer.mock.calls.at(-1)![0] as { params: unknown }).params).toEqual(info.params);
+    expect(screen.getByRole("heading", { name: "Chart from Sheets" })).toBeInTheDocument();
+    expect(screen.queryByText("Open in Sheets")).toBeNull();
+    expect(screen.queryByText(/403|Forbidden/)).toBeNull();
+  });
+
   it("titles the tile with the tab name and links the workbook name to Sheets", async () => {
     cardRun.mockResolvedValue(ok());
     renderTile();

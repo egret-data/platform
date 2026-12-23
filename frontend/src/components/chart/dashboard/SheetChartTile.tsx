@@ -51,8 +51,8 @@ export function SheetChartTile({ ws, dashboardId, card, refreshNonce, blocked, e
   const info: SheetChartInfo | null | undefined = q.data?.sheet_chart;
   const titleOverride = asString(card.options.title);
   // A viewer who cannot read the workbook gets no names (null or absent): a neutral title, no link (it would 403).
-  const workbookName = (info?.workbook_name as string | null | undefined) ?? "";
-  const tabName = (info?.tab_name as string | null | undefined) ?? "";
+  const workbookName = info?.workbook_name ?? "";
+  const tabName = info?.tab_name ?? "";
   const canOpen = workbookName !== "";
   const title = titleOverride || tabName || (info ? SHEET_CHART_NEUTRAL_TITLE : "");
   const sheetHref = canOpen && workbookId !== "" ? `/explore/${ws}/sheets/${workbookId}` : undefined;
