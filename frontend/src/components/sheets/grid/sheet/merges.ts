@@ -1,5 +1,10 @@
 import type { CellRange } from "./types";
 
+export interface Pos {
+  row: number;
+  col: number;
+}
+
 const BLOCK = 64;
 /** A merge taller than this many blocks is kept apart, so one tall merge does not fill the index. */
 const MAX_BLOCKS = 64;
@@ -32,5 +37,48 @@ export class MergeIndex {
     if (this.list.length === 0) return undefined;
     const hit = (m: CellRange) => row >= m.r0 && row <= m.r1 && col >= m.c0 && col <= m.c1;
     return this.blocks.get(Math.floor(row / BLOCK))?.find(hit) ?? this.tall.find(hit);
+  }
+}
+
+/** The cell that stands for the given one: a merge's top-left for any cell of it, else the cell itself. */
+export function ownerOf(index: MergeIndex, row: number, col: number): Pos {
+  const m = index.at(row, col);
+  return m === undefined ? { row, col } : { row: m.r0, col: m.c0 };
+}
+
+/** The range grown until it cuts no merge in two: a selection holds a merged area whole or not at all. */
+export function expandSelection(index: MergeIndex, range: CellRange): CellRange {
+  if (index.list.length === 0) return range;
+  let { r0, c0, r1, c1 } = range;
+  for (let grown = true; grown; ) {
+    grown = false;
+    for (const m of index.list) {
+      if (m.r1 < r0 || m.r0 > r1 || m.c1 < c0 || m.c0 > c1) continue;
+      if (m.r0 < r0 || m.c0 < c0 || m.r1 > r1 || m.c1 > c1) {
+        r0 = Math.min(r0, m.r0);
+        c0 = Math.min(c0, m.c0);
+        r1 = Math.max(r1, m.r1);
+        c1 = Math.max(c1, m.c1);
+        grown = true;
+      }
+    }
+  }
+  return { r0, c0, r1, c1 };
+}
+
+/**
+ * One arrow-key step from the active cell. A merge is left from its far edge in the direction of travel, and a hidden
+ * cell is never landed on; an anchor is, when the row or column passes through it. At the sheet's edge the cell stays.
+ */
+export function step(index: MergeIndex, from: Pos, dRow: number, dCol: number, bounds: { rows: number; cols: number }): Pos {
+  const own = index.at(from.row, from.col);
+  let row = own === undefined ? from.row : dRow > 0 ? own.r1 : own.r0;
+  let col = own === undefined ? from.col : dCol > 0 ? own.c1 : own.c0;
+  for (;;) {
+    row += dRow;
+    col += dCol;
+    if (row < 0 || col < 0 || row >= bounds.rows || col >= bounds.cols) return from;
+    const m = index.at(row, col);
+    if (m === undefined || (m.r0 === row && m.c0 === col)) return { row, col };
   }
 }

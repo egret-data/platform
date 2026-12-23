@@ -145,6 +145,11 @@ export class SheetCellSource implements CellSource {
     return this.mergeIndex.at(row, col);
   }
 
+  /** The merge index itself, for selection and arrow-key steps. */
+  mergeLookup(): MergeIndex {
+    return this.mergeIndex;
+  }
+
   /** Every merged area of the tab, sorted by top-left cell. */
   merges(): readonly CellRange[] {
     return this.mergeIndex.list;

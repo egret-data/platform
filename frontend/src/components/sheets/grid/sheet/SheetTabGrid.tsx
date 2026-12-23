@@ -1,6 +1,7 @@
 import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type GridCell, type GridColumn, type GridSelection, type Item, type Rectangle } from "@glide-grid";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
+import { expandSelection, ownerOf, step, type MergeIndex } from "./merges";
 import { useSheetClipboard } from "../clipboard/useSheetClipboard";
 import { FormulaEditor, type CommitMove } from "../../formula/FormulaEditor";
 import type { EditorRef } from "../../formula/refColors";
@@ -65,6 +66,19 @@ interface Editing {
 
 type MenuState = { axis: "row" | "col"; from: number; to: number; x: number; y: number } | null;
 
+const ARROWS: Record<string, readonly [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+
+function normaliseSelection(index: MergeIndex, sel: GridSelection): GridSelection {
+  const cur = sel.current;
+  if (cur === undefined || index.list.length === 0) return sel;
+  const { x, y, width, height } = cur.range;
+  const grown = expandSelection(index, { r0: y, c0: x, r1: y + height - 1, c1: x + width - 1 });
+  const owner = ownerOf(index, cur.cell[1], cur.cell[0]);
+  const same = grown.c0 === x && grown.r0 === y && grown.c1 === x + width - 1 && grown.r1 === y + height - 1 && owner.col === cur.cell[0] && owner.row === cur.cell[1];
+  if (same) return sel;
+  return { ...sel, current: { ...cur, cell: [owner.col, owner.row], range: { x: grown.c0, y: grown.r0, width: grown.c1 - grown.c0 + 1, height: grown.r1 - grown.r0 + 1 } } };
+}
+
 function rangeOf(selection: GridSelection, fallback: { row: number; col: number }): CellRange {
   const cur = selection.current;
   if (cur === undefined) return { r0: fallback.row, c0: fallback.col, r1: fallback.row, c1: fallback.col };
@@ -78,11 +92,15 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [, tick] = useState(0);
-  const [selection, setSel] = useState<GridSelection>(() => ({
-    columns: CompactSelection.empty(),
-    rows: CompactSelection.empty(),
-    current: initialCell === undefined ? undefined : { cell: [initialCell.col, initialCell.row], range: { x: initialCell.col, y: initialCell.row, width: 1, height: 1 }, rangeStack: [] },
-  }));
+  // A selection holds a merged area whole, and its active cell is the merge's top-left.
+  const [selection, setSelRaw] = useState<GridSelection>(() =>
+    normaliseSelection(source.mergeLookup(), {
+      columns: CompactSelection.empty(),
+      rows: CompactSelection.empty(),
+      current: initialCell === undefined ? undefined : { cell: [initialCell.col, initialCell.row], range: { x: initialCell.col, y: initialCell.row, width: 1, height: 1 }, rangeStack: [] },
+    }),
+  );
+  const setSel = useCallback((next: GridSelection) => setSelRaw(normaliseSelection(source.mergeLookup(), next)), [source]);
   const [editing, setEditing] = useState<Editing | null>(initialEdit ?? null);
   const [refs, setRefs] = useState<EditorRef[]>([]);
   const [menu, setMenu] = useState<MenuState>(null);
@@ -257,6 +275,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   }, [selection, activeCell]);
   const range = rangeOf(selection, activeCell);
   const { r0, c0, r1, c1 } = range;
+  // One whole merge reads as its top-left cell, like a single cell.
+  const onlyMerge = source.mergeAt(r0, c0);
+  const shownAddress = onlyMerge !== undefined && onlyMerge.r0 === r0 && onlyMerge.c0 === c0 && onlyMerge.r1 === r1 && onlyMerge.c1 === c1 ? formatAddress(r0, c0) : formatAddress(r0, c0, r1, c1);
   useEffect(() => {
     onRange?.({ r0, c0, r1, c1 });
   }, [onRange, r0, c0, r1, c1]);
@@ -271,7 +292,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   useEffect(() => () => onStats?.(null), [onStats]);
   // A screen reader hears where the cursor went ("B5, 1200"), once the cursor has rested 150 ms. Not role="status": the
   // cell-error note owns that role on this screen.
-  const spoken = `${formatAddress(r0, c0, r1, c1)}, ${source.display(activeRow, activeCol)}`;
+  const spoken = `${shownAddress}, ${source.display(activeRow, activeCol)}`;
   const [announced, setAnnounced] = useState("");
   useEffect(() => {
     const timer = window.setTimeout(() => setAnnounced(spoken), 150);
@@ -311,7 +332,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   useEffect(() => () => onApi?.(null), [onApi]);
   const selectRange = useCallback((r: CellRange) => {
     setSel({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [r.c0, r.r0], range: { x: r.c0, y: r.r0, width: r.c1 - r.c0 + 1, height: r.r1 - r.r0 + 1 }, rangeStack: [] } });
-  }, []);
+  }, [setSel]);
   // The name box: a cell or range on this tab selects it and scrolls to its top-left; another tab is the workbook's call.
   const jumpTo = useCallback(
     (j: Jump) => {
@@ -349,7 +370,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const moveTo = useCallback((row: number, col: number) => {
     gridRef.current?.scrollTo(col, row);
     setSel({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } });
-  }, []);
+  }, [setSel]);
 
   const commit = useCallback(
     (value: string, move: CommitMove) => {
@@ -367,8 +388,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     [applyIntent, editing, moveTo],
   );
 
-  const startEditing = useCallback((row: number, col: number, value: string, kind: "enter" | "edit") => {
+  const startEditing = useCallback((hitRow: number, hitCol: number, value: string, kind: "enter" | "edit") => {
     if (!canWrite) return;
+    const { row, col } = ownerOf(source.mergeLookup(), hitRow, hitCol);
     // The editor mounts with this very keystroke (it takes focus in its mount effect), so keys typed right after the first
     // are not lost to the canvas. Its place is the cell's box when the grid can say it now, else it is measured next frame.
     const bounds = gridRef.current?.getBounds(col, row);
@@ -376,7 +398,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     const known = bounds !== undefined && frame !== undefined && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && bounds.width > 0;
     setAnchorBounds(known ? { x: bounds.x - frame.left, y: bounds.y - frame.top, width: bounds.width, height: bounds.height } : null);
     setEditing({ row, col, value, mode: kind });
-  }, [canWrite]);
+  }, [canWrite, source]);
 
   const onKeyDown = useCallback(
     (event: { key: string; code?: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; cancel: () => void; preventDefault: () => void }) => {
@@ -395,6 +417,13 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       if (mod && (event.key.toLowerCase() === "y" || (event.shiftKey && event.key.toLowerCase() === "z"))) {
         event.cancel();
         void ops.redo();
+        return;
+      }
+      const arrow = ARROWS[event.key];
+      if (arrow !== undefined && !mod && !event.shiftKey && !event.altKey && source.merges().length > 0) {
+        event.cancel();
+        const to = step(source.mergeLookup(), activeCell, arrow[0], arrow[1], { rows: source.rowCount(), cols: source.colCount() });
+        moveTo(to.row, to.col);
         return;
       }
       if (canWrite) {
@@ -423,7 +452,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         startEditing(activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col), "edit");
       }
     },
-    [activeCell, applyIntent, canWrite, clip, editing, fill, ops, selection, send, source, startEditing],
+    [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, selection, send, source, startEditing],
   );
 
   const marqueeBox = clip.region(theme.accentLight ?? theme.accentColor);
@@ -451,7 +480,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         <WorkbookFormulaBar
           mode="cell"
           nameBox={{
-            address: formatAddress(r0, c0, r1, c1),
+            address: shownAddress,
             tabNames,
             limits: { rows: source.rowCount(), cols: source.colCount() },
             onJump: jumpTo,

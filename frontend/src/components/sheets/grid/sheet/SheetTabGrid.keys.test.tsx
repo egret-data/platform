@@ -67,10 +67,10 @@ afterEach(async () => {
   delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
 });
 
-async function mount(snap: SheetSnapshot = snapshot, opsOver: Partial<SheetOps> = {}, readCells?: ConstructorParameters<typeof SheetCellSource>[1]["readCells"], onRange?: (r: CellRange | null) => void) {
+async function mount(snap: SheetSnapshot = snapshot, opsOver: Partial<SheetOps> = {}, readCells?: ConstructorParameters<typeof SheetCellSource>[1]["readCells"], onRange?: (r: CellRange | null) => void, initialCell = { row: 4, col: 2 }) {
   const source = new SheetCellSource(snap, { tab: "Sheet 1", readCells });
   const ops = { ...fakeOps(), ...opsOver } as ReturnType<typeof fakeOps>;
-  const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onRange={onRange} onApi={api => (gridApi = api)} />);
+  const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={initialCell} onRange={onRange} onApi={api => (gridApi = api)} />);
   const canvas = await vi.waitFor(() => {
     const el = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
     expect(el).not.toBeNull();
@@ -305,5 +305,23 @@ describe("SheetTabGrid: the selected range is reported for Insert > Chart", () =
     expect(seen.at(-1)).toEqual({ r0: 4, c0: 2, r1: 4, c1: 2 });
     fireEvent.keyDown(canvas, { key: "ArrowDown", shiftKey: true });
     await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 4, c0: 2, r1: 5, c1: 2 }));
+  });
+});
+
+describe("SheetTabGrid: merged cells", () => {
+  const merged: SheetSnapshot = { ...snapshot, merges: [{ r0: 1, c0: 1, r1: 3, c1: 3 }] };
+
+  it("ArrowRight from A3 steps over B2:D4 to E3", async () => {
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(merged, {}, undefined, r => seen.push(r), { row: 2, col: 0 });
+    press(canvas, "ArrowRight");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 2, c0: 4, r1: 2, c1: 4 }));
+  });
+
+  it("shows the merge's top-left in the name box when a hidden cell is active", async () => {
+    const seen: (CellRange | null)[] = [];
+    await mount(merged, {}, undefined, r => seen.push(r), { row: 2, col: 2 });
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 1, r1: 3, c1: 3 }));
+    expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("B2");
   });
 });
