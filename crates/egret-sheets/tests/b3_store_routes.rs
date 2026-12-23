@@ -1621,8 +1621,8 @@ async fn a_deleted_or_unnamed_creator_is_a_null_name_never_an_email_or_id() {
     }
 }
 
-/// S3 B1: the drill and dashboards routes are frozen in the contract and answer `501
-/// not_implemented` to a signed-in reader until B6/B8 build them (B3 built `viz/run`).
+/// S3 B1: the dashboards route is frozen in the contract and answers `501
+/// not_implemented` to a signed-in reader until B8 builds it (B3 built `viz/run`, B6 `viz/drill`).
 #[tokio::test]
 async fn s3_stub_routes_answer_501_not_implemented() {
     let f = fixture().await;
@@ -1630,14 +1630,7 @@ async fn s3_stub_routes_answer_501_not_implemented() {
     assert_eq!(status, StatusCode::CREATED, "create: {created}");
     let id = created["id"].as_str().expect("id").to_string();
     let base = format!("/v1/ws/{}/sheets/{id}", f.slug);
-    for (method, uri, body) in [
-        (
-            "POST",
-            format!("{base}/tabs/t1/viz/drill"),
-            Some(json!({ "session": "s", "cell": { "region": null } })),
-        ),
-        ("GET", format!("{base}/dashboards"), None),
-    ] {
+    for (method, uri, body) in [("GET", format!("{base}/dashboards"), None)] {
         let (status, _, body) = send(&f.app, method, &uri, Some(&f.owner_tok), &[], body).await;
         assert_eq!(
             status,

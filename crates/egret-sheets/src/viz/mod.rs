@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::dto::{ColumnMeta, ColumnType, FilterSpec};
 
 pub mod cache;
+pub mod drill;
 pub mod fields;
 pub mod plan;
 pub mod run;
