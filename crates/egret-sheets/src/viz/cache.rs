@@ -4,7 +4,8 @@
 //! The viewer is part of every key, so one viewer's rows are never served to another. The key
 //! has no permission version: a changed engine grant shows within [`TTL`] at the latest, the
 //! same bound the S2 model cache keeps for lifted values. Egret's own source rights and the
-//! session are checked before every lookup, and the viewer's mask flags on every hit.
+//! session are checked before every lookup, and the viewer's mask flags (the source's and each
+//! lookup table's) on every hit.
 //!
 //! [`RunIndex`] lets a re-run reach its answer before the column probes (L1): it maps what the
 //! request alone decides to the [`VizKey`] the probed plan produced, plus the probe's column
@@ -155,10 +156,21 @@ impl VizCache {
 }
 
 /// What a re-run finds in [`RunIndex`]: the key of the answer the probed run stored, and the
-/// probe's column names and the viewer's mask flags on them at that time.
+/// probe's column names and the viewer's mask flags on them at that time, for the source and
+/// for each lookup table its calculated columns read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunEntry {
     pub key: VizKey,
+    pub columns: Vec<String>,
+    pub masked: Vec<Option<bool>>,
+    pub lookups: Vec<LookupFlags>,
+}
+
+/// One lookup table of a [`RunEntry`]: its tab name, the probe's column names and the viewer's
+/// mask flags on them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LookupFlags {
+    pub name: String,
     pub columns: Vec<String>,
     pub masked: Vec<Option<bool>>,
 }

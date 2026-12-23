@@ -1186,6 +1186,47 @@ async fn without_a_session_new_lookup_data_is_not_served_from_the_cache() {
     );
 }
 
+/// QA item 4: a lookup table's mask flags feed the calculated columns that read it (their
+/// `masked` flag, so `masked_fields`), like the data tab's own. They are re-read on every hit
+/// too: a lookup mask that stops applying is not answered from the cache as still masked.
+#[tokio::test]
+async fn a_changed_mask_on_a_lookup_table_is_not_served_from_the_cache() {
+    let f = fixture().await;
+    let catalog = mask_email_for_a_not_b(&f).await;
+    *f.engine.describe_cols.lock().unwrap() = vec![
+        col("amount", "decimal(12, 2)"),
+        col("name", "varchar"),
+        col("email", "varchar"),
+    ];
+    // Only the lookup is on the masked catalog; the data tab's own flags stay unknown.
+    let wb = lookup_workbook(
+        &f,
+        Some(f.source(f.database, &catalog)),
+        "=COUNTIF(Prices[email],\"x\")",
+    )
+    .await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["masked_fields"], json!(["c_tot"]), "{v}");
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["masked_fields"], json!(["c_tot"]), "warm: {v}");
+    // The connection stops being delegated: the viewer's lookup mask is no longer known.
+    sqlx::query("UPDATE query.databases SET delegated = false WHERE id = $1")
+        .bind(f.database)
+        .execute(&f.db.pool)
+        .await
+        .expect("undelegate");
+    let (s, v) = f.run_saved(wb, "t2", &f.a_tok, &sess).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["masked_fields"],
+        json!([]),
+        "a stale lookup mask was served: {v}"
+    );
+}
+
 // ── field errors ────────────────────────────────────────────────────────────
 
 #[tokio::test]
