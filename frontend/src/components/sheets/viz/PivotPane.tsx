@@ -228,10 +228,12 @@ export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWri
               </ZoneBox>
             ))}
             <ZoneBox zone="values" hint={cfg.metrics.length === 0 ? `Drop a field here (up to ${PIVOT_LIMITS.values}).` : undefined}>
-              {cfg.metrics.map((m) => {
+              {cfg.metrics.map((m, position) => {
                 const id = m.slice(m.indexOf(":") + 1);
                 return (
-                  <Chip key={m} canWrite={canWrite} removeLabel={`Remove ${metricLabel(m)} from Values`}
+                  // keyed by position, not by the metric: changing the aggregate renames the metric, and a new key
+                  // would remount the chip and close its menu after one arrow press (keyboard users stuck at one step)
+                  <Chip key={position} canWrite={canWrite} removeLabel={`Remove ${metricLabel(m)} from Values`}
                     onRemove={() => apply({ viz: removeFromZone(viz, "values", m) })}>
                     <ValueMenu metric={m} label={metricLabel(m)} field={m === COUNT_ROWS ? null : (fieldOf(id) ?? null)}
                       config={cfg} columns={dsColumns} metrics={dsMetrics} canWrite={canWrite}

@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronDown } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Label } from "@/components/ui/label";
@@ -33,8 +33,32 @@ export function ValueMenu({ metric, label, field, config, columns, metrics, canW
   onShowAs: (mode: ShowValuesAs) => void;
 }) {
   const current = metric.slice(0, metric.indexOf(":")) as VizAggregate;
+  // The aggregate the arrow keys have reached but not applied yet: each applied step re-runs the pivot (one of the
+  // viewer's runs), so the arrows only move the choice and Enter/Space applies it, as a listbox would. A click applies
+  // at once. Closing the menu (Escape) drops it.
+  const [pending, setPending] = useState<VizAggregate | null>(null);
+  const arrowing = useRef(false);
+  const chosen = pending ?? current;
+  const onRadioKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key.startsWith("Arrow")) {
+      arrowing.current = true;
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (pending !== null && pending !== current) onAggregate(pending);
+      setPending(null);
+    }
+  };
+  const onRadioChange = (agg: VizAggregate) => {
+    if (arrowing.current) {
+      arrowing.current = false;
+      setPending(agg);
+      return;
+    }
+    setPending(null);
+    if (agg !== current) onAggregate(agg);
+  };
   return (
-    <Popover>
+    <Popover onOpenChange={() => { setPending(null); arrowing.current = false; }}>
       <PopoverTrigger asChild>
         <button type="button" aria-label={`Options for ${label}`}
           className="flex min-w-0 flex-1 items-center gap-1 truncate rounded px-1 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -48,8 +72,8 @@ export function ValueMenu({ metric, label, field, config, columns, metrics, canW
             <legend className="mb-1 text-xs font-medium text-muted-foreground">Summarize by</legend>
             {ALLOWED_AGGREGATES[field.type].map((agg) => (
               <div key={agg} className="flex items-center gap-2">
-                <input type="radio" id={`agg-${metric}-${agg}`} name={`agg-${metric}`} checked={current === agg}
-                  onChange={() => onAggregate(agg)} />
+                <input type="radio" id={`agg-${metric}-${agg}`} name={`agg-${metric}`} checked={chosen === agg}
+                  onKeyDown={onRadioKeyDown} onChange={() => onRadioChange(agg)} />
                 <Label htmlFor={`agg-${metric}-${agg}`} className="text-sm font-normal">{AGG_LABEL[agg]}</Label>
               </div>
             ))}
