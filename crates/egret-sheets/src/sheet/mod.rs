@@ -50,6 +50,8 @@ pub struct SheetService {
     pub cache: Arc<cache::ModelCache>,
     pub gate: Arc<gate::EvalGate>,
     pub limits: SheetLimits,
+    /// Pivot and chart runs: result cache, per-viewer run limit, engine timeout (S3).
+    pub viz: crate::viz::run::VizService,
 }
 
 impl SheetService {
@@ -59,6 +61,7 @@ impl SheetService {
             cache: Arc::new(cache::ModelCache::new(bytes)),
             gate: Arc::default(),
             limits: SheetLimits::default(),
+            viz: Default::default(),
         }
     }
 }

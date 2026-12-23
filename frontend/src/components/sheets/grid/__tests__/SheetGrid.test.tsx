@@ -1,11 +1,11 @@
 import { CompactSelection } from "@glide-grid";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ViewColumn } from "../../doc/docOps";
 import { rowGutterOptions, ROW_GUTTER_WIDTH } from "../RowGutter";
 import { createRef } from "react";
-import { SheetGrid, type SheetGridHandle } from "../SheetGrid";
+import { SheetGrid, useGridRows, type SheetGridHandle } from "../SheetGrid";
 import { ServerWindowSource } from "../source/ServerWindowSource";
 import { sheetTheme } from "../theme/sheetTheme";
 import { COLUMNS, FakeSheetsServer, TAB, WORKBOOK, WS } from "./fakeSheetsServer";
@@ -92,6 +92,34 @@ describe("SheetGrid with the real Glide grid", () => {
     await vi.waitFor(() => expect(peek).toHaveBeenCalled());
     // The accessibility tree Glide renders for assistive tech carries the painted text of the visible rows.
     await vi.waitFor(() => expect(document.querySelector("canvas")).not.toBeNull());
+  });
+
+  it("on the demo stack's first-screen windows (total: null) still reads rows, then takes the count from the count route", async () => {
+    const server = new FakeSheetsServer();
+    server.total = null;
+    server.trueTotal = 1000;
+    const { source } = mount(server);
+    await vi.waitFor(() => expect(server.windows.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(source.peek(0, 1)).toEqual(server.cellAt(0, 1)));
+    await vi.waitFor(() => expect(source.rowCount()).toBe(1000));
+    expect(server.counts).toHaveLength(1);
+  });
+
+  it("sizes the grid by the provisional row count while the count is pending, then by the total", async () => {
+    const server = new FakeSheetsServer();
+    server.total = null;
+    server.trueTotal = 1000;
+    let release: () => void = () => {};
+    server.countReplyDelay = () => new Promise<void>(resolve => { release = resolve; });
+    server.installFetch(vi.stubGlobal);
+    const source = new ServerWindowSource({ ws: WS, workbookId: WORKBOOK, tab: TAB });
+    const { result } = renderHook(() => useGridRows(source));
+    expect(result.current).toBeGreaterThan(0);
+    await act(async () => { await source.ensure(0, 500); });
+    expect(source.rowCount()).toBeNull();
+    expect(result.current).toBeGreaterThan(500);
+    await act(async () => { release(); });
+    await vi.waitFor(() => expect(result.current).toBe(1000));
   });
 
   it("gives the gutter the header surface in both modes", () => {
@@ -404,6 +432,7 @@ describe("SheetGrid: go to row and Ctrl+Arrow", () => {
   it("Ctrl+C before the row count is known says so instead of doing nothing", async () => {
     const server = new FakeSheetsServer();
     server.total = null;
+    server.countReplyDelay = () => new Promise(() => {});
     const onCopy = vi.fn();
     const handle = createRef<SheetGridHandle>();
     const utils = mount(server, { selection: at(0, 0), onSelectionChange: () => {}, onCopy, handleRef: handle });

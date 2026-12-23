@@ -31,6 +31,7 @@ pub mod resolved;
 pub mod routes;
 pub mod routes_cells;
 pub mod routes_formula;
+pub mod routes_viz;
 pub mod routes_workbook;
 pub mod seek;
 pub mod session;
@@ -40,10 +41,12 @@ pub mod source;
 pub mod store;
 pub mod summary;
 pub mod tab;
+pub mod viz;
 pub mod window;
 
 pub use dto::*;
 pub use routes::{sheets_app, SheetsApi, SheetsApiState, SheetsHttpError};
+pub use viz::port::SheetsChartPort;
 
 /// OpenAPI fragment for `/api/v1/ws/{ws}/sheets…`.
 pub fn openapi() -> utoipa::openapi::OpenApi {

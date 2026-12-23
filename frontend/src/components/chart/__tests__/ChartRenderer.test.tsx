@@ -261,6 +261,28 @@ describe("ChartRenderer", () => {
     expect(valueEl!.textContent).toBe("60");
   });
 
+  it("renders a saved pivot's pivot.showValuesAs as percents of the grand total", () => {
+    render(
+      <ChartRenderer
+        vizType="pivot_table"
+        params={{
+          version: 2,
+          spec: { metrics: ["revenue"], dimensions: ["region"], columns: [], filters: [], orderby: [], row_limit: 1000, rollup_groups: [["region"]] },
+          settings: { "pivot.rows": ["region"], "pivot.cols": [], "pivot.metrics": ["revenue"], "pivot.showValuesAs": { revenue: "pct_total" } },
+        }}
+        columns={[
+          { name: "region", type: "varchar" },
+          { name: "revenue", type: "double" },
+          { name: "__grp_0", type: "bigint" },
+        ]}
+        rows={[["EU", 1000, 0], ["US", 3000, 0], [null, 4000, 1]]}
+      />,
+    );
+    expect(screen.getByText("25.0%")).toBeInTheDocument();
+    expect(screen.getByText("75.0%")).toBeInTheDocument();
+    expect(screen.getByText("100.0%")).toBeInTheDocument();
+  });
+
   it("renders pivot_table without throwing and shows dimension header", () => {
     render(
       <ChartRenderer

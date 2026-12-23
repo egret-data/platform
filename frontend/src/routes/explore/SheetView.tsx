@@ -1,14 +1,15 @@
 import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Clock3, Columns3, History as HistoryIcon, Redo2, Sheet, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, Clock3, Columns3, History as HistoryIcon, Redo2, RefreshCw, Sheet, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { EdgeDir, OpenTabResponse, SheetColumnMeta, SortSpec, Workbook } from "@/api/generated/model";
+import type { CellRange, EdgeDir, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
+import { InsertMenu } from "@/components/sheets/chrome/InsertMenu";
 import { selectionFromGrid } from "@/components/sheets/chrome/selection";
 import { isUnsupportedEngine, StatusBar } from "@/components/sheets/chrome/StatusBar";
 import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
@@ -20,6 +21,11 @@ import { useFormulaTools } from "@/components/sheets/calc/formulaTools";
 import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
+import { ChartPane } from "@/components/sheets/viz/ChartPane";
+import { refreshSources, seedSource } from "@/components/sheets/viz/linking";
+import { DashboardWarnings } from "@/components/sheets/viz/DashboardWarnings";
+import { PivotTabPane } from "@/components/sheets/viz/PivotTabPane";
+import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs";
 import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
 import { ContentReadError, latestContent } from "@/components/sheets/doc/duplicateSheetTab";
 import { TabStrip } from "@/components/sheets/TabStrip";
@@ -39,7 +45,10 @@ import {
   newTabKey,
   patchTab,
   removeFilter,
-  removeTab,
+  removeTabWithDependents,
+  dataTabsOf,
+  dependentsOf,
+  addDrillTab,
   setColumnProp,
   setFrozen,
   setSort,
@@ -212,16 +221,20 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   }, []);
   // One Reload for both banners: with a sheet tab open, its ops re-read the workbook through the editor and re-open the session,
   // so the workbook banner and the tab's own banner clear together; with none open, the editor reloads alone.
-  const reloadAll = useCallback(() => {
-    const ops = sheetOps.current;
-    if (ops === null) void editor.reload();
-    else ops.reload();
-  }, [editor]);
-  const [tabNotice, setTabNotice] = useState<string | null>(null);
   const valueRef = useRef(value);
   useEffect(() => {
     valueRef.current = value;
   });
+  const reloadAll = useCallback(() => {
+    const ops = sheetOps.current;
+    if (ops === null) void editor.reload();
+    else ops.reload();
+    // The open pivot or chart holds a session of the old data: open the data tab it reads again so it re-runs (spec §8).
+    // Only that tab: every open writes an audit row, so the workbook's other sources are left alone.
+    const doc = valueRef.current.doc;
+    void refreshSources(queryClient, ws, id, dataTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
+  }, [editor, queryClient, ws, id]);
+  const [tabNotice, setTabNotice] = useState<string | null>(null);
   const onDocStep = useCallback<NonNullable<UseSheetOpsOptions["onDocStep"]>>(
     (direction, step) => {
       const target = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
@@ -311,7 +324,13 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const savedTab = tabByKey(saved.doc, activeKey);
   // A sheet tab has no source to open a session on: SheetTabPane opens it and mounts its cell grid (spec §9).
   const sheetTab = tab !== undefined && tabKind(tab) === "sheet";
+  // A pivot or chart tab draws a viz/run result; it has no rows of its own to open (spec §5, §6).
+  const vizTab = tab !== undefined && (tabKind(tab) === "pivot" || tabKind(tab) === "chart");
+  // `viz/run` and drill look the tab up in the saved document: a tab added a moment ago must be saved before it runs.
+  const vizPersisted = tab === undefined || (savedTab !== undefined && tabKind(savedTab) === tabKind(tab));
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
+  // The sheet tab's selected range feeds Insert > Chart (a range source); it clears when the tab closes.
+  const [sheetRange, setSheetRange] = useState<CellRange | null>(null);
   // The mixed stack first; the document's own history for what never went on it.
   const undoAny = () => (sheetOps.current?.canUndo === true ? void sheetOps.current.undo() : editor.undo());
   const redoAny = () => (sheetOps.current?.canRedo === true ? void sheetOps.current.redo() : editor.redo());
@@ -351,12 +370,15 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   );
   const [open, setOpen] = useState<OpenState>({ source, meta: null, asOf: null, error: null });
   useEffect(() => {
-    if (sheetTab) return;
+    if (sheetTab || vizTab) return;
     let live = true;
     source
       .open()
       .then((opened: OpenTabResponse) => {
-        if (live) setOpen({ source, meta: opened.columns, asOf: opened.data_as_of, error: null });
+        if (!live) return;
+        setOpen({ source, meta: opened.columns, asOf: opened.data_as_of, error: null });
+        // The pivots and charts on this data tab read through the session its grid just opened (spec S3-7).
+        seedSource(queryClient, ws, id, activeKey, opened);
       })
       .catch((error: unknown) => {
         if (live) setOpen({ source, meta: null, asOf: null, error });
@@ -364,7 +386,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     return () => {
       live = false;
     };
-  }, [source, sheetTab]);
+  }, [source, sheetTab, vizTab, queryClient, ws, id, activeKey]);
   const loadError = failedLoad?.source === source ? failedLoad.error : null;
   const setLoadError = useCallback((error: unknown) => setFailedLoad({ source, error }), [source]);
   const current = open.source === source ? open : null;
@@ -417,8 +439,15 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
   // The row count follows the window replies; the status bar and Go to row read it.
   const rowCount = useSyncExternalStore(
-    useCallback(notify => source.subscribe(() => notify()), [source]),
+    useCallback(notify => {
+      const stops = [source.subscribe(() => notify()), source.subscribeTotal(notify)];
+      return () => stops.forEach(stop => stop());
+    }, [source]),
     () => source.rowCount(),
+  );
+  const countUnavailable = useSyncExternalStore(
+    useCallback(notify => source.subscribeTotal(notify), [source]),
+    () => source.countState() === "unavailable",
   );
   // Selection, jumps and edge errors belong to the session they were made in, like a load error.
   const [picked, setPicked] = useState<{ source: ServerWindowSource; selection: GridSelection } | null>(null);
@@ -590,6 +619,17 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     [actions],
   );
 
+  // Deleting a tab deletes the pivots and charts that read it in the same change, so one Undo brings them all back (spec §9).
+  const deleteTabWithDependents = (key: string) => {
+    const before = valueRef.current.doc;
+    if (removeTabWithDependents(before, key) === before) {
+      setTabNotice("A workbook needs at least one tab. Add another tab before deleting this one.");
+      return;
+    }
+    setTabNotice(null);
+    edit(c => ({ ...c, doc: removeTabWithDependents(c.doc, key) }));
+  };
+
   const status = editor.status;
   const writable = canWrite && status !== "readonly";
   const maxTabs = useSheetsMaxTabs(ws);
@@ -660,6 +700,14 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           <Button type="button" variant="ghost" size="sm" aria-label="Redo" disabled={!editor.canRedo && !sheetUndo.canRedo} onClick={redoAny}>
             <Redo2 aria-hidden className="h-4 w-4" />
           </Button>
+          {tab !== undefined && !sheetTab && !vizTab && (
+            // Refresh of the data tab: its grid opens a new session, and that open is handed to the pivots and charts reading
+            // this tab (seedSource), so they re-run on it; no other tab is opened. Not refreshSource here: it would open the
+            // tab a second time (a second audit row) and leave the grid and its pivots on different sessions (spec S3-7).
+            <Button type="button" variant="outline" size="sm" aria-label="Refresh data" disabled={current === null} onClick={retry}>
+              <RefreshCw aria-hidden className="mr-1 h-4 w-4" /> Refresh
+            </Button>
+          )}
           <div className="relative">
             <Button
               type="button"
@@ -678,6 +726,15 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               </div>
             )}
           </div>
+          <InsertMenu
+            tabs={value.doc.tabs ?? []}
+            activeKey={activeKey}
+            range={sheetTab ? sheetRange : null}
+            writable={writable}
+            maxTabs={maxTabs}
+            onInsertPivot={key => edit(c => ({ ...c, doc: insertPivotTab(c.doc, key) }))}
+            onInsertChart={viz => edit(c => ({ ...c, doc: insertChartTab(c.doc, viz) }))}
+          />
           <Button type="button" variant="outline" size="sm" aria-label="Version history" aria-pressed={historyOpen} onClick={() => setHistoryOpen(o => !o)}>
             <HistoryIcon aria-hidden className="mr-1 h-4 w-4" /> History
           </Button>
@@ -707,7 +764,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         writable={writable}
         onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
         onRename={(key, name) => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }))}
-        onDelete={key => edit(c => ({ ...c, doc: removeTab(c.doc, key) }))}
+        onDelete={deleteTabWithDependents}
+        dependents={key => dependentsOf(value.doc, key).map(t => t.name)}
+        deleteExtra={key => <DashboardWarnings workbookId={id} going={[tabByKey(value.doc, key), ...dependentsOf(value.doc, key)].filter((t): t is SheetTab => t !== undefined)} />}
         onDuplicate={key => void duplicate(key)}
         onMove={(key, toIndex) => edit(c => ({ ...c, doc: moveTab(c.doc, key, toIndex) }))}
         onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
@@ -727,7 +786,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         }
       />
 
-      {tab !== undefined && !sheetTab && (
+      {tab !== undefined && !sheetTab && !vizTab && (
         <div className="mt-2">
           <BrokenFormulas columns={columns} onFix={focusFormula} canWrite={writable} rejected={rejected} />
           <FormulaBar
@@ -743,7 +802,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         </div>
       )}
 
-      <div className="mt-2">
+      <div className={cn("mt-2", vizTab && "hidden")}>
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
@@ -754,7 +813,29 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       )}
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area" onKeyDownCapture={onGridAreaKeyDown}>
         <div ref={gridArea} className="flex min-w-0 flex-1 flex-col">
-          {sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
+          {vizTab && tab.kind === "chart" ? (
+            <ChartPane
+              workbookId={id}
+              tab={tab}
+              tabs={value.doc.tabs ?? []}
+              writable={writable}
+              onChange={viz => edit(c => ({ ...c, doc: patchTab(c.doc, tab.key, t => ({ ...t, viz })) }))}
+              persisted={vizPersisted}
+              savedRev={editor.version}
+            />
+          ) : vizTab ? (
+            <PivotTabPane
+              workbookId={id}
+              tab={tab}
+              tabs={value.doc.tabs ?? []}
+              writable={writable}
+              onChange={viz => edit(c => ({ ...c, doc: patchTab(c.doc, tab.key, t => ({ ...t, viz })) }))}
+              maxTabs={maxTabs}
+              persisted={vizPersisted}
+              savedRev={editor.version}
+              onDrilled={drilled => edit(c => ({ ...c, doc: addDrillTab(c.doc, drilled) }))}
+            />
+          ) : sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
             // The server opens a tab from the saved document: a sheet tab added a moment ago waits for its first save.
             <Skeleton className="h-full w-full" data-name="sheet-tab-saving" />
           ) : sheetTab ? (
@@ -774,6 +855,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               exclusive={editor.exclusive}
               onDocStep={onDocStep}
               onOps={onOps}
+              onRange={setSheetRange}
             />
           ) : forbidden !== null ? (
             <div className="p-4">
@@ -857,7 +939,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                   onCopy={onCopy}
                 />
               </div>
-              <StatusBar selection={sheetSelection} rowCount={rowCount} summarize={summarize} onGoToRow={() => setGoToOpen(true)} />
+              <StatusBar selection={sheetSelection} rowCount={rowCount} countUnavailable={countUnavailable} summarize={summarize} onGoToRow={() => setGoToOpen(true)} />
               <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
             </>
           )}

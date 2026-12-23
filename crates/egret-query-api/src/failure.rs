@@ -79,6 +79,18 @@ pub enum ExecFailureKind {
     /// execution it means the caller's own published budget was exceeded, which
     /// is a different sentence to a different person.
     Timeout,
+    /// The engine refused the statement for a resource limit: Trino's
+    /// `INSUFFICIENT_RESOURCES` codes for memory, CPU, scanned bytes and
+    /// execution time (`EXCEEDED_LOCAL_MEMORY_LIMIT` and the rest; the list is
+    /// `egret_query`'s `TRINO_RESOURCE_LIMITS`).
+    ///
+    /// **Only [`crate::QueryExecPort::execute_viz_as`] reports it.** The other
+    /// verbs keep answering the same refusal as `InvalidInput` with the engine's
+    /// words, which SQL Lab, the Data API preview and workflow authors read and
+    /// act on. A Sheets pivot answers a fixed sentence instead (`422
+    /// viz_too_heavy`): its viewer did not write the SQL, and the words name
+    /// operators and sizes they cannot act on.
+    ResourceExhausted,
 }
 
 /// A typed cause, carried inside `egret_core::Error::Internal`'s `anyhow::Error`.
@@ -136,6 +148,9 @@ impl fmt::Display for ExecFailure {
         match self.kind {
             ExecFailureKind::EngineUnavailable => write!(f, "engine unavailable: {}", self.detail),
             ExecFailureKind::Timeout => write!(f, "query timed out: {}", self.detail),
+            ExecFailureKind::ResourceExhausted => {
+                write!(f, "engine resource limit: {}", self.detail)
+            }
         }
     }
 }
@@ -150,7 +165,11 @@ mod tests {
     /// what a consumer recovers.
     #[test]
     fn a_kind_survives_the_trip_through_an_internal_error() {
-        for kind in [ExecFailureKind::EngineUnavailable, ExecFailureKind::Timeout] {
+        for kind in [
+            ExecFailureKind::EngineUnavailable,
+            ExecFailureKind::Timeout,
+            ExecFailureKind::ResourceExhausted,
+        ] {
             let e = ExecFailure::new(kind, "trino.internal:8443: connection refused").into_error();
             assert!(
                 matches!(e, egret_core::Error::Internal(_)),

@@ -531,6 +531,7 @@ mod tests {
             }),
             calculated: Vec::new(),
             content: None,
+            viz: None,
             columns: vec![TabColumn {
                 id: "a".into(),
                 label: Some("Amount".into()),

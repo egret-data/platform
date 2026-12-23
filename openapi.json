@@ -23200,6 +23200,107 @@
         ]
       }
     },
+    "/api/v1/ws/{ws}/sheets/{id}/dashboards": {
+      "get": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Dashboards that show this workbook's charts",
+        "description": "Only dashboards the caller may read. Used by the trash and tab-delete warnings.",
+        "operationId": "list_workbook_dashboards",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dashboards with this workbook's chart tabs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbookDashboards"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/v1/ws/{ws}/sheets/{id}/duplicate": {
       "post": {
         "tags": [
@@ -24198,6 +24299,16 @@
               }
             }
           },
+          "400": {
+            "description": "A pivot or chart tab whose source tab was deleted (`viz_source_missing`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -24510,6 +24621,330 @@
           },
           "503": {
             "description": "`sheets_not_enabled` (Sheets are off for this workspace); `window_build_too_large` (the engine cannot index this sort/filter); `window_build_unavailable` (the row index could not be built; retry)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/viz/drill": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Drill through a pivot cell",
+        "description": "Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.",
+        "operationId": "drill_viz",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "path",
+            "description": "Key of a pivot tab",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VizDrillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The drill-through data tab, not saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VizDrillResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook or its source (`source_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The session expired (`session_expired`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/viz/run": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Run a pivot or chart tab",
+        "description": "Runs the tab's saved `viz`, or `draft` (an unsaved edit, validated the same way), on the engine as the viewer with the source tab's session pins. Nothing evaluated is stored.",
+        "operationId": "run_viz",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "path",
+            "description": "Key of a pivot or chart tab",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VizRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Result rows; warnings `too_many_rows`, `calc_errors`, `masked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VizRunResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`viz_field_missing` (with `fields`), `viz_aggregate_not_allowed`, `viz_source_missing`, `unsupported_engine` (not a Trino connection), `invalid_session` or `invalid_input`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook or its source (`source_forbidden`), or the session belongs to another user (`session_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The session expired (`session_expired`); open the tab again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The engine refused the run for a resource limit: memory, CPU, scanned bytes or time (`viz_too_heavy`); remove a count distinct or add a filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many pivots are calculating at once for this viewer (`too_many_runs`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The engine took more than 60 seconds (`viz_timeout`), or sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -30802,6 +31237,147 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dashboards/{id}/cards/sheet-chart": {
+      "post": {
+        "tags": [
+          "dashboards"
+        ],
+        "summary": "Add a workbook chart tab to a dashboard",
+        "description": "Appends a `sheet_chart` card below the last card (`size_x` 6, `size_y` 4). Needs `dashboard:manage` and manage on the dashboard, and `sheet:read` and read on the workbook; `tab_key` must name a chart tab. The card runs as each dashboard viewer.",
+        "operationId": "db_add_sheet_chart_card",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Dashboard id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SheetChartCardCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardCardDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tab is not a chart tab, or `dashboard_tab_id` is not a tab of this dashboard (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No manage access to the dashboard or no read access to the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such dashboard, workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The workbook is in the trash (`sheet_chart_gone`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This server has no workbook module (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dashboards/{id}/cards/{card_id}/data": {
       "post": {
         "tags": [
@@ -30861,7 +31437,7 @@
         },
         "responses": {
           "200": {
-            "description": "The card's chart SAVED query (with dashboard filters), executed: columns + rows",
+            "description": "The card's chart SAVED query (with dashboard filters), executed: columns + rows. A `sheet_chart` card runs its workbook chart tab as the viewer, ignores dashboard filters and carries `sheet_chart`",
             "content": {
               "application/json": {
                 "schema": {
@@ -30910,8 +31486,18 @@
               }
             }
           },
+          "410": {
+            "description": "A `sheet_chart` card whose workbook is in the trash or whose chart tab was deleted (`sheet_chart_gone`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`), or a `sheet_chart` card's chart needs more memory, CPU or time than the engine allows (`viz_too_heavy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -84556,6 +85142,17 @@
               }
             },
             "description": "Row-major cell values; each inner vec is one row aligned to `columns`."
+          },
+          "sheet_chart": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SheetChartInfo",
+                "description": "Set only for a dashboard card of type `sheet_chart` (R5 Sheets S3): what the tile\ndraws and where it comes from. Absent for every other chart."
+              }
+            ]
           }
         }
       },
@@ -108958,6 +109555,17 @@
                 "description": "The grid of a sheet tab; absent for data tabs."
               }
             ]
+          },
+          "viz_source": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VizSource",
+                "description": "What a pivot or chart tab reads from (S3); absent for data and sheet tabs, whose\n`session` and `columns` are their own. On a pivot/chart tab they are the source's."
+              }
+            ]
           }
         }
       },
@@ -110808,6 +111416,28 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "RangeSource": {
+        "type": "object",
+        "description": "A sheet-tab range a chart reads (≤ 10,000 cells).",
+        "required": [
+          "tab",
+          "range"
+        ],
+        "properties": {
+          "tab": {
+            "type": "string",
+            "description": "Key of a sheet tab."
+          },
+          "range": {
+            "$ref": "#/components/schemas/CellRange"
+          },
+          "headers": {
+            "type": "boolean",
+            "description": "The first row holds the headers. Defaults to `true`.",
+            "default": true
           }
         }
       },
@@ -114292,6 +114922,68 @@
           }
         }
       },
+      "SheetChartCardCreate": {
+        "type": "object",
+        "description": "Body of `POST /dashboards/{id}/cards/sheet-chart`: add a workbook chart tab as a card.",
+        "required": [
+          "workbook_id",
+          "tab_key"
+        ],
+        "properties": {
+          "workbook_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tab_key": {
+            "type": "string",
+            "description": "Key of a `chart` tab of the workbook."
+          },
+          "dashboard_tab_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Dashboard tab to put the card on; `null` for the first tab or a dashboard without tabs."
+          }
+        }
+      },
+      "SheetChartInfo": {
+        "type": "object",
+        "description": "The workbook chart tab behind a `sheet_chart` dashboard card (R5 Sheets S3 §6.6).",
+        "required": [
+          "workbook_id",
+          "viz_type",
+          "params"
+        ],
+        "properties": {
+          "workbook_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workbook_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent when the viewer cannot read the workbook (the tile still runs as theirs, O3)."
+          },
+          "tab_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent when the viewer cannot read the workbook."
+          },
+          "viz_type": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "description": "Explore `ChartParamsV2` of the chart tab."
+          }
+        }
+      },
       "SheetColumnMeta": {
         "type": "object",
         "description": "One column of an opened data tab (spec §6). Emitted as `SheetColumnMeta` because\n`ColumnMeta` is already the global name of `egret_core::ColumnMeta` (`{name, type}`).",
@@ -114367,7 +115059,8 @@
           "is_null",
           "not_null",
           "between",
-          "is_error"
+          "is_error",
+          "is_blank"
         ]
       },
       "SheetFrozen": {
@@ -114529,6 +115222,46 @@
             "items": {
               "$ref": "#/components/schemas/FilterSpec"
             }
+          },
+          "viz": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SheetViz",
+                "description": "What a pivot or chart tab shows (S3 spec §5); never on data or sheet tabs. Absent,\nnot `null`, when unset, so S1/S2 documents re-serialise byte-identical."
+              }
+            ]
+          }
+        }
+      },
+      "SheetViz": {
+        "type": "object",
+        "description": "The definition of a pivot or chart tab. Nothing evaluated is stored here.",
+        "required": [
+          "source",
+          "viz_type",
+          "params"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/VizSource"
+          },
+          "viz_type": {
+            "type": "string",
+            "description": "`pivot_table` on a pivot tab; one of `egret_sheets::viz::CHART_TYPES` on a chart tab."
+          },
+          "params": {
+            "type": "object",
+            "description": "Explore `ChartParamsV2` (`version: 2`, `spec`, `settings`); `spec.filters` is always `[]`."
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilterSpec"
+            },
+            "description": "The tab's own filters, sent to the engine as bound parameters."
           }
         }
       },
@@ -114542,6 +115275,7 @@
           "max_cells",
           "max_calc_columns",
           "max_sheet_rows",
+          "viz_max_rows",
           "paste_from_data"
         ],
         "properties": {
@@ -114579,6 +115313,12 @@
             "type": "integer",
             "format": "int32",
             "description": "Rows a sheet tab may use (1–100,000, default 100,000).",
+            "minimum": 0
+          },
+          "viz_max_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Result rows of one pivot or chart run (100–10,000, default 10,000); a larger result is\ncut and flagged `too_many_rows`.",
             "minimum": 0
           },
           "paste_from_data": {
@@ -114629,6 +115369,13 @@
             "description": "Rows per sheet tab (1–100,000). Omit to keep; `null` is refused.",
             "maximum": 100000,
             "minimum": 1
+          },
+          "viz_max_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Result rows of one pivot or chart run (100–10,000). Omit to keep; `null` is refused.",
+            "maximum": 10000,
+            "minimum": 100
           },
           "paste_from_data": {
             "$ref": "#/components/schemas/PasteFromDataMode",
@@ -116165,7 +116912,9 @@
         "type": "string",
         "enum": [
           "data",
-          "sheet"
+          "sheet",
+          "pivot",
+          "chart"
         ]
       },
       "TabSource": {
@@ -119003,6 +119752,206 @@
           }
         }
       },
+      "VizColumn": {
+        "type": "object",
+        "description": "One result column, as Explore's `ResultColumn`.",
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "Engine type name (`varchar`, `bigint`, `decimal(18,2)`, …)."
+          }
+        }
+      },
+      "VizDrillRequest": {
+        "type": "object",
+        "description": "`POST …/tabs/{tab}/viz/drill`: the row and column keys of the double-clicked cell (a\ntotal leaves out the rolled-up fields); `null` is the blank key.",
+        "required": [
+          "session",
+          "cell"
+        ],
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "cell": {
+            "type": "object"
+          }
+        }
+      },
+      "VizDrillResponse": {
+        "type": "object",
+        "description": "A new, unsaved data tab holding the rows behind a pivot cell.",
+        "required": [
+          "tab"
+        ],
+        "properties": {
+          "tab": {
+            "$ref": "#/components/schemas/SheetTab"
+          }
+        }
+      },
+      "VizRunRequest": {
+        "type": "object",
+        "description": "`POST …/tabs/{tab}/viz/run`: runs the saved `viz`, or `draft` (an unsaved edit).",
+        "required": [
+          "session"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "The session of the source tab, from `open`."
+          },
+          "draft": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SheetViz",
+                "description": "An unsaved edit, validated as a saved one; `null` runs the saved `viz`."
+              }
+            ]
+          }
+        }
+      },
+      "VizRunResponse": {
+        "type": "object",
+        "required": [
+          "columns",
+          "rows",
+          "truncated",
+          "warnings",
+          "masked_fields",
+          "data_as_of"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VizColumn"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {}
+            },
+            "description": "Row-major cells as Explore returns them; DECIMAL values arrive as strings."
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VizWarning"
+            }
+          },
+          "masked_fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields whose values are masked for the viewer."
+          },
+          "data_as_of": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "VizSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Key of a data tab.",
+            "required": [
+              "tab"
+            ],
+            "properties": {
+              "tab": {
+                "type": "string",
+                "description": "Key of a data tab."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Key of a pivot tab (charts only).",
+            "required": [
+              "pivot"
+            ],
+            "properties": {
+              "pivot": {
+                "type": "string",
+                "description": "Key of a pivot tab (charts only)."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A range of a sheet tab (charts only).",
+            "required": [
+              "range"
+            ],
+            "properties": {
+              "range": {
+                "$ref": "#/components/schemas/RangeSource",
+                "description": "A range of a sheet tab (charts only)."
+              }
+            }
+          }
+        ],
+        "description": "Where a pivot or chart reads from: exactly one of a data tab, a pivot tab or a sheet\nrange, as `{\"tab\":\"t1\"}`, `{\"pivot\":\"t3\"}` or `{\"range\":{…}}`."
+      },
+      "VizWarning": {
+        "type": "object",
+        "description": "A 200 warning shown as a banner. `field` and `count` are always sent, `null` when unset.",
+        "required": [
+          "code",
+          "message",
+          "field",
+          "count"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/VizWarningCode"
+          },
+          "message": {
+            "type": "string"
+          },
+          "field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "VizWarningCode": {
+        "type": "string",
+        "enum": [
+          "too_many_rows",
+          "calc_errors",
+          "masked"
+        ]
+      },
       "WarehouseConfigDto": {
         "type": "object",
         "required": [
@@ -121153,6 +122102,45 @@
           }
         }
       },
+      "WorkbookDashboard": {
+        "type": "object",
+        "required": [
+          "dashboard_id",
+          "name",
+          "tab_keys"
+        ],
+        "properties": {
+          "dashboard_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tab_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Keys of this workbook's chart tabs on the dashboard."
+          }
+        }
+      },
+      "WorkbookDashboards": {
+        "type": "object",
+        "description": "`GET /{id}/dashboards`: dashboards the caller may read that hold a chart of this workbook.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkbookDashboard"
+            }
+          }
+        }
+      },
       "WorkbookDoc": {
         "type": "object",
         "required": [
@@ -121818,7 +122806,7 @@
     },
     {
       "name": "sheets",
-      "description": "Egret Sheets: workbooks, data and sheet tabs, formulas, windows, summaries and version history"
+      "description": "Egret Sheets: workbooks, data and sheet tabs, formulas, windows, summaries and version history; pivot and chart tabs"
     },
     {
       "name": "dbt",

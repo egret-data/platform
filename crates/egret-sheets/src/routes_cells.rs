@@ -89,7 +89,7 @@ async fn load_grids(
 /// The run needs the workbook's permit and a global one ([`EvalGate`]); waiting for them counts
 /// against the same cap. The blocking thread keeps its permits, and its model keeps counting
 /// toward the cache's byte cap, until it really ends, even after the request answered 503.
-async fn with_model<T, F>(
+pub(crate) async fn with_model<T, F>(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
@@ -142,10 +142,10 @@ fn gate_error(e: GateError) -> ApiError<SheetsHttpError> {
 }
 
 /// A session's snapshot pins and its open time (the `NOW()` of its lifts).
-type SessionRead = (BTreeMap<String, i64>, Option<chrono::DateTime<chrono::Utc>>);
+pub(crate) type SessionRead = (BTreeMap<String, i64>, Option<chrono::DateTime<chrono::Utc>>);
 
 /// The session's pins and open time; empty pins and no time without a session.
-fn check_session(
+pub(crate) fn check_session(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
@@ -171,11 +171,15 @@ fn check_session(
 
 /// `open` of a sheet tab: a session (no pins: sheet tabs have no source) and the first
 /// [`SNAPSHOT_MAX_CELLS`] cells by row, computed for the viewer.
+///
+/// `opened` is the tab the caller opened, which the audit names: `tab` itself, or a range
+/// chart over it (S3 spec §6.2).
 pub(crate) async fn open_sheet(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
     tab: &SheetTab,
+    opened: &SheetTab,
     action: &str,
 ) -> SheetsResult<OpenTabResponse> {
     let now = chrono::Utc::now();
@@ -207,7 +211,7 @@ pub(crate) async fn open_sheet(
         action,
         wb.id,
         wb.version,
-        json!({ "tab": tab.key, "pinned": false }),
+        json!({ "tab": opened.key, "pinned": false }),
     );
     Ok(OpenTabResponse {
         kind: TabKind::Sheet,
@@ -216,6 +220,7 @@ pub(crate) async fn open_sheet(
         data_as_of: now,
         pinned: false,
         sheet: Some(sheet),
+        viz_source: None,
     })
 }
 

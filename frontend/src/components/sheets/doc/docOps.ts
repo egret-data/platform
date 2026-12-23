@@ -166,7 +166,7 @@ export function sortFilterKey(tab: SheetTab | undefined): string {
 
 // ---- Tabs: names, kinds, add / duplicate / move (spec §4.1, §5, §7.2) ----
 
-/** Spec §7.2: a tab is a data tab (reads a source) or a sheet tab (cells of its own). */
+/** Spec §7.2: a data tab (reads a source), a sheet tab (cells of its own), or a pivot or chart tab (S3 §5). */
 export type TabKindName = TabKind;
 
 /** The longest tab name, in letters as a person sees them (spec §4.1). */
@@ -183,9 +183,9 @@ function sameName(a: string, b: string): boolean {
   return a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
 }
 
-/** `"data"` unless the tab says it is a sheet tab; S1 documents have only data tabs. */
+/** The tab's kind; `"data"` when it names none or an unknown one (S1 documents have only data tabs). */
 export function tabKind(tab: { kind?: string }): TabKindName {
-  return tab.kind === "sheet" ? "sheet" : "data";
+  return tab.kind === "sheet" || tab.kind === "pivot" || tab.kind === "chart" ? tab.kind : "data";
 }
 
 /**
@@ -273,4 +273,76 @@ export function moveTab(doc: WorkbookDoc, key: string, toIndex: number): Workboo
   const [moved] = tabs.splice(from, 1);
   tabs.splice(to, 0, moved!);
   return { ...doc, tabs };
+}
+
+// ---- Pivot and chart tabs (S3 §5, §9) ----
+
+/** The tab a viz reads: a data tab, a pivot tab, or the sheet tab of a range. */
+function vizSourceKey(tab: SheetTab): string | null {
+  const source = tab.viz?.source;
+  if (source === undefined) return null;
+  if ("tab" in source) return source.tab;
+  if ("pivot" in source) return source.pivot;
+  return source.range.tab;
+}
+
+/**
+ * The data tab(s) a pivot or chart reads, through a pivot when it charts one; none for any other tab. A range chart reads a
+ * sheet tab, which has no source session, so it names none. Used to open again only what the open pane needs.
+ */
+export function dataTabsOf(doc: WorkbookDoc, key: string): string[] {
+  const tabs = doc.tabs ?? [];
+  const seen = new Set<string>();
+  let tab = tabs.find(t => t.key === key);
+  if (tab === undefined || (tab.kind !== "pivot" && tab.kind !== "chart")) return [];
+  while (tab !== undefined && !seen.has(tab.key)) {
+    seen.add(tab.key);
+    const source: NonNullable<SheetTab["viz"]>["source"] | undefined = tab.viz?.source;
+    if (source === undefined || "range" in source) return [];
+    if ("tab" in source) return [source.tab];
+    const pivotKey: string = source.pivot;
+    tab = tabs.find(t => t.key === pivotKey);
+  }
+  return [];
+}
+
+/** Every pivot and chart that reads the tab `key`, directly or through a pivot, in tab order (deleting the tab deletes them). */
+export function dependentsOf(doc: WorkbookDoc, key: string): SheetTab[] {
+  const tabs = doc.tabs ?? [];
+  const gone = new Set([key]);
+  // A chart on a pivot reads the pivot's tab, which may come later in the strip than the chart: repeat until no more join.
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const tab of tabs) {
+      const source = vizSourceKey(tab);
+      if (!gone.has(tab.key) && source !== null && gone.has(source)) {
+        gone.add(tab.key);
+        grew = true;
+      }
+    }
+  }
+  gone.delete(key);
+  return tabs.filter(t => gone.has(t.key));
+}
+
+/**
+ * The tab and its dependents removed in one document change (one undo step); the active tab moves to the nearest
+ * survivor when it went. The same document when the tab is unknown or the change would leave no tab.
+ */
+export function removeTabWithDependents(doc: WorkbookDoc, key: string): WorkbookDoc {
+  const tabs = doc.tabs ?? [];
+  const at = tabs.findIndex(t => t.key === key);
+  if (at < 0) return doc;
+  const gone = new Set([key, ...dependentsOf(doc, key).map(t => t.key)]);
+  const rest = tabs.filter(t => !gone.has(t.key));
+  if (rest.length === 0) return doc;
+  const keepActive = doc.active_tab !== undefined && !gone.has(doc.active_tab);
+  const nearest = tabs.slice(at).find(t => !gone.has(t.key)) ?? rest.at(-1)!;
+  return { ...doc, tabs: rest, active_tab: keepActive ? doc.active_tab : nearest.key };
+}
+
+/** The data tab a drill-through returned (the server leaves its key to us), appended under a free key and name and made active. */
+export function addDrillTab(doc: WorkbookDoc, tab: SheetTab): WorkbookDoc {
+  const tabs = doc.tabs ?? [];
+  return addTab(doc, { ...tab, key: newTabKey(doc), name: uniqueTabName(tab.name, tabs), kind: "data" });
 }

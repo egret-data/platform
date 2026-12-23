@@ -5,7 +5,7 @@ import { FUNCTIONS } from "../../formula/fixtures";
 import { SheetCellSource } from "./SheetCellSource";
 import { ApiError } from "@/api/client";
 import { SheetTabGrid } from "./SheetTabGrid";
-import type { CellOp, SheetSnapshot } from "./types";
+import type { CellOp, CellRange, SheetSnapshot } from "./types";
 import type { SheetOps } from "./useSheetOps";
 
 const snapshot: SheetSnapshot = {
@@ -65,10 +65,10 @@ afterEach(async () => {
   delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
 });
 
-async function mount(snap: SheetSnapshot = snapshot, opsOver: Partial<SheetOps> = {}, readCells?: ConstructorParameters<typeof SheetCellSource>[1]["readCells"]) {
+async function mount(snap: SheetSnapshot = snapshot, opsOver: Partial<SheetOps> = {}, readCells?: ConstructorParameters<typeof SheetCellSource>[1]["readCells"], onRange?: (r: CellRange | null) => void) {
   const source = new SheetCellSource(snap, { tab: "Sheet 1", readCells });
   const ops = { ...fakeOps(), ...opsOver } as ReturnType<typeof fakeOps>;
-  const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} />);
+  const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onRange={onRange} />);
   const canvas = await vi.waitFor(() => {
     const el = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
     expect(el).not.toBeNull();
@@ -199,5 +199,15 @@ describe("SheetTabGrid: formula bar and Format menu", () => {
     await u.click(screen.getByRole("button", { name: "Format" }));
     await u.click(await screen.findByRole("menuitem", { name: "Clear all" }));
     expect(ops.submit).toHaveBeenLastCalledWith([{ op: "clear", range: { r0: 4, c0: 2, r1: 4, c1: 2 }, what: "all" }]);
+  });
+});
+
+describe("SheetTabGrid: the selected range is reported for Insert > Chart", () => {
+  it("reports the selection on mount and again when it grows with Shift+Arrow", async () => {
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(snapshot, {}, undefined, r => seen.push(r));
+    expect(seen.at(-1)).toEqual({ r0: 4, c0: 2, r1: 4, c1: 2 });
+    fireEvent.keyDown(canvas, { key: "ArrowDown", shiftKey: true });
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 4, c0: 2, r1: 5, c1: 2 }));
   });
 });

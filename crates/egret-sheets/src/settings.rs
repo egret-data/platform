@@ -10,7 +10,8 @@
 //! - the **limits** live in the existing `workspaces.settings` jsonb column
 //!   (migration `0003`), under the key `sheets`
 //!   (`{"max_tabs":…,"window_max_rows":…,"copy_max_cells":…,"max_cells":…,
-//!   "max_calc_columns":…,"max_sheet_rows":…,"paste_from_data":"allow"|"block"}`). The column had
+//!   "max_calc_columns":…,"max_sheet_rows":…,"viz_max_rows":…,
+//!   "paste_from_data":"allow"|"block"}`). The column had
 //!   no reader or writer before this, so no second table is needed: an absent
 //!   key is the code-defined default in [`SETTINGS`], and only [`set`] writes
 //!   it, so every stored value has passed [`validate`]. [`set`] merges into the
@@ -147,6 +148,17 @@ pub const SETTINGS: &[SettingSpec] = &[
         },
     },
     SettingSpec {
+        key: "viz_max_rows",
+        label: "Maximum result rows of a pivot or chart",
+        description: "Rows one pivot or chart run returns; a larger result is cut and \
+                      flagged `too_many_rows` (S3 spec §7.4).",
+        kind: SettingKind::Int {
+            default: crate::viz::run::DEFAULT_MAX_ROWS,
+            min: 100,
+            max: crate::viz::run::DEFAULT_MAX_ROWS,
+        },
+    },
+    SettingSpec {
         key: "paste_from_data",
         label: "Paste data-tab values into sheet tabs",
         description:
@@ -239,6 +251,8 @@ pub struct SheetsSettings {
     pub max_calc_columns: usize,
     /// Rows a sheet tab may use (row indexes `0..max_sheet_rows`).
     pub max_sheet_rows: u32,
+    /// Result rows of one pivot or chart run (100…10,000).
+    pub viz_max_rows: u32,
     pub paste_from_data: PasteFromData,
 }
 
@@ -251,6 +265,7 @@ impl Default for SheetsSettings {
             max_cells: int_default("max_cells") as u64,
             max_calc_columns: int_default("max_calc_columns") as usize,
             max_sheet_rows: int_default("max_sheet_rows") as u32,
+            viz_max_rows: int_default("viz_max_rows") as u32,
             paste_from_data: PasteFromData::default(),
         }
     }
@@ -278,6 +293,7 @@ impl SheetsSettings {
                 "max_cells" => out.max_cells = n as u64,
                 "max_calc_columns" => out.max_calc_columns = n as usize,
                 "max_sheet_rows" => out.max_sheet_rows = n as u32,
+                "viz_max_rows" => out.viz_max_rows = n as u32,
                 "paste_from_data" => {
                     out.paste_from_data = if v.as_str() == Some(PASTE_BLOCK) {
                         PasteFromData::Block

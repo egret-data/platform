@@ -42,7 +42,7 @@ export function cartesianFromSettings(settings: VizSettings): CartesianConfig {
  * carry their metrics in the spec.
  */
 export function cartesianFromParams(params: AnyChartParams): CartesianConfig {
-  const fromSpec = { yMetrics: params.spec?.metrics ?? [] };
+  const fromSpec = cartesianFromSpec(params.spec);
   if (isParamsV2(params)) {
     // No `cartesian.*` key at all gets the same spec recovery as v1: the API accepts
     // `settings: {}`, so a chart written by anything but this editor arrives with its metrics
@@ -51,4 +51,17 @@ export function cartesianFromParams(params: AnyChartParams): CartesianConfig {
     return hasSlice ? cartesianFromSettings(params.settings) : fromSpec;
   }
   return params.cartesian ?? fromSpec;
+}
+
+/**
+ * The inverse of the cartesian `buildSpec` for a chart that carries no config of its own: the spec's
+ * metrics are the Y-axis, its first dimension the X-axis and its second the series. Without it a chart
+ * written through the API (`settings: {}`) opened with no X-axis though the server could draw it.
+ */
+function cartesianFromSpec(spec: AnyChartParams["spec"] | undefined): CartesianConfig {
+  const out: CartesianConfig = { yMetrics: spec?.metrics ?? [] };
+  const [xAxis, series] = spec?.dimensions ?? [];
+  if (xAxis) out.xAxis = xAxis;
+  if (series) out.series = series;
+  return out;
 }

@@ -378,4 +378,49 @@ describe("TabStrip", () => {
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.getByRole("tab", { name: "Customers" })).toHaveFocus();
   });
+
+  it("draws a pivot tab and a chart tab with their own icons", () => {
+    setup({ tabs: [tabs[0]!, { key: "p1", name: "Revenue by region", kind: "pivot" }, { key: "c1", name: "Revenue chart", kind: "chart" }] });
+    const pivotIcon = within(screen.getByRole("tab", { name: "Revenue by region" })).getByRole("img", { name: "Pivot tab" });
+    const chartIcon = within(screen.getByRole("tab", { name: "Revenue chart" })).getByRole("img", { name: "Chart tab" });
+    expect(pivotIcon).toHaveAttribute("data-kind", "pivot");
+    expect(chartIcon).toHaveAttribute("data-kind", "chart");
+    const dataIcon = within(screen.getByRole("tab", { name: "Orders" })).getByRole("img", { name: "Data tab" });
+    // Four kinds, four different drawings.
+    expect(new Set([pivotIcon, chartIcon, dataIcon].map(i => i.getAttribute("class")?.match(/lucide-[a-z0-9-]+/g)?.join(" "))).size).toBe(3);
+  });
+
+  describe("deleting a tab other tabs read", () => {
+    const withPivot = [...tabs, { key: "p1", name: "Revenue by region", kind: "pivot" as const }, { key: "c1", name: "Revenue chart", kind: "chart" as const }];
+    const dependents = (key: string) => (key === "t1" ? ["Revenue by region", "Revenue chart"] : []);
+
+    it("asks 'Also delete …?', shows the extra warnings, and one confirm deletes once", async () => {
+      const { u, onDelete } = setup({ tabs: withPivot, dependents, deleteExtra: () => <p>Revenue chart is on 2 dashboards</p> });
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+      await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      const dialog = await screen.findByRole("alertdialog");
+      expect(dialog).toHaveTextContent("Also delete Revenue by region and Revenue chart?");
+      expect(dialog).toHaveTextContent("Revenue chart is on 2 dashboards");
+      await u.click(within(dialog).getByRole("button", { name: "Delete 3 tabs" }));
+      expect(onDelete).toHaveBeenCalledTimes(1);
+      expect(onDelete).toHaveBeenCalledWith("t1");
+    });
+
+    it("Cancel deletes nothing", async () => {
+      const { u, onDelete } = setup({ tabs: withPivot, dependents });
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+      await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      await u.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+      expect(onDelete).not.toHaveBeenCalled();
+    });
+
+    it("a tab nothing reads gets the plain dialog", async () => {
+      const { u } = setup({ tabs: withPivot, dependents });
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Customers" }) });
+      await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      const dialog = await screen.findByRole("alertdialog");
+      expect(dialog).not.toHaveTextContent("Also delete");
+      expect(within(dialog).getByRole("button", { name: "Delete tab" })).toBeInTheDocument();
+    });
+  });
 });

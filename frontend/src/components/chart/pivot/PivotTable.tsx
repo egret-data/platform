@@ -1,11 +1,20 @@
 import { buildPivot, pivotProblem, type PivotInput } from "./engine";
 import { formatValue } from "../format";
+import { namesAPeriod, periodName } from "../temporal-period";
 import { buildConditional } from "../conditional";
 import type { ColumnFormat, Rule } from "../format-types";
 import { pivotCellDrill, type DrillContext } from "../drill";
 // `ResizeHandle` used to live here. It moved out when `ChartTable` needed the same control — see
 // `TableHeaderControls.tsx` for why it is shared rather than copied.
 import { ResizeHandle, SortButton, ariaSort } from "../TableHeaderControls";
+
+/** A "show values as" cell: a share as a percent, 1 decimal unless the column sets its own
+ * decimals. The column's prefix, suffix or currency belong to the raw value and do not apply;
+ * a string (the engine's `—` for a zero or NULL denominator) shows as it is. */
+function formatShare(v: unknown, fmt: ColumnFormat | undefined): string {
+  if (typeof v !== "number") return v == null ? "" : String(v);
+  return formatValue(v, "double", { number_style: "percent", decimals: fmt?.decimals ?? 1 });
+}
 
 export interface PivotColumnWidths {
   /** by row-dimension position */
@@ -16,7 +25,7 @@ export interface PivotColumnWidths {
 
 export function PivotTable({
   input, columnSettings = {}, conditionalFormatting = [], metricTypes = {},
-  onToggleCollapse, onCycleSort, onCellDrill, columnWidths, onResizeColumn, temporalUnits = {},
+  onToggleCollapse, onCycleSort, onCellDrill, onCellOpen, columnWidths, onResizeColumn, temporalUnits = {},
   columnTypes = {},
 }: {
   input: PivotInput;
@@ -26,6 +35,8 @@ export function PivotTable({
   onToggleCollapse?: (serializedPath: string) => void;
   onCycleSort?: (dimName: string) => void;
   onCellDrill?: (ctx: DrillContext, x: number, y: number) => void;
+  /** Double-click on any value cell, totals included, with the dimension values it sits under (Sheets drill-through). */
+  onCellOpen?: (rowPath: (string | null)[], colPath: (string | null)[]) => void;
   columnWidths?: PivotColumnWidths;
   /** Omitted in read-only surfaces (a dashboard card), which disables the handles. */
   onResizeColumn?: (kind: "left" | "value", index: number, width: number) => void;
@@ -63,7 +74,8 @@ export function PivotTable({
     if (t) metricTitles[m] = t;
   }
   const p = buildPivot({ ...input, metricTitles });
-  const condRows = p.bodyRows.filter((br) => br.kind === "leaf").map((br) => br.values);
+  // Conditional formatting reads the raw values, never the shown percent: a rule says `> 1000` about revenue.
+  const condRows = p.bodyRows.filter((br) => br.kind === "leaf").map((br) => br.raw ?? br.values);
   const condColIndex: Record<string, number> = {};
   p.colLeaves.forEach((cl, i) => { if (!(cl.metric in condColIndex)) condColIndex[cl.metric] = i; });
   const cond = buildConditional(condRows, condColIndex, conditionalFormatting, { isPivot: true });
@@ -82,6 +94,13 @@ export function PivotTable({
   const dimLabel = (dim: string | undefined, raw: string | null | undefined, fallback: string) => {
     if (dim == null || raw == null) return fallback;
     const fmt = columnSettings[dim];
+    // A date grouped by month, quarter … is the period ("January 2026"), not its first day, unless the column sets
+    // a date format of its own: that outranks the period name, as it does on Explore's axes.
+    const unit = temporalUnits[dim];
+    if (namesAPeriod(unit) && !(fmt && (fmt.date_style || fmt.date_separator || fmt.date_abbreviate))) {
+      const name = periodName(unit, raw);
+      return name === "" ? fallback : name;
+    }
     if (!fmt) return fallback;
     const out = formatValue(raw, columnTypes[dim] ?? "varchar", fmt);
     return out === "" ? fallback : out;
@@ -156,7 +175,7 @@ export function PivotTable({
                   return (
                     <th
                       key={ci}
-                      className={`relative sticky top-0 z-10 ${GRID} bg-accent px-4 py-1.5 text-right font-semibold whitespace-nowrap last:border-r-0`}
+                      className={`relative sticky top-0 z-10 ${GRID} bg-accent px-3 py-1.5 text-right font-semibold whitespace-nowrap last:border-r-0`}
                       colSpan={c.colSpan}
                       rowSpan={c.rowSpan ?? 1}
                     >
@@ -205,12 +224,14 @@ export function PivotTable({
                 ))}
                 {br.values.map((v, vi) => {
                   const cl = p.colLeaves[vi];
-                  const text = formatValue(v, metricTypes[cl.metric] ?? "double", columnSettings[cl.metric]);
-                  const bg = cond.bg(v, cl.metric);
+                  const text = cl.showAs
+                    ? formatShare(v, columnSettings[cl.metric])
+                    : formatValue(v, metricTypes[cl.metric] ?? "double", columnSettings[cl.metric]);
+                  const bg = cond.bg(br.raw ? br.raw[vi] : v, cl.metric);
                   return (
                     <td
                       key={vi}
-                      className={`${GRID} px-4 py-1.5 text-right tabular-nums last:border-r-0 ${
+                      className={`${GRID} px-3 py-1.5 text-right tabular-nums last:border-r-0 ${
                         isTotal || cl.isTotal ? "font-semibold" : ""
                       } ${isTotal && !bg ? "bg-accent" : ""} ${onCellDrill && br.kind === "leaf" ? "cursor-pointer" : ""}`}
                       style={bg ? { backgroundColor: bg } : undefined}
@@ -220,6 +241,13 @@ export function PivotTable({
                             e.clientX, e.clientY,
                           )
                         : undefined}
+                      onDoubleClick={onCellOpen ? () => onCellOpen(br.rowPath, cl.colPath) : undefined}
+                      // Keyboard path for drill-through: the cell takes focus and Enter opens it, as a double-click does.
+                      tabIndex={onCellOpen ? 0 : undefined}
+                      title={onCellOpen ? "Press Enter to see the rows behind this value" : undefined}
+                      onKeyDown={onCellOpen ? (e) => {
+                        if (e.key === "Enter" && e.target === e.currentTarget) { e.preventDefault(); onCellOpen(br.rowPath, cl.colPath); }
+                      } : undefined}
                     >
                       {text}
                     </td>

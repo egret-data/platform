@@ -37,6 +37,8 @@ export interface SheetTabGridProps {
   check?: FormulaCheckFn;
   /** Tests and screenshots: start with this cell already being edited. */
   initialEdit?: { row: number; col: number; value: string; mode: "enter" | "edit" };
+  /** The selected range, each time it changes (Insert > Chart reads it); null when the grid unmounts. */
+  onRange?: (range: CellRange | null) => void;
   /** Tests and screenshots: start with this cell selected (jsdom cannot click the canvas). */
   initialCell?: { row: number; col: number };
 }
@@ -58,7 +60,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -206,6 +208,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   useEffect(() => {
     rangeNow.current = rangeOf(selection, activeCell);
   }, [selection, activeCell]);
+  const range = rangeOf(selection, activeCell);
+  const { r0, c0, r1, c1 } = range;
+  useEffect(() => {
+    onRange?.({ r0, c0, r1, c1 });
+  }, [onRange, r0, c0, r1, c1]);
+  useEffect(() => () => onRange?.(null), [onRange]);
   const selectRange = useCallback((r: CellRange) => {
     setSel({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [r.c0, r.r0], range: { x: r.c0, y: r.r0, width: r.c1 - r.c0 + 1, height: r.r1 - r.r0 + 1 }, rangeStack: [] } });
   }, []);

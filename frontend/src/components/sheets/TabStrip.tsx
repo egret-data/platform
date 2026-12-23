@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Copy, Grid3x3, Pencil, Plus, Table2, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, BarChart3, Copy, Grid3x3, Pencil, Plus, Table2, TableProperties, Trash2, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import {
@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { alsoDeleteText } from "./viz/linking";
 
 /** The drag payload type, so a drop of anything else (a file, text) is ignored. */
 const TAB_DRAG_TYPE = "text/x-egret-tab";
@@ -31,17 +32,21 @@ const TAB_DRAG_TYPE = "text/x-egret-tab";
 /** How long the line saying why a typed tab name was not saved stays up. */
 const NOT_SAVED_MS = 8000;
 
-const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Sheet tab" };
-
+const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Sheet tab", pivot: "Pivot tab", chart: "Chart tab" };
+const KIND_ICON: Record<TabKindName, LucideIcon> = { data: Table2, sheet: Grid3x3, pivot: TableProperties, chart: BarChart3 };
 
 interface TabStripProps {
-  /** `kind` is spec §7.2's "data" | "sheet"; a tab without one is a data tab. */
+  /** `kind` is spec §7.2's "data" | "sheet" | "pivot" | "chart"; a tab without one is a data tab. */
   tabs: readonly { key: string; name: string; kind?: string }[];
   activeKey: string;
   writable: boolean;
   onSelect: (key: string) => void;
   onRename: (key: string, name: string) => void;
   onDelete: (key: string) => void;
+  /** Names of the pivots and charts that read tab `key` and go with it (S3 §5); the dialog asks "Also delete …?". */
+  dependents?: (key: string) => readonly string[];
+  /** More the delete dialog says about tab `key` (the dashboards its charts are on). */
+  deleteExtra?: (key: string) => React.ReactNode;
   onDuplicate: (key: string) => void;
   /** Moves the tab to this position among all tabs. */
   onMove: (key: string, toIndex: number) => void;
@@ -55,7 +60,7 @@ interface TabStripProps {
 }
 
 /** A menu item whose name is `label` and whose description, when it is off, says why. */
-function ExplainedItem({ icon, label, why, onSelect }: { icon: ReactNode; label: string; why: string | null; onSelect: () => void }) {
+export function ExplainedItem({ icon, label, why, onSelect }: { icon: ReactNode; label: string; why: string | null; onSelect: () => void }) {
   const id = useId();
   return (
     <DropdownMenuItem
@@ -80,7 +85,7 @@ function ExplainedItem({ icon, label, why, onSelect }: { icon: ReactNode; label:
 
 /** The tab kind's icon, named for screen readers, and the same words as the tab's description (`id`). */
 function KindIcon({ kind, id }: { kind: TabKindName; id: string }) {
-  const Icon = kind === "sheet" ? Grid3x3 : Table2;
+  const Icon = KIND_ICON[kind];
   return (
     <>
       <Icon role="img" aria-label={KIND_LABEL[kind]} data-kind={kind} className="mr-1.5 h-3.5 w-3.5 shrink-0" />
@@ -103,6 +108,8 @@ export function TabStrip({
   onSelect,
   onRename,
   onDelete,
+  dependents,
+  deleteExtra,
   onDuplicate,
   onMove,
   onNewSheetTab,
@@ -125,6 +132,7 @@ export function TabStrip({
   const [dragging, setDragging] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<{ key: string; x: number; y: number } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const going = deleting === null ? [] : (dependents?.(deleting) ?? []);
   const strip = useRef<HTMLDivElement | null>(null);
   // The tab that gets focus back once its rename field or menu has gone.
   const refocus = useRef<string | null>(null);
@@ -352,7 +360,13 @@ export function TabStrip({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete the tab “{deletingTab?.name}”?</AlertDialogTitle>
-            <AlertDialogDescription>The tab leaves this workbook. Undo brings it back until you leave the screen.</AlertDialogDescription>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2">
+                <p>The tab leaves this workbook. Undo brings it back until you leave the screen.</p>
+                {going.length > 0 && <p className="font-medium text-foreground">{alsoDeleteText(going)}</p>}
+                {deleting !== null && deleteExtra?.(deleting)}
+              </div>
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -362,7 +376,7 @@ export function TabStrip({
                 setDeleting(null);
               }}
             >
-              Delete tab
+              {going.length > 0 ? `Delete ${going.length + 1} tabs` : "Delete tab"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

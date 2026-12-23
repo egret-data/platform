@@ -18,6 +18,7 @@ import { TextCard } from "./TextCard";
 import { HeadingCard } from "./HeadingCard";
 import { LinkCard } from "./LinkCard";
 import { IFrameCard } from "./IFrameCard";
+import { SheetChartTile } from "./SheetChartTile";
 import { applyVizOverride, interpolateParams } from "./params";
 import { AutoHeightMeasure } from "./AutoHeightMeasure";
 import { DashboardCardHeader } from "./DashboardCardHeader";
@@ -234,6 +235,9 @@ export function DashboardCardView({ ws, dashboardId, card, chart, refreshNonce, 
   // No `inline` either: W7 hosts inline parameters on heading and question cards, and an iframe
   // is neither — a filter drawn on it would have no query to reach.
   if (card.card_type === "iframe") return <IFrameCard iframe={asString(card.options.iframe)} editing={editing} />;
+  // A workbook chart tab (S3 §6.6): no Explore `Chart`, no dashboard filters (O6), no auto-height. It always reads
+  // the persisted card through the card-data endpoint, in edit mode too, since it is only ever added by that route.
+  if (card.card_type === "sheet_chart") return <SheetChartTile ws={ws} dashboardId={dashboardId} card={card} refreshNonce={refreshNonce} blocked={blocked} editing={editing} />;
   const tileProps = { ws, dashboardId, card, chart, refreshNonce, paramFilters, paramTemporal, onValueClick, blocked, editing, autoHeight, onAutoHeight, rowHeight, inline, datasetDefaults };
   // View mode reads through the object-scoped card-data endpoint; edit mode runs
   // the live draft spec directly so unsaved draft cards + param injection still render.

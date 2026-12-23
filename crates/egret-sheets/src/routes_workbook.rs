@@ -193,6 +193,23 @@ pub enum SheetsHttpError {
     /// 403 `paste_blocked`: op `index` pastes data-tab values and the workspace has
     /// `sheets.paste_from_data = block` (decision O2).
     PasteBlocked { index: usize },
+    /// 400 `viz_field_missing`, `viz_aggregate_not_allowed`, `viz_source_missing` (spec §6.3):
+    /// `fields` names the ids of a missing field.
+    Viz {
+        code: &'static str,
+        message: String,
+        fields: Vec<String>,
+    },
+    /// 400 `unsupported_engine`: pivots and charts build Trino SQL.
+    VizUnsupportedEngine,
+    /// 429 `too_many_runs`: the viewer already has the maximum of viz runs going.
+    TooManyRuns,
+    /// 503 `viz_timeout`: the engine took longer than the run timeout.
+    VizTimeout,
+    /// 422 `viz_too_heavy`: the engine refused the run for a resource limit (memory, CPU,
+    /// scanned bytes, time), e.g. a count distinct over 10M rows on a small node. Carries the
+    /// tab's noun (`"pivot"` or `"chart"`) for the sentence.
+    VizTooHeavy(&'static str),
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -205,6 +222,14 @@ impl From<ValidationError> for ApiError<SheetsHttpError> {
     fn from(v: ValidationError) -> Self {
         ApiError::Domain(SheetsHttpError::Validation(v))
     }
+}
+
+/// The sentence of `422 viz_too_heavy` for a pivot or a chart (`noun`). Fixed: the engine's
+/// words (operators, sizes, SQL) never reach a viewer.
+pub(crate) fn viz_too_heavy(noun: &str) -> String {
+    format!(
+        "This {noun} needs more memory than the engine allows. Remove a count distinct or add a filter."
+    )
 }
 
 pub(crate) fn domain(e: SheetsHttpError) -> ApiError<SheetsHttpError> {
@@ -300,6 +325,56 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: "the session has expired; open the tab again".into(),
                     code: Some("session_expired".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::Viz {
+                code,
+                message,
+                fields,
+            } => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: message,
+                    code: Some(code.into()),
+                    details: (!fields.is_empty()).then(|| serde_json::json!({ "fields": fields })),
+                }),
+            )
+                .into_response(),
+            Self::VizUnsupportedEngine => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "Pivots and charts need a Trino connection.".into(),
+                    code: Some("unsupported_engine".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::TooManyRuns => (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(ErrorBody {
+                    error: "Too many pivots are calculating at once. Try again in a moment.".into(),
+                    code: Some("too_many_runs".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::VizTimeout => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "This pivot took more than 60 seconds. Add a filter or remove a field."
+                        .into(),
+                    code: Some("viz_timeout".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::VizTooHeavy(noun) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(ErrorBody {
+                    error: viz_too_heavy(noun),
+                    code: Some("viz_too_heavy".into()),
                     details: None,
                 }),
             )
@@ -447,11 +522,16 @@ pub(crate) fn if_match(headers: &HeaderMap) -> SheetsResult<i64> {
         )))
     };
     let s = raw.to_str().map_err(|_| bad())?.trim();
-    // `"n"` (exactly one quote on each side) or bare `n`, ASCII digits only: `i64::parse` alone
-    // would take `+7` and `-7`.
-    let digits = match s.strip_prefix('"') {
-        Some(rest) => rest.strip_suffix('"'),
-        None => Some(s),
+    // A gzipping proxy (nginx) weakens our `"n"` to `W/"n"` and the browser echoes it back. The
+    // tag is the revision number, so the weak comparison is the same comparison. `"n"` needs
+    // exactly one quote on each side, a weak tag must be quoted, and only ASCII digits count:
+    // `i64::parse` alone would take `+7` and `-7`.
+    fn quoted(t: &str) -> Option<&str> {
+        t.strip_prefix('"')?.strip_suffix('"')
+    }
+    let digits = match s.strip_prefix("W/") {
+        Some(weak) => quoted(weak),
+        None => quoted(s).or(Some(s)),
     };
     digits
         .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
@@ -540,7 +620,7 @@ fn parse_doc(body: &Value, limits: &doc::Limits) -> Result<WorkbookDoc, Validati
     doc::parse_with(value, limits)
 }
 
-fn object_ref_for(ctx: &WorkspaceContext, wb: &Workbook) -> ObjectRef {
+pub(crate) fn object_ref_for(ctx: &WorkspaceContext, wb: &Workbook) -> ObjectRef {
     ObjectRef {
         kind: "sheet".into(),
         id: wb.id,
@@ -990,6 +1070,7 @@ fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
         max_cells: s.max_cells,
         max_calc_columns: s.max_calc_columns as u32,
         max_sheet_rows: s.max_sheet_rows,
+        viz_max_rows: s.viz_max_rows,
         paste_from_data: match s.paste_from_data {
             settings::PasteFromData::Allow => crate::dto::PasteFromDataMode::Allow,
             settings::PasteFromData::Block => crate::dto::PasteFromDataMode::Block,
@@ -1289,6 +1370,7 @@ pub(crate) async fn restore_version(
     ),
     responses(
         (status = 200, description = "Data tab: session pin, column metadata and data timestamp. Sheet tab: session and the computed grid (`sheet`, first 50,000 cells by row)", body = OpenTabResponse),
+        (status = 400, description = "A pivot or chart tab whose source tab was deleted (`viz_source_missing`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to the workbook or source (`source_forbidden`)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
@@ -1824,7 +1906,7 @@ struct TabContext {
     cache_key: String,
 }
 
-fn parse_body<T: serde::de::DeserializeOwned>(
+pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<T> {
     let raw = read_json(body)?;
@@ -2009,7 +2091,7 @@ fn tab_error(e: TabQueryError, src: &ResolvedSource) -> ApiError<SheetsHttpError
 /// `source_forbidden` and a rate limit stays 429; anything else is logged and
 /// answered as a generic 500, so engine text (table names, SQL positions)
 /// never reaches the client.
-fn scrubbed_engine_error(e: Error, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+pub(crate) fn scrubbed_engine_error(e: Error, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
     match e {
         Error::Forbidden => domain(SheetsHttpError::SourceForbidden {
             object: src.object.clone(),
@@ -2203,7 +2285,7 @@ pub(crate) enum LookupPins<'a> {
 }
 
 /// The lookup tabs of `tab` the viewer can resolve, on Trino (lookups are Trino-only).
-async fn lookup_sources<'a>(
+pub(crate) async fn lookup_sources<'a>(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     doc: &'a WorkbookDoc,
@@ -2332,9 +2414,77 @@ async fn open_or_refresh(
 ) -> SheetsResult<OpenTabResponse> {
     let wb = readable_workbook(st, ctx, id).await?;
     let tab = find_tab(&wb.doc, tab_key)?;
-    if tab.kind == TabKind::Sheet {
-        return crate::routes_cells::open_sheet(st, ctx, &wb, tab, action).await;
+    match tab.kind {
+        TabKind::Sheet => crate::routes_cells::open_sheet(st, ctx, &wb, tab, tab, action).await,
+        TabKind::Data => open_data(st, ctx, &wb, tab, tab, action, max_calc_columns).await,
+        TabKind::Pivot | TabKind::Chart => {
+            open_viz(st, ctx, &wb, tab, action, max_calc_columns).await
+        }
     }
+}
+
+/// `open` of a pivot or chart tab (S3 spec §6.2): the session and columns of the data tab it
+/// reads (through the pivot, for a chart on a pivot), or the S2 sheet session and no columns
+/// for a range chart; `kind` and `viz_source` are the opened tab's own.
+async fn open_viz(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &SheetTab,
+    action: &str,
+    max_calc_columns: usize,
+) -> SheetsResult<OpenTabResponse> {
+    let viz = tab
+        .viz
+        .as_ref()
+        .ok_or_else(|| ValidationError::new("viz", "this tab has no viz"))?;
+    // Spec §6.3: the same `viz_source_missing` and sentence as `viz/run` and `viz/drill`.
+    let missing = || {
+        crate::viz::run::viz_http(
+            crate::viz::VizError::SourceMissing,
+            &crate::viz::Labels::new("chart", "", &[]),
+        )
+    };
+    let resolved = viz_source_tab(&wb.doc, &viz.source).ok_or_else(missing)?;
+    let mut resp = if resolved.kind == TabKind::Sheet {
+        let mut r = crate::routes_cells::open_sheet(st, ctx, wb, resolved, tab, action).await?;
+        // The grid belongs to the sheet tab; a range chart is computed on the server.
+        r.sheet = None;
+        r
+    } else {
+        open_data(st, ctx, wb, resolved, tab, action, max_calc_columns).await?
+    };
+    resp.kind = tab.kind;
+    resp.viz_source = Some(viz.source.clone());
+    Ok(resp)
+}
+
+/// The tab a viz source reads rows from: the data tab of `{tab}`, the data tab under the pivot
+/// of `{pivot}`, or the sheet tab of `{range}`. `None` when it is not in `doc` or is the wrong
+/// kind (a saved doc never has that: `doc::check_viz_tabs`).
+pub(crate) fn viz_source_tab<'a>(doc: &'a WorkbookDoc, source: &VizSource) -> Option<&'a SheetTab> {
+    let tab = |key: &str, kind: TabKind| doc.tabs.iter().find(|t| t.key == key && t.kind == kind);
+    match source {
+        VizSource::Tab(k) => tab(k, TabKind::Data),
+        VizSource::Pivot(k) => match &tab(k, TabKind::Pivot)?.viz.as_ref()?.source {
+            VizSource::Tab(d) => tab(d, TabKind::Data),
+            _ => None,
+        },
+        VizSource::Range(r) => tab(&r.tab, TabKind::Sheet),
+    }
+}
+
+/// `open` of data tab `tab`, audited as an open of `opened` (the tab itself, or the pivot or
+/// chart that reads it). The session is always `tab`'s.
+async fn open_data(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &SheetTab,
+    opened: &SheetTab,
+    action: &str,
+    max_calc_columns: usize,
+) -> SheetsResult<OpenTabResponse> {
     let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(tab)?)
         .await
         .map_err(source_error)?;
@@ -2372,7 +2522,7 @@ async fn open_or_refresh(
         action,
         wb.id,
         wb.version,
-        json!({ "tab": tab.key, "pinned": pinned }),
+        json!({ "tab": opened.key, "pinned": pinned }),
     );
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
@@ -2398,6 +2548,7 @@ async fn open_or_refresh(
         data_as_of: now,
         pinned,
         sheet: None,
+        viz_source: None,
     })
 }
 
@@ -2412,14 +2563,16 @@ mod if_match_tests {
     }
 
     #[test]
-    fn reads_a_quoted_and_a_bare_version() {
+    fn reads_a_strong_a_bare_and_a_weak_revision_tag() {
         assert_eq!(parse("\"7\"").ok(), Some(7));
         assert_eq!(parse("7").ok(), Some(7));
         assert_eq!(parse(" \"12\" ").ok(), Some(12));
+        assert_eq!(parse("W/\"7\"").ok(), Some(7));
+        assert_eq!(parse(" W/\"7\" ").ok(), Some(7));
     }
 
     #[test]
-    fn rejects_an_unbalanced_or_signed_tag() {
+    fn rejects_an_unbalanced_signed_or_bare_weak_tag() {
         for bad in [
             "\"7",
             "7\"",
@@ -2432,6 +2585,11 @@ mod if_match_tests {
             "\"\"7\"\"",
             "",
             "*",
+            "W/7",
+            "W/\"x\"",
+            "W/",
+            "W/\"7",
+            "W/\"+7\"",
         ] {
             assert!(parse(bad).is_err(), "{bad:?} must be refused");
         }

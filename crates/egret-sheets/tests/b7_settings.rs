@@ -485,6 +485,7 @@ async fn get_settings_returns_defaults_then_the_stored_values() {
         body,
         json!({ "max_tabs": 20, "window_max_rows": 500, "copy_max_cells": 100_000,
                 "max_cells": 200_000, "max_calc_columns": 50, "max_sheet_rows": 100_000,
+                "viz_max_rows": 10_000,
                 "paste_from_data": "allow" })
     );
 

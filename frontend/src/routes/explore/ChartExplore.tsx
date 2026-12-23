@@ -236,7 +236,7 @@ export default function ChartExplore() {
   // config has drifted from it. `missingNow`/`specForRun`/`paramsForSave` are function
   // declarations, so this can sit above them.
   const { ranSpec, runNonce, run, isStale, reset: resetRun } = useChartRun({
-    datasetId: datasetId ?? "",
+    runKey: datasetId ?? "",
     autoRun,
     buildSpec: specForRun,
     missing: missingNow,
@@ -762,6 +762,7 @@ export default function ChartExplore() {
           collapsed: new Set(pivotCfg.collapsedRows ?? []),
           sortDims: pivotCfg.sort ?? {},
           dimTotals: pivotCfg.dimTotals,
+          showValuesAs: pivotCfg.showValuesAs,
           columnWidths: pivotCfg.columnWidths,
           temporalUnits: temporalUnits ?? {},
           // Stored with the chart like `collapsedRows` and `sort`, and deliberately NOT part

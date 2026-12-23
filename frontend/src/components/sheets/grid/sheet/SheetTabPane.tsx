@@ -4,6 +4,7 @@ import type { SheetSnapshot } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
+import type { CellRange } from "./types";
 import type { SheetThemeMode } from "../theme/sheetTheme";
 import { createReadCells } from "./readCells";
 import { SheetCellSource } from "./SheetCellSource";
@@ -32,6 +33,8 @@ export interface SheetTabPaneProps {
   onDocStep?: UseSheetOpsOptions["onDocStep"];
   /** The open tab's ops (undo, redo, flush, doc steps) for the screen around it; null when the tab closes. */
   onOps?: (ops: SheetOps | null) => void;
+  /** The grid's selected range, for the screen's Insert > Chart; null when the tab closes. */
+  onRange?: (range: CellRange | null) => void;
 }
 
 interface Opened {
@@ -79,7 +82,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
@@ -105,5 +108,5 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canUndo, canRedo, undo, redo, idle, recordDocStep, onOps]);
   useEffect(() => () => onOps?.(null), [onOps]);
-  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} />;
+  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} />;
 }

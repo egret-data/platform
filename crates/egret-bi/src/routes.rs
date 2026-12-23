@@ -33,6 +33,7 @@ use crate::model::{
 use crate::saved::SavedQueryRepo;
 use crate::schema::SchemaService;
 use crate::typegen::generic_type;
+use egret_analytics_api::bi::{SheetChartCardCreate, SheetChartInfo};
 
 #[derive(Clone)]
 pub struct BiState {
@@ -1539,6 +1540,7 @@ async fn ds_data(
     Ok(Json(ChartRunResponse {
         columns: result.columns,
         rows: result.rows,
+        sheet_chart: None,
     }))
 }
 
@@ -2808,6 +2810,7 @@ async fn ch_run(
     Ok(Json(ChartRunResponse {
         columns: result.columns,
         rows: result.rows,
+        sheet_chart: None,
     }))
 }
 
@@ -2880,6 +2883,7 @@ async fn ch_run_spec(
     Ok(Json(ChartRunResponse {
         columns: result.columns,
         rows: result.rows,
+        sheet_chart: None,
     }))
 }
 
@@ -3043,6 +3047,10 @@ pub fn dashboard_router() -> Router<BiState> {
             post(db_card_run),
         )
         .route(
+            "/ws/{workspace}/dashboards/{id}/cards/sheet-chart",
+            post(db_add_sheet_chart_card),
+        )
+        .route(
             "/ws/{workspace}/dashboards/{id}/revisions",
             get(db_revisions),
         )
@@ -3054,6 +3062,101 @@ pub fn dashboard_router() -> Router<BiState> {
             "/ws/{workspace}/dashboards/{id}/certification",
             put(db_set_certification),
         )
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dashboards/{id}/cards/sheet-chart",
+    summary = "Add a workbook chart tab to a dashboard",
+    description = "Appends a `sheet_chart` card below the last card (`size_x` 6, `size_y` 4). Needs `dashboard:manage` and manage on the dashboard, and `sheet:read` and read on the workbook; `tab_key` must name a chart tab. The card runs as each dashboard viewer.",
+    tag = "dashboards",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Dashboard id"),
+    ),
+    request_body = SheetChartCardCreate,
+    responses(
+        (status = 201, description = "The new card", body = DashboardCardDto),
+        (status = 400, description = "The tab is not a chart tab, or `dashboard_tab_id` is not a tab of this dashboard (`invalid_input`)", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No manage access to the dashboard or no read access to the workbook", body = ErrorBody),
+        (status = 404, description = "No such dashboard, workbook or tab", body = ErrorBody),
+        (status = 410, description = "The workbook is in the trash (`sheet_chart_gone`)", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "This server has no workbook module (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+/// Needs `dashboard:manage` on the dashboard itself, then asks the sheets port as the caller
+/// (`sheet:read` on the workbook, chart tab, same workspace) before anything is written.
+async fn db_add_sheet_chart_card(
+    State(st): State<BiState>,
+    WsContext(ctx): WsContext,
+    port: crate::sheet_chart::SheetPort,
+    Path((_w, id)): Path<(String, Uuid)>,
+    Json(body): Json<SheetChartCardCreate>,
+) -> Result<(axum::http::StatusCode, Json<DashboardCardDto>), BiApiError> {
+    let obj = crate::shares::resolve(&st, &ctx, "dashboard", id).await?;
+    egret_core::authz::require_object(&*st.pdp, &ctx, DB_MANAGE, obj)
+        .await
+        .map_err(BiApiError::from)?;
+    let dash = st
+        .dashboards
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .filter(|d| d.deleted_at.is_none())
+        .ok_or(Error::NotFound("dashboard".into()))?;
+    if let Some(t) = body.dashboard_tab_id {
+        let tabs = st
+            .dashboards
+            .tabs(dash.id)
+            .await
+            .map_err(BiApiError::from)?;
+        if !tabs.iter().any(|x| x.id == t) {
+            return Err(Error::InvalidInput(
+                "dashboard_tab_id is not a tab of this dashboard".into(),
+            )
+            .into());
+        }
+    }
+    port.require()?
+        .check(&ctx, body.workbook_id, &body.tab_key)
+        .await
+        .map_err(crate::sheet_chart::http_error)?;
+
+    // Held, not written — see pending_baseline.
+    let baseline = pending_baseline(&st, id, ctx.workspace_id.0).await;
+    let options = serde_json::json!({ "workbook_id": body.workbook_id, "tab_key": body.tab_key });
+    let card = st
+        .dashboards
+        .append_card(
+            id,
+            body.dashboard_tab_id,
+            crate::sheet_chart::CARD_TYPE,
+            (6, 4),
+            &options,
+        )
+        .await
+        .map_err(BiApiError::from)?;
+    if let Some((snap, actor, at)) = baseline {
+        capture_revision(&st, id, actor, "baseline", &snap, Some(at)).await;
+    }
+    if let Ok(Some(snap)) = st.dashboards.snapshot_current(id, ctx.workspace_id.0).await {
+        capture_revision(&st, id, Some(ctx.principal.user_id.0), "edit", &snap, None).await;
+    }
+    // The workbook is the resource: its owner sees where it is shown. No values, only ids.
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        crate::sheet_chart::AUDIT_DASHBOARD_ADD,
+        "sheet",
+        Some(body.workbook_id.to_string()),
+        serde_json::json!({ "tab": body.tab_key, "dashboard_id": id }),
+    ));
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(crate::model::dashboard_card_dto(card)),
+    ))
 }
 
 /// Optional body for the card-data endpoint: resolved dashboard-parameter filters
@@ -3089,12 +3192,13 @@ pub struct CardRunBody {
     ),
     request_body = CardRunBody,
     responses(
-        (status = 200, description = "The card's chart SAVED query (with dashboard filters), executed: columns + rows", body = ChartRunResponse),
+        (status = 200, description = "The card's chart SAVED query (with dashboard filters), executed: columns + rows. A `sheet_chart` card runs its workbook chart tab as the viewer, ignores dashboard filters and carries `sheet_chart`", body = ChartRunResponse),
         (status = 400, description = "Card has no chart, its saved spec is invalid, or a filter references an unknown column", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`), or a `sheet_chart` card's chart needs more memory, CPU or time than the engine allows (`viz_too_heavy`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dashboard:read grant on this dashboard, or the card's dataset is Blocked for the caller", body = ErrorBody),
         (status = 404, description = "No such dashboard or card, the card is not on this dashboard, or the dashboard, card's chart or its dataset is in the trash and you cannot manage it", body = ErrorBody),
+        (status = 410, description = "A `sheet_chart` card whose workbook is in the trash or whose chart tab was deleted (`sheet_chart_gone`)", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -3115,6 +3219,7 @@ pub struct CardRunBody {
 async fn db_card_run(
     State(st): State<BiState>,
     WsContext(ctx): WsContext,
+    port: crate::sheet_chart::SheetPort,
     Path((_w, id, card_id)): Path<(String, Uuid, Uuid)>,
     // OPTIONAL body, read as raw bytes so an empty POST (with or without a JSON
     // content-type) is treated as "no filters" rather than a parse error. A
@@ -3151,8 +3256,9 @@ async fn db_card_run(
 
     // The card must belong to THIS dashboard (a foreign / random card_id → 404).
     // The row's chart_id may be NULL for a virtual card (heading/text/link).
-    let chart_id: Option<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
-        "SELECT chart_id FROM analytics.dashboard_cards WHERE id = $1 AND dashboard_id = $2",
+    let (card_type, chart_id, options): (String, Option<Uuid>, serde_json::Value) = sqlx::query_as(
+        "SELECT card_type, chart_id, options FROM analytics.dashboard_cards \
+             WHERE id = $1 AND dashboard_id = $2",
     )
     .bind(card_id)
     .bind(id)
@@ -3160,6 +3266,23 @@ async fn db_card_run(
     .await
     .map_err(|e| BiApiError::from(crate::BiError::from(e)))?
     .ok_or(Error::NotFound("card".into()))?;
+    if card_type == crate::sheet_chart::CARD_TYPE {
+        // A workbook chart tile: run through the sheets port AS THE VIEWER (O3: `dashboard:read`
+        // is the gate here, the numbers are the viewer's own). Dashboard filters do not apply
+        // (O6), so the body parsed above is not used.
+        let (wb, tab) = crate::sheet_chart::target(&options)
+            .ok_or_else(|| Error::InvalidInput("sheet chart card has no workbook or tab".into()))?;
+        let run = port
+            .require()?
+            .run(&ctx, id, wb, &tab)
+            .await
+            .map_err(crate::sheet_chart::http_error)?;
+        return Ok(Json(ChartRunResponse {
+            columns: run.columns,
+            rows: run.rows,
+            sheet_chart: Some(run.info),
+        }));
+    }
     let chart_id = chart_id.ok_or_else(|| Error::InvalidInput("card has no chart".into()))?;
 
     // Load the card's chart and run ONLY its saved query. NOTE: there is
@@ -3234,6 +3357,7 @@ async fn db_card_run(
     Ok(Json(ChartRunResponse {
         columns: result.columns,
         rows: result.rows,
+        sheet_chart: None,
     }))
 }
 
@@ -3569,6 +3693,7 @@ async fn apply_dashboard_update(
     id: Uuid,
     mut b: UpdateDashboard,
     kind: &str,
+    port: &crate::sheet_chart::SheetPort,
 ) -> Result<DashboardDetailDto, BiApiError> {
     let current = st
         .dashboards
@@ -3580,6 +3705,14 @@ async fn apply_dashboard_update(
         crate::validation::validate_name_change("dashboard", "dashboard", &current.name, &b.name)?;
     require_cards_in_ws(st, ctx, &b.cards).await?;
     crate::model::validate_layout(&b.tabs, &b.cards).map_err(BiApiError::from)?;
+    if b.cards
+        .iter()
+        .any(|c| c.card_type == crate::sheet_chart::CARD_TYPE)
+    {
+        let existing = st.dashboards.cards(id).await.map_err(BiApiError::from)?;
+        crate::sheet_chart::validate_cards(port, ctx, &existing, &mut b.cards, kind == "revert")
+            .await?;
+    }
     if b.width != "fixed" && b.width != "full" {
         return Err(
             egret_core::Error::InvalidInput("width must be 'fixed' or 'full'".into()).into(),
@@ -3664,6 +3797,7 @@ async fn apply_dashboard_update(
 async fn db_update(
     State(st): State<BiState>,
     WsContext(ctx): WsContext,
+    port: crate::sheet_chart::SheetPort,
     Path((_w, id)): Path<(String, Uuid)>,
     Json(b): Json<UpdateDashboard>,
 ) -> Result<Json<DashboardDetailDto>, BiApiError> {
@@ -3672,7 +3806,7 @@ async fn db_update(
         .await
         .map_err(BiApiError::from)?;
     Ok(Json(
-        apply_dashboard_update(&st, &ctx, id, b, "edit").await?,
+        apply_dashboard_update(&st, &ctx, id, b, "edit", &port).await?,
     ))
 }
 
@@ -3791,6 +3925,7 @@ async fn db_revisions(
 async fn db_revision_revert(
     State(st): State<BiState>,
     WsContext(ctx): WsContext,
+    port: crate::sheet_chart::SheetPort,
     Path((_w, id, revision_id)): Path<(String, Uuid, Uuid)>,
 ) -> Result<Json<DashboardDetailDto>, BiApiError> {
     let obj = crate::shares::resolve(&st, &ctx, "dashboard", id).await?;
@@ -3811,7 +3946,7 @@ async fn db_revision_revert(
         )))
     })?;
     Ok(Json(
-        apply_dashboard_update(&st, &ctx, id, body, "revert").await?,
+        apply_dashboard_update(&st, &ctx, id, body, "revert", &port).await?,
     ))
 }
 
@@ -4453,6 +4588,7 @@ pub struct BiSqlLabApi;
         db_bookmark_remove,
         db_set_folder,
         db_card_run,
+        db_add_sheet_chart_card,
         db_revisions,
         db_revision_revert,
         db_set_certification,
@@ -4470,6 +4606,8 @@ pub struct BiSqlLabApi;
         NewTabInput,
         SetFolder,
         ChartRunResponse,
+        SheetChartInfo,
+        SheetChartCardCreate,
         CardRunBody,
         crate::chartquery::Filter,
         crate::chartquery::FilterOp,

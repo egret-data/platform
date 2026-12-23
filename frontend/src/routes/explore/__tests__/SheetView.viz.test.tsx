@@ -1,0 +1,277 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthContext } from "@/auth/useAuth";
+import { ThemeProvider } from "@/components/theme-provider";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { FakeSheetsServer, TAB, WB_URL, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
+import type { SheetTab, SheetViz } from "@/api/generated/model";
+import SheetView from "../SheetView";
+
+const h = vi.hoisted(() => ({ perms: new Set<string>() }));
+vi.mock("@/hooks/useWorkspaceFeatures", () => ({
+  useWorkspacePermission: () => (p: string | readonly string[] | undefined) =>
+    p === undefined || (typeof p === "string" ? h.perms.has(p) : p.some((x) => h.perms.has(x))),
+  useWorkspaceFeatures: () => ["sheets"],
+}));
+
+let server: FakeSheetsServer;
+/** Requests to the viz routes, which the shared fake does not serve. */
+const viz = { runs: [] as { tab: string; body: { session: string } }[], drills: [] as { tab: string; body: { session: string; cell: object } }[], drillReply: null as null | { status: number; body: unknown }, dashboards: [] as { dashboard_id: string; name: string; tab_keys: string[] }[] };
+
+const RESULT = {
+  columns: [{ name: "status", type: "varchar" }, { name: "count:*", type: "bigint" }, { name: "__grp_0", type: "integer" }],
+  rows: [["open", 7, 0], ["done", 3, 0], [null, 10, 1]],
+  truncated: false, warnings: [], masked_fields: [], data_as_of: "2026-12-22T07:45:00Z",
+};
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+function renderScreen() {
+  server.installFetch(vi.stubGlobal);
+  const base = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const url = String(input);
+    const m = /\/tabs\/([^/]+)\/viz\/(run|drill)$/.exec(url);
+    if (m && init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      if (m[2] === "run") { viz.runs.push({ tab: m[1]!, body }); return json(200, RESULT); }
+      viz.drills.push({ tab: m[1]!, body });
+      return viz.drillReply ? json(viz.drillReply.status, viz.drillReply.body)
+        : json(200, { tab: { key: "", name: "Orders – open", kind: "data", source: server.workbook.doc.tabs![0]!.source, filters: [{ column: "status", op: "eq", values: ["open"] }] } });
+    }
+    if (url === `${WB_URL}/dashboards`) return json(200, { items: viz.dashboards });
+    return base(input, init);
+  });
+  return render(
+    <AuthContext.Provider value={{ me: { user_id: "u1", email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ThemeProvider defaultTheme="light">
+          <TooltipProvider>
+            <MemoryRouter initialEntries={[`/explore/${WS}/sheets/${WORKBOOK}`]}>
+              <Routes>
+                <Route path="/explore/:workspace/sheets/:id" element={<SheetView />} />
+              </Routes>
+            </MemoryRouter>
+          </TooltipProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    </AuthContext.Provider>,
+  );
+}
+
+const user = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+const lastPut = () => server.puts[server.puts.length - 1]!;
+const pastDebounce = () => act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+
+const pivotViz = (source: object, viz_type = "pivot_table"): SheetViz => ({
+  source, viz_type, filters: [],
+  params: { version: 2, spec: {}, settings: { "pivot.rows": ["status"], "pivot.cols": [], "pivot.metrics": ["count:*"] } },
+}) as SheetViz;
+
+function seedDoc(active: string, withCostsTab = true) {
+  const tabs: SheetTab[] = [
+    server.workbook.doc.tabs![0]!,
+    { key: "p1", name: "Revenue by region", kind: "pivot", viz: pivotViz({ tab: TAB }) },
+    { key: "c1", name: "Revenue chart", kind: "chart", viz: pivotViz({ pivot: "p1" }, "bar") },
+  ];
+  if (withCostsTab) tabs.push({ key: "t2", name: "Costs", kind: "data", source: server.workbook.doc.tabs![0]!.source });
+  server.workbook.doc = { ...server.workbook.doc, tabs, active_tab: active };
+}
+
+async function deleteTab(u: ReturnType<typeof user>, name: string) {
+  await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: new RegExp(name) }) });
+  await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly cb: ResizeObserverCallback) {}
+    observe(target: Element) { this.cb([{ target, contentRect: { width: 900, height: 400 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+    unobserve() {}
+    disconnect() {}
+  });
+  HTMLElement.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400, toJSON: () => ({}) }) as DOMRect;
+  h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
+  server = new FakeSheetsServer();
+  viz.runs = []; viz.drills = []; viz.drillReply = null; viz.dashboards = [];
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("workbook screen: drill-through", () => {
+  it("double-click on a pivot value adds the returned data tab, switches to it and saves; one Undo removes it", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    const result = await screen.findByTestId("pivot-result");
+    await u.dblClick(within(result).getByText("7"));
+    const strip = screen.getByRole("tablist");
+    await waitFor(() => expect(within(strip).getByRole("tab", { name: /Orders – open/ })).toHaveAttribute("aria-selected", "true"));
+    expect(viz.drills).toHaveLength(1);
+    expect(viz.drills[0]!.tab).toBe("p1");
+    expect(viz.drills[0]!.body.cell).toEqual({ status: "open" });
+    await pastDebounce();
+    await waitFor(() => expect(server.puts.length).toBeGreaterThan(0));
+    const added = lastPut().doc.tabs!.find(t => t.name === "Orders – open")!;
+    expect(added).toMatchObject({ kind: "data", filters: [{ column: "status", op: "eq", values: ["open"] }] });
+    expect(added.key).not.toBe("");
+    expect(lastPut().doc.active_tab).toBe(added.key);
+
+    await u.click(screen.getByRole("button", { name: "Undo" }));
+    expect(within(screen.getByRole("tablist")).queryByRole("tab", { name: /Orders – open/ })).toBeNull();
+    expect(within(screen.getByRole("tablist")).getByRole("tab", { name: /Revenue by region/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("410 shows the refresh prompt and adds no tab", async () => {
+    seedDoc("p1");
+    viz.drillReply = { status: 410, body: { error: "The data changed", code: "viz_source_changed" } };
+    const u = user();
+    renderScreen();
+    await u.dblClick(within(await screen.findByTestId("pivot-result")).getByText("7"));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The data changed since this pivot was calculated.");
+    expect(within(alert).getByRole("button", { name: "Refresh" })).toBeInTheDocument();
+    expect(within(screen.getByRole("tablist")).queryByRole("tab", { name: /Orders – open/ })).toBeNull();
+  });
+
+  it("at the tab limit nothing is requested", async () => {
+    seedDoc("p1");
+    server.settingsOverride = { status: 200, body: { max_tabs: 4, window_max_rows: 500, copy_max_cells: 100000 } };
+    const u = user();
+    renderScreen();
+    await u.dblClick(within(await screen.findByTestId("pivot-result")).getByText("7"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("at most 4 tabs");
+    expect(viz.drills).toHaveLength(0);
+  });
+});
+
+describe("workbook screen: deleting a tab that pivots and charts read", () => {
+  it("asks 'Also delete …?' with the dashboards warning; confirming removes all in one change and one Undo brings all back", async () => {
+    seedDoc("p1");
+    viz.dashboards = [{ dashboard_id: "d1", name: "Board A", tab_keys: ["c1"] }, { dashboard_id: "d2", name: "Board B", tab_keys: ["c1"] }];
+    const u = user();
+    renderScreen();
+    await screen.findByTestId("pivot-result");
+    await deleteTab(u, "Orders");
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Also delete Revenue by region and Revenue chart?");
+    await waitFor(() => expect(dialog).toHaveTextContent("Revenue chart is on 2 dashboards"));
+    await u.click(within(dialog).getByRole("button", { name: "Delete 3 tabs" }));
+    const strip = screen.getByRole("tablist");
+    expect(within(strip).getAllByRole("tab").map(t => t.textContent)).toEqual([expect.stringContaining("Costs")]);
+    await pastDebounce();
+    await waitFor(() => expect(server.puts.length).toBeGreaterThan(0));
+    expect(lastPut().doc.tabs!.map(t => t.key)).toEqual(["t2"]);
+
+    await u.click(screen.getByRole("button", { name: "Undo" }));
+    expect(within(screen.getByRole("tablist")).getAllByRole("tab")).toHaveLength(4);
+  });
+
+  it("a failed dashboards lookup still asks, without the dashboards line", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    await screen.findByTestId("pivot-result");
+    const orig = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => (String(input).endsWith("/dashboards") ? Promise.resolve(json(500, { error: "x" })) : orig(input, init)));
+    await deleteTab(u, "Orders");
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Also delete Revenue by region and Revenue chart?");
+    expect(dialog).not.toHaveTextContent("dashboard");
+  });
+
+  it("deleting the only data tab with everything that reads it would empty the workbook: it says so and deletes nothing", async () => {
+    seedDoc("p1", false);
+    const u = user();
+    renderScreen();
+    await screen.findByTestId("pivot-result");
+    await deleteTab(u, "Orders");
+    await u.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete 3 tabs" }));
+    expect(await screen.findByText(/A workbook needs at least one tab/)).toBeInTheDocument();
+    expect(within(screen.getByRole("tablist")).getAllByRole("tab")).toHaveLength(3);
+  });
+});
+
+describe("workbook screen: refresh linking", () => {
+  it("Reload after a conflict opens the data tab again and the pivot re-runs on the new session only", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    await screen.findByTestId("pivot-result");
+    await waitFor(() => expect(viz.runs).toHaveLength(1));
+    const first = viz.runs[0]!.body.session;
+    server.putOverride = () => ({ status: 409, body: { error: "The workbook changed", code: "version_conflict" } });
+    const name = screen.getByRole("textbox", { name: "Workbook name" });
+    await u.clear(name);
+    await u.type(name, "Renamed");
+    await pastDebounce();
+    server.putOverride = null;
+    await u.click(await screen.findByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(viz.runs.length).toBeGreaterThan(1));
+    expect(viz.runs.at(-1)!.body.session).not.toBe(first);
+    expect(server.openedTabs.filter(t => t === TAB).length).toBeGreaterThan(1);
+  });
+
+  it("Refresh on a data tab opens it again; its pivot and the chart on that pivot re-run on the new session, the other data tab is not opened", async () => {
+    seedDoc("t2");
+    const u = user();
+    renderScreen();
+    const strip = () => screen.getByRole("tablist");
+    const go = async (name: RegExp) => { await u.click(within(strip()).getByRole("tab", { name })); };
+    await waitFor(() => expect(server.openedTabs).toContain("t2"));
+    await go(/Revenue by region/);
+    await waitFor(() => expect(viz.runs.some(r => r.tab === "p1")).toBe(true));
+    const opensBeforeGrid = server.openedTabs.filter(t => t === TAB).length;
+    await go(/^Orders/);
+    await waitFor(() => expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(opensBeforeGrid + 1));
+    const ordersOpens = opensBeforeGrid + 1;
+    const before = server.sessions.at(-1)!;
+    const costsOpens = server.openedTabs.filter(t => t === "t2").length;
+
+    await u.click(await screen.findByRole("button", { name: "Refresh data" }));
+    await waitFor(() => expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(ordersOpens + 1));
+    const fresh = server.sessions.at(-1)!;
+    expect(fresh).not.toBe(before);
+
+    const runsBefore = viz.runs.length;
+    await go(/Revenue by region/);
+    await waitFor(() => expect(viz.runs.slice(runsBefore).some(r => r.tab === "p1" && r.body.session === fresh)).toBe(true));
+    await go(/Revenue chart/);
+    await waitFor(() => expect(viz.runs.slice(runsBefore).some(r => r.tab === "c1" && r.body.session === fresh)).toBe(true));
+    // The refresh opened its own tab only: every open writes an audit row, and the Costs tab reads nothing that changed.
+    expect(server.openedTabs.filter(t => t === "t2")).toHaveLength(costsOpens);
+    expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(ordersOpens + 1);
+  });
+
+  it("Refresh is a data tab's action: a pivot or chart tab has none", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    await screen.findByTestId("pivot-result");
+    expect(screen.queryByRole("button", { name: "Refresh data" })).toBeNull();
+    await u.click(within(screen.getByRole("tablist")).getByRole("tab", { name: /Revenue chart/ }));
+    await waitFor(() => expect(within(screen.getByRole("tablist")).getByRole("tab", { name: /Revenue chart/ })).toHaveAttribute("aria-selected", "true"));
+    expect(screen.queryByRole("button", { name: "Refresh data" })).toBeNull();
+    await u.click(within(screen.getByRole("tablist")).getByRole("tab", { name: /^Orders/ }));
+    expect(await screen.findByRole("button", { name: "Refresh data" })).toBeEnabled();
+  });
+
+  it("a viewer who can only read can still refresh a data tab: it changes no workbook", async () => {
+    seedDoc(TAB);
+    h.perms = new Set(["sheet:read"]);
+    const u = user();
+    renderScreen();
+    const refresh = await screen.findByRole("button", { name: "Refresh data" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    const opens = server.openedTabs.filter(t => t === TAB).length;
+    await u.click(refresh);
+    await waitFor(() => expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(opens + 1));
+    expect(server.puts).toHaveLength(0);
+  });
+});

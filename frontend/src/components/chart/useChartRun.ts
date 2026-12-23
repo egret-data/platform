@@ -4,7 +4,11 @@ import type { QuerySpec } from "@/api/charts";
 import { useAutoRun } from "./useAutoRun";
 
 interface Args {
-  datasetId: string;
+  /**
+   * Names what the spec runs against: Explore passes the dataset id, a Sheets tab its own key. Empty means
+   * "nothing to run against yet"; a different key is a different query even when the spec is the same.
+   */
+  runKey: string;
   autoRun: boolean;
   /** The spec the current config would run. Called during render — keep it pure. */
   buildSpec: () => QuerySpec;
@@ -15,6 +19,8 @@ interface Args {
   missing: () => string[];
   /** Runs right after a successful run (manual or auto) — for snapshotting what ran. */
   afterRun?: () => void;
+  /** Said when `run()` is called with an empty `runKey`. */
+  noKeyMessage?: string;
 }
 
 /**
@@ -22,17 +28,17 @@ interface Args {
  * the staleness comparison the preview uses to keep the previous result on screen (#345).
  * The shell passes config in and gets run state back; it holds none of this itself.
  */
-export function useChartRun({ datasetId, autoRun, buildSpec, missing, afterRun }: Args) {
+export function useChartRun({ runKey, autoRun, buildSpec, missing, afterRun, noKeyMessage = "Pick a dataset first" }: Args) {
   const [ranSpec, setRanSpec] = useState<QuerySpec | null>(null);
   const [runNonce, setRunNonce] = useState(0);
   const lastRunSig = useRef("");
 
   // Empty whenever the chart isn't runnable, so auto-run never fires an invalid query.
-  const signature = datasetId && missing().length === 0 ? JSON.stringify({ datasetId, spec: buildSpec() }) : "";
+  const signature = runKey && missing().length === 0 ? JSON.stringify({ runKey, spec: buildSpec() }) : "";
 
   function run() {
     setRanSpec(null);
-    if (!datasetId) { toast.error("Pick a dataset first"); return; }
+    if (!runKey) { toast.error(noKeyMessage); return; }
     const gaps = missing();
     if (gaps.length) { toast.error(`This chart needs ${gaps.join(" and ")}`); return; }
     setRanSpec(buildSpec());

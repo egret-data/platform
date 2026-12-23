@@ -45,11 +45,16 @@ import type {
   SummaryResponse,
   VersionDetail,
   VersionsResponse,
+  VizDrillRequest,
+  VizDrillResponse,
+  VizRunRequest,
+  VizRunResponse,
   WindowBuilding,
   WindowRequest,
   WindowResponse,
   Workbook,
   WorkbookCreate,
+  WorkbookDashboards,
   WorkbookDuplicate,
   WorkbookList,
   WorkbookUpdate
@@ -1111,7 +1116,155 @@ export const useSheetsDeleteWorkbook = <TError = ErrorBody,
       > => {
       return useMutation(getSheetsDeleteWorkbookMutationOptions(options), queryClient);
     }
-    export type sheetsDuplicateWorkbookResponse201 = {
+    export type sheetsListWorkbookDashboardsResponse200 = {
+  data: WorkbookDashboards
+  status: 200
+}
+
+export type sheetsListWorkbookDashboardsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsListWorkbookDashboardsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsListWorkbookDashboardsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsListWorkbookDashboardsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsListWorkbookDashboardsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsListWorkbookDashboardsResponseSuccess = (sheetsListWorkbookDashboardsResponse200) & {
+  headers: Headers;
+};
+export type sheetsListWorkbookDashboardsResponseError = (sheetsListWorkbookDashboardsResponse401 | sheetsListWorkbookDashboardsResponse403 | sheetsListWorkbookDashboardsResponse404 | sheetsListWorkbookDashboardsResponse500 | sheetsListWorkbookDashboardsResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsListWorkbookDashboardsResponse = (sheetsListWorkbookDashboardsResponseSuccess | sheetsListWorkbookDashboardsResponseError)
+
+export const getSheetsListWorkbookDashboardsUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/dashboards`
+}
+
+/**
+ * Only dashboards the caller may read. Used by the trash and tab-delete warnings.
+ * @summary Dashboards that show this workbook's charts
+ */
+export const sheetsListWorkbookDashboards = async (ws: string,
+    id: string, options?: Parameters<typeof customInstance>[1]): Promise<sheetsListWorkbookDashboardsResponse> => {
+
+  return customInstance<sheetsListWorkbookDashboardsResponse>(getSheetsListWorkbookDashboardsUrl(ws,id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsListWorkbookDashboardsQueryKey = (ws: string,
+    id: string,) => {
+    return [
+    `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/dashboards`
+    ] as const;
+    }
+
+
+export const getSheetsListWorkbookDashboardsQueryOptions = <TData = Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>, TError = ErrorBody>(ws: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSheetsListWorkbookDashboardsQueryKey(ws,id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>> = ({ signal }) => sheetsListWorkbookDashboards(ws,id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: ws !== null && ws !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SheetsListWorkbookDashboardsQueryResult = NonNullable<Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>>
+export type SheetsListWorkbookDashboardsQueryError = ErrorBody
+
+
+export function useSheetsListWorkbookDashboards<TData = Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>, TError = ErrorBody>(
+ ws: string,
+    id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListWorkbookDashboards<TData = Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>, TError = ErrorBody>(
+ ws: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListWorkbookDashboards<TData = Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>, TError = ErrorBody>(
+ ws: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Dashboards that show this workbook's charts
+ */
+
+export function useSheetsListWorkbookDashboards<TData = Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>, TError = ErrorBody>(
+ ws: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListWorkbookDashboards>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSheetsListWorkbookDashboardsQueryOptions(ws,id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sheetsDuplicateWorkbookResponse201 = {
   data: Workbook
   status: 201
 }
@@ -1969,6 +2122,11 @@ export const useSheetsFindEdge = <TError = ErrorBody,
   status: 200
 }
 
+export type sheetsOpenTabResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type sheetsOpenTabResponse401 = {
   data: ErrorBody
   status: 401
@@ -1997,7 +2155,7 @@ export type sheetsOpenTabResponse503 = {
 export type sheetsOpenTabResponseSuccess = (sheetsOpenTabResponse200) & {
   headers: Headers;
 };
-export type sheetsOpenTabResponseError = (sheetsOpenTabResponse401 | sheetsOpenTabResponse403 | sheetsOpenTabResponse404 | sheetsOpenTabResponse500 | sheetsOpenTabResponse503) & {
+export type sheetsOpenTabResponseError = (sheetsOpenTabResponse400 | sheetsOpenTabResponse401 | sheetsOpenTabResponse403 | sheetsOpenTabResponse404 | sheetsOpenTabResponse500 | sheetsOpenTabResponse503) & {
   headers: Headers;
 };
 
@@ -2318,6 +2476,276 @@ export const useSheetsSummarizeColumn = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getSheetsSummarizeColumnMutationOptions(options), queryClient);
+    }
+    export type sheetsDrillVizResponse200 = {
+  data: VizDrillResponse
+  status: 200
+}
+
+export type sheetsDrillVizResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsDrillVizResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsDrillVizResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsDrillVizResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsDrillVizResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type sheetsDrillVizResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsDrillVizResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsDrillVizResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsDrillVizResponseSuccess = (sheetsDrillVizResponse200) & {
+  headers: Headers;
+};
+export type sheetsDrillVizResponseError = (sheetsDrillVizResponse400 | sheetsDrillVizResponse401 | sheetsDrillVizResponse403 | sheetsDrillVizResponse404 | sheetsDrillVizResponse410 | sheetsDrillVizResponse500 | sheetsDrillVizResponse501 | sheetsDrillVizResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsDrillVizResponse = (sheetsDrillVizResponseSuccess | sheetsDrillVizResponseError)
+
+export const getSheetsDrillVizUrl = (ws: string,
+    id: string,
+    tab: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tabs/${encodeURIComponent(tab)}/viz/drill`
+}
+
+/**
+ * Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.
+ * @summary Drill through a pivot cell
+ */
+export const sheetsDrillViz = async (ws: string,
+    id: string,
+    tab: string,
+    vizDrillRequest: VizDrillRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsDrillVizResponse> => {
+
+  return customInstance<sheetsDrillVizResponse>(getSheetsDrillVizUrl(ws,id,tab),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(vizDrillRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsDrillVizMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsDrillViz>>, TError,{ws: string;id: string;tab: string;data: VizDrillRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsDrillViz>>, TError,{ws: string;id: string;tab: string;data: VizDrillRequest}, TContext> => {
+
+const mutationKey = ['sheetsDrillViz'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsDrillViz>>, {ws: string;id: string;tab: string;data: VizDrillRequest}> = (props) => {
+          const {ws,id,tab,data} = props ?? {};
+
+          return  sheetsDrillViz(ws,id,tab,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsDrillVizMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsDrillViz>>>
+    export type SheetsDrillVizMutationBody = VizDrillRequest
+    export type SheetsDrillVizMutationError = ErrorBody
+
+    /**
+ * @summary Drill through a pivot cell
+ */
+export const useSheetsDrillViz = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsDrillViz>>, TError,{ws: string;id: string;tab: string;data: VizDrillRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsDrillViz>>,
+        TError,
+        {ws: string;id: string;tab: string;data: VizDrillRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsDrillVizMutationOptions(options), queryClient);
+    }
+    export type sheetsRunVizResponse200 = {
+  data: VizRunResponse
+  status: 200
+}
+
+export type sheetsRunVizResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsRunVizResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsRunVizResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsRunVizResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsRunVizResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type sheetsRunVizResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
+export type sheetsRunVizResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
+export type sheetsRunVizResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsRunVizResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsRunVizResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsRunVizResponseSuccess = (sheetsRunVizResponse200) & {
+  headers: Headers;
+};
+export type sheetsRunVizResponseError = (sheetsRunVizResponse400 | sheetsRunVizResponse401 | sheetsRunVizResponse403 | sheetsRunVizResponse404 | sheetsRunVizResponse410 | sheetsRunVizResponse422 | sheetsRunVizResponse429 | sheetsRunVizResponse500 | sheetsRunVizResponse501 | sheetsRunVizResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsRunVizResponse = (sheetsRunVizResponseSuccess | sheetsRunVizResponseError)
+
+export const getSheetsRunVizUrl = (ws: string,
+    id: string,
+    tab: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tabs/${encodeURIComponent(tab)}/viz/run`
+}
+
+/**
+ * Runs the tab's saved `viz`, or `draft` (an unsaved edit, validated the same way), on the engine as the viewer with the source tab's session pins. Nothing evaluated is stored.
+ * @summary Run a pivot or chart tab
+ */
+export const sheetsRunViz = async (ws: string,
+    id: string,
+    tab: string,
+    vizRunRequest: VizRunRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsRunVizResponse> => {
+
+  return customInstance<sheetsRunVizResponse>(getSheetsRunVizUrl(ws,id,tab),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(vizRunRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsRunVizMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsRunViz>>, TError,{ws: string;id: string;tab: string;data: VizRunRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsRunViz>>, TError,{ws: string;id: string;tab: string;data: VizRunRequest}, TContext> => {
+
+const mutationKey = ['sheetsRunViz'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsRunViz>>, {ws: string;id: string;tab: string;data: VizRunRequest}> = (props) => {
+          const {ws,id,tab,data} = props ?? {};
+
+          return  sheetsRunViz(ws,id,tab,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsRunVizMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsRunViz>>>
+    export type SheetsRunVizMutationBody = VizRunRequest
+    export type SheetsRunVizMutationError = ErrorBody
+
+    /**
+ * @summary Run a pivot or chart tab
+ */
+export const useSheetsRunViz = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsRunViz>>, TError,{ws: string;id: string;tab: string;data: VizRunRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsRunViz>>,
+        TError,
+        {ws: string;id: string;tab: string;data: VizRunRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsRunVizMutationOptions(options), queryClient);
     }
     export type sheetsReadWindowResponse200 = {
   data: WindowResponse

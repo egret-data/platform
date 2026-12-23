@@ -375,6 +375,37 @@ pub struct ChartRunResponse {
     /// Row-major cell values; each inner vec is one row aligned to `columns`.
     #[schema(value_type = Vec<Vec<Object>>)]
     pub rows: Vec<Vec<serde_json::Value>>,
+    /// Set only for a dashboard card of type `sheet_chart` (R5 Sheets S3): what the tile
+    /// draws and where it comes from. Absent for every other chart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_chart: Option<SheetChartInfo>,
+}
+
+/// The workbook chart tab behind a `sheet_chart` dashboard card (R5 Sheets S3 §6.6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SheetChartInfo {
+    pub workbook_id: Uuid,
+    /// Absent when the viewer cannot read the workbook (the tile still runs as theirs, O3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbook_name: Option<String>,
+    /// Absent when the viewer cannot read the workbook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_name: Option<String>,
+    pub viz_type: String,
+    /// Explore `ChartParamsV2` of the chart tab.
+    #[schema(value_type = Object)]
+    pub params: serde_json::Value,
+}
+
+/// Body of `POST /dashboards/{id}/cards/sheet-chart`: add a workbook chart tab as a card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SheetChartCardCreate {
+    pub workbook_id: Uuid,
+    /// Key of a `chart` tab of the workbook.
+    pub tab_key: String,
+    /// Dashboard tab to put the card on; `null` for the first tab or a dashboard without tabs.
+    #[serde(default)]
+    pub dashboard_tab_id: Option<Uuid>,
 }
 
 // ── Dashboard DTOs ───────────────────────────────────────────────────────────

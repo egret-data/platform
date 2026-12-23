@@ -39,6 +39,16 @@ export const FILTER_OPS: readonly { op: SheetFilterOp; label: string; needsValue
   { op: "is_error", label: "is an error", needsValue: false },
 ];
 
+/**
+ * Chip wording for operators the filter menu does not offer but a document can hold: a drill-through into the
+ * (blank) group of a calculated column filters with `is_blank` (empty or error, docs: Pivots).
+ */
+const CHIP_ONLY_LABELS: Partial<Record<SheetFilterOp, string>> = { is_blank: "is empty or an error" };
+
+export function chipOpLabel(op: SheetFilterOp): string {
+  return FILTER_OPS.find(o => o.op === op)?.label ?? CHIP_ONLY_LABELS[op] ?? op;
+}
+
 /** The filter operators a column offers: “is an error” exists only where a formula can fail. */
 export function filterOpsFor(column: Pick<ViewColumn, "calc">): typeof FILTER_OPS {
   return FILTER_OPS.filter(o => o.op !== "is_error" || column.calc);
@@ -218,7 +228,7 @@ export function FilterChips({ filters, titles, onRemove, canWrite }: { filters: 
         return (
           <li key={filter.column} className="inline-flex items-center gap-1 rounded-full border bg-muted px-2 py-0.5 text-xs">
             <span>
-              {title} {FILTER_OPS.find(o => o.op === filter.op)?.label ?? filter.op} {(filter.values ?? []).join(", ")}
+              {title} {chipOpLabel(filter.op)} {(filter.values ?? []).join(", ")}
             </span>
             {canWrite && (
               <button
