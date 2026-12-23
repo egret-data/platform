@@ -6,7 +6,7 @@
 //! is `is_null` (`is_blank` on a calculated column, whose errors the pivot groups as blank).
 //! Values only ever land in `FilterSpec.values`, which the S1 filter compiler binds as parameters; nothing here builds SQL, reads data or checks rights (the route does that).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, NaiveDateTime, TimeZone};
 use chrono_tz::Tz;
@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::dto::VizSource as DocVizSource;
 use crate::dto::{ColumnMeta, ColumnType, FilterOp, FilterSpec, SheetTab, TabKind, WorkbookDoc};
+use crate::filters;
 use crate::sheet::model::fold_tab_name;
 
 use super::{Labels, VizError, VizParams, MAX_COLUMNS_ZONE, MAX_ROWS_ZONE};
@@ -127,19 +128,31 @@ pub fn drill_tab(
             .iter()
             .find(|c| c.id == id && !(c.calc && c.error.is_some()))
     };
-    // A key no field has first (a stale pivot is the likelier story), then a real field that
-    // is not a row or column of this pivot.
-    let missing: Vec<String> = cell
-        .keys()
-        .filter(|k| field(k).is_none())
-        .cloned()
-        .collect();
+    // A key or a pivot filter no field has first (a stale pivot is the likelier story), then a
+    // real field that is not a row or column of this pivot. The pivot's own filters are strict,
+    // as in its run (`plan::compile`): the drill tab opens through `plan_tab`, which skips a stale
+    // filter (S4 §4.7), so copying one would open more rows than the cell counts.
+    let mut missing: Vec<String> = Vec::new();
+    for id in cell.keys().chain(viz.filters.iter().map(|f| &f.column)) {
+        if field(id).is_none() && !missing.contains(id) {
+            missing.push(id.clone());
+        }
+    }
     if !missing.is_empty() {
         return Err(VizError::FieldMissing(missing).into());
     }
     if let Some(key) = cell.keys().find(|k| !dims.contains(&k.as_str())) {
         return Err(DrillError::NotADimension(key.clone()));
     }
+    let types = |calc: bool| -> HashMap<String, ColumnType> {
+        columns
+            .iter()
+            .filter(|c| c.calc == calc && c.error.is_none())
+            .map(|c| (c.id.clone(), c.ty))
+            .collect()
+    };
+    filters::compile_strict_with_calc(&viz.filters, &types(false), &types(true))
+        .map_err(|e| VizError::Unsupported(format!("{}: {}", e.field, e.message)))?;
 
     let mut filters = viz.filters.clone();
     let mut parts: Vec<String> = Vec::new();
