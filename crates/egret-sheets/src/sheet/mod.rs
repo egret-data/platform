@@ -52,6 +52,10 @@ pub struct SheetService {
     pub limits: SheetLimits,
     /// Pivot and chart runs: result cache, per-viewer run limit, engine timeout (S3).
     pub viz: crate::viz::run::VizService,
+    /// Keeps a workbook's hidden refresh flow in step with its schedule (S4 spec §4.2).
+    /// `None` = no flow: the policy is stored and `next_run_at` stays `null` until `egret-bin`
+    /// installs the real port (B4).
+    pub refresh_flow: Option<Arc<dyn egret_analytics_api::SheetRefreshFlowPort>>,
 }
 
 impl SheetService {
@@ -62,6 +66,7 @@ impl SheetService {
             gate: Arc::default(),
             limits: SheetLimits::default(),
             viz: Default::default(),
+            refresh_flow: None,
         }
     }
 }

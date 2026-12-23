@@ -1094,3 +1094,118 @@ pub async fn delete(db: &Db, ws: WorkspaceId, id: Uuid) -> Result<DeleteOutcome>
     tx.commit().await.map_err(row_err)?;
     Ok(DeleteOutcome::Deleted)
 }
+
+// ── S4 refresh policy (spec §4, §7.6) ───────────────────────────────────────
+
+/// One `sheets.refresh_policies` row as stored: JSON columns still raw.
+pub struct PolicyRecord {
+    pub mode: String,
+    pub schedule: Option<Value>,
+    pub enabled: bool,
+    pub point: Option<Value>,
+    pub point_at: Option<DateTime<Utc>>,
+    pub status: Option<Value>,
+}
+
+/// A workbook's policy row; `None` = `on_open` (never configured, or switched back).
+pub async fn policy_get<'e, E>(db: E, workbook: Uuid) -> Result<Option<PolicyRecord>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    type Row = (
+        String,
+        Option<Value>,
+        bool,
+        Option<Value>,
+        Option<DateTime<Utc>>,
+        Option<Value>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT mode, schedule, enabled, point, point_at, status \
+               FROM sheets.refresh_policies WHERE workbook_id = $1",
+    )
+    .bind(workbook)
+    .fetch_optional(db)
+    .await
+    .map_err(row_err)?;
+    Ok(row.map(
+        |(mode, schedule, enabled, point, point_at, status)| PolicyRecord {
+            mode,
+            schedule,
+            enabled,
+            point,
+            point_at,
+            status,
+        },
+    ))
+}
+
+/// Create or change the policy's mode, schedule and pause flag. The point and last status stay:
+/// a later run moves them.
+pub async fn policy_put(
+    conn: &mut sqlx::PgConnection,
+    workbook: Uuid,
+    mode: &str,
+    schedule: Option<&Value>,
+    enabled: bool,
+    by: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO sheets.refresh_policies (workbook_id, mode, schedule, enabled, updated_by) \
+         VALUES ($1, $2, $3, $4, $5) \
+         ON CONFLICT (workbook_id) DO UPDATE SET mode = $2, schedule = $3, enabled = $4, \
+             updated_by = $5, updated_at = now()",
+    )
+    .bind(workbook)
+    .bind(mode)
+    .bind(schedule)
+    .bind(enabled)
+    .bind(by)
+    .execute(conn)
+    .await
+    .map_err(row_err)?;
+    Ok(())
+}
+
+/// `on_open` again: the policy, its point and last status go.
+pub async fn policy_delete(conn: &mut sqlx::PgConnection, workbook: Uuid) -> Result<()> {
+    sqlx::query("DELETE FROM sheets.refresh_policies WHERE workbook_id = $1")
+        .bind(workbook)
+        .execute(conn)
+        .await
+        .map_err(row_err)?;
+    Ok(())
+}
+
+/// Store a run's result: the new point (`Some`) with its time, or only the status (a failed
+/// run keeps the old point). Returns whether a policy row existed.
+pub async fn policy_record_run(
+    conn: &mut sqlx::PgConnection,
+    workbook: Uuid,
+    point: Option<(&Value, DateTime<Utc>)>,
+    status: &Value,
+) -> Result<bool> {
+    let done = match point {
+        Some((point, at)) => {
+            sqlx::query(
+                "UPDATE sheets.refresh_policies SET point = $2, point_at = $3, status = $4 \
+                  WHERE workbook_id = $1",
+            )
+            .bind(workbook)
+            .bind(point)
+            .bind(at)
+            .bind(status)
+            .execute(conn)
+            .await
+        }
+        None => {
+            sqlx::query("UPDATE sheets.refresh_policies SET status = $2 WHERE workbook_id = $1")
+                .bind(workbook)
+                .bind(status)
+                .execute(conn)
+                .await
+        }
+    }
+    .map_err(row_err)?;
+    Ok(done.rows_affected() > 0)
+}

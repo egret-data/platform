@@ -4,14 +4,79 @@
 //! B1 froze the contract: every handler answers `501 not_implemented`. B3 builds the
 //! policy and the run, B11 the schedules list, each in its own function here.
 
-use axum::extract::Path;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
 use axum::Json;
+use egret_analytics_api::{RefreshFlowSpec, RefreshVia};
+use egret_core::authz::require_object;
 use egret_core::http::ErrorBody;
+use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::WsContext;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::dto::{RefreshPolicy, RefreshPolicyUpdate, RefreshStatus, SheetSchedules};
-use crate::routes_workbook::{domain, SheetsHttpError, SheetsResult};
+use crate::dto::{
+    RefreshMode, RefreshPolicy, RefreshPolicyUpdate, RefreshState, RefreshStatus, SheetSchedules,
+    Workbook,
+};
+use crate::refresh::{point, policy};
+use crate::routes_workbook::{
+    domain, object_allowed, parse_body, resolve, SheetsApiState, SheetsHttpError, SheetsResult,
+    PERM_MANAGE, PERM_READ, PERM_WRITE,
+};
+use crate::{audit, store};
+
+fn internal<E: Into<anyhow::Error>>(e: E) -> Error {
+    Error::Internal(e.into())
+}
+
+/// The owner's workbook for a change: write access, and not in the trash.
+async fn writable(st: &SheetsApiState, ctx: &WorkspaceContext, id: Uuid) -> SheetsResult<Workbook> {
+    let (obj, wb) = resolve(st, ctx, id).await?;
+    require_object(&*st.pdp, ctx, PERM_WRITE, obj).await?;
+    if wb.deleted_at.is_some() {
+        return Err(Error::NotFound("sheet".into()).into());
+    }
+    Ok(wb)
+}
+
+fn via_for(ctx: &WorkspaceContext, wb: &Workbook) -> RefreshVia {
+    if ctx.principal.user_id.0 == wb.created_by {
+        RefreshVia::RunNow
+    } else {
+        RefreshVia::Update
+    }
+}
+
+async fn run_or_conflict(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+) -> SheetsResult<RefreshStatus> {
+    let status = point::run_point(st, ctx, wb.id, via_for(ctx, wb)).await?;
+    if status.state == RefreshState::Skipped {
+        return Err(domain(SheetsHttpError::RefreshRunning));
+    }
+    Ok(status)
+}
+
+async fn policy_dto(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+) -> SheetsResult<RefreshPolicy> {
+    let row = policy::load_policy(&st.db.pool, wb.id).await?;
+    let is_owner = ctx.principal.user_id.0 == wb.created_by;
+    let next = match (st.sheets.refresh_flow.as_ref(), &row) {
+        (Some(port), Some(r)) if r.mode == RefreshMode::Scheduled && r.enabled => port
+            .next_run(ctx.workspace_id.0, wb.id)
+            .await
+            .ok()
+            .flatten(),
+        _ => None,
+    };
+    Ok(policy::to_dto(wb.created_by, row.as_ref(), is_owner, next))
+}
 
 #[utoipa::path(
     get,
@@ -34,10 +99,13 @@ use crate::routes_workbook::{domain, SheetsHttpError, SheetsResult};
     ),
 )]
 pub(crate) async fn get_refresh(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
 ) -> SheetsResult<Json<RefreshPolicy>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    let (obj, wb) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
+    Ok(Json(policy_dto(&st, &ctx, &wb).await?))
 }
 
 #[utoipa::path(
@@ -63,11 +131,84 @@ pub(crate) async fn get_refresh(
     ),
 )]
 pub(crate) async fn put_refresh(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
-    Json(_req): Json<RefreshPolicyUpdate>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Json<RefreshPolicy>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    let wb = writable(&st, &ctx, id).await?;
+    let req: RefreshPolicyUpdate = parse_body(body)?;
+    let req = policy::check_update(&req).map_err(|e| domain(SheetsHttpError::Validation(e)))?;
+    let stored = policy::load_policy(&st.db.pool, wb.id).await?;
+    let is_owner = ctx.principal.user_id.0 == wb.created_by;
+    let (obj, _) = resolve(&st, &ctx, id).await?;
+    let is_admin = object_allowed(&st, &ctx, PERM_MANAGE, obj).await?;
+    policy::authorize_update(is_owner, is_admin, stored.as_ref(), &req).map_err(domain)?;
+
+    let cron = match &req.schedule {
+        Some(s) => {
+            Some(policy::schedule_to_cron(s).map_err(|e| domain(SheetsHttpError::Validation(e)))?)
+        }
+        None => None,
+    };
+    let mut tx = st.db.pool.begin().await.map_err(internal)?;
+    if req.mode == RefreshMode::OnOpen {
+        store::policy_delete(&mut tx, wb.id).await?;
+    } else {
+        let schedule = req
+            .schedule
+            .as_ref()
+            .map(|s| serde_json::to_value(s).map_err(internal))
+            .transpose()?;
+        store::policy_put(
+            &mut tx,
+            wb.id,
+            policy::mode_str(req.mode),
+            schedule.as_ref(),
+            req.enabled,
+            ctx.principal.user_id.0,
+        )
+        .await?;
+    }
+    // The hidden flow follows the policy (B4 installs the real port; none is a no-op).
+    if let Some(port) = st.sheets.refresh_flow.as_ref() {
+        let synced = match (&req.schedule, cron) {
+            (Some(s), Some(cron)) => {
+                port.sync(RefreshFlowSpec {
+                    workspace: ctx.workspace_id.0,
+                    workbook: wb.id,
+                    cron,
+                    timezone: s.timezone.clone(),
+                    enabled: req.enabled,
+                    by: ctx.principal.user_id.0,
+                })
+                .await
+            }
+            _ => port.remove(ctx.workspace_id.0, wb.id).await,
+        };
+        synced.map_err(|e| internal(anyhow::anyhow!("refresh flow: {e}")))?;
+    }
+    tx.commit().await.map_err(internal)?;
+
+    audit::emit(
+        &st.audit,
+        &ctx,
+        audit::REFRESH_SETTINGS,
+        wb.id,
+        wb.version,
+        json!({ "mode": policy::mode_str(req.mode), "cadence": req.schedule.as_ref().map(|s| s.cadence), "enabled": req.enabled }),
+    );
+
+    // A new mode takes its first point at once, so readers are never between modes.
+    let needs_point = req.mode != RefreshMode::OnOpen
+        && stored
+            .as_ref()
+            .is_none_or(|p| p.mode != req.mode || p.point.is_none());
+    if needs_point {
+        // A run already in flight (skipped) will store the point, so its outcome is not an error.
+        point::run_point(&st, &ctx, wb.id, via_for(&ctx, &wb)).await?;
+    }
+    Ok(Json(policy_dto(&st, &ctx, &wb).await?))
 }
 
 #[utoipa::path(
@@ -92,10 +233,12 @@ pub(crate) async fn put_refresh(
     ),
 )]
 pub(crate) async fn run_refresh(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
 ) -> SheetsResult<Json<RefreshStatus>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    let wb = writable(&st, &ctx, id).await?;
+    Ok(Json(run_or_conflict(&st, &ctx, &wb).await?))
 }
 
 #[utoipa::path(

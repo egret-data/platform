@@ -1646,7 +1646,7 @@ async fn a_deleted_or_unnamed_creator_is_a_null_name_never_an_email_or_id() {
 }
 
 /// S4 B1: the refresh, export, import and schedules routes are frozen in the contract and
-/// answer `501 not_implemented` to a signed-in owner until B3/B4/B6/B9/B11 build them.
+/// answer `501 not_implemented` to a signed-in owner until B4/B6/B9/B11 build them (B3 built the refresh policy and run).
 #[tokio::test]
 async fn s4_stub_routes_answer_501_not_implemented() {
     let f = fixture().await;
@@ -1657,13 +1657,6 @@ async fn s4_stub_routes_answer_501_not_implemented() {
     let job = Uuid::new_v4();
     let import = Uuid::new_v4();
     for (method, uri, body) in [
-        ("GET", format!("{base}/refresh"), None),
-        (
-            "PUT",
-            format!("{base}/refresh"),
-            Some(json!({ "mode": "manual", "schedule": null, "enabled": true })),
-        ),
-        ("POST", format!("{base}/refresh/run"), None),
         (
             "POST",
             format!("{base}/tabs/t1/export"),
