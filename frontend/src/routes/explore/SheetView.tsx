@@ -9,6 +9,7 @@ import type { EdgeDir, OpenTabResponse, SheetColumnMeta, SortSpec, Workbook } fr
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
+import { InsertMenu, insertChoices } from "@/components/sheets/chrome/InsertMenu";
 import { selectionFromGrid } from "@/components/sheets/chrome/selection";
 import { isUnsupportedEngine, StatusBar } from "@/components/sheets/chrome/StatusBar";
 import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
@@ -20,6 +21,8 @@ import { useFormulaTools } from "@/components/sheets/calc/formulaTools";
 import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
+import { ChartPane } from "@/components/sheets/viz/ChartPane";
+import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs";
 import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
 import { ContentReadError, latestContent } from "@/components/sheets/doc/duplicateSheetTab";
 import { TabStrip } from "@/components/sheets/TabStrip";
@@ -311,6 +314,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const savedTab = tabByKey(saved.doc, activeKey);
   // A sheet tab has no source to open a session on: SheetTabPane opens it and mounts its cell grid (spec §9).
   const sheetTab = tab !== undefined && tabKind(tab) === "sheet";
+  // A pivot or chart tab draws a viz/run result; it has no rows of its own to open (spec §5, §6).
+  const vizTab = tab !== undefined && (tabKind(tab) === "pivot" || tabKind(tab) === "chart");
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
   // The mixed stack first; the document's own history for what never went on it.
   const undoAny = () => (sheetOps.current?.canUndo === true ? void sheetOps.current.undo() : editor.undo());
@@ -351,7 +356,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   );
   const [open, setOpen] = useState<OpenState>({ source, meta: null, asOf: null, error: null });
   useEffect(() => {
-    if (sheetTab) return;
+    if (sheetTab || vizTab) return;
     let live = true;
     source
       .open()
@@ -364,7 +369,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     return () => {
       live = false;
     };
-  }, [source, sheetTab]);
+  }, [source, sheetTab, vizTab]);
   const loadError = failedLoad?.source === source ? failedLoad.error : null;
   const setLoadError = useCallback((error: unknown) => setFailedLoad({ source, error }), [source]);
   const current = open.source === source ? open : null;
@@ -593,6 +598,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const status = editor.status;
   const writable = canWrite && status !== "readonly";
   const maxTabs = useSheetsMaxTabs(ws);
+  // The sheet grid does not report its selection yet, so Insert → Chart from a sheet waits for a range (B5).
+  const inserts = insertChoices(value.doc.tabs ?? [], activeKey, null, maxTabs);
 
   // Ctrl+PgDn/PgUp and Alt+Down/Up in a grid switch tabs, as they do on the strip; a cell or formula editor keeps
   // its keys. Focus moves to the new tab's grid so the next press works too.
@@ -678,6 +685,15 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               </div>
             )}
           </div>
+          <InsertMenu
+            tabs={value.doc.tabs ?? []}
+            activeKey={activeKey}
+            range={null}
+            writable={writable}
+            maxTabs={maxTabs}
+            onInsertPivot={key => edit(c => ({ ...c, doc: insertPivotTab(c.doc, key) }))}
+            onInsertChart={viz => edit(c => ({ ...c, doc: insertChartTab(c.doc, viz) }))}
+          />
           <Button type="button" variant="outline" size="sm" aria-label="Version history" aria-pressed={historyOpen} onClick={() => setHistoryOpen(o => !o)}>
             <HistoryIcon aria-hidden className="mr-1 h-4 w-4" /> History
           </Button>
@@ -713,6 +729,12 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
         onNewDataTab={() => setNewDataTabOpen(true)}
         maxTabs={maxTabs}
+        insert={writable ? {
+          pivotWhy: inserts.pivot.why,
+          chartWhy: inserts.chart.why,
+          onNewPivot: () => inserts.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, inserts.pivot.sourceKey!) })),
+          onNewChart: () => inserts.chart.source !== null && edit(c => ({ ...c, doc: insertChartTab(c.doc, inserts.chart.source!) })),
+        } : undefined}
         trailing={
           current?.asOf != null && (
             <span
@@ -727,7 +749,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         }
       />
 
-      {tab !== undefined && !sheetTab && (
+      {tab !== undefined && !sheetTab && !vizTab && (
         <div className="mt-2">
           <BrokenFormulas columns={columns} onFix={focusFormula} canWrite={writable} rejected={rejected} />
           <FormulaBar
@@ -743,7 +765,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         </div>
       )}
 
-      <div className="mt-2">
+      <div className={cn("mt-2", vizTab && "hidden")}>
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
@@ -754,7 +776,20 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       )}
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area" onKeyDownCapture={onGridAreaKeyDown}>
         <div ref={gridArea} className="flex min-w-0 flex-1 flex-col">
-          {sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
+          {vizTab && tab.kind === "chart" ? (
+            <ChartPane
+              workbookId={id}
+              tab={tab}
+              tabs={value.doc.tabs ?? []}
+              writable={writable}
+              onChange={viz => edit(c => ({ ...c, doc: patchTab(c.doc, tab.key, t => ({ ...t, viz })) }))}
+            />
+          ) : vizTab ? (
+            // The pivot pane is F3's; until it lands a pivot tab says what it is.
+            <p className="p-4 text-sm text-muted-foreground" data-name="pivot-tab-pending">
+              {tab.name} is a pivot table.
+            </p>
+          ) : sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
             // The server opens a tab from the saved document: a sheet tab added a moment ago waits for its first save.
             <Skeleton className="h-full w-full" data-name="sheet-tab-saving" />
           ) : sheetTab ? (

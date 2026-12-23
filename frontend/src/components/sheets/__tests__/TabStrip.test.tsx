@@ -378,4 +378,30 @@ describe("TabStrip", () => {
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.getByRole("tab", { name: "Customers" })).toHaveFocus();
   });
+
+  it("draws a pivot tab and a chart tab with their own icons", () => {
+    setup({ tabs: [tabs[0]!, { key: "p1", name: "Revenue by region", kind: "pivot" }, { key: "c1", name: "Revenue chart", kind: "chart" }] });
+    const pivotIcon = within(screen.getByRole("tab", { name: "Revenue by region" })).getByRole("img", { name: "Pivot tab" });
+    const chartIcon = within(screen.getByRole("tab", { name: "Revenue chart" })).getByRole("img", { name: "Chart tab" });
+    expect(pivotIcon).toHaveAttribute("data-kind", "pivot");
+    expect(chartIcon).toHaveAttribute("data-kind", "chart");
+    const dataIcon = within(screen.getByRole("tab", { name: "Orders" })).getByRole("img", { name: "Data tab" });
+    // Four kinds, four different drawings.
+    expect(new Set([pivotIcon, chartIcon, dataIcon].map(i => i.getAttribute("class")?.match(/lucide-[a-z0-9-]+/g)?.join(" "))).size).toBe(3);
+  });
+
+  it("offers Pivot table and Chart in the + menu, each saying why when it is off", async () => {
+    const onNewPivot = vi.fn();
+    const onNewChart = vi.fn();
+    const { u } = setup({ insert: { pivotWhy: null, chartWhy: "Select cells on this sheet to chart them.", onNewPivot, onNewChart } });
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(await screen.findByRole("menuitem", { name: "Pivot table" }));
+    expect(onNewPivot).toHaveBeenCalledTimes(1);
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    const chart = await screen.findByRole("menuitem", { name: "Chart" });
+    expect(chart).toHaveAttribute("aria-disabled", "true");
+    expect(chart).toHaveAccessibleDescription("Select cells on this sheet to chart them.");
+    await u.click(chart);
+    expect(onNewChart).not.toHaveBeenCalled();
+  });
 });

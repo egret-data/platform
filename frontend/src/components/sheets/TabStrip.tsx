@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Copy, Grid3x3, Pencil, Plus, Table2, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, BarChart3, Copy, Grid3x3, Pencil, Plus, Table2, TableProperties, Trash2, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import {
@@ -32,10 +32,18 @@ const TAB_DRAG_TYPE = "text/x-egret-tab";
 const NOT_SAVED_MS = 8000;
 
 const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Sheet tab", pivot: "Pivot tab", chart: "Chart tab" };
+const KIND_ICON: Record<TabKindName, LucideIcon> = { data: Table2, sheet: Grid3x3, pivot: TableProperties, chart: BarChart3 };
 
+/** Insert → Pivot table / Chart in the + menu: each is off with the reason when `…Why` is set (see `insertChoices`). */
+export interface TabStripInsert {
+  pivotWhy: string | null;
+  chartWhy: string | null;
+  onNewPivot: () => void;
+  onNewChart: () => void;
+}
 
 interface TabStripProps {
-  /** `kind` is spec §7.2's "data" | "sheet"; a tab without one is a data tab. */
+  /** `kind` is spec §7.2's "data" | "sheet" | "pivot" | "chart"; a tab without one is a data tab. */
   tabs: readonly { key: string; name: string; kind?: string }[];
   activeKey: string;
   writable: boolean;
@@ -52,10 +60,12 @@ interface TabStripProps {
   maxTabs?: number;
   /** Right-aligned content, such as the "Data as of" chip. */
   trailing?: ReactNode;
+  /** Pivot table and Chart in the + menu; left out, the menu offers only sheet and data tabs. */
+  insert?: TabStripInsert;
 }
 
 /** A menu item whose name is `label` and whose description, when it is off, says why. */
-function ExplainedItem({ icon, label, why, onSelect }: { icon: ReactNode; label: string; why: string | null; onSelect: () => void }) {
+export function ExplainedItem({ icon, label, why, onSelect }: { icon: ReactNode; label: string; why: string | null; onSelect: () => void }) {
   const id = useId();
   return (
     <DropdownMenuItem
@@ -80,7 +90,7 @@ function ExplainedItem({ icon, label, why, onSelect }: { icon: ReactNode; label:
 
 /** The tab kind's icon, named for screen readers, and the same words as the tab's description (`id`). */
 function KindIcon({ kind, id }: { kind: TabKindName; id: string }) {
-  const Icon = kind === "sheet" ? Grid3x3 : Table2;
+  const Icon = KIND_ICON[kind];
   return (
     <>
       <Icon role="img" aria-label={KIND_LABEL[kind]} data-kind={kind} className="mr-1.5 h-3.5 w-3.5 shrink-0" />
@@ -109,6 +119,7 @@ export function TabStrip({
   onNewDataTab,
   maxTabs = DEFAULT_MAX_TABS,
   trailing,
+  insert,
 }: TabStripProps) {
   const atLimit = tabs.length >= maxTabs;
   const limitWhy = atLimit ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
@@ -294,6 +305,13 @@ export function TabStrip({
           <DropdownMenuContent align="start">
             <ExplainedItem icon={<Grid3x3 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="New sheet tab" why={limitWhy} onSelect={onNewSheetTab} />
             <ExplainedItem icon={<Table2 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="New data tab…" why={limitWhy} onSelect={onNewDataTab} />
+            {insert !== undefined && (
+              <>
+                <DropdownMenuSeparator />
+                <ExplainedItem icon={<TableProperties aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="Pivot table" why={insert.pivotWhy} onSelect={insert.onNewPivot} />
+                <ExplainedItem icon={<BarChart3 aria-hidden className="mr-2 mt-0.5 h-4 w-4" />} label="Chart" why={insert.chartWhy} onSelect={insert.onNewChart} />
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       )}

@@ -84,6 +84,13 @@ describe("new sheet tab", () => {
     expect(tabKind(next.tabs![2]!)).toBe("sheet");
     expect(tabKind(next.tabs![0]!)).toBe("data");
   });
+
+  it("tabKind names pivot and chart tabs; an unknown or missing kind is a data tab", () => {
+    expect(tabKind({ kind: "pivot" })).toBe("pivot");
+    expect(tabKind({ kind: "chart" })).toBe("chart");
+    expect(tabKind({ kind: "other" })).toBe("data");
+    expect(tabKind({})).toBe("data");
+  });
 });
 
 describe("duplicateTab", () => {

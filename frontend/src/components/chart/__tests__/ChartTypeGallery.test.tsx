@@ -12,4 +12,10 @@ describe("ChartTypeGallery", () => {
     fireEvent.click(screen.getByText("Pivot Table"));
     expect(onSelect).toHaveBeenCalledWith("pivot_table");
   });
+
+  it("shows only the given types, in the gallery's own order, when `types` is set", () => {
+    render(<ChartTypeGallery onSelect={vi.fn()} types={["pie", "bar", "map"]} />);
+    expect(screen.getAllByRole("option").map((o) => o.querySelector(".font-semibold")?.textContent)).toEqual(["Bar", "Pie", "Map"]);
+    expect(screen.queryByText("Table")).toBeNull();
+  });
 });
