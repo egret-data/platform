@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SheetColumnMeta, SheetTab, SheetViz, VizWarning } from "@/api/generated/model";
 import { PivotEditor, type PivotEditorStatus } from "../PivotEditor";
 import { addToZone, emptyPivot, pivotConfigOf, type PivotField } from "../pivotOps";
+import { READ_ONLY_WHY } from "../../shell/menuModel";
 
 /**
  * The pivot editor alone (G4 T8): field list, the four zones, totals, problems and warnings, with no
@@ -142,6 +143,40 @@ describe("PivotEditor alone", () => {
       await u.click(screen.getByRole("button", { name: "Apply filter" }));
     }
     expect(onDoc).not.toHaveBeenCalled();
+  });
+});
+
+describe("PivotEditor, a reader's filter", () => {
+  it("shows the filter but Apply is disabled with the read-only reason, and pressing it or Enter sends nothing", async () => {
+    const u = userEvent.setup();
+    const onDoc = vi.fn();
+    const viz = { ...withRegionAmount(), filters: [{ column: "city", op: "eq" as const, values: ["Hà Nội"] }] };
+    render(<Host initial={viz} canWrite={false} onDoc={onDoc} />);
+    await u.click(screen.getByRole("button", { name: "Edit filter on City" }));
+    const value = screen.getByRole("textbox", { name: "Filter value" });
+    expect(value).toHaveValue("Hà Nội");
+    expect(value).toHaveAttribute("readonly");
+    const apply = screen.getByRole("button", { name: "Apply filter" });
+    expect(apply).toHaveAttribute("aria-disabled", "true");
+    expect(apply).toHaveAttribute("title", READ_ONLY_WHY);
+    expect(apply).toHaveAccessibleDescription(READ_ONLY_WHY);
+    expect(screen.getByText(READ_ONLY_WHY)).toBeVisible();
+    await u.click(apply);
+    await u.type(value, "{Enter}");
+    expect(onDoc).not.toHaveBeenCalled();
+    // Cancel still closes it.
+    await u.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("button", { name: "Apply filter" })).not.toBeInTheDocument();
+  });
+
+  it("a writer's Apply carries no read-only reason", async () => {
+    const u = userEvent.setup();
+    const viz = { ...withRegionAmount(), filters: [{ column: "city", op: "eq" as const, values: ["Hà Nội"] }] };
+    render(<Host initial={viz} />);
+    await u.click(screen.getByRole("button", { name: "Edit filter on City" }));
+    expect(screen.getByRole("button", { name: "Apply filter" })).not.toHaveAttribute("aria-disabled");
+    expect(screen.getByRole("textbox", { name: "Filter value" })).not.toHaveAttribute("readonly");
+    expect(screen.queryByText(READ_ONLY_WHY)).not.toBeInTheDocument();
   });
 });
 

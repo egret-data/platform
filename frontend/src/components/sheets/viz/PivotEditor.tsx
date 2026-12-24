@@ -1,4 +1,4 @@
-import { createElement, useMemo, useState } from "react";
+import { createElement, useId, useMemo, useState } from "react";
 import { DndContext, KeyboardSensor, PointerSensor, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { Plus, Sigma, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { pivotDescriptor, type PivotConfig } from "@/components/chart/viz/pivot"
 import type { VizControlProps } from "@/components/chart/viz/types";
 import type { FilterSpec, SheetColumnMeta, SheetFilterOp, SheetTab, SheetViz, VizWarning } from "@/api/generated/model";
 import { FILTER_OPS, chipOpLabel, filterOpsFor } from "../ColumnsPanel";
+import { READ_ONLY_WHY } from "../shell/menuModel";
 import { DateGroupMenu } from "./DateGroupMenu";
 import { FieldList } from "./FieldList";
 import { COUNT_ROWS, vizFields, type VizAggregate } from "./fields";
@@ -91,31 +92,40 @@ function Chip({ label, children, removeLabel, onRemove, canWrite }: {
   );
 }
 
-/** Operator + value for one Filters-zone field; applies to `viz.filters`, never `spec.filters` (spec S3-5). */
-function FilterEditor({ field, initial, onApply, onCancel }: {
-  field: PivotField; initial?: FilterSpec; onApply: (f: FilterSpec) => void; onCancel: () => void;
+/**
+ * Operator + value for one Filters-zone field; applies to `viz.filters`, never `spec.filters` (spec S3-5). A reader
+ * sees the filter, read only, with Apply disabled and the read-only reason.
+ */
+function FilterEditor({ field, initial, readOnly, onApply, onCancel }: {
+  field: PivotField; initial?: FilterSpec; readOnly: boolean; onApply: (f: FilterSpec) => void; onCancel: () => void;
 }) {
   const [op, setOp] = useState<SheetFilterOp>(initial?.op ?? "eq");
   const [value, setValue] = useState(initial?.values?.[0] ?? "");
+  const whyId = useId();
   const needsValue = FILTER_OPS.find((o) => o.op === op)?.needsValue ?? true;
   return (
     <form className="space-y-2 rounded-md border bg-background p-2" aria-label={`Filter ${field.label}`}
       onSubmit={(e) => {
         e.preventDefault();
+        if (readOnly) return;
         if (needsValue && value.trim() === "") return;
         onApply({ column: field.id, op, values: needsValue ? [value.trim()] : null });
       }}>
       <Label htmlFor={`pf-op-${field.id}`} className="text-xs">Filter {field.label}</Label>
-      <Select value={op} onValueChange={(v) => setOp(v as SheetFilterOp)}>
+      <Select value={op} onValueChange={(v) => setOp(v as SheetFilterOp)} disabled={readOnly}>
         <SelectTrigger id={`pf-op-${field.id}`} aria-label="Filter operator"><SelectValue /></SelectTrigger>
         <SelectContent>
           {filterOpsFor({ calc: false }).map((o) => <SelectItem key={o.op} value={o.op}>{o.label}</SelectItem>)}
         </SelectContent>
       </Select>
-      {needsValue && <Input aria-label="Filter value" value={value} onChange={(e) => setValue(e.target.value)} />}
+      {needsValue && <Input aria-label="Filter value" value={value} readOnly={readOnly} onChange={(e) => setValue(e.target.value)} />}
+      {readOnly && <p id={whyId} className="text-xs text-muted-foreground">{READ_ONLY_WHY}</p>}
       <div className="flex justify-end gap-2">
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
-        <Button type="submit" size="sm">Apply filter</Button>
+        <Button type="submit" size="sm" aria-disabled={readOnly ? true : undefined} title={readOnly ? READ_ONLY_WHY : undefined}
+          aria-describedby={readOnly ? whyId : undefined} className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50">
+          Apply filter
+        </Button>
       </div>
     </form>
   );
@@ -227,7 +237,7 @@ export function PivotEditor({ viz, sourceTab, columns, canWrite, status, onChang
               </Chip>
             ))}
             {editing !== null && fieldOf(editing) && (
-              <FilterEditor field={fieldOf(editing)!} initial={(viz.filters ?? []).find((f) => f.column === editing)}
+              <FilterEditor field={fieldOf(editing)!} initial={(viz.filters ?? []).find((f) => f.column === editing)} readOnly={!canWrite}
                 onCancel={() => setEditing(null)}
                 onApply={(f) => { if (apply(addFilterTo(viz, f))) setEditing(null); }} />
             )}
