@@ -29,7 +29,7 @@ pub struct EditClient {
 }
 
 /// The holder's tab proving it holds the lease (renew, release).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditHold {
     pub client: Uuid,
@@ -37,7 +37,7 @@ pub struct EditHold {
 }
 
 /// The holder's answer to a request for control.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditAnswer {
     pub client: Uuid,
@@ -45,8 +45,40 @@ pub struct EditAnswer {
     pub give: bool,
 }
 
+/// Printed with `lease_id` redacted: it is a capability and must reach no log.
+impl std::fmt::Debug for EditHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditHold")
+            .field("client", &self.client)
+            .field("lease_id", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Printed with `lease_id` redacted.
+impl std::fmt::Debug for EditAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditAnswer")
+            .field("client", &self.client)
+            .field("lease_id", &"<redacted>")
+            .field("give", &self.give)
+            .finish()
+    }
+}
+
+/// Printed with `lease_id` redacted.
+impl std::fmt::Debug for EditGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditGrant")
+            .field("lease_id", &"<redacted>")
+            .field("renew_every_ms", &self.renew_every_ms)
+            .field("state", &self.state)
+            .finish()
+    }
+}
+
 /// Control was granted: the lease id goes only to this tab.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct EditGrant {
     pub lease_id: Uuid,
     #[schema(minimum = 0)]

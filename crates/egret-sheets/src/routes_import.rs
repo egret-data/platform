@@ -29,6 +29,8 @@ use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
+use crate::collab::lease::{self, LeaseCheck};
+use crate::collab::routes_edit::{lease_refused, write_guard};
 use crate::dto::{
     ImportCommit, ImportPreview, ImportPreviewQuery, ImportResult, ImportUpload, SheetTab, TabKind,
     ValidationError, Workbook,
@@ -509,11 +511,23 @@ pub(crate) async fn commit_import(
     WsContext(ctx): WsContext,
     Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id, import)): Path<(String, Uuid, Uuid)>,
+    headers: HeaderMap,
     body: Result<Json<ImportCommit>, JsonRejection>,
 ) -> ImportRes<Json<ImportResult>> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
     require(&*st.pdp, &ctx, PERM_WRITE).await?;
     require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
+    let guard = write_guard(&ctx, &headers)?;
+    // Refuse before reading the file; the store checks again under the workbook lock.
+    match lease::peek(&st.db, wb.id, &guard).await? {
+        (LeaseCheck::Locked, row) => {
+            return Err(lease_refused(&st, &ctx, wb.id, row, false).await.into())
+        }
+        (LeaseCheck::Lost, row) => {
+            return Err(lease_refused(&st, &ctx, wb.id, row, true).await.into())
+        }
+        (LeaseCheck::Free | LeaseCheck::Held, _) => {}
+    }
     let up = own_upload(&st, &ctx, &wb, import).await?;
     let Json(req) = body.map_err(|e| ValidationError::new("body", e.body_text()))?;
     let svc = &st.sheets.imports;
@@ -545,7 +559,19 @@ pub(crate) async fn commit_import(
         }
         .into());
     }
-    let content_ref = store::put_import_content(&st.db, wb.id, content, cells).await?;
+    let content_ref =
+        match store::put_import_content(&st.db, ctx.workspace_id, wb.id, &guard, content, cells)
+            .await?
+        {
+            store::ImportPut::Stored(r) => r,
+            store::ImportPut::NotFound => return Err(Error::NotFound("sheet".into()).into()),
+            store::ImportPut::Locked(row) => {
+                return Err(lease_refused(&st, &ctx, wb.id, row, false).await.into())
+            }
+            store::ImportPut::Lost(row) => {
+                return Err(lease_refused(&st, &ctx, wb.id, row, true).await.into())
+            }
+        };
 
     let names: Vec<&str> = wb.doc.tabs.iter().map(|t| t.name.as_str()).collect();
     let keys: Vec<&str> = wb.doc.tabs.iter().map(|t| t.key.as_str()).collect();

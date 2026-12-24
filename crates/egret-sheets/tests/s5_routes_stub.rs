@@ -1,5 +1,6 @@
-//! S5 B1: with a session, every route of §9.1 reaches its own `501 not_implemented` stub
-//! (spec 2026-12-25-r5-sheets-s5-collaboration-design.md). DB-gated.
+//! S5 B1: with a session, every route of §9.1 not built yet reaches its own
+//! `501 not_implemented` stub (spec 2026-12-25-r5-sheets-s5-collaboration-design.md); B2 built
+//! the edit state, start, renew and release (`tests/s5_lease.rs`). DB-gated.
 //!
 //! A stub that answers 501 proves the request was routed to it: `GET /sheets/mentions`
 //! caught by `/sheets/{id}` would fail the UUID path, and `GET …/comments/rows` caught by
@@ -34,10 +35,6 @@ fn text() -> Value {
 fn routes(wb: Uuid) -> Vec<(&'static str, String, Option<Value>)> {
     let b = format!("/{wb}");
     vec![
-        ("GET", format!("{b}/edit?client={T}"), None),
-        ("POST", format!("{b}/edit/start"), Some(client())),
-        ("POST", format!("{b}/edit/renew"), Some(hold())),
-        ("POST", format!("{b}/edit/release"), Some(hold())),
         ("POST", format!("{b}/edit/take-over"), Some(client())),
         ("POST", format!("{b}/edit/move-here"), Some(client())),
         ("POST", format!("{b}/edit/requests"), Some(client())),
@@ -102,6 +99,39 @@ async fn every_s5_route_reaches_its_501_stub_with_a_session() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// B2's routes left their stubs: each answers from its own handler.
+#[tokio::test]
+async fn the_b2_edit_routes_are_built() {
+    let f = fixture().await;
+    let wb = f.workbook(&[("t1", "orders")]).await;
+    let b = format!("/{wb}");
+    let built = [
+        ("GET", format!("{b}/edit?client={T}"), None, StatusCode::OK),
+        (
+            "POST",
+            format!("{b}/edit/start"),
+            Some(client()),
+            StatusCode::OK,
+        ),
+        (
+            "POST",
+            format!("{b}/edit/renew"),
+            Some(hold()),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "POST",
+            format!("{b}/edit/release"),
+            Some(hold()),
+            StatusCode::NO_CONTENT,
+        ),
+    ];
+    for (method, path, body, want) in built {
+        let (status, v) = f.call(method, &path, &f.editor_tok, body).await;
+        assert_eq!(status, want, "{method} {path}: {v}");
+    }
 }
 
 /// Fixed segments win over path parameters: without their own routes these requests would

@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::audit;
+use crate::collab::lease::{self, LeaseCheck};
+use crate::collab::routes_edit::{lease_refused, write_guard};
 use crate::dto::{
     ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, OpenTabResponse, ReadCellsRequest,
     ReadCellsResponse, RefreshMode, SheetCell, SheetTab, TabKind, TabMerges, ValidationError,
@@ -360,6 +362,7 @@ pub(crate) async fn apply_ops(
         return Err(Error::NotFound("sheet".into()).into());
     }
     let expected = if_match(&headers)?;
+    let guard = write_guard(&ctx, &headers)?;
     let req = ApplyOpsRequest::parse(read_json(body)?)?;
     let path_tab = find_tab(&wb.doc, &tab)?;
     let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
@@ -370,8 +373,15 @@ pub(crate) async fn apply_ops(
         }));
     }
     if wb.rev != expected {
+        // The lease answers first, as in the store (S5 spec §4.5).
+        let (check, row) = lease::peek(&st.db, id, &guard).await?;
+        if !check.accepts() {
+            let lost = check == LeaseCheck::Lost;
+            return Err(lease_refused(&st, &ctx, id, row, lost).await);
+        }
         return Err(domain(SheetsHttpError::VersionConflict {
             current_rev: wb.rev,
+            applied: store::write_applied(&st.db, id, &guard).await?,
         }));
     }
     if !ws_settings.paste_allowed() {
@@ -527,18 +537,27 @@ pub(crate) async fn apply_ops(
         &st.db,
         ctx.workspace_id,
         id,
-        ctx.principal.user_id,
+        &guard,
         &doc,
         expected,
         &new,
+        ops::moves_layout(&req.ops),
     )
     .await?;
     let saved = match saved {
         UpdateOutcome::Updated(w) => w,
         UpdateOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
-        UpdateOutcome::VersionConflict { current_rev } => {
-            return Err(domain(SheetsHttpError::VersionConflict { current_rev }))
+        UpdateOutcome::VersionConflict {
+            current_rev,
+            applied,
+        } => {
+            return Err(domain(SheetsHttpError::VersionConflict {
+                current_rev,
+                applied,
+            }))
         }
+        UpdateOutcome::Locked(row) => return Err(lease_refused(&st, &ctx, id, row, false).await),
+        UpdateOutcome::Lost(row) => return Err(lease_refused(&st, &ctx, id, row, true).await),
         UpdateOutcome::SheetTooLarge { limit, would } => {
             return Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }

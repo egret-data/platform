@@ -1,22 +1,190 @@
 //! S5 edit lease routes (spec 2026-12-25-r5-sheets-s5-collaboration-design.md §4, §9.1).
 //!
-//! B1 froze the contract: every handler answers `501 not_implemented`. B2 builds start,
-//! renew and release; B3 take over, requests and move here. Lease logic stays here and in
+//! B2 builds the state, start, renew and release, and the lease answer of guarded writes; B3
+//! take over, requests and move here (`501 not_implemented` until then). Lease logic stays here and in
 //! `lease.rs` (§12).
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use egret_core::http::ErrorBody;
+use egret_core::http::{ApiError, ErrorBody};
+use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::WsContext;
-use serde_json::Value;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::collab::dto::{
-    EditAnswer, EditClient, EditGrant, EditHold, EditQuery, EditRequest, EditState,
+    EditAnswer, EditCan, EditClient, EditGrant, EditHandover, EditHold, EditHolder, EditQuery,
+    EditRequest, EditState, EditStatus, Person,
 };
-use crate::routes_workbook::{domain, parse_body, SheetsHttpError, SheetsResult};
+use crate::collab::lease::{self, LeaseRow, LeaseUser, StartOutcome, WriteGuard};
+use crate::dto::{ValidationError, Workbook};
+use crate::routes_workbook::{
+    domain, object_allowed, object_ref_for, owner_or_manage, parse_body, resolve, SheetsHttpError,
+    SheetsResult, PERM_READ, PERM_WRITE,
+};
+use crate::{audit, store, SheetsApiState};
+
+/// `X-Egret-Sheet-Lease`: the lease id of the writing tab (§9.1).
+pub const LEASE_HEADER: &str = "x-egret-sheet-lease";
+/// `X-Egret-Sheet-Write`: an id per write, to tell a retry from a new write (§5.2).
+pub const WRITE_HEADER: &str = "x-egret-sheet-write";
+
+fn uuid_header(headers: &HeaderMap, name: &'static str, field: &str) -> SheetsResult<Option<Uuid>> {
+    let Some(raw) = headers.get(name) else {
+        return Ok(None);
+    };
+    // The message never echoes the value: it may be a lease id.
+    raw.to_str()
+        .ok()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        .map(Some)
+        .ok_or_else(|| {
+            domain(SheetsHttpError::Validation(ValidationError::new(
+                field,
+                format!("{field} must be a UUID"),
+            )))
+        })
+}
+
+/// The lease headers of a guarded write (§9.1): both optional UUIDs, malformed is
+/// `400 invalid_input`.
+pub(crate) fn write_guard(ctx: &WorkspaceContext, headers: &HeaderMap) -> SheetsResult<WriteGuard> {
+    Ok(WriteGuard {
+        user: ctx.principal.user_id,
+        lease: uuid_header(headers, LEASE_HEADER, "X-Egret-Sheet-Lease")?,
+        write_id: uuid_header(headers, WRITE_HEADER, "X-Egret-Sheet-Write")?,
+    })
+}
+
+fn person(u: &LeaseUser) -> Person {
+    Person {
+        id: u.user,
+        name: u.display_name(),
+    }
+}
+
+/// The lease as `ctx` sees it from `client` (§9.2). `write`: the caller has `sheet:write`.
+pub(crate) async fn edit_state(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    row: &LeaseRow,
+    client: Option<Uuid>,
+    write: bool,
+) -> SheetsResult<EditState> {
+    let me = ctx.principal.user_id.0;
+    let holder = row
+        .holder
+        .as_ref()
+        .filter(|_| row.live)
+        .map(|h| EditHolder {
+            user: person(h),
+            you: h.user == me,
+            this_client: h.user == me && Some(h.client) == client,
+        });
+    let handover = row.handover.as_ref().map(|h| EditHandover {
+        to: person(&h.to),
+        this_client: h.to.user == me && Some(h.to.client) == client,
+        reason: h.reason,
+        ready: h.ready,
+        remaining_ms: h.remaining_ms,
+    });
+    let (status, remaining_ms) = if holder.is_some() {
+        (EditStatus::Held, row.remaining_ms)
+    } else if let Some(h) = &row.handover {
+        (EditStatus::Reserved, Some(h.remaining_ms))
+    } else {
+        (EditStatus::Free, None)
+    };
+    let mine = holder.as_ref().is_some_and(|h| h.this_client);
+    let receiver = handover.as_ref().is_some_and(|h| h.this_client && h.ready);
+    let can_edit = write && (status == EditStatus::Free || mine || receiver);
+    let held_by_other = holder.as_ref().is_some_and(|h| !h.you);
+    let take_over = write && held_by_other && owner_or_manage(st, ctx, wb).await?;
+    let idle_ms = if holder.as_ref().is_some_and(|h| h.you) {
+        row.idle_ms
+    } else {
+        None
+    };
+    let refresh_point_at = store::policy_get(&st.db.pool, wb.id)
+        .await?
+        .and_then(|p| p.point_at);
+    Ok(EditState {
+        status,
+        holder,
+        remaining_ms,
+        idle_ms,
+        handover,
+        requests: Vec::new(),
+        can: EditCan {
+            edit: can_edit,
+            take_over,
+            comment: false,
+        },
+        rev: wb.rev,
+        version: wb.version,
+        layout_rev: wb.layout_rev,
+        doc_rev: wb.doc_rev,
+        refresh_point_at,
+        refresh_min_ms: lease::REFRESH_MIN_MS,
+    })
+}
+
+/// `409 edit_locked` for a refused start or write.
+fn locked_error(state: EditState) -> ApiError<SheetsHttpError> {
+    let holder = match (&state.holder, &state.handover) {
+        (Some(h), _) if h.you => None,
+        (Some(h), _) => Some(h.user.name.clone()),
+        (None, Some(h)) if h.to.id != Uuid::nil() => Some(h.to.name.clone()),
+        _ => None,
+    };
+    domain(SheetsHttpError::EditLocked {
+        holder,
+        state: Box::new(state),
+    })
+}
+
+/// The answer to a guarded write the lease refused (§4.5): `409 edit_locked` or `edit_lost`,
+/// with the state as the writer sees it. The workbook is read again for its counters.
+pub(crate) async fn lease_refused(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    row: LeaseRow,
+    lost: bool,
+) -> ApiError<SheetsHttpError> {
+    let state = async {
+        let wb = store::get(&st.db, ctx.workspace_id, id)
+            .await?
+            .ok_or_else(|| Error::NotFound("sheet".into()))?;
+        edit_state(st, ctx, &wb, &row, None, true).await
+    };
+    match state.await {
+        Ok(state) if lost => domain(SheetsHttpError::EditLost {
+            state: Box::new(state),
+        }),
+        Ok(state) => locked_error(state),
+        Err(e) => e,
+    }
+}
+
+/// The workbook of an edit route and whether the caller may write it: `404` for another
+/// workspace, a trashed workbook, or one the caller cannot read (§9, §11.2).
+async fn edit_target(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+) -> SheetsResult<(Workbook, bool)> {
+    let (obj, wb) = resolve(st, ctx, id).await?;
+    if wb.deleted_at.is_some() || !object_allowed(st, ctx, PERM_READ, obj.clone()).await? {
+        return Err(Error::NotFound("sheet".into()).into());
+    }
+    let write = object_allowed(st, ctx, PERM_WRITE, object_ref_for(ctx, &wb)).await?;
+    drop(obj);
+    Ok((wb, write))
+}
 
 #[utoipa::path(
     get,
@@ -40,11 +208,16 @@ use crate::routes_workbook::{domain, parse_body, SheetsHttpError, SheetsResult};
     ),
 )]
 pub(crate) async fn get_edit(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
-    Query(_query): Query<EditQuery>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+    Query(query): Query<EditQuery>,
 ) -> SheetsResult<Json<EditState>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    let (wb, write) = edit_target(&st, &ctx, id).await?;
+    let row = lease::state(&st.db, id).await?;
+    Ok(Json(
+        edit_state(&st, &ctx, &wb, &row, Some(query.client), write).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -71,12 +244,50 @@ pub(crate) async fn get_edit(
     ),
 )]
 pub(crate) async fn start_edit(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Json<EditGrant>> {
-    let _req: EditClient = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let (wb, write) = edit_target(&st, &ctx, id).await?;
+    let req: EditClient = parse_body(body)?;
+    if !write {
+        return Err(Error::Forbidden.into());
+    }
+    let user = ctx.principal.user_id;
+    match lease::start(&st.db, ctx.workspace_id, id, user, req.client).await? {
+        StartOutcome::Granted {
+            lease_id,
+            via,
+            from_user,
+            version,
+        } => {
+            if let Some(via) = via {
+                let mut detail = json!({ "via": via.as_str() });
+                if let Some(from) = from_user {
+                    detail["from_user"] = json!(from);
+                }
+                audit::emit(&st.audit, &ctx, audit::EDIT_START, id, version, detail);
+            }
+            // Read after the grant: the counters include every write accepted before it.
+            let wb = store::get(&st.db, ctx.workspace_id, id)
+                .await?
+                .ok_or_else(|| Error::NotFound("sheet".into()))?;
+            let row = lease::state(&st.db, id).await?;
+            let state = edit_state(&st, &ctx, &wb, &row, Some(req.client), write).await?;
+            Ok(Json(EditGrant {
+                lease_id,
+                renew_every_ms: lease::RENEW_EVERY_MS,
+                state,
+            }))
+        }
+        StartOutcome::Locked { .. } => {
+            let row = lease::state(&st.db, id).await?;
+            let state = edit_state(&st, &ctx, &wb, &row, Some(req.client), write).await?;
+            Err(locked_error(state))
+        }
+        StartOutcome::NotFound => Err(Error::NotFound("sheet".into()).into()),
+    }
 }
 
 #[utoipa::path(
@@ -103,12 +314,29 @@ pub(crate) async fn start_edit(
     ),
 )]
 pub(crate) async fn renew_edit(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Json<EditState>> {
-    let _req: EditHold = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let (wb, write) = edit_target(&st, &ctx, id).await?;
+    let req: EditHold = parse_body(body)?;
+    let user = ctx.principal.user_id;
+    // §4.3: the renewal checks `sheet:write` again; without it the lease ends.
+    let renewed = if write {
+        lease::renew(&st.db, id, user, req.client, req.lease_id).await?
+    } else {
+        lease::revoke(&st.db, id, user, req.client, req.lease_id).await?;
+        false
+    };
+    let row = lease::state(&st.db, id).await?;
+    let state = edit_state(&st, &ctx, &wb, &row, Some(req.client), write).await?;
+    if !renewed {
+        return Err(domain(SheetsHttpError::EditLost {
+            state: Box::new(state),
+        }));
+    }
+    Ok(Json(state))
 }
 
 #[utoipa::path(
@@ -133,12 +361,15 @@ pub(crate) async fn renew_edit(
     ),
 )]
 pub(crate) async fn release_edit(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<StatusCode> {
-    let _req: EditHold = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    edit_target(&st, &ctx, id).await?;
+    let req: EditHold = parse_body(body)?;
+    lease::release(&st.db, id, ctx.principal.user_id, req.client, req.lease_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(

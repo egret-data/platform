@@ -215,6 +215,13 @@ pub struct Workbook {
     #[serde(default)]
     #[schema(required = true)]
     pub refresh_status: Option<RefreshStatus>,
+    /// S5 §5: the last `rev` that moved rows or columns, changed the ordered tab keys or restored
+    /// a version. Ops made at a `rev` below it may not be reapplied by position.
+    #[serde(default)]
+    pub layout_rev: i64,
+    /// S5 §5: the last `rev` made by a document PUT or a version restore (not cell ops).
+    #[serde(default)]
+    pub doc_rev: i64,
     /// Concurrency token behind the ETag. Bumped on every write, including a coalesced autosave
     /// that keeps `version`. Server-internal: never serialised, so the HTTP contract is unchanged.
     #[serde(skip)]

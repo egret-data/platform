@@ -33,6 +33,10 @@ pub const IMPORT: &str = "sheet.import";
 pub const EXPORT: &str = "sheet.export";
 /// A workspace admin changed the sheets limits (`resource_type` `workspace`).
 pub const SETTINGS_UPDATE: &str = "sheet.settings_update";
+/// A tab got the edit lease (S5 spec §11.3): `detail` carries `via` (`free`, `expired`,
+/// `take_over`, `request`, `idle_request`, `own_tab`) and `from_user` when it came from
+/// someone; never the lease id.
+pub const EDIT_START: &str = "sheet.edit_start";
 
 /// Emit one sheets mutation event. `extra` may add keys (never overriding `version`).
 pub fn emit(

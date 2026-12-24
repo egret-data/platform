@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::collab::routes_edit::{lease_refused, write_guard};
 use crate::dto::*;
 use crate::index::{BoundaryIndex, BuildOutcome, CacheStatus, IndexScope, BOUNDARY_STEP};
 use crate::resolved::TabQueryError;
@@ -160,7 +161,9 @@ pub enum SheetsHttpError {
     /// 428: a save without `If-Match`.
     PreconditionRequired,
     /// 409 `version_conflict`: the workbook moved on since the caller read it.
-    VersionConflict { current_rev: i64 },
+    /// `applied`: the last accepted write carried this request's `X-Egret-Sheet-Write` and
+    /// was made by this user (S5 spec §5.2), so a retry can stop.
+    VersionConflict { current_rev: i64, applied: bool },
     /// 413: the request body is over the sheets body limit.
     PayloadTooLarge,
     /// 409: permanent delete of a workbook that is not in the trash.
@@ -342,12 +345,18 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
-            Self::VersionConflict { current_rev } => (
+            Self::VersionConflict {
+                current_rev,
+                applied,
+            } => (
                 StatusCode::CONFLICT,
                 Json(ErrorBody {
                     error: "version conflict: the workbook changed since it was read".into(),
                     code: Some("version_conflict".into()),
-                    details: Some(serde_json::json!({ "current_version": current_rev })),
+                    details: Some(serde_json::json!({
+                        "current_version": current_rev,
+                        "applied": applied,
+                    })),
                 }),
             )
                 .into_response(),
@@ -1028,6 +1037,19 @@ async fn require_owner_or_manage(
     Ok(())
 }
 
+/// [`require_owner_or_manage`] as a yes or no (S5 `can.take_over`).
+pub(crate) async fn owner_or_manage(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+) -> SheetsResult<bool> {
+    match require_owner_or_manage(st, ctx, wb).await {
+        Ok(()) => Ok(true),
+        Err(ApiError::Auth(Error::Forbidden)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/ws/{ws}/sheets",
@@ -1226,6 +1248,7 @@ pub(crate) async fn update_workbook(
     let (obj, stored) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
     let expected = if_match(&headers)?;
+    let guard = write_guard(&ctx, &headers)?;
     let raw = read_json(body)?;
     let name = optional_name(&raw)?;
     // Calculated columns are checked against the stored document (S2 QA S4): a lowered
@@ -1241,7 +1264,7 @@ pub(crate) async fn update_workbook(
         &st.db,
         ctx.workspace_id,
         id,
-        ctx.principal.user_id,
+        &guard,
         name.as_deref(),
         &doc,
         expected,
@@ -1262,9 +1285,15 @@ pub(crate) async fn update_workbook(
             Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
         }
         store::UpdateOutcome::NotFound => Err(Error::NotFound("sheet".into()).into()),
-        store::UpdateOutcome::VersionConflict { current_rev } => {
-            Err(domain(SheetsHttpError::VersionConflict { current_rev }))
-        }
+        store::UpdateOutcome::VersionConflict {
+            current_rev,
+            applied,
+        } => Err(domain(SheetsHttpError::VersionConflict {
+            current_rev,
+            applied,
+        })),
+        store::UpdateOutcome::Locked(row) => Err(lease_refused(&st, &ctx, id, row, false).await),
+        store::UpdateOutcome::Lost(row) => Err(lease_refused(&st, &ctx, id, row, true).await),
         store::UpdateOutcome::SheetTooLarge { limit, would } => {
             Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
@@ -1695,12 +1724,20 @@ pub(crate) async fn restore_version(
     WsContext(ctx): WsContext,
     Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id, v)): Path<(String, Uuid, i64)>,
+    headers: HeaderMap,
 ) -> SheetsResult<Response> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
+    // `If-Match` stays optional here (S5 spec §9.1): absent restores over any version.
+    let expected = match headers.contains_key("if-match") {
+        true => Some(if_match(&headers)?),
+        false => None,
+    };
+    let guard = write_guard(&ctx, &headers)?;
     let caps = doc_caps(&st, &limits);
-    let author = ctx.principal.user_id;
-    match store::restore_version(&st.db, ctx.workspace_id, wb.id, author, v, &caps).await? {
+    match store::restore_version(&st.db, ctx.workspace_id, wb.id, &guard, expected, v, &caps)
+        .await?
+    {
         store::RestoreOutcome::Restored(wb) => {
             audit::emit(
                 &st.audit,
@@ -1715,6 +1752,15 @@ pub(crate) async fn restore_version(
         store::RestoreOutcome::WorkbookNotFound => Err(Error::NotFound("sheet".into()).into()),
         store::RestoreOutcome::VersionNotFound => Err(Error::NotFound("version".into()).into()),
         store::RestoreOutcome::Refused(breach) => Err(limit_breach(breach)),
+        store::RestoreOutcome::VersionConflict {
+            current_rev,
+            applied,
+        } => Err(domain(SheetsHttpError::VersionConflict {
+            current_rev,
+            applied,
+        })),
+        store::RestoreOutcome::Locked(row) => Err(lease_refused(&st, &ctx, id, row, false).await),
+        store::RestoreOutcome::Lost(row) => Err(lease_refused(&st, &ctx, id, row, true).await),
     }
 }
 
