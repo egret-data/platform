@@ -104,6 +104,12 @@ describe("MergeIndex with a tall merge", () => {
     expect(idx.at(9, 6)).toBeUndefined();
     expect(idx.at(450_000, 8)).toBeUndefined();
   });
+  it("keeps a merge of 64 blocks or more out of the per-block buckets, so one tall merge does not fill the index", () => {
+    const buckets = (m: typeof justShort) => (new MergeIndex([m]) as unknown as { blocks: Map<number, unknown> }).blocks.size;
+    expect(buckets(justShort)).toBe(64);
+    expect(buckets(justTall)).toBe(0);
+    expect(buckets(huge)).toBe(0);
+  });
   it("still finds the small merges beside it", () => {
     expect(idx.at(6, 9)).toEqual({ r0: 5, c0: 9, r1: 6, c1: 9 });
   });

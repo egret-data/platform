@@ -48,6 +48,14 @@ describe("ColorPicker", () => {
     expect(onPick).toHaveBeenCalledWith("#12ab9f");
   });
 
+  it("a custom colour typed in capitals is picked in lowercase", async () => {
+    const { onPick, u } = setup();
+    await u.type(screen.getByRole("textbox", { name: "Custom colour" }), "#12AB9F");
+    await u.click(screen.getByRole("button", { name: "Apply colour" }));
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPick).toHaveBeenCalledWith("#12ab9f");
+  });
+
   it("Reset picks null", async () => {
     const { onPick, u } = setup("#ff0000");
     await u.click(screen.getByRole("button", { name: "Reset" }));
