@@ -124,6 +124,61 @@ describe("cell style paint", () => {
   });
 });
 
+describe("border and strike geometry", () => {
+  /** The calls of a recorder between each `stroke`, as "width colour x1,y1>x2,y2". */
+  const segments = (log: string[]) => {
+    const out: string[] = [];
+    let from = "";
+    let width = "";
+    let color = "";
+    for (const l of log) {
+      if (l.startsWith("move:")) from = l.slice(5);
+      else if (l.startsWith("line:")) width = `${from}>${l.slice(5)}`;
+      else if (l.startsWith("stroke:")) {
+        [, color] = l.split(":");
+        const w = l.split(":")[2];
+        out.push(`${w} ${color} ${width}`);
+      }
+    }
+    return out;
+  };
+  const right = (style: "thin" | "medium" | "thick" | "double") => {
+    const g = grid({ "1:1": { style: { borders: { top: null, right: { style, color: "#123456" }, bottom: null, left: null } } } });
+    const { ctx, log } = recorder();
+    paintOverlay(ctx, g, [rectOf(1, 1)], measure);
+    return segments(log);
+  };
+
+  it("a thin, medium and thick border are 1, 2 and 3 px wide, each centred on its edge at x = 160", () => {
+    expect(right("thin")).toEqual(["1 #123456 160.5,21>160.5,42"]);
+    expect(right("medium")).toEqual(["2 #123456 160,21>160,42"]);
+    expect(right("thick")).toEqual(["3 #123456 160.5,21>160.5,42"]);
+  });
+
+  it("a double border is two 1 px lines, one on each side of the edge, not one line", () => {
+    expect(right("double")).toEqual(["1 #123456 159.5,21>159.5,42", "1 #123456 161.5,21>161.5,42"]);
+  });
+
+  it("the strike line is one pixel row at the middle of the text, and an underline sits below it", () => {
+    const at = (style: Partial<CellStyle>) => {
+      const g = grid({ "1:0": { text: "abc", style: { v: "middle", ...style } } });
+      const { ctx, log } = recorder();
+      paintOverlay(ctx, g, [rectOf(1, 0)], measure);
+      const text = log.find(l => l.startsWith("text:abc"))!;
+      const cy = Number(/@[\d.]+,([\d.]+)/.exec(text)![1]);
+      return { cy, segs: segments(log) };
+    };
+    const { cy, segs } = at({ strike: true });
+    // "abc" is 21 px wide and starts at the cell's left padding; the line spans exactly the text, at the text's middle.
+    const y = Math.round(cy) + 0.5;
+    expect(segs).toHaveLength(1);
+    expect(segs[0]).toMatch(new RegExp(`^1 #[0-9a-f]+ [\\d.]+,${y}>[\\d.]+,${y}$`));
+    const [x1, x2] = segs[0]!.split(" ")[2]!.split(">").map(p => Number(p.split(",")[0]));
+    expect(x2! - x1!).toBe(21);
+    expect(at({ u: true }).segs[0]).toContain(`,${Math.round(cy + 7) + 0.5}>`);
+  });
+});
+
 describe("text plan", () => {
   it("lets text run into empty right neighbours and stops at the next non-empty cell", () => {
     const long = "x".repeat(30); // 210 px
