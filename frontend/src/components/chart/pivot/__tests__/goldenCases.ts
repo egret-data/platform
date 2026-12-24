@@ -202,5 +202,5 @@ export const GOLDEN_CASES: GoldenCase[] = [
   ].map((city, k) => ({ city, revenue: k + 1 })) },
   { name: "numeric_looking_text", rowDims: ["code"], colDims: [], metrics: [REV], records: [
     "10", "9", "1e2", "007", " 8", "-3", "x10", "10a", "Infinity", "NaN", "", "1.50",
-  ].map((code, k) => ({ code, revenue: k + 1 })).concat([{ code: 2, revenue: 100 }, { code: null, revenue: 200 }]) },
+  ].map((code, k): { code: unknown; revenue: number } => ({ code, revenue: k + 1 })).concat([{ code: 2, revenue: 100 }, { code: null, revenue: 200 }]) },
 ];

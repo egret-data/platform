@@ -17,14 +17,14 @@ const origLocaleCompare = String.prototype.localeCompare;
 
 /** Make `lang` the runtime's default locale for collation, as a browser in that language has. */
 function defaultLocale(lang: string) {
-  const pick = (l?: string | string[]) => (l === undefined || l === "und" ? lang : l);
-  function Collator(locales?: string | string[], options?: Intl.CollatorOptions) {
+  const pick = (l?: Intl.LocalesArgument) => (l === undefined || l === "und" ? lang : l);
+  function Collator(locales?: Intl.LocalesArgument, options?: Intl.CollatorOptions) {
     return new OrigCollator(pick(locales), options);
   }
   Collator.supportedLocalesOf = OrigCollator.supportedLocalesOf;
   (Intl as { Collator: unknown }).Collator = Collator;
   vi.spyOn(String.prototype, "localeCompare").mockImplementation(function (
-    this: string, that: string, locales?: string | string[], options?: Intl.CollatorOptions,
+    this: string, that: string, locales?: Intl.LocalesArgument, options?: Intl.CollatorOptions,
   ) {
     return origLocaleCompare.call(this, that, pick(locales), options);
   });

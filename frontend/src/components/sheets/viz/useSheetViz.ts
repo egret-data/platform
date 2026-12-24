@@ -6,7 +6,7 @@ import { ApiError } from "@/api/client";
 import { sheetsRunViz } from "@/api/generated/sheets/sheets";
 import type { SheetViz, VizRunResponse } from "@/api/generated/model";
 import { errorText } from "@/lib/errorText";
-import { RunQueueBusyError, type RunPriority, type RunQueue } from "./runQueue";
+import { BUSY_TEXT, RunQueueBusyError, type RunPriority, type RunQueue } from "./runQueue";
 
 /** A failed viz run, in the words the user reads (spec §6.3). */
 export interface SheetsProblem {
@@ -59,7 +59,7 @@ function namedFields(body: unknown): string[] {
  * anything else goes through `errorText`, which never lets SQL, a path or a stack trace reach the screen.
  */
 export function sheetsProblem(error: unknown, noun: VizNoun = "pivot"): SheetsProblem {
-  if (error instanceof RunQueueBusyError) return { status: error.status, code: error.code, message: error.message, fields: [] };
+  if (error instanceof RunQueueBusyError) return { status: error.status, code: error.code, message: BUSY_TEXT, fields: [] };
   if (!(error instanceof ApiError)) return { status: 0, code: null, message: errorText(error, FALLBACK[noun]), fields: [] };
   const code = error.code ?? null;
   const fixed = code ? (FIXED_BY_NOUN[noun][code] ?? FIXED[code]) : undefined;
