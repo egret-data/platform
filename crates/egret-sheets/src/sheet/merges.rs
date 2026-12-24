@@ -66,6 +66,53 @@ pub fn normalise(merges: &mut Vec<CellRange>) {
 }
 
 /// `B2` for a cell.
+/// The merges after inserting (`insert`) or deleting `count` rows or columns at `at`.
+///
+/// Insert: a merge starting at or after `at` moves; one that `at` falls inside (after its
+/// first line, up to its last) grows; one before `at` stays. Delete: the deleted lines leave
+/// every merge they cross; a merge left with one cell, or none, is dropped.
+pub fn shift(
+    merges: &[CellRange],
+    axis: crate::sheet::shift::Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+) -> Vec<CellRange> {
+    use crate::sheet::shift::Axis;
+    let end = at.saturating_add(count);
+    let line = |lo: u32, hi: u32| -> Option<(u32, u32)> {
+        if insert {
+            Some(if lo >= at {
+                (lo + count, hi + count)
+            } else if hi >= at {
+                (lo, hi + count)
+            } else {
+                (lo, hi)
+            })
+        } else {
+            let len = hi - lo + 1;
+            let gone = (hi.min(end.saturating_sub(1)) + 1).saturating_sub(lo.max(at));
+            if gone >= len {
+                return None;
+            }
+            let start = if lo >= end { lo - count } else { lo.min(at) };
+            Some((start, start + len - gone - 1))
+        }
+    };
+    let mut out: Vec<CellRange> = merges
+        .iter()
+        .filter_map(|m| {
+            let moved = match axis {
+                Axis::Rows => line(m.r0, m.r1).map(|(r0, r1)| CellRange { r0, r1, ..*m }),
+                Axis::Cols => line(m.c0, m.c1).map(|(c0, c1)| CellRange { c0, c1, ..*m }),
+            }?;
+            (!is_one_cell(&moved)).then_some(moved)
+        })
+        .collect();
+    normalise(&mut out);
+    out
+}
+
 pub fn a1_cell(r: u32, c: u32) -> String {
     format!("{}{}", column_letters(c), r + 1)
 }

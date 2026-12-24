@@ -1475,6 +1475,10 @@ fn insert_lines(
     let grid = grid_mut(grids, key);
     if grid.cells.keys().any(|p| pushed_off(line_of(axis, *p)))
         || sizes_mut(grid, axis).keys().any(|v| pushed_off(*v))
+        || grid
+            .merges
+            .iter()
+            .any(|m| pushed_off(merge_lines(axis, m).1))
     {
         return Err(invalid(
             index,
@@ -1510,6 +1514,8 @@ fn insert_lines(
         .into_iter()
         .map(|(v, s)| (if v >= at { v + count } else { v }, s))
         .collect();
+    // The delete that undoes this shrinks grown merges back and moves moved ones back.
+    grid.merges = merges::shift(&grid.merges, axis, at, count, true);
     let mut inv = vec![line_op(axis, false, key, at, count)];
     inv.extend(restores);
     Ok(inv)
@@ -1539,6 +1545,16 @@ fn delete_lines(
     // the delete rewrote.
     let mut inv = vec![line_op(axis, true, key, at, count)];
     let grid = grid_mut(grids, key);
+    // Merges the delete crosses shrink or go; the inverse merges them back whole, last.
+    let crossed: Vec<CellRange> = grid
+        .merges
+        .iter()
+        .filter(|m| {
+            let (lo, hi) = merge_lines(axis, m);
+            lo < end && hi >= at
+        })
+        .copied()
+        .collect();
     let across = grid
         .cells
         .keys()
@@ -1614,7 +1630,17 @@ fn delete_lines(
         .filter(|(v, _)| !deleted(*v))
         .map(|(v, s)| (if v >= end { v - count } else { v }, s))
         .collect();
+    grid.merges = merges::shift(&grid.merges, axis, at, count, false);
+    inv.extend(crossed.into_iter().map(|m| merge_op(key, m)));
     Ok(inv)
+}
+
+/// The first and last line of a merge along `axis`.
+fn merge_lines(axis: Axis, m: &CellRange) -> (u32, u32) {
+    match axis {
+        Axis::Rows => (m.r0, m.r1),
+        Axis::Cols => (m.c0, m.c1),
+    }
 }
 
 fn other(axis: Axis) -> Axis {
