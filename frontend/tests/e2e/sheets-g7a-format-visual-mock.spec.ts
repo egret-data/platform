@@ -149,6 +149,47 @@ test.describe("G7a formatting visuals (mock)", () => {
     expect(bands[1], "wrapped line two").toBeGreaterThan(20);
   });
 
+  test("the thick header border and the strikethrough are drawn, and their neighbours are not", async ({ page }) => {
+    await openBudget(page, seed(), "light");
+    const GUTTER = 46;
+    const HEADER = 24;
+    const rowTop = [0, 30, 51, 93, 114, 135, 156, 177, 198].map(y => HEADER + y); // 30, 21, 42, then 21 each
+    const colLeft = [0, 90, 170, 250, 330, 420, 640].map(x => GUTTER + x);
+    const black = (p: number[]) => p.every(v => v < 70);
+    /** Share of a pixel row that satisfies `ok`, best row of the band. */
+    const bestRow = (px: number[][], width: number, ok: (p: number[]) => boolean) => {
+      let best = 0;
+      for (let r = 0; r * width < px.length; r++) best = Math.max(best, px.slice(r * width, (r + 1) * width).filter(ok).length / width);
+      return best;
+    };
+    // Border: B2 "Q1" (row 1, col 1) has a thick black bottom edge on the line y = rowTop[2]. Look 4 px either side.
+    const w = 60;
+    const edge = (row: number) => pixels(page, colLeft[1]! + 10, rowTop[row]! - 4, w, 8);
+    expect(bestRow(await edge(2), w, black), "thick black border under the header cell").toBeGreaterThan(0.95);
+    // B3 (row 2) has only a thin grey bottom edge: a grey line, never black. The unformatted cell in row 8 has no edge at all.
+    const grey = (p: number[]) => p.every(v => Math.abs(v - 128) <= 24);
+    expect(bestRow(await edge(3), w, black), "neighbour with a grey border has no black line").toBeLessThan(0.2);
+    expect(bestRow(await edge(3), w, grey), "neighbour's own grey line").toBeGreaterThan(0.95);
+    const plain = await pixels(page, colLeft[1]! + 10, rowTop[8]! - 4, w, 8);
+    expect(bestRow(plain, w, p => p.every(v => v < 200)), "a cell with no format has no line").toBeLessThan(0.2);
+
+    // Strikethrough: F4 "Old vendor" (row 3, col 5) carries a line through the middle of its text; F5 "Renewed" does not.
+    // The cell edges are cropped away: only the inside of the cell, where a full pixel row can only come from the strike.
+    const ink = (p: number[]) => p.every(v => v < 200);
+    const strikeShare = async (row: number) => {
+      const width = 120;
+      const px = await pixels(page, colLeft[5]! + 4, rowTop[row]! + 3, width, 15);
+      const rows = Array.from({ length: 15 }, (_, r) => px.slice(r * width, (r + 1) * width));
+      const cols = Array.from({ length: width }, (_, c) => rows.some(r => ink(r[c]!)));
+      const first = cols.indexOf(true);
+      const last = cols.lastIndexOf(true);
+      expect(first, "text drawn").toBeGreaterThanOrEqual(0);
+      return Math.max(...rows.map(r => r.slice(first, last + 1).filter(ink).length)) / (last - first + 1);
+    };
+    expect(await strikeShare(3), "a pixel row across the whole struck text").toBeGreaterThan(0.95);
+    expect(await strikeShare(4), "no such row in the cell without strike").toBeLessThan(0.8);
+  });
+
   test("dark theme: text on a light fill with no colour of its own reads dark", async ({ page }) => {
     await openBudget(page, seed(), "dark");
     await select(page, "H20");

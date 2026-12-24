@@ -77,6 +77,26 @@ describe("cell style paint", () => {
     expect(strokes(log)).toHaveLength(2);
   });
 
+  it("strikes planned text (overflow or wrap) in the text colour with a horizontal line, and a plain neighbour has none", () => {
+    const long = "x".repeat(30); // 210 px: planned, runs into the empty cells on its right
+    const struck = grid({ "0:0": { text: long, style: { strike: true, color: "#445566" } } });
+    expect(textPlan(struck, 0, 0, measure)).not.toBeNull();
+    const a = recorder();
+    paintOverlay(a.ctx, struck, [rectOf(0, 0)], measure);
+    expect(strokes(a.log)).toEqual(["stroke:#445566:1"]);
+    const y = (tag: string) => a.log.filter(l => l.startsWith(`${tag}:`)).map(l => l.split(",")[1]);
+    expect(y("move"), "one horizontal line").toHaveLength(1);
+    expect(y("move")).toEqual(y("line"));
+    const wrapped = grid({ "0:0": { text: "alpha beta gamma", style: { strike: true, wrap: "wrap", color: "#445566" } } });
+    const b = recorder();
+    paintOverlay(b.ctx, wrapped, [rectOf(0, 0)], measure);
+    expect(strokes(b.log).length, "one line per wrapped line").toBeGreaterThanOrEqual(2);
+    const plain = grid({ "0:0": { text: long, style: { color: "#445566" } } });
+    const c = recorder();
+    paintOverlay(c.ctx, plain, [rectOf(0, 0)], measure);
+    expect(strokes(c.log)).toEqual([]);
+  });
+
   it("draws an edge both cells ask for once, the top or left cell's side winning", () => {
     const g = grid({
       "0:0": { text: "a", style: { borders: { top: null, right: thin("#ff0000"), bottom: null, left: null } } },
