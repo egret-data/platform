@@ -28,14 +28,14 @@ use crate::session::{SessionClaims, SessionError, SessionSigner};
 use crate::source::{self, ResolvedSource, SourceError};
 use crate::tab::ViewerExec;
 use crate::window::{self, FIRST_SCREEN_ROWS};
-use crate::{audit, calc, doc, settings, store};
+use crate::{audit, calc, doc, refresh, settings, store};
 use crate::{count, edge, seek, summary, tab};
 use egret_query_api::{Engine, Limits, QueryExecPort};
 use std::collections::BTreeMap;
 
 pub(crate) const PERM_READ: &str = "sheet:read";
 pub(crate) const PERM_WRITE: &str = "sheet:write";
-const PERM_MANAGE: &str = "sheet:manage";
+pub(crate) const PERM_MANAGE: &str = "sheet:manage";
 /// Workspace admin: the permission behind the Workspace settings pages.
 const PERM_WS_ADMIN: &str = "workspace:manage_members";
 
@@ -210,6 +210,10 @@ pub enum SheetsHttpError {
     /// scanned bytes, time), e.g. a count distinct over 10M rows on a small node. Carries the
     /// tab's noun (`"pivot"` or `"chart"`) for the sentence.
     VizTooHeavy(&'static str),
+    /// 403 `not_owner`: only the owner sets or changes a workbook's schedule (S4 O2).
+    NotOwner,
+    /// 409 `refresh_running`: a refresh of this workbook is already running.
+    RefreshRunning,
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -375,6 +379,24 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: viz_too_heavy(noun),
                     code: Some("viz_too_heavy".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::NotOwner => (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: "Only the owner of this workbook can change its schedule.".into(),
+                    code: Some("not_owner".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::RefreshRunning => (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: "A refresh of this workbook is already running.".into(),
+                    code: Some("refresh_running".into()),
                     details: None,
                 }),
             )
@@ -641,7 +663,7 @@ pub(crate) async fn resolve(
     Ok((obj, wb))
 }
 
-async fn object_allowed(
+pub(crate) async fn object_allowed(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     action: &str,
@@ -860,8 +882,12 @@ pub(crate) async fn get_workbook(
     WsContext(ctx): WsContext,
     Path((_workspace, id)): Path<(String, Uuid)>,
 ) -> SheetsResult<Response> {
-    let (obj, wb) = resolve(&st, &ctx, id).await?;
+    let (obj, mut wb) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
+    // The last refresh run, for the banner (S4 spec §4.5); `null` in `on_open` mode.
+    wb.refresh_status = crate::refresh::policy::load_policy(&st.db.pool, wb.id)
+        .await?
+        .and_then(|p| p.status);
     Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
 }
 
@@ -2322,7 +2348,7 @@ pub(crate) async fn lookup_sources<'a>(
 
 /// The current snapshot of every lookup table `tab`'s formulas read: what an open adds to the
 /// session's pins, so later reads of that session see the lookups as of the open.
-async fn lookup_snapshots(
+pub(crate) async fn lookup_snapshots(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     doc: &WorkbookDoc,
@@ -2500,17 +2526,49 @@ async fn open_data(
     let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(tab)?)
         .await
         .map_err(source_error)?;
-    let mut pins = BTreeMap::new();
-    if let Some((key, snap)) = current_snapshot(st, ctx, &src).await? {
-        pins.insert(key, snap);
-    }
-    let columns = describe(st, ctx, &src, &pins).await?;
+    // A personal Refresh reads the latest data and never the shared point (O7).
+    let at = refresh::point::open_at(st, wb.id, action == audit::REFRESH).await?;
+    let latest = current_snapshot(st, ctx, &src).await?;
+    let mut chosen = refresh::point::choose_primary(&at, latest.clone());
     let now = chrono::Utc::now();
+    let mut point_at = chosen
+        .at_point
+        .then(|| at.point.as_ref().map(|p| p.at))
+        .flatten();
+    let mut warnings = std::mem::take(&mut chosen.warnings);
+    let mut pins = chosen.pins.clone();
+    let columns = match describe(st, ctx, &src, &pins).await {
+        Ok(c) => c,
+        // The engine no longer keeps the point's snapshot: read the latest, and say so.
+        Err(_) if chosen.at_point => {
+            let (key, snap) = latest.clone().ok_or_else(|| {
+                domain(SheetsHttpError::Validation(ValidationError::new(
+                    "source",
+                    "the source cannot be read",
+                )))
+            })?;
+            warnings.push(refresh::point::expired_warning(point_at.unwrap_or(now)));
+            point_at = None;
+            chosen.at_point = false;
+            pins = BTreeMap::from([(key, snap)]);
+            describe(st, ctx, &src, &pins).await?
+        }
+        Err(e) => return Err(e),
+    };
     let pinned = !pins.is_empty();
     let open_pins = pins.clone();
     // The session also pins every lookup table at this open: its pages read them there.
     if pinned {
-        for (key, snap) in lookup_snapshots(st, ctx, &wb.doc, tab).await {
+        let (lookups, warn) = refresh::point::choose_lookups(
+            &at,
+            chosen.at_point,
+            lookup_snapshots(st, ctx, &wb.doc, tab).await,
+            warnings
+                .iter()
+                .any(|w| w.code == TabWarningCode::PointPartial),
+        );
+        warnings.extend(warn);
+        for (key, snap) in lookups {
             pins.entry(key).or_insert(snap);
         }
     }
@@ -2553,20 +2611,20 @@ async fn open_data(
         now,
         max_calc_columns,
     );
-    let (stale, warnings) = collect_stale(tab, &columns, &plan);
+    let (stale, stale_warnings) = collect_stale(tab, &columns, &plan);
+    warnings.extend(stale_warnings);
     Ok(OpenTabResponse {
         kind: TabKind::Data,
         session,
         columns: plan.open_columns(tab, &masked, &lookups),
-        data_as_of: now,
+        data_as_of: point_at.unwrap_or(now),
         pinned,
         sheet: None,
         viz_source: None,
         stale,
         warnings,
-        // S4 B1: the contract only; B3 fills the refresh mode and point.
-        refresh_mode: RefreshMode::OnOpen,
-        point_at: None,
+        refresh_mode: at.mode,
+        point_at,
     })
 }
 
