@@ -189,6 +189,40 @@ describe("merged areas", () => {
     expect(calls).toBeLessThan(5_000);
   });
 
+  describe("a merge of a million columns", () => {
+    const merge = { r0: 0, c0: 0, r1: 1, c1: 999_999 };
+    // The window shows columns 500000..500002 of rows 0..1, at x 0..240.
+    const window = [0, 1].flatMap(row => [500_000, 500_001, 500_002].map((col, i) => ({ row, col, rect: { x: i * 80, y: row * 21, width: 80, height: 21 } })));
+    const wide = (counter: { n: number }): PaintGrid => ({
+      ...grid({ "0:0": { text: "banner" } }, [merge]),
+      cols: 1_000_000,
+      width: () => (counter.n++, 80),
+    });
+
+    it("measures a bounded number of columns on both sides of the window", () => {
+      const counter = { n: 0 };
+      const { ctx } = recorder();
+      paintOverlay(ctx, wide(counter), window, measure);
+      expect(counter.n).toBeLessThan(5_000);
+    });
+
+    it("still fills the area across the whole window, from far left of it to far right", () => {
+      const { ctx, log } = recorder();
+      paintOverlay(ctx, wide({ n: 0 }), window, measure);
+      const fill = log.find(l => l.startsWith("fill:"))!.split(":")[2]!.split(",").map(Number) as [number, number, number, number];
+      const [x, , width] = fill;
+      expect(x).toBeLessThanOrEqual(-16_000);
+      expect(x + width).toBeGreaterThanOrEqual(240 + 16_000);
+    });
+
+    it("keeps the area's left edge the merge's own: a window at the anchor starts the fill one pixel in", () => {
+      const { ctx, log } = recorder();
+      const cells = [0, 1, 2].map(col => ({ row: 0, col, rect: { x: col * 80, y: 0, width: 80, height: 21 } }));
+      paintOverlay(ctx, wide({ n: 0 }), cells, measure);
+      expect(log.find(l => l.startsWith("fill:"))!.split(":")[2]!.split(",")[0]).toBe("1");
+    });
+  });
+
   it("paints a small merge exactly as before: the area is the sum of its rows and columns", () => {
     const merge = { r0: 1, c0: 1, r1: 2, c1: 3 };
     const g = grid({ "1:1": { text: "hi" } }, [merge]);
