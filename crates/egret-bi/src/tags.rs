@@ -90,24 +90,6 @@ fn tag_in_use_message(rules: &[(Uuid, String)]) -> String {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tag_in_use_names_the_rules_or_says_to_reload() {
-        let r = vec![
-            (Uuid::nil(), "r1".to_string()),
-            (Uuid::nil(), "r2".to_string()),
-        ];
-        assert!(tag_in_use_message(&r).starts_with("Rules still use this classification: r1, r2."));
-        assert_eq!(
-            tag_in_use_message(&[]),
-            "A rule still uses this classification; reload and try again."
-        );
-    }
-}
-
 /// A classification already holding a name (C10): the name check's answer.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow, serde::Serialize)]
 pub struct ExistingTag {
@@ -1076,5 +1058,23 @@ impl TagViewReach {
             .map_err(|e| {
                 BiError::from_assignment_check(e, "this clearance to the views over its tables")
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tag_in_use_names_the_rules_or_says_to_reload() {
+        let r = vec![
+            (Uuid::nil(), "r1".to_string()),
+            (Uuid::nil(), "r2".to_string()),
+        ];
+        assert!(tag_in_use_message(&r).starts_with("Rules still use this classification: r1, r2."));
+        assert_eq!(
+            tag_in_use_message(&[]),
+            "A rule still uses this classification; reload and try again."
+        );
     }
 }
