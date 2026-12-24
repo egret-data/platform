@@ -9,11 +9,14 @@
 //! [`crate::routes_export`] (export jobs) and [`crate::routes_import`] (file imports).
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use egret_core::http::ErrorBody;
 
 use crate::collab::dto::*;
+use crate::collab::routes_comments::*;
+use crate::collab::routes_edit::*;
+use crate::collab::routes_stream::*;
 use crate::dto::*;
 use crate::routes_cells::*;
 use crate::routes_export::*;
@@ -160,6 +163,80 @@ pub(crate) fn sheets_router() -> Router<SheetsApiState> {
             "/v1/ws/{workspace}/sheets/{id}/imports/{import}/commit",
             post(commit_import),
         )
+        // S5 collaboration (B1 stubs): edit lease, stream, comments, row keys, mentions.
+        .route("/v1/ws/{workspace}/sheets/{id}/edit", get(get_edit))
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/edit/start",
+            post(start_edit),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/edit/renew",
+            post(renew_edit),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/edit/release",
+            post(release_edit),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/edit/take-over",
+            post(take_over_edit),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/edit/move-here",
+            post(move_edit_here),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/edit/requests",
+            post(create_edit_request),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/edit/requests/{request}",
+            delete(delete_edit_request),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/edit/requests/{request}/answer",
+            post(answer_edit_request),
+        )
+        .route("/v1/ws/{workspace}/sheets/{id}/stream", get(open_stream))
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/comments",
+            get(list_comments).post(create_comment_thread),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/comments/rows",
+            get(list_row_comments),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/comments/{thread}",
+            get(get_comment_thread),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/comments/{thread}/replies",
+            post(reply_comment),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/comments/{thread}/replies/{comment}",
+            put(edit_comment).delete(delete_comment),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/comments/{thread}/resolved",
+            put(resolve_comment_thread),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/tables/{object}/row-key",
+            get(get_row_key).put(put_row_key),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/mention-candidates",
+            get(list_mention_candidates),
+        )
+        // `mentions` is a fixed segment next to `{id}` and `comments/rows` next to `{thread}`,
+        // as `settings` is: matchit prefers a fixed segment whatever the order.
+        .route("/v1/ws/{workspace}/sheets/mentions", get(list_mentions))
+        .route(
+            "/v1/ws/{workspace}/sheets/mentions/read",
+            post(mark_mentions_read),
+        )
         .layer(DefaultBodyLimit::max(SHEETS_BODY_LIMIT_BYTES))
 }
 
@@ -229,6 +306,29 @@ where
         get_import,
         commit_import,
         delete_import,
+        get_edit,
+        start_edit,
+        renew_edit,
+        release_edit,
+        take_over_edit,
+        move_edit_here,
+        create_edit_request,
+        delete_edit_request,
+        answer_edit_request,
+        open_stream,
+        list_comments,
+        create_comment_thread,
+        get_comment_thread,
+        reply_comment,
+        edit_comment,
+        delete_comment,
+        resolve_comment_thread,
+        list_row_comments,
+        get_row_key,
+        put_row_key,
+        list_mention_candidates,
+        list_mentions,
+        mark_mentions_read,
     ),
     components(schemas(
         WorkbookSummary,
@@ -395,6 +495,6 @@ where
         StreamBye,
         ErrorBody,
     )),
-    tags((name = "sheets", description = "Egret Sheets: workbooks, data and sheet tabs, formulas, windows, summaries and version history; pivot and chart tabs; refresh points and schedules, exports and imports")),
+    tags((name = "sheets", description = "Egret Sheets: workbooks, data and sheet tabs, formulas, windows, summaries and version history; pivot and chart tabs; refresh points and schedules, exports and imports; one editor at a time, live changes, comments and mentions")),
 )]
 pub struct SheetsApi;

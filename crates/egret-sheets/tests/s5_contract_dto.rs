@@ -4,8 +4,8 @@
 
 use egret_sheets::{
     openapi, Comment, CommentAnchor, CommentPage, CommentText, CommentThread, CreateThread,
-    EditAnswer, EditClient, EditGrant, EditHold, EditRequest, EditState, MarkMentionsRead,
-    Mention, MentionCandidates, MentionPage, Person, RowKey, StreamBye, StreamRefresh, StreamRev,
+    EditAnswer, EditClient, EditGrant, EditHold, EditRequest, EditState, MarkMentionsRead, Mention,
+    MentionCandidates, MentionPage, Person, RowKey, StreamBye, StreamRefresh, StreamRev,
     ThreadPlace, ThreadResolved,
 };
 use serde::de::DeserializeOwned;
@@ -289,5 +289,97 @@ fn request_schemas_say_additional_properties_false() {
             "{name}: {}",
             schemas[name]
         );
+    }
+}
+
+/// An error, its status, code, sentence (empty: not shown) and extra field.
+type ErrorCase = (
+    egret_sheets::SheetsHttpError,
+    axum::http::StatusCode,
+    &'static str,
+    &'static str,
+    Option<(&'static str, Value)>,
+);
+
+/// §9.4: every S5 error code with its status, sentence and extra field.
+#[tokio::test]
+async fn s5_errors_have_the_spec_codes_statuses_and_sentences() {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use egret_sheets::SheetsHttpError as E;
+
+    let state = || Box::new(serde_json::from_value::<EditState>(edit_state()).unwrap());
+    let cases: Vec<ErrorCase> = vec![
+        (
+            E::EditLocked { holder: Some("Ana".into()), state: state() },
+            StatusCode::CONFLICT,
+            "edit_locked",
+            "Ana is editing this workbook.",
+            Some(("state", edit_state())),
+        ),
+        (
+            E::EditLocked { holder: None, state: state() },
+            StatusCode::CONFLICT,
+            "edit_locked",
+            "You are editing this workbook in another tab.",
+            Some(("state", edit_state())),
+        ),
+        (
+            E::EditLost { state: state() },
+            StatusCode::CONFLICT,
+            "edit_lost",
+            "You no longer have control of this workbook. Your unsent changes are kept in this tab.",
+            Some(("state", edit_state())),
+        ),
+        (E::TakeOverForbidden, StatusCode::FORBIDDEN, "take_over_forbidden", "Only the workbook owner or an admin can take over.", None),
+        (E::TooManyEditRequests, StatusCode::CONFLICT, "too_many_requests", "Too many people are asking to edit. Try again in a minute.", None),
+        (E::RequestClosed, StatusCode::NOT_FOUND, "request_closed", "This request is no longer open.", None),
+        (E::TooManyStreams, StatusCode::TOO_MANY_REQUESTS, "too_many_streams", "", None),
+        (
+            E::PlaceMoved { layout_rev: 12 },
+            StatusCode::CONFLICT,
+            "place_moved",
+            "The sheet changed while you were writing. Pick the cell again.",
+            Some(("layout_rev", json!(12))),
+        ),
+        (E::CommentGone, StatusCode::NOT_FOUND, "comment_gone", "This comment was deleted, or you cannot see its row.", None),
+        (E::CommentForbidden, StatusCode::FORBIDDEN, "comment_forbidden", "You cannot comment in this workbook.", None),
+        (
+            E::CommentLimit { limit: 2000, thread: false },
+            StatusCode::CONFLICT,
+            "comment_limit",
+            "This workbook has reached its limit of 2,000 comment threads.",
+            Some(("limit", json!(2000))),
+        ),
+        (
+            E::CommentLimit { limit: 200, thread: true },
+            StatusCode::CONFLICT,
+            "comment_limit",
+            "This thread is full.",
+            Some(("limit", json!(200))),
+        ),
+        (E::CommentRate, StatusCode::TOO_MANY_REQUESTS, "comment_rate", "Too many comments in a short time. Wait a minute.", None),
+        (E::MentionNoAccess, StatusCode::BAD_REQUEST, "mention_no_access", "Someone you mentioned cannot open this workbook.", None),
+        (E::RowNotFound, StatusCode::NOT_FOUND, "row_not_found", "This row was not found.", None),
+        (E::RowKeyNotUnique, StatusCode::CONFLICT, "row_key_not_unique", "Several rows have the same key. Choose other key columns.", None),
+        (E::RowKeyMissing, StatusCode::CONFLICT, "row_key_missing", "Choose the row key of this table first.", None),
+    ];
+    for (err, status, code, sentence, extra) in cases {
+        let resp = err.into_response();
+        assert_eq!(resp.status(), status, "{code}");
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], code, "{body}");
+        if !sentence.is_empty() {
+            assert_eq!(body["error"], sentence, "{body}");
+        }
+        let text = body.to_string();
+        assert!(!text.contains("lease_id"), "{code}: {text}");
+        match extra {
+            Some((key, value)) => assert_eq!(body["details"][key], value, "{code}: {body}"),
+            None => assert!(body["details"].is_null(), "{code}: {body}"),
+        }
     }
 }

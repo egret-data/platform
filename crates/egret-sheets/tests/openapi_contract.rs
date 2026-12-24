@@ -1592,3 +1592,310 @@ fn sheets_settings_carry_the_s4_admin_settings() {
     assert_eq!(mode["enum"], json!(["allow", "block"]), "{mode}");
     assert!(update.get("required").is_none(), "partial update: {update}");
 }
+
+// ── S5 (spec 2026-12-25-r5-sheets-s5-collaboration-design.md §9) ─────────────
+
+/// Every S5 path and method of §9.1, the schemas it must reach, and the §9.4 codes its
+/// responses must name.
+const S5_CONTRACT: &[(&str, &str, &[&str], &[&str])] = &[
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}/edit",
+        &["EditState"],
+        &[],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/edit/start",
+        &["EditClient", "EditGrant", "EditState"],
+        &["edit_locked"],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/edit/renew",
+        &["EditHold", "EditState"],
+        &["edit_lost"],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/edit/release",
+        &["EditHold"],
+        &[],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/edit/take-over",
+        &["EditClient", "EditState", "EditHandover"],
+        &["take_over_forbidden"],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/edit/move-here",
+        &["EditClient", "EditState"],
+        &["edit_locked"],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/edit/requests",
+        &["EditClient", "EditRequest"],
+        &["too_many_requests"],
+    ),
+    (
+        "delete",
+        "/api/v1/ws/{ws}/sheets/{id}/edit/requests/{request}",
+        &[],
+        &[],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/edit/requests/{request}/answer",
+        &["EditAnswer", "EditState"],
+        &["request_closed"],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}/stream",
+        &[],
+        &["too_many_streams"],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}/comments",
+        &["CommentPage", "CommentThread", "ThreadPlace"],
+        &[],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/comments",
+        &["CreateThread", "CommentAnchor", "CommentThread"],
+        &[
+            "place_moved",
+            "comment_forbidden",
+            "comment_limit",
+            "comment_rate",
+            "mention_no_access",
+            "row_not_found",
+            "row_key_missing",
+        ],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}/comments/{thread}",
+        &["CommentThread"],
+        &["comment_gone"],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/comments/{thread}/replies",
+        &["CommentText", "Comment"],
+        &[
+            "comment_gone",
+            "comment_forbidden",
+            "comment_limit",
+            "comment_rate",
+            "mention_no_access",
+        ],
+    ),
+    (
+        "put",
+        "/api/v1/ws/{ws}/sheets/{id}/comments/{thread}/replies/{comment}",
+        &["CommentText", "Comment"],
+        &["comment_gone", "mention_no_access"],
+    ),
+    (
+        "delete",
+        "/api/v1/ws/{ws}/sheets/{id}/comments/{thread}/replies/{comment}",
+        &[],
+        &["comment_gone"],
+    ),
+    (
+        "put",
+        "/api/v1/ws/{ws}/sheets/{id}/comments/{thread}/resolved",
+        &["ThreadResolved", "CommentThread"],
+        &["comment_gone"],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}/comments/rows",
+        &["CommentPage"],
+        &["row_key_missing"],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}/tables/{object}/row-key",
+        &["RowKey"],
+        &[],
+    ),
+    (
+        "put",
+        "/api/v1/ws/{ws}/sheets/{id}/tables/{object}/row-key",
+        &["RowKey"],
+        &["row_key_not_unique"],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/{id}/mention-candidates",
+        &["MentionCandidates"],
+        &["comment_forbidden"],
+    ),
+    (
+        "get",
+        "/api/v1/ws/{ws}/sheets/mentions",
+        &["MentionPage", "Mention"],
+        &[],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/mentions/read",
+        &["MarkMentionsRead"],
+        &[],
+    ),
+];
+
+#[test]
+fn s5_routes_are_documented_with_schemas_codes_and_501() {
+    assert_eq!(
+        S5_CONTRACT.len(),
+        23,
+        "precondition: §9.1 has 23 operations"
+    );
+    let doc = doc();
+    let paths = doc["paths"].as_object().expect("paths object");
+    let schemas = doc["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas object");
+    let mut problems = Vec::new();
+    for (method, path, expected, codes) in S5_CONTRACT {
+        let Some(op) = paths.get(*path).and_then(|item| item.get(*method)) else {
+            problems.push(format!("{method} {path}: missing from the document"));
+            continue;
+        };
+        let reached = referenced_schemas(op, schemas);
+        for name in *expected {
+            if !reached.contains(*name) {
+                problems.push(format!("{method} {path}: does not reference {name}"));
+            }
+        }
+        let responses = op["responses"].to_string();
+        for code in codes
+            .iter()
+            .copied()
+            .chain(["not_implemented", "sheets_not_enabled"])
+        {
+            if !responses.contains(&format!("`{code}`")) {
+                problems.push(format!("{method} {path}: no response names `{code}`"));
+            }
+        }
+        if op["responses"].get("401").is_none() {
+            problems.push(format!("{method} {path}: no 401"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "S5 contract violations:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn s5_stream_is_an_event_stream_and_query_params_are_declared() {
+    let doc = doc();
+    let stream = op(&doc, "get", &format!("{BASE}/{{id}}/stream"));
+    assert!(
+        stream["responses"]["200"]["content"]
+            .get("text/event-stream")
+            .is_some(),
+        "{stream}"
+    );
+    for (method, path, names) in [
+        ("get", format!("{BASE}/{{id}}/edit"), &["client"][..]),
+        ("get", format!("{BASE}/{{id}}/stream"), &["client"][..]),
+        (
+            "get",
+            format!("{BASE}/{{id}}/comments"),
+            &["status", "tab", "cursor"][..],
+        ),
+        (
+            "get",
+            format!("{BASE}/{{id}}/comments/rows"),
+            &["object", "session"][..],
+        ),
+        (
+            "get",
+            format!("{BASE}/{{id}}/mention-candidates"),
+            &["q"][..],
+        ),
+        ("get", format!("{BASE}/mentions"), &["unread", "cursor"][..]),
+    ] {
+        let o = op(&doc, method, &path);
+        let declared: Vec<&str> = o["parameters"]
+            .as_array()
+            .map(|ps| {
+                ps.iter()
+                    .filter(|p| p["in"] == "query")
+                    .filter_map(|p| p["name"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for name in names {
+            assert!(
+                declared.contains(name),
+                "{path}: no ?{name}= in {declared:?}"
+            );
+        }
+    }
+    let status = op(&doc, "get", &format!("{BASE}/{{id}}/comments"));
+    let p = status["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "status")
+        .unwrap()
+        .to_string();
+    for v in ["open", "resolved", "all"] {
+        assert!(p.contains(&format!("\"{v}\"")), "{p}");
+    }
+}
+
+/// §4.5/§9.1: the guarded writes take the two optional lease headers and name the lease
+/// conflicts; version restore also takes an optional `If-Match`.
+#[test]
+fn s5_guarded_writes_declare_the_lease_headers() {
+    let doc = doc();
+    for (method, path) in [
+        ("put", format!("{BASE}/{{id}}")),
+        ("post", format!("{BASE}/{{id}}/tabs/{{tab}}/cells")),
+        ("post", format!("{BASE}/{{id}}/versions/{{v}}/restore")),
+        ("post", format!("{BASE}/{{id}}/imports/{{import}}/commit")),
+    ] {
+        let o = op(&doc, method, &path);
+        let params = o["parameters"].as_array().expect("parameters");
+        for name in ["X-Egret-Sheet-Lease", "X-Egret-Sheet-Write"] {
+            let h = params
+                .iter()
+                .find(|p| p["name"] == name && p["in"] == "header")
+                .unwrap_or_else(|| panic!("{method} {path}: no {name} header"));
+            assert_ne!(h["required"], json!(true), "{name} is optional: {h}");
+            assert_eq!(h["schema"]["format"], json!("uuid"), "{name}: {h}");
+        }
+        let conflict = o["responses"]["409"]["description"].as_str().unwrap_or("");
+        for code in ["edit_locked", "edit_lost"] {
+            assert!(
+                conflict.contains(code),
+                "{method} {path} 409 must name {code}"
+            );
+        }
+    }
+    let restore = op(
+        &doc,
+        "post",
+        &format!("{BASE}/{{id}}/versions/{{v}}/restore"),
+    );
+    let if_match = restore["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "If-Match" && p["in"] == "header")
+        .expect("restore declares If-Match");
+    assert_ne!(if_match["required"], json!(true), "{if_match}");
+}

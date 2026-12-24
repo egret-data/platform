@@ -708,6 +708,9 @@ pub struct SheetsConfig {
     /// Byte cap of the per-viewer pivot/chart result cache, in MB
     /// (`EGRET_SHEETS__VIZ_CACHE_MB`, default 64, 1–16,384).
     pub viz_cache_mb: u32,
+    /// Live workbook streams this replica serves at once (S5 spec §9.6,
+    /// `EGRET_SHEETS__MAX_STREAMS`, default 1000, 0–20,000). `0` turns streams off; clients poll.
+    pub max_streams: u32,
 }
 
 impl SheetsConfig {
@@ -715,6 +718,10 @@ impl SheetsConfig {
     pub const DEFAULT_MODEL_CACHE_MB: u32 = 512;
     /// Default `viz_cache_mb`.
     pub const DEFAULT_VIZ_CACHE_MB: u32 = 64;
+    /// Default `max_streams`.
+    pub const DEFAULT_MAX_STREAMS: u32 = 1000;
+    /// Largest `max_streams`.
+    pub const MAX_STREAMS_LIMIT: u32 = 20_000;
 
     fn validate(&self) -> Result<(), String> {
         if !(16..=65_536).contains(&self.model_cache_mb) {
@@ -727,6 +734,12 @@ impl SheetsConfig {
             return Err(format!(
                 "sheets.viz_cache_mb must be between 1 and 16384 (got {})",
                 self.viz_cache_mb
+            ));
+        }
+        if self.max_streams > Self::MAX_STREAMS_LIMIT {
+            return Err(format!(
+                "sheets.max_streams must be between 0 and 20000 (got {})",
+                self.max_streams
             ));
         }
         Ok(())
@@ -748,6 +761,7 @@ impl Default for SheetsConfig {
         Self {
             model_cache_mb: Self::DEFAULT_MODEL_CACHE_MB,
             viz_cache_mb: Self::DEFAULT_VIZ_CACHE_MB,
+            max_streams: Self::DEFAULT_MAX_STREAMS,
         }
     }
 }
@@ -3792,6 +3806,34 @@ mod tests {
                 };
                 let err = s.validate().expect_err("out of range");
                 assert!(err.contains("sheets.viz_cache_mb"), "{err}");
+            }
+            Ok(())
+        });
+    }
+
+    /// S5 §9.6: `max_streams` defaults to 1000, reads the env, and is checked at start
+    /// (`Config::validate`, what `main.rs` runs): 20,001 is refused naming the key; 0 (streams
+    /// off, clients poll) and 20,000 are accepted.
+    #[test]
+    fn sheets_max_streams_defaults_reads_the_env_and_is_bounded_at_start() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            assert_eq!(Config::load()?.sheets.max_streams, 1000);
+            assert_eq!(SheetsConfig::default().max_streams, 1000);
+            for (k, v) in dotenv_pairs(ENV_EXAMPLE) {
+                jail.set_env(k, v);
+            }
+            jail.set_env("EGRET_SHEETS__MAX_STREAMS", "20001");
+            let err = Config::load()?
+                .validate()
+                .expect_err("20,001 streams must be refused at start");
+            assert!(err.contains("sheets.max_streams"), "{err}");
+            for ok in ["0", "20000"] {
+                jail.set_env("EGRET_SHEETS__MAX_STREAMS", ok);
+                let cfg = Config::load()?;
+                assert_eq!(cfg.sheets.max_streams.to_string(), ok);
+                cfg.validate()
+                    .map_err(|e| format!("max_streams = {ok} refused: {e}"))?;
             }
             Ok(())
         });
