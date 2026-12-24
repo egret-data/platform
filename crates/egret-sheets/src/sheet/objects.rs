@@ -1,10 +1,337 @@
-//! Connected objects placed on a sheet tab (tables, pivots). G7a needs only their footprints, so
-//! a merge cannot cut across one; until G2 places objects on tabs this is a stub (G2 T7 replaces
-//! it with the real footprints).
+//! Sheet objects (G2): footprints, the overlap rule, fresh keys and schema-2 validation.
 
-use crate::dto::CellRange;
+use std::collections::HashSet;
 
-/// The cells each connected object on tab `tab` covers, as (object name, range).
+use crate::doc::Limits;
+use crate::dto::{CellRange, SheetObject, TabKind, ValidationError, WorkbookDoc};
+use crate::sheet::content::{MAX_COLS, MAX_ROWS};
+
+/// Objects one sheet may hold, and one document.
+pub const MAX_OBJECTS_PER_SHEET: usize = 50;
+pub const MAX_OBJECTS_PER_DOC: usize = 200;
+
+/// Cells a table object shows in the grid: a caption line, a header line, then `size.rows` data
+/// rows. `fill_sheet` takes the whole sheet; a pivot takes its `extent` (1×1 until G4 writes
+/// one); a chart floats and has none. `sheet_limits` is (rows, columns) of a sheet.
+pub fn footprint(obj: &SheetObject, sheet_limits: (u32, u32)) -> Option<CellRange> {
+    match obj {
+        SheetObject::Table {
+            anchor,
+            size,
+            fill_sheet,
+            ..
+        } => {
+            if *fill_sheet {
+                return Some(CellRange {
+                    r0: 0,
+                    c0: 0,
+                    r1: sheet_limits.0.saturating_sub(1),
+                    c1: sheet_limits.1.saturating_sub(1),
+                });
+            }
+            Some(CellRange {
+                r0: anchor.r,
+                c0: anchor.c,
+                r1: anchor.r.saturating_add(size.rows.saturating_add(1)),
+                c1: anchor.c.saturating_add(size.cols.saturating_sub(1)),
+            })
+        }
+        SheetObject::Pivot { anchor, extent, .. } => {
+            let (rows, cols) = extent.map_or((1, 1), |e| (e.rows.max(1), e.cols.max(1)));
+            Some(CellRange {
+                r0: anchor.r,
+                c0: anchor.c,
+                r1: anchor.r.saturating_add(rows - 1),
+                c1: anchor.c.saturating_add(cols - 1),
+            })
+        }
+        SheetObject::Chart { .. } => None,
+    }
+}
+
+fn meets(a: &CellRange, b: &CellRange) -> bool {
+    a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1
+}
+
+/// The first object (other than `skip_id`) whose footprint shares a cell with `candidate`.
+pub fn first_overlap<'a>(
+    objs: &'a [SheetObject],
+    candidate: &CellRange,
+    skip_id: Option<&str>,
+) -> Option<&'a SheetObject> {
+    objs.iter().find(|o| {
+        Some(o.id()) != skip_id
+            && footprint(o, (MAX_ROWS, MAX_COLS)).is_some_and(|f| meets(&f, candidate))
+    })
+}
+
+/// The first of `s1`, `s2`, … that is not in `taken`: deterministic for the same input.
+pub fn fresh_key(taken: &[String]) -> String {
+    (1u32..)
+        .map(|n| format!("s{n}"))
+        .find(|k| !taken.iter().any(|t| t == k))
+        .expect("an unbounded range has a free key")
+}
+
+fn col_letters(mut c: u32) -> String {
+    let mut s = Vec::new();
+    loop {
+        s.push(b'A' + (c % 26) as u8);
+        if c < 26 {
+            break;
+        }
+        c = c / 26 - 1;
+    }
+    s.reverse();
+    String::from_utf8(s).unwrap_or_default()
+}
+
+/// `A1:F17` for a footprint (a single cell as `A1`).
+pub fn a1_range(r: &CellRange) -> String {
+    let cell = |row: u32, col: u32| format!("{}{}", col_letters(col), row + 1);
+    if r.r0 == r.r1 && r.c0 == r.c1 {
+        cell(r.r0, r.c0)
+    } else {
+        format!("{}:{}", cell(r.r0, r.c0), cell(r.r1, r.c1))
+    }
+}
+
+impl SheetObject {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Table { id, .. } | Self::Pivot { id, .. } | Self::Chart { id, .. } => id,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Table { name, .. } | Self::Pivot { name, .. } | Self::Chart { name, .. } => name,
+        }
+    }
+
+    pub fn kind_word(&self) -> &'static str {
+        match self {
+            Self::Table { .. } => "table",
+            Self::Pivot { .. } => "pivot",
+            Self::Chart { .. } => "chart",
+        }
+    }
+}
+
+/// The sentence of 409 `object_overlap` (plan: Overlap rule).
+pub fn overlap_message(other: &SheetObject, at: &CellRange) -> String {
+    format!(
+        "That would overlap the {} \"{}\" ({}). Move the {} or pick another place.",
+        other.kind_word(),
+        other.name(),
+        a1_range(at),
+        other.kind_word()
+    )
+}
+
+/// Which kind a source id names in a schema-2 document: a sheet tab key, a table, a pivot or a
+/// chart object id.
+fn kind_of(doc: &WorkbookDoc, id: &str) -> Option<TabKind> {
+    if doc.tabs.iter().any(|t| t.key == id) {
+        return Some(TabKind::Sheet);
+    }
+    doc.tabs
+        .iter()
+        .flat_map(|t| &t.objects)
+        .find(|o| o.id() == id)
+        .map(|o| match o {
+            SheetObject::Table { .. } => TabKind::Data,
+            SheetObject::Pivot { .. } => TabKind::Pivot,
+            SheetObject::Chart { .. } => TabKind::Chart,
+        })
+}
+
+/// Rules of a schema-2 document's objects (plan T2). Called from `doc::validate_with`.
+pub fn validate_objects(doc: &WorkbookDoc, limits: &Limits) -> Result<(), ValidationError> {
+    use crate::sheet::model::{fold_tab_name, tab_name_problem};
+
+    let total: usize = doc.tabs.iter().map(|t| t.objects.len()).sum();
+    if total > MAX_OBJECTS_PER_DOC {
+        return Err(ValidationError::new(
+            "tabs",
+            format!("at most {MAX_OBJECTS_PER_DOC} objects per document (got {total})"),
+        ));
+    }
+    let mut ids: HashSet<&str> = doc.tabs.iter().map(|t| t.key.as_str()).collect();
+    for (i, tab) in doc.tabs.iter().enumerate() {
+        if tab.objects.len() > MAX_OBJECTS_PER_SHEET {
+            return Err(ValidationError::new(
+                format!("tabs[{i}].objects"),
+                format!(
+                    "at most {MAX_OBJECTS_PER_SHEET} objects per sheet (got {})",
+                    tab.objects.len()
+                ),
+            ));
+        }
+        for (j, obj) in tab.objects.iter().enumerate() {
+            let at = format!("tabs[{i}].objects[{j}]");
+            let id = obj.id();
+            if !crate::doc::valid_tab_key(id) {
+                return Err(ValidationError::new(
+                    format!("{at}.id"),
+                    "object id must match [a-z0-9]{1,16}",
+                ));
+            }
+            if !ids.insert(id) {
+                return Err(ValidationError::new(
+                    format!("{at}.id"),
+                    format!("duplicate id `{id}`: tab keys and object ids share one namespace"),
+                ));
+            }
+            if obj.name().trim().is_empty() {
+                return Err(ValidationError::new(
+                    format!("{at}.name"),
+                    "an object needs a name",
+                ));
+            }
+            match obj {
+                SheetObject::Table {
+                    name,
+                    size,
+                    calculated,
+                    columns,
+                    order,
+                    ..
+                } => {
+                    if let Some(problem) = tab_name_problem(name) {
+                        return Err(ValidationError::new(format!("{at}.name"), problem));
+                    }
+                    let folded = fold_tab_name(name);
+                    let clash = doc.tabs.iter().enumerate().find_map(|(k, t)| {
+                        (k != i && fold_tab_name(&t.name) == folded).then(|| t.name.clone())
+                    });
+                    let clash = clash.or_else(|| {
+                        doc.tabs.iter().enumerate().find_map(|(k, t)| {
+                            t.objects.iter().enumerate().find_map(|(l, o)| {
+                                let earlier = (k, l) < (i, j);
+                                (earlier
+                                    && matches!(o, SheetObject::Table { .. })
+                                    && fold_tab_name(o.name()) == folded)
+                                    .then(|| o.name().to_string())
+                            })
+                        })
+                    });
+                    if let Some(other) = clash {
+                        return Err(ValidationError::new(
+                            format!("{at}.name"),
+                            format!("Another tab or table is already called “{other}”. Choose a different name."),
+                        ));
+                    }
+                    if !(1..=500).contains(&size.rows) {
+                        return Err(ValidationError::new(
+                            format!("{at}.size.rows"),
+                            format!("a table shows 1 to 500 rows (got {})", size.rows),
+                        ));
+                    }
+                    if !(1..=500).contains(&size.cols) {
+                        return Err(ValidationError::new(
+                            format!("{at}.size.cols"),
+                            format!("a table shows 1 to 500 columns (got {})", size.cols),
+                        ));
+                    }
+                    if calculated.len() > limits.max_calc_columns {
+                        return Err(ValidationError::new(
+                            format!("{at}.calculated"),
+                            format!(
+                                "at most {} calculated columns per tab (got {})",
+                                limits.max_calc_columns,
+                                calculated.len()
+                            ),
+                        ));
+                    }
+                    if columns.len() > limits.max_columns_per_tab {
+                        return Err(ValidationError::new(
+                            format!("{at}.columns"),
+                            format!(
+                                "at most {} columns per tab (got {})",
+                                limits.max_columns_per_tab,
+                                columns.len()
+                            ),
+                        ));
+                    }
+                    crate::doc::validate_calc_columns(&at, columns, order, calculated)?;
+                }
+                SheetObject::Chart { px, .. } => {
+                    if !(120..=4000).contains(&px.w) {
+                        return Err(ValidationError::new(
+                            format!("{at}.px.w"),
+                            format!("a chart is 120 to 4000 px wide (got {})", px.w),
+                        ));
+                    }
+                    if !(80..=4000).contains(&px.h) {
+                        return Err(ValidationError::new(
+                            format!("{at}.px.h"),
+                            format!("a chart is 80 to 4000 px high (got {})", px.h),
+                        ));
+                    }
+                }
+                SheetObject::Pivot { .. } => {}
+            }
+            let anchor = match obj {
+                SheetObject::Table { anchor, .. }
+                | SheetObject::Pivot { anchor, .. }
+                | SheetObject::Chart { anchor, .. } => anchor,
+            };
+            let fill = matches!(
+                obj,
+                SheetObject::Table {
+                    fill_sheet: true,
+                    ..
+                }
+            );
+            let own = footprint(obj, (MAX_ROWS, MAX_COLS));
+            let past = anchor.r >= MAX_ROWS
+                || anchor.c >= MAX_COLS
+                || (!fill && own.is_some_and(|f| f.r1 >= MAX_ROWS || f.c1 >= MAX_COLS));
+            if past {
+                return Err(ValidationError::new(
+                    format!("{at}.anchor"),
+                    format!("that is outside the sheet ({MAX_ROWS} rows × {MAX_COLS} columns)"),
+                ));
+            }
+            if let Some(f) = own {
+                if let Some(other) = first_overlap(&tab.objects[..j], &f, None) {
+                    let other_fp = footprint(other, (MAX_ROWS, MAX_COLS)).unwrap_or(f);
+                    return Err(ValidationError::new(
+                        format!("{at}.anchor"),
+                        overlap_message(other, &other_fp),
+                    ));
+                }
+            }
+        }
+    }
+    check_object_viz(doc)
+}
+
+/// Pivot and chart objects: the same source rules as pivot and chart tabs.
+fn check_object_viz(doc: &WorkbookDoc) -> Result<(), ValidationError> {
+    let kind = |id: &str| kind_of(doc, id);
+    for (i, tab) in doc.tabs.iter().enumerate() {
+        for (j, obj) in tab.objects.iter().enumerate() {
+            let (is_pivot, viz) = match obj {
+                SheetObject::Table { .. } => continue,
+                SheetObject::Pivot { viz, .. } => (true, viz),
+                SheetObject::Chart { viz, .. } => (false, viz),
+            };
+            crate::doc::check_viz_node(
+                &format!("tabs[{i}].objects[{j}].viz"),
+                obj.name(),
+                is_pivot,
+                viz,
+                &kind,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The cells each connected object on tab `tab` covers, as (object name, range). G7a reads it so
+/// a merge cannot cut across one. Still empty here; the G2 join wires it to the sheet's objects.
 pub fn footprints(_tab: &str) -> Vec<(String, CellRange)> {
     Vec::new()
 }

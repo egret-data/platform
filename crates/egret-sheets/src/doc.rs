@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::dto::{TabKind, ValidationError, WorkbookDoc};
+use crate::dto::{check_object_json, SheetObject, TabKind, ValidationError, WorkbookDoc};
 
 /// Document limits from spec §5.
 pub const MAX_TABS: usize = 20;
@@ -51,7 +51,7 @@ const FILTER_OPS: &[&str] = &[
     "is_error",
 ];
 
-fn valid_tab_key(key: &str) -> bool {
+pub(crate) fn valid_tab_key(key: &str) -> bool {
     (1..=16).contains(&key.len())
         && key
             .bytes()
@@ -69,21 +69,35 @@ fn check_filter_ops(value: &Value) -> Result<(), ValidationError> {
         return Ok(());
     };
     for (ti, tab) in tabs.iter().enumerate() {
-        let Some(filters) = tab.get("filters").and_then(Value::as_array) else {
-            continue;
-        };
-        for (fi, filter) in filters.iter().enumerate() {
-            let field = format!("tabs[{ti}].filters[{fi}].op");
-            match filter.get("op").and_then(Value::as_str) {
-                Some(op) if known_filter_op(op) => {}
-                Some(op) => {
-                    return Err(ValidationError::new(
-                        field,
-                        format!("unknown filter op `{op}`"),
-                    ));
-                }
-                None => return Err(ValidationError::new(field, "missing filter op")),
+        check_node_filter_ops(tab, &format!("tabs[{ti}]"))?;
+        for (oi, obj) in tab
+            .get("objects")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            check_node_filter_ops(obj, &format!("tabs[{ti}].objects[{oi}]"))?;
+        }
+    }
+    Ok(())
+}
+
+fn check_node_filter_ops(node: &Value, at: &str) -> Result<(), ValidationError> {
+    let Some(filters) = node.get("filters").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for (fi, filter) in filters.iter().enumerate() {
+        let field = format!("{at}.filters[{fi}].op");
+        match filter.get("op").and_then(Value::as_str) {
+            Some(op) if known_filter_op(op) => {}
+            Some(op) => {
+                return Err(ValidationError::new(
+                    field,
+                    format!("unknown filter op `{op}`"),
+                ));
             }
+            None => return Err(ValidationError::new(field, "missing filter op")),
         }
     }
     Ok(())
@@ -120,17 +134,31 @@ fn check_viz_fields(value: &Value) -> Result<(), ValidationError> {
         return Ok(());
     };
     for (ti, tab) in tabs.iter().enumerate() {
-        let Some(viz) = tab.get("viz") else {
-            continue;
-        };
-        let at = format!("tabs[{ti}].viz");
-        unknown_key(viz, VIZ_KEYS, &at)?;
-        if let Some(range) = viz.get("source").and_then(|s| s.get("range")) {
-            let at = format!("{at}.source.range");
-            unknown_key(range, RANGE_SOURCE_KEYS, &at)?;
-            if let Some(cells) = range.get("range") {
-                unknown_key(cells, CELL_RANGE_KEYS, &format!("{at}.range"))?;
-            }
+        check_node_viz_fields(tab, &format!("tabs[{ti}]"))?;
+        for (oi, obj) in tab
+            .get("objects")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            check_node_viz_fields(obj, &format!("tabs[{ti}].objects[{oi}]"))?;
+        }
+    }
+    Ok(())
+}
+
+fn check_node_viz_fields(node: &Value, base: &str) -> Result<(), ValidationError> {
+    let Some(viz) = node.get("viz") else {
+        return Ok(());
+    };
+    let at = format!("{base}.viz");
+    unknown_key(viz, VIZ_KEYS, &at)?;
+    if let Some(range) = viz.get("source").and_then(|s| s.get("range")) {
+        let at = format!("{at}.source.range");
+        unknown_key(range, RANGE_SOURCE_KEYS, &at)?;
+        if let Some(cells) = range.get("range") {
+            unknown_key(cells, CELL_RANGE_KEYS, &format!("{at}.range"))?;
         }
     }
     Ok(())
@@ -226,9 +254,6 @@ fn check_viz_params(at: &str, viz_type: &str, params: &Value) -> Result<(), Vali
 /// Pivot and chart tab rules (S3 spec §5). A source naming a tab the document no longer has is
 /// a delete of a tab a pivot or chart uses: refused at `tabs`, naming the dependent.
 pub fn check_viz_tabs(doc: &WorkbookDoc) -> Result<(), ValidationError> {
-    use crate::dto::VizSource;
-
-    let kind_of = |key: &str| doc.tabs.iter().find(|t| t.key == key).map(|t| t.kind);
     for (i, tab) in doc.tabs.iter().enumerate() {
         let at = format!("tabs[{i}].viz");
         let is_pivot = match tab.kind {
@@ -268,74 +293,89 @@ pub fn check_viz_tabs(doc: &WorkbookDoc) -> Result<(), ValidationError> {
             ));
         }
 
-        let (key, want, cells) = match &viz.source {
-            VizSource::Tab(k) => (k, TabKind::Data, None),
-            VizSource::Pivot(k) => (k, TabKind::Pivot, None),
-            VizSource::Range(r) => (&r.tab, TabKind::Sheet, Some(r.range)),
-        };
-        let source_at = format!("{at}.source");
-        if is_pivot && want != TabKind::Data {
-            return Err(ValidationError::new(source_at, "a pivot reads a data tab"));
-        }
-        let Some(found) = kind_of(key) else {
-            return Err(ValidationError::new(
-                "tabs",
-                format!("{} uses this tab", tab.name),
-            ));
-        };
-        if found != want {
-            return Err(ValidationError::new(
-                source_at,
-                format!(
-                    "`{key}` is {}; this source needs {}",
-                    kind_word(found),
-                    kind_word(want)
-                ),
-            ));
-        }
-        if let Some(r) = cells {
-            let rows = u64::from(r.r1).checked_sub(u64::from(r.r0));
-            let cols = u64::from(r.c1).checked_sub(u64::from(r.c0));
-            let n = rows.zip(cols).map(|(a, b)| (a + 1).saturating_mul(b + 1));
-            match n {
-                Some(n) if n <= MAX_RANGE_CELLS => {}
-                Some(n) => {
-                    return Err(ValidationError::new(
-                        format!("{source_at}.range"),
-                        format!("a chart range is at most 10,000 cells (got {n})"),
-                    ));
-                }
-                None => {
-                    return Err(ValidationError::new(
-                        format!("{source_at}.range"),
-                        "a range starts at its top-left cell",
-                    ));
-                }
+        let kind_of = |key: &str| doc.tabs.iter().find(|t| t.key == key).map(|t| t.kind);
+        check_viz_node(&at, &tab.name, is_pivot, viz, &kind_of)?;
+    }
+    Ok(())
+}
+
+/// The rules of one pivot or chart (tab or object): its source resolves through `kind_of` to the
+/// right kind, its type and params are valid. `at` is the path of the `viz`; `name` the owner.
+pub(crate) fn check_viz_node(
+    at: &str,
+    name: &str,
+    is_pivot: bool,
+    viz: &crate::dto::SheetViz,
+    kind_of: &dyn Fn(&str) -> Option<TabKind>,
+) -> Result<(), ValidationError> {
+    use crate::dto::VizSource;
+    let (key, want, cells) = match &viz.source {
+        VizSource::Tab(k) => (k, TabKind::Data, None),
+        VizSource::Pivot(k) => (k, TabKind::Pivot, None),
+        VizSource::Range(r) => (&r.tab, TabKind::Sheet, Some(r.range)),
+    };
+    let source_at = format!("{at}.source");
+    if is_pivot && want != TabKind::Data {
+        return Err(ValidationError::new(source_at, "a pivot reads a data tab"));
+    }
+    let Some(found) = kind_of(key) else {
+        return Err(ValidationError::new(
+            "tabs",
+            format!("{name} uses this tab"),
+        ));
+    };
+    if found != want {
+        return Err(ValidationError::new(
+            source_at,
+            format!(
+                "`{key}` is {}; this source needs {}",
+                kind_word(found),
+                kind_word(want)
+            ),
+        ));
+    }
+    if let Some(r) = cells {
+        let rows = u64::from(r.r1).checked_sub(u64::from(r.r0));
+        let cols = u64::from(r.c1).checked_sub(u64::from(r.c0));
+        let n = rows.zip(cols).map(|(a, b)| (a + 1).saturating_mul(b + 1));
+        match n {
+            Some(n) if n <= MAX_RANGE_CELLS => {}
+            Some(n) => {
+                return Err(ValidationError::new(
+                    format!("{source_at}.range"),
+                    format!("a chart range is at most 10,000 cells (got {n})"),
+                ));
+            }
+            None => {
+                return Err(ValidationError::new(
+                    format!("{source_at}.range"),
+                    "a range starts at its top-left cell",
+                ));
             }
         }
-
-        let type_ok = if is_pivot {
-            viz.viz_type == crate::viz::PIVOT_TYPE
-        } else {
-            crate::viz::CHART_TYPES.contains(&viz.viz_type.as_str())
-        };
-        if !type_ok {
-            let need = if is_pivot {
-                "a pivot tab's viz_type is pivot_table".to_string()
-            } else {
-                format!("unknown chart type `{}`", viz.viz_type)
-            };
-            return Err(ValidationError::new(format!("{at}.viz_type"), need));
-        }
-        // A chart on a pivot takes the pivot's filters; its own must stay empty (§5).
-        if want == TabKind::Pivot && !viz.filters.is_empty() {
-            return Err(ValidationError::new(
-                format!("{at}.filters"),
-                "a chart on a pivot uses the pivot's filters",
-            ));
-        }
-        check_viz_params(&at, &viz.viz_type, &viz.params)?;
     }
+
+    let type_ok = if is_pivot {
+        viz.viz_type == crate::viz::PIVOT_TYPE
+    } else {
+        crate::viz::CHART_TYPES.contains(&viz.viz_type.as_str())
+    };
+    if !type_ok {
+        let need = if is_pivot {
+            "a pivot tab's viz_type is pivot_table".to_string()
+        } else {
+            format!("unknown chart type `{}`", viz.viz_type)
+        };
+        return Err(ValidationError::new(format!("{at}.viz_type"), need));
+    }
+    // A chart on a pivot takes the pivot's filters; its own must stay empty (§5).
+    if want == TabKind::Pivot && !viz.filters.is_empty() {
+        return Err(ValidationError::new(
+            format!("{at}.filters"),
+            "a chart on a pivot uses the pivot's filters",
+        ));
+    }
+    check_viz_params(at, &viz.viz_type, &viz.params)?;
     Ok(())
 }
 
@@ -348,6 +388,7 @@ pub fn parse(value: Value) -> Result<WorkbookDoc, ValidationError> {
 pub fn parse_with(value: Value, limits: &Limits) -> Result<WorkbookDoc, ValidationError> {
     check_filter_ops(&value)?;
     check_viz_fields(&value)?;
+    check_object_literals(&value)?;
     let doc: WorkbookDoc = serde_path_to_error::deserialize(value).map_err(|e| {
         let path = e.path().to_string();
         let field = if path == "." { "doc".to_string() } else { path };
@@ -355,6 +396,26 @@ pub fn parse_with(value: Value, limits: &Limits) -> Result<WorkbookDoc, Validati
     })?;
     validate_with(&doc, limits)?;
     Ok(doc)
+}
+
+/// The shape of every sheet object, naming the failing field (serde loses the path inside an
+/// internally tagged enum).
+fn check_object_literals(value: &Value) -> Result<(), ValidationError> {
+    let Some(tabs) = value.get("tabs").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for (ti, tab) in tabs.iter().enumerate() {
+        for (oi, obj) in tab
+            .get("objects")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            check_object_json(obj, &format!("tabs[{ti}].objects[{oi}]"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Sheet-tab name rules (spec §4.1), worded as the F4 tab strip words them. Sheet tabs name
@@ -397,30 +458,50 @@ pub fn check_calc_columns(
     previous: Option<&WorkbookDoc>,
     max: usize,
 ) -> Result<(), ValidationError> {
-    for (i, tab) in doc.tabs.iter().enumerate() {
-        let n = tab.calculated.len();
+    // The calculated columns a data tab (schema 1) or a table object (schema 2) had under `id`.
+    let before = |id: &str| -> Option<&[crate::dto::CalcColumn]> {
+        let p = previous?;
+        p.tabs
+            .iter()
+            .find(|o| o.key == id && o.kind == TabKind::Data)
+            .map(|o| o.calculated.as_slice())
+            .or_else(|| {
+                p.tabs
+                    .iter()
+                    .flat_map(|t| &t.objects)
+                    .find_map(|o| match o {
+                        SheetObject::Table {
+                            id: oid,
+                            calculated,
+                            ..
+                        } if oid == id => Some(calculated.as_slice()),
+                        _ => None,
+                    })
+            })
+    };
+    let check = |at: String, id: &str, now: &[crate::dto::CalcColumn]| {
+        let n = now.len();
         if n <= max {
-            continue;
+            return Ok(());
         }
-        let before = previous.and_then(|p| {
-            p.tabs
-                .iter()
-                .find(|o| o.key == tab.key && o.kind == TabKind::Data)
+        let kept = before(id).is_some_and(|o| {
+            n < o.len() || (n == o.len() && now.iter().zip(o).all(|(a, b)| a.formula == b.formula))
         });
-        let kept = before.is_some_and(|o| {
-            n < o.calculated.len()
-                || (n == o.calculated.len()
-                    && tab
-                        .calculated
-                        .iter()
-                        .zip(&o.calculated)
-                        .all(|(a, b)| a.formula == b.formula))
-        });
-        if !kept {
-            return Err(ValidationError::new(
-                format!("tabs[{i}].calculated"),
+        if kept {
+            Ok(())
+        } else {
+            Err(ValidationError::new(
+                at,
                 format!("at most {max} calculated columns per tab (got {n})"),
-            ));
+            ))
+        }
+    };
+    for (i, tab) in doc.tabs.iter().enumerate() {
+        check(format!("tabs[{i}].calculated"), &tab.key, &tab.calculated)?;
+        for (j, obj) in tab.objects.iter().enumerate() {
+            if let SheetObject::Table { id, calculated, .. } = obj {
+                check(format!("tabs[{i}].objects[{j}].calculated"), id, calculated)?;
+            }
         }
     }
     Ok(())
@@ -442,19 +523,33 @@ fn valid_calc_id(id: &str) -> bool {
 /// and is unique; a name is not blank and, trimmed and case-folded, names no other calculated
 /// column and no source column the tab lists; a formula starts with `=`.
 fn validate_calc(i: usize, tab: &crate::dto::SheetTab) -> Result<(), ValidationError> {
+    validate_calc_columns(
+        &format!("tabs[{i}]"),
+        &tab.columns,
+        &tab.order,
+        &tab.calculated,
+    )
+}
+
+/// [`validate_calc`] for the parts of a data tab or a table object; `at` is its path.
+pub(crate) fn validate_calc_columns(
+    at_base: &str,
+    columns: &[crate::dto::TabColumn],
+    order: &[String],
+    calculated: &[crate::dto::CalcColumn],
+) -> Result<(), ValidationError> {
     let fold = |s: &str| s.trim().to_lowercase();
-    let source: std::collections::HashSet<String> = tab
-        .columns
+    let source: std::collections::HashSet<String> = columns
         .iter()
         .map(|c| c.id.as_str())
-        .chain(tab.order.iter().map(String::as_str))
-        .filter(|id| !tab.calculated.iter().any(|c| c.id == *id))
+        .chain(order.iter().map(String::as_str))
+        .filter(|id| !calculated.iter().any(|c| c.id == *id))
         .map(fold)
         .collect();
     let mut ids = std::collections::HashSet::new();
     let mut names = std::collections::HashSet::new();
-    for (j, c) in tab.calculated.iter().enumerate() {
-        let at = |f: &str| format!("tabs[{i}].calculated[{j}].{f}");
+    for (j, c) in calculated.iter().enumerate() {
+        let at = |f: &str| format!("{at_base}.calculated[{j}].{f}");
         if !valid_calc_id(&c.id) {
             return Err(ValidationError::new(
                 at("id"),
@@ -503,7 +598,7 @@ pub fn validate(doc: &WorkbookDoc) -> Result<(), ValidationError> {
 
 /// [`validate`] with the calling workspace's limits.
 pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), ValidationError> {
-    if doc.schema != 1 {
+    if !(1..=2).contains(&doc.schema) {
         return Err(ValidationError::new(
             "schema",
             format!("unsupported document schema {}", doc.schema),
@@ -520,6 +615,18 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
             return Err(ValidationError::new(
                 format!("tabs[{i}].key"),
                 "tab key must match [a-z0-9]{1,16}",
+            ));
+        }
+        if doc.schema == 2 && tab.kind != TabKind::Sheet {
+            return Err(ValidationError::new(
+                format!("tabs[{i}].kind"),
+                "a schema-2 document has only sheet tabs; tables, pivots and charts are objects",
+            ));
+        }
+        if doc.schema == 1 && !tab.objects.is_empty() {
+            return Err(ValidationError::new(
+                format!("tabs[{i}].objects"),
+                "objects need a schema-2 document",
             ));
         }
         match tab.kind {
@@ -574,6 +681,9 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
     }
     validate_tab_names(&doc.tabs)?;
     check_viz_tabs(doc)?;
+    if doc.schema == 2 {
+        crate::sheet::objects::validate_objects(doc, limits)?;
+    }
     let mut seen = std::collections::HashSet::new();
     for (i, tab) in doc.tabs.iter().enumerate() {
         if !seen.insert(tab.key.as_str()) {
@@ -697,9 +807,9 @@ mod tests {
     }
 
     #[test]
-    fn schema_must_be_one() {
+    fn schema_must_be_one_or_two() {
         let doc = WorkbookDoc {
-            schema: 2,
+            schema: 3,
             tabs: vec![tab("t1")],
             active_tab: "t1".into(),
         };
