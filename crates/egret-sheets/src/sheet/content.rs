@@ -20,7 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::dto::{BorderSide, Borders, CellStyle, HAlign, VAlign, Wrap};
+use crate::dto::{BorderSide, Borders, CellRange, CellStyle, HAlign, VAlign, Wrap};
+use crate::sheet::merges;
 
 /// Grid size shown for a new or small sheet tab.
 pub const DEFAULT_ROWS: u32 = 1000;
@@ -276,6 +277,8 @@ pub struct Grid {
     pub col_widths: BTreeMap<u32, u32>,
     pub row_heights: BTreeMap<u32, u32>,
     pub frozen: StoredFrozen,
+    /// Merged areas, sorted by `(r0, c0)`, each at least two cells (G7a).
+    pub merges: Vec<CellRange>,
 }
 
 /// Why stored or client content could not be read.
@@ -327,11 +330,21 @@ impl Grid {
         for (k, v) in &c.row_heights {
             row_heights.insert(parse_index(k, "row_heights")?, *v);
         }
+        let mut merges = Vec::with_capacity(c.merges.len());
+        for &[r0, c0, r1, c1] in &c.merges {
+            if r0 > r1 || c0 > c1 || r1 >= MAX_ROWS || c1 >= MAX_COLS {
+                return Err(ContentError(format!(
+                    "merge [{r0}, {c0}, {r1}, {c1}] is not a range inside the sheet"
+                )));
+            }
+            merges.push(CellRange { r0, c0, r1, c1 });
+        }
         let mut g = Self {
             cells,
             col_widths,
             row_heights,
             frozen: c.frozen,
+            merges,
         };
         g.normalise();
         Ok(g)
@@ -343,6 +356,7 @@ impl Grid {
             .retain(|_, cell| !(cell.input.is_empty() && cell.style.is_default()));
         self.col_widths.retain(|_, w| *w != DEFAULT_COL_WIDTH);
         self.row_heights.retain(|_, h| *h != DEFAULT_ROW_HEIGHT);
+        merges::normalise(&mut self.merges);
     }
 
     /// Style id → attributes for every style this grid uses (always includes 0).
@@ -403,6 +417,10 @@ impl Grid {
         if let Some(c) = self.col_widths.keys().next_back() {
             cols = cols.max(c + 1);
         }
+        for m in &self.merges {
+            rows = rows.max(m.r1 + 1);
+            cols = cols.max(m.c1 + 1);
+        }
         (rows.min(MAX_ROWS), cols.min(MAX_COLS))
     }
 
@@ -432,7 +450,7 @@ impl Grid {
                 .collect(),
             cols,
             frozen: g.frozen,
-            merges: Vec::new(),
+            merges: g.merges.iter().map(|m| [m.r0, m.c0, m.r1, m.c1]).collect(),
             row_heights: g
                 .row_heights
                 .iter()

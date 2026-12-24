@@ -11,14 +11,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::dto::{BorderSide, BordersPatch, CellOp, CellRange, ClearWhat, CopyMode, StylePatch};
-use crate::sheet::borders;
+use crate::dto::{
+    BorderSide, BordersPatch, CellOp, CellRange, ClearWhat, CopyMode, MergeMode, StylePatch,
+};
 use crate::sheet::content::{
     Grid, GridCell, StoredBorders, StyleAttrs, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS,
     MAX_ROWS,
 };
 use crate::sheet::series;
 use crate::sheet::shift::{self, Axis, Edit};
+use crate::sheet::{borders, merges};
 
 /// Why op `index` could not apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +31,15 @@ pub enum OpFailure {
     Field {
         index: usize,
         field: String,
+        reason: String,
+    },
+    /// `400 merged_cell { index, reason }`: the op cuts through or writes into a merged area.
+    Merged { index: usize, reason: String },
+    /// `409 object_overlap { index, object, reason }`: a merge would cut across a connected
+    /// table or pivot.
+    ObjectOverlap {
+        index: usize,
+        object: String,
         reason: String,
     },
 }
@@ -96,6 +107,8 @@ pub struct Applied {
     pub touched: BTreeMap<String, BTreeSet<(u32, u32)>>,
     /// Tabs whose content changed in any way (cells, sizes, frozen panes).
     pub tabs: BTreeSet<String>,
+    /// Tabs whose merged areas differ from before the ops (G7a).
+    pub merges: BTreeSet<String>,
 }
 
 fn invalid(index: usize, reason: impl Into<String>) -> OpFailure {
@@ -447,6 +460,9 @@ pub struct Env<'a> {
     /// makes a tab's last used row reach it, or adds a cell past it, is refused; existing
     /// cells of a tab already past a lowered limit can still be edited, moved or cleared.
     pub max_rows: u32,
+    /// Tab key → the connected objects on it as (name, footprint); a merge may not cut across
+    /// one. See [`crate::sheet::objects::footprints`].
+    pub footprints: &'a BTreeMap<String, Vec<(String, CellRange)>>,
 }
 
 /// Ranges whose computed values `copy` with `mode: values` pastes: (tab key, range).
@@ -472,11 +488,13 @@ pub fn apply(
 ) -> Result<Applied, OpFailure> {
     let names: BTreeMap<String, String> = grids.keys().map(|k| (k.clone(), k.clone())).collect();
     let values = BTreeMap::new();
+    let footprints = BTreeMap::new();
     let env = Env {
         data_tabs,
         names: &names,
         values: &values,
         max_rows: MAX_ROWS,
+        footprints: &footprints,
     };
     apply_in(grids, &env, default_tab, ops)
 }
@@ -491,6 +509,10 @@ pub fn apply_in(
 ) -> Result<Applied, OpFailure> {
     let mut applied = Applied::default();
     let mut undo: Vec<Vec<CellOp>> = Vec::with_capacity(ops.len());
+    let merges_before: BTreeMap<String, Vec<CellRange>> = grids
+        .iter()
+        .map(|(k, g)| (k.clone(), g.merges.clone()))
+        .collect();
     for (index, op) in ops.iter().enumerate() {
         let key = op_tab(op, default_tab).to_string();
         if env.data_tabs.contains(&key) {
@@ -527,6 +549,11 @@ pub fn apply_in(
     }
     applied.inverse = undo.into_iter().rev().flatten().collect();
     applied.touched.retain(|_, v| !v.is_empty());
+    applied.merges = grids
+        .iter()
+        .filter(|(k, g)| merges_before.get(*k) != Some(&g.merges))
+        .map(|(k, _)| k.clone())
+        .collect();
     Ok(applied)
 }
 
@@ -799,11 +826,96 @@ fn one_tab(
                 columns: old.columns,
             }]
         }
-        CellOp::Merge { .. } => {
-            return Err(invalid(index, format!("The merge op {NOT_IMPLEMENTED}")))
+        CellOp::Merge { range, mode, .. } => {
+            check_range(index, range)?;
+            let new = merges::areas(range, *mode);
+            if new.is_empty() {
+                return Err(invalid(index, "Select at least two cells to merge."));
+            }
+            if let Some(m) = merges::partial_overlap(&grid.merges, range) {
+                return Err(OpFailure::Merged {
+                    index,
+                    reason: format!(
+                        "You can't merge across part of a merged area ({}).",
+                        merges::a1(m)
+                    ),
+                });
+            }
+            let objects = env.footprints.get(&key).map_or(&[][..], Vec::as_slice);
+            if let Some((name, at)) = objects
+                .iter()
+                .find(|(_, at)| new.iter().any(|a| merges::intersects(a, at)))
+            {
+                return Err(OpFailure::ObjectOverlap {
+                    index,
+                    object: name.clone(),
+                    reason: format!(
+                        "Merged cells can't cut across {name} ({}). Move it or pick other cells.",
+                        merges::a1(at)
+                    ),
+                });
+            }
+            let (replaced, kept): (Vec<CellRange>, Vec<CellRange>) = grid
+                .merges
+                .iter()
+                .copied()
+                .partition(|m| merges::contains(range, m));
+            if kept.len() + new.len() > merges::MAX_MERGES {
+                return Err(invalid(
+                    index,
+                    "A sheet tab can hold at most 10,000 merged areas.",
+                ));
+            }
+            // Undo: drop the new areas, put back the inputs they cleared, then the merges
+            // they replaced (whose hidden cells were already empty).
+            let mut inv = vec![CellOp::Unmerge {
+                tab: Some(key.clone()),
+                range: *range,
+            }];
+            for a in &new {
+                let hidden: Vec<(u32, u32)> = cells_in(grid, a)
+                    .into_iter()
+                    .filter(|&(r, c)| (r, c) != (a.r0, a.c0))
+                    .filter(|k| grid.cells.get(k).is_some_and(|x| !x.input.is_empty()))
+                    .collect();
+                for (r, c) in hidden {
+                    let old = grid.cells[&(r, c)].input.clone();
+                    inv.push(CellOp::Set {
+                        tab: Some(key.clone()),
+                        r,
+                        c,
+                        input: old,
+                    });
+                    set_input(grid, r, c, "");
+                    touched.insert((r, c));
+                }
+            }
+            inv.extend(replaced.iter().map(|m| CellOp::Merge {
+                tab: Some(key.clone()),
+                range: *m,
+                mode: MergeMode::All,
+            }));
+            grid.merges = kept;
+            grid.merges.extend(new);
+            merges::normalise(&mut grid.merges);
+            inv
         }
-        CellOp::Unmerge { .. } => {
-            return Err(invalid(index, format!("The unmerge op {NOT_IMPLEMENTED}")))
+        CellOp::Unmerge { range, .. } => {
+            check_range(index, range)?;
+            let (removed, kept): (Vec<CellRange>, Vec<CellRange>) = grid
+                .merges
+                .iter()
+                .copied()
+                .partition(|m| merges::intersects(range, m));
+            grid.merges = kept;
+            removed
+                .into_iter()
+                .map(|m| CellOp::Merge {
+                    tab: Some(key.clone()),
+                    range: m,
+                    mode: MergeMode::All,
+                })
+                .collect()
         }
         _ => unreachable!("reference-shifting ops are applied by `shifting`"),
     })

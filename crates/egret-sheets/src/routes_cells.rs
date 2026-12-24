@@ -25,7 +25,8 @@ use uuid::Uuid;
 use crate::audit;
 use crate::dto::{
     ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, OpenTabResponse, ReadCellsRequest,
-    ReadCellsResponse, RefreshMode, SheetCell, SheetTab, TabKind, ValidationError, Workbook,
+    ReadCellsResponse, RefreshMode, SheetCell, SheetTab, TabKind, TabMerges, ValidationError,
+    Workbook,
 };
 use crate::routes_workbook::{
     domain, etag, find_tab, if_match, read_json, readable_workbook, resolve, session_error,
@@ -37,6 +38,7 @@ use crate::sheet::cache::CacheKey;
 use crate::sheet::content::{self, Grid};
 use crate::sheet::gate::{EvalGate, GateError};
 use crate::sheet::model::{SheetModel, SNAPSHOT_MAX_CELLS};
+use crate::sheet::objects;
 use crate::sheet::ops::{self, OpFailure};
 use crate::sheet::RELOAD_OVER;
 use crate::store::{self, NewContent, UpdateOutcome};
@@ -241,6 +243,7 @@ enum OpsOutcome {
         contents: Vec<(String, NewContent)>,
         filled: u64,
         extent: (u32, u32),
+        merges: Vec<TabMerges>,
     },
 }
 
@@ -260,11 +263,11 @@ enum OpsOutcome {
     responses(
         (status = 200, description = "New rev and version, changed cells and the inverse ops", body = ApplyOpsResponse,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
-        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit); `invalid_session`", body = ErrorBody),
+        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "`version_conflict`: the workbook changed since it was read", body = ErrorBody),
+        (status = 409, description = "`version_conflict`: the workbook changed since it was read; `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
@@ -330,6 +333,13 @@ pub(crate) async fn apply_ops(
         .iter()
         .map(|t| (t.key.clone(), t.name.clone()))
         .collect();
+    let footprints: BTreeMap<String, Vec<(String, CellRange)>> = wb
+        .doc
+        .tabs
+        .iter()
+        .filter(|t| t.kind != TabKind::Data)
+        .map(|t| (t.key.clone(), objects::footprints(&t.key)))
+        .collect();
     let op_list = req.ops.clone();
     let path_key = tab.clone();
     let outcome = with_model(&st, &ctx, &wb, &key, &pins, issued_at, move |mut model| {
@@ -345,6 +355,7 @@ pub(crate) async fn apply_ops(
             names: &names,
             values: &values,
             max_rows,
+            footprints: &footprints,
         };
         let applied = {
             let mut grids = model.grids_mut();
@@ -367,7 +378,17 @@ pub(crate) async fn apply_ops(
             })
             .collect();
         let extent = model.tab(&path_key).map_or((0, 0), |t| t.grid.extent());
+        let merges = model
+            .tabs()
+            .iter()
+            .filter(|t| applied.merges.contains(&t.key))
+            .map(|t| TabMerges {
+                tab: t.key.clone(),
+                ranges: t.grid.merges.clone(),
+            })
+            .collect();
         Ok(OpsOutcome::Done {
+            merges,
             filled: model.filled(),
             model,
             inverse: applied.inverse,
@@ -386,6 +407,7 @@ pub(crate) async fn apply_ops(
         contents,
         filled,
         extent,
+        merges,
     } = outcome
     else {
         let OpsOutcome::Failed(f) = outcome else {
@@ -400,6 +422,16 @@ pub(crate) async fn apply_ops(
             } => SheetsHttpError::InvalidOpField {
                 index,
                 field,
+                reason,
+            },
+            OpFailure::Merged { index, reason } => SheetsHttpError::MergedCell { index, reason },
+            OpFailure::ObjectOverlap {
+                index,
+                object,
+                reason,
+            } => SheetsHttpError::ObjectOverlap {
+                index,
+                object,
                 reason,
             },
         }));
@@ -483,7 +515,7 @@ pub(crate) async fn apply_ops(
         rows: extent.0,
         cols: extent.1,
         reload,
-        merges: Vec::new(),
+        merges,
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }

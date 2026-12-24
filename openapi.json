@@ -25025,7 +25025,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit); `invalid_session`",
+            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`",
             "content": {
               "application/json": {
                 "schema": {
@@ -25065,7 +25065,7 @@
             }
           },
           "409": {
-            "description": "`version_conflict`: the workbook changed since it was read",
+            "description": "`version_conflict`: the workbook changed since it was read; `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`",
             "content": {
               "application/json": {
                 "schema": {

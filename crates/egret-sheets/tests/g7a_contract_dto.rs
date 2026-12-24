@@ -581,8 +581,6 @@ async fn new_ops_answer_not_implemented_and_write_nothing() {
     let f = fixture().await;
     let (id, etag) = one_sheet_workbook(&f).await;
     let cases = vec![
-        json!({ "op": "merge", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 }, "mode": "all" }),
-        json!({ "op": "unmerge", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 } }),
         json!({ "op": "copy", "src": { "tab": "s1", "range": { "r0": 0, "c0": 0, "r1": 0, "c1": 0 } },
                 "dst": { "r0": 4, "c0": 4, "r1": 4, "c1": 4 }, "mode": "formats" }),
     ];

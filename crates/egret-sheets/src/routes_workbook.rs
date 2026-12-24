@@ -190,6 +190,14 @@ pub enum SheetsHttpError {
         field: String,
         reason: String,
     },
+    /// 400 `merged_cell`: op `index` cuts through or writes into a merged area (G7a).
+    MergedCell { index: usize, reason: String },
+    /// 409 `object_overlap`: a merge (op `index`) would cut across connected object `object`.
+    ObjectOverlap {
+        index: usize,
+        object: String,
+        reason: String,
+    },
     /// 413 `sheet_too_large`: the workbook would hold more filled cells than `limit`.
     SheetTooLarge { limit: u64, would: u64 },
     /// 413 `sheet_too_large`: one request touches more cells than `limit`.
@@ -532,6 +540,30 @@ impl IntoResponse for SheetsHttpError {
                     code: Some("invalid_op".into()),
                     details: Some(
                         serde_json::json!({ "index": index, "field": field, "reason": reason }),
+                    ),
+                }),
+            )
+                .into_response(),
+            Self::MergedCell { index, reason } => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: format!("op {index}: {reason}"),
+                    code: Some("merged_cell".into()),
+                    details: Some(serde_json::json!({ "index": index, "reason": reason })),
+                }),
+            )
+                .into_response(),
+            Self::ObjectOverlap {
+                index,
+                object,
+                reason,
+            } => (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: format!("op {index}: {reason}"),
+                    code: Some("object_overlap".into()),
+                    details: Some(
+                        serde_json::json!({ "index": index, "object": object, "reason": reason }),
                     ),
                 }),
             )
