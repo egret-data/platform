@@ -288,24 +288,33 @@ pub async fn create(
     folder_id: Option<Uuid>,
     doc: &WorkbookDoc,
 ) -> Result<Workbook> {
-    create_from(db, ws, owner, name, folder_id, doc, None).await
+    let mut tx = db.pool.begin().await.map_err(row_err)?;
+    let id = insert_from(&mut tx, ws, owner, name, folder_id, doc, None).await?;
+    tx.commit().await.map_err(row_err)?;
+    created(db, ws, id).await
 }
 
-/// Insert a workbook; with `copy_from`, the sheet contents its doc refers to are copied from
-/// that workbook (same workspace), so a duplicate keeps its sheet tabs. Any other content ref
-/// becomes the empty sheet.
-async fn create_from(
-    db: &Db,
+async fn created(db: &Db, ws: WorkspaceId, id: Uuid) -> Result<Workbook> {
+    get(db, ws, id)
+        .await?
+        .ok_or_else(|| Error::Internal(anyhow::anyhow!("created workbook {id} vanished")))
+}
+
+/// Insert a workbook in `conn`'s transaction; with `copy_from`, the sheet contents its doc
+/// refers to are copied from that workbook (same workspace), so a duplicate keeps its sheet
+/// tabs, and a content that is not there is an error, not an empty sheet. Without it, every
+/// content ref becomes the empty sheet.
+async fn insert_from(
+    conn: &mut sqlx::PgConnection,
     ws: WorkspaceId,
     owner: UserId,
     name: &str,
     folder_id: Option<Uuid>,
     doc: &WorkbookDoc,
     copy_from: Option<Uuid>,
-) -> Result<Workbook> {
+) -> Result<Uuid> {
     let id = Uuid::new_v4();
     let mut doc = doc.clone();
-    let mut tx = db.pool.begin().await.map_err(row_err)?;
     sqlx::query(
         "INSERT INTO sheets.workbooks (id, workspace_id, name, folder_id, created_by, version) \
          VALUES ($1, $2, $3, $4, $5, 1)",
@@ -315,12 +324,14 @@ async fn create_from(
     .bind(name)
     .bind(folder_id)
     .bind(owner.0)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await
     .map_err(row_err)?;
     if let Some(source) = copy_from {
-        let refs: Vec<Vec<u8>> = sheet_refs(&doc).into_iter().map(|h| h.to_vec()).collect();
-        sqlx::query(
+        let mut refs: Vec<Vec<u8>> = sheet_refs(&doc).into_iter().map(|h| h.to_vec()).collect();
+        refs.sort();
+        refs.dedup();
+        let copied = sqlx::query(
             "INSERT INTO sheets.tab_contents (workbook_id, hash, content, cells) \
              SELECT $1, c.hash, c.content, c.cells FROM sheets.tab_contents c \
               WHERE c.workbook_id = $2 AND c.hash = ANY($3)",
@@ -328,11 +339,17 @@ async fn create_from(
         .bind(id)
         .bind(source)
         .bind(&refs)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await
-        .map_err(row_err)?;
+        .map_err(row_err)?
+        .rows_affected();
+        if copied != refs.len() as u64 {
+            return Err(Error::Internal(anyhow::anyhow!(
+                "workbook {source}: a sheet tab's content is missing"
+            )));
+        }
     }
-    settle_sheet_refs(&mut tx, id, &mut doc, None).await?;
+    settle_sheet_refs(&mut *conn, id, &mut doc, None).await?;
     let doc_json = doc_to_json(&doc)?;
     sqlx::query(
         "INSERT INTO sheets.workbook_versions (workbook_id, version, doc, author, label) \
@@ -341,13 +358,10 @@ async fn create_from(
     .bind(id)
     .bind(&doc_json)
     .bind(owner.0)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await
     .map_err(row_err)?;
-    tx.commit().await.map_err(row_err)?;
-    get(db, ws, id)
-        .await?
-        .ok_or_else(|| Error::Internal(anyhow::anyhow!("created workbook {id} vanished")))
+    Ok(id)
 }
 
 async fn prune_versions(
@@ -924,20 +938,32 @@ pub async fn duplicate(
     name: &str,
     caps: &DocCaps,
 ) -> Result<DuplicateOutcome> {
-    let Some(source) = get(db, ws, source_id).await? else {
+    let mut tx = db.pool.begin().await.map_err(row_err)?;
+    // A save holds this row FOR UPDATE while it replaces and prunes contents: the share lock
+    // keeps the document read here and the contents copied below one state until we commit.
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM sheets.workbooks WHERE id = $1 AND workspace_id = $2 FOR SHARE",
+    )
+    .bind(source_id)
+    .bind(ws.0)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(row_err)?;
+    if locked.is_none() {
+        return Ok(DuplicateOutcome::NotFound);
+    }
+    let Some(source) = load(&mut tx, ws, source_id).await? else {
         return Ok(DuplicateOutcome::NotFound);
     };
     if source.deleted_at.is_some() {
         // A trashed workbook is read-only: it cannot be copied either.
         return Ok(DuplicateOutcome::NotFound);
     }
-    let mut conn = db.pool.acquire().await.map_err(row_err)?;
-    if let Some(breach) = check_caps(&mut conn, source.id, &source.doc, None, caps).await? {
+    if let Some(breach) = check_caps(&mut tx, source.id, &source.doc, None, caps).await? {
         return Ok(DuplicateOutcome::Refused(breach));
     }
-    drop(conn);
-    let wb = create_from(
-        db,
+    let id = insert_from(
+        &mut tx,
         ws,
         caller,
         name,
@@ -946,7 +972,8 @@ pub async fn duplicate(
         Some(source.id),
     )
     .await?;
-    Ok(DuplicateOutcome::Created(wb))
+    tx.commit().await.map_err(row_err)?;
+    Ok(DuplicateOutcome::Created(created(db, ws, id).await?))
 }
 
 /// All versions of a workbook, newest first.
