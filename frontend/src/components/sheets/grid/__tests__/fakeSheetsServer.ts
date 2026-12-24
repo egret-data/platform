@@ -24,7 +24,6 @@ export const SETTINGS_URL = `/api/v1/ws/${WS}/sheets/settings`;
 export const WB_URL = `/api/v1/ws/${WS}/sheets/${WORKBOOK}`;
 export const BASE = `${WB_URL}/tabs/${TAB}`;
 
-/** A one-tab workbook document over a table source, as `newWorkbookBody` makes it. */
 /** The preview of an uploaded `khách.csv` (S4 F4): two columns, the second a number. */
 export const IMPORT_PREVIEW = {
   id: "imp1",
@@ -69,6 +68,7 @@ function exportJob(id: string, format: "csv" | "xlsx") {
   };
 }
 
+/** A one-tab workbook document over a table source, as `newWorkbookBody` makes it. */
 export function baseDoc(): WorkbookDoc {
   return {
     schema: 1,
