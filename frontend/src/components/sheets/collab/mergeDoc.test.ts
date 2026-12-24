@@ -250,7 +250,7 @@ function randomDoc(next: () => number, from?: WorkbookDoc): WorkbookDoc {
   tabs = tabs.filter(() => next() > 0.2);
   tabs = tabs.map(t => {
     const copy: SheetTab = { ...t };
-    if (next() < 0.3) copy.name = pick(["N1", "N2", "Tổng hợp", "Q4"]);
+    if (next() < 0.3) copy.name = pick(["N1", "N2", "Tổng hợp", "Q4", "Tab a", "tab b"]);
     if (next() < 0.3) copy.frozen = { columns: Math.floor(next() * 4) };
     if (next() < 0.2) copy.order = [pick(["x", "y"]), pick(["z", "w"])];
     if (next() < 0.2) delete copy.order;
@@ -263,11 +263,113 @@ function randomDoc(next: () => number, from?: WorkbookDoc): WorkbookDoc {
     const at = Math.floor(next() * (tabs.length + 1));
     tabs.splice(at, 0, tab(`k${Math.floor(next() * 1e6)}`, { kind: pick(["sheet", "data", "pivot"] as const) }));
   }
-  const active = tabs.length > 0 ? pick(tabs).key : "";
+  if (tabs.length === 0) tabs.push(tab(`k${Math.floor(next() * 1e6)}`));
+  // The server keeps tab names unique (case-insensitive): a clash generated above gets its key as its name.
+  const seen = new Set<string>();
+  for (const t of tabs) {
+    if (seen.has(t.name.toLowerCase())) t.name = `T-${t.key}`;
+    seen.add(t.name.toLowerCase());
+  }
+  const active = pick(tabs).key;
   return { schema: 1, tabs, active_tab: active };
 }
 
 const withoutContent = (d: WorkbookDoc) => ({ ...d, tabs: (d.tabs ?? []).map(({ content: _c, ...rest }) => rest) });
+
+describe("mergeDoc, tab names", () => {
+  const names = (d: WorkbookDoc) => (d.tabs ?? []).map(t => t.name);
+
+  it("my rename onto a name their new tab took gets a free name, listed on field name", () => {
+    const mine = doc([tab("a", { name: "Orders" }), base.tabs![1]!, tab("c")]);
+    const theirs = doc([tab("a"), base.tabs![1]!, tab("c"), tab("t", { name: "Orders" })]);
+    const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
+    expect(byKey(out, "t")!.name).toBe("Orders");
+    expect(byKey(out, "a")!.name).toBe("Orders (2)");
+    expect(conflicts).toEqual([{ tab: "a", field: "name" }]);
+  });
+
+  it("names clash without regard to case, surrounding spaces or Unicode form, as the server reads them", () => {
+    const mine = doc([tab("a", { name: "ORDERS" }), base.tabs![1]!, tab("c"), tab("m", { name: "Tổng hợp" })]);
+    // Their names: lower case with a trailing space, and the decomposed form of "Tổng hợp".
+    const theirs = doc([tab("a"), base.tabs![1]!, tab("c"), tab("t", { name: "orders " }), tab("u", { name: "To\u0302\u0309ng ho\u031b\u0323p" })]);
+    const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
+    expect(byKey(out, "a")!.name).toBe("ORDERS (2)");
+    expect(byKey(out, "m")!.name).toBe("Tổng hợp (2)");
+    expect(conflicts).toEqual([{ tab: "a", field: "name" }, { tab: "m", field: "name" }]);
+  });
+
+  it("my new tab named like their rename gets a free name", () => {
+    const mine = doc([...base.tabs!, tab("m", { name: "Q4" })]);
+    const theirs = doc([tab("a", { name: "Q4" }), base.tabs![1]!, tab("c")]);
+    const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
+    expect(byKey(out, "a")!.name).toBe("Q4");
+    expect(byKey(out, "m")!.name).toBe("Q4 (2)");
+    expect(conflicts).toEqual([{ tab: "m", field: "name" }]);
+  });
+
+  it("the free name skips names already taken and fits 31 letters", () => {
+    const long = "A".repeat(31);
+    const mine = doc([tab("a", { name: "Orders" }), base.tabs![1]!, tab("c", { name: long })]);
+    const theirs = doc([tab("a"), base.tabs![1]!, tab("c"), tab("t", { name: "Orders" }), tab("u", { name: "Orders (2)" }), tab("v", { name: long.toLowerCase() })]);
+    const out = mergeDoc(base, mine, theirs).doc;
+    expect(byKey(out, "a")!.name).toBe("Orders (3)");
+    expect(byKey(out, "c")!.name).toBe(`${"A".repeat(27)} (2)`);
+  });
+
+  it("two of my tabs never take one free name", () => {
+    const mine = doc([tab("a", { name: "Orders" }), base.tabs![1]!, tab("c"), tab("m", { name: "Orders (2)" })]);
+    const theirs = doc([tab("a"), base.tabs![1]!, tab("c"), tab("t", { name: "Orders" })]);
+    const out = mergeDoc(base, mine, theirs).doc;
+    expect(new Set(names(out).map(n => n.toLowerCase())).size).toBe(names(out).length);
+    expect(byKey(out, "m")!.name).toBe("Orders (2)");
+    expect(byKey(out, "a")!.name).toBe("Orders (3)");
+  });
+
+  it("two long names of mine that shorten to one free name still differ", () => {
+    const x = `${"A".repeat(30)}x`;
+    const y = `${"A".repeat(30)}y`;
+    const mine = doc([tab("a", { name: x }), base.tabs![1]!, tab("c", { name: y })]);
+    const theirs = doc([tab("a"), base.tabs![1]!, tab("c"), tab("t", { name: x }), tab("u", { name: y })]);
+    const out = mergeDoc(base, mine, theirs).doc;
+    expect(byKey(out, "a")!.name).toBe(`${"A".repeat(27)} (2)`);
+    expect(byKey(out, "c")!.name).toBe(`${"A".repeat(27)} (3)`);
+  });
+
+  it("a name I kept is not renamed: their tab is never the one that moves", () => {
+    // They renamed b to my tab a's unchanged name. Mine still holds the old name, so the clash is theirs: left alone.
+    const theirs = doc([tab("a"), { ...base.tabs![1]!, name: "Tab a" }, tab("c")]);
+    const mine = doc([tab("a"), base.tabs![1]!, tab("c", { frozen: { columns: 2 } })]);
+    const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
+    expect(names(out)).toEqual(["Tab a", "Tab a", "Tab c"]);
+    expect(conflicts).toEqual([]);
+  });
+});
+
+describe("mergeDoc, never an empty document", () => {
+  it("I delete a while they delete the other tab: theirs is kept and listed as deleted", () => {
+    const two = doc([tab("a"), tab("b")]);
+    const mine = doc([tab("b")]);
+    const theirs = doc([tab("a")]);
+    const { doc: out, conflicts } = mergeDoc(two, mine, theirs);
+    expect(keys(out)).toEqual(["a"]);
+    expect(out.active_tab).toBe("a");
+    expect(conflicts).toEqual([{ tab: "a", field: "deleted" }]);
+  });
+
+  it("every tab of theirs comes back, in their order", () => {
+    const three = doc([tab("a"), tab("b"), tab("c")]);
+    const { doc: out, conflicts } = mergeDoc(three, doc([tab("a")]), doc([tab("c"), tab("b")]));
+    expect(keys(out)).toEqual(["c", "b"]);
+    expect(conflicts).toEqual([{ tab: "c", field: "deleted" }, { tab: "b", field: "deleted" }]);
+  });
+
+  it("my new tab means the document is not empty: nothing comes back", () => {
+    const two = doc([tab("a"), tab("b")]);
+    const { doc: out, conflicts } = mergeDoc(two, doc([tab("b"), tab("m")]), doc([tab("a")]));
+    expect(keys(out)).toEqual(["m"]);
+    expect(conflicts).toEqual([]);
+  });
+});
 
 describe("mergeDoc, properties", () => {
   it("mergeDoc(b, b, t) equals t, with no conflicts", () => {
@@ -293,6 +395,19 @@ describe("mergeDoc, properties", () => {
         const inBase = byKey(b, t.key);
         if (inBase !== undefined) expect(t.content, `seed ${seed} ${t.key}`).toBe(inBase.content);
       }
+    }
+  });
+
+  it("the result's tab names are unique, as the server folds them, and it has a tab whenever theirs does", () => {
+    const fold = (n: string) => n.trim().normalize("NFC").toLowerCase();
+    for (let seed = 1; seed <= 300; seed++) {
+      const next = rng(seed * 15485863);
+      const b = randomDoc(next, randomDoc(next));
+      const t = randomDoc(next, b);
+      const { doc: out } = mergeDoc(b, randomDoc(next, b), t);
+      const n = (out.tabs ?? []).map(x => fold(x.name));
+      expect(new Set(n).size, `seed ${seed} ${n.join("|")}`).toBe(n.length);
+      expect(n.length, `seed ${seed}`).toBeGreaterThan(0);
     }
   });
 

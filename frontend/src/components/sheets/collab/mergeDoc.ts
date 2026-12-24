@@ -1,10 +1,12 @@
 // S5 §5.4: a kept document change is merged into the server's document, not replayed over it. Pure: no React, no I/O.
 import type { SheetTab, WorkbookDoc } from "@/api/generated/model";
+import { uniqueTabName } from "../doc/docOps";
 
 /**
  * A place where both sides changed the same thing differently; theirs was kept. `tab` is a tab key, or null for the
- * document's tab order. `field` is a tab field name, or `deleted` (one side deleted the tab, the other changed it),
- * `added` (both added a different tab under one key) or `order`.
+ * document's tab order. `field` is a tab field name, or `deleted` (one side deleted the tab, the other changed it, or
+ * both deletions together would leave no tab), `added` (both added a different tab under one key) or `order`. A `name`
+ * conflict is also listed when my name for a tab clashed with one of theirs and mine was given a free name.
  */
 export interface DocConflict {
   tab: string | null;
@@ -108,9 +110,35 @@ function arrange(
   return sequence.map(k => merged.get(k)!);
 }
 
+/** Two tab names clash as the server folds them (`fold_tab_name`): trimmed, NFC, lower case. */
+const fold = (name: string) => name.trim().normalize("NFC").toLowerCase();
+
+/**
+ * A name of mine (a tab I renamed, or my new tab) that clashes with one of theirs would give the document two tabs with
+ * one name, which the server refuses. Theirs keep their names; mine get the first free "Name (2)", listed on `name`.
+ */
+function freeNames(tabs: SheetTab[], theirs: ReadonlyMap<string, SheetTab>, conflicts: DocConflict[]): SheetTab[] {
+  const isTheirs = (t: SheetTab) => {
+    const tt = theirs.get(t.key);
+    return tt !== undefined && fold(tt.name) === fold(t.name);
+  };
+  const theirNames = new Set(tabs.filter(isTheirs).map(t => fold(t.name)));
+  const clashes = new Set(tabs.filter(t => !isTheirs(t) && theirNames.has(fold(t.name))).map(t => t.key));
+  if (clashes.size === 0) return tabs;
+  const taken = tabs.filter(t => !clashes.has(t.key)).map(t => ({ name: t.name.trim() }));
+  return tabs.map(t => {
+    if (!clashes.has(t.key)) return t;
+    const name = uniqueTabName(t.name, taken);
+    taken.push({ name });
+    conflicts.push({ tab: t.key, field: "name" });
+    return { ...t, name };
+  });
+}
+
 /**
  * Merges my kept change (`mine`, made from `base`) into the server's document (`theirs`), per tab and per field.
- * A field only I changed takes mine; a field both changed differently keeps theirs and is listed. Content hashes,
+ * A field only I changed takes mine; a field both changed differently keeps theirs and is listed. A name of mine that
+ * clashes with theirs gets a free one, and the result never loses every tab while theirs has one. Content hashes,
  * the schema and any field this client does not know are always theirs. The inputs are not changed, and the result
  * shares no object with them.
  */
@@ -147,7 +175,15 @@ export function mergeDoc(base: WorkbookDoc, mine: WorkbookDoc, theirs: WorkbookD
     else if (mt !== undefined) merged.set(key, copy(mt));
   }
 
-  const tabs = arrange(baseTabs, mineTabs, theirTabs, merged, conflicts);
+  // My deletions and theirs together removed every tab: keep theirs, so the document is never empty.
+  if (merged.size === 0) {
+    for (const tt of theirTabs) {
+      merged.set(tt.key, copy(tt));
+      conflicts.push({ tab: tt.key, field: "deleted" });
+    }
+  }
+
+  const tabs = freeNames(arrange(baseTabs, mineTabs, theirTabs, merged, conflicts), t, conflicts);
 
   // Document fields: theirs for all but the tab list and the active tab, so a newer schema's fields survive.
   const out = copy(theirs) as WorkbookDoc;
