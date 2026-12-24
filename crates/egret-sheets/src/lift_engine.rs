@@ -626,17 +626,6 @@ mod tests {
             Err(InlineMismatch)
         );
         assert_eq!(inline("SELECT 1", &[]), Ok("SELECT 1".to_string()));
-        assert_eq!(inline("SELECT ?, ?", &[text("x")]), Err(InlineMismatch));
-        assert_eq!(
-            inline("SELECT ?", &[text("x"), text("y")]),
-            Err(InlineMismatch)
-        );
-        // A `?` that is only text counts for nothing.
-        assert_eq!(
-            inline("SELECT '?', \"?\" -- ?", &[text("x")]),
-            Err(InlineMismatch)
-        );
-        assert_eq!(inline("SELECT 1", &[]), Ok("SELECT 1".to_string()));
     }
 
     #[test]
@@ -787,5 +776,67 @@ mod tests {
         assert_eq!(engine_refusal(Engine::Trino, "Sales"), None);
         let s = engine_refusal(Engine::StarRocks, "Sales").expect("StarRocks is refused");
         assert!(s.contains("Sales") && s.contains("StarRocks"), "{s}");
+    }
+
+    fn calc_tab(source: &str) -> (crate::dto::SheetTab, ResolvedSource) {
+        let tab: crate::dto::SheetTab = serde_json::from_value(serde_json::json!({
+            "key": "t1",
+            "name": "Sales",
+            "kind": "data",
+            "source": {"type": "sql", "database_id": Uuid::nil(), "sql": source},
+            "calculated": [{"id": "k1", "name": "Flag", "formula": "=IF([a]=\"x\",\"y\",\"z\")"}],
+        }))
+        .expect("a data tab");
+        let resolved = ResolvedSource {
+            database_id: Uuid::nil(),
+            engine: Engine::Trino,
+            object: "demo.sales".into(),
+            body: source::SourceBody::Subquery {
+                sql: source.into(),
+                alias: "s",
+            },
+        };
+        (tab, resolved)
+    }
+
+    fn cols() -> Vec<ColumnMeta> {
+        serde_json::from_value(serde_json::json!([{"name": "a", "type": "varchar"}]))
+            .expect("column meta")
+    }
+
+    #[test]
+    fn lift_source_offers_calculated_columns_when_the_relation_inlines() {
+        let (tab, resolved) = calc_tab("SELECT a FROM t");
+        let (sql, schema) = lift_source(
+            &tab,
+            &resolved,
+            &BTreeMap::new(),
+            &cols(),
+            chrono::Utc::now(),
+        );
+        assert!(schema.find("Flag").is_some(), "{sql}");
+        assert!(sql.contains("AS \"Flag\""), "{sql}");
+    }
+
+    #[test]
+    fn lift_source_falls_back_to_the_bare_source_when_the_relation_does_not_inline() {
+        // A `?` in the source's code takes one of the calc's parameters: the relation is refused
+        // and the tab is offered without its calculated columns.
+        let (tab, resolved) = calc_tab("SELECT a FROM t WHERE a <> ?");
+        let (sql, schema) = lift_source(
+            &tab,
+            &resolved,
+            &BTreeMap::new(),
+            &cols(),
+            chrono::Utc::now(),
+        );
+        assert!(schema.find("Flag").is_none(), "{sql}");
+        assert!(schema.find("a").is_some(), "{sql}");
+        assert!(
+            schema.find(egret_sheets_formula::ORD_COLUMN).is_some(),
+            "{sql}"
+        );
+        assert!(!sql.contains("Flag"), "{sql}");
+        assert!(sql.starts_with("SELECT *, CAST(row_number()"), "{sql}");
     }
 }
