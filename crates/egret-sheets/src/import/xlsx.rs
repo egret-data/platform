@@ -24,7 +24,7 @@ use super::{
 };
 
 /// Zip entries an xlsx may hold.
-const MAX_ZIP_ENTRIES: usize = 10_000;
+pub(super) const MAX_ZIP_ENTRIES: usize = 10_000;
 /// Cells between deadline checks.
 const CHECK_EVERY: u64 = 4096;
 /// `xl/styles.xml`, unpacked: calamine loads it too, so it is held to this even when not read.
@@ -34,7 +34,7 @@ const MAX_SMALL_PART: u64 = 4 * 1024 * 1024;
 /// `xl/sharedStrings.xml`, unpacked: calamine holds every shared string in memory at once.
 const MAX_SHARED_STRINGS_PART: u64 = 128 * 1024 * 1024;
 /// Bytes inflated per read in the guard pass.
-const INFLATE_BUF: usize = 64 * 1024;
+pub(super) const INFLATE_BUF: usize = 64 * 1024;
 
 fn fmt<E>(_: E) -> ImportError {
     ImportError::format()
@@ -89,7 +89,7 @@ struct Parts {
 /// as `/` (calamine `utils::normalize_zip_path`, which indexes the archive with it). It strips
 /// nothing else: `./xl/styles.xml` and `/xl/styles.xml` are other parts to calamine, so they are
 /// other parts here. Every place that compares or looks up a part name goes through this.
-fn part_key(raw: &[u8]) -> Vec<u8> {
+pub(super) fn part_key(raw: &[u8]) -> Vec<u8> {
     raw.iter()
         .map(|&b| {
             if b == b'\\' {
@@ -103,7 +103,7 @@ fn part_key(raw: &[u8]) -> Vec<u8> {
 
 /// The most a part may unpack to; `None`: only counted against the file's budget. `key` is a
 /// [`part_key`].
-fn part_limit(key: &[u8]) -> Option<u64> {
+pub(super) fn part_limit(key: &[u8]) -> Option<u64> {
     match key {
         b"xl/styles.xml" => Some(MAX_STYLES_PART),
         b"xl/sharedstrings.xml" => Some(MAX_SHARED_STRINGS_PART),
@@ -117,7 +117,7 @@ fn part_limit(key: &[u8]) -> Option<u64> {
 /// Inflate one entry, counting the bytes really read (the declared size is not trusted): refused
 /// once they pass `budget` or the part's `limit`, before any of them are kept. Returns the bytes
 /// read and, when `keep`, the part itself.
-fn inflate(
+pub(super) fn inflate(
     entry: &mut impl Read,
     buf: &mut [u8],
     budget: u64,
