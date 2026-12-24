@@ -103,6 +103,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.keyboard.type("=SUM(1,2)");
       await page.keyboard.press("Enter");
       await page.getByRole("menuitem", { name: "Format" }).click();
+      await page.getByRole("menuitem", { name: "Text", exact: true }).hover();
       await expect(page.getByRole("menuitemcheckbox", { name: /Bold/ })).toBeVisible();
       await page.screenshot({ path: `${SHOTS}/sheet-tab-grid-format-menu-${theme}.png` });
     });

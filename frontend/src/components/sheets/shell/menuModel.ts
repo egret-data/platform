@@ -126,8 +126,10 @@ export interface ShellAction {
   separatorBefore?: boolean;
   /** Left out of the menu entirely (a missing permission), rather than shown off. */
   hidden?: (ctx: ShellContext) => boolean;
-  /** The Format menu submenu the item sits in (Merge cells, Borders…); items without one are direct. */
+  /** The Format menu submenu the item sits in (Number, Merge cells…); `Text/Font` is the Font submenu inside Text. Items without one are direct. */
   sub?: string;
+  /** A colour item: the menu shows a palette that sets this style field (Text colour, Fill colour). */
+  colorKey?: "color" | "fill";
   /** What a double click on the toolbar button does (Paint format stays armed). */
   runSticky?: (ctx: ShellContext) => void;
 }
@@ -233,12 +235,13 @@ function mergeAction(id: string, label: string, mode: MergeMode): ShellAction {
 export function buildActions(): ShellAction[] {
   const numberAction = (id: string, toolbar?: ToolbarSpec): ShellAction => {
     const f = SELECT_NUMBER(id);
-    return formatAction(`format.num.${id}`, f.label, () => ({ num_fmt: f.code }), toolbar === undefined ? {} : { toolbar });
+    return formatAction(`format.num.${id}`, f.label, () => ({ num_fmt: f.code }), { sub: "Number", ...(toolbar === undefined ? {} : { toolbar }) });
   };
   const alignAction = (h: "left" | "center" | "right", icon: LucideIcon): ShellAction =>
-    formatAction(`format.align.${h}`, `Align ${h}`, () => ({ h }), { toolbar: { icon, group: "align", overflow: "Align" }, ...(h === "left" ? { separatorBefore: true } : {}) });
+    formatAction(`format.align.${h}`, `Align ${h}`, () => ({ h }), { sub: "Alignment", toolbar: { icon, group: "align", overflow: "Align" } });
   const toggle = (key: "b" | "i" | "u", id: string, label: string, icon: LucideIcon, code: string, shortcut: string): ShellAction =>
     formatAction(id, label, ctx => ({ [key]: ctx.sheetGrid?.style[key] === true ? null : true }), {
+      sub: "Text",
       shortcut,
       bind: true,
       code,
@@ -328,12 +331,13 @@ export function buildActions(): ShellAction[] {
     numberAction("date", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
     numberAction("time", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
     numberAction("scientific", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
-    formatAction("format.num.dec-less", "Decrease decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, -1) }), { toolbar: { icon: MoveLeft, group: "numfmt" } }),
-    formatAction("format.num.dec-more", "Increase decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, 1) }), { toolbar: { icon: MoveRight, group: "numfmt" } }),
+    formatAction("format.num.dec-less", "Decrease decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, -1) }), { sub: "Number", toolbar: { icon: MoveLeft, group: "numfmt" } }),
+    formatAction("format.num.dec-more", "Increase decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, 1) }), { sub: "Number", toolbar: { icon: MoveRight, group: "numfmt" } }),
     {
       id: "format.num.custom",
       menu: "Format",
       label: "Custom format…",
+      sub: "Number",
       write: true,
       enabled: onSheet,
       why: sheetWhy,
@@ -344,6 +348,7 @@ export function buildActions(): ShellAction[] {
     toggle("i", "format.italic", "Italic", Italic, "KeyI", "Ctrl+I"),
     toggle("u", "format.underline", "Underline", Underline, "KeyU", "Ctrl+U"),
     formatAction("format.strike", "Strikethrough", ctx => ({ strike: ctx.sheetGrid?.style.strike === true ? null : true }), {
+      sub: "Text",
       checked: ctx => ctx.sheetGrid?.style.strike === true,
       toolbar: { icon: Strikethrough, group: "text", pressed: ctx => ctx.sheetGrid?.style.strike === true },
     }),
@@ -351,16 +356,16 @@ export function buildActions(): ShellAction[] {
     alignAction("center", AlignCenter),
     alignAction("right", AlignRight),
     ...FONTS.map(name =>
-      formatAction(`format.font.${name}`, name, () => ({ font: name }), { sub: "Font", checked: ctx => ctx.sheetGrid?.style.font === name, toolbar: { icon: Type, group: "font", overflow: "Font" } }),
+      formatAction(`format.font.${name}`, name, () => ({ font: name }), { sub: "Text/Font", checked: ctx => ctx.sheetGrid?.style.font === name, toolbar: { icon: Type, group: "font", overflow: "Font" } }),
     ),
     ...FONT_SIZES.map(size =>
-      formatAction(`format.size.${size}`, String(size), () => ({ size }), { sub: "Font size", checked: ctx => ctx.sheetGrid?.style.size === size, toolbar: { icon: ALargeSmall, group: "font", overflow: "Font size" } }),
+      formatAction(`format.size.${size}`, String(size), () => ({ size }), { sub: "Text/Font size", checked: ctx => ctx.sheetGrid?.style.size === size, toolbar: { icon: ALargeSmall, group: "font", overflow: "Font size" } }),
     ),
     ...(["top", "middle", "bottom"] as const).map(v =>
-      formatAction(`format.valign.${v}`, `${v[0]!.toUpperCase()}${v.slice(1)}`, () => ({ v }), { sub: "Vertical align", checked: ctx => (ctx.sheetGrid?.style.v ?? null) === v, toolbar: { icon: AlignVerticalJustifyCenter, group: "align", overflow: "Vertical align" } }),
+      formatAction(`format.valign.${v}`, `${v[0]!.toUpperCase()}${v.slice(1)}`, () => ({ v }), { sub: "Alignment/Vertical align", checked: ctx => (ctx.sheetGrid?.style.v ?? null) === v, toolbar: { icon: AlignVerticalJustifyCenter, group: "align", overflow: "Vertical align" } }),
     ),
     ...(["overflow", "wrap", "clip"] as const).map(w =>
-      formatAction(`format.wrap.${w}`, `${w[0]!.toUpperCase()}${w.slice(1)}`, () => ({ wrap: w }), { sub: "Wrapping", checked: ctx => (ctx.sheetGrid?.style.wrap ?? "overflow") === w, toolbar: { icon: WrapText, group: "align", overflow: "Wrap" } }),
+      formatAction(`format.wrap.${w}`, `${w[0]!.toUpperCase()}${w.slice(1)}`, () => ({ wrap: w }), { sub: "Alignment/Wrapping", checked: ctx => (ctx.sheetGrid?.style.wrap ?? "overflow") === w, toolbar: { icon: WrapText, group: "align", overflow: "Wrap" } }),
     ),
     ...(["all", "horizontal", "vertical"] as const).map(mode =>
       mergeAction(`format.merge.${mode}`, mode === "all" ? "Merge all" : `Merge ${mode}ly`, mode),
@@ -380,6 +385,18 @@ export function buildActions(): ShellAction[] {
       formatAction(`format.borders.${p.id}`, p.label, () => ({}), {
         sub: "Borders",
         run: ctx => ctx.sheetGrid?.borders(p.id, p.id === "none" ? undefined : DEFAULT_SIDE),
+      }),
+    ),
+    ...(["color", "fill"] as const).map(
+      (key): ShellAction => ({
+        id: `format.${key === "color" ? "text" : "fill"}-colour`,
+        menu: "Format",
+        label: key === "color" ? "Text colour" : "Fill colour",
+        colorKey: key,
+        write: true,
+        enabled: onSheet,
+        why: sheetWhy,
+        run: () => undefined,
       }),
     ),
     {
