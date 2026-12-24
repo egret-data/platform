@@ -69,12 +69,16 @@ function LimitsForm({ ws, saved }: { ws: string; saved: { importMb: string; expo
   const [mode, setMode] = useState<RefreshSchedulesMode>(saved.mode);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // `PUT …/sheets/settings` asks for `workspace:manage_members`, not `sheet:manage` (the page's gate).
+  const mayChange = useWorkspacePermission()(SETTINGS_WRITE);
 
   const importError = boundError(importMb, IMPORT_MAX_MB);
   const exportError = boundError(exportRows, EXPORT_MAX_ROWS);
   const dirty = importMb !== saved.importMb || exportRows !== saved.exportRows || mode !== saved.mode;
   const invalid = importError !== null || exportError !== null;
-  const whyDisabled = invalid ? "Fix the highlighted fields first." : !dirty ? "Nothing changed." : null;
+  const whyDisabled = !mayChange
+    ? "Only a workspace admin can change these limits."
+    : invalid ? "Fix the highlighted fields first." : !dirty ? "Nothing changed." : null;
 
   async function save() {
     setSaving(true);
@@ -163,7 +167,7 @@ function LimitsForm({ ws, saved }: { ws: string; saved: { importMb: string; expo
         </Button>
         {whyDisabled ? <span className="text-xs text-muted-foreground">{whyDisabled}</span> : null}
       </div>
-      <UnsavedGuard when={dirty && !saving} />
+      <UnsavedGuard when={mayChange && dirty && !saving} />
     </section>
   );
 }
@@ -271,6 +275,9 @@ function SchedulesSection({ ws }: { ws: string }) {
 
 /** The permission the server's admin list and settings routes require. */
 export const SHEETS_MANAGE = "sheet:manage";
+
+/** The permission `PUT …/sheets/settings` requires (the server's workspace-admin check). */
+export const SETTINGS_WRITE = "workspace:manage_members";
 
 /**
  * Workspace settings → Egret Sheets: the limits added in S4 and the list of workbook schedules (pause only).

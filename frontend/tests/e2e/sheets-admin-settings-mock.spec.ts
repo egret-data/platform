@@ -40,11 +40,12 @@ async function mockApi(page: Page, opts: Options = {}) {
     if (path === "/api/auth/config") return json({ local_login: true, oidc: false });
     if (path === "/api/me/workspaces") {
       // The PDP answers `sheet:manage` whether or not the module is on: only `features` says it is off.
+      // `workspace:manage_members` is what `PUT …/sheets/settings` checks.
       return json([
         {
           id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z",
           features: sheets ? ["sheets"] : ["sql_lab"],
-          permissions: ["sheet:read", "sheet:write", "sheet:manage", "workspace:read"],
+          permissions: ["sheet:read", "sheet:write", "sheet:manage", "workspace:read", "workspace:manage_members"],
         },
       ]);
     }

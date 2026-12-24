@@ -10,6 +10,13 @@ import SheetsSettings from "../SheetsSettings";
 const h = vi.hoisted(() => ({
   calls: [] as { method: string; path: string; body?: unknown }[],
   reply: (_path: string, _init?: RequestInit): unknown => undefined,
+  /** Workspace permissions the page sees; `undefined` is the hook's optimistic "not known yet". */
+  perms: undefined as string[] | undefined,
+}));
+vi.mock("@/hooks/useWorkspaceFeatures", async (orig) => ({
+  ...(await orig<typeof import("@/hooks/useWorkspaceFeatures")>()),
+  useWorkspacePermission: () => (perm: string | readonly string[] | undefined) =>
+    perm === undefined || h.perms === undefined || (typeof perm === "string" ? h.perms.includes(perm) : perm.some((p) => h.perms!.includes(p))),
 }));
 vi.mock("@/api/client", async (orig) => ({
   ...(await orig<typeof import("@/api/client")>()),
@@ -61,6 +68,7 @@ function renderPage() {
 
 beforeEach(() => {
   h.calls = [];
+  h.perms = undefined;
   reply();
 });
 
@@ -145,6 +153,20 @@ describe("SheetsSettings: limits", () => {
     await user.click(screen.getByRole("button", { name: "Save limits" }));
     expect(await screen.findByText("Only a workspace admin can change this.")).toBeInTheDocument();
     expect(field).toHaveValue(25);
+  });
+});
+
+describe("SheetsSettings: who may save", () => {
+  it("keeps Save off with the reason for a sheet:manage holder without workspace:manage_members", async () => {
+    const user = userEvent.setup();
+    h.perms = ["sheet:read", "sheet:write", "sheet:manage"];
+    renderPage();
+    const field = await screen.findByLabelText("Largest import (MB)");
+    await user.clear(field);
+    await user.type(field, "25");
+    expect(screen.getByRole("button", { name: "Save limits" })).toBeDisabled();
+    expect(await screen.findByText("Only a workspace admin can change these limits.")).toBeInTheDocument();
+    expect(h.calls.some((c) => c.method === "PUT")).toBe(false);
   });
 });
 
