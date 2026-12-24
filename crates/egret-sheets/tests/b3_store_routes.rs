@@ -1645,25 +1645,6 @@ async fn a_deleted_or_unnamed_creator_is_a_null_name_never_an_email_or_id() {
     }
 }
 
-/// S4 B1: the schedules route is frozen in the contract and answers `501 not_implemented`
-/// to a signed-in owner until B11 builds it (B3 built the refresh policy and run, B4 the
-/// schedule, B6 the import routes: `s4_import_routes.rs`, B9 export: `s4_export_jobs.rs`).
-#[tokio::test]
-async fn s4_stub_routes_answer_501_not_implemented() {
-    let f = fixture().await;
-    let (status, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
-    assert_eq!(status, StatusCode::CREATED, "create: {created}");
-    for (method, uri, body) in [("GET", format!("/v1/ws/{}/sheets/schedules", f.slug), None)] {
-        let (status, _, body) = send(&f.app, method, &uri, Some(&f.owner_tok), &[], body).await;
-        assert_eq!(
-            status,
-            StatusCode::NOT_IMPLEMENTED,
-            "{method} {uri}: {body}"
-        );
-        assert_eq!(body["code"], "not_implemented", "{method} {uri}: {body}");
-    }
-}
-
 /// A multipart body of `size` bytes holding one `file` part.
 fn multipart_upload(size: usize) -> (String, Vec<u8>) {
     let boundary = "egret-s4-b1-boundary";

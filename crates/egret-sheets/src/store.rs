@@ -1176,6 +1176,38 @@ const POLICY_SELECT: &str = "SELECT mode, schedule, enabled, point, point_at, st
 const POLICY_SELECT_LOCKED: &str = "SELECT mode, schedule, enabled, point, point_at, status \
                                FROM sheets.refresh_policies WHERE workbook_id = $1 FOR UPDATE";
 
+/// One scheduled workbook of a workspace, for the admin list.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ScheduledRecord {
+    pub workbook_id: Uuid,
+    pub workbook_name: String,
+    pub owner_id: Uuid,
+    /// `None` when the owner's user row is gone.
+    pub owner_name: Option<String>,
+    pub schedule: Value,
+    pub enabled: bool,
+    pub status: Option<Value>,
+}
+
+/// Every live (not trashed) workbook of `workspace` whose mode is `scheduled`, paused ones
+/// included, by name. Only this workspace's workbooks: the filter is on the workbook row.
+pub async fn scheduled_in_workspace(db: &Db, workspace: Uuid) -> Result<Vec<ScheduledRecord>> {
+    sqlx::query_as(
+        "SELECT w.id AS workbook_id, w.name AS workbook_name, w.created_by AS owner_id, \
+                COALESCE(NULLIF(u.name, ''), u.email::text) AS owner_name, \
+                p.schedule, p.enabled, p.status \
+           FROM sheets.refresh_policies p \
+           JOIN sheets.workbooks w ON w.id = p.workbook_id \
+           LEFT JOIN users u ON u.id = w.created_by \
+          WHERE w.workspace_id = $1 AND w.deleted_at IS NULL AND p.mode = 'scheduled' \
+          ORDER BY lower(w.name), w.id",
+    )
+    .bind(workspace)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(row_err)
+}
+
 /// A workbook's policy row; `None` = `on_open` (never configured, or switched back).
 pub async fn policy_get<'e, E>(db: E, workbook: Uuid) -> Result<Option<PolicyRecord>>
 where

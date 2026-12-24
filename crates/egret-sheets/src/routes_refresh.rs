@@ -8,7 +8,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::Json;
 use egret_analytics_api::{RefreshFlowSpec, RefreshVia};
-use egret_core::authz::require_object;
+use egret_core::authz::{require, require_object};
 use egret_core::http::ErrorBody;
 use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::WsContext;
@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::dto::{
-    RefreshMode, RefreshPolicy, RefreshPolicyUpdate, RefreshState, RefreshStatus, SheetSchedules,
-    Workbook,
+    RefreshMode, RefreshPolicy, RefreshPolicyUpdate, RefreshSchedule, RefreshState, RefreshStatus,
+    SheetSchedule, SheetSchedules, Workbook,
 };
 use crate::refresh::{point, policy, schedule};
 use crate::routes_workbook::{
@@ -293,8 +293,45 @@ pub(crate) async fn run_refresh(
     ),
 )]
 pub(crate) async fn list_schedules(
-    WsContext(_ctx): WsContext,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
     Path(_workspace): Path<String>,
 ) -> SheetsResult<Json<SheetSchedules>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    require(&*st.pdp, &ctx, PERM_MANAGE).await?;
+    let rows = store::scheduled_in_workspace(&st.db, ctx.workspace_id.0).await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for r in rows {
+        let schedule: RefreshSchedule = serde_json::from_value(r.schedule)
+            .map_err(|e| internal(anyhow::anyhow!("stored refresh schedule: {e}")))?;
+        // Tab reasons are for people who can write that workbook (spec §4.5); the list keeps
+        // the state and each tab's code.
+        let status = r
+            .status
+            .map(serde_json::from_value::<RefreshStatus>)
+            .transpose()
+            .map_err(|e| internal(anyhow::anyhow!("stored refresh status: {e}")))?
+            .map(policy::without_reasons);
+        let next_run_at = match st.sheets.refresh_flow.as_ref() {
+            Some(port) if r.enabled => port
+                .next_run(ctx.workspace_id.0, r.workbook_id)
+                .await
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        items.push(SheetSchedule {
+            workbook_id: r.workbook_id,
+            workbook_name: r.workbook_name,
+            owner_id: r.owner_id,
+            owner_name: r.owner_name.unwrap_or_else(|| FORMER_MEMBER.to_string()),
+            schedule,
+            enabled: r.enabled,
+            next_run_at,
+            status,
+        });
+    }
+    Ok(Json(SheetSchedules { items }))
 }
+
+/// `owner_name` of a schedule whose owner's account is gone.
+const FORMER_MEMBER: &str = "Former member";
