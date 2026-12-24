@@ -127,6 +127,21 @@ pub fn expand_borders(
     }
 }
 
+/// Every cell `preset` over `range` may write, for the per-request cell limit: the range itself,
+/// and for `none` the ring of cells just outside it, clipped at the sheet edges. Saturating, so a
+/// range not yet checked against the sheet never overflows.
+pub fn footprint(range: &CellRange, preset: BorderPreset) -> CellRange {
+    match preset {
+        BorderPreset::None => CellRange {
+            r0: range.r0.saturating_sub(1),
+            c0: range.c0.saturating_sub(1),
+            r1: range.r1.saturating_add(1).min(MAX_ROWS - 1).max(range.r1),
+            c1: range.c1.saturating_add(1).min(MAX_COLS - 1).max(range.c1),
+        },
+        _ => *range,
+    }
+}
+
 /// The smallest range holding every patched range.
 pub fn bounds(patches: &[(CellRange, BordersPatch)]) -> Option<CellRange> {
     patches.iter().map(|(r, _)| *r).reduce(|a, b| CellRange {

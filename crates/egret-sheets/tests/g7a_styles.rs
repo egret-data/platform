@@ -537,6 +537,113 @@ fn borders_count_their_range_area_toward_the_request_limit() {
     assert_eq!(cells_touched(&[op]), 100_000);
 }
 
+// ── `none` counts the neighbours it clears (QA probe: 100,000 selected, 132,000 touched) ──
+
+#[test]
+fn borders_none_counts_the_ring_just_outside_its_range() {
+    // 998 × 98 selected; the ring around it makes 1,000 × 100.
+    let op = borders(range(1, 1, 998, 98), BorderPreset::None);
+    assert_eq!(cells_touched(&[op]), 100_000);
+}
+
+#[test]
+fn borders_none_whose_ring_passes_the_limit_counts_past_it() {
+    // 999 × 99 = 98,901 selected, but 1,001 × 101 cells are written.
+    let op = borders(range(1, 1, 999, 99), BorderPreset::None);
+    assert_eq!(cells_touched(&[op]), 1_001 * 101);
+}
+
+#[test]
+fn borders_none_at_a1_is_clipped_above_and_left() {
+    let op = borders(range(0, 0, 9, 9), BorderPreset::None);
+    assert_eq!(cells_touched(&[op]), 11 * 11);
+    let one = borders(range(0, 0, 0, 0), BorderPreset::None);
+    assert_eq!(cells_touched(&[one]), 2 * 2);
+}
+
+#[test]
+fn borders_none_at_the_last_row_and_column_is_clipped_below_and_right() {
+    let r = range(MAX_ROWS - 10, MAX_COLS - 10, MAX_ROWS - 1, MAX_COLS - 1);
+    assert_eq!(cells_touched(&[borders(r, BorderPreset::None)]), 11 * 11);
+    let last = range(MAX_ROWS - 1, MAX_COLS - 1, MAX_ROWS - 1, MAX_COLS - 1);
+    assert_eq!(cells_touched(&[borders(last, BorderPreset::None)]), 2 * 2);
+}
+
+#[test]
+fn borders_none_over_the_whole_sheet_counts_the_sheet_once() {
+    let r = range(0, 0, MAX_ROWS - 1, MAX_COLS - 1);
+    assert_eq!(
+        cells_touched(&[borders(r, BorderPreset::None)]),
+        u64::from(MAX_ROWS) * u64::from(MAX_COLS)
+    );
+}
+
+#[test]
+fn borders_none_count_matches_the_range_its_inverse_restores() {
+    let mut g = Grid::default();
+    for r in [
+        range(5, 5, 7, 9),
+        range(0, 0, 3, 3),
+        range(MAX_ROWS - 3, MAX_COLS - 2, MAX_ROWS - 1, MAX_COLS - 1),
+    ] {
+        let op = borders(r, BorderPreset::None);
+        let applied = run(&mut g, std::slice::from_ref(&op)).unwrap();
+        // The inverse's first op resets every cell the op may have written.
+        let CellOp::Format { range: back, .. } = &applied.inverse[0] else {
+            panic!(
+                "inverse starts with a format reset: {:?}",
+                applied.inverse[0]
+            );
+        };
+        let area = u64::from(back.r1 - back.r0 + 1) * u64::from(back.c1 - back.c0 + 1);
+        assert_eq!(cells_touched(&[op]), area, "{r:?}");
+    }
+}
+
+#[test]
+fn other_border_presets_write_inside_their_range_and_count_its_area() {
+    let r = range(5, 5, 14, 14);
+    for preset in [
+        BorderPreset::All,
+        BorderPreset::Outer,
+        BorderPreset::Inner,
+        BorderPreset::Horizontal,
+        BorderPreset::Vertical,
+        BorderPreset::Top,
+        BorderPreset::Bottom,
+        BorderPreset::Left,
+        BorderPreset::Right,
+    ] {
+        let patches = expand_borders(&r, preset, Some(&thin()));
+        for (p, _) in &patches {
+            assert!(
+                p.r0 >= r.r0 && p.c0 >= r.c0 && p.r1 <= r.r1 && p.c1 <= r.c1,
+                "{preset:?} writes {p:?} outside {r:?}"
+            );
+        }
+        assert_eq!(cells_touched(&[borders(r, preset)]), 100, "{preset:?}");
+    }
+}
+
+#[test]
+fn a_small_borders_none_and_its_undo_still_work() {
+    let mut g = Grid::default();
+    run(&mut g, &[borders(range(0, 0, 6, 6), BorderPreset::All)]).unwrap();
+    let before = hash(&g.to_content());
+    let op = borders(range(2, 2, 4, 4), BorderPreset::None);
+    assert_eq!(cells_touched(std::slice::from_ref(&op)), 25);
+    let applied = run(&mut g, &[op]).unwrap();
+    assert_eq!(sides(&g, 3, 3), [false; 4]);
+    assert_eq!(
+        sides(&g, 1, 3),
+        [true, true, false, true],
+        "D2 loses bottom"
+    );
+    assert!(cells_touched(&applied.inverse) <= 25 + 49);
+    run(&mut g, &applied.inverse).unwrap();
+    assert_eq!(hash(&g.to_content()), before);
+}
+
 #[test]
 fn a_100_000_cell_all_borders_applies() {
     let mut g = Grid::default();
@@ -673,6 +780,57 @@ async fn borders_over_the_request_limit_are_refused() {
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{b}");
     assert_eq!(b["code"], "sheet_too_large", "{b}");
     assert_eq!(b["details"]["kind"], "touched", "{b}");
+}
+
+fn none_op(r0: u32, c0: u32, r1: u32, c1: u32) -> Value {
+    json!({ "op": "borders", "range": { "r0": r0, "c0": c0, "r1": r1, "c1": c1 }, "preset": "none" })
+}
+
+#[tokio::test]
+async fn borders_none_whose_ring_is_exactly_the_limit_applies_at_the_route() {
+    let f = fixture().await;
+    let (id, etag) = one_sheet_workbook(&f).await;
+    let (s, _, b) = ops(&f, id, "s1", &etag, json!([none_op(1, 1, 998, 98)])).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+#[tokio::test]
+async fn borders_none_one_cell_past_the_limit_is_refused_at_the_route() {
+    let f = fixture().await;
+    let (id, etag) = one_sheet_workbook(&f).await;
+    // 100,000 for the ring plus one `set`.
+    let body = json!([none_op(1, 1, 998, 98), { "op": "set", "r": 0, "c": 0, "input": "x" }]);
+    let (s, _, b) = ops(&f, id, "s1", &etag, body).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{b}");
+    assert_eq!(b["code"], "sheet_too_large", "{b}");
+    assert_eq!(b["details"]["kind"], "touched", "{b}");
+}
+
+#[tokio::test]
+async fn borders_none_selecting_under_the_limit_but_writing_over_it_is_refused() {
+    let f = fixture().await;
+    let (id, etag) = one_sheet_workbook(&f).await;
+    // 98,901 selected; 102,101 written with the ring (the QA probe's shape).
+    let (s, _, b) = ops(&f, id, "s1", &etag, json!([none_op(1, 1, 999, 99)])).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{b}");
+    assert_eq!(b["details"]["kind"], "touched", "{b}");
+}
+
+#[tokio::test]
+async fn a_small_borders_none_and_its_undo_work_at_the_route() {
+    let f = fixture().await;
+    let (id, etag) = one_sheet_workbook(&f).await;
+    let all = json!([{ "op": "borders", "range": { "r0": 0, "c0": 0, "r1": 4, "c1": 4 },
+                       "preset": "all", "side": { "style": "thin", "color": "#000000" } }]);
+    let (s, h, b) = ops(&f, id, "s1", &etag, all).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let start = content_of(&get(&f, id).await.0);
+    let (s, h, b) = ops(&f, id, "s1", &etag_of(&h), json!([none_op(1, 1, 3, 3)])).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_ne!(content_of(&get(&f, id).await.0), start);
+    let (s, _, b) = ops(&f, id, "s1", &etag_of(&h), b["inverse"].clone()).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(content_of(&get(&f, id).await.0), start);
 }
 
 #[tokio::test]

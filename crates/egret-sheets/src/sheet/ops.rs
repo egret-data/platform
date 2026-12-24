@@ -81,9 +81,10 @@ pub fn cells_touched(ops: &[CellOp]) -> u64 {
             CellOp::SetAll { range, .. }
             | CellOp::Clear { range, .. }
             | CellOp::Format { range, .. }
-            | CellOp::Borders { range, .. }
             | CellOp::Merge { range, .. }
             | CellOp::Unmerge { range, .. } => area(range),
+            // `none` also clears the facing sides of the cells just outside the range.
+            CellOp::Borders { range, preset, .. } => area(&borders::footprint(range, *preset)),
             CellOp::Copy { dst, .. } | CellOp::Fill { dst, .. } => area(dst),
             CellOp::Move { src, .. } => area(&src.range) * 2,
             // One per row or column: the cells they shift are the tab's filled cells, which
