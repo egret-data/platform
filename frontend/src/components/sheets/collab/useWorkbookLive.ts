@@ -3,6 +3,7 @@ import { apiFetch } from "@/api/client";
 import { planRefresh, type Shown } from "./liveRefresh";
 import { createLiveConnection, type LiveMode } from "./liveStream";
 import { createRefreshControl, type RefreshKind } from "./refreshControl";
+import { UNKNOWN_REV } from "./pendingB2";
 import type { EditState, LiveEvent } from "./types";
 
 /** What a screen callback answers: the read is done, or the reader is busy (own unsaved work) and it will be asked again soon. */
@@ -48,9 +49,9 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
 
   useEffect(() => {
     if (!enabled || ws === "" || id === "") return;
-    // -1: not known yet, so a first event that is ahead of the screen reopens instead of guessing (TODO(S5-B1): read them from `WorkbookDetail`).
-    const known = { rev: 0, layout_rev: -1, doc_rev: -1, refresh_point_at: null as string | null };
-    const asked = { rev: 0, layout_rev: -1, doc_rev: -1, refresh_point_at: null as string | null };
+    // Not known yet, so a first event that is ahead of the screen reopens instead of guessing (TODO(S5-B2): see pendingB2.ts).
+    const known = { rev: 0, layout_rev: UNKNOWN_REV, doc_rev: UNKNOWN_REV, refresh_point_at: null as string | null };
+    const asked = { rev: 0, layout_rev: UNKNOWN_REV, doc_rev: UNKNOWN_REV, refresh_point_at: null as string | null };
     let minMs = 1000;
     let gone = false;
     const control = createRefreshControl({
