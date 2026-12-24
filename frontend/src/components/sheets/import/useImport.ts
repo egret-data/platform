@@ -32,15 +32,21 @@ export interface ImportOptions {
 /** The extensions and types the file picker accepts (the server reads XLSX, CSV and TSV). */
 export const IMPORT_ACCEPT = ".xlsx,.csv,.tsv,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const ACCEPTED = IMPORT_ACCEPT.split(",");
+const EXTENSIONS = ACCEPTED.filter(a => a.startsWith("."));
+const TYPES = ACCEPTED.filter(a => !a.startsWith("."));
 /** The server's sentences for `415 import_format` and `413 import_too_large` (spec §5). */
 export const IMPORT_FORMAT_TEXT = "Save the file as .xlsx or .csv and try again.";
 const MB = 1024 * 1024;
 export const importTooLargeText = (bytes: number, limitMb: number) => `This file is ${Math.ceil(bytes / MB)} MB; the limit is ${limitMb} MB.`;
 
-/** Why `file` cannot be imported, in the server's words, or null when it may go up. */
+/**
+ * Why `file` cannot be imported, in the server's words, or null when it may go up. Its extension decides (any case); the
+ * browser's type, which follows the OS's guess (a `.txt` may come typed `text/csv`), counts only for a name without one.
+ */
 export function importRefusal(file: Pick<File, "name" | "type" | "size">, maxMb: number): string | null {
   const name = file.name.toLowerCase();
-  const fits = ACCEPTED.some(a => (a.startsWith(".") ? name.endsWith(a) : file.type === a));
+  const dot = name.lastIndexOf(".");
+  const fits = dot > 0 ? EXTENSIONS.includes(name.slice(dot)) : TYPES.includes(file.type);
   if (!fits) return IMPORT_FORMAT_TEXT;
   if (file.size > maxMb * MB) return importTooLargeText(file.size, maxMb);
   return null;
