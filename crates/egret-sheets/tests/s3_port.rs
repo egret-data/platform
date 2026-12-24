@@ -1504,3 +1504,21 @@ async fn a_tile_dropped_at_the_engine_frees_its_slot() {
     let again: Vec<_> = (0..4).filter_map(|_| f.viz.try_slot(f.a)).collect();
     assert_eq!(again.len(), 4, "the dropped run kept its slot");
 }
+
+#[tokio::test]
+async fn a_tile_dropped_while_it_waits_for_a_slot_leaves_no_waiting_place() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let busy: Vec<_> = (0..4).map(|_| f.viz.try_slot(f.a).expect("slot")).collect();
+    let mut tile = Driven::new(f.tile(wb, "t4", &f.a_tok));
+    let viz = f.viz.clone();
+    tile.until("the tile waits for a slot", || viz.waiting() == 1)
+        .await;
+    assert!(!tile.finished(), "{:?}", tile.out);
+    drop(tile);
+    assert_eq!(viz.waiting(), 0, "the dropped tile still counts as waiting");
+    drop(busy);
+    let again: Vec<_> = (0..4).filter_map(|_| f.viz.try_slot(f.a)).collect();
+    assert_eq!(again.len(), 4, "a slot was taken by a tile that is gone");
+    assert!(f.engine.viz_calls().is_empty());
+}

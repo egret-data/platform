@@ -128,6 +128,22 @@ impl Drop for RunSlot {
     }
 }
 
+/// One run counted in [`VizService::waiting`] for as long as it lives.
+struct WaitingPlace<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl<'a> WaitingPlace<'a> {
+    fn new(n: &'a std::sync::atomic::AtomicUsize) -> Self {
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(n)
+    }
+}
+
+impl Drop for WaitingPlace<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl VizService {
     pub fn with_cache_bytes(bytes: usize) -> Self {
         Self {
@@ -181,11 +197,11 @@ impl VizService {
             if tokio::time::Instant::now() >= deadline {
                 return None;
             }
-            self.waiting
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Counted while it waits, and uncounted on drop too: a client that goes away
+            // mid-wait drops this future without reaching the line after the await.
+            let place = WaitingPlace::new(&self.waiting);
             let woke = tokio::time::timeout_at(deadline, freed).await;
-            self.waiting
-                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            drop(place);
             if woke.is_err() {
                 return None;
             }
