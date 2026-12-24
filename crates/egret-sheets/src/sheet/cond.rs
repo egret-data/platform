@@ -786,6 +786,28 @@ mod tests {
     }
 
     #[test]
+    fn first_rule_wins_for_every_property() {
+        let first = CondStyle {
+            b: Some(true),
+            i: Some(true),
+            u: Some(true),
+            strike: Some(true),
+            color: Some("#111111".into()),
+            fill: Some("#222222".into()),
+        };
+        let second = CondStyle {
+            b: Some(false),
+            i: Some(false),
+            u: Some(false),
+            strike: Some(false),
+            color: Some("#333333".into()),
+            fill: Some("#444444".into()),
+        };
+        let s = merge([(first.clone(), false), (second, false)].into_iter());
+        assert_eq!(s, Some(first));
+    }
+
+    #[test]
     fn merge_of_nothing_is_none() {
         assert_eq!(merge(std::iter::empty()), None);
         assert_eq!(merge([(CondStyle::default(), false)].into_iter()), None);
