@@ -710,6 +710,139 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
     Ok(())
 }
 
+/// A tab name fit for a sheet tab: forbidden characters become `_`, cut to the limit, never
+/// empty or starting with `__` or an apostrophe.
+fn sanitise_tab_name(name: &str) -> String {
+    use crate::sheet::model::{canonical_tab_name, FORBIDDEN_TAB_CHARS, MAX_TAB_NAME};
+    let mut n: String = canonical_tab_name(name)
+        .chars()
+        .map(|c| {
+            if FORBIDDEN_TAB_CHARS.contains(&c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    n = n.trim_matches('\'').to_string();
+    while n.starts_with("__") {
+        n.remove(0);
+    }
+    let mut n: String = n.chars().take(MAX_TAB_NAME).collect();
+    if n.trim().is_empty() {
+        n = "Sheet".into();
+    }
+    n
+}
+
+/// `base`, or `base (2)`, `base (3)`, … when its folded form is taken; the result fits the
+/// name limit and is added to `taken`.
+fn unique_tab_name(base: &str, taken: &mut Vec<String>) -> String {
+    use crate::sheet::model::{fold_tab_name, MAX_TAB_NAME};
+    let mut candidate = base.to_string();
+    let mut n = 2u32;
+    while taken.contains(&fold_tab_name(&candidate)) {
+        let suffix = format!(" ({n})");
+        let keep = MAX_TAB_NAME.saturating_sub(suffix.chars().count());
+        candidate = format!("{}{suffix}", base.chars().take(keep).collect::<String>());
+        n += 1;
+    }
+    taken.push(fold_tab_name(&candidate));
+    candidate
+}
+
+/// Upgrade a schema-1 document to schema 2 (G2 T3): every data, pivot and chart tab becomes a
+/// sheet tab (a new host key) holding one object whose id is the old tab key. Pure and
+/// deterministic: the same input gives the same bytes, and a schema-2 document is returned
+/// as is.
+pub fn upgrade(doc: WorkbookDoc) -> WorkbookDoc {
+    use crate::dto::{Anchor, ChartPx, SheetTab, TableSize};
+    use crate::sheet::model::fold_tab_name;
+    use crate::sheet::objects::fresh_key;
+    if doc.schema != 1 {
+        return doc;
+    }
+    let mut keys: Vec<String> = doc.tabs.iter().map(|t| t.key.clone()).collect();
+    let mut names: Vec<String> = doc
+        .tabs
+        .iter()
+        .filter(|t| t.kind == TabKind::Sheet)
+        .map(|t| fold_tab_name(&t.name))
+        .collect();
+    let mut active = doc.active_tab.clone();
+    let mut tabs = Vec::with_capacity(doc.tabs.len());
+    for tab in doc.tabs {
+        if tab.kind == TabKind::Sheet {
+            tabs.push(tab);
+            continue;
+        }
+        let host = fresh_key(&keys);
+        keys.push(host.clone());
+        let name = unique_tab_name(&sanitise_tab_name(&tab.name), &mut names);
+        if active == tab.key {
+            active = host.clone();
+        }
+        let id = tab.key.clone();
+        let origin = Anchor { r: 0, c: 0 };
+        let object = match tab.kind {
+            TabKind::Data => {
+                let shown = tab.columns.iter().filter(|c| !c.hidden).count();
+                SheetObject::Table {
+                    id,
+                    name: name.clone(),
+                    anchor: origin,
+                    size: TableSize {
+                        rows: 15,
+                        cols: shown.max(1) as u32,
+                    },
+                    fill_sheet: true,
+                    source: tab.source.expect("a data tab has a source"),
+                    columns: tab.columns,
+                    order: tab.order,
+                    sort: tab.sort,
+                    filters: tab.filters,
+                    calculated: tab.calculated,
+                    frozen: tab.frozen,
+                }
+            }
+            TabKind::Pivot => SheetObject::Pivot {
+                id,
+                name: name.clone(),
+                anchor: origin,
+                viz: tab.viz.expect("a pivot tab has a viz"),
+                extent: None,
+            },
+            _ => SheetObject::Chart {
+                id,
+                name: name.clone(),
+                anchor: Anchor { r: 1, c: 1 },
+                px: ChartPx { w: 640, h: 360 },
+                viz: tab.viz.expect("a chart tab has a viz"),
+            },
+        };
+        tabs.push(SheetTab {
+            key: host,
+            name,
+            kind: TabKind::Sheet,
+            source: None,
+            calculated: Vec::new(),
+            content: None,
+            columns: Vec::new(),
+            order: Vec::new(),
+            frozen: Default::default(),
+            sort: Vec::new(),
+            filters: Vec::new(),
+            viz: None,
+            objects: vec![object],
+        });
+    }
+    WorkbookDoc {
+        schema: 2,
+        tabs,
+        active_tab: active,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// Drift guard: `SPEC_KEYS` is exactly the field set of `QuerySpec` (its OpenAPI schema).

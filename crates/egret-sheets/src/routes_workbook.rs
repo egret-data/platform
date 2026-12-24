@@ -977,14 +977,29 @@ pub(crate) fn object_ref_for(ctx: &WorkspaceContext, wb: &Workbook) -> ObjectRef
     }
 }
 
+/// Upgrade `doc` to schema 2 when the rollout switch says so (`sheets.doc_schema = 2`).
+pub(crate) fn at_schema(st: &SheetsApiState, doc: &mut crate::WorkbookDoc) {
+    if st.sheets.objects_enabled() {
+        *doc = doc::upgrade(std::mem::replace(
+            doc,
+            crate::WorkbookDoc {
+                schema: 0,
+                tabs: Vec::new(),
+                active_tab: String::new(),
+            },
+        ));
+    }
+}
+
 pub(crate) async fn resolve(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     id: Uuid,
 ) -> SheetsResult<(ObjectRef, Workbook)> {
-    let wb = store::get(&st.db, ctx.workspace_id, id)
+    let mut wb = store::get(&st.db, ctx.workspace_id, id)
         .await?
         .ok_or_else(|| Error::NotFound("sheet".into()))?;
+    at_schema(st, &mut wb.doc);
     let obj = object_ref_for(ctx, &wb);
     Ok((obj, wb))
 }
@@ -1172,7 +1187,8 @@ pub(crate) async fn create_workbook(
     let raw = read_json(body)?;
     let name = required_name(&raw)?;
     let folder_id = parse_folder_id(&raw)?;
-    let doc = parse_doc(&raw, &limits.doc_limits())?;
+    let mut doc = parse_doc(&raw, &limits.doc_limits())?;
+    at_schema(&st, &mut doc);
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, None).await?;
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
@@ -1284,7 +1300,8 @@ pub(crate) async fn update_workbook(
         max_calc_columns: usize::MAX,
         ..limits.doc_limits()
     };
-    let doc = parse_doc(&raw, &relaxed)?;
+    let mut doc = parse_doc(&raw, &relaxed)?;
+    at_schema(&st, &mut doc);
     doc::check_calc_columns(&doc, Some(&stored.doc), limits.max_calc_columns)?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
     let outcome = store::update_doc(
@@ -1714,9 +1731,10 @@ pub(crate) async fn get_version(
 ) -> SheetsResult<Json<VersionDetail>> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
-    let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, v)
+    let mut doc = store::get_version(&st.db, ctx.workspace_id, wb.id, v)
         .await?
         .ok_or_else(|| Error::NotFound("version".into()))?;
+    at_schema(&st, &mut doc);
     Ok(Json(VersionDetail { version: v, doc }))
 }
 
@@ -1765,7 +1783,8 @@ pub(crate) async fn restore_version(
     match store::restore_version(&st.db, ctx.workspace_id, wb.id, &guard, expected, v, &caps)
         .await?
     {
-        store::RestoreOutcome::Restored(wb) => {
+        store::RestoreOutcome::Restored(mut wb) => {
+            at_schema(&st, &mut wb.doc);
             audit::emit(
                 &st.audit,
                 &ctx,
