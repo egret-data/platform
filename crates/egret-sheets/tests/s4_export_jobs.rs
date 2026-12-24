@@ -813,3 +813,120 @@ async fn the_export_reads_the_window_relation_as_the_viewer_with_bound_filters()
     assert_eq!(call.sql.matches('?').count(), call.params.len());
     assert!(!call.params.is_empty());
 }
+
+// ── the slot is claimed before anything is planned (security review E2) ─────
+
+#[tokio::test]
+async fn a_third_start_is_429_before_any_planning_or_query() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2000));
+    f.engine.batch.store(100, Ordering::SeqCst);
+    f.engine.stall.store(true, Ordering::SeqCst);
+    *f.engine.viz.lock().unwrap() = Some(TabularResult {
+        columns: vec![col("region", "varchar"), col("sum:id", "bigint")],
+        rows: vec![vec![json!("EU"), json!(3)]],
+        row_count: 1,
+        ..Default::default()
+    });
+    let wb = f
+        .workbook(
+            "Sales",
+            vec![f.data_tab("t1", "Orders"), Fixture::pivot_tab("p1", "t1")],
+        )
+        .await;
+    f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    let session = f.open(wb, "t1", &f.a_tok).await;
+    let (executed, streamed) = (
+        f.engine.executes.lock().unwrap().len(),
+        f.engine.calls().len(),
+    );
+    // A pivot start would run its query; a data start would plan and stream. Neither happens.
+    let r = f
+        .start(
+            wb,
+            "p1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "tab", "session": session }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.json());
+    assert_eq!(r.code(), "too_many_exports");
+    assert_eq!(f.engine.executes.lock().unwrap().len(), executed);
+    let r = f.start(wb, "t1", &f.a_tok, csv()).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.json());
+    assert_eq!(f.engine.calls().len(), streamed);
+    assert_eq!(f.job_rows().await, 2);
+}
+
+#[tokio::test]
+async fn a_plan_that_fails_frees_its_slot_and_leaves_no_job() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2000));
+    f.engine.batch.store(100, Ordering::SeqCst);
+    f.engine.stall.store(true, Ordering::SeqCst);
+    let wb = f
+        .workbook(
+            "Sales",
+            vec![f.data_tab("t1", "Orders"), f.data_tab("t2", "Returns")],
+        )
+        .await;
+    f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    // A session of another tab fails the plan; three in a row would fill the limit if each kept
+    // its slot.
+    let s2 = f.open(wb, "t2", &f.a_tok).await;
+    for _ in 0..3 {
+        let r = f
+            .start(
+                wb,
+                "t1",
+                &f.a_tok,
+                json!({ "format": "csv", "scope": "tab", "session": s2 }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::GONE, "{}", r.json());
+    }
+    assert_eq!(f.job_rows().await, 1, "a failed plan left a job behind");
+    f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+}
+
+#[tokio::test]
+async fn a_sheet_export_keeps_blank_rows_and_columns_inside_the_used_range() {
+    let f = fixture().await;
+    let wb = f
+        .workbook("Plan", vec![Fixture::sheet_tab("s1", "Gaps")])
+        .await;
+    f.ops(
+        wb,
+        "s1",
+        json!([
+            { "op": "set_range", "r": 0, "c": 0, "inputs": [["a"]] },
+            { "op": "set_range", "r": 3, "c": 2, "inputs": [["z"]] },
+        ]),
+    )
+    .await;
+    let id = f.start_ok(wb, "s1", &f.a_tok, csv()).await;
+    let done = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(done["rows_written"], 4, "{done}");
+    assert_eq!(
+        csv_lines(&f.file(wb, id, &f.a_tok).await.bytes),
+        ["A,B,C", "a,,", ",,", ",,", ",,z"]
+    );
+    // A selection wider and taller than the filled cells is exact too, and the row limit cuts it.
+    f.set_export_max_rows(2).await;
+    let id = f
+        .start_ok(
+            wb,
+            "s1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "selection",
+                    "selection": { "r0": 0, "c0": 1, "r1": 5, "c1": 2 } }),
+        )
+        .await;
+    let done = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(done["truncated"], true, "{done}");
+    assert_eq!(
+        csv_lines(&f.file(wb, id, &f.a_tok).await.bytes),
+        ["B,C", ",", ","]
+    );
+}

@@ -103,48 +103,6 @@ pub(crate) async fn start_export(
         }
     };
     let cap = export_cap(req.format, limits.export_max_rows);
-    let (columns, plan, kind) = match tab.kind {
-        TabKind::Data => {
-            let (c, p) = data_plan(&st, &ctx, &wb, &tab, &req, selection, &limits).await?;
-            (c, p, "data")
-        }
-        TabKind::Sheet => {
-            let (c, p) = sheet_plan(&st, &ctx, &wb, &tab, &req, selection).await?;
-            (c, p, "sheet")
-        }
-        TabKind::Pivot | TabKind::Chart => {
-            let session = req
-                .session
-                .clone()
-                .ok_or_else(|| invalid("session", "open the tab before exporting it"))?;
-            let run = crate::viz::run::run_viz(
-                &st,
-                &ctx,
-                id,
-                &tab_key,
-                VizRunRequest {
-                    session,
-                    draft: None,
-                },
-                limits.max_calc_columns,
-            )
-            .await?;
-            let (cols, rows) = flatten_viz(&run.columns, run.rows);
-            let kind = if tab.kind == TabKind::Pivot {
-                "pivot"
-            } else {
-                "chart"
-            };
-            (
-                cols,
-                ExportPlan::Viz {
-                    rows,
-                    truncated: run.truncated,
-                },
-                kind,
-            )
-        }
-    };
     let now = svc.now();
     let row = JobRow {
         id: Uuid::new_v4(),
@@ -163,12 +121,69 @@ pub(crate) async fn start_export(
         created_at: now,
         expires_at: now + svc.ttl,
     };
+    // Claim the download slot before planning or querying anything: a start over the limit
+    // (429) must cost no engine query and no memory.
     job::insert_queued(&st.db, &row)
         .await
         .map_err(|e| match e {
             InsertError::TooMany => domain(SheetsHttpError::TooManyExports),
             InsertError::Db(e) => e.into(),
         })?;
+    let planned: SheetsResult<(Vec<ExportColumn>, ExportPlan, &'static str)> = async {
+        Ok(match tab.kind {
+            TabKind::Data => {
+                let (c, p) = data_plan(&st, &ctx, &wb, &tab, &req, selection, &limits).await?;
+                (c, p, "data")
+            }
+            TabKind::Sheet => {
+                let (c, p) = sheet_plan(&st, &ctx, &wb, &tab, &req, selection).await?;
+                (c, p, "sheet")
+            }
+            TabKind::Pivot | TabKind::Chart => {
+                let session = req
+                    .session
+                    .clone()
+                    .ok_or_else(|| invalid("session", "open the tab before exporting it"))?;
+                let run = crate::viz::run::run_viz(
+                    &st,
+                    &ctx,
+                    id,
+                    &tab_key,
+                    VizRunRequest {
+                        session,
+                        draft: None,
+                    },
+                    limits.max_calc_columns,
+                )
+                .await?;
+                let (cols, rows) = flatten_viz(&run.columns, run.rows);
+                let kind = if tab.kind == TabKind::Pivot {
+                    "pivot"
+                } else {
+                    "chart"
+                };
+                (
+                    cols,
+                    ExportPlan::Viz {
+                        rows,
+                        truncated: run.truncated,
+                    },
+                    kind,
+                )
+            }
+        })
+    }
+    .await;
+    let (columns, plan, kind) = match planned {
+        Ok(p) => p,
+        Err(e) => {
+            // The plan failed: give the slot back, leave no queued job behind.
+            if let Err(db) = job::discard_queued(&st.db, row.id).await {
+                tracing::warn!(error = %db, "sheets export: releasing a slot failed");
+            }
+            return Err(e);
+        }
+    };
     let dto = row.to_dto();
     let input = JobInput {
         audit: AuditInfo {
@@ -657,18 +672,25 @@ async fn sheet_plan(
                 any = true;
             }
             if !any {
-                return Ok((Vec::new(), ExportPlan::Values { rows: Vec::new() }));
+                return Ok((
+                    Vec::new(),
+                    ExportPlan::Sheet {
+                        cells: Vec::new(),
+                        n_rows: 0,
+                        width: 0,
+                    },
+                ));
             }
             (0, 0, rmax, cmax)
         }
     };
     let width = (c1 - c0 + 1) as usize;
-    let mut rows = vec![vec![Value::Null; width]; (r1 - r0 + 1) as usize];
-    for c in &cells {
-        if c.r >= r0 && c.r <= r1 && c.c >= c0 && c.c <= c1 {
-            rows[(c.r - r0) as usize][(c.c - c0) as usize] = cell_value(&c.v);
-        }
-    }
+    // `read` yields the filled cells by row, then column.
+    let filled: Vec<(u32, u32, Value)> = cells
+        .iter()
+        .filter(|c| c.r >= r0 && c.r <= r1 && c.c >= c0 && c.c <= c1)
+        .map(|c| (c.r - r0, c.c - c0, cell_value(&c.v)))
+        .collect();
     let columns = (c0..=c1)
         .map(|c| ExportColumn {
             label: column_letters(c),
@@ -676,7 +698,14 @@ async fn sheet_plan(
             format: None,
         })
         .collect();
-    Ok((columns, ExportPlan::Values { rows }))
+    Ok((
+        columns,
+        ExportPlan::Sheet {
+            cells: filled,
+            n_rows: u64::from(r1 - r0) + 1,
+            width,
+        },
+    ))
 }
 
 /// `0 → A`, `25 → Z`, `26 → AA`.

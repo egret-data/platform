@@ -272,6 +272,16 @@ pub async fn insert_queued(db: &Db, job: &JobRow) -> std::result::Result<(), Ins
     Ok(())
 }
 
+/// Drop a job that never left `queued`: the start claimed its place and then failed to plan.
+pub async fn discard_queued(db: &Db, id: Uuid) -> Result<()> {
+    sqlx::query("DELETE FROM sheets.export_jobs WHERE id = $1 AND state = 'queued'")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
 /// Job `id` of workbook `workbook` in `workspace`, **only if `viewer` created it**.
 pub async fn get_own(
     db: &Db,

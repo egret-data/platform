@@ -36,14 +36,24 @@ pub enum ExportPlan {
         database_id: Uuid,
         map: RowMap,
     },
-    /// A sheet tab: the viewer's evaluated values of the range.
-    Values { rows: Vec<Vec<Value>> },
+    /// A sheet tab: the viewer's evaluated values of the range. Only the filled cells are kept
+    /// (`(row, col, value)` relative to the range, sorted by row then column); the rows,
+    /// blank ones included, are built a chunk at a time while writing, so memory follows the
+    /// filled cells and the row limit, never the size of the rectangle.
+    Sheet {
+        cells: Vec<(u32, u32, Value)>,
+        n_rows: u64,
+        width: usize,
+    },
     /// A pivot or chart tab: the flat viz result, rollup rows labelled "Total".
     Viz {
         rows: Vec<Vec<Value>>,
         truncated: bool,
     },
 }
+
+/// Cells a sheet export builds per batch of rows.
+const SHEET_BATCH_CELLS: usize = 65_536;
 
 /// What the audit row says about the export (never a value or the file name).
 #[derive(Debug, Clone)]
@@ -257,7 +267,35 @@ async fn produce(
             drop(rows);
             over || port_cut
         }
-        ExportPlan::Values { rows } | ExportPlan::Viz { rows, .. } => {
+        ExportPlan::Sheet {
+            cells,
+            n_rows,
+            width,
+        } => {
+            let take = (*n_rows).min(cap);
+            // About 64k cells per batch, whatever the width.
+            let step = (SHEET_BATCH_CELLS / (*width).max(1)).max(1) as u64;
+            let mut at = 0usize;
+            let mut from = 0u64;
+            while from < take {
+                let to = (from + step).min(take);
+                let mut batch = vec![vec![Value::Null; *width]; (to - from) as usize];
+                while let Some((r, c, v)) = cells.get(at) {
+                    if u64::from(*r) >= to {
+                        break;
+                    }
+                    batch[(u64::from(*r) - from) as usize][*c as usize] = v.clone();
+                    at += 1;
+                }
+                send(batch).await?;
+                let before = written;
+                written = to;
+                progress(st, job.id, before, written).await?;
+                from = to;
+            }
+            *n_rows > take
+        }
+        ExportPlan::Viz { rows, .. } => {
             let take = rows.len().min(usize::try_from(cap).unwrap_or(usize::MAX));
             for chunk in rows[..take].chunks(PROGRESS_EVERY as usize) {
                 send(chunk.to_vec()).await?;
