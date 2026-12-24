@@ -96,20 +96,15 @@ pub fn drill_tab(
     columns: &[ColumnMeta],
     tz: Tz,
 ) -> Result<SheetTab, DrillError> {
-    let pivot = doc
-        .tabs
-        .iter()
-        .find(|t| t.key == pivot_key && t.kind == TabKind::Pivot)
+    let (_, viz) = crate::doc::resolve_viz(doc, pivot_key)
+        .filter(|(_, v)| v.viz_type == "pivot_table")
         .ok_or(DrillError::NotAPivot)?;
-    let viz = pivot.viz.as_ref().ok_or(DrillError::NotAPivot)?;
     let source = match &viz.source {
-        DocVizSource::Tab(k) => doc
-            .tabs
-            .iter()
-            .find(|t| &t.key == k && t.kind == TabKind::Data),
+        DocVizSource::Tab(k) => crate::doc::resolve_source(doc, k).map(|s| s.to_data_tab()),
         _ => None,
     }
     .ok_or(DrillError::SourceMissing)?;
+    let source = &source;
     let params: VizParams = serde_json::from_value(viz.params.clone())
         .map_err(|_| VizError::Unsupported("pivot params".into()))?;
     let spec = &params.spec;

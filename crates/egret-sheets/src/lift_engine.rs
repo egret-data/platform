@@ -19,7 +19,7 @@ use egret_sheets_formula::{
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::dto::{TabKind, TabWarning, Workbook};
+use crate::dto::{TabWarning, Workbook};
 use crate::refresh::point::{open_at, Reads};
 use crate::routes_workbook::{SheetsApiState, SheetsResult};
 use crate::sheet::lift::{LiftEnv, LiftFail, LiftQuery, LiftTab, LiftValue, Lifter, TabAccess};
@@ -369,7 +369,7 @@ pub(crate) async fn read_pins(
     wb: &Workbook,
     session: Option<BTreeMap<String, i64>>,
 ) -> SheetsResult<BTreeMap<String, i64>> {
-    if !wb.doc.tabs.iter().any(|t| t.kind == TabKind::Data) {
+    if crate::doc::data_sources(&wb.doc).is_empty() {
         return Ok(session.unwrap_or_default());
     }
     let at = open_at(st, wb.id, false).await?;
@@ -399,7 +399,7 @@ async fn pins_for(
     wanted: impl Fn(&str) -> bool,
 ) -> SheetsResult<LiftPins> {
     let mut out = LiftPins::default();
-    for t in wb.doc.tabs.iter().filter(|t| t.kind == TabKind::Data) {
+    for t in crate::doc::data_sources(&wb.doc).iter() {
         let Some(src) = &t.source else { continue };
         let Ok(resolved) = source::resolve(&st.db, &*st.pdp, ctx, src).await else {
             continue;
@@ -516,7 +516,7 @@ pub(crate) async fn prepare(
     let now = crate::calc::now_for(session_issued_at, chrono::Utc::now());
     let mut tabs = Vec::new();
     let mut engine = Vec::new();
-    for t in wb.doc.tabs.iter().filter(|t| t.kind == TabKind::Data) {
+    for t in crate::doc::data_sources(&wb.doc).iter() {
         let Some(src) = &t.source else { continue };
         let resolved: ResolvedSource = match source::resolve(&st.db, &*st.pdp, ctx, src).await {
             Ok(r) => r,

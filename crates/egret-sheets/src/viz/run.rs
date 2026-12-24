@@ -252,24 +252,19 @@ pub(crate) fn effective_viz(
     viz: &SheetViz,
 ) -> Result<(SheetTab, SheetViz), VizError> {
     let data_tab = |key: &str| -> Result<SheetTab, VizError> {
-        doc.tabs
-            .iter()
-            .find(|t| t.key == key && t.kind == TabKind::Data)
-            .cloned()
+        crate::doc::resolve_source(doc, key)
+            .map(|s| s.to_data_tab())
             .ok_or(VizError::SourceMissing)
     };
     if let Some(key) = &viz.source.tab {
         return Ok((data_tab(key)?, viz.clone()));
     }
     if let Some(pivot_key) = &viz.source.pivot {
-        let pivot = doc
-            .tabs
-            .iter()
-            .find(|t| t.key == *pivot_key && t.kind == TabKind::Pivot)
+        let (_, pivot_viz) = crate::doc::resolve_viz(doc, pivot_key)
+            .filter(|(h, _)| h.kind != TabKind::Chart)
+            .filter(|(_, v)| v.viz_type == "pivot_table")
             .ok_or(VizError::SourceMissing)?;
-        let p: SheetViz = pivot
-            .viz
-            .as_ref()
+        let p: SheetViz = Some(pivot_viz)
             .and_then(|v| serde_json::to_value(v).ok())
             .and_then(|v| serde_json::from_value(v).ok())
             .ok_or(VizError::SourceMissing)?;
@@ -480,7 +475,7 @@ pub(crate) async fn run_loaded(
             let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
                 .await?
                 .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
-            if !claims.matches_tab(find_tab(&doc, &probe_tab.key)?) {
+            if !claims.matches_tab(&*find_tab(&doc, &probe_tab.key)?) {
                 return Err(domain(SheetsHttpError::SessionExpired));
             }
             let as_of = claims.issued_at();

@@ -68,20 +68,25 @@ async fn load_grids(
         .iter()
         .filter(|t| t.kind == TabKind::Sheet)
         .collect();
+    // A sheet tab with no content ref is an empty grid: the host sheet an upgrade (G2) creates
+    // for a migrated tab has none until its first edit stores one.
     let mut hashes = Vec::with_capacity(sheets.len());
     for t in &sheets {
-        let h = t
-            .content
-            .as_deref()
-            .and_then(content::parse_ref)
-            .ok_or_else(|| internal(format!("tab {} has no content ref", t.key)))?;
+        let h = match t.content.as_deref() {
+            None => None,
+            Some(r) => Some(
+                content::parse_ref(r)
+                    .ok_or_else(|| internal(format!("tab {} has a bad content ref", t.key)))?,
+            ),
+        };
         hashes.push(h);
     }
-    let stored = store::load_contents(&st.db, wb.id, &hashes).await?;
+    let wanted: Vec<_> = hashes.iter().flatten().cloned().collect();
+    let stored = store::load_contents(&st.db, wb.id, &wanted).await?;
     if let Some((t, _)) = sheets
         .iter()
         .zip(&hashes)
-        .find(|(_, h)| !stored.iter().any(|(k, _)| k == *h))
+        .find(|(_, h)| h.as_ref().is_some_and(|h| !stored.iter().any(|(k, _)| k == h)))
     {
         return Err(missing_content(st, ctx, wb, &t.key).await);
     }
@@ -89,12 +94,17 @@ async fn load_grids(
         .iter()
         .zip(&hashes)
         .map(|(t, h)| {
-            let c = stored
-                .iter()
-                .find(|(k, _)| k == h)
-                .map(|(_, c)| c)
-                .ok_or_else(|| internal(format!("content of tab {} is missing", t.key)))?;
-            let grid = Grid::from_content(c).map_err(|e| internal(e.0))?;
+            let grid = match h {
+                None => Grid::default(),
+                Some(h) => {
+                    let c = stored
+                        .iter()
+                        .find(|(k, _)| k == h)
+                        .map(|(_, c)| c)
+                        .ok_or_else(|| internal(format!("content of tab {} is missing", t.key)))?;
+                    Grid::from_content(c).map_err(|e| internal(e.0))?
+                }
+            };
             Ok((t.key.clone(), t.name.clone(), grid))
         })
         .collect()
@@ -311,7 +321,7 @@ pub(crate) async fn open_sheet(
         warnings,
         refresh_mode: RefreshMode::OnOpen,
         point_at: None,
-        objects: Vec::new(),
+        objects: object_headers(st, ctx, wb, tab, now).await,
     })
 }
 
@@ -332,6 +342,57 @@ fn expired_warnings(
         .filter(|e| read.contains(&e.name) && said.insert(e.source.clone()))
         .map(|e| e.warning)
         .collect()
+}
+
+/// The headers of the objects on `tab` for `open` (G2 T4): a table's columns come from a
+/// describe of its source as the viewer, so the engine's masks and row filters apply; a
+/// failed describe (or a source the viewer cannot resolve) leaves `columns` empty and the
+/// sheet still opens.
+async fn object_headers(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &SheetTab,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<crate::dto::ObjectHeader> {
+    use crate::dto::{ObjectHeader, SheetObject};
+    let mut out = Vec::with_capacity(tab.objects.len());
+    for obj in &tab.objects {
+        let footprint = crate::sheet::objects::footprint(
+            obj,
+            (
+                crate::sheet::content::MAX_ROWS,
+                crate::sheet::content::MAX_COLS,
+            ),
+        );
+        let (kind, anchor) = match obj {
+            SheetObject::Table { anchor, .. } => ("table", *anchor),
+            SheetObject::Pivot { anchor, .. } => ("pivot", *anchor),
+            SheetObject::Chart { anchor, .. } => ("chart", *anchor),
+        };
+        let (mut columns, mut data_as_of, mut pinned) = (Vec::new(), None, false);
+        if let Some(src) = crate::doc::resolve_source(&wb.doc, obj.id()) {
+            let as_tab = src.to_data_tab();
+            if let Some((cols, pins)) =
+                crate::routes_workbook::table_columns(st, ctx, wb, &as_tab).await
+            {
+                columns = cols;
+                pinned = pins;
+                data_as_of = Some(now);
+            }
+        }
+        out.push(ObjectHeader {
+            id: obj.id().to_string(),
+            kind: kind.to_string(),
+            name: obj.name().to_string(),
+            anchor,
+            footprint,
+            columns,
+            data_as_of,
+            pinned,
+        });
+    }
+    out
 }
 
 /// What the blocking part of an ops request produced. Moved once, never stored.
@@ -396,6 +457,7 @@ pub(crate) async fn apply_ops(
     let guard = write_guard(&ctx, &headers)?;
     let req = ApplyOpsRequest::parse(read_json(body)?)?;
     let path_tab = find_tab(&wb.doc, &tab)?;
+    let path_tab = &*path_tab;
     let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
     if path_tab.kind == TabKind::Data {
         return Err(domain(SheetsHttpError::InvalidOp {
@@ -429,11 +491,8 @@ pub(crate) async fn apply_ops(
     let viewer = ctx.principal.user_id.0;
     let pins = crate::lift_engine::read_pins(&st, &ctx, &wb, pins).await?;
     let key = CacheKey::new(wb.id, wb.rev, viewer, req.session.as_deref(), &pins);
-    let data_tabs: BTreeSet<String> = wb
-        .doc
-        .tabs
+    let data_tabs: BTreeSet<String> = crate::doc::data_sources(&wb.doc)
         .iter()
-        .filter(|t| t.kind == TabKind::Data)
         .map(|t| t.key.clone())
         .collect();
     let names: BTreeMap<String, String> = wb
@@ -703,6 +762,7 @@ async fn read_cells_on(
     req: &ReadCellsRequest,
 ) -> SheetsResult<Json<ReadCellsResponse>> {
     let t = find_tab(&wb.doc, tab)?;
+    let t = &*t;
     let (pins, issued_at) = check_session(st, ctx, wb, tab, req.session.as_deref())?;
     if t.kind == TabKind::Data {
         return Err(ValidationError::new("tab", DATA_TAB).into());

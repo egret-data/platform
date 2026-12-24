@@ -843,6 +843,148 @@ pub fn upgrade(doc: WorkbookDoc) -> WorkbookDoc {
     }
 }
 
+/// Every data source of the document in order, each as a data tab: schema-1 data tabs and the
+/// table objects of schema-2 sheets (keyed by object id).
+pub fn data_sources(doc: &WorkbookDoc) -> Vec<crate::dto::SheetTab> {
+    let mut out = Vec::new();
+    for tab in &doc.tabs {
+        if tab.kind == TabKind::Data {
+            out.push(tab.clone());
+        }
+        for obj in &tab.objects {
+            if matches!(obj, SheetObject::Table { .. }) {
+                out.push(SourceRef::Table { host: tab, obj }.to_data_tab());
+            }
+        }
+    }
+    out
+}
+
+/// What a source id names (G2 T4): a schema-1 data tab, or a table object of a schema-2 sheet.
+/// A host sheet key is neither: it never resolves as the table inside it.
+#[derive(Debug, Clone, Copy)]
+pub enum SourceRef<'a> {
+    DataTab(&'a crate::dto::SheetTab),
+    Table {
+        host: &'a crate::dto::SheetTab,
+        obj: &'a SheetObject,
+    },
+}
+
+impl SourceRef<'_> {
+    /// The source as a data tab keyed by its id, so the window, count, summary and edge code
+    /// reads a table object exactly as it read a schema-1 data tab.
+    pub fn to_data_tab(&self) -> crate::dto::SheetTab {
+        match self {
+            SourceRef::DataTab(t) => (*t).clone(),
+            SourceRef::Table { obj, .. } => match obj {
+                SheetObject::Table {
+                    id,
+                    name,
+                    source,
+                    columns,
+                    order,
+                    sort,
+                    filters,
+                    calculated,
+                    frozen,
+                    ..
+                } => crate::dto::SheetTab {
+                    key: id.clone(),
+                    name: name.clone(),
+                    kind: TabKind::Data,
+                    source: Some(source.clone()),
+                    calculated: calculated.clone(),
+                    content: None,
+                    columns: columns.clone(),
+                    order: order.clone(),
+                    frozen: frozen.clone(),
+                    sort: sort.clone(),
+                    filters: filters.clone(),
+                    viz: None,
+                    objects: Vec::new(),
+                },
+                _ => unreachable!("SourceRef::Table holds a table object"),
+            },
+        }
+    }
+}
+
+/// The data source `id` names: a data tab by key, or a table object by id.
+pub fn resolve_source<'a>(doc: &'a WorkbookDoc, id: &str) -> Option<SourceRef<'a>> {
+    for tab in &doc.tabs {
+        if tab.key == id && tab.kind == TabKind::Data {
+            return Some(SourceRef::DataTab(tab));
+        }
+        for obj in &tab.objects {
+            if matches!(obj, SheetObject::Table { .. }) && obj.id() == id {
+                return Some(SourceRef::Table { host: tab, obj });
+            }
+        }
+    }
+    None
+}
+
+/// The viz `id` names, with the tab that holds it: a pivot or chart tab by key, or a pivot or
+/// chart object by id (its host sheet).
+pub fn resolve_viz<'a>(
+    doc: &'a WorkbookDoc,
+    id: &str,
+) -> Option<(&'a crate::dto::SheetTab, &'a crate::dto::SheetViz)> {
+    for tab in &doc.tabs {
+        if tab.key == id && matches!(tab.kind, TabKind::Pivot | TabKind::Chart) {
+            return tab.viz.as_ref().map(|v| (tab, v));
+        }
+        for obj in &tab.objects {
+            if obj.id() == id {
+                return match obj {
+                    SheetObject::Pivot { viz, .. } | SheetObject::Chart { viz, .. } => {
+                        Some((tab, viz))
+                    }
+                    SheetObject::Table { .. } => None,
+                };
+            }
+        }
+    }
+    None
+}
+
+/// Any tab by key, or else a table, pivot or chart object by id as a tab of its own kind
+/// (key = the object id), for the routes that name a tab in their path.
+pub fn resolve_tab<'a>(
+    doc: &'a WorkbookDoc,
+    key: &str,
+) -> Option<std::borrow::Cow<'a, crate::dto::SheetTab>> {
+    use std::borrow::Cow;
+    if let Some(t) = doc.tabs.iter().find(|t| t.key == key) {
+        return Some(Cow::Borrowed(t));
+    }
+    if let Some(src) = resolve_source(doc, key) {
+        return Some(Cow::Owned(src.to_data_tab()));
+    }
+    let (host, viz) = resolve_viz(doc, key)?;
+    let obj = host.objects.iter().find(|o| o.id() == key)?;
+    let kind = match obj {
+        SheetObject::Pivot { .. } => TabKind::Pivot,
+        _ => TabKind::Chart,
+    };
+    Some(Cow::Owned(crate::dto::SheetTab {
+        key: key.to_string(),
+        name: obj.name().to_string(),
+        kind,
+        source: None,
+        calculated: Vec::new(),
+        content: None,
+        columns: Vec::new(),
+        order: Vec::new(),
+        frozen: Default::default(),
+        sort: Vec::new(),
+        filters: Vec::new(),
+        viz: Some(viz.clone()),
+        objects: Vec::new(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     /// Drift guard: `SPEC_KEYS` is exactly the field set of `QuerySpec` (its OpenAPI schema).

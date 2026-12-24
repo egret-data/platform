@@ -1898,7 +1898,7 @@ pub(crate) async fn read_window(
             // That row can be rewritten in place: a changed source, sort or
             // filters ends the session rather than reading the new tab at the
             // old pins.
-            if !claims.matches_tab(find_tab(&doc, &tab_key)?) {
+            if !claims.matches_tab(&*find_tab(&doc, &tab_key)?) {
                 return Err(domain(SheetsHttpError::SessionExpired));
             }
             // Pinned data is as of the open that issued the session.
@@ -1908,6 +1908,7 @@ pub(crate) async fn read_window(
         None => (wb.doc.clone(), BTreeMap::new(), chrono::Utc::now()),
     };
     let tab = find_tab(&doc, &tab_key)?;
+    let tab = &*tab;
     let src = source::resolve(&st.db, &*st.pdp, &ctx, data_source(tab)?)
         .await
         .map_err(source_error)?;
@@ -2388,7 +2389,7 @@ pub(crate) async fn tab_context(
                 .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
             // The version row can be rewritten in place: a changed source, sort
             // or filters ends the session on every route, as on `/window`.
-            if !claims.matches_tab(find_tab(&doc, tab_key)?) {
+            if !claims.matches_tab(&*find_tab(&doc, tab_key)?) {
                 return Err(domain(SheetsHttpError::SessionExpired));
             }
             let as_of = claims.issued_at();
@@ -2396,7 +2397,7 @@ pub(crate) async fn tab_context(
         }
         None => (wb.doc.clone(), BTreeMap::new(), chrono::Utc::now()),
     };
-    let tab = find_tab(&doc, tab_key)?.clone();
+    let tab = find_tab(&doc, tab_key)?.into_owned();
     let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(&tab)?)
         .await
         .map_err(source_error)?;
@@ -2577,11 +2578,14 @@ pub(crate) fn data_source(tab: &SheetTab) -> SheetsResult<&TabSource> {
         .ok_or_else(|| domain(SheetsHttpError::NotImplemented))
 }
 
-pub(crate) fn find_tab<'a>(doc: &'a WorkbookDoc, key: &str) -> SheetsResult<&'a SheetTab> {
-    doc.tabs
-        .iter()
-        .find(|t| t.key == key)
-        .ok_or_else(|| Error::NotFound("tab".into()).into())
+/// The tab `key` names: a tab by key, or a table, pivot or chart object by id (G2: a table
+/// object is read as the data tab it replaced, keyed by its id). A host sheet key stays the
+/// sheet tab, never the table inside it.
+pub(crate) fn find_tab<'a>(
+    doc: &'a WorkbookDoc,
+    key: &str,
+) -> SheetsResult<std::borrow::Cow<'a, SheetTab>> {
+    doc::resolve_tab(doc, key).ok_or_else(|| Error::NotFound("tab".into()).into())
 }
 
 pub(crate) fn session_error(e: SessionError) -> ApiError<SheetsHttpError> {
@@ -2744,17 +2748,18 @@ pub(crate) enum LookupPins<'a> {
 }
 
 /// The lookup tabs of `tab` the viewer can resolve, on Trino (lookups are Trino-only).
-pub(crate) async fn lookup_sources<'a>(
+pub(crate) async fn lookup_sources(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
-    doc: &'a WorkbookDoc,
+    doc: &WorkbookDoc,
     tab: &SheetTab,
-) -> Vec<(&'a SheetTab, ResolvedSource)> {
+) -> Vec<(SheetTab, ResolvedSource)> {
     let mut out = Vec::new();
     if tab.calculated.is_empty() {
         return out;
     }
-    for other in calc::lookup_tab_names(tab, &doc.tabs) {
+    let sources = doc::data_sources(doc);
+    for other in calc::lookup_tab_names(tab, &sources) {
         let Ok(spec) = data_source(other) else {
             continue;
         };
@@ -2762,7 +2767,7 @@ pub(crate) async fn lookup_sources<'a>(
             continue;
         };
         if src.engine == Engine::Trino {
-            out.push((other, src));
+            out.push((other.clone(), src));
         }
     }
     out
@@ -2892,6 +2897,7 @@ async fn open_once(
 ) -> SheetsResult<OpenTabResponse> {
     let wb = readable_workbook(st, ctx, id).await?;
     let tab = find_tab(&wb.doc, tab_key)?;
+    let tab = &*tab;
     match tab.kind {
         TabKind::Sheet => crate::routes_cells::open_sheet(st, ctx, &wb, tab, tab, action).await,
         TabKind::Data => open_data(st, ctx, &wb, tab, tab, action, max_calc_columns).await,
@@ -2925,12 +2931,12 @@ async fn open_viz(
     };
     let resolved = viz_source_tab(&wb.doc, &viz.source).ok_or_else(missing)?;
     let mut resp = if resolved.kind == TabKind::Sheet {
-        let mut r = crate::routes_cells::open_sheet(st, ctx, wb, resolved, tab, action).await?;
+        let mut r = crate::routes_cells::open_sheet(st, ctx, wb, &resolved, tab, action).await?;
         // The grid belongs to the sheet tab; a range chart is computed on the server.
         r.sheet = None;
         r
     } else {
-        open_data(st, ctx, wb, resolved, tab, action, max_calc_columns).await?
+        open_data(st, ctx, wb, &resolved, tab, action, max_calc_columns).await?
     };
     resp.kind = tab.kind;
     resp.viz_source = Some(viz.source.clone());
@@ -2940,15 +2946,27 @@ async fn open_viz(
 /// The tab a viz source reads rows from: the data tab of `{tab}`, the data tab under the pivot
 /// of `{pivot}`, or the sheet tab of `{range}`. `None` when it is not in `doc` or is the wrong
 /// kind (a saved doc never has that: `doc::check_viz_tabs`).
-pub(crate) fn viz_source_tab<'a>(doc: &'a WorkbookDoc, source: &VizSource) -> Option<&'a SheetTab> {
-    let tab = |key: &str, kind: TabKind| doc.tabs.iter().find(|t| t.key == key && t.kind == kind);
+pub(crate) fn viz_source_tab<'a>(
+    doc: &'a WorkbookDoc,
+    source: &VizSource,
+) -> Option<std::borrow::Cow<'a, SheetTab>> {
+    use std::borrow::Cow;
+    let data = |key: &str| doc::resolve_source(doc, key).map(|s| Cow::Owned(s.to_data_tab()));
     match source {
-        VizSource::Tab(k) => tab(k, TabKind::Data),
-        VizSource::Pivot(k) => match &tab(k, TabKind::Pivot)?.viz.as_ref()?.source {
-            VizSource::Tab(d) => tab(d, TabKind::Data),
+        VizSource::Tab(k) => data(k),
+        VizSource::Pivot(k) => match &doc::resolve_viz(doc, k)
+            .filter(|(t, v)| v.viz_type == "pivot_table" || t.kind == TabKind::Pivot)?
+            .1
+            .source
+        {
+            VizSource::Tab(d) => data(d),
             _ => None,
         },
-        VizSource::Range(r) => tab(&r.tab, TabKind::Sheet),
+        VizSource::Range(r) => doc
+            .tabs
+            .iter()
+            .find(|t| t.key == r.tab && t.kind == TabKind::Sheet)
+            .map(Cow::Borrowed),
     }
 }
 
@@ -3034,6 +3052,38 @@ async fn open_data(
         point_at,
         objects: Vec::new(),
     })
+}
+
+/// The columns and pin state of table object `tab` (a table read as a data tab) as this viewer
+/// sees them: the same describe, mask and calculated-column steps as `open` of a data tab.
+/// `None` when the viewer cannot resolve or describe the source.
+pub(crate) async fn table_columns(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &SheetTab,
+) -> Option<(Vec<crate::dto::ColumnMeta>, bool)> {
+    let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(tab).ok()?)
+        .await
+        .ok()?;
+    let mut pins = BTreeMap::new();
+    if let Ok(Some((key, snap))) = current_snapshot(st, ctx, &src).await {
+        pins.insert(key, snap);
+    }
+    let columns = describe(st, ctx, &src, &pins).await.ok()?;
+    let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+    let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
+    let lookups = calc_lookups(st, ctx, &wb.doc, tab, true, LookupPins::Live).await;
+    let plan = calc_plan(
+        tab,
+        &src,
+        &pins,
+        &columns,
+        &lookups,
+        chrono::Utc::now(),
+        crate::doc::MAX_CALC_COLUMNS,
+    );
+    Some((plan.open_columns(tab, &masked, &lookups), !pins.is_empty()))
 }
 
 /// The stale references of data tab `tab` for this viewer and their `stale_refs` warning

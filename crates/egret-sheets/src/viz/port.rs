@@ -63,8 +63,8 @@ fn engine_failed(_detail: String) -> SheetChartError {
     SheetChartError::Engine("This chart could not be calculated. Try again in a moment.".into())
 }
 
-fn chart_tab<'a>(wb: &'a Workbook, tab_key: &str) -> Option<&'a SheetTab> {
-    wb.doc.tabs.iter().find(|t| t.key == tab_key)
+fn chart_tab<'a>(wb: &'a Workbook, tab_key: &str) -> Option<std::borrow::Cow<'a, SheetTab>> {
+    crate::doc::resolve_tab(&wb.doc, tab_key)
 }
 
 /// The sentences of spec §6.3 for what a run can answer; engine text never reaches them.
