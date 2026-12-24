@@ -203,4 +203,13 @@ export const GOLDEN_CASES: GoldenCase[] = [
   { name: "numeric_looking_text", rowDims: ["code"], colDims: [], metrics: [REV], records: [
     "10", "9", "1e2", "007", " 8", "-3", "x10", "10a", "Infinity", "NaN", "", "1.50",
   ].map((code, k): { code: unknown; revenue: number } => ({ code, revenue: k + 1 })).concat([{ code: 2, revenue: 100 }, { code: null, revenue: 200 }]) },
+  // JS Number() reads all of these; only decimal text counts as a number (hex, binary and octal are codes).
+  { name: "numeric_edge_text", rowDims: ["code"], colDims: [], metrics: [REV], records: [
+    "0x10", "0X1F", "0b11", "0o7", "+5", ".5", "5.", "\u00a05\u00a0", "\ufeff7", "\t6\n", "1e3", "-0", "0", "+.5e1",
+    "1_000", "1,5", "--1", "٣",
+  ].map((code, k) => ({ code, revenue: k + 1 })) },
+  { name: "accents_and_case", rowDims: ["word"], colDims: ["kind"], metrics: [REV], records: [
+    "résumé", "Résumé", "RESUME", "resume", "élan", "Élan", "ÉLAN", "elan", "Ångström", "angstrom", "Ñandú", "nandu",
+    "straße", "STRASSE", "İstanbul", "istanbul", "æble", "Æble", "œuvre", "Zoë", "zoe", "Ǆ", "ǅ", "ǆ",
+  ].map((word, k) => ({ word, kind: k % 2 ? "Upper" : "lower", revenue: k + 1 })) },
 ];

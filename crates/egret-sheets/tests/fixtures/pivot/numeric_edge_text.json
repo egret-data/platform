@@ -1,0 +1,480 @@
+{
+  "name": "numeric_edge_text",
+  "input": {
+    "columns": [
+      "code",
+      "revenue",
+      "__grp_0"
+    ],
+    "rows": [
+      [
+        "0x10",
+        1,
+        0
+      ],
+      [
+        "0X1F",
+        2,
+        0
+      ],
+      [
+        "0b11",
+        3,
+        0
+      ],
+      [
+        "0o7",
+        4,
+        0
+      ],
+      [
+        "+5",
+        5,
+        0
+      ],
+      [
+        ".5",
+        6,
+        0
+      ],
+      [
+        "5.",
+        7,
+        0
+      ],
+      [
+        " 5 ",
+        8,
+        0
+      ],
+      [
+        "﻿7",
+        9,
+        0
+      ],
+      [
+        "\t6\n",
+        10,
+        0
+      ],
+      [
+        "1e3",
+        11,
+        0
+      ],
+      [
+        "-0",
+        12,
+        0
+      ],
+      [
+        "0",
+        13,
+        0
+      ],
+      [
+        "+.5e1",
+        14,
+        0
+      ],
+      [
+        "1_000",
+        15,
+        0
+      ],
+      [
+        "1,5",
+        16,
+        0
+      ],
+      [
+        "--1",
+        17,
+        0
+      ],
+      [
+        "٣",
+        18,
+        0
+      ],
+      [
+        null,
+        171,
+        1
+      ]
+    ],
+    "rowDims": [
+      "code"
+    ],
+    "colDims": [],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "code"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": false
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "-0"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "-0",
+            "raw": "-0",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          12
+        ]
+      },
+      {
+        "rowPath": [
+          "0"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "0",
+            "raw": "0",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          13
+        ]
+      },
+      {
+        "rowPath": [
+          ".5"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": ".5",
+            "raw": ".5",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          6
+        ]
+      },
+      {
+        "rowPath": [
+          "+.5e1"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "+.5e1",
+            "raw": "+.5e1",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          14
+        ]
+      },
+      {
+        "rowPath": [
+          "+5"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "+5",
+            "raw": "+5",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          5
+        ]
+      },
+      {
+        "rowPath": [
+          "5."
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "5.",
+            "raw": "5.",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          7
+        ]
+      },
+      {
+        "rowPath": [
+          " 5 "
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": " 5 ",
+            "raw": " 5 ",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          8
+        ]
+      },
+      {
+        "rowPath": [
+          "\t6\n"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "\t6\n",
+            "raw": "\t6\n",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          10
+        ]
+      },
+      {
+        "rowPath": [
+          "﻿7"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "﻿7",
+            "raw": "﻿7",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          9
+        ]
+      },
+      {
+        "rowPath": [
+          "1e3"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "1e3",
+            "raw": "1e3",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          11
+        ]
+      },
+      {
+        "rowPath": [
+          "--1"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "--1",
+            "raw": "--1",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          17
+        ]
+      },
+      {
+        "rowPath": [
+          "0b11"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "0b11",
+            "raw": "0b11",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          3
+        ]
+      },
+      {
+        "rowPath": [
+          "0o7"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "0o7",
+            "raw": "0o7",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          4
+        ]
+      },
+      {
+        "rowPath": [
+          "0x10"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "0x10",
+            "raw": "0x10",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          1
+        ]
+      },
+      {
+        "rowPath": [
+          "0X1F"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "0X1F",
+            "raw": "0X1F",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          2
+        ]
+      },
+      {
+        "rowPath": [
+          "1_000"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "1_000",
+            "raw": "1_000",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          15
+        ]
+      },
+      {
+        "rowPath": [
+          "1,5"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "1,5",
+            "raw": "1,5",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          16
+        ]
+      },
+      {
+        "rowPath": [
+          "٣"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "٣",
+            "raw": "٣",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          18
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          171
+        ]
+      }
+    ]
+  }
+}
