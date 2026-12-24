@@ -358,7 +358,25 @@ pub(crate) async fn run_loaded(
         .ok_or_else(|| ValidationError::new("viz", "this tab has no viz to run"))?;
     let viz = to_internal(dto_viz)?;
     if viz.source.range.is_some() {
-        return run_range(st, ctx, &wb, &viz, &req.session).await;
+        return match run_range(st, ctx, &wb, &viz, &req.session).await {
+            // The sheet content was pruned by a save since the row was read: once more on the
+            // fresh row (the caller's read check was on this same workbook).
+            Err(e) if crate::routes_cells::moved_on(&e) => {
+                let fresh = crate::store::get(&st.db, ctx.workspace_id, wb.id)
+                    .await?
+                    .filter(|w| w.deleted_at.is_none())
+                    .ok_or_else(|| Error::NotFound("sheet".into()))?;
+                let tab = find_tab(&fresh.doc, tab_key)?;
+                let dto_viz = req
+                    .draft
+                    .as_ref()
+                    .or(tab.viz.as_ref())
+                    .ok_or_else(|| ValidationError::new("viz", "this tab has no viz to run"))?;
+                let viz = to_internal(dto_viz)?;
+                run_range(st, ctx, &fresh, &viz, &req.session).await
+            }
+            done => done,
+        };
     }
     let noun = if viz.viz_type == PIVOT_TYPE {
         "pivot"

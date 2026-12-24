@@ -50,8 +50,14 @@ fn internal(msg: impl std::fmt::Display) -> ApiError<SheetsHttpError> {
 }
 
 /// The sheet tabs of a workbook (key, name, grid) in doc order, from the stored contents.
+///
+/// The row in `wb` and the contents are two reads: a save in between may prune a content `wb`
+/// still names (an autosave coalesced into the same version). Then the answer is
+/// [`moved_on`]'s 409, never a 500; a content missing while the row is unchanged stays an
+/// internal error.
 async fn load_grids(
     st: &SheetsApiState,
+    ctx: &WorkspaceContext,
     wb: &Workbook,
 ) -> SheetsResult<Vec<(String, String, Grid)>> {
     let sheets: Vec<&SheetTab> = wb
@@ -70,6 +76,13 @@ async fn load_grids(
         hashes.push(h);
     }
     let stored = store::load_contents(&st.db, wb.id, &hashes).await?;
+    if let Some((t, _)) = sheets
+        .iter()
+        .zip(&hashes)
+        .find(|(_, h)| !stored.iter().any(|(k, _)| k == *h))
+    {
+        return Err(missing_content(st, ctx, wb, &t.key).await);
+    }
     sheets
         .iter()
         .zip(&hashes)
@@ -83,6 +96,30 @@ async fn load_grids(
             Ok((t.key.clone(), t.name.clone(), grid))
         })
         .collect()
+}
+
+/// A content of `wb` was not found: 409 when the workbook moved on since `wb` was read (prune
+/// and rev bump commit together under the row lock, so the row read now shows it), 404 when it
+/// is gone, else the internal error it always was.
+async fn missing_content(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &str,
+) -> ApiError<SheetsHttpError> {
+    match store::get(&st.db, ctx.workspace_id, wb.id).await {
+        Ok(Some(now)) if now.rev == wb.rev => internal(format!("content of tab {tab} is missing")),
+        Ok(Some(now)) => domain(SheetsHttpError::VersionConflict {
+            current_rev: now.rev,
+        }),
+        Ok(None) => Error::NotFound("sheet".into()).into(),
+        Err(e) => e.into(),
+    }
+}
+
+/// Whether `e` says the workbook moved on since its row was read (see [`load_grids`]).
+pub(crate) fn moved_on(e: &ApiError<SheetsHttpError>) -> bool {
+    matches!(e, ApiError::Domain(SheetsHttpError::VersionConflict { .. }))
 }
 
 /// Run `job` on the viewer's model (cached, or built from `grids`) on a blocking thread under
@@ -115,7 +152,7 @@ where
     let grids = match cached {
         Some(_) => None,
         None => Some((
-            load_grids(st, wb).await?,
+            load_grids(st, ctx, wb).await?,
             crate::lift_engine::prepare(st, ctx, wb, pins, deadline.into_std(), session_issued_at)
                 .await?,
         )),
@@ -559,8 +596,25 @@ pub(crate) async fn read_cells(
         };
         ValidationError::new(field, e.inner().to_string())
     })?;
-    let t = find_tab(&wb.doc, &tab)?;
-    let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
+    // A read that met a workbook which moved on runs once more on the fresh row.
+    match read_cells_on(&st, &ctx, &wb, &tab, &req).await {
+        Err(e) if moved_on(&e) => {
+            let wb = readable_workbook(&st, &ctx, id).await?;
+            read_cells_on(&st, &ctx, &wb, &tab, &req).await
+        }
+        done => done,
+    }
+}
+
+async fn read_cells_on(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &str,
+    req: &ReadCellsRequest,
+) -> SheetsResult<Json<ReadCellsResponse>> {
+    let t = find_tab(&wb.doc, tab)?;
+    let (pins, issued_at) = check_session(st, ctx, wb, tab, req.session.as_deref())?;
     if t.kind == TabKind::Data {
         return Err(ValidationError::new("tab", DATA_TAB).into());
     }
@@ -572,8 +626,8 @@ pub(crate) async fn read_cells(
         req.session.as_deref(),
     );
     let range = req.range;
-    let tab_key = tab.clone();
-    let (model, cells) = with_model(&st, &ctx, &wb, &key, &pins, issued_at, move |m| {
+    let tab_key = tab.to_string();
+    let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
         let cells = m.read(&tab_key, range);
         Ok((m, cells))
     })

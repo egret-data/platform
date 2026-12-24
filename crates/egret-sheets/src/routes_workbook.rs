@@ -2613,6 +2613,24 @@ async fn open_or_refresh(
     action: &str,
     max_calc_columns: usize,
 ) -> SheetsResult<OpenTabResponse> {
+    // An open that met a workbook which moved on (its sheet content pruned by a save since the
+    // row was read) runs once more on the fresh row.
+    match open_once(st, ctx, id, tab_key, action, max_calc_columns).await {
+        Err(e) if crate::routes_cells::moved_on(&e) => {
+            open_once(st, ctx, id, tab_key, action, max_calc_columns).await
+        }
+        done => done,
+    }
+}
+
+async fn open_once(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    tab_key: &str,
+    action: &str,
+    max_calc_columns: usize,
+) -> SheetsResult<OpenTabResponse> {
     let wb = readable_workbook(st, ctx, id).await?;
     let tab = find_tab(&wb.doc, tab_key)?;
     match tab.kind {
