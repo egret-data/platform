@@ -8,7 +8,8 @@ import { FakeSheetsServer, IMPORT_PREVIEW, WB_URL, WORKBOOK, WS } from "../../sr
  *  2. import: preview, a column type change and an edited tab name survive a delimiter change, commit adds the tab;
  *  3. a refused file (.xls, or over import_max_mb) shows the server's sentence and nothing is uploaded;
  *  4. a 409 on the save after an import reloads and keeps the imported tab;
- *  5. a viewer gets no export items without sheet:export, and a chart tab's menu offers "Download data" only with it.
+ *  5. a viewer sees Import off with the read-only reason (a click uploads nothing), gets no export items without
+ *     sheet:export, and a chart tab's menu offers "Download data" only with it.
  * Opt-in: EGRET_E2E_SHEETS_S4_IO_MOCK=1 with Vite on EGRET_E2E_BASE_URL.
  */
 const ENABLED = process.env.EGRET_E2E_SHEETS_S4_IO_MOCK === "1";
@@ -248,9 +249,20 @@ test.describe("Sheets S4 import and export, mock API", () => {
   });
 
   test("a viewer without sheet:export: Import is off with the reason, no export items, no chart tab menu", async ({ page }) => {
-    await open(page, { permissions: ["sheet:read", "workspace:read"], chart: true });
+    const { io } = await open(page, { permissions: ["sheet:read", "workspace:read"], chart: true });
     const importItem = await fileMenu(page, "Import file…");
+    await expect(importItem).toBeVisible();
     await expect(importItem).toHaveAttribute("aria-disabled", "true");
+    await expect(importItem).toHaveAccessibleDescription("You can view this workbook but not edit it");
+    // a pointer click on the off item opens no file chooser and uploads nothing
+    let choosers = 0;
+    page.on("filechooser", () => (choosers += 1));
+    await importItem.click({ force: true });
+    await page.waitForTimeout(500);
+    expect(choosers).toBe(0);
+    expect(io.log.filter((l) => l.includes("/imports"))).toEqual([]);
+    if (await page.getByRole("menuitem", { name: "Import file…" }).isVisible()) await page.keyboard.press("Escape");
+    await page.getByRole("menuitem", { name: "File" }).click();
     await expect(page.getByRole("menuitem", { name: /^Export / })).toHaveCount(0);
     await page.keyboard.press("Escape");
     await page.getByRole("tab", { name: "Orders chart" }).click({ button: "right" });
