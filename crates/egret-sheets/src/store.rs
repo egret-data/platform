@@ -1107,28 +1107,17 @@ pub struct PolicyRecord {
     pub status: Option<Value>,
 }
 
-/// A workbook's policy row; `None` = `on_open` (never configured, or switched back).
-pub async fn policy_get<'e, E>(db: E, workbook: Uuid) -> Result<Option<PolicyRecord>>
-where
-    E: sqlx::PgExecutor<'e>,
-{
-    type Row = (
-        String,
-        Option<Value>,
-        bool,
-        Option<Value>,
-        Option<DateTime<Utc>>,
-        Option<Value>,
-    );
-    let row: Option<Row> = sqlx::query_as(
-        "SELECT mode, schedule, enabled, point, point_at, status \
-               FROM sheets.refresh_policies WHERE workbook_id = $1",
-    )
-    .bind(workbook)
-    .fetch_optional(db)
-    .await
-    .map_err(row_err)?;
-    Ok(row.map(
+type PolicyRowTuple = (
+    String,
+    Option<Value>,
+    bool,
+    Option<Value>,
+    Option<DateTime<Utc>>,
+    Option<Value>,
+);
+
+fn policy_record(row: Option<PolicyRowTuple>) -> Option<PolicyRecord> {
+    row.map(
         |(mode, schedule, enabled, point, point_at, status)| PolicyRecord {
             mode,
             schedule,
@@ -1137,7 +1126,39 @@ where
             point_at,
             status,
         },
-    ))
+    )
+}
+
+const POLICY_SELECT: &str = "SELECT mode, schedule, enabled, point, point_at, status \
+                               FROM sheets.refresh_policies WHERE workbook_id = $1";
+const POLICY_SELECT_LOCKED: &str = "SELECT mode, schedule, enabled, point, point_at, status \
+                               FROM sheets.refresh_policies WHERE workbook_id = $1 FOR UPDATE";
+
+/// A workbook's policy row; `None` = `on_open` (never configured, or switched back).
+pub async fn policy_get<'e, E>(db: E, workbook: Uuid) -> Result<Option<PolicyRecord>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let row: Option<PolicyRowTuple> = sqlx::query_as(POLICY_SELECT)
+        .bind(workbook)
+        .fetch_optional(db)
+        .await
+        .map_err(row_err)?;
+    Ok(policy_record(row))
+}
+
+/// [`policy_get`] with `FOR UPDATE`: the row stays locked to the end of the transaction, so a
+/// change made on what was read cannot overwrite another change made since.
+pub async fn policy_get_locked(
+    conn: &mut sqlx::PgConnection,
+    workbook: Uuid,
+) -> Result<Option<PolicyRecord>> {
+    let row: Option<PolicyRowTuple> = sqlx::query_as(POLICY_SELECT_LOCKED)
+        .bind(workbook)
+        .fetch_optional(conn)
+        .await
+        .map_err(row_err)?;
+    Ok(policy_record(row))
 }
 
 /// Create or change the policy's mode, schedule and pause flag. The point and last status stay:

@@ -53,6 +53,15 @@ async fn run_or_conflict(
     ctx: &WorkspaceContext,
     wb: &Workbook,
 ) -> SheetsResult<RefreshStatus> {
+    // No policy row = `on_open`: there is no point to move, so a run has nothing to do.
+    if policy::load_policy(&st.db.pool, wb.id).await?.is_none() {
+        return Ok(RefreshStatus {
+            state: RefreshState::Skipped,
+            at: chrono::Utc::now(),
+            via: via_for(ctx, wb),
+            tabs: Vec::new(),
+        });
+    }
     let status = point::run_point(st, ctx, wb.id, via_for(ctx, wb)).await?;
     if status.state == RefreshState::Skipped {
         return Err(domain(SheetsHttpError::RefreshRunning));
@@ -65,8 +74,14 @@ async fn policy_dto(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
+    can_write: bool,
 ) -> SheetsResult<RefreshPolicy> {
-    let row = policy::load_policy(&st.db.pool, wb.id).await?;
+    let mut row = policy::load_policy(&st.db.pool, wb.id).await?;
+    if !can_write {
+        if let Some(r) = row.as_mut() {
+            r.status = r.status.take().map(policy::without_reasons);
+        }
+    }
     let is_owner = ctx.principal.user_id.0 == wb.created_by;
     let next = match (st.sheets.refresh_flow.as_ref(), &row) {
         (Some(port), Some(r)) if r.mode == RefreshMode::Scheduled && r.enabled => port
@@ -105,8 +120,9 @@ pub(crate) async fn get_refresh(
     Path((_workspace, id)): Path<(String, Uuid)>,
 ) -> SheetsResult<Json<RefreshPolicy>> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
-    require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
-    Ok(Json(policy_dto(&st, &ctx, &wb).await?))
+    require_object(&*st.pdp, &ctx, PERM_READ, obj.clone()).await?;
+    let can_write = object_allowed(&st, &ctx, PERM_WRITE, obj).await?;
+    Ok(Json(policy_dto(&st, &ctx, &wb, can_write).await?))
 }
 
 #[utoipa::path(
@@ -140,7 +156,10 @@ pub(crate) async fn put_refresh(
     let wb = writable(&st, &ctx, id).await?;
     let req: RefreshPolicyUpdate = parse_body(body)?;
     let req = policy::check_update(&req).map_err(|e| domain(SheetsHttpError::Validation(e)))?;
-    let stored = policy::load_policy(&st.db.pool, wb.id).await?;
+    // The stored policy is read under its row lock: two changes at once (the owner's schedule
+    // and an admin's pause) take turns, the second one deciding on what the first stored.
+    let mut tx = st.db.pool.begin().await.map_err(internal)?;
+    let stored = policy::load_policy_locked(&mut tx, wb.id).await?;
     let is_owner = ctx.principal.user_id.0 == wb.created_by;
     let (obj, _) = resolve(&st, &ctx, id).await?;
     let is_admin = object_allowed(&st, &ctx, PERM_MANAGE, obj).await?;
@@ -165,7 +184,6 @@ pub(crate) async fn put_refresh(
         }
         None => None,
     };
-    let mut tx = st.db.pool.begin().await.map_err(internal)?;
     if req.mode == RefreshMode::OnOpen {
         store::policy_delete(&mut tx, wb.id).await?;
     } else {
@@ -194,7 +212,9 @@ pub(crate) async fn put_refresh(
                     cron,
                     timezone: s.timezone.clone(),
                     enabled: req.enabled,
-                    by: ctx.principal.user_id.0,
+                    // The flow runs as the workbook's owner, whoever last changed the policy
+                    // (an admin's pause must not hand the schedule to the admin).
+                    by: wb.created_by,
                 })
                 .await
             }
@@ -222,7 +242,7 @@ pub(crate) async fn put_refresh(
         // A run already in flight (skipped) will store the point, so its outcome is not an error.
         point::run_point(&st, &ctx, wb.id, via_for(&ctx, &wb)).await?;
     }
-    Ok(Json(policy_dto(&st, &ctx, &wb).await?))
+    Ok(Json(policy_dto(&st, &ctx, &wb, true).await?))
 }
 
 #[utoipa::path(

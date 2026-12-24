@@ -37,6 +37,9 @@ pub struct FakeEngine {
     pub reject_snapshot: StdMutex<Option<i64>>,
     /// The validation count of a source whose SQL contains this text fails with this error.
     pub fail_count: StdMutex<Option<(String, Error)>>,
+    /// The validation count waits here: `(entered, release)`. A test sets it to look at the
+    /// system while a run is mid-validation.
+    pub hold_count: StdMutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 fn col(name: &str, ty: &str) -> ColumnMeta {
@@ -53,6 +56,7 @@ impl FakeEngine {
             snap: StdMutex::new(Snap::Id(1)),
             reject_snapshot: StdMutex::new(None),
             fail_count: StdMutex::new(None),
+            hold_count: StdMutex::new(None),
         }
     }
     pub fn set_snapshot(&self, snap: Snap) {
@@ -138,6 +142,12 @@ impl QueryExecPort for FakeEngine {
         }
         self.refuse_if_rejected(sql)?;
         if sql.contains("count(*)") {
+            // One-shot: only the first count waits, so a second count can never hang a test.
+            let hold = self.hold_count.lock().unwrap().take();
+            if let Some((entered, release)) = hold {
+                entered.notify_one();
+                release.notified().await;
+            }
             if let Some((needle, err)) = &*self.fail_count.lock().unwrap() {
                 if sql.contains(needle.as_str()) {
                     return Err(match err {

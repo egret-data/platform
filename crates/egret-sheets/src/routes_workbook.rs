@@ -894,11 +894,18 @@ pub(crate) async fn get_workbook(
     Path((_workspace, id)): Path<(String, Uuid)>,
 ) -> SheetsResult<Response> {
     let (obj, mut wb) = resolve(&st, &ctx, id).await?;
-    require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
+    require_object(&*st.pdp, &ctx, PERM_READ, obj.clone()).await?;
     // The last refresh run, for the banner (S4 spec §4.5); `null` in `on_open` mode.
     wb.refresh_status = crate::refresh::policy::load_policy(&st.db.pool, wb.id)
         .await?
         .and_then(|p| p.status);
+    // Why a tab failed is for people who can write the workbook (spec §4.5).
+    if !object_allowed(&st, &ctx, PERM_WRITE, obj).await? {
+        wb.refresh_status = wb
+            .refresh_status
+            .take()
+            .map(crate::refresh::policy::without_reasons);
+    }
     Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
 }
 
