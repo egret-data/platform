@@ -70,7 +70,8 @@ egret-events.workspace = true
 # `s4_schedule.rs` runs the real hidden flow and its task against the sheets fixture.
 egret-workflow.workspace = true
 tower.workspace = true
-# `s3_port.rs` counts the statements of a run.
+# `s3_port.rs` counts the statements of a run; `s5_write_guard.rs` captures log lines to prove a
+# lease id is never logged.
 tracing-subscriber.workspace = true
 rand.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }

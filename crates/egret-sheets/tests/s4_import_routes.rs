@@ -1369,3 +1369,115 @@ async fn re_importing_content_an_old_orphan_already_has_makes_it_fresh_again() {
     t.resave(wb, &t.f.owner_tok).await;
     assert!(t.has_content(wb, &content).await);
 }
+
+// ── S5 B2: the edit lease on import commit (S5 spec §4.5, §9.1) ───────────────────────────────
+
+const LEASE: &str = "x-egret-sheet-lease";
+
+impl T {
+    /// Commit `p` with extra headers.
+    async fn commit_with(
+        &self,
+        wb: Uuid,
+        tok: &str,
+        p: &Value,
+        headers: &[(&str, String)],
+    ) -> (StatusCode, Value) {
+        let body = serde_json::to_vec(&accept(p, "Imported")).unwrap();
+        let mut h = vec![("content-type", "application/json".to_string())];
+        h.extend(headers.iter().cloned());
+        let (s, _, v) = self
+            .send(
+                "POST",
+                &format!("/{wb}/imports/{}/commit", id_of(p)),
+                tok,
+                &h,
+                Body::from(body),
+            )
+            .await;
+        (s, v)
+    }
+
+    async fn upload_ok(&self, wb: Uuid, tok: &str) -> Value {
+        let (s, p) = self.upload_to(wb, tok, "r.csv", &csv_rows(3)).await;
+        assert_eq!(s, StatusCode::CREATED, "{p}");
+        p
+    }
+
+    async fn take_lease(&self, wb: Uuid, tok: &str) -> Uuid {
+        let (s, v) = self
+            .json(
+                "POST",
+                &format!("/{wb}/edit/start"),
+                tok,
+                Some(json!({ "client": Uuid::new_v4() })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "start: {v}");
+        Uuid::parse_str(v["lease_id"].as_str().unwrap()).unwrap()
+    }
+
+    async fn lease_left(&self, wb: Uuid) -> f64 {
+        sqlx::query_scalar(
+            "SELECT EXTRACT(EPOCH FROM (expires_at - clock_timestamp()))::float8 \
+               FROM sheets.edit_leases WHERE workbook_id = $1",
+        )
+        .bind(wb)
+        .fetch_one(&self.f.db.pool)
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn import_commit_follows_the_lease_table_and_a_refusal_stores_nothing() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let lease = t.take_lease(wb, &t.f.owner_tok).await;
+    let p = t.upload_ok(wb, &t.f.editor_tok).await;
+    let before = t.contents(wb).await;
+
+    // Held by someone else, no header.
+    let (s, v) = t.commit_with(wb, &t.f.editor_tok, &p, &[]).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "edit_locked", "{v}");
+    assert_eq!(v["details"]["state"]["status"], "held", "{v}");
+    // A wrong id, and the holder's id sent by someone else.
+    for sent in [Uuid::new_v4(), lease] {
+        let (s, v) = t
+            .commit_with(wb, &t.f.editor_tok, &p, &[(LEASE, sent.to_string())])
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["code"], "edit_lost", "{v}");
+        assert!(!v.to_string().contains(&lease.to_string()), "{v}");
+    }
+    // Malformed.
+    let (s, v) = t
+        .commit_with(wb, &t.f.editor_tok, &p, &[(LEASE, "nope".into())])
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["details"]["field"], "X-Egret-Sheet-Lease", "{v}");
+    assert_eq!(
+        t.contents(wb).await,
+        before,
+        "a refused commit stored content"
+    );
+    assert_eq!(t.uploads().await, 1, "the upload stays for a later try");
+
+    // The holder commits with its lease: stored, and the lease renewed.
+    sqlx::query(
+        "UPDATE sheets.edit_leases SET expires_at = clock_timestamp() + interval '5 seconds' \
+          WHERE workbook_id = $1",
+    )
+    .bind(wb)
+    .execute(&t.f.db.pool)
+    .await
+    .unwrap();
+    let mine = t.upload_ok(wb, &t.f.owner_tok).await;
+    let (s, v) = t
+        .commit_with(wb, &t.f.owner_tok, &mine, &[(LEASE, lease.to_string())])
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(t.contents(wb).await, before + 1);
+    assert!(t.lease_left(wb).await > 50.0, "an accepted commit renews");
+}
