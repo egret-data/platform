@@ -101,9 +101,19 @@ export const KEYMAP: readonly KeyBinding[] = [
     mac: [{ key: "F10", shift: true }],
   },
   { id: "help.shortcuts", scope: "shell", label: "Keyboard shortcuts", ...both([{ code: "Slash", mod: true }]) },
+  // F6 from the formula bar (leaving the editor for the next region) belongs to G6 T9; this table only names the key.
   { id: "shell.region-next", scope: "shell", label: "Next region", ...both([{ key: "F6" }]) },
   { id: "shell.region-prev", scope: "shell", label: "Previous region", ...both([{ key: "F6", shift: true }]) },
   { id: "grid.edit-cell", scope: "grid", label: "Edit the cell", ...both([{ key: "F2" }, { key: "Enter" }]) },
+  // Windows and Linux Ctrl+Alt+M (allowed past the AltGr guard only as the plain letter); Mac Cmd+Option+M, read from
+  // `code` because Option+M types "µ".
+  {
+    id: "comment.add",
+    scope: "grid",
+    label: "Add comment",
+    win: [{ key: "m", mod: true, alt: true }],
+    mac: [{ code: "KeyM", mod: true, alt: true }],
+  },
 ];
 
 /** Actions whose key press must reach the browser unprevented, so it still fires `copy`, `cut` and `paste`. */
@@ -121,23 +131,35 @@ function chordMatches(event: KeyboardEvent, chord: Chord, mac: boolean): boolean
   return chord.key.length === 1 ? event.key.toLowerCase() === chord.key.toLowerCase() : event.key === chord.key;
 }
 
-/** AltGr: Windows reports it as Ctrl+Alt, and the browser may name it. Either way it types a character. */
-function isAltGraph(event: KeyboardEvent, mac: boolean): boolean {
-  if (typeof event.getModifierState === "function" && event.getModifierState("AltGraph")) return true;
-  return !mac && event.ctrlKey && event.altKey;
+/** The browser names AltGr: it types a character, on every platform. */
+function altGraphNamed(event: KeyboardEvent): boolean {
+  return typeof event.getModifierState === "function" && event.getModifierState("AltGraph");
 }
 
 /**
- * The action a key press asks for in `scope`, or null. Never while an input method composes, for AltGr, or while a
+ * Windows reports AltGr as Ctrl+Alt, and not every browser names it. So a Windows Ctrl+Alt press only matches a chord
+ * that itself asks for Ctrl+Alt and a letter, and only when the key is that plain letter (AltGr+M gives "µ" or "ł").
+ */
+export function ctrlAltAllowed(event: KeyboardEvent, chord: Chord): boolean {
+  const asksCtrlAlt = (chord.mod === true || chord.ctrl === true) && chord.alt === true;
+  const letter = chord.key !== undefined && /^[a-z]$/i.test(chord.key) ? chord.key.toLowerCase() : undefined;
+  return asksCtrlAlt && letter !== undefined && event.key.toLowerCase() === letter;
+}
+
+/**
+ * The action a key press asks for in `scope`, or null. Never while an input method composes, for AltGr (see
+ * `ctrlAltAllowed` for the one Windows Ctrl+Alt exception), or while a
  * text field, text area, select or editable element (the formula editor) has the key.
  */
 export function match(event: KeyboardEvent, scope: KeyScope, mac: boolean): string | null {
   if (event.isComposing || event.keyCode === 229) return null;
-  if (isAltGraph(event, mac)) return null;
+  if (altGraphNamed(event)) return null;
   if (isTextEntry(event.target)) return null;
+  const windowsCtrlAlt = !mac && event.ctrlKey && event.altKey;
   for (const binding of KEYMAP) {
     if (binding.scope !== scope) continue;
-    if ((mac ? binding.mac : binding.win).some(c => chordMatches(event, c, mac))) return binding.id;
+    const chords = mac ? binding.mac : binding.win;
+    if (chords.some(c => chordMatches(event, c, mac) && (!windowsCtrlAlt || ctrlAltAllowed(event, c)))) return binding.id;
   }
   return null;
 }

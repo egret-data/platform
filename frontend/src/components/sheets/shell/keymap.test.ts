@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { KEYMAP, NATIVE, ariaKeys, match, shortcutText, type Chord, type KeyScope } from "./keymap";
+import { KEYMAP, NATIVE, ariaKeys, ctrlAltAllowed, match, shortcutText, type Chord, type KeyScope } from "./keymap";
 
 interface Press {
   key: string;
@@ -111,6 +111,13 @@ const ROWS: { id: string; scope: KeyScope; win: Press[]; mac: Press[] }[] = [
     scope: "grid",
     win: [{ key: "F2", code: "F2" }, { key: "Enter", code: "Enter" }],
     mac: [{ key: "F2", code: "F2" }, { key: "Enter", code: "Enter" }],
+  },
+  {
+    id: "comment.add",
+    scope: "grid",
+    win: [{ key: "m", code: "KeyM", ctrl: true, alt: true }, { key: "M", code: "KeyM", ctrl: true, alt: true }],
+    // Option+M types "µ" on a US Mac, so the Mac key is read from `code`.
+    mac: [{ key: "µ", code: "KeyM", meta: true, alt: true }],
   },
 ];
 
@@ -241,6 +248,50 @@ describe("reserved and unsafe keys", () => {
     expect(match(press({ key: "ƒ", code: "KeyF", ctrl: true, alt: true }), "shell", true)).toBe("menu.file");
   });
 
+  it("Ctrl+Alt+M adds a comment on Windows, but AltGr never does", () => {
+    // A real Ctrl+Alt+M: AltGraph is up and the key is the plain letter.
+    expect(match(press({ key: "m", code: "KeyM", ctrl: true, alt: true }), "grid", false)).toBe("comment.add");
+    // AltGr+M on a Polish layout types "µ": Windows reports Ctrl+Alt and names AltGraph.
+    expect(match(press({ key: "µ", code: "KeyM", ctrl: true, alt: true, altGraph: true }), "grid", false)).toBeNull();
+    // A layout where AltGr+M gives another character, even if the browser does not name AltGraph.
+    expect(match(press({ key: "ł", code: "KeyM", ctrl: true, alt: true }), "grid", false)).toBeNull();
+    expect(match(press({ key: "µ", code: "KeyM", ctrl: true, alt: true }), "grid", false)).toBeNull();
+    // AltGraph down with the plain letter is still AltGr.
+    expect(match(press({ key: "m", code: "KeyM", ctrl: true, alt: true, altGraph: true }), "grid", false)).toBeNull();
+    // The plain-letter exception is only for chords that ask for Ctrl+Alt: Ctrl+Alt+Z is not undo, Ctrl+Alt+B not bold.
+    expect(match(press({ key: "z", code: "KeyZ", ctrl: true, alt: true }), "grid", false)).toBeNull();
+    expect(match(press({ key: "b", code: "KeyB", ctrl: true, alt: true }), "grid", false)).toBeNull();
+    // Ctrl+Alt with a non-letter key stays refused, even where AltGraph is up.
+    expect(match(press({ key: "ArrowDown", code: "ArrowDown", ctrl: true, alt: true }), "tabs", false)).toBeNull();
+    // The Mac key is Cmd+Option+M, read from `code`; Ctrl+Option+M is not it.
+    expect(match(press({ key: "µ", code: "KeyM", meta: true, alt: true }), "grid", true)).toBe("comment.add");
+    expect(match(press({ key: "µ", code: "KeyM", ctrl: true, alt: true }), "grid", true)).toBeNull();
+  });
+
+  it("the Windows Ctrl+Alt exception takes only a chord asking for Ctrl+Alt and a letter, given as that letter", () => {
+    const m = press({ key: "m", code: "KeyM", ctrl: true, alt: true });
+    expect(ctrlAltAllowed(m, { key: "m", mod: true, alt: true })).toBe(true);
+    expect(ctrlAltAllowed(m, { key: "m", ctrl: true, alt: true })).toBe(true);
+    expect(ctrlAltAllowed(press({ key: "M", code: "KeyM", ctrl: true, alt: true }), { key: "m", mod: true, alt: true })).toBe(true);
+    // A chord read from `code` would match whatever AltGr types on that key.
+    expect(ctrlAltAllowed(m, { code: "KeyM", mod: true, alt: true })).toBe(false);
+    expect(ctrlAltAllowed(m, { key: "m", mod: true })).toBe(false);
+    expect(ctrlAltAllowed(m, { key: "m", alt: true })).toBe(false);
+    expect(ctrlAltAllowed(press({ key: "µ", code: "KeyM", ctrl: true, alt: true }), { key: "m", mod: true, alt: true })).toBe(false);
+    expect(ctrlAltAllowed(press({ key: "ArrowDown", code: "ArrowDown", ctrl: true, alt: true }), { key: "ArrowDown", ctrl: true, alt: true })).toBe(false);
+    expect(ctrlAltAllowed(press({ key: "4", code: "Digit4", ctrl: true, alt: true }), { key: "4", ctrl: true, alt: true })).toBe(false);
+  });
+
+  it("every Windows chord with Ctrl+Alt names a plain letter by key, so the AltGr guard can tell it apart", () => {
+    for (const b of KEYMAP) {
+      for (const c of b.win) {
+        if (!((c.mod === true || c.ctrl === true) && c.alt === true)) continue;
+        expect(c.code, b.id).toBeUndefined();
+        expect(c.key ?? "", b.id).toMatch(/^[a-z]$/);
+      }
+    }
+  });
+
   it("an extra modifier means another chord", () => {
     expect(match(press({ key: "B", code: "KeyB", ctrl: true, shift: true }), "grid", false)).toBeNull();
     expect(match(press({ key: "ArrowDown", code: "ArrowDown", ctrl: true, shift: true }), "grid", false)).toBeNull();
@@ -329,6 +380,8 @@ describe("shortcutText and ariaKeys", () => {
     expect(shortcutText("grid.context-menu", false)).toBe("Shift+F10");
     expect(shortcutText("shell.region-prev", false)).toBe("Shift+F6");
     expect(shortcutText("grid.edit-cell", true)).toBe("F2");
+    expect(shortcutText("comment.add", false)).toBe("Ctrl+Alt+M");
+    expect(shortcutText("comment.add", true)).toBe("⌥⌘M");
   });
 
   it("gives aria-keyshortcuts values, every chord, space separated", () => {
@@ -341,6 +394,8 @@ describe("shortcutText and ariaKeys", () => {
     expect(ariaKeys("grid.edge-down", false)).toBe("Control+ArrowDown");
     expect(ariaKeys("format.clear", true)).toBe("Meta+\\");
     expect(ariaKeys("help.shortcuts", false)).toBe("Control+/");
+    expect(ariaKeys("comment.add", false)).toBe("Control+Alt+M");
+    expect(ariaKeys("comment.add", true)).toBe("Meta+Alt+M");
   });
 
   it("an unknown action has no text", () => {
