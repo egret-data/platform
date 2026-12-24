@@ -175,6 +175,10 @@ const FONT_REASON: &str = "Pick a font from the list: Inter, Arial, Calibri, Cou
 const SIZE_REASON: &str = "Font size must be a whole number from 6 to 72.";
 const COLOR_REASON: &str = "Text colour must be a hex colour such as #1f2937.";
 const FILL_REASON: &str = "Fill colour must be a hex colour such as #fde68a.";
+const NUM_FMT_REASON: &str =
+    "Number format must be at most 100 characters, with no control characters.";
+/// The longest custom number format, in characters.
+pub const MAX_NUM_FMT: usize = 100;
 const BORDER_COLOR_REASON: &str = "Border colour must be a hex colour such as #000000.";
 
 fn is_hex(s: &str) -> bool {
@@ -227,6 +231,11 @@ pub fn validate_patch(index: usize, p: &StylePatch) -> Result<(), OpFailure> {
     if let Some(Some(v)) = &p.size {
         if font_size(v).is_none() {
             return bad("size", SIZE_REASON);
+        }
+    }
+    if let Some(Some(f)) = &p.num_fmt {
+        if f.chars().count() > MAX_NUM_FMT || f.chars().any(char::is_control) {
+            return bad("num_fmt", NUM_FMT_REASON);
         }
     }
     if let Some(Some(c)) = &p.color {
