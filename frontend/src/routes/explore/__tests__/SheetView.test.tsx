@@ -1,5 +1,5 @@
 import { menuItem, openColumnsPanel } from "./shellMenu";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -662,6 +662,170 @@ describe("workbook screen: import (S4 F4)", () => {
     await pastDebounce();
     expect(uploads()).toHaveLength(0);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("workbook screen: import, QA findings (S4 F4)", () => {
+  const csv = (name = "khách.csv", body: BlobPart = "Tên,Số\nAn,1\n") => new File([body], name, { type: "text/csv" });
+  const uploads = () => server.requests.filter(r => r.method === "POST" && r.path.endsWith("/imports"));
+  const imported = (doc: { tabs?: { kind?: string; content?: string | null }[] }) => (doc.tabs ?? []).filter(t => t.kind === "sheet" && t.content === "c-imported");
+  const area = () => document.querySelector('[data-name="workbook-grid-area"]')!;
+  const conflict = { status: 409, body: { error: "The workbook changed", code: "version_conflict" } };
+  const files = (...list: File[]) => ({ dataTransfer: { files: list, types: ["Files"], dropEffect: "none" } });
+
+  async function importVia(u: ReturnType<typeof user>, file = csv()) {
+    await u.upload(screen.getByLabelText("Import file"), file);
+    const dialog = await screen.findByRole("dialog", { name: `Import ${file.name}` });
+    await u.click(within(dialog).getByRole("button", { name: "Import" }));
+  }
+
+  it("a second version conflict after Import does not retry again: one reload, one retry", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await pastDebounce();
+    server.putOverride = () => conflict;
+    await importVia(u);
+    await waitFor(() => expect(server.puts.filter(p => imported(p.doc).length === 1)).toHaveLength(2));
+    await pastDebounce();
+    await pastDebounce();
+    expect(server.puts.filter(p => imported(p.doc).length === 1)).toHaveLength(2);
+  });
+
+  it("the retry after a conflict renames the tab when the reloaded workbook already has its name", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await pastDebounce();
+    let first = true;
+    server.putOverride = () => {
+      if (!first) return null;
+      first = false;
+      const doc = server.workbook.doc;
+      server.workbook = { ...server.workbook, version: server.workbook.version + 1, doc: { ...doc, tabs: [...doc.tabs!, { key: "t7", name: "khách", kind: "sheet", content: "c-other" }] } };
+      return conflict;
+    };
+    await importVia(u);
+    await waitFor(() => expect(imported(server.workbook.doc)).toHaveLength(1));
+    expect(imported(server.workbook.doc)[0]).toMatchObject({ name: "khách (2)" });
+    expect(server.workbook.doc.tabs!.find(t => t.key === "t7")).toMatchObject({ name: "khách", content: "c-other" });
+  });
+
+  it("the same file imported twice: a conflict on the second save still retries and keeps both tabs", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await pastDebounce();
+    await importVia(u);
+    await waitFor(() => expect(imported(server.workbook.doc)).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+    let first = true;
+    server.putOverride = () => {
+      if (!first) return null;
+      first = false;
+      return conflict;
+    };
+    await importVia(u);
+    await waitFor(() => expect(imported(server.workbook.doc)).toHaveLength(2));
+    expect(imported(server.workbook.doc).map(t => (t as { name?: string }).name)).toEqual(["khách", "khách (2)"]);
+  });
+
+  it("at the tab limit File → Import file… is off and a dropped file is not uploaded", async () => {
+    server.settingsOverride = { status: 200, body: { max_tabs: 1, window_max_rows: 500, copy_max_cells: 100000 } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.requests.some(r => r.path.endsWith("/sheets/settings"))).toBe(true));
+    await u.click(screen.getByRole("menuitem", { name: "File" }));
+    expect(await screen.findByRole("menuitem", { name: "Import file…" })).toHaveAttribute("aria-disabled", "true");
+    await u.keyboard("{Escape}");
+    fireEvent.drop(area(), files(csv()));
+    await pastDebounce();
+    expect(uploads()).toHaveLength(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("dragging a file over the grid area: a writer may drop it (copy), a viewer may not (none); the browser never takes it", async () => {
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    const over = createEvent.dragOver(area(), files(csv()));
+    fireEvent(area(), over);
+    expect(over.defaultPrevented).toBe(true);
+    expect((over as DragEvent).dataTransfer!.dropEffect).toBe("copy");
+  });
+
+  it("a viewer's dragover and drop are held from the browser and the file is ignored", async () => {
+    h.perms = new Set(["sheet:read"]);
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    const over = createEvent.dragOver(area(), files(csv()));
+    fireEvent(area(), over);
+    expect(over.defaultPrevented).toBe(true);
+    expect((over as DragEvent).dataTransfer!.dropEffect).toBe("none");
+    expect(fireEvent.drop(area(), files(csv()))).toBe(false);
+    await pastDebounce();
+    expect(uploads()).toHaveLength(0);
+  });
+
+  it("a file dropped while the import dialog is open is held from the browser and not uploaded", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.upload(screen.getByLabelText("Import file"), csv());
+    const dialog = await screen.findByRole("dialog", { name: "Import khách.csv" });
+    const over = createEvent.dragOver(dialog, files(csv("other.csv")));
+    fireEvent(dialog, over);
+    expect(over.defaultPrevented).toBe(true);
+    expect(fireEvent.drop(dialog, files(csv("other.csv")))).toBe(false);
+    expect(fireEvent.drop(area(), files(csv("other.csv")))).toBe(false);
+    await pastDebounce();
+    expect(uploads()).toHaveLength(1);
+    expect(screen.getByRole("dialog", { name: "Import khách.csv" })).toBeInTheDocument();
+  });
+
+  it("a dropped .xls or a file over import_max_mb shows the server's sentence and is not uploaded", async () => {
+    server.settingsOverride = { status: 200, body: { max_tabs: 20, window_max_rows: 500, copy_max_cells: 100000, import_max_mb: 2 } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.requests.some(r => r.path.endsWith("/sheets/settings"))).toBe(true));
+    fireEvent.drop(area(), files(new File(["x"], "sales.xls")));
+    const dialog = await screen.findByRole("dialog", { name: "Import sales.xls" });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Save the file as .xlsx or .csv and try again.");
+    await u.click(within(dialog).getByRole("button", { name: "Close" }));
+    fireEvent.drop(area(), files(csv("big.csv", new Uint8Array(3 * 1024 * 1024))));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This file is 3 MB; the limit is 2 MB.");
+    expect(uploads()).toHaveLength(0);
+  });
+});
+
+describe("workbook screen: Download needs sheet:export (S4 F3)", () => {
+  it("a writer without sheet:export gets a tab menu with no Download items", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write"]);
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+    const menu = await screen.findByRole("menu", { name: "Tab Orders" });
+    expect(within(menu).getByRole("menuitem", { name: "Rename" })).toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: /Download/ })).toBeNull();
+  });
+
+  it("a viewer without sheet:export gets no tab menu; with it, the Download items", async () => {
+    h.perms = new Set(["sheet:read"]);
+    const u = user();
+    const view = renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+    await pastDebounce();
+    expect(screen.queryByRole("menu", { name: "Tab Orders" })).toBeNull();
+    view.unmount();
+
+    h.perms = new Set(["sheet:read", "sheet:export"]);
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+    expect(await screen.findByRole("menuitem", { name: "Download as CSV" })).toBeInTheDocument();
   });
 });
 

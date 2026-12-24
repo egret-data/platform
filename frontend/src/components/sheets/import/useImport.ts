@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ImportCommit, ImportPreview, ImportResult, SheetsGetImportParams } from "@/api/generated/model";
+import type { ImportCommit, ImportPreview, ImportResult, SheetTab, SheetsGetImportParams } from "@/api/generated/model";
 import { sheetsCommitImport, sheetsDeleteImport, sheetsGetImport, sheetsUploadImport } from "@/api/generated/sheets/sheets";
 import { errorText } from "@/lib/errorText";
 
@@ -18,8 +18,32 @@ export interface ImportFlow {
   refetch: (params: SheetsGetImportParams) => void;
   /** Stores the upload as a sheet tab with the confirmed choices; the new tab, or null when the server refused (the sentence shows). */
   commit: (body: ImportCommit) => Promise<ImportResult | null>;
-  /** Closes the dialog; an upload that has a preview is deleted on the server. */
+  /** Closes the dialog; an upload that has a preview is deleted on the server. A commit under way still lands (`onImported`). */
   cancel: () => void;
+}
+
+export interface ImportOptions {
+  /** The workspace's `import_max_mb`: a larger file is refused before it goes up. */
+  maxMb: number;
+  /** Gets the tab the server stored, even when the dialog was closed while Import was running. */
+  onImported: (tab: SheetTab) => void;
+}
+
+/** The extensions and types the file picker accepts (the server reads XLSX, CSV and TSV). */
+export const IMPORT_ACCEPT = ".xlsx,.csv,.tsv,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const ACCEPTED = IMPORT_ACCEPT.split(",");
+/** The server's sentences for `415 import_format` and `413 import_too_large` (spec §5). */
+export const IMPORT_FORMAT_TEXT = "Save the file as .xlsx or .csv and try again.";
+const MB = 1024 * 1024;
+export const importTooLargeText = (bytes: number, limitMb: number) => `This file is ${Math.ceil(bytes / MB)} MB; the limit is ${limitMb} MB.`;
+
+/** Why `file` cannot be imported, in the server's words, or null when it may go up. */
+export function importRefusal(file: Pick<File, "name" | "type" | "size">, maxMb: number): string | null {
+  const name = file.name.toLowerCase();
+  const fits = ACCEPTED.some(a => (a.startsWith(".") ? name.endsWith(a) : file.type === a));
+  if (!fits) return IMPORT_FORMAT_TEXT;
+  if (file.size > maxMb * MB) return importTooLargeText(file.size, maxMb);
+  return null;
 }
 
 const UPLOAD_FAILED = "The file could not be read. Try again.";
@@ -27,10 +51,15 @@ const COMMIT_FAILED = "The file could not be imported. Try again.";
 
 /**
  * One import at a time: upload → preview (re-fetched per sheet or encoding) → commit or cancel. A reply that lands after
- * the flow moved on (cancelled, or a newer re-fetch) is ignored.
+ * the flow moved on (cancelled, or a newer upload or re-fetch) is ignored, and an upload nobody will see is deleted; a
+ * commit always hands its tab to `onImported`.
  */
-export function useImport(ws: string, workbookId: string): ImportFlow {
+export function useImport(ws: string, workbookId: string, { maxMb, onImported }: ImportOptions): ImportFlow {
   const [state, setState] = useState<ImportState>({ phase: "idle" });
+  const handOver = useRef(onImported);
+  useEffect(() => {
+    handOver.current = onImported;
+  });
   const run = useRef(0);
   const alive = useRef(true);
   useEffect(() => {
@@ -44,13 +73,28 @@ export function useImport(ws: string, workbookId: string): ImportFlow {
     current.current = state;
   });
 
+  // The server keeps an upload for an hour; one nobody will import goes now. A failed delete changes nothing the person can act on.
+  const forget = useCallback((importId: string) => void sheetsDeleteImport(ws, workbookId, importId).catch(() => undefined), [ws, workbookId]);
+
   const upload = useCallback(
     (file: File) => {
+      const open = current.current;
       const mine = ++run.current;
+      // A new file replaces the preview that was open; its upload goes now.
+      if (open.phase === "preview" && open.busy !== "commit") forget(open.preview.id);
+      const refusal = importRefusal(file, maxMb);
+      if (refusal !== null) {
+        setState({ phase: "failed", fileName: file.name, error: refusal });
+        return;
+      }
       setState({ phase: "uploading", fileName: file.name });
       sheetsUploadImport(ws, workbookId, { file }).then(
         reply => {
-          if (!alive.current || run.current !== mine) return;
+          if (!alive.current || run.current !== mine) {
+            // Cancelled or replaced while it went up: nobody will see this upload.
+            forget((reply.data as ImportPreview).id);
+            return;
+          }
           setState({ phase: "preview", fileName: file.name, preview: reply.data as ImportPreview, busy: null, error: null });
         },
         (error: unknown) => {
@@ -59,7 +103,7 @@ export function useImport(ws: string, workbookId: string): ImportFlow {
         },
       );
     },
-    [ws, workbookId],
+    [ws, workbookId, maxMb, forget],
   );
 
   const refetch = useCallback(
@@ -90,9 +134,12 @@ export function useImport(ws: string, workbookId: string): ImportFlow {
       setState({ ...open, busy: "commit", error: null });
       try {
         const reply = await sheetsCommitImport(ws, workbookId, open.preview.id, body);
-        if (!alive.current || run.current !== mine) return null;
-        setState({ phase: "idle" });
-        return reply.data as ImportResult;
+        if (!alive.current) return null;
+        const result = reply.data as ImportResult;
+        // The server stored the tab: it goes into the workbook even if the dialog was closed meanwhile.
+        handOver.current(result.tab);
+        if (run.current === mine) setState({ phase: "idle" });
+        return result;
       } catch (error) {
         if (alive.current && run.current === mine) setState(s => (s.phase === "preview" ? { ...s, busy: null, error: errorText(error, COMMIT_FAILED) } : s));
         return null;
@@ -105,9 +152,9 @@ export function useImport(ws: string, workbookId: string): ImportFlow {
     const open = current.current;
     run.current++;
     setState({ phase: "idle" });
-    // The server keeps an upload for an hour; a cancelled one goes now. A failed delete changes nothing the person can act on.
-    if (open.phase === "preview") void sheetsDeleteImport(ws, workbookId, open.preview.id).catch(() => undefined);
-  }, [ws, workbookId]);
+    // An upload being committed is the server's now: deleting it would race the commit, whose tab still lands.
+    if (open.phase === "preview" && open.busy !== "commit") forget(open.preview.id);
+  }, [forget]);
 
   return { state, upload, refetch, commit, cancel };
 }

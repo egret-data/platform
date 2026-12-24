@@ -66,11 +66,14 @@ function fileBase(fileName: string): string {
   return dot > 0 ? fileName.slice(0, dot) : fileName;
 }
 
+/** Which column an edited type belongs to: the same index under the same name (a re-read may shift or rename columns). */
+const columnId = (c: { index: number; name: string }) => `${c.index}\u0000${c.name}`;
+
 /**
  * The import preview (S4 F4): uploading, then the file's columns with their detected types for the person to confirm,
- * and Import, which stores the file as a new sheet tab. `onImported` gets the tab only after the server stored it.
+ * and Import, which stores the file as a new sheet tab (the flow hands it over once the server stored it).
  */
-export function ImportPreviewDialog({ flow, tabs, onImported }: { flow: ImportFlow; tabs: readonly Pick<SheetTab, "key" | "name">[]; onImported: (tab: SheetTab) => void }) {
+export function ImportPreviewDialog({ flow, tabs }: { flow: ImportFlow; tabs: readonly Pick<SheetTab, "key" | "name">[] }) {
   const { state } = flow;
   const open = state.phase !== "idle";
   return (
@@ -108,14 +111,14 @@ export function ImportPreviewDialog({ flow, tabs, onImported }: { flow: ImportFl
           )}
           {state.phase === "preview" && (
             <PreviewForm
-              key={`${state.preview.id}|${state.preview.sheet}|${state.preview.encoding}|${state.preview.delimiter}`}
+              // One form per upload: a re-read for another sheet, encoding or delimiter keeps what the person edited.
+              key={state.preview.id}
               flow={flow}
               fileName={state.fileName}
               preview={state.preview}
               busy={state.busy}
               error={state.error}
               tabs={tabs}
-              onImported={onImported}
             />
           )}
         </DialogContent>
@@ -131,7 +134,6 @@ function PreviewForm({
   busy,
   error,
   tabs,
-  onImported,
 }: {
   flow: ImportFlow;
   fileName: string;
@@ -139,34 +141,36 @@ function PreviewForm({
   busy: "refetch" | "commit" | null;
   error: string | null;
   tabs: readonly Pick<SheetTab, "key" | "name">[];
-  onImported: (tab: SheetTab) => void;
 }) {
   const ids = useId();
-  const [header, setHeader] = useState(preview.header);
-  const [types, setTypes] = useState<Record<number, ImportColumnType>>({});
-  const [dateOrder, setDateOrder] = useState<ImportDateOrder>(preview.date_order);
-  const [decimal, setDecimal] = useState<ImportDecimalSep>(preview.decimal_sep);
-  const [tabName, setTabName] = useState(() => defaultTabName(preview.sheet ?? fileBase(fileName), tabs));
+  // What the person set; until they do, each choice follows the preview (which a re-read replaces).
+  const [headerSet, setHeader] = useState<boolean | null>(null);
+  const [types, setTypes] = useState<Record<string, ImportColumnType>>({});
+  const [dateOrderSet, setDateOrder] = useState<ImportDateOrder | null>(null);
+  const [decimalSet, setDecimal] = useState<ImportDecimalSep | null>(null);
+  const [tabNameSet, setTabName] = useState<string | null>(null);
+  const header = headerSet ?? preview.header;
+  const dateOrder = dateOrderSet ?? preview.date_order;
+  const decimal = decimalSet ?? preview.decimal_sep;
+  const tabName = tabNameSet ?? defaultTabName(preview.sheet ?? fileBase(fileName), tabs);
   const csv = preview.format !== "xlsx";
   const tooMany = preview.warnings.find(w => w.code === "too_many_cells") ?? null;
   const otherWarnings = preview.warnings.filter(w => w.code !== "too_many_cells");
   const nameError = validateTabName(tabName, tabs, null);
-  const typeOf = (index: number, detected: ImportColumnType) => types[index] ?? detected;
+  const typeOf = (c: { index: number; name: string; detected: ImportColumnType }) => types[columnId(c)] ?? c.detected;
   const nameOf = (index: number, name: string) => (header && name.trim() !== "" ? name : columnLetter(index));
   const disabled = busy !== null;
   const encodings = preview.encoding !== null && !ENCODINGS.some(e => e.value === preview.encoding) ? [{ value: preview.encoding, label: preview.encoding }, ...ENCODINGS] : ENCODINGS;
 
-  const submit = async () => {
-    const result = await flow.commit({
+  const submit = () =>
+    flow.commit({
       sheet: preview.sheet,
       header,
-      columns: preview.columns.map(c => ({ index: c.index, type: typeOf(c.index, c.detected), name: nameOf(c.index, c.name) })),
+      columns: preview.columns.map(c => ({ index: c.index, type: typeOf(c), name: nameOf(c.index, c.name) })),
       date_order: dateOrder,
       decimal_sep: decimal,
       tab_name: tabName.trim(),
     });
-    if (result !== null) onImported(result.tab);
-  };
 
   return (
     <>
@@ -261,14 +265,14 @@ function PreviewForm({
           <thead className="sticky top-0 bg-muted">
             <tr>
               {preview.columns.map(c => {
-                const type = typeOf(c.index, c.detected);
+                const type = typeOf(c);
                 const name = nameOf(c.index, c.name);
                 return (
                   <th key={c.index} scope="col" className="min-w-32 space-y-1 border-b px-2 py-1.5 text-left align-top font-medium">
                     <div className="truncate" title={name}>
                       {name}
                     </div>
-                    <ColumnTypeSelect column={name} detected={c.detected} value={type} disabled={disabled} onChange={t => setTypes(m => ({ ...m, [c.index]: t }))} />
+                    <ColumnTypeSelect column={name} detected={c.detected} value={type} disabled={disabled} onChange={t => setTypes(m => ({ ...m, [columnId(c)]: t }))} />
                     {type === c.detected && c.mismatches > 0 && (
                       <div className="font-normal text-destructive">{c.mismatches === 1 ? "1 cell does not fit" : `${count(c.mismatches)} cells do not fit`}</div>
                     )}
@@ -283,7 +287,7 @@ function PreviewForm({
               <tr key={r} className="border-b last:border-b-0">
                 {preview.columns.map(c => {
                   const cell = row[c.index];
-                  const bad = typeOf(c.index, c.detected) === c.detected && !fits(cell, c.detected);
+                  const bad = typeOf(c) === c.detected && !fits(cell, c.detected);
                   return (
                     <td key={c.index} className="max-w-60 truncate px-2 py-1">
                       <span data-mismatch={bad ? "true" : undefined} className={cn(bad && "text-destructive")}>

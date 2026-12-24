@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
@@ -70,7 +70,7 @@ const RESULT: ImportResult = { tab: TAB, rows: 2, cols: 3, cells: 6, warnings: [
 let onImported: ReturnType<typeof vi.fn<(tab: SheetTab) => void>>;
 
 function Host() {
-  const flow = useImport("acme", "wb1");
+  const flow = useImport("acme", "wb1", { maxMb: 1, onImported });
   return (
     <>
       <input
@@ -81,7 +81,7 @@ function Host() {
           if (file) flow.upload(file);
         }}
       />
-      <ImportPreviewDialog flow={flow} tabs={[{ key: "t1", name: "Orders" }]} onImported={onImported} />
+      <ImportPreviewDialog flow={flow} tabs={[{ key: "t1", name: "Orders" }]} />
     </>
   );
 }
@@ -275,5 +275,109 @@ describe("import preview (S4 F4)", () => {
     await screen.findByRole("listbox");
     await u.keyboard("{ArrowDown}{Enter}");
     await waitFor(() => expect(doanhThu).toHaveTextContent("Text"));
+  });
+});
+
+describe("import preview: QA findings (S4 F4)", () => {
+  it("Escape while Import is committing closes the dialog but still hands over the tab the server created", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    api.sheetsCommitImport.mockImplementation(() => new Promise(resolve => (answer = resolve)));
+    const { u } = await openPreview();
+    await u.click(screen.getByRole("button", { name: "Import" }));
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    answer(reply(RESULT));
+    await waitFor(() => expect(onImported).toHaveBeenCalledWith(TAB));
+    expect(onImported).toHaveBeenCalledTimes(1);
+    // The upload is being stored: deleting it now would race the commit.
+    expect(api.sheetsDeleteImport).not.toHaveBeenCalled();
+  });
+
+  it("a second upload while a preview is open deletes the first upload", async () => {
+    await openPreview();
+    api.sheetsUploadImport.mockResolvedValue(reply({ ...CSV, id: "imp2" }, 201));
+    // No click: a pointer outside the dialog would close it (and Cancel deletes on its own). The file arrives as a drop would.
+    fireEvent.change(screen.getByLabelText("Pick a file"), { target: { files: [file("khác.csv")] } });
+    await screen.findByRole("dialog", { name: "Import khác.csv" });
+    expect(api.sheetsDeleteImport).toHaveBeenCalledTimes(1);
+    expect(api.sheetsDeleteImport).toHaveBeenCalledWith("acme", "wb1", "imp1");
+  });
+
+  it("Cancel while uploading: the late reply opens nothing and its upload is deleted", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    api.sheetsUploadImport.mockImplementation(() => new Promise(resolve => (answer = resolve)));
+    const u = userEvent.setup();
+    render(<Host />);
+    await u.upload(screen.getByLabelText("Pick a file"), file());
+    await screen.findByRole("status");
+    await u.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    answer(reply(CSV, 201));
+    await waitFor(() => expect(api.sheetsDeleteImport).toHaveBeenCalledWith("acme", "wb1", "imp1"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Preview" })).toBeNull();
+  });
+
+  it("changing the delimiter keeps the edited tab name and the edited types of columns that still match", async () => {
+    api.sheetsGetImport.mockResolvedValue(
+      reply({ ...CSV, delimiter: ";", columns: [CSV.columns[0], CSV.columns[1], { index: 2, name: "Vùng", detected: "text", samples: [], mismatches: 0 }] }),
+    );
+    api.sheetsCommitImport.mockResolvedValue(reply(RESULT));
+    const { u } = await openPreview();
+    const name = screen.getByRole("textbox", { name: "Tab name" });
+    await u.clear(name);
+    await u.type(name, "Khách VIP");
+    await pick(u, "Type of column Doanh thu", "Text");
+    await pick(u, "Type of column Ngày", "Text");
+    await pick(u, "Delimiter", "Semicolon ;");
+    await screen.findByRole("combobox", { name: "Type of column Vùng" });
+    expect(screen.getByRole("textbox", { name: "Tab name" })).toHaveValue("Khách VIP");
+    expect(screen.getByRole("combobox", { name: "Type of column Doanh thu" })).toHaveTextContent("Text");
+    await u.click(screen.getByRole("button", { name: "Import" }));
+    expect(api.sheetsCommitImport).toHaveBeenCalledWith(
+      "acme",
+      "wb1",
+      "imp1",
+      expect.objectContaining({
+        tab_name: "Khách VIP",
+        columns: [
+          { index: 0, type: "text", name: "Mã KH" },
+          { index: 1, type: "text", name: "Doanh thu" },
+          // Column 2 is another column now: its edit does not carry over.
+          { index: 2, type: "text", name: "Vùng" },
+        ],
+      }),
+    );
+  });
+
+  it("an edited type stays off a column that changed name under the same index", async () => {
+    api.sheetsGetImport.mockResolvedValue(reply({ ...CSV, delimiter: ";", columns: [CSV.columns[0], { ...CSV.columns[1], name: "Tiền" }, CSV.columns[2]] }));
+    const { u } = await openPreview();
+    await pick(u, "Type of column Doanh thu", "Text");
+    await pick(u, "Delimiter", "Semicolon ;");
+    expect(await screen.findByRole("combobox", { name: "Type of column Tiền" })).toHaveTextContent("Number");
+  });
+
+  it.each([
+    ["sales.xls", 10, "Save the file as .xlsx or .csv and try again."],
+    ["notes.txt", 10, "Save the file as .xlsx or .csv and try again."],
+    ["big.csv", 2.5 * 1024 * 1024, "This file is 3 MB; the limit is 1 MB."],
+  ])("%s is refused before upload with the server's sentence", async (name, bytes, sentence) => {
+    const u = userEvent.setup({ applyAccept: false });
+    render(<Host />);
+    await u.upload(screen.getByLabelText("Pick a file"), new File([new Uint8Array(bytes)], name));
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+    expect(api.sheetsUploadImport).not.toHaveBeenCalled();
+  });
+
+  it("a file of exactly the limit, and a .TSV, go up", async () => {
+    api.sheetsUploadImport.mockResolvedValue(reply(CSV, 201));
+    const u = userEvent.setup();
+    render(<Host />);
+    await u.upload(screen.getByLabelText("Pick a file"), new File([new Uint8Array(1024 * 1024)], "exact.csv"));
+    await screen.findByRole("region", { name: "Preview" });
+    await u.click(screen.getByRole("button", { name: "Cancel" }));
+    await u.upload(screen.getByLabelText("Pick a file"), new File(["a\tb"], "TAB.TSV"));
+    await waitFor(() => expect(api.sheetsUploadImport).toHaveBeenCalledTimes(2));
   });
 });

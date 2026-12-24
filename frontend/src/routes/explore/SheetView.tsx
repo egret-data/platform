@@ -4,7 +4,7 @@ import { ArrowLeft, Sheet } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
-import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
+import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
 import type { CellRange, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -40,7 +40,7 @@ import { TabStrip } from "@/components/sheets/TabStrip";
 import { ExportToast } from "@/components/sheets/export/ExportToast";
 import { useExportJobs } from "@/components/sheets/export/useExportJob";
 import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDialog";
-import { useImport } from "@/components/sheets/import/useImport";
+import { IMPORT_ACCEPT, useImport } from "@/components/sheets/import/useImport";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
@@ -112,6 +112,11 @@ function cellSelection(col: number, row: number): GridSelection {
 }
 
 /** By name: an `AbortError` DOMException need not be an `Error` of this realm (jsdom's is not). */
+/** Whether a drag carries files from the desktop (not text or a tab being moved). */
+function draggingFiles(data: Pick<DataTransfer, "types"> | null): boolean {
+  return data !== null && Array.from(data.types ?? []).includes("Files");
+}
+
 function isAbort(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
@@ -754,17 +759,16 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     exportJobs.start({ tab: key, format, scope, selection: scope === "selection" ? exportSelection : null, session: onData ? source.session() : null });
   };
   // Import (S4 F4): File > Import file… or a file dropped on the grid area → preview → a new sheet tab, one undo step.
-  const importer = useImport(ws, id);
-  const importInput = useRef<HTMLInputElement>(null);
-  const canImport = writable && importer.state.phase === "idle" && tabsNow.length < maxTabs;
   // The imported tab until a save holds it: a version conflict on that save reloads the workbook and appends it once more.
-  const pendingImport = useRef<{ tab: SheetTab; retried: boolean } | null>(null);
+  // `key` is the key it got in this workbook, so a second import of the same file (same content) is told apart.
+  const pendingImport = useRef<{ tab: SheetTab; key: string; retried: boolean } | null>(null);
   const appendImported = useCallback(
     (tab: SheetTab) =>
       edit(
         c => {
           const tabs = c.doc.tabs ?? [];
           const key = tabs.some(t => t.key === tab.key) ? newTabKey(c.doc) : tab.key;
+          if (pendingImport.current?.tab === tab) pendingImport.current.key = key;
           return { ...c, doc: addTab(c.doc, { ...tab, key, name: uniqueTabName(tab.name, tabs) }) };
         },
         { now: true },
@@ -772,13 +776,17 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     [edit],
   );
   const onImported = (tab: SheetTab) => {
-    pendingImport.current = { tab, retried: false };
+    pendingImport.current = { tab, key: tab.key, retried: false };
     appendImported(tab);
   };
+  const importMaxMb = useSheetsImportMaxMb(ws);
+  const importer = useImport(ws, id, { maxMb: importMaxMb, onImported });
+  const importInput = useRef<HTMLInputElement>(null);
+  const canImport = writable && importer.state.phase === "idle" && tabsNow.length < maxTabs;
   useEffect(() => {
     const pending = pendingImport.current;
     if (pending === null) return;
-    if (status === "saved" && (saved.doc.tabs ?? []).some(t => t.kind === "sheet" && t.content === pending.tab.content)) pendingImport.current = null;
+    if (status === "saved" && (saved.doc.tabs ?? []).some(t => t.key === pending.key && t.kind === "sheet" && t.content === pending.tab.content)) pendingImport.current = null;
     else if (status === "conflict") {
       if (pending.retried) {
         pendingImport.current = null;
@@ -788,6 +796,21 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       void editor.reload().then(() => appendImported(pending.tab));
     }
   }, [status, saved, editor, appendImported]);
+  // A file dropped anywhere else on the screen (the import dialog, the toolbar) is held from the browser too, which would
+  // otherwise open it and leave the workbook; only the grid area takes a drop (above).
+  useEffect(() => {
+    const hold = (event: DragEvent) => {
+      if (event.defaultPrevented || !draggingFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "none";
+    };
+    window.addEventListener("dragover", hold);
+    window.addEventListener("drop", hold);
+    return () => {
+      window.removeEventListener("dragover", hold);
+      window.removeEventListener("drop", hold);
+    };
+  }, []);
   const pickImportFile = (files: FileList | null | undefined) => {
     const file = files?.[0];
     if (file !== undefined && canImport) importer.upload(file);
@@ -927,10 +950,13 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area"
         onKeyDownCapture={onGridAreaKeyDown}
         onDragOver={event => {
-          if (canImport && event.dataTransfer.types.includes("Files")) event.preventDefault();
+          if (!draggingFiles(event.dataTransfer)) return;
+          // Always held from the browser, which would otherwise open the file and leave the workbook.
+          event.preventDefault();
+          event.dataTransfer.dropEffect = canImport ? "copy" : "none";
         }}
         onDrop={event => {
-          if (!canImport || event.dataTransfer.files.length === 0) return;
+          if (!draggingFiles(event.dataTransfer)) return;
           event.preventDefault();
           pickImportFile(event.dataTransfer.files);
         }}
@@ -1176,7 +1202,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       <input
         ref={importInput}
         type="file"
-        accept=".xlsx,.csv,.tsv,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        accept={IMPORT_ACCEPT}
         aria-label="Import file"
         tabIndex={-1}
         className="hidden"
@@ -1185,7 +1211,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           event.target.value = "";
         }}
       />
-      <ImportPreviewDialog flow={importer} tabs={tabsNow} onImported={onImported} />
+      <ImportPreviewDialog flow={importer} tabs={tabsNow} />
     </PageContainer>
   );
 }
