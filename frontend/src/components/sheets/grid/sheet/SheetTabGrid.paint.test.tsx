@@ -6,14 +6,15 @@ import type { SheetOps } from "./useSheetOps";
 import type { SheetSnapshot } from "./types";
 
 type DrawCell = (args: unknown, draw: () => void) => void;
-const captured: { drawCell?: DrawCell } = {};
+const captured: { drawCell?: DrawCell; getCellContent?: (cell: readonly [number, number]) => { displayData: string } } = {};
 
 vi.mock("@glide-grid", async importOriginal => {
   const real = await importOriginal<typeof import("@glide-grid")>();
   return {
     ...real,
-    DataEditor: (props: { drawCell?: DrawCell }) => {
+    DataEditor: (props: { drawCell?: DrawCell; getCellContent?: (cell: readonly [number, number]) => { displayData: string } }) => {
       captured.drawCell = props.drawCell;
+      captured.getCellContent = props.getCellContent;
       return null;
     },
   };
@@ -41,6 +42,7 @@ const snapshot: SheetSnapshot = {
 
 beforeEach(() => {
   captured.drawCell = undefined;
+  captured.getCellContent = undefined;
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -74,5 +76,42 @@ describe("SheetTabGrid: drawCell", () => {
     const plain = paint(0, 1);
     expect(plain.draw).toHaveBeenCalledTimes(1);
     expect(plain.ctx.stroke).not.toHaveBeenCalled();
+  });
+});
+
+describe("SheetTabGrid: merged cells are drawn once, by the overlay", () => {
+  const merged: SheetSnapshot = {
+    ...snapshot,
+    merges: [{ r0: 0, c0: 0, r1: 1, c1: 1 }],
+    cells: [
+      { r: 0, c: 0, i: "banner", v: { t: "s", v: "banner" }, f: null, s: 1 },
+      { r: 0, c: 1, i: "hidden", v: { t: "s", v: "hidden" }, f: null, s: 1 },
+      { r: 1, c: 1, i: "hidden too", v: { t: "s", v: "hidden too" }, f: null, s: 1 },
+      { r: 3, c: 3, i: "outside", v: { t: "s", v: "outside" }, f: null, s: 1 },
+    ],
+  };
+  const mount = () => {
+    const source = new SheetCellSource(merged, { tab: "Sheet 1" });
+    render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={{ problem: null, unsavedCopy: null, pending: 0, canUndo: false, canRedo: false } as unknown as SheetOps} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} />);
+  };
+
+  it("gives a covered cell, and the anchor, no text of their own for the grid to paint", () => {
+    mount();
+    expect(captured.getCellContent!([1, 0]).displayData).toBe("");
+    expect(captured.getCellContent!([1, 1]).displayData).toBe("");
+    expect(captured.getCellContent!([0, 0]).displayData).toBe("");
+    expect(captured.getCellContent!([3, 3]).displayData).toBe("outside");
+  });
+
+  it("does not draw a covered cell or the anchor, nor underline them, but draws a cell outside", () => {
+    mount();
+    for (const [row, col] of [[0, 0], [0, 1], [1, 1]] as const) {
+      const hidden = paint(row, col);
+      expect(hidden.draw).not.toHaveBeenCalled();
+      expect(hidden.ctx.stroke).not.toHaveBeenCalled();
+    }
+    const outside = paint(3, 3);
+    expect(outside.draw).toHaveBeenCalledTimes(1);
+    expect(outside.ctx.stroke).toHaveBeenCalledTimes(1);
   });
 });

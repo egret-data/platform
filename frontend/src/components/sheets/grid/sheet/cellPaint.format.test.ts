@@ -147,3 +147,73 @@ describe("text plan", () => {
     expect(at("middle")).toBeLessThan(at("bottom"));
   });
 });
+
+describe("merged areas", () => {
+  it("a merge of a million rows measures a bounded number of rows per frame", () => {
+    let calls = 0;
+    const merge = { r0: 0, c0: 0, r1: 999_999, c1: 2 };
+    const g: PaintGrid = {
+      ...grid({ "0:0": { text: "banner" } }, [merge]),
+      rows: 1_000_000,
+      height: () => {
+        calls++;
+        return 21;
+      },
+      width: () => {
+        calls++;
+        return 80;
+      },
+    };
+    const { ctx, log } = recorder();
+    // The window shows rows 500000..500009 of columns 0..2.
+    const cells = [];
+    for (let r = 500_000; r < 500_010; r++) for (let c = 0; c < 3; c++) cells.push({ row: r, col: c, rect: { x: c * 80, y: (r - 500_000) * 21, width: 80, height: 21 } });
+    paintOverlay(ctx, g, cells, measure);
+    expect(calls).toBeLessThan(5_000);
+    // It still paints the area over the window.
+    expect(log.some(l => l.startsWith("fill:"))).toBe(true);
+  });
+
+  it("a merge scrolled far below its anchor does not walk the rows above the window one by one", () => {
+    let calls = 0;
+    const merge = { r0: 0, c0: 0, r1: 200_000, c1: 0 };
+    const g: PaintGrid = { ...grid({}, [merge]), rows: 300_000, height: () => (calls++, 21) };
+    const { ctx } = recorder();
+    paintOverlay(ctx, g, [{ row: 150_000, col: 0, rect: { x: 0, y: 0, width: 80, height: 21 } }], measure);
+    expect(calls).toBeLessThan(5_000);
+  });
+
+  it("paints a small merge exactly as before: the area is the sum of its rows and columns", () => {
+    const merge = { r0: 1, c0: 1, r1: 2, c1: 3 };
+    const g = grid({ "1:1": { text: "hi" } }, [merge]);
+    const { ctx, log } = recorder();
+    paintOverlay(ctx, g, [rectOf(1, 1), rectOf(1, 2), rectOf(1, 3), rectOf(2, 1), rectOf(2, 2), rectOf(2, 3)], measure);
+    // 3 columns of 80 and 2 rows of 21, one pixel in from the top and left.
+    expect(log).toContain("fill:#ffffff:81,22,239,41");
+  });
+
+  it("does not paint the text of a cell a merge covers", () => {
+    const merge = { r0: 0, c0: 0, r1: 1, c1: 1 };
+    const g = grid({ "0:0": { text: "kept" }, "0:1": { text: "ghost1" }, "1:0": { text: "ghost2" }, "1:1": { text: "ghost3" } }, [merge]);
+    const { ctx, log } = recorder();
+    paintOverlay(ctx, g, [rectOf(0, 0), rectOf(0, 1), rectOf(1, 0), rectOf(1, 1)], measure);
+    expect(log.filter(l => l.startsWith("text:")).map(l => l.split("@")[0])).toEqual(["text:kept"]);
+    expect(log.join("\n")).not.toContain("ghost");
+  });
+
+  it("strikes nothing through a covered cell: only the merge's own text can carry a strike", () => {
+    const merge = { r0: 0, c0: 0, r1: 1, c1: 1 };
+    const g = grid({ "0:0": { text: "kept" }, "0:1": { text: "ghost", style: { strike: true } }, "1:1": { text: "ghost", style: { strike: true } } }, [merge]);
+    const { ctx, log } = recorder();
+    paintOverlay(ctx, g, [rectOf(0, 0), rectOf(0, 1), rectOf(1, 0), rectOf(1, 1)], measure);
+    expect(strokes(log)).toEqual([]);
+  });
+
+  it("paints no text for covered cells even when the anchor is scrolled out of the window", () => {
+    const merge = { r0: 0, c0: 0, r1: 5, c1: 1 };
+    const g = grid({ "0:0": { text: "kept" }, "3:1": { text: "ghost" } }, [merge]);
+    const { ctx, log } = recorder();
+    paintOverlay(ctx, g, [rectOf(3, 0), rectOf(3, 1)], measure);
+    expect(log.join("\n")).not.toContain("ghost");
+  });
+});

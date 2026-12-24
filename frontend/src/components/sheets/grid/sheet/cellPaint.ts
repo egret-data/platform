@@ -301,6 +301,16 @@ const sum = (from: number, to: number, size: (i: number) => number) => {
   return total;
 };
 
+/** Most pixels of a merged area measured on one side of the window: far beyond any screen, and the paint is clipped to it. */
+const NEAR_PX = 16_384;
+
+/** `sum`, stopped once it passes `NEAR_PX` (the rest lies outside any window the area is painted in). */
+function sumNear(from: number, to: number, size: (i: number) => number): number {
+  let total = 0;
+  for (let i = from; i <= to && total < NEAR_PX; i++) total += size(i);
+  return total;
+}
+
 function paintEdges(ctx: PaintCtx, grid: PaintGrid, { row, col, rect }: Painted): void {
   const merge = grid.mergeAt(row, col);
   const inside = (r: number, c: number) => merge !== undefined && r >= merge.r0 && r <= merge.r1 && c >= merge.c0 && c <= merge.c1;
@@ -367,11 +377,15 @@ export function paintOverlay(ctx: PaintCtx, grid: PaintGrid, cells: readonly Pai
 
 function paintMerge(ctx: PaintCtx, grid: PaintGrid, merge: CellRange, first: Painted, clip: Rect, measure: Measure, opts: OverlayOptions): void {
   const style = grid.style(merge.r0, merge.c0);
+  // A merge can span a million rows: only the part near the window is measured (the paint is clipped to it anyway), so a
+  // frame costs a bounded number of `size()` calls however large the merge or far the scroll.
+  const left = sumNear(merge.c0, first.col - 1, grid.width);
+  const top = sumNear(merge.r0, first.row - 1, grid.height);
   const area: Rect = {
-    x: first.rect.x - sum(merge.c0, first.col - 1, grid.width),
-    y: first.rect.y - sum(merge.r0, first.row - 1, grid.height),
-    width: sum(merge.c0, merge.c1, grid.width),
-    height: sum(merge.r0, merge.r1, grid.height),
+    x: first.rect.x - left,
+    y: first.rect.y - top,
+    width: left + sumNear(first.col, merge.c1, grid.width),
+    height: top + sumNear(first.row, merge.r1, grid.height),
   };
   ctx.save();
   ctx.beginPath();
