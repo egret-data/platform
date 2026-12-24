@@ -5,7 +5,6 @@ import { FUNCTIONS } from "../../formula/fixtures";
 import { SheetCellSource } from "./SheetCellSource";
 import { ApiError } from "@/api/client";
 import { SheetTabGrid } from "./SheetTabGrid";
-import type { SheetGridApi } from "../../shell/gridApi";
 import type { CellOp, CellRange, SheetSnapshot } from "./types";
 import type { SheetOps } from "./useSheetOps";
 import { LeaseController } from "../../collab/leaseController";
@@ -40,7 +39,6 @@ function fakeOps(): SheetOps & { submit: ReturnType<typeof vi.fn> } {
 }
 
 let restore: (() => void) | undefined;
-let gridApi: SheetGridApi | null = null;
 beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -73,7 +71,7 @@ afterEach(async () => {
 async function mount(gate?: LeaseController, snap: SheetSnapshot = snapshot, opsOver: Partial<SheetOps> = {}, readCells?: ConstructorParameters<typeof SheetCellSource>[1]["readCells"], onRange?: (r: CellRange | null) => void) {
   const source = new SheetCellSource(snap, { tab: "Sheet 1", readCells });
   const ops = { ...fakeOps(), ...opsOver } as ReturnType<typeof fakeOps>;
-  const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite gate={gate} functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onRange={onRange} onApi={api => (gridApi = api)} />);
+  const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite gate={gate} functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onRange={onRange} />);
   const canvas = await vi.waitFor(() => {
     const el = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
     expect(el).not.toBeNull();

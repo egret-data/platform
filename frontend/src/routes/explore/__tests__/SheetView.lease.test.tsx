@@ -18,7 +18,7 @@ vi.mock("@/hooks/useWorkspaceFeatures", () => ({
 }));
 
 let server: FakeSheetsServer;
-let liveInstalled: Live | null = null;
+let liveInstalled: unknown = null;
 
 /** The signed-in user the screen sees; the fake workbook is created by "u1". */
 function renderScreen(userId = "u1") {
@@ -90,7 +90,7 @@ function install(mode: Mode): Lease {
     }
     return base(input, init);
   });
-  liveInstalled = {} as Live;
+  liveInstalled = true;
   return lease;
 }
 
