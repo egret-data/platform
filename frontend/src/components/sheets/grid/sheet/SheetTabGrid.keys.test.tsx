@@ -351,6 +351,29 @@ describe("SheetTabGrid: merged cells", () => {
   });
 });
 
+describe("SheetTabGrid: a viewer's handle changes nothing", () => {
+  it("format, clear, borders, merge, unmerge and paint format are no-ops when the grid is not writable", async () => {
+    const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+    const ops = fakeOps();
+    let api: SheetGridApi | null = null;
+    render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite={false} functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onApi={a => (api = a)} />);
+    await vi.waitFor(() => expect(api).not.toBeNull());
+    const handle = api as unknown as SheetGridApi;
+    expect(handle.canWrite).toBe(false);
+    act(() => {
+      handle.format({ b: true, fill: "#ff0000" });
+      handle.clear("all");
+      handle.borders("outer", { style: "thin", color: "#000000" });
+      handle.borders("none");
+      handle.merge("all");
+      handle.unmerge();
+      handle.armPaint(true);
+    });
+    expect(ops.submit).not.toHaveBeenCalled();
+    expect((api as unknown as SheetGridApi).paint).toBe("off");
+  });
+});
+
 describe("SheetTabGrid: formatting through the handle", () => {
   const side = { style: "thin", color: "#000000" } as const;
   const sent = (ops: ReturnType<typeof fakeOps>) => ops.submit.mock.calls.map(call => call[0] as CellOp[]);

@@ -94,6 +94,18 @@ describe("Toolbar", () => {
     }
   });
 
+  it("a viewer clicking Text colour, Fill colour or Borders opens no palette and changes nothing", async () => {
+    const { ctx, u } = setup({ writable: false });
+    for (const name of ["Text colour", "Fill colour"]) {
+      await u.click(within(bar()).getByRole("button", { name }));
+      expect(screen.queryAllByRole("gridcell")).toHaveLength(0);
+    }
+    await u.click(within(bar()).getByRole("button", { name: "Borders" }));
+    expect(screen.queryByRole("button", { name: "Outer borders" })).not.toBeInTheDocument();
+    expect(ctx.sheetGrid!.format).not.toHaveBeenCalled();
+    expect(ctx.sheetGrid!.borders).not.toHaveBeenCalled();
+  });
+
   it("Font size lists the sizes and sends the chosen one", async () => {
     const { ctx, u } = setup();
     await u.click(within(bar()).getByRole("button", { name: "Font size" }));

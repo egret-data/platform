@@ -329,10 +329,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       style: JSON.parse(styleKey) as SheetGridApi["style"],
       canWrite,
       format: patch => {
+        if (!canWrite) return;
         sendNow.current([{ op: "format", range: rangeNow.current, style: patch }]);
         gridRef.current?.focus();
       },
       clear: what => {
+        if (!canWrite) return;
         sendNow.current([{ op: "clear", range: rangeNow.current, what }]);
         gridRef.current?.focus();
       },
@@ -342,20 +344,25 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       },
       focus: () => gridRef.current?.focus(),
       borders: (preset, side) => {
+        if (!canWrite) return;
         sendNow.current([{ op: "borders", range: rangeNow.current, preset, ...(side === undefined ? {} : { side }) }]);
         gridRef.current?.focus();
       },
       merge: mode => {
+        if (!canWrite) return;
         sendNow.current([{ op: "merge", range: rangeNow.current, mode }]);
         gridRef.current?.focus();
       },
       unmerge: () => {
+        if (!canWrite) return;
         sendNow.current([{ op: "unmerge", range: rangeNow.current }]);
         gridRef.current?.focus();
       },
       selection: { single: selectionIsSingle, merged: selectionHasMerge, hiddenValues: mode => mergeDropsValue(rangeNow.current, mode, (r, c) => source.input(r, c), r => source.peek(r, 0) !== undefined) },
       paint: painter === null ? "off" : painter.sticky ? "sticky" : "once",
-      armPaint: sticky => setPainter({ src: rangeNow.current, sticky }),
+      armPaint: sticky => {
+        if (canWrite) setPainter({ src: rangeNow.current, sticky });
+      },
       disarmPaint: () => setPainter(null),
     }),
     [styleKey, canWrite, selectionIsSingle, selectionHasMerge, painter, source],
