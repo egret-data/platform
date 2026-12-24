@@ -106,12 +106,11 @@ describe("MenuBar", () => {
     expect(entry).toHaveAccessibleDescription("Only the owner can move this workbook to trash");
   });
 
-  it("Import stays disabled with its reason until it is wired", async () => {
-    const { u } = setup();
+  it("File > Import file… opens the file picker", async () => {
+    const { ctx, u } = setup({ canImport: true });
     await u.click(within(bar()).getByRole("menuitem", { name: "File" }));
-    const entry = await screen.findByRole("menuitem", { name: "Import file…" });
-    expect(entry).toHaveAttribute("aria-disabled", "true");
-    expect(entry).toHaveAccessibleDescription("Arrives with import and export (S4)");
+    await u.click(await screen.findByRole("menuitem", { name: "Import file…" }));
+    expect(ctx.importFile).toHaveBeenCalledTimes(1);
   });
 
   it("the export items are not in the File menu without sheet:export", async () => {

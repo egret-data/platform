@@ -39,6 +39,8 @@ import { ContentReadError, latestContent } from "@/components/sheets/doc/duplica
 import { TabStrip } from "@/components/sheets/TabStrip";
 import { ExportToast } from "@/components/sheets/export/ExportToast";
 import { useExportJobs } from "@/components/sheets/export/useExportJob";
+import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDialog";
+import { useImport } from "@/components/sheets/import/useImport";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
@@ -751,6 +753,45 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     const onData = key === activeKey && tab !== undefined && !sheetTab && !vizTab;
     exportJobs.start({ tab: key, format, scope, selection: scope === "selection" ? exportSelection : null, session: onData ? source.session() : null });
   };
+  // Import (S4 F4): File > Import file… or a file dropped on the grid area → preview → a new sheet tab, one undo step.
+  const importer = useImport(ws, id);
+  const importInput = useRef<HTMLInputElement>(null);
+  const canImport = writable && importer.state.phase === "idle" && tabsNow.length < maxTabs;
+  // The imported tab until a save holds it: a version conflict on that save reloads the workbook and appends it once more.
+  const pendingImport = useRef<{ tab: SheetTab; retried: boolean } | null>(null);
+  const appendImported = useCallback(
+    (tab: SheetTab) =>
+      edit(
+        c => {
+          const tabs = c.doc.tabs ?? [];
+          const key = tabs.some(t => t.key === tab.key) ? newTabKey(c.doc) : tab.key;
+          return { ...c, doc: addTab(c.doc, { ...tab, key, name: uniqueTabName(tab.name, tabs) }) };
+        },
+        { now: true },
+      ),
+    [edit],
+  );
+  const onImported = (tab: SheetTab) => {
+    pendingImport.current = { tab, retried: false };
+    appendImported(tab);
+  };
+  useEffect(() => {
+    const pending = pendingImport.current;
+    if (pending === null) return;
+    if (status === "saved" && (saved.doc.tabs ?? []).some(t => t.kind === "sheet" && t.content === pending.tab.content)) pendingImport.current = null;
+    else if (status === "conflict") {
+      if (pending.retried) {
+        pendingImport.current = null;
+        return;
+      }
+      pending.retried = true;
+      void editor.reload().then(() => appendImported(pending.tab));
+    }
+  }, [status, saved, editor, appendImported]);
+  const pickImportFile = (files: FileList | null | undefined) => {
+    const file = files?.[0];
+    if (file !== undefined && canImport) importer.upload(file);
+  };
   const shell: ShellContext = {
     writable,
     canCreate: canWrite,
@@ -793,8 +834,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     canExport,
     exportSelection,
     exportAs: (format, scope) => startExport(activeKey, format, scope),
-    canImport: false,
-    importFile: () => undefined,
+    canImport,
+    importFile: () => importInput.current?.click(),
   };
   // Bound shortcuts (Ctrl+B …) run from anywhere on the screen, never while a field or the cell editor has the key.
   const shellRef = useRef(shell);
@@ -883,7 +924,17 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           {tabNotice}
         </p>
       )}
-      <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area" onKeyDownCapture={onGridAreaKeyDown}>
+      <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area"
+        onKeyDownCapture={onGridAreaKeyDown}
+        onDragOver={event => {
+          if (canImport && event.dataTransfer.types.includes("Files")) event.preventDefault();
+        }}
+        onDrop={event => {
+          if (!canImport || event.dataTransfer.files.length === 0) return;
+          event.preventDefault();
+          pickImportFile(event.dataTransfer.files);
+        }}
+      >
         <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
           {vizTab && tab.kind === "chart" ? (
             <ChartPane
@@ -1122,6 +1173,19 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       {sidePanel.panel !== null && <div aria-hidden data-name="sheet-room" className="hidden h-[45vh] shrink-0 max-[769px]:block" />}
       <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
       <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
+      <input
+        ref={importInput}
+        type="file"
+        accept=".xlsx,.csv,.tsv,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        aria-label="Import file"
+        tabIndex={-1}
+        className="hidden"
+        onChange={event => {
+          pickImportFile(event.target.files);
+          event.target.value = "";
+        }}
+      />
+      <ImportPreviewDialog flow={importer} tabs={tabsNow} onImported={onImported} />
     </PageContainer>
   );
 }

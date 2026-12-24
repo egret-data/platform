@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { availability, isHidden, stepDecimals, buildActions, MENU_ORDER, READ_ONLY_WHY, S4_WHY, SELECTION_WHY } from "../menuModel";
+import { availability, isHidden, stepDecimals, buildActions, MENU_ORDER, IMPORT_BUSY_WHY, READ_ONLY_WHY, SELECTION_WHY } from "../menuModel";
 import { makeCtx, makeGrid } from "./ctx";
 
 const actions = buildActions();
@@ -53,9 +53,17 @@ describe("menuModel", () => {
     );
   });
 
-  it("import stays off until it is wired, and says why", () => {
-    expect(availability(byId("file.import"), makeCtx())).toBe(S4_WHY);
-    expect(S4_WHY).toBe("Arrives with import and export (S4)");
+  it("Import file… opens the file picker for a writer, says why while an import is open, and is read-only for a viewer", () => {
+    const ctx = makeCtx({ canImport: true });
+    expect(availability(byId("file.import"), ctx)).toBeNull();
+    byId("file.import").run(ctx);
+    expect(ctx.importFile).toHaveBeenCalledTimes(1);
+    expect(availability(byId("file.import"), makeCtx({ canImport: false }))).toBe(IMPORT_BUSY_WHY);
+    expect(IMPORT_BUSY_WHY).toBe("Finish the import that is open first");
+    expect(availability(byId("file.import"), makeCtx({ canImport: false, tabLimitWhy: "This workbook already has the most tabs allowed (20)." }))).toBe(
+      "This workbook already has the most tabs allowed (20).",
+    );
+    expect(availability(byId("file.import"), makeCtx({ writable: false, canImport: false }))).toBe(READ_ONLY_WHY);
   });
 
   const EXPORTS = ["file.export-xlsx", "file.export-csv", "file.export-sel-xlsx", "file.export-sel-csv"];

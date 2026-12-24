@@ -28,7 +28,8 @@ export type MenuName = "File" | "Edit" | "View" | "Insert" | "Format" | "Data" |
 export const MENU_ORDER: readonly MenuName[] = ["File", "Edit", "View", "Insert", "Format", "Data", "Help"];
 
 export const READ_ONLY_WHY = "You can view this workbook but not edit it";
-export const S4_WHY = "Arrives with import and export (S4)";
+/** Why File > Import file… is off for a writer: one import dialog at a time. */
+export const IMPORT_BUSY_WHY = "Finish the import that is open first";
 export const SELECTION_WHY = "Select cells on a data or sheet tab to export them";
 const NEEDS_SHEET_WHY = "Select a cell on a sheet tab to format it";
 const NEEDS_DATA_WHY = "Open a data tab to use this";
@@ -77,8 +78,9 @@ export interface ShellContext {
   exportSelection: CellRange | null;
   /** Starts an export of the active tab, or of `exportSelection` with scope `selection` (S4 F3). */
   exportAs: (format: ExportFormat, scope: ExportScope) => void;
-  /** File > Import is wired (S4 F4). */
+  /** File > Import file… may start (S4 F4): a writer with no import dialog open. */
   canImport: boolean;
+  /** Opens the file picker; the picked file goes to the import preview. */
   importFile: () => void;
 }
 
@@ -212,7 +214,7 @@ export function buildActions(): ShellAction[] {
     { id: "file.new", menu: "File", label: "New workbook", enabled: ctx => ctx.canCreate, why: () => "You cannot create workbooks in this workspace", run: ctx => ctx.newWorkbook() },
     { id: "file.open", menu: "File", label: "Open…", enabled: always, run: ctx => ctx.openList() },
     { id: "file.copy", menu: "File", label: "Make a copy", enabled: ctx => ctx.canCreate, why: () => "You cannot create workbooks in this workspace", run: ctx => ctx.makeCopy() },
-    { id: "file.import", menu: "File", label: "Import file…", write: true, enabled: ctx => ctx.canImport, why: () => S4_WHY, run: ctx => ctx.importFile(), separatorBefore: true },
+    { id: "file.import", menu: "File", label: "Import file…", write: true, enabled: ctx => ctx.canImport, why: ctx => ctx.tabLimitWhy ?? IMPORT_BUSY_WHY, run: ctx => ctx.importFile(), separatorBefore: true },
     exportAction("file.export-xlsx", "Export tab as Excel (.xlsx)", "xlsx", "tab"),
     exportAction("file.export-csv", "Export tab as CSV", "csv", "tab"),
     exportAction("file.export-sel-xlsx", "Export selection as Excel (.xlsx)", "xlsx", "selection"),

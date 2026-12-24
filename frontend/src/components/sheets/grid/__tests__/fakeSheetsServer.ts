@@ -25,6 +25,34 @@ export const WB_URL = `/api/v1/ws/${WS}/sheets/${WORKBOOK}`;
 export const BASE = `${WB_URL}/tabs/${TAB}`;
 
 /** A one-tab workbook document over a table source, as `newWorkbookBody` makes it. */
+/** The preview of an uploaded `khách.csv` (S4 F4): two columns, the second a number. */
+export const IMPORT_PREVIEW = {
+  id: "imp1",
+  format: "csv",
+  bytes: 40,
+  sheets: [],
+  sheet: null,
+  encoding: "UTF-8",
+  delimiter: ",",
+  header: true,
+  date_order: "dmy",
+  decimal_sep: ".",
+  columns: [
+    { index: 0, name: "Tên", detected: "text", samples: ["An"], mismatches: 0 },
+    { index: 1, name: "Số", detected: "number", samples: ["1"], mismatches: 0 },
+  ],
+  rows: [
+    [
+      { t: "s", v: "An" },
+      { t: "n", v: "1" },
+    ],
+  ],
+  total_rows: 2,
+  cells: 4,
+  warnings: [],
+  expires_at: "2026-12-24T01:00:00Z",
+};
+
 /** A just-queued export job (S4 F3); the fake answers every poll with it running. */
 function exportJob(id: string, format: "csv" | "xlsx") {
   return {
@@ -173,6 +201,10 @@ export class FakeSheetsServer {
   ];
   /** Answers the next PUT with this reply instead of saving (409, 403, 500). */
   putOverride: (() => Reply | null) | null = null;
+  /** Replaces the import upload reply (413, 415). */
+  importUploadReply: Reply | null = null;
+  /** Bodies of the import commits seen. */
+  importCommits: unknown[] = [];
   /** Replaces the GET workbook reply (503 feature off, 404). */
   getWorkbookOverride: Reply | null = null;
   /** The saved doc each session was opened over, by session token. */
@@ -401,6 +433,16 @@ export class FakeSheetsServer {
       const override = this.onEdge?.(this.edges.length, request) ?? null;
       if (override) return override;
       return { status: 200, body: { row: request.dir === "down" ? Math.max(0, (this.total ?? 1) - 1) : 0 } };
+    }
+    // S4 F4: one upload, its preview and the commit that hands back a sheet tab (the client then appends it with the PUT).
+    if (path === `${WB_URL}/imports` && method === "POST") return this.importUploadReply ?? { status: 201, body: IMPORT_PREVIEW };
+    const importMatch = path.match(/\/imports\/([^/?]+)(\/commit)?$/);
+    if (importMatch !== null && path.startsWith(`${WB_URL}/imports/`)) {
+      if (method === "POST" && importMatch[2] !== undefined) {
+        this.importCommits.push(body);
+        return { status: 200, body: { tab: { key: "t1", name: (body as { tab_name: string }).tab_name, kind: "sheet", content: "c-imported" }, rows: 2, cols: 2, cells: 4, warnings: [] } };
+      }
+      if (method === "DELETE") return { status: 204 };
     }
     if (method === "POST" && routeTab !== null && tabRoute![1] === "export") {
       const request = body as { format: "csv" | "xlsx" };

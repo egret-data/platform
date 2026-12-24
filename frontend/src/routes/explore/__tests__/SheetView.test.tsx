@@ -584,6 +584,87 @@ describe("workbook screen: export (S4 F3)", () => {
   });
 });
 
+describe("workbook screen: import (S4 F4)", () => {
+  const csv = () => new File(["Tên,Số\nAn,1\n"], "khách.csv", { type: "text/csv" });
+  const uploads = () => server.requests.filter(r => r.method === "POST" && r.path.endsWith("/imports"));
+  const imported = (doc: { tabs?: { kind?: string; content?: string | null }[] }) => (doc.tabs ?? []).filter(t => t.kind === "sheet" && t.content === "c-imported");
+
+  it("File → Import file…: preview, Import → the new sheet tab is added, selected and saved; one Undo removes it", async () => {
+    const click = vi.spyOn(HTMLInputElement.prototype, "click");
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await menuItem(u, "File", "Import file…");
+    expect(click).toHaveBeenCalled();
+    click.mockRestore();
+    await u.upload(screen.getByLabelText("Import file"), csv());
+    const dialog = await screen.findByRole("dialog", { name: "Import khách.csv" });
+    expect(within(dialog).getByRole("combobox", { name: "Type of column Số" })).toHaveTextContent("Number");
+    await u.click(within(dialog).getByRole("button", { name: "Import" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "khách" })).toHaveAttribute("aria-selected", "true"));
+    expect(server.importCommits).toEqual([expect.objectContaining({ tab_name: "khách", header: true })]);
+    await waitFor(() => expect(imported(lastPut().doc)).toHaveLength(1));
+    // The server's tab key was taken (t1 is Orders): the tab gets a free one.
+    expect(imported(lastPut().doc)[0]).toMatchObject({ name: "khách" });
+    expect((lastPut().doc.tabs ?? []).map(t => t.key)).toEqual(["t1", "t2"]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await u.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "khách" })).toBeNull());
+    await pastDebounce();
+    await waitFor(() => expect(imported(lastPut().doc)).toHaveLength(0));
+  });
+
+  it("a version conflict on the save after Import reloads the workbook and adds the tab once more", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await pastDebounce();
+    await u.upload(screen.getByLabelText("Import file"), csv());
+    const dialog = await screen.findByRole("dialog", { name: "Import khách.csv" });
+    let conflicts = 0;
+    server.putOverride = () => (conflicts++ === 0 ? { status: 409, body: { error: "The workbook changed", code: "version_conflict" } } : null);
+    await u.click(within(dialog).getByRole("button", { name: "Import" }));
+    await waitFor(() => expect(imported(server.workbook.doc)).toHaveLength(1));
+    expect(server.puts.filter(p => imported(p.doc).length === 1)).toHaveLength(2);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+    expect(screen.getByRole("tab", { name: "khách" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("a file dropped on the grid area opens the import preview", async () => {
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    const area = document.querySelector('[data-name="workbook-grid-area"]')!;
+    fireEvent.drop(area, { dataTransfer: { files: [csv()], types: ["Files"] } });
+    expect(await screen.findByRole("dialog", { name: "Import khách.csv" })).toBeInTheDocument();
+    expect(uploads()).toHaveLength(1);
+  });
+
+  it("a 415 on upload shows the server's sentence", async () => {
+    server.importUploadReply = { status: 415, body: { error: "Save the file as .xlsx or .csv and try again.", code: "import_format" } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.upload(screen.getByLabelText("Import file"), csv());
+    const dialog = await screen.findByRole("dialog", { name: "Import khách.csv" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Save the file as .xlsx or .csv and try again.");
+  });
+
+  it("a viewer cannot import: the menu item is read-only and a drop does nothing", async () => {
+    h.perms = new Set(["sheet:read"]);
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("menuitem", { name: "File" }));
+    expect(await screen.findByRole("menuitem", { name: "Import file…" })).toHaveAttribute("aria-disabled", "true");
+    await u.keyboard("{Escape}");
+    fireEvent.drop(document.querySelector('[data-name="workbook-grid-area"]')!, { dataTransfer: { files: [csv()], types: ["Files"] } });
+    await pastDebounce();
+    expect(uploads()).toHaveLength(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
 describe("workbook screen: version history", () => {
   it("lists versions, previews one without changing the workbook, and restores it", async () => {
     const u = user();
