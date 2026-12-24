@@ -184,6 +184,136 @@ describe("createRunQueue", () => {
     expect(((await r) as { e: Error }).e.name).toBe("AbortError");
   });
 
+  it("a run waiting to retry gives its place back while it sleeps", async () => {
+    vi.useFakeTimers();
+    const q = createRunQueue({ max: 1, jitter: () => 0 });
+    const a = vi.fn().mockRejectedValueOnce(busy()).mockResolvedValueOnce("a rows");
+    const pa = q.enqueue("a", "visible", a);
+    void q.enqueue("b", "visible", job("b"));
+    await flush();
+    // a sleeps 1 s: b takes the place at once instead of waiting about 8.75 s at worst.
+    expect(calls.map(c => c.key)).toEqual(["b"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    // a is awake but b still holds the only place.
+    expect(a).toHaveBeenCalledTimes(1);
+    calls[0]!.resolve(null);
+    await flush();
+    expect(a).toHaveBeenCalledTimes(2);
+    await expect(pa).resolves.toBe("a rows");
+  });
+
+  it("a run back from its retry wait keeps its place by priority", async () => {
+    vi.useFakeTimers();
+    const q = createRunQueue({ max: 1, jitter: () => 0 });
+    const order: string[] = [];
+    const tracked = (key: string, first?: unknown) => {
+      let n = 0;
+      return (signal: AbortSignal) => {
+        order.push(key);
+        if (n++ === 0 && first !== undefined) return Promise.reject(first);
+        return job(key)(signal);
+      };
+    };
+    void q.enqueue("a", "visible", tracked("a", busy()));
+    void q.enqueue("b", "near", tracked("b"));
+    void q.enqueue("c", "visible", tracked("c"));
+    void q.enqueue("d", "near", tracked("d"));
+    await flush();
+    // a sleeps; c (visible) takes the place before the near ones.
+    expect(order).toEqual(["a", "c"]);
+    // f is asked while a sleeps: a was asked first, so a keeps the earlier spot.
+    void q.enqueue("f", "visible", tracked("f"));
+    await vi.advanceTimersByTimeAsync(1000);
+    void q.enqueue("e", "editor", tracked("e"));
+    calls.find(c => c.key === "c")!.resolve(null);
+    await flush();
+    // The editor first; then a, asked before f at the same priority; then the near ones in order.
+    for (const key of ["e", "a", "f", "b", "d"]) {
+      expect(order.at(-1)).toBe(key);
+      calls.find(c => c.key === key)!.resolve(null);
+      await flush();
+    }
+    expect(order).toEqual(["a", "c", "e", "a", "f", "b", "d"]);
+  });
+
+  it("a sleeping run can be moved up while it waits", async () => {
+    vi.useFakeTimers();
+    const q = createRunQueue({ max: 1, jitter: () => 0 });
+    const a = vi.fn().mockRejectedValueOnce(busy()).mockImplementationOnce(job("a"));
+    void q.enqueue("a", "near", a);
+    await flush();
+    void q.enqueue("b", "visible", job("b"));
+    void q.enqueue("c", "visible", job("c"));
+    await flush();
+    q.setPriority("a", "editor");
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[0]!.resolve(null);
+    await flush();
+    // Near would lose to c; moved up to the editor's priority, a runs first.
+    expect(calls.map(c => c.key)).toEqual(["b", "a"]);
+  });
+
+  it("a new draft does not join a run back from its retry wait: the retry keeps its own run and callers", async () => {
+    vi.useFakeTimers();
+    const q = createRunQueue({ max: 1, jitter: () => 0 });
+    const old = vi.fn().mockRejectedValueOnce(busy()).mockResolvedValueOnce("old rows");
+    const pOld = q.enqueue("a", "visible", old);
+    void q.enqueue("b", "visible", job("b"));
+    await flush();
+    await vi.advanceTimersByTimeAsync(1000);
+    const draft = vi.fn(async () => "new rows");
+    const pNew = q.enqueue("a", "visible", draft);
+    calls[0]!.resolve(null);
+    await expect(pOld).resolves.toBe("old rows");
+    await expect(pNew).resolves.toBe("new rows");
+    expect(old).toHaveBeenCalledTimes(2);
+    expect(draft).toHaveBeenCalledOnce();
+  });
+
+  it("cancelling a sleeping run never runs it again and frees no place twice", async () => {
+    vi.useFakeTimers();
+    const q = createRunQueue({ max: 1, jitter: () => 0 });
+    const a = vi.fn(async () => { throw busy(); });
+    const r = settled(q.enqueue("a", "visible", a));
+    await flush();
+    q.cancel("a");
+    expect(((await r) as { e: Error }).e.name).toBe("AbortError");
+    void q.enqueue("b", "visible", job("b"));
+    void q.enqueue("c", "visible", job("c"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a).toHaveBeenCalledTimes(1);
+    // Still one place: c waits for b.
+    expect(calls.map(c => c.key)).toEqual(["b"]);
+  });
+
+  it("closing while a run sleeps never runs it again", async () => {
+    vi.useFakeTimers();
+    const q = createRunQueue({ max: 1, jitter: () => 0 });
+    const a = vi.fn(async () => { throw busy(); });
+    const r = settled(q.enqueue("a", "visible", a));
+    await flush();
+    q.close();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a).toHaveBeenCalledTimes(1);
+    expect((await r).ok).toBe(false);
+  });
+
+  it("a run that settles normally removes its callers' abort listeners", async () => {
+    const q = createRunQueue({ max: 1 });
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const add1 = vi.spyOn(c1.signal, "addEventListener");
+    const remove1 = vi.spyOn(c1.signal, "removeEventListener");
+    const remove2 = vi.spyOn(c2.signal, "removeEventListener");
+    const p1 = q.enqueue("a", "visible", async () => "ok", c1.signal);
+    await expect(p1).resolves.toBe("ok");
+    expect(add1).toHaveBeenCalledWith("abort", expect.any(Function), expect.anything());
+    expect(remove1).toHaveBeenCalledWith("abort", add1.mock.calls[0]![1]);
+    const p2 = q.enqueue("b", "visible", async () => { throw new Error("no"); }, c2.signal);
+    await expect(p2).rejects.toThrow("no");
+    expect(remove2).toHaveBeenCalledWith("abort", expect.any(Function));
+  });
+
   it("the same key asked twice runs once", async () => {
     const q = createRunQueue({ max: 1 });
     void q.enqueue("busy", "visible", job("busy"));

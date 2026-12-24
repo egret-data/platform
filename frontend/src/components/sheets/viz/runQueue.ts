@@ -27,7 +27,7 @@ export interface RunQueue {
    * leaves, and the run is cancelled once nobody waits for it.
    */
   enqueue<T>(key: string, priority: RunPriority, run: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T>;
-  /** Moves a waiting run up or down; a running one keeps its place. */
+  /** Moves a waiting run up or down, also one sleeping before a retry; a running one keeps its place. */
   setPriority(key: string, priority: RunPriority): void;
   /** Drops the waiting run (the server is never called) and aborts the running one, freeing its place at once. */
   cancel(key: string): void;
@@ -35,7 +35,7 @@ export interface RunQueue {
   close(): void;
 }
 
-interface Caller { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+interface Caller { resolve: (v: unknown) => void; reject: (e: unknown) => void; detach: () => void }
 interface Job {
   key: string;
   priority: RunPriority;
@@ -44,6 +44,10 @@ interface Job {
   callers: Set<Caller>;
   controller: AbortController | null;
   done: boolean;
+  /** Busy answers retried so far. */
+  retries: number;
+  /** Set while the job sleeps before a retry, holding no place. */
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 const abortError = () => new DOMException("The run was cancelled.", "AbortError");
@@ -53,31 +57,33 @@ function isBusy(error: unknown): boolean {
   return error instanceof ApiError && error.status === 429 && error.code === "too_many_runs";
 }
 
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => { clearTimeout(id); reject(abortError()); };
-    const id = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolve(); }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
 /**
  * One queue per open workbook (G5 T5): at most `max` viz runs in flight, the editor's first, then charts on screen,
- * then charts near it, first come first served within a priority. A busy server is retried after 1, 2 and 4 s.
+ * then charts near it, first come first served within a priority. A busy server is retried after 1, 2 and 4 s; a
+ * run sleeps without its place and returns to its old spot by priority and arrival.
  */
 export function createRunQueue({ max = 3, jitter = Math.random }: { max?: number; jitter?: () => number } = {}): RunQueue {
   const waiting: Job[] = [];
   const running = new Set<Job>();
+  /** Jobs sleeping before a retry: they hold no place and rejoin `waiting` with their old `seq` when they wake. */
+  const sleeping = new Set<Job>();
   let seq = 0;
   let closed = false;
 
-  const waitingFor = (key: string) => waiting.find(j => j.key === key);
+  /** The job a new ask of `key` joins: one waiting for its first run, not one back from a retry wait. */
+  const waitingFor = (key: string) => waiting.find(j => j.key === key && j.retries === 0);
+  /** Every job of `key` that is not running. */
+  const notRunning = (key: string) => [...waiting, ...sleeping].filter(j => j.key === key);
 
   function finish(job: Job, outcome: { ok: true; v: unknown } | { ok: false; e: unknown }) {
     if (job.done) return;
     job.done = true;
     running.delete(job);
+    sleeping.delete(job);
+    if (job.timer !== null) clearTimeout(job.timer);
+    job.timer = null;
     for (const c of job.callers) {
+      c.detach();
       if (outcome.ok) c.resolve(outcome.v);
       else c.reject(outcome.e);
     }
@@ -93,31 +99,41 @@ export function createRunQueue({ max = 3, jitter = Math.random }: { max?: number
     finish(job, { ok: false, e: abortError() });
   }
 
+  function retryLater(job: Job) {
+    const ms = RETRY_DELAYS_MS[job.retries]! * (1 + 0.25 * jitter());
+    job.retries += 1;
+    running.delete(job);
+    sleeping.add(job);
+    job.timer = setTimeout(() => {
+      job.timer = null;
+      sleeping.delete(job);
+      if (job.done || closed) return;
+      waiting.push(job);
+      pump();
+    }, ms);
+    pump();
+  }
+
   function start(job: Job) {
     running.add(job);
-    const controller = new AbortController();
-    job.controller = controller;
-    const { signal } = controller;
-    const runOnce = (): Promise<unknown> => {
-      try {
-        return Promise.resolve(job.run(signal));
-      } catch (e) {
-        return Promise.reject(e);
-      }
-    };
-    const loop = async (): Promise<unknown> => {
-      for (let attempt = 0; ; attempt++) {
-        try {
-          return await runOnce();
-        } catch (e) {
-          if (signal.aborted) throw abortError();
-          if (!isBusy(e)) throw e;
-          if (attempt >= RETRY_DELAYS_MS.length) throw new RunQueueBusyError();
-          await sleep(RETRY_DELAYS_MS[attempt]! * (1 + 0.25 * jitter()), signal);
-        }
-      }
-    };
-    loop().then(v => finish(job, { ok: true, v }), (e: unknown) => finish(job, { ok: false, e }));
+    job.controller ??= new AbortController();
+    const { signal } = job.controller;
+    let attempt: Promise<unknown>;
+    try {
+      attempt = Promise.resolve(job.run(signal));
+    } catch (e) {
+      attempt = Promise.reject(e);
+    }
+    attempt.then(
+      v => finish(job, { ok: true, v }),
+      (e: unknown) => {
+        if (job.done) return;
+        if (signal.aborted) finish(job, { ok: false, e: abortError() });
+        else if (!isBusy(e)) finish(job, { ok: false, e });
+        else if (job.retries >= RETRY_DELAYS_MS.length) finish(job, { ok: false, e: new RunQueueBusyError() });
+        else retryLater(job);
+      },
+    );
   }
 
   function pump() {
@@ -140,34 +156,33 @@ export function createRunQueue({ max = 3, jitter = Math.random }: { max?: number
         job.run = run;
         if (RANK[priority] < RANK[job.priority]) job.priority = priority;
       } else {
-        job = { key, priority, seq: seq++, run, callers: new Set(), controller: null, done: false };
+        job = { key, priority, seq: seq++, run, callers: new Set(), controller: null, done: false, retries: 0, timer: null };
         waiting.push(job);
       }
       const owner = job;
       const promise = new Promise<T>((resolve, reject) => {
-        const caller: Caller = { resolve: v => resolve(v as T), reject };
-        owner.callers.add(caller);
-        signal?.addEventListener("abort", () => {
+        const onAbort = () => {
           if (!owner.callers.delete(caller)) return;
           reject(abortError());
           if (owner.callers.size === 0) cancelJob(owner);
-        }, { once: true });
+        };
+        const caller: Caller = { resolve: v => resolve(v as T), reject, detach: () => signal?.removeEventListener("abort", onAbort) };
+        owner.callers.add(caller);
+        signal?.addEventListener("abort", onAbort, { once: true });
       });
       pump();
       return promise;
     },
     setPriority(key, priority) {
-      const job = waitingFor(key);
-      if (job !== undefined) job.priority = priority;
+      for (const job of notRunning(key)) job.priority = priority;
     },
     cancel(key) {
-      const job = waitingFor(key);
-      if (job !== undefined) cancelJob(job);
+      for (const job of notRunning(key)) cancelJob(job);
       for (const r of [...running]) if (r.key === key) cancelJob(r);
     },
     close() {
       closed = true;
-      for (const job of [...waiting, ...running]) cancelJob(job);
+      for (const job of [...waiting, ...sleeping, ...running]) cancelJob(job);
     },
   };
 }
