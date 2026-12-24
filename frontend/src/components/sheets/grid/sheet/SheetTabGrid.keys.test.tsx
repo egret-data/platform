@@ -311,11 +311,36 @@ describe("SheetTabGrid: the selected range is reported for Insert > Chart", () =
 describe("SheetTabGrid: merged cells", () => {
   const merged: SheetSnapshot = { ...snapshot, merges: [{ r0: 1, c0: 1, r1: 3, c1: 3 }] };
 
-  it("ArrowRight from A3 steps over B2:D4 to E3", async () => {
+  it("ArrowRight from A3 selects B2:D4, and the next ArrowRight leaves it for E2", async () => {
     const seen: (CellRange | null)[] = [];
     const { canvas } = await mount(merged, {}, undefined, r => seen.push(r), { row: 2, col: 0 });
     press(canvas, "ArrowRight");
-    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 2, c0: 4, r1: 2, c1: 4 }));
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 1, r1: 3, c1: 3 }));
+    press(canvas, "ArrowRight");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 4, r1: 1, c1: 4 }));
+  });
+
+  it.each([1, 3])("ArrowUp from row 2, column %i selects the whole banner A1:F1, not just column A", async col => {
+    const banner: SheetSnapshot = { ...snapshot, merges: [{ r0: 0, c0: 0, r1: 0, c1: 5 }] };
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(banner, {}, undefined, r => seen.push(r), { row: 1, col });
+    press(canvas, "ArrowUp");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 0, c0: 0, r1: 0, c1: 5 }));
+  });
+
+  it("Shift+ArrowUp from B2 extends to include the whole banner A1:F1", async () => {
+    const banner: SheetSnapshot = { ...snapshot, merges: [{ r0: 0, c0: 0, r1: 0, c1: 5 }] };
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(banner, {}, undefined, r => seen.push(r), { row: 1, col: 1 });
+    fireEvent.keyDown(canvas, { key: "ArrowUp", shiftKey: true });
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 0, c0: 0, r1: 1, c1: 5 }));
+  });
+
+  it("Shift+ArrowRight from A3 into B2:D4 grows to hold the whole merge", async () => {
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(merged, {}, undefined, r => seen.push(r), { row: 2, col: 0 });
+    fireEvent.keyDown(canvas, { key: "ArrowRight", shiftKey: true });
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 0, r1: 3, c1: 3 }));
   });
 
   it("shows the merge's top-left in the name box when a hidden cell is active", async () => {
@@ -362,6 +387,24 @@ describe("SheetTabGrid: formatting through the handle", () => {
     await u.click(screen.getByRole("textbox", { name: "Name box" }));
     await u.keyboard("{Control>}a{/Control}A9{Enter}");
     await vi.waitFor(() => expect(gridApi!.selection).toMatchObject({ single: true, merged: true }));
+  });
+
+  it("asks before merging when part of the range is not loaded (a truncated snapshot), but not for loaded empty cells", async () => {
+    const cut: SheetSnapshot = { ...snapshot, truncated: true, cells: [{ r: 3, c: 0, i: "top", v: { t: "s", v: "top" }, f: null, s: 0 }] };
+    await mount(cut, {}, undefined, undefined, { row: 0, col: 0 });
+    const u = userEvent.setup();
+    const select = async (address: string) => {
+      await u.click(screen.getByRole("textbox", { name: "Name box" }));
+      await u.keyboard("{Control>}a{/Control}");
+      await u.keyboard(`${address}{Enter}`);
+    };
+    await select("A1:B3");
+    await vi.waitFor(() => expect(gridApi!.selection.single).toBe(false));
+    expect(gridApi!.selection.hiddenValues("all")).toBe(false);
+    await select("A1:B60");
+    await vi.waitFor(() => expect(gridApi!.selection.hiddenValues("all")).toBe(true));
+    expect(gridApi!.selection.hiddenValues("horizontal")).toBe(true);
+    expect(gridApi!.selection.hiddenValues("vertical")).toBe(true);
   });
 
   it("paint format armed sticky paints two selections with copy formats, and Esc disarms it", async () => {

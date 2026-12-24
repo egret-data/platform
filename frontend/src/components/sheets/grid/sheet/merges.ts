@@ -67,31 +67,30 @@ export function expandSelection(index: MergeIndex, range: CellRange): CellRange 
 }
 
 /**
- * One arrow-key step from the active cell. A merge is left from its far edge in the direction of travel, and a hidden
- * cell is never landed on; an anchor is, when the row or column passes through it. At the sheet's edge the cell stays.
+ * One arrow-key step from the active cell. A merge is left from its far edge in the direction of travel, and stepping
+ * onto any cell of a merge selects the whole merge (its anchor stands for it), as Excel does. At the sheet's edge the cell stays.
  */
 export function step(index: MergeIndex, from: Pos, dRow: number, dCol: number, bounds: { rows: number; cols: number }): Pos {
   const own = index.at(from.row, from.col);
   let row = own === undefined ? from.row : dRow > 0 ? own.r1 : own.r0;
   let col = own === undefined ? from.col : dCol > 0 ? own.c1 : own.c0;
-  for (;;) {
-    row += dRow;
-    col += dCol;
-    if (row < 0 || col < 0 || row >= bounds.rows || col >= bounds.cols) return from;
-    const m = index.at(row, col);
-    if (m === undefined || (m.r0 === row && m.c0 === col)) return { row, col };
-  }
+  row += dRow;
+  col += dCol;
+  if (row < 0 || col < 0 || row >= bounds.rows || col >= bounds.cols) return from;
+  return ownerOf(index, row, col);
 }
 
 const SCAN_LIMIT = 50_000;
 
 /**
  * Whether merging `range` in `mode` would drop a value: some cell other than the kept one (the top-left of the whole
- * range, of each row, or of each column) has an input. A range too large to scan counts as yes, so the person is asked.
+ * range, of each row, or of each column) has an input. A range too large to scan, or one with a row that is not loaded
+ * (a truncated snapshot: its cells are unknown, not empty), counts as yes, so the person is asked.
  */
-export function mergeDropsValue(range: CellRange, mode: "all" | "horizontal" | "vertical", input: (row: number, col: number) => string): boolean {
+export function mergeDropsValue(range: CellRange, mode: "all" | "horizontal" | "vertical", input: (row: number, col: number) => string, loaded: (row: number) => boolean): boolean {
   if ((range.r1 - range.r0 + 1) * (range.c1 - range.c0 + 1) > SCAN_LIMIT) return true;
   for (let r = range.r0; r <= range.r1; r++) {
+    if (!loaded(r)) return true;
     for (let c = range.c0; c <= range.c1; c++) {
       const kept = mode === "all" ? r === range.r0 && c === range.c0 : mode === "horizontal" ? c === range.c0 : r === range.r0;
       if (!kept && input(r, c) !== "") return true;

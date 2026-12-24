@@ -353,7 +353,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         sendNow.current([{ op: "unmerge", range: rangeNow.current }]);
         gridRef.current?.focus();
       },
-      selection: { single: selectionIsSingle, merged: selectionHasMerge, hiddenValues: mode => mergeDropsValue(rangeNow.current, mode, (r, c) => source.input(r, c)) },
+      selection: { single: selectionIsSingle, merged: selectionHasMerge, hiddenValues: mode => mergeDropsValue(rangeNow.current, mode, (r, c) => source.input(r, c), r => source.peek(r, 0) !== undefined) },
       paint: painter === null ? "off" : painter.sticky ? "sticky" : "once",
       armPaint: sticky => setPainter({ src: rangeNow.current, sticky }),
       disarmPaint: () => setPainter(null),
