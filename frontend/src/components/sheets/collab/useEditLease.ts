@@ -52,6 +52,7 @@ export function useEditLease(options: UseEditLeaseOptions): EditLease {
 
   useEffect(() => controller.setLive(live), [controller, live]);
   useEffect(() => {
+    controller.activate();
     const input = () => controller.noteInput();
     const leave = () => controller.leave();
     window.addEventListener("keydown", input, true);

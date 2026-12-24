@@ -399,12 +399,16 @@ export class LeaseController implements LeaseGate {
     if (this.leaseId !== null) this.deps.client.releaseOnLeave(this.leaseId);
   };
 
+  /** The screen mounted it (again: StrictMode runs an effect, cleans it up and runs it again on the same controller). */
+  activate() {
+    this.disposed = false;
+  }
+
   dispose() {
     if (this.disposed) return;
     this.leave();
     this.disposed = true;
     this.stopTimers();
-    this.listeners.clear();
   }
 
   // --- the person's buttons ---------------------------------------------------------------------------------------------
