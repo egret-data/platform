@@ -273,7 +273,7 @@ export interface TextPlan {
   v: "top" | "middle" | "bottom";
 }
 
-/** The plan for a cell outside any merge, or null when Glide's own paint is right (short text, default alignment). */
+/** The plan for a cell outside any merge: every non-empty one, so an unset `v` lands at the bottom whatever else the cell has; null for an empty cell. */
 export function textPlan(grid: PaintGrid, row: number, col: number, measure: Measure): TextPlan | null {
   if (grid.mergeAt(row, col) !== undefined) return null;
   const text = grid.display(row, col);
@@ -282,7 +282,7 @@ export function textPlan(grid: PaintGrid, row: number, col: number, measure: Mea
   const wrap = style.wrap ?? "overflow";
   const isText = grid.isText(row, col);
   const align = style.h ?? (isText ? "left" : "right");
-  const v = style.v ?? null;
+  const v = style.v ?? null; // unset is bottom, as in Excel and Google Sheets (Glide's own paint would centre it)
   const avail = grid.width(col) - 2 * PAD;
   const width = (t: string) => measure(t, style);
   if (wrap === "wrap") return { lines: wrapLines(text, avail, width), from: col, to: col, align, v: v ?? "bottom" };
@@ -305,7 +305,6 @@ export function textPlan(grid: PaintGrid, row: number, col: number, measure: Mea
       }
     }
   }
-  if (from === col && to === col && v === null) return null;
   return { lines: [one], from, to, align, v: v ?? "bottom" };
 }
 
@@ -406,21 +405,6 @@ export function paintOverlay(ctx: PaintCtx, grid: PaintGrid, cells: readonly Pai
       const area = { x: left, y: cell.rect.y, width: sum(plan.from, plan.to, grid.width), height: cell.rect.height };
       const clip = { x: left + 1, y: cell.rect.y + 1, width: area.width - 1, height: area.height - 1 };
       paintLines(ctx, plan.lines, area, style, plan.align, plan.v, opts, clip);
-    } else if ((style.strike || false) && grid.display(cell.row, cell.col) !== "") {
-      ctx.font = fontOf(style, opts);
-      const align = style.h ?? (grid.isText(cell.row, cell.col) ? "left" : "right");
-      const text = grid.display(cell.row, cell.col).replace(/\n/g, " ");
-      const width = Math.min(measure(text, style), cell.rect.width - 2 * PAD);
-      const cy = cell.rect.y + cell.rect.height / 2;
-      const x = align === "left" ? cell.rect.x + PAD : align === "right" ? cell.rect.x + cell.rect.width - PAD : cell.rect.x + cell.rect.width / 2;
-      ctx.strokeStyle = inkOf(style, opts);
-      ctx.lineWidth = 1;
-      ctx.setLineDash([]);
-      const left = align === "left" ? x : align === "right" ? x - width : x - width / 2;
-      ctx.beginPath();
-      ctx.moveTo(left, Math.round(cy) + 0.5);
-      ctx.lineTo(left + width, Math.round(cy) + 0.5);
-      ctx.stroke();
     }
   }
   for (const { merge, first, clip } of merges.values()) paintMerge(ctx, grid, merge, first, clip, measure, opts);

@@ -100,7 +100,8 @@ describe("SheetTabGrid: merged cells are drawn once, by the overlay", () => {
     expect(captured.getCellContent!([1, 0]).displayData).toBe("");
     expect(captured.getCellContent!([1, 1]).displayData).toBe("");
     expect(captured.getCellContent!([0, 0]).displayData).toBe("");
-    expect(captured.getCellContent!([3, 3]).displayData).toBe("outside");
+    // A cell outside is planned too (unset v sits at the bottom), so the overlay paints its text and the grid gets none.
+    expect(captured.getCellContent!([3, 3]).displayData).toBe("");
   });
 
   it("does not draw a covered cell or the anchor, nor underline them, but draws a cell outside", () => {

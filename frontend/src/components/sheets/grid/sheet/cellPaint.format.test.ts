@@ -137,14 +137,14 @@ describe("text plan", () => {
 
   it("never runs over a non-empty neighbour even when the text is wider", () => {
     const g = grid({ "0:0": { text: "x".repeat(30) }, "0:1": { text: "next" } });
-    expect(textPlan(g, 0, 0, measure)).toBeNull();
+    expect(textPlan(g, 0, 0, measure)).toMatchObject({ from: 0, to: 0 });
   });
 
   it("clip never overflows, wrap is the cell's lines, a number never overflows", () => {
     const long = "x".repeat(30);
-    expect(textPlan(grid({ "0:0": { text: long, style: { wrap: "clip" } } }), 0, 0, measure)).toBeNull();
+    expect(textPlan(grid({ "0:0": { text: long, style: { wrap: "clip" } } }), 0, 0, measure)).toMatchObject({ from: 0, to: 0, v: "bottom" });
     expect(textPlan(grid({ "0:0": { text: long, style: { wrap: "clip", v: "top" } } }), 0, 0, measure)).toMatchObject({ from: 0, to: 0 });
-    expect(textPlan(grid({ "0:0": { text: long, num: true } }), 0, 0, measure)).toBeNull();
+    expect(textPlan(grid({ "0:0": { text: long, num: true } }), 0, 0, measure)).toMatchObject({ from: 0, to: 0 });
     const wrapped = textPlan(grid({ "0:0": { text: "aaaaa bbbbb ccccc", style: { wrap: "wrap" } } }), 0, 0, measure);
     expect(wrapped?.lines).toEqual(["aaaaa", "bbbbb", "ccccc"]);
     expect(wrapped).toMatchObject({ from: 0, to: 0 });
@@ -156,9 +156,22 @@ describe("text plan", () => {
     expect(plan).toMatchObject({ from: 0, to: 2, align: "right" });
   });
 
-  it("a plain short cell has no plan, and v alone makes one", () => {
-    expect(textPlan(grid({ "0:0": { text: "hi" } }), 0, 0, measure)).toBeNull();
+  it("a plain short cell is planned at the bottom, and v moves it", () => {
+    expect(textPlan(grid({ "0:0": { text: "hi" } }), 0, 0, measure)).toMatchObject({ v: "bottom", from: 0, to: 0 });
+    expect(textPlan(grid({}), 0, 0, measure)).toBeNull();
     expect(textPlan(grid({ "0:0": { text: "hi", style: { v: "top" } } }), 0, 0, measure)).toMatchObject({ v: "top" });
+  });
+
+  it("a number without v sits at the bottom of a tall row, like a wrapped or merged one beside it", () => {
+    const rect = (col: number) => ({ row: 2, col, rect: { x: col * 80, y: 42, width: 80, height: 60 } });
+    const g = { ...grid({ "2:0": { text: "42", num: true }, "2:1": { text: "42", num: true, style: { wrap: "wrap" } }, "2:2": { text: "42", num: true } }, [{ r0: 2, c0: 2, r1: 2, c1: 3 }]), height: () => 60 };
+    const { ctx, log } = recorder();
+    paintOverlay(ctx, g, [rect(0), rect(1), rect(2)], measure);
+    const ys = log.filter(l => l.startsWith("text:42")).map(l => Number(/@[\d.]+,([\d.]+)/.exec(l)![1]));
+    expect(ys).toHaveLength(3);
+    expect(new Set(ys).size).toBe(1);
+    expect(ys[0]).toBeGreaterThan(42 + 30);
+    expect(textPlan(g, 2, 0, measure)).toMatchObject({ v: "bottom" });
   });
 
   it("paints a planned text at the top, the middle or the bottom of the cell", () => {
