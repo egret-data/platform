@@ -17,6 +17,7 @@
 pub mod audit;
 pub mod calc;
 pub mod cancel;
+pub mod collab;
 pub mod count;
 pub mod deep;
 pub mod doc;
@@ -51,6 +52,7 @@ pub mod tab;
 pub mod viz;
 pub mod window;
 
+pub use collab::dto::*;
 pub use dto::*;
 pub use routes::{sheets_app, SheetsApi, SheetsApiState, SheetsHttpError};
 pub use viz::port::SheetsChartPort;
