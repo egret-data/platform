@@ -5,6 +5,7 @@ import { canRedoStep, canUndoStep, createSteps, popRedoStep, popUndoStep, pushSt
 import type { SheetCellSource } from "./SheetCellSource";
 import { sheetOpsErrorText } from "./sheetOpsErrors";
 import { OPEN_GATE, type LeaseGate } from "../../collab/gate";
+import { TEXT } from "../../collab/leaseController";
 import { leaseCode } from "../../collab/pendingB2";
 import type { ApplyOpsResponse, CellOp } from "./types";
 
@@ -174,7 +175,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     }
     const next: SheetOpsProblem = {
       kind: conflict ? "conflict" : "error",
-      message: lease !== null && error instanceof ApiError ? error.message : (pasteProblemText(error instanceof ApiError ? error.code : undefined) ?? sheetOpsErrorText(error, "The change did not save.")),
+      message: lease !== null ? (lease === "edit_lost" ? TEXT.lost : ((optionsRef.current.gate ?? OPEN_GATE).refusal() ?? "Someone else is editing this workbook.")) : (pasteProblemText(error instanceof ApiError ? error.code : undefined) ?? sheetOpsErrorText(error, "The change did not save.")),
       code: error instanceof ApiError ? error.code : undefined,
       unsent,
     };

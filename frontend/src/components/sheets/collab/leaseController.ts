@@ -13,6 +13,7 @@ export const TEXT = {
   too_many_requests: "Too many people are asking to edit. Try again in a minute.",
   request_closed: "This request is no longer open.",
   unsaved: "Your changes are not saved yet, so control stays with you. Try again in a moment.",
+  forbidden: "You do not have permission to do that.",
   failed: "That did not work. Try again.",
 } as const;
 
@@ -88,8 +89,13 @@ export class LeaseController implements LeaseGate {
   private listeners = new Set<() => void>();
   private snap: LeaseSnapshot;
 
-  constructor(private readonly deps: LeaseDeps) {
+  constructor(private deps: LeaseDeps) {
     this.snap = this.build();
+  }
+
+  /** The screen's latest callbacks (they close over state that changes on every render). */
+  bind(next: Pick<LeaseDeps, "flushAll" | "syncTo" | "isQuiet">) {
+    this.deps = { ...this.deps, ...next };
   }
 
   // --- external store ---------------------------------------------------------------------------------------------------
@@ -223,7 +229,7 @@ export class LeaseController implements LeaseGate {
           return false;
         }
         if (error instanceof ApiError && error.status === 403) {
-          this.notice = error.message;
+          this.notice = TEXT.forbidden;
           this.emit();
           return false;
         }
@@ -412,7 +418,7 @@ export class LeaseController implements LeaseGate {
       if (error instanceof ApiError) {
         const body = stateOf(error.body);
         if (body !== null) this.setView(body);
-        this.notice = (TEXT as Record<string, string>)[error.code ?? ""] ?? (error.status === 403 ? error.message : TEXT.failed);
+        this.notice = (TEXT as Record<string, string>)[error.code ?? ""] ?? (error.status === 403 ? TEXT.forbidden : TEXT.failed);
       } else this.notice = TEXT.failed;
       this.emit();
       return false;

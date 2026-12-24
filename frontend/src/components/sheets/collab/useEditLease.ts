@@ -36,20 +36,18 @@ export interface EditLease extends LeaseSnapshot {
 /** This tab's edit lease (spec §4, §10): the controller bound to the screen, the live view and the page's lifecycle. */
 export function useEditLease(options: UseEditLeaseOptions): EditLease {
   const { ws, id, clientId, live, client } = options;
-  const optionsRef = useRef(options);
-  useEffect(() => {
-    optionsRef.current = options;
-  });
   const controller = useMemo(
     () =>
       new LeaseController({
         client: client ?? createLeaseClient(ws, id, clientId),
-        flushAll: () => optionsRef.current.flushAll(),
-        syncTo: rev => optionsRef.current.syncTo(rev),
-        isQuiet: () => optionsRef.current.isQuiet(),
+        flushAll: async () => true,
+        syncTo: async () => undefined,
+        isQuiet: () => false,
       }),
     [ws, id, clientId, client],
   );
+  const { flushAll, syncTo, isQuiet } = options;
+  useEffect(() => controller.bind({ flushAll, syncTo, isQuiet }), [controller, flushAll, syncTo, isQuiet]);
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
 
   useEffect(() => controller.setLive(live), [controller, live]);
