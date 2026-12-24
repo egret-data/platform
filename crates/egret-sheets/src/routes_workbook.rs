@@ -1003,6 +1003,23 @@ pub(crate) fn at_schema(st: &SheetsApiState, doc: &mut crate::WorkbookDoc) {
     }
 }
 
+impl SheetsApiState {
+    /// A stored version in the schema the rollout switch asks for (a schema-1 version is
+    /// upgraded at switch 2; a stored schema-2 version stays readable at switch 1).
+    pub async fn session_version(
+        &self,
+        ws: egret_core::WorkspaceId,
+        wb: Uuid,
+        ver: i64,
+    ) -> SheetsResult<Option<crate::WorkbookDoc>> {
+        let Some(mut doc) = store::get_version(&self.db, ws, wb, ver).await? else {
+            return Ok(None);
+        };
+        at_schema(self, &mut doc);
+        Ok(Some(doc))
+    }
+}
+
 pub(crate) async fn resolve(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -1904,7 +1921,8 @@ pub(crate) async fn read_window(
                 )
                 .map_err(session_error)?;
             // The tab doc is the saved version the session names (spec §6).
-            let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
+            let doc = st
+                .session_version(ctx.workspace_id, wb.id, claims.ver)
                 .await?
                 .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
             // That row can be rewritten in place: a changed source, sort or
@@ -2396,7 +2414,8 @@ pub(crate) async fn tab_context(
                 .signer
                 .validate(token, wb.id, tab_key, viewer, chrono::Utc::now())
                 .map_err(session_error)?;
-            let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
+            let doc = st
+                .session_version(ctx.workspace_id, wb.id, claims.ver)
                 .await?
                 .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
             // The version row can be rewritten in place: a changed source, sort

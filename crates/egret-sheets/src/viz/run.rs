@@ -52,7 +52,6 @@ use crate::routes_workbook::{
 use crate::session::SessionClaims;
 use crate::settings::SheetsSettings;
 use crate::sheet::cache::CacheKey;
-use crate::store;
 use crate::viz::cache::{CachedViz, LookupFlags, RunEntry, RunIndex, VizCache, VizKey};
 use crate::viz::plan::{plan, VizInput};
 use crate::viz::range::{aggregate, check_range, range_table};
@@ -472,7 +471,8 @@ pub(crate) async fn run_loaded(
                 .signer
                 .validate(token, wb.id, &probe_tab.key, viewer, chrono::Utc::now())
                 .map_err(session_error)?;
-            let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
+            let doc = st
+                .session_version(ctx.workspace_id, wb.id, claims.ver)
                 .await?
                 .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
             if !claims.matches_tab(&*find_tab(&doc, &probe_tab.key)?) {
@@ -882,11 +882,40 @@ async fn run_range(
 /// The doc whose tabs answer a chart's pivot: the session's version for the data tab (its
 /// columns and calculated columns), with the current doc's pivot and chart definitions.
 fn doc_with_current_viz(session_doc: &WorkbookDoc, current: &WorkbookDoc) -> WorkbookDoc {
-    let mut doc = session_doc.clone();
+    use crate::dto::SheetObject;
+    let is_viz = |o: &SheetObject| !matches!(o, SheetObject::Table { .. });
+    // Every current pivot/chart, as a schema-1 tab or as a schema-2 object.
+    let mut ids: Vec<&str> = Vec::new();
     for t in &current.tabs {
         if matches!(t.kind, TabKind::Pivot | TabKind::Chart) {
-            doc.tabs.retain(|o| o.key != t.key);
+            ids.push(&t.key);
+        }
+        ids.extend(t.objects.iter().filter(|o| is_viz(o)).map(|o| o.id()));
+    }
+    // The session's copies of those go, whichever shape they were stored in.
+    let mut doc = session_doc.clone();
+    doc.tabs.retain(|t| {
+        !(matches!(t.kind, TabKind::Pivot | TabKind::Chart) && ids.contains(&t.key.as_str()))
+    });
+    for t in &mut doc.tabs {
+        t.objects.retain(|o| !(is_viz(o) && ids.contains(&o.id())));
+    }
+    // The current ones come in, each on its own host (created when the session lacks it).
+    for t in &current.tabs {
+        if matches!(t.kind, TabKind::Pivot | TabKind::Chart) {
             doc.tabs.push(t.clone());
+        }
+        let vizs: Vec<SheetObject> = t.objects.iter().filter(|o| is_viz(o)).cloned().collect();
+        if vizs.is_empty() {
+            continue;
+        }
+        match doc.tabs.iter_mut().find(|h| h.key == t.key) {
+            Some(host) => host.objects.extend(vizs),
+            None => {
+                let mut host = t.clone();
+                host.objects = vizs;
+                doc.tabs.push(host);
+            }
         }
     }
     doc
@@ -939,5 +968,78 @@ mod tests {
         ];
         let used = vec!["email".into(), "name".into(), "note".into()];
         assert_eq!(masked_used(used, &cols), vec!["email".to_string()]);
+    }
+
+    // ── a session's version and the current document in two schemas (G2) ──────────────────
+
+    const ALL_KINDS: &str = include_str!("../../tests/fixtures/g2/upgrade_all_kinds.in.json");
+
+    /// The all-kinds fixture (data `t1`, pivot `t2`, chart `t3` on that pivot) with the pivot
+    /// filtered to one region when `north_only`, as a schema-1 document.
+    fn v1(north_only: bool) -> WorkbookDoc {
+        let mut v: serde_json::Value = serde_json::from_str(ALL_KINDS).unwrap();
+        if north_only {
+            v["tabs"][2]["viz"]["filters"] =
+                serde_json::json!([{ "column": "region", "op": "eq", "values": ["north"] }]);
+        }
+        crate::doc::parse(v).expect("valid schema 1")
+    }
+
+    fn chart_viz(doc: &WorkbookDoc) -> SheetViz {
+        let v = crate::doc::resolve_viz(doc, "t3").expect("the chart").1;
+        serde_json::from_value(serde_json::to_value(v).unwrap()).expect("the viz reads back")
+    }
+
+    /// The filters the chart `t3` would run with, over `session` merged with `current`.
+    fn eff_filters(session: &WorkbookDoc, current: &WorkbookDoc) -> usize {
+        let merged = doc_with_current_viz(session, current);
+        effective_viz(&merged, &chart_viz(current))
+            .expect("the chart resolves")
+            .1
+            .filters
+            .len()
+    }
+
+    #[test]
+    fn a_schema_1_session_version_takes_the_current_schema_2_pivot() {
+        let session = v1(false);
+        let current = crate::doc::upgrade(v1(true));
+        assert_eq!(current.schema, 2);
+        assert_eq!(eff_filters(&session, &current), 1, "the pivot as saved now");
+    }
+
+    #[test]
+    fn a_schema_2_session_version_takes_the_current_schema_1_pivot() {
+        // The switch went back to 1: the version a session names was stored as schema 2.
+        let session = crate::doc::upgrade(v1(false));
+        let current = v1(true);
+        assert_eq!(eff_filters(&session, &current), 1, "the pivot as saved now");
+    }
+
+    #[test]
+    fn a_schema_2_session_version_takes_the_current_schema_2_pivot() {
+        let session = crate::doc::upgrade(v1(false));
+        let current = crate::doc::upgrade(v1(true));
+        assert_eq!(eff_filters(&session, &current), 1);
+        // And the merge keeps the session's data tab: the source still resolves.
+        let merged = doc_with_current_viz(&session, &current);
+        assert!(crate::doc::resolve_source(&merged, "t1").is_some());
+    }
+
+    #[test]
+    fn the_merge_does_not_duplicate_the_current_vizs() {
+        let session = crate::doc::upgrade(v1(false));
+        let current = crate::doc::upgrade(v1(true));
+        let merged = doc_with_current_viz(&session, &current);
+        let ids: Vec<&str> = merged
+            .tabs
+            .iter()
+            .flat_map(|t| t.objects.iter())
+            .map(|o| o.id())
+            .collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(ids.len(), sorted.len(), "{ids:?}");
     }
 }

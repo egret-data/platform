@@ -483,3 +483,43 @@ async fn upgraded_chart_keeps_dashboard_card() {
         "run must resolve the chart: {ran_after:?}"
     );
 }
+
+/// A session reads the version it was opened on. That version comes back as the rollout switch
+/// says (plan, "Rollout switch"): at 2 a schema-1 version is upgraded; at 1 a stored schema-2
+/// version stays readable as it is (no downgrade, no error).
+#[tokio::test]
+async fn a_session_version_comes_back_in_the_schema_the_switch_asks_for() {
+    for (switch, stored, want) in [(2u32, 1u32, 2u32), (1, 2, 2), (1, 1, 1), (2, 2, 2)] {
+        let f = fixture(switch).await;
+        let v1 = doc::parse(all_kinds_v1(&f).await).expect("schema 1");
+        let doc = if stored == 2 { doc::upgrade(v1) } else { v1 };
+        let wb = store::create(
+            &f.db,
+            egret_core::WorkspaceId(f.ws),
+            egret_core::ids::UserId(f.owner),
+            "Versioned",
+            None,
+            &doc,
+        )
+        .await
+        .expect("create");
+        let got =
+            f.st.session_version(egret_core::WorkspaceId(f.ws), wb.id, 1)
+                .await
+                .expect("read")
+                .expect("version 1 exists");
+        assert_eq!(got.schema, want, "switch {switch}, stored schema {stored}");
+        assert_eq!(
+            got.tabs.iter().any(|t| t.key == "t1"),
+            want == 1,
+            "t1 is a data tab only in schema 1 (switch {switch}, stored {stored})"
+        );
+        assert!(
+            f.st.session_version(egret_core::WorkspaceId(f.ws), wb.id, 99)
+                .await
+                .expect("read")
+                .is_none(),
+            "an unknown version stays None"
+        );
+    }
+}
