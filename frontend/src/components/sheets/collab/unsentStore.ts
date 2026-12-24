@@ -1,0 +1,100 @@
+// S5 §5.1: the tab's own copy of writes the server has not acknowledged. It lives in sessionStorage (this tab only,
+// gone when the tab closes), keyed by user and workbook, and holds only that user's own typing. Every access is
+// wrapped: a full or forbidden storage never breaks the grid.
+import type { CellOp, WorkbookDoc } from "@/api/generated/model";
+
+export interface Unsent {
+  /** The workbook `rev` the ops were made on. */
+  baseRev: number;
+  ops: CellOp[];
+  /** A pending document change: the document it was made from, and mine. */
+  doc?: { base: WorkbookDoc; mine: WorkbookDoc };
+}
+
+/** 1 MB of UTF-8. Above it the copy is not kept and the screen says the changes are only in this tab. */
+export const UNSENT_MAX_BYTES = 1024 * 1024;
+
+const PREFIX = "egret:sheets:unsent:";
+const userPrefix = (user: string) => `${PREFIX}${encodeURIComponent(user)}:`;
+const keyOf = (user: string, wb: string) => `${userPrefix(user)}${encodeURIComponent(wb)}`;
+
+function storage(): Storage | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function remove(key: string): void {
+  try {
+    storage()?.removeItem(key);
+  } catch {
+    // Nothing to do: storage that cannot be written holds nothing of ours.
+  }
+}
+
+/**
+ * Keeps `u` for this user and workbook, replacing any earlier copy. `too_large` when it is over 1 MB or the storage
+ * is full or forbidden: the copy is then not kept, and an older copy is dropped because it no longer matches.
+ */
+export function saveUnsent(user: string, wb: string, u: Unsent): "saved" | "too_large" {
+  const key = keyOf(user, wb);
+  const text = JSON.stringify(u);
+  if (new TextEncoder().encode(text).length > UNSENT_MAX_BYTES) {
+    remove(key);
+    return "too_large";
+  }
+  try {
+    const s = storage();
+    if (s === null) return "too_large";
+    s.setItem(key, text);
+    return "saved";
+  } catch {
+    remove(key);
+    return "too_large";
+  }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+function isUnsent(v: unknown): v is Unsent {
+  if (!isObject(v)) return false;
+  if (typeof v.baseRev !== "number" || !Number.isInteger(v.baseRev) || v.baseRev < 0) return false;
+  if (!Array.isArray(v.ops) || !v.ops.every(op => isObject(op) && typeof op.op === "string")) return false;
+  if (v.doc === undefined) return true;
+  return isObject(v.doc) && isObject(v.doc.base) && isObject(v.doc.mine);
+}
+
+/** This user's kept copy for the workbook, or null when there is none or it cannot be read. */
+export function loadUnsent(user: string, wb: string): Unsent | null {
+  try {
+    const raw = storage()?.getItem(keyOf(user, wb)) ?? null;
+    if (raw === null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isUnsent(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Drops this user's copy for one workbook, or every copy of this user when `wb` is left out (sign-out). */
+export function clearUnsent(user: string, wb?: string): void {
+  if (wb !== undefined) {
+    remove(keyOf(user, wb));
+    return;
+  }
+  try {
+    const s = storage();
+    if (s === null) return;
+    const prefix = userPrefix(user);
+    const mine: string[] = [];
+    for (let i = 0; i < s.length; i++) {
+      const key = s.key(i);
+      if (key?.startsWith(prefix) === true) mine.push(key);
+    }
+    for (const key of mine) s.removeItem(key);
+  } catch {
+    // As in remove().
+  }
+}

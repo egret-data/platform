@@ -1,0 +1,136 @@
+// S5 §5.3: whether kept ops may be sent again, and the list the recovery banner shows. Pure functions.
+import type { CellOp, CellRange, StylePatch } from "@/api/generated/model";
+import { cellName, columnLetter } from "../grid/theme/sheetTheme";
+import type { Unsent } from "./unsentStore";
+
+/** The banner lists at most this many rows; one more row counts the rest. */
+export const DESCRIBE_LIMIT = 500;
+
+export interface OpRow {
+  /** The tab key the op names; empty for the active tab. */
+  tab: string;
+  /** A1 cell or range, `3:5` rows, `C:D` columns, or empty for the whole tab. */
+  cell: string;
+  /** What I typed or did, in words. */
+  text: string;
+}
+
+/**
+ * True when no row, column, tab or object moved since the ops were made (`baseRev >= layout_rev`), so "B7" still
+ * means the same cell. Anything that is not a revision number refuses.
+ */
+export function canReapply(u: Unsent, now: { layout_rev: number }): boolean {
+  if (!Number.isFinite(u.baseRev) || !Number.isFinite(now.layout_rev) || u.baseRev < 0) return false;
+  return u.baseRev >= now.layout_rev;
+}
+
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+function rangeName(r: CellRange): string {
+  const r0 = Math.min(r.r0, r.r1);
+  const r1 = Math.max(r.r0, r.r1);
+  const c0 = Math.min(r.c0, r.c1);
+  const c1 = Math.max(r.c0, r.c1);
+  const first = cellName(r0, c0);
+  return r0 === r1 && c0 === c1 ? first : `${first}:${cellName(r1, c1)}`;
+}
+
+const lines = (at: number, count: number, name: (i: number) => string) =>
+  count <= 1 ? name(at) : `${name(at)}:${name(at + count - 1)}`;
+
+function styleText(style: StylePatch): string {
+  const parts: string[] = [];
+  const flag = (v: boolean | null | undefined, word: string) => {
+    if (v === undefined) return;
+    parts.push(v === true ? word[0]!.toUpperCase() + word.slice(1) : `not ${word}`);
+  };
+  flag(style.b, "bold");
+  flag(style.i, "italic");
+  flag(style.u, "underlined");
+  if (style.num_fmt !== undefined) parts.push(style.num_fmt === null ? "automatic number format" : `number format ${style.num_fmt}`);
+  if (style.h !== undefined) parts.push(style.h === null ? "default alignment" : `align ${style.h}`);
+  const text = parts.join(", ");
+  return text === "" ? "Formatted" : text[0]!.toUpperCase() + text.slice(1);
+}
+
+const CLEARED = { contents: "Cleared values", formats: "Cleared formatting", all: "Cleared values and formatting" } as const;
+const COPIED = { all: "Copied from", values: "Copied values from", formulas: "Copied formulas from" } as const;
+
+/** How many rows one op gives (a `set_range` gives one per cell it has). */
+function rowCount(op: CellOp): number {
+  return op.op === "set_range" ? op.inputs.reduce((n, row) => n + row.length, 0) : 1;
+}
+
+/** The rows of one op, at most `room` of them. */
+function rowsOf(op: CellOp, room: number): OpRow[] {
+  const tab = op.tab ?? "";
+  const one = (cell: string, text: string): OpRow[] => [{ tab, cell, text }];
+  switch (op.op) {
+    case "set":
+      return one(cellName(op.r, op.c), op.input === "" ? "Empty" : op.input);
+    case "set_range": {
+      const out: OpRow[] = [];
+      for (let i = 0; i < op.inputs.length && out.length < room; i++) {
+        const row = op.inputs[i]!;
+        for (let j = 0; j < row.length && out.length < room; j++) {
+          const input = row[j]!;
+          out.push({ tab, cell: cellName(op.r + i, op.c + j), text: input === "" ? "Empty" : input });
+        }
+      }
+      return out;
+    }
+    case "set_all":
+      return one(rangeName(op.range), op.input === "" ? "Empty" : op.input);
+    case "copy":
+      return one(rangeName(op.dst), `${COPIED[op.mode]} ${rangeName(op.src.range)}`);
+    case "move":
+      return one(cellName(op.dst.r, op.dst.c), `Moved from ${rangeName(op.src.range)}`);
+    case "fill":
+      return one(rangeName(op.dst), `${op.series ? "Filled a series from" : "Filled from"} ${rangeName(op.src)}`);
+    case "clear":
+      return one(rangeName(op.range), CLEARED[op.what]);
+    case "format":
+      return one(rangeName(op.range), styleText(op.style));
+    case "insert_rows":
+      return one(lines(op.at, op.count, i => String(i + 1)), `Inserted ${plural(op.count, "row", "rows")}`);
+    case "delete_rows":
+      return one(lines(op.at, op.count, i => String(i + 1)), `Deleted ${plural(op.count, "row", "rows")}`);
+    case "insert_cols":
+      return one(lines(op.at, op.count, columnLetter), `Inserted ${plural(op.count, "column", "columns")}`);
+    case "delete_cols":
+      return one(lines(op.at, op.count, columnLetter), `Deleted ${plural(op.count, "column", "columns")}`);
+    case "resize": {
+      const cols = Object.keys(op.cols ?? {}).length;
+      const rows = Object.keys(op.rows ?? {}).length;
+      return one("", `Resized ${plural(cols, "column", "columns")} and ${plural(rows, "row", "rows")}`);
+    }
+    case "freeze":
+      if (op.rows === 0 && op.columns === 0) return one("", "Unfroze rows and columns");
+      return one("", `Froze ${plural(op.rows, "row", "rows")} and ${plural(op.columns, "column", "columns")}`);
+    default:
+      // An op kind added after this client was built (G7a merges, B6 comment_attach): still one row.
+      return [{ tab: (op as { tab?: string | null }).tab ?? "", cell: "", text: "Other change" }];
+  }
+}
+
+/**
+ * The kept ops as the recovery banner lists them, in typing order: one row per cell for typed values, one per op
+ * otherwise. At most 500 rows; beyond that a last row says how many more there are.
+ */
+export function describeOps(ops: CellOp[]): OpRow[] {
+  const out: OpRow[] = [];
+  let rest = 0;
+  for (const op of ops) {
+    const count = rowCount(op);
+    const room = DESCRIBE_LIMIT - out.length;
+    if (room <= 0) {
+      rest += count;
+      continue;
+    }
+    const rows = rowsOf(op, room);
+    out.push(...rows);
+    rest += Math.max(0, count - rows.length);
+  }
+  if (rest > 0) out.push({ tab: "", cell: "", text: plural(rest, "more change", "more changes") });
+  return out;
+}
