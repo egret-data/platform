@@ -31,6 +31,8 @@ const CHECK_EVERY: u64 = 4096;
 const MAX_STYLES_PART: u64 = 16 * 1024 * 1024;
 /// `xl/workbook.xml`, its rels and `xl/theme/theme1.xml`, unpacked.
 const MAX_SMALL_PART: u64 = 4 * 1024 * 1024;
+/// `xl/sharedStrings.xml`, unpacked: calamine holds every shared string in memory at once.
+const MAX_SHARED_STRINGS_PART: u64 = 128 * 1024 * 1024;
 /// Bytes inflated per read in the guard pass.
 const INFLATE_BUF: usize = 64 * 1024;
 
@@ -87,6 +89,7 @@ struct Parts {
 fn part_limit(name: &str) -> Option<u64> {
     match name {
         "xl/styles.xml" => Some(MAX_STYLES_PART),
+        "xl/sharedStrings.xml" => Some(MAX_SHARED_STRINGS_PART),
         "xl/workbook.xml" | "xl/_rels/workbook.xml.rels" | "xl/theme/theme1.xml" => {
             Some(MAX_SMALL_PART)
         }
@@ -637,6 +640,7 @@ mod tests {
             ("xl/workbook.xml", MAX_SMALL_PART),
             ("xl/_rels/workbook.xml.rels", MAX_SMALL_PART),
             ("xl/theme/theme1.xml", MAX_SMALL_PART),
+            ("xl/sharedStrings.xml", MAX_SHARED_STRINGS_PART),
         ] {
             let (total, kept) = inflate(
                 &mut spaces(max),
@@ -664,7 +668,8 @@ mod tests {
     fn other_parts_are_counted_not_kept_and_the_budget_still_holds() {
         let lim = Limits::new(100, 200_000);
         let mut buf = vec![0u8; INFLATE_BUF];
-        assert_eq!(part_limit("xl/sharedStrings.xml"), None);
+        assert_eq!(part_limit("xl/media/image1.png"), None);
+        assert_eq!(part_limit("xl/worksheets/sheet1.xml"), None);
         let (total, kept) = inflate(
             &mut spaces(32 << 20),
             &mut buf,

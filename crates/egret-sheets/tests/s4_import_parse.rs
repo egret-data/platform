@@ -980,3 +980,34 @@ fn wrong_declared_size_is_not_trusted() {
     declare_size(&mut small, "xl/styles.xml", 64 << 20);
     assert!(reads(&small));
 }
+
+// ── sharedStrings.xml: calamine loads every shared string into memory, so the part is capped ──
+
+fn shared_strings(len: usize) -> Vec<u8> {
+    padded("xl/sharedStrings.xml", "</sst>", len)
+}
+
+#[test]
+fn shared_strings_part_at_the_limit_is_read_and_one_byte_more_is_refused() {
+    assert!(reads(&xlsx_with(
+        &[("xl/sharedStrings.xml", shared_strings(128 * MIB))],
+        &[]
+    )));
+    assert!(refused(&xlsx_with(
+        &[("xl/sharedStrings.xml", shared_strings(128 * MIB + 1))],
+        &[]
+    )));
+}
+
+#[test]
+fn shared_strings_declared_size_is_not_trusted() {
+    // 129 MiB declared as 100 bytes: refused (the zip reader also stops at the declared size,
+    // so the XML is cut and this held before the cap too; the cap counts real bytes anyway).
+    let mut big = xlsx_with(&[("xl/sharedStrings.xml", shared_strings(129 * MIB))], &[]);
+    declare_size(&mut big, "xl/sharedStrings.xml", 100);
+    assert!(refused(&big));
+    // 4 KiB declared as 200 MiB: a declared size over the limit refuses nothing.
+    let mut small = xlsx_with(&[("xl/sharedStrings.xml", shared_strings(4096))], &[]);
+    declare_size(&mut small, "xl/sharedStrings.xml", 200 << 20);
+    assert!(reads(&small));
+}
