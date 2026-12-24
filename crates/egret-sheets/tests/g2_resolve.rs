@@ -671,6 +671,116 @@ async fn a_lift_over_a_table_object_follows_its_name_and_its_rename() {
     assert_ne!(v["changed"][0]["v"], json!({ "t": "n", "v": "6.6" }), "{v}");
 }
 
+// ── renames see table objects ───────────────────────────────────────────────
+
+impl Fixture {
+    /// A schema-2 document: sheet `s1` with the tables `Orders` (t1) and `Other` (t2), and an
+    /// empty sheet `calc`. The tables are plain objects (not `fill_sheet`).
+    fn two_tables(&self, t1_calc: Value, t2_calc: Value) -> Value {
+        let src = json!({ "type": "table", "database_id": self.database, "catalog": "iceberg",
+                          "schema": "sales", "table": "orders" });
+        json!({ "schema": 2, "active_tab": "s1", "tabs": [
+            { "key": "s1", "name": "Tables", "kind": "sheet", "objects": [
+              { "type": "table", "id": "t1", "name": "Orders", "anchor": {"r":0,"c":0},
+                "size": {"rows":15,"cols":4}, "source": src, "calculated": t1_calc },
+              { "type": "table", "id": "t2", "name": "Other", "anchor": {"r":0,"c":10},
+                "size": {"rows":15,"cols":4}, "source": src, "calculated": t2_calc }] },
+            { "key": "calc", "name": "Calc", "kind": "sheet" }] })
+    }
+
+    async fn make_v2(&self, doc: Value) -> (Uuid, i64) {
+        // Created at switch 2, so it is stored as schema 2.
+        let (s, v) = self
+            .post_on(
+                &self.app2,
+                "",
+                &self.owner_tok,
+                Some(json!({ "name": format!("wb {}", Uuid::new_v4()), "doc": doc })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let wb = Uuid::parse_str(v["id"].as_str().unwrap()).unwrap();
+        (wb, self.get_wb_on(&self.app2, wb).await.0)
+    }
+
+    async fn input_at(&self, wb: Uuid, tab: &str, r: u32) -> Value {
+        let (s, v) = self
+            .post_on(
+                &self.app2,
+                &format!("/{wb}/tabs/{tab}/cells/read"),
+                &self.owner_tok,
+                Some(json!({ "range": { "r0": r, "c0": 6, "r1": r, "c1": 6 } })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["cells"][0]["i"].clone()
+    }
+}
+
+/// The schema-1 rule (spec §4.1) holds for table objects: renaming a calculated column or a
+/// table rewrites `Tab[Col]` references in the calculated columns of every table.
+#[tokio::test]
+async fn renaming_a_table_object_or_its_calc_column_rewrites_calc_formulas() {
+    let f = fixture().await;
+    let doc = f.two_tables(
+        json!([
+            { "id": "c_net", "name": "Net", "formula": "=[@amount]*2" },
+            { "id": "c_dbl", "name": "Double", "formula": "=[@Net]*2+SUM(Orders[Net])" }
+        ]),
+        json!([{ "id": "c_x", "name": "X", "formula": "=SUM(Orders[amount])+SUM(Orders[Net])" }]),
+    );
+    let (wb, rev) = f.make_v2(doc).await;
+    let (_, got) = f.get_wb_on(&f.app2, wb).await;
+    let mut doc = got["doc"].clone();
+    doc["tabs"][0]["objects"][0]["calculated"][0]["name"] = json!("Margin");
+    let (s, v) = f.put_doc_on(&f.app2, wb, rev, doc).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let objs = &v["doc"]["tabs"][0]["objects"];
+    assert_eq!(
+        objs[0]["calculated"][1]["formula"], "=[@Margin]*2+SUM(Orders[Margin])",
+        "own-table references follow a column rename"
+    );
+    assert_eq!(
+        objs[1]["calculated"][0]["formula"], "=SUM(Orders[amount])+SUM(Orders[Margin])",
+        "other tables' references follow a column rename"
+    );
+    let (rev, _) = f.get_wb_on(&f.app2, wb).await;
+    let mut doc = v["doc"].clone();
+    doc["tabs"][0]["objects"][0]["name"] = json!("Sales 2026");
+    let (s, v) = f.put_doc_on(&f.app2, wb, rev, doc).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let objs = &v["doc"]["tabs"][0]["objects"];
+    assert_eq!(
+        objs[1]["calculated"][0]["formula"],
+        "=SUM('Sales 2026'[amount])+SUM('Sales 2026'[Margin])"
+    );
+    assert_eq!(
+        objs[0]["calculated"][1]["formula"],
+        "=[@Margin]*2+SUM('Sales 2026'[Margin])"
+    );
+}
+
+/// A formula in a grid cell that reads `Orders[amount]` follows the table's rename, as it did
+/// for a data tab.
+#[tokio::test]
+async fn renaming_a_table_object_rewrites_cell_formulas_that_name_it() {
+    let f = fixture().await;
+    let (wb, rev) = f.make_v2(f.two_tables(json!([]), json!([]))).await;
+    let (s, v) = f
+        .set_cell(&f.app2, wb, "calc", rev, 3, "=SUM(Orders[amount])")
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (rev, got) = f.get_wb_on(&f.app2, wb).await;
+    let mut doc = got["doc"].clone();
+    doc["tabs"][0]["objects"][0]["name"] = json!("Sales");
+    let (s, v) = f.put_doc_on(&f.app2, wb, rev, doc).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        f.input_at(wb, "calc", 3).await,
+        json!("=SUM(Sales[amount])")
+    );
+}
+
 // ── pure resolvers ──────────────────────────────────────────────────────────
 
 fn doc2() -> egret_sheets::WorkbookDoc {

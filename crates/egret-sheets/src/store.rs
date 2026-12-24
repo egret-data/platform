@@ -494,7 +494,7 @@ async fn rename_in_formulas(
     doc: &mut WorkbookDoc,
     previous: &WorkbookDoc,
 ) -> Result<()> {
-    let renames: Vec<(String, String)> = doc
+    let mut renames: Vec<(String, String)> = doc
         .tabs
         .iter()
         .filter_map(|t| {
@@ -502,6 +502,23 @@ async fn rename_in_formulas(
             (old.name != t.name).then(|| (old.name.clone(), t.name.clone()))
         })
         .collect();
+    // A table object is named like a data tab (`Orders[Col]`): its rename rewrites the same way.
+    let tables = |d: &WorkbookDoc| -> Vec<(String, String)> {
+        crate::doc::data_sources(d)
+            .into_iter()
+            .filter(|t| t.kind == TabKind::Data)
+            .map(|t| (t.key, t.name))
+            .collect()
+    };
+    let old_tables = tables(previous);
+    for (key, name) in tables(doc) {
+        let in_tabs = doc.tabs.iter().any(|t| t.key == key);
+        if let Some((_, old)) = old_tables.iter().find(|(k, _)| *k == key) {
+            if !in_tabs && *old != name {
+                renames.push((old.clone(), name));
+            }
+        }
+    }
     if renames.is_empty() {
         return Ok(());
     }
