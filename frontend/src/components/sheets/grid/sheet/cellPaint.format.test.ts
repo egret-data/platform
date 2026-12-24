@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { cellTheme, paintOverlay, textPlan, type PaintCtx, type PaintGrid } from "./cellPaint";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cellTheme, fontStack, paintOverlay, textPlan, type PaintCtx, type PaintGrid } from "./cellPaint";
 import type { CellRange, CellStyle } from "./types";
 
 const PLAIN: CellStyle = { id: 0, num_fmt: null, b: false, i: false, u: false, h: null };
@@ -29,11 +29,17 @@ function grid(specs: Record<string, Spec> = {}, merges: CellRange[] = []): Paint
 /** A canvas that writes every call it gets into `log`; 7 px per character. */
 function recorder() {
   const log: string[] = [];
+  const fonts: string[] = [];
   const ctx = {
     fillStyle: "",
     strokeStyle: "",
     lineWidth: 1,
-    font: "",
+    set font(value: string) {
+      fonts.push(value);
+    },
+    get font() {
+      return fonts.at(-1) ?? "";
+    },
     textAlign: "left",
     textBaseline: "middle",
     save: () => log.push("save"),
@@ -49,7 +55,7 @@ function recorder() {
     stroke: () => log.push(`stroke:${ctx.strokeStyle}:${ctx.lineWidth}`),
     setLineDash: (d: number[]) => log.push(`dash:${d.join(",")}`),
   };
-  return { ctx: ctx as unknown as PaintCtx, log };
+  return { ctx: ctx as unknown as PaintCtx, log, fonts };
 }
 
 const rectOf = (row: number, col: number) => ({ row, col, rect: { x: col * 80, y: row * 21, width: 80, height: 21 } });
@@ -215,5 +221,60 @@ describe("merged areas", () => {
     const { ctx, log } = recorder();
     paintOverlay(ctx, g, [rectOf(3, 0), rectOf(3, 1)], measure);
     expect(log.join("\n")).not.toContain("ghost");
+  });
+});
+
+describe("font whitelist", () => {
+  const EVIL = 'Evil"; } body { display:none } /*';
+  const known = ["Arial", "Calibri", "Courier New", "Georgia", "Roboto Mono", "Times New Roman", "Verdana"];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  it("a font outside the list has no stack, and the grid's own font stays", () => {
+    expect(fontStack(EVIL)).toBeNull();
+    expect(fontStack("Comic Sans MS")).toBeNull();
+    expect(fontStack("__proto__")).toBeNull();
+    expect(fontStack("constructor")).toBeNull();
+    expect(fontStack("toString")).toBeNull();
+    expect(fontStack(null)).toBeNull();
+    expect(fontStack(undefined)).toBeNull();
+    for (const name of known) expect(fontStack(name)).toContain(name.split(" ")[0]);
+    const theme = cellTheme({ ...PLAIN, font: EVIL }, { baseFontStyle: "13px", fontFamily: "Inter" }, false);
+    expect(theme).not.toHaveProperty("fontFamily");
+    expect(cellTheme({ ...PLAIN, font: "Georgia" }, { baseFontStyle: "13px", fontFamily: "Inter" }, false).fontFamily).toContain("Georgia");
+  });
+
+  it("canvas.font is never set from a font outside the list, in the overlay", () => {
+    const g = grid({ "0:0": { text: "struck", style: { font: EVIL, strike: true } }, "1:0": { text: "x".repeat(30), style: { font: EVIL, v: "top" } }, "2:0": { text: "legit", style: { font: "Georgia", strike: true } } });
+    const { ctx, fonts } = recorder();
+    paintOverlay(ctx, g, [rectOf(0, 0), rectOf(1, 0), rectOf(2, 0)], measure, { fontFamily: "Inter" });
+    expect(fonts.length).toBeGreaterThan(0);
+    expect(fonts.filter(f => f.includes("Evil") || f.includes("display"))).toEqual([]);
+    expect(fonts.some(f => f.includes("Inter"))).toBe(true);
+    expect(fonts.some(f => f.includes("Georgia"))).toBe(true);
+  });
+
+  it("canvas.font is never set from a font outside the list, when measuring", async () => {
+    const set: string[] = [];
+    const fake = {
+      getContext: () => ({
+        set font(v: string) {
+          set.push(v);
+        },
+        measureText: (t: string) => ({ width: t.length }),
+      }),
+    };
+    vi.spyOn(document, "createElement").mockReturnValue(fake as unknown as HTMLElement);
+    const mod = await import("./cellPaint");
+    const m = mod.canvasMeasure({ baseFontPx: 13, fontFamily: "Inter", fallback: t => t.length });
+    m("abc", { ...PLAIN, font: EVIL });
+    m("abc", { ...PLAIN, font: "Verdana", b: true });
+    expect(set).toHaveLength(2);
+    expect(set[0]).toContain("Inter");
+    expect(set[0]).not.toContain("Evil");
+    expect(set[1]).toContain("Verdana");
   });
 });
