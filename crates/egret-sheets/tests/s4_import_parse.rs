@@ -781,3 +781,202 @@ proptest! {
         }
     }
 }
+
+// ── G7b B0: the XLSX parts kept in memory are limited on the bytes really inflated ──
+// Hostile files are built here from `merged.xlsx`, never committed.
+
+const MIB: usize = 1024 * 1024;
+
+/// `merged.xlsx` with `replace` swapped in for those entries and `extra` appended.
+fn xlsx_with(replace: &[(&str, Vec<u8>)], extra: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let src = std::fs::read(fx("merged.xlsx")).unwrap();
+    let mut zin = zip::ZipArchive::new(Cursor::new(src)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(1));
+    for i in 0..zin.len() {
+        let f = zin.by_index(i).unwrap();
+        let name = f.name().unwrap().into_owned();
+        match replace.iter().find(|(n, _)| *n == name) {
+            Some((_, body)) => {
+                drop(f);
+                out.start_file(name.as_str(), opts).unwrap();
+                out.write_all(body).unwrap();
+            }
+            None => out.raw_copy_file(f).unwrap(),
+        }
+    }
+    for (name, body) in extra {
+        out.start_file(*name, opts).unwrap();
+        out.write_all(body).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+fn fixture_part(name: &str) -> Vec<u8> {
+    let src = std::fs::read(fx("merged.xlsx")).unwrap();
+    let mut zin = zip::ZipArchive::new(std::io::Cursor::new(src)).unwrap();
+    let mut f = zin.by_name(name).unwrap();
+    let mut v = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut v).unwrap();
+    v
+}
+
+/// The fixture's own part, still valid XML, padded with spaces before `close` to `len` bytes.
+fn padded(name: &str, close: &str, len: usize) -> Vec<u8> {
+    let part = fixture_part(name);
+    let at = part
+        .windows(close.len())
+        .rposition(|w| w == close.as_bytes())
+        .unwrap_or_else(|| panic!("{name} ends with {close}"));
+    assert!(len >= part.len());
+    let mut v = part[..at].to_vec();
+    v.resize(len - (part.len() - at), b' ');
+    v.extend_from_slice(&part[at..]);
+    assert_eq!(v.len(), len);
+    v
+}
+
+fn styles(len: usize) -> Vec<u8> {
+    padded("xl/styles.xml", "</styleSheet>", len)
+}
+
+fn refused(bytes: &[u8]) -> bool {
+    let t = tmp(bytes);
+    read_xlsx(&t.0, None, &lim()).err() == Some(ImportError::format())
+}
+
+fn reads(bytes: &[u8]) -> bool {
+    let t = tmp(bytes);
+    read_xlsx(&t.0, None, &lim()).is_ok()
+}
+
+/// Patch the declared uncompressed size of every header of entry `name` to `size`.
+fn declare_size(b: &mut [u8], name: &str, size: u32) {
+    let n = name.as_bytes();
+    let mut hits = 0;
+    for i in 46..=b.len() - n.len() {
+        if &b[i..i + n.len()] != n {
+            continue;
+        }
+        if b[i - 30..i - 26] == [0x50, 0x4b, 0x03, 0x04] {
+            b[i - 30 + 22..i - 30 + 26].copy_from_slice(&size.to_le_bytes());
+            hits += 1;
+        }
+        if b[i - 46..i - 42] == [0x50, 0x4b, 0x01, 0x02] {
+            b[i - 46 + 24..i - 46 + 28].copy_from_slice(&size.to_le_bytes());
+            hits += 1;
+        }
+    }
+    assert_eq!(hits, 2, "local and central header of {name}");
+}
+
+#[test]
+fn the_unchanged_rebuilt_fixture_is_read() {
+    assert!(reads(&xlsx_with(&[], &[])));
+}
+
+#[test]
+fn oversized_styles_part_is_refused_early() {
+    // 64 MiB, valid XML: under the 1,000 MiB unpacked budget, over the 16 MiB part limit.
+    assert!(refused(&xlsx_with(
+        &[("xl/styles.xml", styles(64 * MIB))],
+        &[]
+    )));
+}
+
+#[test]
+fn styles_part_at_the_limit_is_read() {
+    assert!(reads(&xlsx_with(
+        &[("xl/styles.xml", styles(16 * MIB))],
+        &[]
+    )));
+    assert!(refused(&xlsx_with(
+        &[("xl/styles.xml", styles(16 * MIB + 1))],
+        &[]
+    )));
+}
+
+#[test]
+fn oversized_workbook_and_rels_parts_are_refused() {
+    let wb = padded("xl/workbook.xml", "</workbook>", 4 * MIB + 1);
+    assert!(refused(&xlsx_with(&[("xl/workbook.xml", wb)], &[])));
+    let rels = padded(
+        "xl/_rels/workbook.xml.rels",
+        "</Relationships>",
+        4 * MIB + 1,
+    );
+    assert!(refused(&xlsx_with(
+        &[("xl/_rels/workbook.xml.rels", rels)],
+        &[]
+    )));
+    let wb = padded("xl/workbook.xml", "</workbook>", 4 * MIB);
+    let rels = padded("xl/_rels/workbook.xml.rels", "</Relationships>", 4 * MIB);
+    assert!(reads(&xlsx_with(
+        &[
+            ("xl/workbook.xml", wb),
+            ("xl/_rels/workbook.xml.rels", rels)
+        ],
+        &[]
+    )));
+}
+
+#[test]
+fn oversized_theme_part_is_refused() {
+    // `merged.xlsx` has no theme: add one. Nothing parses it yet; B5 will.
+    let theme = |n: usize| vec![b' '; n];
+    let name = "xl/theme/theme1.xml";
+    assert!(refused(&xlsx_with(&[], &[(name, theme(4 * MIB + 1))])));
+    assert!(reads(&xlsx_with(&[], &[(name, theme(4 * MIB))])));
+}
+
+#[test]
+fn other_parts_are_only_counted_against_the_budget() {
+    // 32 MiB in a part nobody keeps is fine under the 1,000 MiB budget.
+    let big = vec![b' '; 32 * MIB];
+    assert!(reads(&xlsx_with(&[], &[("xl/media/big.bin", big)])));
+}
+
+#[test]
+fn duplicate_styles_entry_is_refused() {
+    // The writer will not write a duplicate name: write a look-alike and rename it in place.
+    let mut b = xlsx_with(&[], &[("xl/styles.xmZ", styles(4096))]);
+    let (from, to) = (b"xl/styles.xmZ", b"xl/styles.xml");
+    let mut hits = 0;
+    for i in 0..=b.len() - from.len() {
+        if &b[i..i + from.len()] == from {
+            b[i..i + to.len()].copy_from_slice(to);
+            hits += 1;
+        }
+    }
+    assert_eq!(hits, 2, "local and central header");
+    assert!(refused(&b));
+}
+
+#[test]
+fn duplicate_workbook_entry_is_refused() {
+    let wb = fixture_part("xl/workbook.xml");
+    let mut b = xlsx_with(&[], &[("xl/workbook.xmZ", wb)]);
+    let (from, to) = (b"xl/workbook.xmZ", b"xl/workbook.xml");
+    for i in 0..=b.len() - from.len() {
+        if &b[i..i + from.len()] == from {
+            b[i..i + to.len()].copy_from_slice(to);
+        }
+    }
+    assert!(refused(&b));
+}
+
+#[test]
+fn wrong_declared_size_is_not_trusted() {
+    // 17 MiB of styles declared as 100 bytes: the real bytes are counted (the zip reader also
+    // stops at the declared size, so this held before B0 too).
+    let mut big = xlsx_with(&[("xl/styles.xml", styles(17 * MIB))], &[]);
+    declare_size(&mut big, "xl/styles.xml", 100);
+    assert!(refused(&big));
+    // 4 KiB declared as 64 MiB: a declared size over the limit refuses nothing.
+    let mut small = xlsx_with(&[("xl/styles.xml", styles(4096))], &[]);
+    declare_size(&mut small, "xl/styles.xml", 64 << 20);
+    assert!(reads(&small));
+}

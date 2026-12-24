@@ -27,6 +27,12 @@ use super::{
 const MAX_ZIP_ENTRIES: usize = 10_000;
 /// Cells between deadline checks.
 const CHECK_EVERY: u64 = 4096;
+/// `xl/styles.xml`, unpacked: calamine loads it too, so it is held to this even when not read.
+const MAX_STYLES_PART: u64 = 16 * 1024 * 1024;
+/// `xl/workbook.xml`, its rels and `xl/theme/theme1.xml`, unpacked.
+const MAX_SMALL_PART: u64 = 4 * 1024 * 1024;
+/// Bytes inflated per read in the guard pass.
+const INFLATE_BUF: usize = 64 * 1024;
 
 fn fmt<E>(_: E) -> ImportError {
     ImportError::format()
@@ -77,17 +83,64 @@ struct Parts {
     styles: Vec<u8>,
 }
 
+/// The most a part may unpack to; `None`: only counted against the file's budget.
+fn part_limit(name: &str) -> Option<u64> {
+    match name {
+        "xl/styles.xml" => Some(MAX_STYLES_PART),
+        "xl/workbook.xml" | "xl/_rels/workbook.xml.rels" | "xl/theme/theme1.xml" => {
+            Some(MAX_SMALL_PART)
+        }
+        _ => None,
+    }
+}
+
+/// Inflate one entry, counting the bytes really read (the declared size is not trusted): refused
+/// once they pass `budget` or the part's `limit`, before any of them are kept. Returns the bytes
+/// read and, when `keep`, the part itself.
+fn inflate(
+    entry: &mut impl Read,
+    buf: &mut [u8],
+    budget: u64,
+    limit: Option<u64>,
+    keep: bool,
+    limits: &Limits,
+) -> Result<(u64, Vec<u8>), ImportError> {
+    let cap = limit.map_or(budget, |l| l.min(budget));
+    let mut kept = Vec::new();
+    let mut total: u64 = 0;
+    let mut chunks: u64 = 0;
+    loop {
+        let n = entry.read(buf).map_err(fmt)?;
+        if n == 0 {
+            return Ok((total, kept));
+        }
+        total += n as u64;
+        if total > cap {
+            return Err(ImportError::format());
+        }
+        if keep {
+            kept.extend_from_slice(&buf[..n]);
+        }
+        chunks += 1;
+        if chunks.is_multiple_of(64) {
+            limits.check_deadline()?;
+        }
+    }
+}
+
 /// Inflate every entry under the byte budget; keep the small parts this module reads itself.
 fn guard_zip(path: &Path, limits: &Limits) -> Result<Parts, ImportError> {
     let file = File::open(path).map_err(fmt)?;
     let mut zip = zip::ZipArchive::new(BufReader::new(file)).map_err(fmt)?;
-    if zip.is_empty() || zip.len() > MAX_ZIP_ENTRIES {
+    // The archive lists each name once, so a second entry with a kept name would never be
+    // inflated here; calamine refuses such a file later, after this pass. Refuse it first.
+    if zip.is_empty() || zip.len() > MAX_ZIP_ENTRIES || zip.has_duplicate_names() {
         return Err(ImportError::format());
     }
     let mut budget = limits.max_uncompressed;
     let mut parts = Parts::default();
     let mut has_workbook = false;
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; INFLATE_BUF];
     for i in 0..zip.len() {
         limits.check_deadline()?;
         let mut entry = zip.by_index(i).map_err(fmt)?;
@@ -107,26 +160,14 @@ fn guard_zip(path: &Path, limits: &Limits) -> Result<Parts, ImportError> {
             "xl/styles.xml" => Some(&mut parts.styles),
             _ => None,
         };
-        let mut kept = Vec::new();
-        let mut total: u64 = 0;
-        let mut chunks: u64 = 0;
-        loop {
-            let n = entry.read(&mut buf).map_err(fmt)?;
-            if n == 0 {
-                break;
-            }
-            total += n as u64;
-            if total > budget {
-                return Err(ImportError::format());
-            }
-            if slot.is_some() {
-                kept.extend_from_slice(&buf[..n]);
-            }
-            chunks += 1;
-            if chunks.is_multiple_of(64) {
-                limits.check_deadline()?;
-            }
-        }
+        let (total, kept) = inflate(
+            &mut entry,
+            &mut buf,
+            budget,
+            part_limit(&name),
+            slot.is_some(),
+            limits,
+        )?;
         budget -= total;
         if let Some(s) = slot {
             *s = kept;
@@ -546,6 +587,154 @@ fn percent_cells(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serves `len` spaces and counts what it served.
+    struct Spaces {
+        left: u64,
+        served: u64,
+    }
+    impl Read for Spaces {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = (buf.len() as u64).min(self.left) as usize;
+            buf[..n].fill(b' ');
+            self.left -= n as u64;
+            self.served += n as u64;
+            Ok(n)
+        }
+    }
+
+    fn spaces(len: u64) -> Spaces {
+        Spaces {
+            left: len,
+            served: 0,
+        }
+    }
+
+    const BIG_BUDGET: u64 = 1000 * 1024 * 1024;
+
+    #[test]
+    fn oversized_styles_part_stops_inflating_at_the_limit_plus_one_buffer() {
+        let lim = Limits::new(100, 200_000);
+        let mut buf = vec![0u8; INFLATE_BUF];
+        let mut e = spaces(64 * 1024 * 1024);
+        let limit = part_limit("xl/styles.xml");
+        assert_eq!(limit, Some(MAX_STYLES_PART));
+        let r = inflate(&mut e, &mut buf, BIG_BUDGET, limit, true, &lim);
+        assert_eq!(r.err(), Some(ImportError::format()));
+        assert!(
+            e.served <= MAX_STYLES_PART + INFLATE_BUF as u64,
+            "inflated {} bytes",
+            e.served
+        );
+    }
+
+    #[test]
+    fn a_part_at_its_limit_is_kept_whole_and_one_byte_more_is_refused() {
+        let lim = Limits::new(100, 200_000);
+        let mut buf = vec![0u8; INFLATE_BUF];
+        for (name, max) in [
+            ("xl/styles.xml", MAX_STYLES_PART),
+            ("xl/workbook.xml", MAX_SMALL_PART),
+            ("xl/_rels/workbook.xml.rels", MAX_SMALL_PART),
+            ("xl/theme/theme1.xml", MAX_SMALL_PART),
+        ] {
+            let (total, kept) = inflate(
+                &mut spaces(max),
+                &mut buf,
+                BIG_BUDGET,
+                part_limit(name),
+                true,
+                &lim,
+            )
+            .unwrap();
+            assert_eq!((total, kept.len() as u64), (max, max), "{name}");
+            let r = inflate(
+                &mut spaces(max + 1),
+                &mut buf,
+                BIG_BUDGET,
+                part_limit(name),
+                true,
+                &lim,
+            );
+            assert_eq!(r.err(), Some(ImportError::format()), "{name}");
+        }
+    }
+
+    #[test]
+    fn other_parts_are_counted_not_kept_and_the_budget_still_holds() {
+        let lim = Limits::new(100, 200_000);
+        let mut buf = vec![0u8; INFLATE_BUF];
+        assert_eq!(part_limit("xl/sharedStrings.xml"), None);
+        let (total, kept) = inflate(
+            &mut spaces(32 << 20),
+            &mut buf,
+            BIG_BUDGET,
+            None,
+            false,
+            &lim,
+        )
+        .unwrap();
+        assert_eq!((total, kept.len()), (32 << 20, 0));
+        let r = inflate(&mut spaces(1001), &mut buf, 1000, None, false, &lim);
+        assert_eq!(r.err(), Some(ImportError::format()));
+        // The smaller of the part limit and what is left of the budget applies.
+        let r = inflate(
+            &mut spaces(1001),
+            &mut buf,
+            1000,
+            Some(MAX_STYLES_PART),
+            true,
+            &lim,
+        );
+        assert_eq!(r.err(), Some(ImportError::format()));
+    }
+
+    /// Three tiny kept parts plus a look-alike of `kept` renamed in place to it.
+    fn zip_with_duplicate(kept: &str) -> std::path::PathBuf {
+        use std::io::{Cursor, Write};
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        let look_alike = format!("{}Z", &kept[..kept.len() - 1]);
+        for name in [
+            "xl/workbook.xml",
+            "xl/_rels/workbook.xml.rels",
+            "xl/styles.xml",
+        ] {
+            w.start_file(name, o).unwrap();
+            w.write_all(b"<x/>").unwrap();
+        }
+        w.start_file(look_alike.as_str(), o).unwrap();
+        w.write_all(b"<y/>").unwrap();
+        let mut b = w.finish().unwrap().into_inner();
+        let (from, to) = (look_alike.as_bytes(), kept.as_bytes());
+        for i in 0..=b.len() - from.len() {
+            if &b[i..i + from.len()] == from {
+                b[i..i + to.len()].copy_from_slice(to);
+            }
+        }
+        let p = std::env::temp_dir().join(format!(
+            "egret-b0-dup-{}-{}",
+            std::process::id(),
+            kept.replace('/', "_")
+        ));
+        std::fs::write(&p, b).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_second_entry_with_a_kept_name_is_refused_by_the_guard() {
+        let lim = Limits::new(100, 200_000);
+        for kept in [
+            "xl/styles.xml",
+            "xl/workbook.xml",
+            "xl/_rels/workbook.xml.rels",
+        ] {
+            let p = zip_with_duplicate(kept);
+            let r = guard_zip(&p, &lim);
+            let _ = std::fs::remove_file(&p);
+            assert_eq!(r.err(), Some(ImportError::format()), "{kept}");
+        }
+    }
 
     #[test]
     fn percent_formats() {
