@@ -544,3 +544,92 @@ async fn object_ops_with_sql_need_query_run_but_moving_an_existing_one_does_not(
         assert_eq!(s, StatusCode::OK, "{b}");
     }
 }
+
+#[tokio::test]
+async fn object_ops_are_held_to_the_put_rules_and_a_refusal_stores_nothing() {
+    let f = fixture(2).await;
+    let (id, rev) = make(&f).await;
+    let (s, b) = post_ops(
+        &f,
+        &f.owner_tok,
+        id,
+        rev,
+        json!([{ "op": "object_insert", "object": sql_table("t1", "Orders", "SELECT 1") }]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let rev = b["rev"].as_i64().unwrap();
+    let chart = |id: &str, source: Value| {
+        json!({ "type": "chart", "id": id, "name": "Chart", "anchor": { "r": 30, "c": 0 },
+                "px": { "w": 640, "h": 360 },
+                "viz": { "source": source, "viz_type": "bar", "filters": [],
+                         "params": { "version": 2,
+                           "spec": { "metrics": ["sum:a"], "dimensions": ["b"], "columns": [],
+                                     "filters": [], "orderby": [], "row_limit": 10000,
+                                     "rollup_groups": [["b"], []], "temporal_units": {} },
+                           "settings": {} } } })
+    };
+    let mut big = sql_table("t9", "Big", "SELECT 1");
+    big["anchor"] = json!({ "r": 40, "c": 0 });
+    big["size"] = json!({ "rows": 501, "cols": 2 });
+    let mut zero = big.clone();
+    zero["size"] = json!({ "rows": 5, "cols": 0 });
+    let mut blank = sql_table("t9", "  ", "SELECT 1");
+    blank["anchor"] = json!({ "r": 40, "c": 0 });
+    let mut dup = sql_table("t9", "orders", "SELECT 1");
+    dup["anchor"] = json!({ "r": 40, "c": 0 });
+    let mut badid = sql_table("Bad Id", "Other", "SELECT 1");
+    badid["anchor"] = json!({ "r": 40, "c": 0 });
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "id format",
+            json!({ "op": "object_insert", "object": badid }),
+        ),
+        (
+            "blank name",
+            json!({ "op": "object_insert", "object": blank }),
+        ),
+        (
+            "duplicate name",
+            json!({ "op": "object_insert", "object": dup }),
+        ),
+        (
+            "rows over 500",
+            json!({ "op": "object_insert", "object": big }),
+        ),
+        (
+            "zero cols",
+            json!({ "op": "object_insert", "object": zero }),
+        ),
+        (
+            "missing viz source",
+            json!({ "op": "object_insert", "object": chart("c1", json!({ "tab": "nope" })) }),
+        ),
+    ];
+    for (what, op) in cases.into_iter() {
+        let (s, b) = post_ops(&f, &f.owner_tok, id, rev, json!([op])).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{what}: {b}");
+        assert_eq!(current_rev(&f, id).await, rev, "{what}: nothing stored");
+    }
+    // Resize past 500 rows is refused as well.
+    let (s, b) = post_ops(
+        &f,
+        &f.owner_tok,
+        id,
+        rev,
+        json!([{ "op": "object_resize", "id": "t1", "size": { "rows": 501, "cols": 2 } }]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "resize: {b}");
+    assert_eq!(current_rev(&f, id).await, rev, "nothing stored");
+    // A valid chart over the table still goes through.
+    let (s, b) = post_ops(
+        &f,
+        &f.owner_tok,
+        id,
+        rev,
+        json!([{ "op": "object_insert", "object": chart("c1", json!({ "tab": "t1" })) }]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}

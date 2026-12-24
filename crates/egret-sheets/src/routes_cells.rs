@@ -649,6 +649,12 @@ pub(crate) async fn apply_ops(
     // validation as a PUT, before anything is stored.
     if !object_tabs.is_empty() {
         crate::source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&wb.doc)).await?;
+        let relaxed = crate::doc::Limits {
+            max_calc_columns: usize::MAX,
+            ..ws_settings.doc_limits()
+        };
+        crate::doc::validate_with(&doc, &relaxed)
+            .map_err(|e| domain(SheetsHttpError::Validation(e)))?;
     }
     let new: Vec<NewContent> = contents.into_iter().map(|(_, c)| c).collect();
     let saved = store::update_contents(
