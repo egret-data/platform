@@ -141,6 +141,10 @@ impl QueryExecPort for FakeEngine {
         } else {
             8
         };
+        if sql.contains("\"__one\"") {
+            // A lift of one expression: its value and its error slot.
+            return Ok(table(vec![vec![json!("6.60"), Value::Null]]));
+        }
         if sql.contains("row_number() OVER") {
             // One boundary (row 0) keyed on (amount, name).
             return Ok(table(vec![vec![
@@ -351,6 +355,84 @@ impl Fixture {
         Uuid::parse_str(v["id"].as_str().unwrap()).unwrap()
     }
 
+    async fn put_doc_on(
+        &self,
+        app: &Router,
+        wb: Uuid,
+        rev: i64,
+        doc: Value,
+    ) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method("PUT")
+            .uri(format!("/v1/ws/{}/sheets/{wb}", self.slug))
+            .header("Cookie", format!("egret_session={}", self.owner_tok))
+            .header("content-type", "application/json")
+            .header("If-Match", rev.to_string())
+            .body(Body::from(json!({ "doc": doc }).to_string()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// `set` one cell of a sheet tab through the cell-ops route and return the response.
+    async fn set_cell(
+        &self,
+        app: &Router,
+        wb: Uuid,
+        tab: &str,
+        rev: i64,
+        r: u32,
+        input: &str,
+    ) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/ws/{}/sheets/{wb}/tabs/{tab}/cells", self.slug))
+            .header("Cookie", format!("egret_session={}", self.owner_tok))
+            .header("content-type", "application/json")
+            .header("If-Match", rev.to_string())
+            .body(Body::from(
+                json!({ "ops": [{ "op": "set", "r": r, "c": 6, "input": input }] }).to_string(),
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn get_wb_on(&self, app: &Router, wb: Uuid) -> (i64, Value) {
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!("/v1/ws/{}/sheets/{wb}", self.slug))
+            .header("Cookie", format!("egret_session={}", self.owner_tok))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let rev = resp.headers()["etag"]
+            .to_str()
+            .unwrap()
+            .trim_matches('"')
+            .parse()
+            .expect("etag is a rev");
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        (rev, serde_json::from_slice(&bytes).unwrap())
+    }
+
     async fn open(&self, app: &Router, wb: Uuid, tab: &str, tok: &str) -> (StatusCode, Value) {
         self.post_on(app, &format!("/{wb}/tabs/{tab}/open"), tok, None)
             .await
@@ -530,6 +612,63 @@ async fn a_row_filtered_viewer_reads_only_their_rows_through_the_object_id() {
         )
         .await;
     assert_eq!(vo["total"], 8, "{vo}");
+}
+
+// ── lift against a table object ─────────────────────────────────────────────
+
+/// `=SUM(Orders[amount])` on a sheet reads the table object `Orders` (the lift sees objects as
+/// data sources), and after the table is renamed the lift follows the new name: the old name is
+/// no longer a table.
+#[tokio::test]
+async fn a_lift_over_a_table_object_follows_its_name_and_its_rename() {
+    let f = fixture().await;
+    let wb = f.workbook().await;
+    // Save once at switch 2: the data tab upgrades to host sheet `s1` + table object `t1`.
+    // The migrated table fills its host sheet, so the formulas go on a second sheet.
+    let (rev, got) = f.get_wb_on(&f.app2, wb).await;
+    let mut doc = got["doc"].clone();
+    assert_eq!(doc["tabs"][0]["objects"][0]["id"], "t1", "{doc}");
+    doc["tabs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "key": "calc", "name": "Calc", "kind": "sheet" }));
+    let (s, saved) = f.put_doc_on(&f.app2, wb, rev, doc).await;
+    assert_eq!(s, StatusCode::OK, "{saved}");
+    let host = "calc".to_string();
+    let rev = f.get_wb_on(&f.app2, wb).await.0;
+    f.engine.clear();
+    let (s, v) = f
+        .set_cell(&f.app2, wb, &host, rev, 40, "=SUM(Orders[amount])")
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let cell = &v["changed"][0];
+    assert_eq!(
+        cell["v"],
+        json!({ "t": "n", "v": "6.6" }),
+        "{v}\n{:?}",
+        f.engine.calls()
+    );
+    // Rename the table object (the host keeps its name): `Sales[amount]` now resolves ...
+    let (rev, mut doc) = {
+        let (rev, got) = f.get_wb_on(&f.app2, wb).await;
+        (rev, got["doc"].clone())
+    };
+    doc["tabs"][0]["objects"][0]["name"] = json!("Sales");
+    let (s, v) = f.put_doc_on(&f.app2, wb, rev, doc).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let rev = f.get_wb_on(&f.app2, wb).await.0;
+    let (s, v) = f
+        .set_cell(&f.app2, wb, &host, rev, 41, "=SUM(Sales[amount])")
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["changed"][0]["v"], json!({ "t": "n", "v": "6.6" }), "{v}");
+    // ... and `Orders[amount]` is not a table any more.
+    let rev = f.get_wb_on(&f.app2, wb).await.0;
+    let (s, v) = f
+        .set_cell(&f.app2, wb, &host, rev, 42, "=SUM(Orders[amount])")
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_ne!(v["changed"][0]["v"], json!({ "t": "n", "v": "6.6" }), "{v}");
 }
 
 // ── pure resolvers ──────────────────────────────────────────────────────────
