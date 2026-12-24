@@ -549,6 +549,41 @@ describe("workbook screen: layout (G1 T2)", () => {
   });
 });
 
+describe("workbook screen: export (S4 F3)", () => {
+  const exportPosts = () => server.requests.filter(r => r.method === "POST" && r.path.endsWith("/export"));
+
+  it("File → Export tab as CSV posts the open session, and the downloads line stays when you switch tabs", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write", "sheet:export"]);
+    const doc = server.workbook.doc;
+    server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!, { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" }] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.sessions.length).toBeGreaterThan(0));
+    await menuItem(u, "File", "Export tab as CSV");
+    await waitFor(() => expect(exportPosts()).toHaveLength(1));
+    expect(exportPosts()[0]!.path).toContain(`/tabs/${TAB}/export`);
+    expect(exportPosts()[0]!.body).toEqual({ format: "csv", scope: "tab", selection: null, session: server.sessions[server.sessions.length - 1] });
+    const downloads = await screen.findByRole("region", { name: "Downloads" });
+    await waitFor(() => expect(downloads).toHaveTextContent("Exporting Orders.csv"));
+    await u.click(screen.getByRole("tab", { name: "Plan" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true"));
+    expect(screen.getByRole("region", { name: "Downloads" })).toHaveTextContent("Exporting Orders.csv");
+  });
+
+  it("without sheet:export the File menu has no Export items and the tab menu has no Download", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write"]);
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("menuitem", { name: "File" }));
+    await screen.findByRole("menuitem", { name: "Version history" });
+    expect(screen.queryByRole("menuitem", { name: /^Export/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /^Download/ })).toBeNull();
+    expect(exportPosts()).toHaveLength(0);
+  });
+});
+
 describe("workbook screen: version history", () => {
   it("lists versions, previews one without changing the workbook, and restores it", async () => {
     const u = user();

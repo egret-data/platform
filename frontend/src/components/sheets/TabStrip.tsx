@@ -14,6 +14,8 @@ import {
 import { DEFAULT_MAX_TABS } from "@/api/sheets";
 import { tabKind, validateTabName, type TabKindName } from "@/components/sheets/doc/docOps";
 import { tabStep } from "@/components/sheets/tabKeys";
+import { DownloadItems } from "@/components/sheets/export/ExportMenu";
+import type { ExportFormat } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -57,6 +59,8 @@ interface TabStripProps {
   onNewDataTab: () => void;
   /** The workspace's `max_tabs`: at this many tabs nothing adds another. */
   maxTabs?: number;
+  /** Downloads tab `key` (S4 export); given only to a holder of `sheet:export`, who gets the tab menu even as a viewer. */
+  onDownload?: (key: string, format: ExportFormat) => void;
 }
 
 /** A menu item whose name is `label` and whose description, when it is off, says why. */
@@ -115,7 +119,9 @@ export function TabStrip({
   onNewSheetTab,
   onNewDataTab,
   maxTabs = DEFAULT_MAX_TABS,
+  onDownload,
 }: TabStripProps) {
+  const hasMenu = writable || onDownload !== undefined;
   const atLimit = tabs.length >= maxTabs;
   const limitWhy = atLimit ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
   const idBase = useId();
@@ -174,7 +180,7 @@ export function TabStrip({
       startRename(key);
     } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       event.preventDefault();
-      if (!writable) return;
+      if (!hasMenu) return;
       const rect = event.currentTarget.getBoundingClientRect();
       setMenuFor({ key, x: rect.left, y: rect.bottom });
     }
@@ -312,7 +318,7 @@ export function TabStrip({
             onDoubleClick={() => writable && startRename(t.key)}
             onContextMenu={event => {
               event.preventDefault();
-              if (writable) setMenuFor({ key: t.key, x: event.clientX, y: event.clientY });
+              if (hasMenu) setMenuFor({ key: t.key, x: event.clientX, y: event.clientY });
             }}
             className={cn(
               "-mt-px inline-flex max-w-[12rem] shrink-0 items-center rounded-b-md border-t-2 px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -342,36 +348,46 @@ export function TabStrip({
             <span aria-hidden style={{ position: "fixed", left: menuFor.x, top: menuFor.y, width: 1, height: 1, pointerEvents: "none" }} />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" aria-label={`Tab ${menuTab.name}`} aria-labelledby={undefined} onCloseAutoFocus={event => event.preventDefault()}>
-            <DropdownMenuItem
-              onSelect={() => {
-                startRename(menuTab.key);
-                setMenuFor(null);
-              }}
-            >
-              <Pencil aria-hidden className="mr-2 h-4 w-4" /> Rename
-            </DropdownMenuItem>
-            <ExplainedItem
-              icon={<Copy aria-hidden className="mr-2 mt-0.5 h-4 w-4" />}
-              label="Duplicate"
-              why={limitWhy}
-              onSelect={() => onDuplicate(menuTab.key)}
-            />
-            <DropdownMenuItem disabled={menuIndex <= 0} onSelect={() => onMove(menuTab.key, menuIndex - 1)}>
-              <ArrowLeft aria-hidden className="mr-2 h-4 w-4" /> Move left
-            </DropdownMenuItem>
-            <DropdownMenuItem disabled={menuIndex >= tabs.length - 1} onSelect={() => onMove(menuTab.key, menuIndex + 1)}>
-              <ArrowRight aria-hidden className="mr-2 h-4 w-4" /> Move right
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              disabled={tabs.length <= 1}
-              onSelect={() => {
-                setDeleting(menuTab.key);
-                setMenuFor(null);
-              }}
-            >
-              <Trash2 aria-hidden className="mr-2 h-4 w-4" /> Delete
-            </DropdownMenuItem>
+            {writable && (
+              <>
+                <DropdownMenuItem
+                  onSelect={() => {
+                    startRename(menuTab.key);
+                    setMenuFor(null);
+                  }}
+                >
+                  <Pencil aria-hidden className="mr-2 h-4 w-4" /> Rename
+                </DropdownMenuItem>
+                <ExplainedItem
+                  icon={<Copy aria-hidden className="mr-2 mt-0.5 h-4 w-4" />}
+                  label="Duplicate"
+                  why={limitWhy}
+                  onSelect={() => onDuplicate(menuTab.key)}
+                />
+                <DropdownMenuItem disabled={menuIndex <= 0} onSelect={() => onMove(menuTab.key, menuIndex - 1)}>
+                  <ArrowLeft aria-hidden className="mr-2 h-4 w-4" /> Move left
+                </DropdownMenuItem>
+                <DropdownMenuItem disabled={menuIndex >= tabs.length - 1} onSelect={() => onMove(menuTab.key, menuIndex + 1)}>
+                  <ArrowRight aria-hidden className="mr-2 h-4 w-4" /> Move right
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  disabled={tabs.length <= 1}
+                  onSelect={() => {
+                    setDeleting(menuTab.key);
+                    setMenuFor(null);
+                  }}
+                >
+                  <Trash2 aria-hidden className="mr-2 h-4 w-4" /> Delete
+                </DropdownMenuItem>
+              </>
+            )}
+            {onDownload !== undefined && (
+              <>
+                {writable && <DropdownMenuSeparator />}
+                <DownloadItems onDownload={format => onDownload(menuTab.key, format)} />
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       )}

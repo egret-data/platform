@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { CellRange, EdgeDir, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, Workbook } from "@/api/generated/model";
+import type { CellRange, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { MenuBar } from "@/components/sheets/shell/MenuBar";
@@ -37,6 +37,8 @@ import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs"
 import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
 import { ContentReadError, latestContent } from "@/components/sheets/doc/duplicateSheetTab";
 import { TabStrip } from "@/components/sheets/TabStrip";
+import { ExportToast } from "@/components/sheets/export/ExportToast";
+import { useExportJobs } from "@/components/sheets/export/useExportJob";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
@@ -96,8 +98,6 @@ const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
 
 const GRIDLINES_KEY = "egret.sheets.gridlines";
 const DOCS_URL = "https://egret-data.github.io/docs/platform/explore/sheets";
-/** The generated client has no `importSheet`/`createExport` yet (R5 S4): the File menu's slots stay off until T7 wires them. */
-const S4_CLIENT = { import: false, export: false } as const;
 
 const NO_SELECTION: GridSelection = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
 
@@ -738,6 +738,19 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const tabsNow = value.doc.tabs ?? [];
   const choices = insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
+  // Export (S4 F3): File > Export and the tab menu, for a holder of sheet:export. A data tab's export reads the session on screen.
+  const canExport = can("sheet:export");
+  const exportJobs = useExportJobs(ws, id);
+  const gridRange = gridSelection.current?.range;
+  const exportSelection: CellRange | null = sheetTab
+    ? sheetRange
+    : !vizTab && gridRange !== undefined
+      ? { r0: gridRange.y, c0: gridRange.x, r1: gridRange.y + gridRange.height - 1, c1: gridRange.x + gridRange.width - 1 }
+      : null;
+  const startExport = (key: string, format: ExportFormat, scope: ExportScope) => {
+    const onData = key === activeKey && tab !== undefined && !sheetTab && !vizTab;
+    exportJobs.start({ tab: key, format, scope, selection: scope === "selection" ? exportSelection : null, session: onData ? source.session() : null });
+  };
   const shell: ShellContext = {
     writable,
     canCreate: canWrite,
@@ -777,7 +790,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     customFormat: () => setCustomOpen(true),
     openShortcuts: () => setShortcutsOpen(true),
     openDocs: () => window.open(DOCS_URL, "_blank", "noopener,noreferrer"),
-    s4: S4_CLIENT,
+    canExport,
+    exportSelection,
+    exportAs: (format, scope) => startExport(activeKey, format, scope),
+    canImport: false,
+    importFile: () => undefined,
   };
   // Bound shortcuts (Ctrl+B …) run from anywhere on the screen, never while a field or the cell editor has the key.
   const shellRef = useRef(shell);
@@ -1091,6 +1108,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
           onNewDataTab={() => setNewDataTabOpen(true)}
           maxTabs={maxTabs}
+          onDownload={canExport ? (key, format) => startExport(key, format, "tab") : undefined}
         />
         {sheetTab ? (
           <StatusBar kind="sheet" stats={sheetStats} />
@@ -1103,6 +1121,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       {/* On a narrow screen the side panel is a bottom sheet pinned over the page: this room lets the tab bar scroll clear of it. */}
       {sidePanel.panel !== null && <div aria-hidden data-name="sheet-room" className="hidden h-[45vh] shrink-0 max-[769px]:block" />}
       <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
+      <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
     </PageContainer>
   );
 }

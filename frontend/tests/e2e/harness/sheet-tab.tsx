@@ -57,7 +57,7 @@ function Harness() {
     insert: { pivot: { why: "Not in this harness", sourceKey: null }, chart: { why: "Not in this harness", source: null } },
     tabLimitWhy: null, insertPivot: noop, insertChart: noop, insertSheet: noop, insertDataTab: noop, canRefresh: false, refresh: noop,
     canGoToRow: false, goToRow: noop, newWorkbook: noop, openList: noop, makeCopy: noop, moveToTrash: noop, customFormat: noop,
-    openShortcuts: noop, openDocs: noop, s4: { import: false, export: false },
+    openShortcuts: noop, openDocs: noop, canExport: false, exportSelection: null, exportAs: noop, canImport: false, importFile: noop,
   };
   return (
     <TooltipProvider>

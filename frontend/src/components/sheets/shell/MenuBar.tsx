@@ -2,7 +2,7 @@ import { useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ActionItem, actsOnGrid } from "./ActionItem";
-import { MENU_ORDER, type MenuName, type ShellAction, type ShellContext } from "./menuModel";
+import { isHidden, MENU_ORDER, type MenuName, type ShellAction, type ShellContext } from "./menuModel";
 
 interface MenuBarProps {
   actions: readonly ShellAction[];
@@ -88,7 +88,7 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
             }}
           >
             {actions
-              .filter(a => a.menu === name)
+              .filter(a => a.menu === name && !isHidden(a, ctx))
               .map(a => (
                 <ActionItem
                   key={a.id}

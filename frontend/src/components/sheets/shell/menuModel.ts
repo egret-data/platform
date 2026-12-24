@@ -18,6 +18,7 @@ import {
   ChevronDown,
   type LucideIcon,
 } from "lucide-react";
+import type { CellRange, ExportFormat, ExportScope } from "@/api/generated/model";
 import { SHORTCUT_FORMATS } from "../grid/sheet/formats";
 import type { InsertChoices } from "../chrome/InsertMenu";
 import type { SheetGridApi } from "./gridApi";
@@ -28,6 +29,7 @@ export const MENU_ORDER: readonly MenuName[] = ["File", "Edit", "View", "Insert"
 
 export const READ_ONLY_WHY = "You can view this workbook but not edit it";
 export const S4_WHY = "Arrives with import and export (S4)";
+export const SELECTION_WHY = "Select cells on a data or sheet tab to export them";
 const NEEDS_SHEET_WHY = "Select a cell on a sheet tab to format it";
 const NEEDS_DATA_WHY = "Open a data tab to use this";
 
@@ -69,8 +71,15 @@ export interface ShellContext {
   customFormat: () => void;
   openShortcuts: () => void;
   openDocs: () => void;
-  /** Whether the generated client has the import and export calls (R5 S4); false until T7 wires them. */
-  s4: { import: boolean; export: boolean };
+  /** The person holds `sheet:export`: the export items are shown (the server refuses without it too). */
+  canExport: boolean;
+  /** The selected range a "selection" export sends (data or sheet tab), or null with nothing selected. */
+  exportSelection: CellRange | null;
+  /** Starts an export of the active tab, or of `exportSelection` with scope `selection` (S4 F3). */
+  exportAs: (format: ExportFormat, scope: ExportScope) => void;
+  /** File > Import is wired (S4 F4). */
+  canImport: boolean;
+  importFile: () => void;
 }
 
 export interface ToolbarSpec {
@@ -103,6 +112,13 @@ export interface ShellAction {
   /** Keyboard match for a bound shortcut: KeyboardEvent.code with Ctrl or Cmd. */
   code?: string;
   separatorBefore?: boolean;
+  /** Left out of the menu entirely (a missing permission), rather than shown off. */
+  hidden?: (ctx: ShellContext) => boolean;
+}
+
+/** Whether the action is left out of the menu for this person. */
+export function isHidden(action: ShellAction, ctx: ShellContext): boolean {
+  return action.hidden?.(ctx) === true;
 }
 
 /** The reason an action is off, or null when it can run. */
@@ -160,6 +176,19 @@ function formatAction(id: string, label: string, patch: (ctx: ShellContext) => P
   };
 }
 
+/** File > Export: shown only with `sheet:export`; a viewer may export (it is not a write). */
+function exportAction(id: string, label: string, format: ExportFormat, scope: ExportScope): ShellAction {
+  return {
+    id,
+    menu: "File",
+    label,
+    hidden: ctx => !ctx.canExport,
+    enabled: scope === "tab" ? ctx => ctx.tab !== null : ctx => (ctx.tab === "data" || ctx.tab === "sheet") && ctx.exportSelection !== null,
+    why: scope === "tab" ? () => "Open a tab to export it" : () => SELECTION_WHY,
+    run: ctx => ctx.exportAs(format, scope),
+  };
+}
+
 /** The one action table: the menu bar, the toolbar, the shortcuts and the shortcuts dialog all read it. */
 export function buildActions(): ShellAction[] {
   const numberAction = (id: string, toolbar?: ToolbarSpec): ShellAction => {
@@ -183,9 +212,11 @@ export function buildActions(): ShellAction[] {
     { id: "file.new", menu: "File", label: "New workbook", enabled: ctx => ctx.canCreate, why: () => "You cannot create workbooks in this workspace", run: ctx => ctx.newWorkbook() },
     { id: "file.open", menu: "File", label: "Open…", enabled: always, run: ctx => ctx.openList() },
     { id: "file.copy", menu: "File", label: "Make a copy", enabled: ctx => ctx.canCreate, why: () => "You cannot create workbooks in this workspace", run: ctx => ctx.makeCopy() },
-    { id: "file.import", menu: "File", label: "Import file…", enabled: ctx => ctx.s4.import, why: () => S4_WHY, run: () => undefined, separatorBefore: true },
-    { id: "file.export-xlsx", menu: "File", label: "Export as Excel (.xlsx)", enabled: ctx => ctx.s4.export, why: () => S4_WHY, run: () => undefined },
-    { id: "file.export-csv", menu: "File", label: "Export current sheet as CSV", enabled: ctx => ctx.s4.export, why: () => S4_WHY, run: () => undefined },
+    { id: "file.import", menu: "File", label: "Import file…", write: true, enabled: ctx => ctx.canImport, why: () => S4_WHY, run: ctx => ctx.importFile(), separatorBefore: true },
+    exportAction("file.export-xlsx", "Export tab as Excel (.xlsx)", "xlsx", "tab"),
+    exportAction("file.export-csv", "Export tab as CSV", "csv", "tab"),
+    exportAction("file.export-sel-xlsx", "Export selection as Excel (.xlsx)", "xlsx", "selection"),
+    exportAction("file.export-sel-csv", "Export selection as CSV", "csv", "selection"),
     { id: "file.history", menu: "File", label: "Version history", enabled: always, run: ctx => ctx.togglePanel("history"), separatorBefore: true },
     {
       id: "file.trash",

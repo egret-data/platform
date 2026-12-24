@@ -25,6 +25,22 @@ export const WB_URL = `/api/v1/ws/${WS}/sheets/${WORKBOOK}`;
 export const BASE = `${WB_URL}/tabs/${TAB}`;
 
 /** A one-tab workbook document over a table source, as `newWorkbookBody` makes it. */
+/** A just-queued export job (S4 F3); the fake answers every poll with it running. */
+function exportJob(id: string, format: "csv" | "xlsx") {
+  return {
+    id,
+    state: "queued",
+    format,
+    rows_written: 0,
+    truncated: false,
+    file_name: `Orders.${format}`,
+    bytes: null,
+    error: null,
+    created_at: "2026-12-24T00:00:00Z",
+    expires_at: "2026-12-24T01:00:00Z",
+  };
+}
+
 export function baseDoc(): WorkbookDoc {
   return {
     schema: 1,
@@ -386,6 +402,12 @@ export class FakeSheetsServer {
       if (override) return override;
       return { status: 200, body: { row: request.dir === "down" ? Math.max(0, (this.total ?? 1) - 1) : 0 } };
     }
+    if (method === "POST" && routeTab !== null && tabRoute![1] === "export") {
+      const request = body as { format: "csv" | "xlsx" };
+      return { status: 202, body: exportJob(`j${this.requests.filter(r => r.method === "POST" && r.path.endsWith("/export")).length}`, request.format) };
+    }
+    const exportMatch = path.match(/\/exports\/([^/]+)$/);
+    if (method === "GET" && exportMatch !== null) return { status: 200, body: { ...exportJob(exportMatch[1]!, "csv"), state: "running", rows_written: 10 } };
     return { status: 404, body: { error: `the fake sheets server does not handle ${method} ${path}` } };
   }
 

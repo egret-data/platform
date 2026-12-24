@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { availability, stepDecimals, buildActions, MENU_ORDER, READ_ONLY_WHY, S4_WHY } from "../menuModel";
+import { availability, isHidden, stepDecimals, buildActions, MENU_ORDER, READ_ONLY_WHY, S4_WHY, SELECTION_WHY } from "../menuModel";
 import { makeCtx, makeGrid } from "./ctx";
 
 const actions = buildActions();
@@ -31,7 +31,18 @@ describe("menuModel", () => {
 
   it("the mock's labels are there, in the mock's menus", () => {
     const labels = (menu: string) => actions.filter(a => a.menu === menu).map(a => a.label);
-    expect(labels("File")).toEqual(["New workbook", "Open…", "Make a copy", "Import file…", "Export as Excel (.xlsx)", "Export current sheet as CSV", "Version history", "Move to trash"]);
+    expect(labels("File")).toEqual([
+      "New workbook",
+      "Open…",
+      "Make a copy",
+      "Import file…",
+      "Export tab as Excel (.xlsx)",
+      "Export tab as CSV",
+      "Export selection as Excel (.xlsx)",
+      "Export selection as CSV",
+      "Version history",
+      "Move to trash",
+    ]);
     expect(labels("Edit")).toEqual(["Undo", "Redo", "Cut", "Copy", "Paste", "Delete values", "Go to row…"]);
     expect(labels("View")).toEqual(["Gridlines", "Pivot or chart editor", "Data connections panel"]);
     expect(labels("Insert")).toEqual(["Data table…", "Pivot table", "Chart", "Sheet"]);
@@ -42,11 +53,52 @@ describe("menuModel", () => {
     );
   });
 
-  it("the S4 slots are off for everyone and say why", () => {
-    for (const id of ["file.import", "file.export-xlsx", "file.export-csv"]) {
-      expect(availability(byId(id), makeCtx())).toBe(S4_WHY);
-    }
+  it("import stays off until it is wired, and says why", () => {
+    expect(availability(byId("file.import"), makeCtx())).toBe(S4_WHY);
     expect(S4_WHY).toBe("Arrives with import and export (S4)");
+  });
+
+  const EXPORTS = ["file.export-xlsx", "file.export-csv", "file.export-sel-xlsx", "file.export-sel-csv"];
+
+  it("the export items are hidden without sheet:export, and shown with it", () => {
+    for (const id of EXPORTS) {
+      expect(isHidden(byId(id), makeCtx({ canExport: false }))).toBe(true);
+      expect(isHidden(byId(id), makeCtx({ canExport: true }))).toBe(false);
+    }
+    // Everything else is always shown.
+    for (const a of actions.filter(a => !EXPORTS.includes(a.id))) expect(isHidden(a, makeCtx({ canExport: false }))).toBe(false);
+  });
+
+  it("a viewer with sheet:export may still export (export is not a write)", () => {
+    const ctx = makeCtx({ writable: false, canExport: true, exportSelection: { r0: 0, c0: 0, r1: 1, c1: 1 } });
+    for (const id of EXPORTS) expect(availability(byId(id), ctx)).toBeNull();
+  });
+
+  it("export tab sends the format with scope tab on every tab kind", () => {
+    for (const tab of ["data", "sheet", "pivot", "chart"] as const) {
+      const ctx = makeCtx({ canExport: true, tab });
+      byId("file.export-xlsx").run(ctx);
+      byId("file.export-csv").run(ctx);
+      expect(ctx.exportAs).toHaveBeenNthCalledWith(1, "xlsx", "tab");
+      expect(ctx.exportAs).toHaveBeenNthCalledWith(2, "csv", "tab");
+    }
+  });
+
+  it("export selection needs a selection on a data or sheet tab, and says why otherwise", () => {
+    const range = { r0: 1, c0: 0, r1: 4, c1: 2 };
+    expect(availability(byId("file.export-sel-csv"), makeCtx({ canExport: true, exportSelection: null }))).toBe(SELECTION_WHY);
+    for (const tab of ["pivot", "chart"] as const) {
+      expect(availability(byId("file.export-sel-xlsx"), makeCtx({ canExport: true, tab, exportSelection: range }))).toBe(SELECTION_WHY);
+    }
+    for (const tab of ["data", "sheet"] as const) {
+      const ctx = makeCtx({ canExport: true, tab, exportSelection: range });
+      expect(availability(byId("file.export-sel-xlsx"), ctx)).toBeNull();
+      byId("file.export-sel-xlsx").run(ctx);
+      byId("file.export-sel-csv").run(ctx);
+      expect(ctx.exportAs).toHaveBeenNthCalledWith(1, "xlsx", "selection");
+      expect(ctx.exportAs).toHaveBeenNthCalledWith(2, "csv", "selection");
+    }
+    expect(SELECTION_WHY).toBe("Select cells on a data or sheet tab to export them");
   });
 
   it("a viewer is told they cannot edit on every write action", () => {

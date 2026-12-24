@@ -311,6 +311,34 @@ describe("TabStrip", () => {
     expect(screen.getByRole("menuitem", { name: "Move left" })).not.toHaveAttribute("aria-disabled");
   });
 
+  describe("Download (S4 export)", () => {
+    it("the tab menu has no Download items without sheet:export", async () => {
+      const { u } = setup();
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Customers" }) });
+      await screen.findByRole("menu", { name: "Tab Customers" });
+      expect(screen.queryByRole("menuitem", { name: /^Download/ })).toBeNull();
+    });
+
+    it("with sheet:export the tab menu downloads that tab as CSV or Excel", async () => {
+      const onDownload = vi.fn();
+      const { u } = setup({ onDownload });
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Customers" }) });
+      await u.click(await screen.findByRole("menuitem", { name: "Download as CSV" }));
+      expect(onDownload).toHaveBeenLastCalledWith("t2", "csv");
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+      await u.click(await screen.findByRole("menuitem", { name: "Download as Excel (.xlsx)" }));
+      expect(onDownload).toHaveBeenLastCalledWith("t1", "xlsx");
+    });
+
+    it("a viewer with sheet:export gets a menu with only the Download items", async () => {
+      const onDownload = vi.fn();
+      const { u } = setup({ writable: false, onDownload });
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+      const menu = await screen.findByRole("menu", { name: "Tab Orders" });
+      expect(within(menu).getAllByRole("menuitem").map(i => i.textContent)).toEqual(["Download as CSV", "Download as Excel (.xlsx)"]);
+    });
+  });
+
   it("Duplicate works on a sheet tab as on a data tab", async () => {
     const { u, onDuplicate } = setup({ tabs: [...tabs, { key: "t3", name: "Plan", kind: "sheet" }] });
     await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
