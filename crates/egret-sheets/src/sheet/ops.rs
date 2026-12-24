@@ -159,9 +159,6 @@ fn full_patch(s: &StyleAttrs) -> StylePatch {
     }
 }
 
-/// Reason for an op the contract names but this build does not apply yet.
-const NOT_IMPLEMENTED: &str = "is not implemented yet";
-
 /// Font families a cell may use (spec §12.3).
 pub const FONTS: &[&str] = &[
     "Inter",
@@ -420,6 +417,88 @@ fn set_input(grid: &mut Grid, r: u32, c: u32, input: &str) {
     }
 }
 
+fn hidden_failure(index: usize, m: &CellRange, r: u32, c: u32) -> OpFailure {
+    OpFailure::Merged {
+        index,
+        reason: format!(
+            "{} is inside the merged area {}. Type in {} instead.",
+            merges::a1_cell(r, c),
+            merges::a1(m),
+            merges::a1_cell(m.r0, m.c0)
+        ),
+    }
+}
+
+/// Refuse op `index` if a hidden cell of a merge, inside `area`, gets (or holds) a non-empty
+/// input: `filled(r, c)` says whether it does. Empty inputs are fine.
+fn refuse_hidden(
+    index: usize,
+    merges: &[CellRange],
+    area: &CellRange,
+    filled: impl Fn(u32, u32) -> bool,
+) -> Result<(), OpFailure> {
+    for m in merges.iter().filter(|m| merges::intersects(m, area)) {
+        for r in m.r0.max(area.r0)..=m.r1.min(area.r1) {
+            for c in m.c0.max(area.c0)..=m.c1.min(area.c1) {
+                if (r, c) != (m.r0, m.c0) && filled(r, c) {
+                    return Err(hidden_failure(index, m, r, c));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse op `index` if `area` cuts through part of a merge; `verb` names the op.
+fn refuse_partial(
+    index: usize,
+    merges: &[CellRange],
+    area: &CellRange,
+    verb: &str,
+) -> Result<(), OpFailure> {
+    match merges::partial_overlap(merges, area) {
+        Some(m) => Err(OpFailure::Merged {
+            index,
+            reason: format!(
+                "You can't {verb} across part of a merged area ({}).",
+                merges::a1(m)
+            ),
+        }),
+        None => Ok(()),
+    }
+}
+
+fn has_input(grid: &Grid, r: u32, c: u32) -> bool {
+    grid.cells.get(&(r, c)).is_some_and(|x| !x.input.is_empty())
+}
+
+/// Clear the inputs of the hidden cells of `areas` (merges just made).
+fn clear_hidden(grid: &mut Grid, areas: &[CellRange], mut touched: impl FnMut((u32, u32))) {
+    for a in areas {
+        for k in cells_in(grid, a) {
+            if k != (a.r0, a.c0) && has_input(grid, k.0, k.1) {
+                set_input(grid, k.0, k.1, "");
+                touched(k);
+            }
+        }
+    }
+}
+
+fn unmerge_op(tab: &str, range: CellRange) -> CellOp {
+    CellOp::Unmerge {
+        tab: Some(tab.to_string()),
+        range,
+    }
+}
+
+fn merge_op(tab: &str, range: CellRange) -> CellOp {
+    CellOp::Merge {
+        tab: Some(tab.to_string()),
+        range,
+        mode: MergeMode::All,
+    }
+}
+
 fn parse_sizes(
     index: usize,
     what: &str,
@@ -670,6 +749,7 @@ fn one_tab(
     Ok(match op {
         CellOp::Set { r, c, input, .. } => {
             check_cell(index, *r, *c)?;
+            refuse_hidden(index, &grid.merges, &one(*r, *c), |_, _| !input.is_empty())?;
             let old = grid
                 .cells
                 .get(&(*r, *c))
@@ -716,6 +796,12 @@ fn one_tab(
                 c1: c.saturating_add(width - 1),
             };
             check_range(index, &range)?;
+            refuse_hidden(index, &grid.merges, &range, |rr, cc| {
+                inputs
+                    .get((rr - r) as usize)
+                    .and_then(|row| row.get((cc - c) as usize))
+                    .is_some_and(|v| !v.is_empty())
+            })?;
             let restore = input_restore(&key, grid, &range);
             for (dr, row) in inputs.iter().enumerate() {
                 for (dc, input) in row.iter().enumerate() {
@@ -1047,8 +1133,18 @@ fn shifting(
             check_range(index, range)?;
             let grid = grid_mut(grids, key);
             let inv = vec![input_restore(key, grid, range)];
+            // Hidden cells of a merge are skipped: only its top-left cell takes the input.
+            let inside: Vec<CellRange> = grid
+                .merges
+                .iter()
+                .filter(|m| merges::intersects(m, range))
+                .copied()
+                .collect();
             for r in range.r0..=range.r1 {
                 for c in range.c0..=range.c1 {
+                    if merges::hidden_owner(&inside, r, c).is_some() {
+                        continue;
+                    }
                     let v = offset(input, i64::from(r - range.r0), i64::from(c - range.c0));
                     set_input(grid, r, c, &v);
                     touch(applied, key, (r, c));
@@ -1057,12 +1153,6 @@ fn shifting(
             Ok(inv)
         }
         CellOp::Copy { src, dst, mode, .. } => {
-            if *mode == CopyMode::Formats {
-                return Err(invalid(
-                    index,
-                    format!("Copy mode formats {NOT_IMPLEMENTED}"),
-                ));
-            }
             let source = source_grid(index, grids, env, &src.tab)?;
             check_range(index, &src.range)?;
             check_range(index, dst)?;
@@ -1088,10 +1178,47 @@ fn shifting(
                 .into_iter()
                 .map(|k| (k, source.cells[&k].clone()))
                 .collect();
+            // `all` and `formats` carry the merges inside the source to every repetition.
+            let carries = matches!(mode, CopyMode::All | CopyMode::Formats);
+            let src_merges: Vec<CellRange> = if carries {
+                source
+                    .merges
+                    .iter()
+                    .filter(|m| merges::contains(&src.range, m))
+                    .copied()
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let values = env.values.get(&src.tab);
             let grid = grid_mut(grids, key);
-            let mut inv = vec![input_restore(key, grid, &area)];
-            if *mode == CopyMode::All {
+            let mut inv = Vec::new();
+            let mut old_dst = Vec::new();
+            let mut new_merges = Vec::new();
+            if carries {
+                refuse_partial(index, &grid.merges, &area, "paste")?;
+                old_dst = grid
+                    .merges
+                    .iter()
+                    .filter(|m| merges::contains(&area, m))
+                    .copied()
+                    .collect();
+                for tr in (0..=area.r1 - area.r0).step_by(sh as usize) {
+                    for tc in (0..=area.c1 - area.c0).step_by(sw as usize) {
+                        new_merges.extend(src_merges.iter().map(|m| CellRange {
+                            r0: area.r0 + tr + (m.r0 - src.range.r0),
+                            c0: area.c0 + tc + (m.c0 - src.range.c0),
+                            r1: area.r0 + tr + (m.r1 - src.range.r0),
+                            c1: area.c0 + tc + (m.c1 - src.range.c0),
+                        }));
+                    }
+                }
+                if !old_dst.is_empty() || !new_merges.is_empty() {
+                    inv.push(unmerge_op(key, area));
+                }
+            }
+            inv.push(input_restore(key, grid, &area));
+            if carries {
                 inv.extend(style_restore(key, grid, &area));
             }
             for r in area.r0..=area.r1 {
@@ -1112,7 +1239,13 @@ fn shifting(
                         CopyMode::Formulas => {
                             set_input(grid, r, c, &offset(&cell.input, dr, dc));
                         }
-                        CopyMode::Formats => unreachable!("refused above"),
+                        CopyMode::Formats => {
+                            let e = grid.cells.entry((r, c)).or_default();
+                            e.style = cell.style;
+                            if e.input.is_empty() && e.style.is_default() {
+                                grid.cells.remove(&(r, c));
+                            }
+                        }
                         CopyMode::Values => {
                             let v = if cell.input.starts_with('=') {
                                 values
@@ -1127,6 +1260,27 @@ fn shifting(
                     }
                     touch(applied, key, (r, c));
                 }
+            }
+            if carries {
+                if !old_dst.is_empty() || !new_merges.is_empty() {
+                    grid.merges.retain(|m| !merges::contains(&area, m));
+                    grid.merges.extend(new_merges.iter().copied());
+                    merges::normalise(&mut grid.merges);
+                    if grid.merges.len() > merges::MAX_MERGES {
+                        return Err(invalid(
+                            index,
+                            "A sheet tab can hold at most 10,000 merged areas.",
+                        ));
+                    }
+                    let mut cleared = Vec::new();
+                    clear_hidden(grid, &new_merges, |k| cleared.push(k));
+                    for k in cleared {
+                        touch(applied, key, k);
+                    }
+                }
+                inv.extend(old_dst.iter().map(|m| merge_op(key, *m)));
+            } else {
+                refuse_hidden(index, &grid.merges, &area, |r, c| has_input(grid, r, c))?;
             }
             Ok(inv)
         }
@@ -1147,6 +1301,31 @@ fn shifting(
             if src.tab == key && dr == 0 && dc == 0 {
                 return Ok(Vec::new());
             }
+            // Merges inside the source move with it; merges the destination covers go.
+            let moved_merges: Vec<CellRange> = {
+                let s = grid_mut(grids, &src.tab);
+                refuse_partial(index, &s.merges, &src.range, "move")?;
+                s.merges
+                    .iter()
+                    .filter(|m| merges::contains(&src.range, m))
+                    .copied()
+                    .collect()
+            };
+            let old_dst: Vec<CellRange> = {
+                let d = grid_mut(grids, key);
+                let staying: Vec<CellRange> = d
+                    .merges
+                    .iter()
+                    .filter(|m| !(src.tab == key && moved_merges.contains(m)))
+                    .copied()
+                    .collect();
+                refuse_partial(index, &staying, &to_rect, "move")?;
+                staying
+                    .into_iter()
+                    .filter(|m| merges::contains(&to_rect, m))
+                    .collect()
+            };
+            let any_merges = !moved_merges.is_empty() || !old_dst.is_empty();
             let from = name_of(env, &src.tab).to_string();
             let to = name_of(env, key).to_string();
             let edit = Edit::Move {
@@ -1158,7 +1337,12 @@ fn shifting(
             };
             let mut inv = {
                 let s = grid_mut(grids, &src.tab);
-                let mut v = vec![input_restore(&src.tab, s, &src.range)];
+                let mut v = Vec::new();
+                if any_merges {
+                    v.push(unmerge_op(key, to_rect));
+                    v.push(unmerge_op(&src.tab, src.range));
+                }
+                v.push(input_restore(&src.tab, s, &src.range));
                 v.extend(style_restore(&src.tab, s, &src.range));
                 let d = grid_mut(grids, key);
                 v.push(input_restore(key, d, &to_rect));
@@ -1199,12 +1383,41 @@ fn shifting(
                 grid.cells.insert(pos, cell);
                 touch(applied, key, pos);
             }
+            if any_merges {
+                let shifted = |m: &CellRange| CellRange {
+                    r0: (i64::from(m.r0) + dr) as u32,
+                    c0: (i64::from(m.c0) + dc) as u32,
+                    r1: (i64::from(m.r1) + dr) as u32,
+                    c1: (i64::from(m.c1) + dc) as u32,
+                };
+                let s = grid_mut(grids, &src.tab);
+                s.merges.retain(|m| !moved_merges.contains(m));
+                let d = grid_mut(grids, key);
+                d.merges.retain(|m| !old_dst.contains(m));
+                d.merges.extend(moved_merges.iter().map(shifted));
+                merges::normalise(&mut d.merges);
+                if d.merges.len() > merges::MAX_MERGES {
+                    return Err(invalid(
+                        index,
+                        "A sheet tab can hold at most 10,000 merged areas.",
+                    ));
+                }
+                inv.extend(moved_merges.iter().map(|m| merge_op(&src.tab, *m)));
+                inv.extend(old_dst.iter().map(|m| merge_op(key, *m)));
+            }
             applied.tabs.insert(src.tab.clone());
             Ok(inv)
         }
         CellOp::Fill {
             src, dst, series, ..
-        } => fill(index, key, grid_mut(grids, key), src, dst, *series, applied),
+        } => {
+            let grid = grid_mut(grids, key);
+            refuse_partial(index, &grid.merges, src, "fill")?;
+            refuse_partial(index, &grid.merges, dst, "fill")?;
+            let inv = fill(index, key, grid, src, dst, *series, applied)?;
+            refuse_hidden(index, &grid.merges, dst, |r, c| has_input(grid, r, c))?;
+            Ok(inv)
+        }
         CellOp::InsertRows { at, count, .. } => {
             insert_lines(index, key, Axis::Rows, *at, *count, grids, env, applied)
         }

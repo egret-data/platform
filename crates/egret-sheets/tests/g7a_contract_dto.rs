@@ -13,7 +13,7 @@ use egret_sheets::{
 };
 use serde_json::{json, Value};
 
-use g7a_common::{etag_of, fixture, get, one_sheet_workbook, open, ops};
+use g7a_common::{etag_of, fixture, one_sheet_workbook, open, ops};
 
 /// An S3 sheet tab as `Grid::to_content` wrote it before G7a: a bold header, a right-aligned
 /// number format, a column width, a row height and a frozen row. Style ids are the sha256-derived
@@ -563,42 +563,6 @@ fn stored_merges_sit_between_frozen_and_row_heights() {
 }
 
 // ── call site: POST …/cells and open ─────────────────────────────────────────
-
-fn not_implemented(body: &Value, index: u64) {
-    assert_eq!(body["code"], "invalid_op", "{body}");
-    assert_eq!(body["details"]["index"], index, "{body}");
-    assert!(
-        body["details"]["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("not implemented yet"),
-        "{body}"
-    );
-}
-
-#[tokio::test]
-async fn new_ops_answer_not_implemented_and_write_nothing() {
-    let f = fixture().await;
-    let (id, etag) = one_sheet_workbook(&f).await;
-    let cases = vec![
-        json!({ "op": "copy", "src": { "tab": "s1", "range": { "r0": 0, "c0": 0, "r1": 0, "c1": 0 } },
-                "dst": { "r0": 4, "c0": 4, "r1": 4, "c1": 4 }, "mode": "formats" }),
-    ];
-    for op in cases {
-        let (s, _, b) = ops(
-            &f,
-            id,
-            "s1",
-            &etag,
-            json!([{ "op": "set", "r": 0, "c": 0, "input": "kept?" }, op]),
-        )
-        .await;
-        assert_eq!(s, StatusCode::BAD_REQUEST, "{op}: {b}");
-        not_implemented(&b, 1);
-    }
-    let (_, etag_after) = get(&f, id).await;
-    assert_eq!(etag_after, etag, "nothing was written");
-}
 
 #[tokio::test]
 async fn each_new_style_field_alone_applies_at_the_route() {
