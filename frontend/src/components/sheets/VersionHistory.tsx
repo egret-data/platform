@@ -1,4 +1,3 @@
-import { History as HistoryIcon, X } from "lucide-react";
 import { useState } from "react";
 
 import type { VersionSummary, WorkbookDoc } from "@/api/generated/model";
@@ -35,11 +34,10 @@ interface VersionHistoryProps {
   unsavedCopies: readonly UnsavedCopy[];
   onRestore: (version: number) => Promise<void>;
   onApplyCopy: (id: number) => void;
-  onClose: () => void;
 }
 
-/** The side panel: saved versions (preview, restore) and the local copies a conflict left behind. */
-export function VersionHistory({ ws, id, currentVersion, canRestore, unsavedCopies, onRestore, onApplyCopy, onClose }: VersionHistoryProps) {
+/** The pane the side panel hosts (the panel gives it its title and close button): saved versions (preview, restore) and the local copies a conflict left behind. */
+export function VersionHistory({ ws, id, currentVersion, canRestore, unsavedCopies, onRestore, onApplyCopy }: VersionHistoryProps) {
   const [preview, setPreview] = useState<{ kind: "version"; version: number } | { kind: "copy"; id: number } | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const list = useSheetsListVersions(ws, id, { query: { retry: false } });
@@ -51,15 +49,7 @@ export function VersionHistory({ ws, id, currentVersion, canRestore, unsavedCopi
   const previewDoc = preview?.kind === "version" ? (detail.data?.data as { doc?: WorkbookDoc } | undefined)?.doc : copy?.value.doc;
 
   return (
-    <aside aria-label="Version history" className="flex w-72 shrink-0 flex-col border-l bg-background">
-      <div className="flex items-center justify-between border-b px-3 py-2">
-        <h2 className="flex items-center gap-1.5 text-sm font-semibold">
-          <HistoryIcon aria-hidden className="h-4 w-4" /> Version history
-        </h2>
-        <Button type="button" variant="ghost" size="icon" aria-label="Close version history" onClick={onClose}>
-          <X aria-hidden className="h-4 w-4" />
-        </Button>
-      </div>
+    <div className="flex h-full flex-col" data-name="version-history">
       <div className="min-h-0 flex-1 overflow-y-auto">
         {list.isLoading ? (
           <div className="space-y-2 p-3">
@@ -130,6 +120,6 @@ export function VersionHistory({ ws, id, currentVersion, canRestore, unsavedCopi
           {previewDoc !== undefined ? <p className="mt-0.5">{describeDoc(previewDoc)}</p> : <Skeleton className="mt-1 h-4 w-40" />}
         </div>
       )}
-    </aside>
+    </div>
   );
 }

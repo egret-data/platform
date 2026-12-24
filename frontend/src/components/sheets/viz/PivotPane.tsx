@@ -1,4 +1,5 @@
 import { createElement, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { DndContext, KeyboardSensor, PointerSensor, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { useParams } from "react-router-dom";
 import { AlertTriangle, Plus, Sigma, X } from "lucide-react";
@@ -116,6 +117,11 @@ export interface PivotPaneProps {
   persisted?: boolean;
   /** Changes with each save: a "tab not found" answer that came before it is run again once. */
   savedRev?: number | null;
+  /**
+   * Where the editor (field list and zones) is drawn: the workbook's side panel. `null` = the panel is closed, so no
+   * editor; the result and the viz state stay here. Omitted: the editor is drawn inline beside the result.
+   */
+  editorHost?: HTMLElement | null;
 }
 
 /**
@@ -124,7 +130,7 @@ export interface PivotPaneProps {
  * gives undo/redo and the S1 autosave saves it. The run uses the current viz as a draft, so edits are live before
  * they are saved.
  */
-export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWrite, onChange, onDrill, persisted = true, savedRev = null }: PivotPaneProps) {
+export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWrite, onChange, onDrill, persisted = true, savedRev = null, editorHost }: PivotPaneProps) {
   const ws = useParams().workspace ?? "";
   const viz = tab.viz!;
   const cfg = useMemo(() => pivotConfigOf(viz), [viz]);
@@ -209,92 +215,98 @@ export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWri
   // The server may send both the `masked` warning and `masked_fields`; the pane's own sentence names them once.
   const warnings = (run.data?.warnings ?? []).filter((w) => !(w.code === "masked" && masked.length > 0));
 
+  const editor = (
+    <>
+      <FieldList fields={fields} sourceName={sourceTab.name} canWrite={canWrite} onAdd={addField} />
+      <div className="min-w-0 space-y-3">
+        {problem && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">{problem}</p>}
+        <div className={cn("grid gap-3", editorHost === undefined && "sm:grid-cols-2")}>
+          {(["rows", "cols"] as const).map((zone) => (
+            <ZoneBox key={zone} zone={zone} hint={cfg[zone].length === 0 ? `Drop a field here (up to ${PIVOT_LIMITS[zone]}).` : undefined}>
+              {cfg[zone].map((id) => (
+                <Chip key={id} label={labelOf(id)} canWrite={canWrite} removeLabel={`Remove ${labelOf(id)} from ${ZONE_LABEL[zone]}`}
+                  onRemove={() => apply({ viz: removeFromZone(viz, zone, id) })}>
+                  {unitsNow[id] !== undefined && (
+                    <DateGroupMenu field={labelOf(id)} unit={unitsNow[id]} disabled={!canWrite}
+                      onChange={(u) => apply(setDateUnit(viz, id, u))} />
+                  )}
+                </Chip>
+              ))}
+            </ZoneBox>
+          ))}
+          <ZoneBox zone="values" hint={cfg.metrics.length === 0 ? `Drop a field here (up to ${PIVOT_LIMITS.values}).` : undefined}>
+            {cfg.metrics.map((m, position) => {
+              const id = m.slice(m.indexOf(":") + 1);
+              return (
+                // keyed by position, not by the metric: changing the aggregate renames the metric, and a new key
+                // would remount the chip and close its menu after one arrow press (keyboard users stuck at one step)
+                <Chip key={position} canWrite={canWrite} removeLabel={`Remove ${metricLabel(m)} from Values`}
+                  onRemove={() => apply({ viz: removeFromZone(viz, "values", m) })}>
+                  <ValueMenu metric={m} label={metricLabel(m)} field={m === COUNT_ROWS ? null : (fieldOf(id) ?? null)}
+                    config={cfg} columns={dsColumns} metrics={dsMetrics} canWrite={canWrite}
+                    onAggregate={(a: VizAggregate) => apply(setAggregate(viz, m, a, fields))}
+                    onShowAs={(mode) => apply(setShowAs(viz, m, mode))} />
+                </Chip>
+              );
+            })}
+            {canWrite && !cfg.metrics.includes(COUNT_ROWS) && (
+              <Button type="button" size="sm" variant="ghost" onClick={() => apply(addToZone(viz, null, "values"))}>
+                <Plus aria-hidden className="mr-1 h-3.5 w-3.5" /> Add Count of rows
+              </Button>
+            )}
+          </ZoneBox>
+          <ZoneBox zone="filters" hint={(viz.filters ?? []).length === 0 && editing === null ? `Drop a field here (up to ${PIVOT_LIMITS.filters}).` : undefined}>
+            {(viz.filters ?? []).map((f) => (
+              <Chip key={f.column} canWrite={canWrite} removeLabel={`Remove filter on ${labelOf(f.column)}`}
+                onRemove={() => apply({ viz: removeFilterFrom(viz, f.column) })}>
+                <button type="button" className="min-w-0 flex-1 truncate text-left" onClick={() => setEditing(f.column)}
+                  onKeyDown={(e) => { if (canWrite && e.key === "Delete") apply({ viz: removeFilterFrom(viz, f.column) }); }}
+                  aria-label={`Edit filter on ${labelOf(f.column)}`}>
+                  {labelOf(f.column)} {chipOpLabel(f.op)} {f.values?.join(", ") ?? ""}
+                </button>
+              </Chip>
+            ))}
+            {editing !== null && fieldOf(editing) && (
+              <FilterEditor field={fieldOf(editing)!} initial={(viz.filters ?? []).find((f) => f.column === editing)}
+                onCancel={() => setEditing(null)}
+                onApply={(f) => { if (apply(addFilterTo(viz, f))) setEditing(null); }} />
+            )}
+          </ZoneBox>
+        </div>
+
+        <div className="flex min-h-9 flex-wrap items-center gap-2">
+          {canWrite && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button type="button" size="sm" variant="outline" aria-label="Totals" className="gap-1.5">
+                  <Sigma aria-hidden className="h-4 w-4" /> Totals
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-80 p-3">
+                {createElement(totalsControl.render, {
+                  config: cfg, onChange: (patch: Partial<PivotConfig>) => onChange(patchPivot(viz, patch)),
+                  columns: dsColumns, metrics: dsMetrics, resultColumns: [], rows: [], temporalUnits: unitsNow, unitRow: () => null,
+                } as unknown as VizControlProps<PivotConfig>)}
+              </PopoverContent>
+            </Popover>
+          )}
+        </div>
+      </div>
+    </>
+  );
+
   return (
     <DndContext sensors={sensors} onDragEnd={onDragEnd}>
       <div className="flex h-full min-h-0 flex-col gap-4 overflow-auto p-4 min-[769px]:flex-row" data-testid="pivot-pane">
-        <aside className="w-full shrink-0 space-y-3 min-[769px]:w-60 min-[769px]:border-r min-[769px]:pr-4">
-          <FieldList fields={fields} sourceName={sourceTab.name} canWrite={canWrite} onAdd={addField} />
-        </aside>
+        {editorHost === undefined && <aside className="w-full shrink-0 space-y-3 min-[769px]:w-72 min-[769px]:border-r min-[769px]:pr-4">{editor}</aside>}
+        {editorHost != null && createPortal(<div className="space-y-3 p-3" data-name="pivot-editor">{editor}</div>, editorHost)}
         <div className="min-w-0 flex-1 space-y-3">
-          {problem && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">{problem}</p>}
-          <div className="grid gap-3 sm:grid-cols-2">
-            {(["rows", "cols"] as const).map((zone) => (
-              <ZoneBox key={zone} zone={zone} hint={cfg[zone].length === 0 ? `Drop a field here (up to ${PIVOT_LIMITS[zone]}).` : undefined}>
-                {cfg[zone].map((id) => (
-                  <Chip key={id} label={labelOf(id)} canWrite={canWrite} removeLabel={`Remove ${labelOf(id)} from ${ZONE_LABEL[zone]}`}
-                    onRemove={() => apply({ viz: removeFromZone(viz, zone, id) })}>
-                    {unitsNow[id] !== undefined && (
-                      <DateGroupMenu field={labelOf(id)} unit={unitsNow[id]} disabled={!canWrite}
-                        onChange={(u) => apply(setDateUnit(viz, id, u))} />
-                    )}
-                  </Chip>
-                ))}
-              </ZoneBox>
-            ))}
-            <ZoneBox zone="values" hint={cfg.metrics.length === 0 ? `Drop a field here (up to ${PIVOT_LIMITS.values}).` : undefined}>
-              {cfg.metrics.map((m, position) => {
-                const id = m.slice(m.indexOf(":") + 1);
-                return (
-                  // keyed by position, not by the metric: changing the aggregate renames the metric, and a new key
-                  // would remount the chip and close its menu after one arrow press (keyboard users stuck at one step)
-                  <Chip key={position} canWrite={canWrite} removeLabel={`Remove ${metricLabel(m)} from Values`}
-                    onRemove={() => apply({ viz: removeFromZone(viz, "values", m) })}>
-                    <ValueMenu metric={m} label={metricLabel(m)} field={m === COUNT_ROWS ? null : (fieldOf(id) ?? null)}
-                      config={cfg} columns={dsColumns} metrics={dsMetrics} canWrite={canWrite}
-                      onAggregate={(a: VizAggregate) => apply(setAggregate(viz, m, a, fields))}
-                      onShowAs={(mode) => apply(setShowAs(viz, m, mode))} />
-                  </Chip>
-                );
-              })}
-              {canWrite && !cfg.metrics.includes(COUNT_ROWS) && (
-                <Button type="button" size="sm" variant="ghost" onClick={() => apply(addToZone(viz, null, "values"))}>
-                  <Plus aria-hidden className="mr-1 h-3.5 w-3.5" /> Add Count of rows
-                </Button>
-              )}
-            </ZoneBox>
-            <ZoneBox zone="filters" hint={(viz.filters ?? []).length === 0 && editing === null ? `Drop a field here (up to ${PIVOT_LIMITS.filters}).` : undefined}>
-              {(viz.filters ?? []).map((f) => (
-                <Chip key={f.column} canWrite={canWrite} removeLabel={`Remove filter on ${labelOf(f.column)}`}
-                  onRemove={() => apply({ viz: removeFilterFrom(viz, f.column) })}>
-                  <button type="button" className="min-w-0 flex-1 truncate text-left" onClick={() => setEditing(f.column)}
-                    onKeyDown={(e) => { if (canWrite && e.key === "Delete") apply({ viz: removeFilterFrom(viz, f.column) }); }}
-                    aria-label={`Edit filter on ${labelOf(f.column)}`}>
-                    {labelOf(f.column)} {chipOpLabel(f.op)} {f.values?.join(", ") ?? ""}
-                  </button>
-                </Chip>
-              ))}
-              {editing !== null && fieldOf(editing) && (
-                <FilterEditor field={fieldOf(editing)!} initial={(viz.filters ?? []).find((f) => f.column === editing)}
-                  onCancel={() => setEditing(null)}
-                  onApply={(f) => { if (apply(addFilterTo(viz, f))) setEditing(null); }} />
-              )}
-            </ZoneBox>
-          </div>
-
-          <div className="flex min-h-9 flex-wrap items-center gap-2">
-            {canWrite && (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button type="button" size="sm" variant="outline" aria-label="Totals" className="gap-1.5">
-                    <Sigma aria-hidden className="h-4 w-4" /> Totals
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent align="start" className="w-80 p-3">
-                  {createElement(totalsControl.render, {
-                    config: cfg, onChange: (patch: Partial<PivotConfig>) => onChange(patchPivot(viz, patch)),
-                    columns: dsColumns, metrics: dsMetrics, resultColumns: [], rows: [], temporalUnits: unitsNow, unitRow: () => null,
-                  } as unknown as VizControlProps<PivotConfig>)}
-                </PopoverContent>
-              </Popover>
-            )}
-            {slow && (
-              <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-                <span>Calculating the pivot…</span>
-                <Button type="button" size="sm" variant="outline" onClick={run.cancel}>Cancel</Button>
-              </div>
-            )}
-          </div>
-
+          {slow && (
+            <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+              <span>Calculating the pivot…</span>
+              <Button type="button" size="sm" variant="outline" onClick={run.cancel}>Cancel</Button>
+            </div>
+          )}
           {runProblem?.code === "source_forbidden" && <SourceForbidden ws={ws} object={sourceTab.name} />}
           {missing !== null && (
             <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">

@@ -1,16 +1,27 @@
-import { CornerDownRight } from "lucide-react";
+import { Clock3, CornerDownRight } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { ApiError } from "@/api/client";
 import type { RowsRange, SummaryResponse } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { isWindowUnavailable, sheetErrorText } from "@/components/sheets/sheetErrors";
+import type { SelectionStats } from "../grid/sheet/SheetCellSource";
 import { planSummary, type SheetSelection } from "./selection";
 
 /** Waited after the selection settles before asking, so a drag does not send one request per row. */
 export const SUMMARY_DEBOUNCE_MS = 150;
 
-export interface StatusBarProps {
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** The same UTC clock the `timestamp` cells show, with the zone named. */
+export function formatUtc(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+}
+
+export interface DataStatusProps {
+  kind?: "data";
   selection: SheetSelection | null;
   rowCount: number | null;
   /** The count route failed or timed out: say so instead of counting forever. */
@@ -18,6 +29,22 @@ export interface StatusBarProps {
   summarize: (column: string, rows: RowsRange | "all", signal: AbortSignal) => Promise<SummaryResponse>;
   onGoToRow: () => void;
 }
+
+/** A sheet tab: the figures of the loaded cells in the selection. */
+export interface SheetStatusProps {
+  kind: "sheet";
+  stats: SelectionStats | null;
+}
+
+/** A pivot or chart tab: nothing on the left. */
+export interface VizStatusProps {
+  kind: "viz";
+}
+
+/** The "Data as of" stamp of the active data tab (or the one a pivot or chart reads), shown once at the right end. */
+export type StatusBarProps = (DataStatusProps | SheetStatusProps | VizStatusProps) & { asOf?: string | null };
+
+const figures = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
 type SummaryState =
   | { key: string; state: "loading" }
@@ -59,7 +86,7 @@ function Figure({ label, value }: { label: string; value: string }) {
  * The strip under the grid: the row count, Go to row, and the selection's count, sum, average, min and
  * max read on the engine. Sum, average, min and max are decimal strings and are shown as sent.
  */
-export function StatusBar({ selection, rowCount, countUnavailable = false, summarize, onGoToRow }: StatusBarProps) {
+function DataStatus({ selection, rowCount, countUnavailable = false, summarize, onGoToRow }: DataStatusProps) {
   const plan = useMemo(() => planSummary(selection, rowCount), [selection, rowCount]);
   // The source is part of the key: the same column and rows on another session are another answer.
   // A Retry after a retryable 503 bumps the attempt, which makes the key new and asks again.
@@ -124,7 +151,7 @@ export function StatusBar({ selection, rowCount, countUnavailable = false, summa
   }
 
   return (
-    <div data-name="sheet-status-bar" className="flex h-8 items-center gap-3 border-t bg-muted/40 px-3 text-xs">
+    <>
       <span className="whitespace-nowrap text-muted-foreground tabular-nums">
         {rowCount === null ? (countUnavailable ? "Row count unavailable" : "Counting rows…") : `${rowCount.toLocaleString("en-US")} rows`}
       </span>
@@ -145,6 +172,55 @@ export function StatusBar({ selection, rowCount, countUnavailable = false, summa
       <div role="group" aria-live="polite" aria-label="Selection summary" className="ml-auto flex min-w-0 items-center gap-3 overflow-hidden">
         {body}
       </div>
+    </>
+  );
+}
+
+function SheetStatus({ stats }: SheetStatusProps) {
+  let body: React.ReactNode = null;
+  if (stats !== null && stats.count > 0) {
+    const text = (n: number) => figures.format(n);
+    if (!stats.complete) {
+      body = (
+        <>
+          <span className="text-muted-foreground" title="Part of the selection is not loaded yet, so no sum is shown.">
+            Count only
+          </span>
+          <Figure label="Count" value={text(stats.count)} />
+        </>
+      );
+    } else {
+      body = (
+        <>
+          {stats.numeric >= 2 && <Figure label="Sum" value={text(stats.sum)} />}
+          {stats.numeric >= 2 && <Figure label="Avg" value={text(stats.sum / stats.numeric)} />}
+          <Figure label="Count" value={text(stats.count)} />
+        </>
+      );
+    }
+  }
+  return (
+    <div role="group" aria-live="polite" aria-label="Selection summary" className="ml-auto flex min-w-0 items-center gap-3 overflow-hidden">
+      {body}
+    </div>
+  );
+}
+
+/**
+ * The strip at the right of the bottom bar, for every tab kind: a data tab's row count, Go to row and summary, a sheet
+ * tab's Sum, Average and Count, nothing for a pivot or chart; and the "Data as of" stamp, once, at the right end.
+ */
+export function StatusBar(props: StatusBarProps) {
+  const { asOf } = props;
+  return (
+    <div data-name="sheet-status-bar" className="flex h-8 min-w-0 flex-1 items-center gap-3 px-3 text-xs">
+      {props.kind === "sheet" ? <SheetStatus {...props} /> : props.kind === "viz" ? <span className="ml-auto" /> : <DataStatus {...props} />}
+      {asOf != null && (
+        <span data-name="data-as-of" className="inline-flex items-center gap-1 whitespace-nowrap text-muted-foreground tabular-nums" title={asOf}>
+          <Clock3 aria-hidden className="h-3 w-3" />
+          Data as of {formatUtc(asOf)}
+        </span>
+      )}
     </div>
   );
 }

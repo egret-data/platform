@@ -67,7 +67,9 @@ export default function Sheets() {
     [me],
   );
   const { duplicate, trash, restore, remove } = useWorkbookMutations(ws);
-  const [dialogOpen, setDialogOpen] = useState(linked !== null);
+  // `?new=1` is the workbook screen's File > New workbook: the list opens with its create dialog.
+  const asksNew = searchParams.get("new") === "1";
+  const [dialogOpen, setDialogOpen] = useState(linked !== null || asksNew);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortState<SortKey>>({ key: "updated_at", dir: "desc" });
   const [pendingTrash, setPendingTrash] = useState<WorkbookSummary | null>(null);
@@ -91,7 +93,7 @@ export default function Sheets() {
   const onSort = (key: SortKey) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
   const closeDialog = (open: boolean) => {
     setDialogOpen(open);
-    if (!open && linked) setSearchParams({}, { replace: true });
+    if (!open && (linked || asksNew)) setSearchParams({}, { replace: true });
   };
   const open = (id: string) => nav(`/explore/${ws}/sheets/${id}`);
 

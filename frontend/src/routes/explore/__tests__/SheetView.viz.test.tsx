@@ -234,7 +234,7 @@ describe("workbook screen: refresh linking", () => {
     const before = server.sessions.at(-1)!;
     const costsOpens = server.openedTabs.filter(t => t === "t2").length;
 
-    await u.click(await screen.findByRole("button", { name: "Refresh data" }));
+    await u.click(await screen.findByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(ordersOpens + 1));
     const fresh = server.sessions.at(-1)!;
     expect(fresh).not.toBe(before);
@@ -249,17 +249,17 @@ describe("workbook screen: refresh linking", () => {
     expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(ordersOpens + 1);
   });
 
-  it("Refresh is a data tab's action: a pivot or chart tab has none", async () => {
+  it("Refresh is a data tab's action: a pivot or chart tab has it disabled", async () => {
     seedDoc("p1");
     const u = user();
     renderScreen();
     await screen.findByTestId("pivot-result");
-    expect(screen.queryByRole("button", { name: "Refresh data" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveAttribute("aria-disabled", "true");
     await u.click(within(screen.getByRole("tablist")).getByRole("tab", { name: /Revenue chart/ }));
     await waitFor(() => expect(within(screen.getByRole("tablist")).getByRole("tab", { name: /Revenue chart/ })).toHaveAttribute("aria-selected", "true"));
-    expect(screen.queryByRole("button", { name: "Refresh data" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveAttribute("aria-disabled", "true");
     await u.click(within(screen.getByRole("tablist")).getByRole("tab", { name: /^Orders/ }));
-    expect(await screen.findByRole("button", { name: "Refresh data" })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).not.toHaveAttribute("aria-disabled", "true"));
   });
 
   it("a viewer who can only read can still refresh a data tab: it changes no workbook", async () => {
@@ -267,11 +267,72 @@ describe("workbook screen: refresh linking", () => {
     h.perms = new Set(["sheet:read"]);
     const u = user();
     renderScreen();
-    const refresh = await screen.findByRole("button", { name: "Refresh data" });
-    await waitFor(() => expect(refresh).toBeEnabled());
+    const refresh = await screen.findByRole("button", { name: "Refresh" });
+    await waitFor(() => expect(refresh).not.toHaveAttribute("aria-disabled", "true"));
     const opens = server.openedTabs.filter(t => t === TAB).length;
     await u.click(refresh);
     await waitFor(() => expect(server.openedTabs.filter(t => t === TAB)).toHaveLength(opens + 1));
     expect(server.puts).toHaveLength(0);
+  });
+
+  it("the name box switches to a tab by name, whatever the case", async () => {
+    seedDoc(TAB);
+    const u = user();
+    renderScreen();
+    const box = await screen.findByRole("textbox", { name: "Name box" });
+    await u.click(box);
+    await u.keyboard("{Control>}a{/Control}revenue chart{Enter}");
+    await waitFor(() => expect(within(screen.getByRole("tablist")).getByRole("tab", { name: /Revenue chart/ })).toHaveAttribute("aria-selected", "true"));
+  });
+
+  it("a pivot or chart tab shows what it is where the formula would be", async () => {
+    seedDoc("p1");
+    renderScreen();
+    await screen.findByTestId("pivot-result");
+    const bar = document.querySelector("[data-name='formula-bar']")!;
+    expect(bar).toHaveTextContent("Pivot table");
+    expect(within(bar as HTMLElement).queryByRole("textbox")).toBeNull();
+  });
+});
+
+describe("workbook screen: pivot editor in the side panel", () => {
+  it("a pivot tab opens its editor in the panel; closing keeps the result; the View menu opens it again", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    const panel = await screen.findByRole("complementary", { name: "Pivot table" });
+    expect(await within(panel).findByRole("group", { name: "Rows" })).toBeInTheDocument();
+    expect(within(await screen.findByTestId("pivot-pane")).queryByRole("group", { name: "Rows" })).toBeNull();
+    await u.click(within(panel).getByRole("button", { name: "Close panel" }));
+    expect(screen.queryByRole("complementary", { name: "Pivot table" })).toBeNull();
+    expect(screen.getByTestId("pivot-result")).toBeInTheDocument();
+    await u.click(screen.getByRole("menuitem", { name: "View" }));
+    await u.click(await screen.findByRole("menuitemcheckbox", { name: "Pivot or chart editor" }));
+    expect(await screen.findByRole("complementary", { name: "Pivot table" })).toBeInTheDocument();
+  });
+
+  it("leaving for a data tab closes the editor, coming back opens it, and a closed editor stays closed on the same tab", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    await screen.findByRole("complementary", { name: "Pivot table" });
+    await u.click(screen.getByRole("tab", { name: /Orders/ }));
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Pivot table" })).toBeNull());
+    await u.click(screen.getByRole("tab", { name: /Revenue by region/ }));
+    const panel = await screen.findByRole("complementary", { name: "Pivot table" });
+    await u.click(within(panel).getByRole("button", { name: "Close panel" }));
+    await u.click(screen.getByRole("tab", { name: /Revenue chart/ }));
+    expect(await screen.findByRole("complementary", { name: "Chart" })).toBeInTheDocument();
+  });
+
+  it("Version history is not closed by staying on a data tab", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    await screen.findByRole("complementary", { name: "Pivot table" });
+    await u.click(screen.getByRole("tab", { name: /Orders/ }));
+    await u.click(screen.getByRole("menuitem", { name: "File" }));
+    await u.click(await screen.findByRole("menuitem", { name: "Version history" }));
+    expect(await screen.findByRole("complementary", { name: "Version history" })).toBeInTheDocument();
   });
 });

@@ -1,3 +1,4 @@
+import { openColumnsPanel } from "./shellMenu";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -92,7 +93,7 @@ describe("workbook screen: calculated columns", () => {
     stub503();
     await screen.findByRole("textbox", { name: "Workbook name" });
     expect(server.opens).toBe(1);
-    await u.click(screen.getByRole("button", { name: "Columns" }));
+    await openColumnsPanel(u);
     await u.click(await screen.findByRole("button", { name: "Add calculated column" }));
     const dialog = await screen.findByRole("dialog", { name: "Add calculated column" });
     await u.type(within(dialog).getByRole("textbox", { name: "Column name" }), "Net");
@@ -114,7 +115,7 @@ describe("workbook screen: calculated columns", () => {
     renderScreen();
     stub503();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Columns" }));
+    await openColumnsPanel(u);
     await u.click(await screen.findByRole("button", { name: "Add calculated column" }));
     const dialog = await screen.findByRole("dialog", { name: "Add calculated column" });
     await u.type(within(dialog).getByRole("textbox", { name: "Column name" }), "Net");
@@ -164,7 +165,7 @@ describe("workbook screen: calculated columns", () => {
       status: 400,
       body: { error: "The formula calls a function that does not exist.", code: "invalid_input", details: { field: "tabs[0].calculated[1].formula" } },
     });
-    await u.click(screen.getByRole("button", { name: "Columns" }));
+    await openColumnsPanel(u);
     await u.click(await screen.findByRole("button", { name: "Add calculated column" }));
     const dialog = await screen.findByRole("dialog", { name: "Add calculated column" });
     await u.type(within(dialog).getByRole("textbox", { name: "Column name" }), "Net");

@@ -1,3 +1,4 @@
+import { menuItem, openColumnsPanel } from "./shellMenu";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -56,8 +57,7 @@ async function pick(u: ReturnType<typeof user>, name: string, option: string) {
 }
 
 async function openColumnOptions(u: ReturnType<typeof user>, column: string) {
-  const toggle = screen.getByRole("button", { name: "Columns" });
-  if (toggle.getAttribute("aria-expanded") !== "true") await u.click(toggle);
+  await openColumnsPanel(u);
   const options = await screen.findByRole("button", { name: `Options for ${column}` });
   if (options.getAttribute("aria-expanded") !== "true") await u.click(options);
 }
@@ -141,7 +141,7 @@ describe("workbook screen: autosave", () => {
     server.putOverride = null;
     await u.click(reload);
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
-    await u.click(screen.getByRole("button", { name: "Version history" }));
+    await menuItem(u, "File", "Version history");
     expect(await screen.findByText("Unsaved copy")).toBeInTheDocument();
   });
 
@@ -484,8 +484,8 @@ describe("workbook screen: undo and redo", () => {
     await screen.findByRole("textbox", { name: "Workbook name" });
     const undo = screen.getByRole("button", { name: "Undo" });
     const redo = screen.getByRole("button", { name: "Redo" });
-    expect(undo).toBeDisabled();
-    expect(redo).toBeDisabled();
+    expect(undo).toHaveAttribute("aria-disabled", "true");
+    expect(redo).toHaveAttribute("aria-disabled", "true");
 
     await openColumnOptions(u, "status");
     await u.click(screen.getByRole("button", { name: "Hide column" }));
@@ -504,13 +504,48 @@ describe("workbook screen: undo and redo", () => {
     await u.click(undo); // then the hide
     await pastDebounce();
     await waitFor(() => expect(tabDoc(lastPut().doc).columns?.find(c => c.id === "status")?.hidden ?? false).toBe(false));
-    expect(undo).toBeDisabled();
+    expect(undo).toHaveAttribute("aria-disabled", "true");
 
     await u.click(redo);
     await u.click(redo);
     await pastDebounce();
     await waitFor(() => expect(tabDoc(lastPut().doc).filters).toHaveLength(1));
-    expect(redo).toBeDisabled();
+    expect(redo).toHaveAttribute("aria-disabled", "true");
+  });
+});
+
+describe("workbook screen: layout (G1 T2)", () => {
+  it("the tab strip and the status bar sit after the grid area, in one bottom bar", async () => {
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    const grid = await screen.findByTestId("workbook-grid");
+    const tabs = screen.getByRole("tablist", { name: "Workbook tabs" });
+    const status = document.querySelector('[data-name="sheet-status-bar"]')!;
+    expect(grid.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(grid.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tabs.closest('[data-name="bottom-bar"]')).toBe(status.closest('[data-name="bottom-bar"]'));
+  });
+
+  it("Data as of appears exactly once in the page, at the right end of the status bar", async () => {
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(screen.getAllByText(/Data as of/)).toHaveLength(1));
+    const stamp = screen.getByText(/Data as of/);
+    expect(stamp.closest('[data-name="sheet-status-bar"]')).not.toBeNull();
+    expect(screen.getByRole("tablist", { name: "Workbook tabs" }).parentElement).not.toContainElement(stamp);
+  });
+
+  it("a sheet tab has no Data as of stamp: its cells are not a snapshot of a source", async () => {
+    const doc = server.workbook.doc;
+    server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!, { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" }] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(screen.getAllByText(/Data as of/)).toHaveLength(1));
+    await u.click(screen.getByRole("tab", { name: "Plan" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true"));
+    expect(screen.queryByText(/Data as of/)).toBeNull();
+    expect(document.querySelector('[data-name="sheet-status-bar"]')).not.toBeNull();
   });
 });
 
@@ -519,7 +554,7 @@ describe("workbook screen: version history", () => {
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Version history" }));
+    await menuItem(u, "File", "Version history");
     const panel = await screen.findByRole("complementary", { name: "Version history" });
     expect(await within(panel).findByText(/Grace Hopper/)).toBeInTheDocument();
     expect(within(panel).getAllByRole("listitem")).toHaveLength(3);
@@ -539,41 +574,46 @@ describe("workbook screen: version history", () => {
 
 describe("workbook screen: negatives", () => {
   describe("Move to Trash follows the owner-or-manage rule", () => {
-    const trashButton = () => screen.queryByRole("button", { name: /Move to Trash/ });
+    // The File menu always lists Move to trash; "has it" means the item is enabled.
+    const trashButton = async () => {
+      await user().click(screen.getByRole("menuitem", { name: "File" }));
+      const entry = await screen.findByRole("menuitem", { name: "Move to trash" });
+      return entry.getAttribute("aria-disabled") === "true" ? null : entry;
+    };
 
     it("an editor who does not own the workbook has no Move to Trash", async () => {
       h.perms = new Set(["sheet:read", "sheet:write"]);
       renderScreen("u2");
       await screen.findByRole("textbox", { name: "Workbook name" });
-      expect(trashButton()).toBeNull();
+      expect(await trashButton()).toBeNull();
     });
 
     it("the owner with sheet:write has Move to Trash", async () => {
       h.perms = new Set(["sheet:read", "sheet:write"]);
       renderScreen("u1");
       await screen.findByRole("textbox", { name: "Workbook name" });
-      expect(trashButton()).not.toBeNull();
+      expect(await trashButton()).not.toBeNull();
     });
 
     it("a sheet:manage holder without sheet:write and without ownership has Move to Trash", async () => {
       h.perms = new Set(["sheet:read", "sheet:manage"]);
       renderScreen("u2");
       await screen.findByRole("textbox", { name: "Workbook name" });
-      expect(trashButton()).not.toBeNull();
+      expect(await trashButton()).not.toBeNull();
     });
 
     it("a read-only viewer who is the creator has Move to Trash (backend lets the owner through)", async () => {
       h.perms = new Set(["sheet:read"]);
       renderScreen("u1");
       await screen.findByRole("textbox", { name: "Workbook name" });
-      expect(trashButton()).not.toBeNull();
+      expect(await trashButton()).not.toBeNull();
     });
 
     it("a read-only viewer who is not the creator has no Move to Trash", async () => {
       h.perms = new Set(["sheet:read"]);
       renderScreen("u2");
       await screen.findByRole("textbox", { name: "Workbook name" });
-      expect(trashButton()).toBeNull();
+      expect(await trashButton()).toBeNull();
     });
   });
 
@@ -583,9 +623,9 @@ describe("workbook screen: negatives", () => {
     renderScreen();
     const name = await screen.findByRole("textbox", { name: "Workbook name" });
     expect(name).toHaveAttribute("readonly");
-    expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Undo" })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("status")).toHaveTextContent("View only");
-    await u.click(screen.getByRole("button", { name: "Columns" }));
+    await openColumnsPanel(u);
     await u.click(await screen.findByRole("button", { name: "Options for status" }));
     expect(screen.queryByRole("button", { name: "Hide column" })).toBeNull();
     await pastDebounce();
@@ -622,7 +662,7 @@ describe("workbook screen: negatives", () => {
     expect(alert).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Access requests" })).toHaveAttribute("href", `/explore/${WS}/settings/requests`);
     expect(screen.getByRole("textbox", { name: "Workbook name" })).toBeInTheDocument();
-    await u.click(screen.getByRole("button", { name: "Move to Trash" }));
+    await menuItem(u, "File", "Move to trash");
     await waitFor(() => expect(server.requests.some(r => r.method === "POST" && r.path.endsWith(`/sheets/${WORKBOOK}/trash`))).toBe(true));
   });
 });
@@ -644,6 +684,28 @@ describe("workbook screen: status bar, go to row, Ctrl+Arrow", () => {
     await screen.findByText(`${rows} rows`);
     await waitFor(() => expect(canvas()).not.toBeNull());
   }
+
+  it("the name box on a data tab jumps to the typed row, like Go to row", async () => {
+    const u = user();
+    await ready();
+    const box = await screen.findByRole("textbox", { name: "Name box" });
+    expect(box).toHaveValue("A1");
+    await u.click(box);
+    await u.keyboard("{Control>}a{/Control}B732{Enter}");
+    await waitFor(() => expect(hasRow(731)).toBe(true));
+    expect(box).not.toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("the name box on a data tab refuses a row past the end and does not read it", async () => {
+    const u = user();
+    await ready();
+    const box = await screen.findByRole("textbox", { name: "Name box" });
+    await u.click(box);
+    await u.keyboard("{Control>}a{/Control}A5000{Enter}");
+    expect(box).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("alert")).toHaveTextContent(/1000 rows/);
+    expect(hasRow(4999)).toBe(false);
+  });
 
   it("shows the row count under the grid", async () => {
     await ready();
@@ -945,7 +1007,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
     await waitFor(() => expect(server.opens).toBe(1));
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
     const added = screen.getByRole("tab", { name: "Sheet1" });
     expect(added).toHaveAttribute("aria-selected", "true");
@@ -967,7 +1029,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
     const bar = await screen.findByRole("textbox", { name: "Formula bar" });
     await pastDebounce();
@@ -990,7 +1052,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
     const added = screen.getByRole("tab", { name: "Sheet1" });
     await waitFor(() => expect(document.querySelector("[data-name='sheet-formula-bar']")).not.toBeNull());
@@ -1013,7 +1075,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
         : inner(input, init),
     );
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     await u.click(await screen.findByRole("menuitem", { name: "New data tab…" }));
     return screen.findByRole("dialog", { name: "New data tab" });
   }
@@ -1084,7 +1146,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
     await waitFor(() => expect(server.requests.some(r => r.path.endsWith("/sheets/settings"))).toBe(true));
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     const item = await screen.findByRole("menuitem", { name: "New sheet tab" });
     await waitFor(() => expect(item).toHaveAttribute("aria-disabled", "true"));
     expect(item).toHaveAccessibleDescription("This workbook already has the most tabs allowed (1).");
@@ -1102,7 +1164,7 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
     await waitFor(() => expect(server.requests.some(r => r.path.endsWith("/sheets/settings"))).toBe(true));
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("menuitem", { name: "New sheet tab" })).toHaveAccessibleDescription("This workbook already has the most tabs allowed (20).");
   });
@@ -1260,14 +1322,14 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     await u.click(undo);
     expect(names()).toEqual(start);
     // Nothing is left to undo: the third press must not re-apply a change, and the button says so.
-    expect(undo).toBeDisabled();
+    expect(undo).toHaveAttribute("aria-disabled", "true");
     expect(names()).toEqual(start);
-    expect(redo).toBeEnabled();
+    expect(redo).not.toHaveAttribute("aria-disabled", "true");
     await u.click(redo);
     expect(names()).toEqual(afterOne);
     await u.click(redo);
     expect(names()).toEqual(afterTwo);
-    expect(redo).toBeDisabled();
+    expect(redo).toHaveAttribute("aria-disabled", "true");
   });
 
   it("Duplicate on a sheet tab gives the copy the content ref the server holds now, not the stale one the client has", async () => {
@@ -1294,7 +1356,7 @@ describe("workbook screen: Insert pivot and chart", () => {
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Pivot table" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Chart" })).not.toBeInTheDocument();
@@ -1304,8 +1366,7 @@ describe("workbook screen: Insert pivot and chart", () => {
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Insert" }));
-    await u.click(await screen.findByRole("menuitem", { name: "Pivot table" }));
+    await menuItem(u, "Insert", "Pivot table");
     const strip = screen.getByRole("tablist");
     expect(within(strip).getByRole("tab", { name: /Pivot 1/ })).toHaveAttribute("aria-selected", "true");
     await pastDebounce();
@@ -1319,8 +1380,7 @@ describe("workbook screen: Insert pivot and chart", () => {
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Insert" }));
-    await u.click(await screen.findByRole("menuitem", { name: "Pivot table" }));
+    await menuItem(u, "Insert", "Pivot table");
     expect(await screen.findByTestId("pivot-pane")).toBeInTheDocument();
     expect(await screen.findByRole("group", { name: "Rows" })).toBeInTheDocument();
     expect(screen.queryByText(/is a pivot table\./)).toBeNull();
@@ -1330,18 +1390,53 @@ describe("workbook screen: Insert pivot and chart", () => {
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    await u.click(screen.getByRole("button", { name: "Insert" }));
-    await u.click(await screen.findByRole("menuitem", { name: "Chart" }));
+    await menuItem(u, "Insert", "Chart");
     expect(within(screen.getByRole("tablist")).getByRole("tab", { name: /Chart 1/ })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByRole("combobox", { name: "Chart source" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: /formula/i })).toBeNull();
   });
 
-  it("a viewer has no Insert menu", async () => {
+  it("a viewer cannot use Insert: its items are disabled and say why", async () => {
     h.perms = new Set(["sheet:read"]);
     renderScreen("someone-else");
     await screen.findByText("View only: you can read this workbook but not change it.");
-    expect(screen.getByRole("button", { name: "Version history" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Insert" })).toBeNull();
+    const u = user();
+    await u.click(screen.getByRole("menuitem", { name: "File" }));
+    expect(await screen.findByRole("menuitem", { name: "Version history" })).not.toHaveAttribute("aria-disabled", "true");
+    await u.keyboard("{Escape}");
+    await u.click(screen.getByRole("menuitem", { name: "Insert" }));
+    for (const name of ["Pivot table", "Chart", "Sheet"]) {
+      expect(await screen.findByRole("menuitem", { name })).toHaveAttribute("aria-disabled", "true");
+    }
+  });
+});
+
+describe("workbook screen: menu bar and toolbar (G1 T3)", () => {
+  it("View → Gridlines is remembered in this browser and read back on the next visit", async () => {
+    localStorage.removeItem("egret.sheets.gridlines");
+    const u = user();
+    const first = renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("menuitem", { name: "View" }));
+    const on = await screen.findByRole("menuitemcheckbox", { name: "Gridlines" });
+    expect(on).toHaveAttribute("aria-checked", "true");
+    await u.click(on);
+    expect(localStorage.getItem("egret.sheets.gridlines")).toBe("off");
+    first.unmount();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("menuitem", { name: "View" }));
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Gridlines" })).toHaveAttribute("aria-checked", "false");
+    localStorage.removeItem("egret.sheets.gridlines");
+  });
+
+  it("the header keeps the workbook name and save state; every former button is in a menu or the toolbar", async () => {
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    for (const name of ["Columns", "Version history", "Move to Trash", "Insert", "Refresh data"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(screen.getByRole("menubar", { name: "Workbook menu" })).toBeInTheDocument();
+    expect(screen.getByRole("toolbar", { name: "Formatting" })).toBeInTheDocument();
   });
 });

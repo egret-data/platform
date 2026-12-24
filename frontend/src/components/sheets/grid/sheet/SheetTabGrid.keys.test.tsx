@@ -5,6 +5,7 @@ import { FUNCTIONS } from "../../formula/fixtures";
 import { SheetCellSource } from "./SheetCellSource";
 import { ApiError } from "@/api/client";
 import { SheetTabGrid } from "./SheetTabGrid";
+import type { SheetGridApi } from "../../shell/gridApi";
 import type { CellOp, CellRange, SheetSnapshot } from "./types";
 import type { SheetOps } from "./useSheetOps";
 
@@ -36,6 +37,7 @@ function fakeOps(): SheetOps & { submit: ReturnType<typeof vi.fn> } {
 }
 
 let restore: (() => void) | undefined;
+let gridApi: SheetGridApi | null = null;
 beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -68,7 +70,7 @@ afterEach(async () => {
 async function mount(snap: SheetSnapshot = snapshot, opsOver: Partial<SheetOps> = {}, readCells?: ConstructorParameters<typeof SheetCellSource>[1]["readCells"], onRange?: (r: CellRange | null) => void) {
   const source = new SheetCellSource(snap, { tab: "Sheet 1", readCells });
   const ops = { ...fakeOps(), ...opsOver } as ReturnType<typeof fakeOps>;
-  const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onRange={onRange} />);
+  const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onRange={onRange} onApi={api => (gridApi = api)} />);
   const canvas = await vi.waitFor(() => {
     const el = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
     expect(el).not.toBeNull();
@@ -168,12 +170,12 @@ describe("SheetTabGrid: states the user must see", () => {
   });
 });
 
-describe("SheetTabGrid: formula bar and Format menu", () => {
+describe("SheetTabGrid: formula bar and format handle", () => {
   const withCell: SheetSnapshot = { ...snapshot, cells: [{ r: 4, c: 2, i: "=1+2", v: 3, f: "=1+2", s: 0, t: "n" } as unknown as SheetSnapshot["cells"][number]] };
 
   it("shows the active cell's address and input, and Enter on a changed input sets that cell", async () => {
     const { ops } = await mount(withCell);
-    expect(screen.getByLabelText("Active cell")).toHaveTextContent("C5");
+    expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("C5");
     const bar = screen.getByRole("textbox", { name: "Formula bar" }) as HTMLTextAreaElement;
     expect(bar.value).toBe("=1+2");
     fireEvent.change(bar, { target: { value: "=1+3" } });
@@ -187,18 +189,112 @@ describe("SheetTabGrid: formula bar and Format menu", () => {
     expect(ops.submit).not.toHaveBeenCalled();
   });
 
-  it("the Format menu formats the selection and Clear formats / Clear all send clear ops", async () => {
+  it("the grid's format handle (the shell's menu and toolbar use it) formats the selection and sends clear ops", async () => {
     const { ops } = await mount();
+    const at = { r0: 4, c0: 2, r1: 4, c1: 2 };
+    await act(async () => gridApi!.format({ b: true }));
+    expect(ops.submit).toHaveBeenLastCalledWith([{ op: "format", range: at, style: { b: true } }]);
+    await act(async () => gridApi!.clear("formats"));
+    expect(ops.submit).toHaveBeenLastCalledWith([{ op: "clear", range: at, what: "formats" }]);
+    await act(async () => gridApi!.clear("all"));
+    expect(ops.submit).toHaveBeenLastCalledWith([{ op: "clear", range: at, what: "all" }]);
+  });
+
+  it("the handle reports the active cell's style and that the grid can write", async () => {
+    await mount();
+    expect(gridApi).toMatchObject({ canWrite: true, style: { b: false, i: false, u: false, h: null, num_fmt: null } });
+  });
+});
+
+describe("SheetTabGrid: the active cell is announced", () => {
+  const live = () => document.querySelector("[data-name='active-cell-live']")!;
+
+  it("says the address and the value, politely, and not through a status role", async () => {
+    await mount({ ...snapshot, cells: [{ r: 4, c: 2, i: "1200", v: { t: "n", v: "1200" }, f: null, s: 0 }] });
+    await vi.waitFor(() => expect(live()).toHaveTextContent("C5, 1200"));
+    expect(live()).toHaveAttribute("aria-live", "polite");
+    expect(live()).not.toHaveAttribute("role");
+  });
+
+  it("waits for the cursor to rest: a quick run of jumps is announced once, at the last cell", async () => {
+    await mount();
+    await vi.waitFor(() => expect(live()).toHaveTextContent("C5,"));
+    const heard: string[] = [];
+    const observer = new MutationObserver(() => heard.push(live().textContent ?? ""));
+    observer.observe(live(), { childList: true, characterData: true, subtree: true });
+    const box = screen.getByRole("textbox", { name: "Name box" });
+    // Three jumps 30 ms apart, each inside the 150 ms rest of the one before.
+    for (const target of ["A1", "B2", "D9"]) {
+      await act(async () => {
+        fireEvent.focus(box);
+        fireEvent.change(box, { target: { value: target } });
+        fireEvent.keyDown(box, { key: "Enter" });
+        await new Promise(resolve => setTimeout(resolve, 30));
+      });
+    }
+    await vi.waitFor(() => expect(live()).toHaveTextContent("D9,"));
+    observer.disconnect();
+    expect(heard).toEqual(["D9, "]);
+  });
+});
+
+describe("SheetTabGrid: the name box", () => {
+  async function typeInBox(text: string) {
     const u = userEvent.setup();
-    await u.click(screen.getByRole("button", { name: "Format" }));
-    await u.click(await screen.findByRole("menuitemcheckbox", { name: /Bold/ }));
-    expect(ops.submit).toHaveBeenLastCalledWith([{ op: "format", range: { r0: 4, c0: 2, r1: 4, c1: 2 }, style: { b: true } }]);
-    await u.click(screen.getByRole("button", { name: "Format" }));
-    await u.click(await screen.findByRole("menuitem", { name: "Clear formats" }));
-    expect(ops.submit).toHaveBeenLastCalledWith([{ op: "clear", range: { r0: 4, c0: 2, r1: 4, c1: 2 }, what: "formats" }]);
-    await u.click(screen.getByRole("button", { name: "Format" }));
-    await u.click(await screen.findByRole("menuitem", { name: "Clear all" }));
-    expect(ops.submit).toHaveBeenLastCalledWith([{ op: "clear", range: { r0: 4, c0: 2, r1: 4, c1: 2 }, what: "all" }]);
+    const box = screen.getByRole("textbox", { name: "Name box" });
+    await u.click(box);
+    await u.keyboard("{Control>}a{/Control}");
+    await u.keyboard(`${text}{Enter}`);
+    return box;
+  }
+
+  it("a typed cell selects it, shows it, and puts focus back on the grid", async () => {
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(snapshot, {}, undefined, r => seen.push(r));
+    const box = await typeInBox("C9");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 8, c0: 2, r1: 8, c1: 2 }));
+    expect(box).toHaveValue("C9");
+    expect(canvas.ownerDocument.activeElement).not.toBe(box);
+  });
+
+  it("a typed range selects all of it and shows it top-left first", async () => {
+    const seen: (CellRange | null)[] = [];
+    await mount(snapshot, {}, undefined, r => seen.push(r));
+    const box = await typeInBox("D4:B2");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 1, r1: 3, c1: 3 }));
+    expect(box).toHaveValue("B2:D4");
+  });
+
+  it("an address past the sheet's last column is refused and nothing moves", async () => {
+    const seen: (CellRange | null)[] = [];
+    await mount(snapshot, {}, undefined, r => seen.push(r));
+    const box = await typeInBox("AB1");
+    expect(box).toHaveAttribute("aria-invalid", "true");
+    expect(seen.at(-1)).toEqual({ r0: 4, c0: 2, r1: 4, c1: 2 });
+  });
+
+  it("a read-only grid still navigates", async () => {
+    const seen: (CellRange | null)[] = [];
+    const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+    render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={fakeOps()} tab="Sheet 1" mode="light" canWrite={false} functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onRange={r => seen.push(r)} />);
+    await typeInBox("A2");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 0, r1: 1, c1: 0 }));
+  });
+
+  it("another tab's name or address goes to the workbook, not to this grid", async () => {
+    const jumps: unknown[] = [];
+    const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+    render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={fakeOps()} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} tabNames={["Sheet 1", "Orders"]} onJumpTab={j => jumps.push(j)} />);
+    await typeInBox("Orders");
+    await typeInBox("Orders!B3");
+    expect(jumps).toEqual([{ kind: "tab", tab: "Orders" }, { kind: "cell", tab: "Orders", r: 2, c: 1 }]);
+  });
+
+  it("a jump that arrived with the tab is applied once", async () => {
+    const seen: (CellRange | null)[] = [];
+    const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+    render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={fakeOps()} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} onRange={r => seen.push(r)} jumpRequest={{ seq: 1, r0: 6, c0: 3, r1: 6, c1: 3 }} />);
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 6, c0: 3, r1: 6, c1: 3 }));
   });
 });
 

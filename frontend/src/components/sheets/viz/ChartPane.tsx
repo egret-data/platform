@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 import { AlertTriangle, BarChart3 } from "lucide-react";
@@ -38,6 +39,8 @@ interface Props {
   persisted?: boolean;
   /** Changes with each save: a "tab not found" answer that came before it is run again once. */
   savedRev?: number | null;
+  /** The side panel's body, where the editor is drawn (`null`: closed). Omitted: inline. */
+  editorHost?: HTMLElement | null;
 }
 
 /** What the chart reads, resolved against the workbook's tabs, or why it cannot read anything. */
@@ -86,7 +89,7 @@ const noUnitRow = () => null;
  * drawing the server's `viz/run` result. It opens the tab the chart reads (a data tab, a pivot's data tab or a sheet),
  * so the run uses that tab's session (S3-7), and posts the chart as a draft, so an unsaved edit draws at once.
  */
-export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted = true, savedRev = null }: Props) {
+export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted = true, savedRev = null, editorHost }: Props) {
   const ws = useParams().workspace ?? "";
   const queryClient = useQueryClient();
   const viz = tab.viz ?? undefined;
@@ -180,29 +183,34 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
   if (!resolved.ok) blocker = resolved.message;
   else if (!supported) blocker = "This chart type is not available in Sheets. Pick another chart type.";
 
+  const editor = writable && (
+    <>
+      {viz !== undefined && <SourcePicker tabs={tabs as SheetTab[]} source={viz.source} writable={writable} onChange={onPickSource} />}
+      <ChartTypeButton viz={vizType} onPick={onPickType} />
+      {descriptor !== undefined && config !== undefined && fieldsReady && (
+        <StudioPanel
+          descriptor={descriptor}
+          config={config}
+          onConfigChange={onConfigChange}
+          columns={fields.columns}
+          metrics={fields.metrics}
+          resultColumns={result?.columns ?? []}
+          rows={drawnRows}
+          temporalUnits={NO_UNITS}
+          columnSettings={NO_SETTINGS}
+          unitRow={noUnitRow}
+          tab="data"
+        />
+      )}
+    </>
+  );
+
   return (
     <div data-testid="chart-pane" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 min-[769px]:flex-row min-[769px]:overflow-visible">
-      {writable && (
-        <aside className="flex w-full shrink-0 flex-col gap-3 min-[769px]:w-72 min-[769px]:overflow-y-auto" aria-label="Chart editor">
-          {viz !== undefined && <SourcePicker tabs={tabs as SheetTab[]} source={viz.source} writable={writable} onChange={onPickSource} />}
-          <ChartTypeButton viz={vizType} onPick={onPickType} />
-          {descriptor !== undefined && config !== undefined && fieldsReady && (
-            <StudioPanel
-              descriptor={descriptor}
-              config={config}
-              onConfigChange={onConfigChange}
-              columns={fields.columns}
-              metrics={fields.metrics}
-              resultColumns={result?.columns ?? []}
-              rows={drawnRows}
-              temporalUnits={NO_UNITS}
-              columnSettings={NO_SETTINGS}
-              unitRow={noUnitRow}
-              tab="data"
-            />
-          )}
-        </aside>
+      {editorHost === undefined && writable && (
+        <aside className="flex w-full shrink-0 flex-col gap-3 min-[769px]:w-72 min-[769px]:overflow-y-auto" aria-label="Chart editor">{editor}</aside>
       )}
+      {editorHost != null && editor !== false && createPortal(<div className="flex flex-col gap-3 p-3" data-name="chart-editor">{editor}</div>, editorHost)}
       <section className="flex min-h-[24rem] min-w-0 flex-1 flex-col gap-2 min-[769px]:min-h-0" aria-label={tab.name}>
         {viz !== undefined && blocker === null && (
           <div className="flex justify-end"><SaveToDashboard workbookId={workbookId} tabKey={tab.key} tabName={tab.name} /></div>

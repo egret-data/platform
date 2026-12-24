@@ -195,3 +195,54 @@ describe("StatusBar", () => {
     expect(onGoToRow).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("StatusBar on a sheet tab and with the data-as-of stamp", () => {
+  const stats = (over: Partial<{ count: number; numeric: number; sum: number; complete: boolean }> = {}) => ({ count: 3, numeric: 2, sum: 3, complete: true, ...over });
+  const group = () => screen.getByRole("group", { name: "Selection summary" });
+
+  it("2×2 of 1, 2, 'x', empty: Sum 3, Avg 1.5, Count 3", () => {
+    render(<StatusBar kind="sheet" stats={stats()} />);
+    expect(screen.getByTitle("Sum 3")).toBeInTheDocument();
+    expect(screen.getByTitle("Avg 1.5")).toBeInTheDocument();
+    expect(screen.getByTitle("Count 3")).toBeInTheDocument();
+  });
+
+  it("one numeric cell shows only Count 1", () => {
+    render(<StatusBar kind="sheet" stats={stats({ count: 1, numeric: 1, sum: 5 })} />);
+    expect(screen.getByTitle("Count 1")).toBeInTheDocument();
+    expect(screen.queryByTitle(/^Sum/)).toBeNull();
+    expect(screen.queryByTitle(/^Avg/)).toBeNull();
+  });
+
+  it("an incomplete selection says Count only and never shows a sum", () => {
+    render(<StatusBar kind="sheet" stats={stats({ complete: false, count: 4, numeric: 4, sum: 10 })} />);
+    expect(group()).toHaveTextContent("Count only");
+    expect(screen.getByTitle("Count 4")).toBeInTheDocument();
+    expect(screen.queryByTitle(/^Sum/)).toBeNull();
+  });
+
+  it("nothing selected or nothing in the cells shows no figures", () => {
+    const { rerender } = render(<StatusBar kind="sheet" stats={null} />);
+    expect(screen.queryByTitle(/^Count/)).toBeNull();
+    rerender(<StatusBar kind="sheet" stats={stats({ count: 0, numeric: 0, sum: 0 })} />);
+    expect(screen.queryByTitle(/^Count/)).toBeNull();
+  });
+
+  it("formats with at most two decimals and groups thousands", () => {
+    render(<StatusBar kind="sheet" stats={stats({ count: 2, numeric: 2, sum: 1234.5678 })} />);
+    expect(screen.getByTitle("Sum 1,234.57")).toBeInTheDocument();
+    expect(screen.getByTitle("Avg 617.28")).toBeInTheDocument();
+  });
+
+  it("a pivot or chart tab shows nothing on the left but still the as-of stamp", () => {
+    render(<StatusBar kind="viz" asOf="2026-12-23T09:05:00Z" />);
+    expect(screen.queryByRole("group", { name: "Selection summary" })).toBeNull();
+    expect(screen.getAllByText(/Data as of 2026-12-23 09:05 UTC/)).toHaveLength(1);
+    expect(document.body.textContent?.match(/Data as of/g)).toHaveLength(1);
+  });
+
+  it("no as-of stamp when the tab has none", () => {
+    render(<StatusBar kind="sheet" stats={null} />);
+    expect(screen.queryByText(/Data as of/)).toBeNull();
+  });
+});

@@ -131,19 +131,63 @@ describe("TabStrip", () => {
 
   it("the + menu adds a sheet tab or opens the data-tab source picker", async () => {
     const { u, onNewSheetTab, onNewDataTab } = setup();
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     const menu = await screen.findByRole("menu");
     await u.click(within(menu).getByRole("menuitem", { name: "New sheet tab" }));
     expect(onNewSheetTab).toHaveBeenCalledTimes(1);
     expect(onNewDataTab).not.toHaveBeenCalled();
-    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
     await u.click(await screen.findByRole("menuitem", { name: "New data tab…" }));
     expect(onNewDataTab).toHaveBeenCalledTimes(1);
   });
 
+  it("the + button is named Add sheet", async () => {
+    const { u } = setup();
+    expect(screen.queryByRole("button", { name: "Add tab" })).toBeNull();
+    await u.click(screen.getByRole("button", { name: "Add sheet" }));
+    expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).toBeInTheDocument();
+  });
+
+  it("All sheets lists every tab with the active one checked; picking one activates it", async () => {
+    const { u, onSelect } = setup({ tabs: [...tabs, { key: "t3", name: "Plan", kind: "sheet" }] });
+    await u.click(screen.getByRole("button", { name: "All sheets" }));
+    const menu = await screen.findByRole("menu");
+    const items = within(menu).getAllByRole("menuitemradio");
+    expect(items.map(i => i.textContent)).toEqual(["Orders", "Customers", "Plan"]);
+    expect(items[0]).toHaveAttribute("aria-checked", "true");
+    expect(items[1]).toHaveAttribute("aria-checked", "false");
+    await u.click(items[2]!);
+    expect(onSelect).toHaveBeenCalledWith("t3");
+  });
+
+  it("a viewer still gets All sheets, but no Add sheet", () => {
+    setup({ writable: false });
+    expect(screen.getByRole("button", { name: "All sheets" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add sheet" })).toBeNull();
+  });
+
+  it("a 40-character tab name is truncated with its full name as a tooltip", () => {
+    const name = "A very long tab name with spaces 1234567";
+    setup({ tabs: [{ key: "t1", name, kind: "sheet" }] });
+    const tab = screen.getByRole("tab", { name });
+    expect(tab).toHaveAttribute("title", name);
+    expect(tab.className).toMatch(/max-w-/);
+  });
+
+  it("30 tabs overflow inside the tablist's own scroller, and the active tab is scrolled into view", () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({ key: `k${i}`, name: `Tab ${i}`, kind: "sheet" as const }));
+    // vitest.setup.ts stubs HTMLElement.prototype.scrollIntoView, which shadows Element's.
+    const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    setup({ tabs: many, activeKey: "k29" });
+    expect(screen.getByRole("tablist").className).toMatch(/overflow-x-auto/);
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(screen.getByRole("tab", { name: "Tab 29" }));
+    scrollIntoView.mockRestore();
+  });
+
   it("a viewer has no + button", () => {
     setup({ writable: false });
-    expect(screen.queryByRole("button", { name: "Add tab" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add sheet" })).toBeNull();
   });
 
   it("shows the kind of each tab with an icon a screen reader can name", () => {
@@ -281,7 +325,7 @@ describe("TabStrip", () => {
     const LIMIT = "This workbook already has the most tabs allowed (2).";
     it("at the limit, New sheet tab, New data tab and Duplicate are off and say why", async () => {
       const { u, onNewSheetTab, onNewDataTab, onDuplicate } = setup({ maxTabs: 2 });
-      await u.click(screen.getByRole("button", { name: "Add tab" }));
+      await u.click(screen.getByRole("button", { name: "Add sheet" }));
       const sheet = await screen.findByRole("menuitem", { name: "New sheet tab" });
       const data = screen.getByRole("menuitem", { name: "New data tab…" });
       for (const item of [sheet, data]) {
@@ -303,7 +347,7 @@ describe("TabStrip", () => {
 
     it("below the limit, all three stay on", async () => {
       const { u } = setup({ maxTabs: 3 });
-      await u.click(screen.getByRole("button", { name: "Add tab" }));
+      await u.click(screen.getByRole("button", { name: "Add sheet" }));
       expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).not.toHaveAttribute("aria-disabled");
       expect(screen.getByRole("menuitem", { name: "New data tab…" })).not.toHaveAttribute("aria-disabled");
     });
@@ -311,18 +355,17 @@ describe("TabStrip", () => {
     it("defaults to 20 tabs when no limit is given", async () => {
       const many = Array.from({ length: 20 }, (_, i) => ({ key: `k${i}`, name: `T${i}`, kind: "data" as const }));
       const { u } = setup({ tabs: many, activeKey: "k0" });
-      await u.click(screen.getByRole("button", { name: "Add tab" }));
+      await u.click(screen.getByRole("button", { name: "Add sheet" }));
       expect(await screen.findByRole("menuitem", { name: "New sheet tab" })).toHaveAttribute("aria-disabled", "true");
     });
   });
 
-  it("the tablist holds only tabs: + and the trailing chip sit outside it", () => {
-    setup({ trailing: <span>Data as of today</span> });
+  it("the tablist holds only tabs: + and All sheets sit outside it", () => {
+    setup();
     const list = screen.getByRole("tablist", { name: "Workbook tabs" });
-    expect(within(list).queryByRole("button", { name: "Add tab" })).toBeNull();
-    expect(within(list).queryByText("Data as of today")).toBeNull();
-    expect(screen.getByRole("button", { name: "Add tab" })).toBeInTheDocument();
-    expect(screen.getByText("Data as of today")).toBeInTheDocument();
+    expect(within(list).queryByRole("button", { name: "Add sheet" })).toBeNull();
+    expect(within(list).queryByRole("button", { name: "All sheets" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add sheet" })).toBeInTheDocument();
     for (const child of list.children) expect(child).toHaveAttribute("role", "tab");
   });
 

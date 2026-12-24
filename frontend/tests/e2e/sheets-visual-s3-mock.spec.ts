@@ -267,7 +267,7 @@ test.describe("Sheets S3 visuals, mock API", () => {
         await expect(page.getByRole("textbox", { name: "Workbook name" })).toBeVisible({ timeout: 120_000 });
 
         // 1. A pivot from the toolbar: Region in Columns, Order date (by month) in Rows, Amount as a share of the total.
-        await page.getByRole("button", { name: "Insert" }).click();
+        await page.getByRole("menuitem", { name: "Insert" }).click();
         await page.getByRole("menuitem", { name: "Pivot table" }).click();
         await expect(page.getByTestId("pivot-pane")).toBeVisible();
         const addTo = async (field: string, zone: string) => {
@@ -292,9 +292,14 @@ test.describe("Sheets S3 visuals, mock API", () => {
         expect(clipped).toEqual([]);
         // At 1440 px a six-column pivot fits its box: the last column ("Total") is not left half-hidden behind a scroll.
         if (zoom === 1) {
+          // The editor sits in the side panel and takes 320 px of the width: close it so the result has the whole box,
+          // then bring it back for the steps below.
+          await page.getByRole("complementary", { name: "Pivot table" }).getByRole("button", { name: "Close panel" }).click();
           const overflow = await page.getByTestId("pivot-result").evaluate(el =>
             [el, ...el.querySelectorAll("div")].filter(d => d.scrollWidth > d.clientWidth + 1).map(d => `${d.scrollWidth}>${d.clientWidth}`));
           expect(overflow).toEqual([]);
+          await page.getByRole("menuitem", { name: "View" }).click();
+          await page.getByRole("menuitemcheckbox", { name: "Pivot or chart editor" }).click();
         }
         await page.screenshot({ path: `${SHOTS}/pivot-${tag}.png` });
 
@@ -320,7 +325,7 @@ test.describe("Sheets S3 visuals, mock API", () => {
         }
 
         // 4. A chart on the pivot.
-        await page.getByRole("button", { name: "Insert" }).click();
+        await page.getByRole("menuitem", { name: "Insert" }).click();
         await page.getByRole("menuitem", { name: "Chart" }).click();
         await page.getByRole("combobox").filter({ hasText: "Pick a dimension" }).first().click();
         await page.getByRole("option").first().click();
@@ -348,7 +353,7 @@ test.describe("Sheets S3 visuals, mock API", () => {
         await page.keyboard.press("Control+Home");
         for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowDown");
         for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+ArrowRight");
-        await page.getByRole("button", { name: "Insert" }).click();
+        await page.getByRole("menuitem", { name: "Insert" }).click();
         await page.getByRole("menuitem", { name: "Chart" }).click();
         await page.waitForTimeout(800);
         await page.getByRole("combobox").filter({ hasText: "Pick a dimension" }).first().click();
@@ -385,7 +390,7 @@ test.describe("Sheets S3 visuals, mock API", () => {
       await page.goto(`/explore/${WS}/sheets/${WB}`);
       await expect(page.getByRole("textbox", { name: "Workbook name" })).toBeVisible({ timeout: 120_000 });
 
-      await page.getByRole("button", { name: "Insert" }).click();
+      await page.getByRole("menuitem", { name: "Insert" }).click();
       await page.getByRole("menuitem", { name: "Pivot table" }).click();
       await expect(page.getByTestId("pivot-pane")).toBeVisible();
       const addTo = async (field: string, zone: string) => {
@@ -402,7 +407,7 @@ test.describe("Sheets S3 visuals, mock API", () => {
       await page.getByTestId("pivot-result").scrollIntoViewIfNeeded();
       await page.screenshot({ path: `${SHOTS}/pivot-result-light-${width}.png` });
 
-      await page.getByRole("button", { name: "Insert" }).click();
+      await page.getByRole("menuitem", { name: "Insert" }).click();
       await page.getByRole("menuitem", { name: "Chart" }).click();
       await page.getByRole("combobox").filter({ hasText: "Pick a dimension" }).first().click();
       await page.getByRole("option").first().click();

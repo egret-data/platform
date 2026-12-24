@@ -1,0 +1,294 @@
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  BarChart3,
+  Bold,
+  DollarSign,
+  Italic,
+  MoveLeft,
+  MoveRight,
+  Percent,
+  Redo2,
+  RefreshCw,
+  TableProperties,
+  Type,
+  Underline,
+  Undo2,
+  ChevronDown,
+  type LucideIcon,
+} from "lucide-react";
+import { SHORTCUT_FORMATS } from "../grid/sheet/formats";
+import type { InsertChoices } from "../chrome/InsertMenu";
+import type { SheetGridApi } from "./gridApi";
+import type { PanelKind } from "./panels";
+
+export type MenuName = "File" | "Edit" | "View" | "Insert" | "Format" | "Data" | "Help";
+export const MENU_ORDER: readonly MenuName[] = ["File", "Edit", "View", "Insert", "Format", "Data", "Help"];
+
+export const READ_ONLY_WHY = "You can view this workbook but not edit it";
+export const S4_WHY = "Arrives with import and export (S4)";
+const NEEDS_SHEET_WHY = "Select a cell on a sheet tab to format it";
+const NEEDS_DATA_WHY = "Open a data tab to use this";
+
+/** Everything an action may read or do; the workbook screen builds one per render. */
+export interface ShellContext {
+  /** This workbook can be edited. */
+  writable: boolean;
+  /** The person may create workbooks in this workspace (New workbook, Make a copy). */
+  canCreate: boolean;
+  canTrash: boolean;
+  trashing: boolean;
+  tab: "data" | "sheet" | "pivot" | "chart" | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  undo: () => void;
+  redo: () => void;
+  /** The sheet tab's grid; null on any other tab. */
+  sheetGrid: SheetGridApi | null;
+  panel: PanelKind | null;
+  togglePanel: (kind: PanelKind) => void;
+  gridlines: boolean;
+  setGridlines: (on: boolean) => void;
+  insert: InsertChoices;
+  /** Why no tab can be added right now (the tab limit), or null. */
+  tabLimitWhy: string | null;
+  insertPivot: () => void;
+  insertChart: () => void;
+  insertSheet: () => void;
+  insertDataTab: () => void;
+  /** The active tab is a data tab whose grid is open. */
+  canRefresh: boolean;
+  refresh: () => void;
+  canGoToRow: boolean;
+  goToRow: () => void;
+  newWorkbook: () => void;
+  openList: () => void;
+  makeCopy: () => void;
+  moveToTrash: () => void;
+  customFormat: () => void;
+  openShortcuts: () => void;
+  openDocs: () => void;
+  /** Whether the generated client has the import and export calls (R5 S4); false until T7 wires them. */
+  s4: { import: boolean; export: boolean };
+}
+
+export interface ToolbarSpec {
+  icon: LucideIcon;
+  /** Buttons of one group sit together; groups are separated by a divider. */
+  group: "history" | "numfmt" | "text" | "align" | "insert" | "data";
+  /** The button's name when it differs from the menu label. */
+  label?: string;
+  pressed?: (ctx: ShellContext) => boolean;
+  /** Not a button of its own: the action lives in the dropdown button of this name. */
+  overflow?: "More number formats" | "Align";
+}
+
+export interface ShellAction {
+  id: string;
+  menu: MenuName;
+  label: string;
+  /** Shown as a hint; bound only when `bind` is set. */
+  shortcut?: string;
+  bind?: boolean;
+  /** Off for a viewer. */
+  write?: boolean;
+  enabled: (ctx: ShellContext) => boolean;
+  /** Why the action is off, when `enabled` says so. */
+  why?: (ctx: ShellContext) => string;
+  run: (ctx: ShellContext) => void;
+  /** A checkable menu item (Gridlines, Bold…). */
+  checked?: (ctx: ShellContext) => boolean;
+  toolbar?: ToolbarSpec;
+  /** Keyboard match for a bound shortcut: KeyboardEvent.code with Ctrl or Cmd. */
+  code?: string;
+  separatorBefore?: boolean;
+}
+
+/** The reason an action is off, or null when it can run. */
+export function availability(action: ShellAction, ctx: ShellContext): string | null {
+  if (action.write === true && !ctx.writable) return READ_ONLY_WHY;
+  if (action.enabled(ctx)) return null;
+  return action.why?.(ctx) ?? "Not available here";
+}
+
+const always = () => true;
+const onSheet = (ctx: ShellContext) => ctx.sheetGrid !== null;
+const sheetWhy = () => NEEDS_SHEET_WHY;
+
+/** One number format: its menu label and the code it sends (`null` is Automatic). */
+export const NUMBER_FORMATS: { id: string; label: string; code: string | null; hint: string }[] = [
+  { id: "automatic", label: "Automatic", code: null, hint: "" },
+  { id: "number", label: "Number", code: SHORTCUT_FORMATS[0], hint: "1,000.12" },
+  { id: "currency", label: "Currency", code: SHORTCUT_FORMATS[3], hint: "$1,000.12" },
+  { id: "percent", label: "Percent", code: SHORTCUT_FORMATS[4], hint: "10%" },
+  { id: "date", label: "Date", code: SHORTCUT_FORMATS[2], hint: "9-Sep-26" },
+  { id: "time", label: "Time", code: SHORTCUT_FORMATS[1], hint: "3:59 PM" },
+  { id: "scientific", label: "Scientific", code: SHORTCUT_FORMATS[5], hint: "1.01E+03" },
+  { id: "plain", label: "Plain text", code: "@", hint: "" },
+];
+
+/** One more or one fewer decimal place on a number format code; null (Automatic) starts from `#,##0`. */
+export function stepDecimals(code: string | null, delta: 1 | -1): string {
+  const base = code === null || code === "@" ? "#,##0" : code;
+  const at = base.indexOf(".");
+  if (at === -1) {
+    if (delta === -1) return base;
+    const last = base.search(/0(?!.*0)/);
+    return last === -1 ? `${base}.0` : `${base.slice(0, last + 1)}.0${base.slice(last + 1)}`;
+  }
+  let end = at + 1;
+  while (base[end] === "0") end += 1;
+  const digits = end - at - 1;
+  if (delta === 1) return `${base.slice(0, end)}0${base.slice(end)}`;
+  if (digits <= 1) return `${base.slice(0, at)}${base.slice(end)}`;
+  return `${base.slice(0, end - 1)}${base.slice(end)}`;
+}
+
+const SELECT_NUMBER = (id: string) => NUMBER_FORMATS.find(f => f.id === id)!;
+
+function formatAction(id: string, label: string, patch: (ctx: ShellContext) => Parameters<SheetGridApi["format"]>[0], extra: Partial<ShellAction> = {}): ShellAction {
+  return {
+    id,
+    menu: "Format",
+    label,
+    write: true,
+    enabled: onSheet,
+    why: sheetWhy,
+    run: ctx => ctx.sheetGrid?.format(patch(ctx)),
+    ...extra,
+  };
+}
+
+/** The one action table: the menu bar, the toolbar, the shortcuts and the shortcuts dialog all read it. */
+export function buildActions(): ShellAction[] {
+  const numberAction = (id: string, toolbar?: ToolbarSpec): ShellAction => {
+    const f = SELECT_NUMBER(id);
+    return formatAction(`format.num.${id}`, f.label, () => ({ num_fmt: f.code }), toolbar === undefined ? {} : { toolbar });
+  };
+  const alignAction = (h: "left" | "center" | "right", icon: LucideIcon): ShellAction =>
+    formatAction(`format.align.${h}`, `Align ${h}`, () => ({ h }), { toolbar: { icon, group: "align", overflow: "Align" }, ...(h === "left" ? { separatorBefore: true } : {}) });
+  const toggle = (key: "b" | "i" | "u", id: string, label: string, icon: LucideIcon, code: string, shortcut: string): ShellAction =>
+    formatAction(id, label, ctx => ({ [key]: ctx.sheetGrid?.style[key] === true ? null : true }), {
+      shortcut,
+      bind: true,
+      code,
+      checked: ctx => ctx.sheetGrid?.style[key] === true,
+      toolbar: { icon, group: "text", pressed: ctx => ctx.sheetGrid?.style[key] === true },
+      ...(key === "b" ? { separatorBefore: true } : {}),
+    });
+
+  return [
+    // File
+    { id: "file.new", menu: "File", label: "New workbook", enabled: ctx => ctx.canCreate, why: () => "You cannot create workbooks in this workspace", run: ctx => ctx.newWorkbook() },
+    { id: "file.open", menu: "File", label: "Open…", enabled: always, run: ctx => ctx.openList() },
+    { id: "file.copy", menu: "File", label: "Make a copy", enabled: ctx => ctx.canCreate, why: () => "You cannot create workbooks in this workspace", run: ctx => ctx.makeCopy() },
+    { id: "file.import", menu: "File", label: "Import file…", enabled: ctx => ctx.s4.import, why: () => S4_WHY, run: () => undefined, separatorBefore: true },
+    { id: "file.export-xlsx", menu: "File", label: "Export as Excel (.xlsx)", enabled: ctx => ctx.s4.export, why: () => S4_WHY, run: () => undefined },
+    { id: "file.export-csv", menu: "File", label: "Export current sheet as CSV", enabled: ctx => ctx.s4.export, why: () => S4_WHY, run: () => undefined },
+    { id: "file.history", menu: "File", label: "Version history", enabled: always, run: ctx => ctx.togglePanel("history"), separatorBefore: true },
+    {
+      id: "file.trash",
+      menu: "File",
+      label: "Move to trash",
+      // No `write`: the rule is owner-or-manage (ctx.canTrash), and the backend lets a read-only owner through.
+      enabled: ctx => ctx.canTrash && !ctx.trashing,
+      why: ctx => (ctx.trashing ? "Moving to trash…" : "Only the owner can move this workbook to trash"),
+      run: ctx => ctx.moveToTrash(),
+    },
+    // Edit
+    { id: "edit.undo", menu: "Edit", label: "Undo", shortcut: "Ctrl+Z", write: true, enabled: ctx => ctx.canUndo, why: () => "Nothing to undo", run: ctx => ctx.undo(), toolbar: { icon: Undo2, group: "history" } },
+    { id: "edit.redo", menu: "Edit", label: "Redo", shortcut: "Ctrl+Y", write: true, enabled: ctx => ctx.canRedo, why: () => "Nothing to redo", run: ctx => ctx.redo(), toolbar: { icon: Redo2, group: "history" } },
+    { id: "edit.cut", menu: "Edit", label: "Cut", shortcut: "Ctrl+X", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.exec("cut"), separatorBefore: true },
+    { id: "edit.copy", menu: "Edit", label: "Copy", shortcut: "Ctrl+C", enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.exec("copy") },
+    {
+      id: "edit.paste",
+      menu: "Edit",
+      label: "Paste",
+      shortcut: "Ctrl+V",
+      write: true,
+      enabled: () => false,
+      why: () => "Press Ctrl+V: a browser menu cannot read the clipboard",
+      run: () => undefined,
+    },
+    { id: "edit.delete", menu: "Edit", label: "Delete values", shortcut: "Delete", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("contents") },
+    { id: "edit.gotorow", menu: "Edit", label: "Go to row…", enabled: ctx => ctx.canGoToRow, why: () => NEEDS_DATA_WHY, run: ctx => ctx.goToRow(), separatorBefore: true },
+    // View
+    { id: "view.gridlines", menu: "View", label: "Gridlines", enabled: always, run: ctx => ctx.setGridlines(!ctx.gridlines), checked: ctx => ctx.gridlines },
+    {
+      id: "view.editor",
+      menu: "View",
+      label: "Pivot or chart editor",
+      enabled: ctx => ctx.tab === "pivot" || ctx.tab === "chart",
+      why: () => "Open a pivot table or chart tab to use this",
+      run: ctx => (ctx.tab === "pivot" || ctx.tab === "chart") && ctx.togglePanel(ctx.tab),
+      checked: ctx => ctx.panel === "pivot" || ctx.panel === "chart",
+    },
+    { id: "view.connections", menu: "View", label: "Data connections panel", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
+    // Insert
+    { id: "insert.table", menu: "Insert", label: "Data table…", write: true, enabled: ctx => ctx.tabLimitWhy === null, why: ctx => ctx.tabLimitWhy ?? "", run: ctx => ctx.insertDataTab() },
+    {
+      id: "insert.pivot",
+      menu: "Insert",
+      label: "Pivot table",
+      write: true,
+      enabled: ctx => ctx.insert.pivot.why === null,
+      why: ctx => ctx.insert.pivot.why ?? "",
+      run: ctx => ctx.insertPivot(),
+      toolbar: { icon: TableProperties, group: "insert", label: "Insert pivot table" },
+    },
+    {
+      id: "insert.chart",
+      menu: "Insert",
+      label: "Chart",
+      write: true,
+      enabled: ctx => ctx.insert.chart.why === null,
+      why: ctx => ctx.insert.chart.why ?? "",
+      run: ctx => ctx.insertChart(),
+      toolbar: { icon: BarChart3, group: "insert", label: "Insert chart" },
+    },
+    { id: "insert.sheet", menu: "Insert", label: "Sheet", write: true, enabled: ctx => ctx.tabLimitWhy === null, why: ctx => ctx.tabLimitWhy ?? "", run: ctx => ctx.insertSheet() },
+    // Format
+    numberAction("number"),
+    numberAction("currency", { icon: DollarSign, group: "numfmt", label: "Format as currency" }),
+    numberAction("percent", { icon: Percent, group: "numfmt", label: "Format as percent" }),
+    numberAction("plain", { icon: Type, group: "numfmt", overflow: "More number formats" }),
+    numberAction("automatic", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
+    numberAction("date", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
+    numberAction("time", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
+    numberAction("scientific", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
+    formatAction("format.num.dec-less", "Decrease decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, -1) }), { toolbar: { icon: MoveLeft, group: "numfmt" } }),
+    formatAction("format.num.dec-more", "Increase decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, 1) }), { toolbar: { icon: MoveRight, group: "numfmt" } }),
+    {
+      id: "format.num.custom",
+      menu: "Format",
+      label: "Custom format…",
+      write: true,
+      enabled: onSheet,
+      why: sheetWhy,
+      run: ctx => ctx.customFormat(),
+      toolbar: { icon: ChevronDown, group: "numfmt", overflow: "More number formats" },
+    },
+    toggle("b", "format.bold", "Bold", Bold, "KeyB", "Ctrl+B"),
+    toggle("i", "format.italic", "Italic", Italic, "KeyI", "Ctrl+I"),
+    toggle("u", "format.underline", "Underline", Underline, "KeyU", "Ctrl+U"),
+    alignAction("left", AlignLeft),
+    alignAction("center", AlignCenter),
+    alignAction("right", AlignRight),
+    { id: "format.clear", menu: "Format", label: "Clear formatting", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("formats"), separatorBefore: true },
+    // Data
+    {
+      id: "data.refresh",
+      menu: "Data",
+      label: "Refresh",
+      enabled: ctx => ctx.canRefresh,
+      why: () => NEEDS_DATA_WHY,
+      run: ctx => ctx.refresh(),
+      toolbar: { icon: RefreshCw, group: "data" },
+    },
+    { id: "data.columns", menu: "Data", label: "Columns…", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
+    // Help
+    { id: "help.shortcuts", menu: "Help", label: "Keyboard shortcuts", enabled: always, run: ctx => ctx.openShortcuts() },
+    { id: "help.docs", menu: "Help", label: "Egret Sheets docs", enabled: always, run: ctx => ctx.openDocs() },
+  ];
+}
