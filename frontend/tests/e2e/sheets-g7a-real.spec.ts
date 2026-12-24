@@ -284,7 +284,7 @@ test.describe("Sheets G7a formatting (real server)", () => {
     await select(page, "A1");
     for (const name of ["Bold", "Fill colour", "Borders", "Format as currency", "Merge cells"]) {
       const button = page.getByRole("button", { name, exact: true }).first();
-      if ((await button.count()) === 0) continue;
+      await expect(button, `${name} is on the toolbar`).toBeVisible();
       await expect(button, `${name} locked`).toHaveAttribute("aria-disabled", "true");
     }
     await page.getByRole("menuitem", { name: "Format", exact: true }).click();
@@ -355,12 +355,8 @@ test.describe("Sheets G7a formatting (real server)", () => {
         ),
       );
       expect(results.filter(r => r.status === 200).length, "exactly the winners applied").toBeGreaterThanOrEqual(1);
-      // A 500 "content of tab t1 is missing" is a known backend race, not something this spec accepts as an answer
-      // (about 1 request in 3,000 under this load): a save that coalesces into the same version prunes the content a
-      // concurrent request already picked from the workbook row. It is recorded as an annotation and the retry below must land.
-      const crashed = results.filter(r => r.status === 500).length;
-      if (crashed > 0) test.info().annotations.push({ type: "known-backend-race", description: `${crashed} of 8 concurrent ops answered 500 (content of tab t1 is missing)` });
-      expect(results.every(r => r.status === 200 || r.status === 409 || r.status === 500), JSON.stringify(results.map(r => r.status))).toBe(true);
+      // Any 500 fails: the "content of tab t1 is missing" race is fixed on the server (fix/r5-sheets-content-race).
+      expect(results.every(r => r.status === 200 || r.status === 409), JSON.stringify(results.map(r => r.status))).toBe(true);
       for (const [k, r] of results.entries()) {
         if (r.status === 200) continue;
         const retry = await admin.ops(id, "t1", o.body.session, [{ op: "format", range: { r0: 4 + k, c0: 0, r1: 4 + k, c1: 0 }, style: { b: true } }]);
@@ -383,6 +379,28 @@ test.describe("Sheets G7a formatting (real server)", () => {
     } finally {
       await Promise.all(ctxs.map(c => c.close()));
     }
+  });
+  test("a tab whose version is stale gets a 409, says so, and redoes the change after Reload", async ({ page }) => {
+    const { id, session } = await make("g7a forced conflict", { A1: "one", B1: "two" });
+    await openWorkbook(page, id);
+    await select(page, "A1");
+    // Someone else writes first, so this tab's version is stale before it sends anything.
+    const other = await admin.ops(id, "t1", session, [{ op: "format", range: { r0: 0, c0: 1, r1: 0, c1: 1 }, style: { i: true } }]);
+    expect(other.status, JSON.stringify(other.body)).toBe(200);
+    const conflict = page.waitForResponse(r => r.request().method() === "POST" && /\/tabs\/[^/]+\/cells/.test(r.url()));
+    await page.getByRole("button", { name: "Bold", exact: true }).click();
+    expect((await conflict).status(), "the stale write is refused").toBe(409);
+    await settled(page);
+    await expect(page.getByRole("alert"), "a lost save is announced").toContainText("changed by someone else");
+    expect((await snapshot(id)).style(0, 0).b ?? false, "the refused write did not land").toBe(false);
+    await page.getByRole("alert").getByRole("button", { name: "Reload" }).click();
+    await expect(page.locator(GRID).first()).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(600);
+    await select(page, "A1");
+    await page.getByRole("button", { name: "Bold", exact: true }).click();
+    await settled(page);
+    await expect.poll(async () => (await snapshot(id)).style(0, 0).b, { timeout: 20_000 }).toBe(true);
+    expect((await snapshot(id)).style(0, 1).i, "the other writer's change is kept").toBe(true);
   });
 });
 
