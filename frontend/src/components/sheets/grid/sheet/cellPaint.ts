@@ -122,14 +122,66 @@ export function fontStack(font: string | null | undefined): string | null {
   return font != null && Object.hasOwn(FONT_STACKS, font) ? FONT_STACKS[font]! : null;
 }
 
+const DARK_INK = "#202124";
+
+function parseHex(color: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
+  if (m === null) return null;
+  const h = m[1]!.length === 3 ? [...m[1]!].map(c => c + c).join("") : m[1]!;
+  return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)) as [number, number, number];
+}
+
+/** WCAG relative luminance of a hex colour, or null when it is not one. */
+function luminance(color: string): number | null {
+  const rgb = parseHex(color);
+  if (rgb === null) return null;
+  const [r, g, b] = rgb.map(v => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** The WCAG contrast ratio (1 to 21) of two hex colours; 1 when either is not a hex colour. */
+export function contrastRatio(a: string, b: string): number {
+  const la = luminance(a);
+  const lb = luminance(b);
+  if (la === null || lb === null) return 1;
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+/**
+ * The text colour of a cell that has a fill but no colour of its own: dark ink on a light fill, the theme's light text
+ * (white when the theme's own text is dark) on a dark one, whichever reads better; pure black or white on a mid tone. Null when the fill is not a hex colour.
+ */
+export function textOnFill(fill: string, themeText: string | undefined): string | null {
+  if (luminance(fill) === null) return null;
+  const themeLum = themeText === undefined ? null : luminance(themeText);
+  const light = themeText !== undefined && themeLum !== null && themeLum > 0.5 ? themeText : "#ffffff";
+  const best = contrastRatio(DARK_INK, fill) >= contrastRatio(light, fill) ? DARK_INK : light;
+  if (contrastRatio(best, fill) >= 4.5) return best;
+  // A mid-tone fill neither ink reaches 4.5:1 on: pure black or white does (black on any mid grey).
+  return contrastRatio("#000000", fill) >= contrastRatio("#ffffff", fill) ? "#000000" : "#ffffff";
+}
+
+/** The colour a cell's text is painted in: its own, else the one that reads on its fill, else the theme's. */
+function inkOf(style: CellStyle, opts: OverlayOptions): string {
+  if (style.color != null) return style.color;
+  return (style.fill != null ? textOnFill(style.fill, opts.text) : null) ?? opts.text ?? DARK_INK;
+}
+
 const WIDTHS = { thin: 1, medium: 2, thick: 3, dashed: 1, dotted: 1, double: 3 } as const;
 
 /** The theme keys one cell's style changes: fill, text colour, font size, family, bold and italic. */
-export function cellTheme(style: CellStyle, base: { baseFontStyle: string; fontFamily: string }, error: boolean): Record<string, string> {
+export function cellTheme(style: CellStyle, base: { baseFontStyle: string; fontFamily: string; textDark?: string }, error: boolean): Record<string, string> {
   const out: Record<string, string> = {};
   if (style.fill != null) out.bgCell = style.fill;
   if (style.color != null) out.textDark = style.color;
   else if (error) out.textDark = "#d93025";
+  else if (style.fill != null) {
+    const ink = textOnFill(style.fill, base.textDark);
+    if (ink !== null) out.textDark = ink;
+  }
   const size = style.size == null ? base.baseFontStyle : `${pointsToPx(style.size)}px`;
   const font = cellFontStyle(style, size) ?? (style.size == null ? null : size);
   if (font !== null) out.baseFontStyle = font;
@@ -260,7 +312,7 @@ export function textPlan(grid: PaintGrid, row: number, col: number, measure: Mea
 function paintLines(ctx: PaintCtx, lines: string[], area: Rect, style: CellStyle, align: TextPlan["align"], v: TextPlan["v"], opts: OverlayOptions, clip: Rect): void {
   const px = fontPx(style, opts);
   const lh = lineHeight(px);
-  const color = style.color ?? opts.text ?? "#202124";
+  const color = inkOf(style, opts);
   ctx.save();
   ctx.beginPath();
   ctx.rect(clip.x, clip.y, clip.width, clip.height);
@@ -361,7 +413,7 @@ export function paintOverlay(ctx: PaintCtx, grid: PaintGrid, cells: readonly Pai
       const width = Math.min(measure(text, style), cell.rect.width - 2 * PAD);
       const cy = cell.rect.y + cell.rect.height / 2;
       const x = align === "left" ? cell.rect.x + PAD : align === "right" ? cell.rect.x + cell.rect.width - PAD : cell.rect.x + cell.rect.width / 2;
-      ctx.strokeStyle = style.color ?? opts.text ?? "#202124";
+      ctx.strokeStyle = inkOf(style, opts);
       ctx.lineWidth = 1;
       ctx.setLineDash([]);
       const left = align === "left" ? x : align === "right" ? x - width : x - width / 2;

@@ -149,6 +149,19 @@ test.describe("G7a formatting visuals (mock)", () => {
     expect(bands[1], "wrapped line two").toBeGreaterThan(20);
   });
 
+  test("dark theme: text on a light fill with no colour of its own reads dark", async ({ page }) => {
+    await openBudget(page, seed(), "dark");
+    await select(page, "H20");
+    // The header cell "Owner" (A2) is bold on #e0e0e0 with no text colour: the dark theme's own light text would vanish on it.
+    const header = await pixels(page, 46 + 6, 24 + 30 + 3, 50, 15);
+    expect(share(header, GREY), "the header fill is the light grey").toBeGreaterThan(0.5);
+    const ink = header.filter(p => p.every(v => v < 90)).length;
+    expect(ink, "dark text pixels on the light header").toBeGreaterThan(20);
+    // The title (white colour on navy) keeps its explicit colour: light pixels on the dark fill.
+    const title = await pixels(page, 46 + 190, 24 + 6, 40, 18);
+    expect(title.filter(p => p.every(v => v > 200)).length, "explicit white text on navy").toBeGreaterThan(20);
+  });
+
   for (const theme of ["light", "dark"] as const) {
     test(`Format menu, ${theme}`, async ({ page }) => {
       await openBudget(page, seed(), theme);
