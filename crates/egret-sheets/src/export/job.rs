@@ -282,6 +282,54 @@ pub async fn discard_queued(db: &Db, id: Uuid) -> Result<()> {
     Ok(())
 }
 
+/// Gives a claimed download slot back if the start that claimed it goes away before its job
+/// is spawned: the client disconnected (the handler future is dropped at an `.await` while
+/// planning) or planning panicked. Neither case reaches [`discard_queued`] or the runner, so
+/// without this the `queued` row would hold one of the user's slots until [`fail_stale`]
+/// (job timeout + grace), which is meant for jobs whose process stopped, not for live ones.
+///
+/// [`fail_stale`]: super::sweep::fail_stale
+#[must_use = "dropping the guard at once releases the slot"]
+pub struct QueuedSlot {
+    db: Db,
+    id: Uuid,
+    armed: bool,
+}
+
+impl QueuedSlot {
+    pub fn new(db: &Db, id: Uuid) -> Self {
+        Self {
+            db: db.clone(),
+            id,
+            armed: true,
+        }
+    }
+
+    /// The job is spawned (or the caller released the slot itself): dropping does nothing.
+    pub fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for QueuedSlot {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // `Drop` cannot await. Without a runtime (the process is shutting down) the sweeper
+        // of the next process settles the row.
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (db, id) = (self.db.clone(), self.id);
+        rt.spawn(async move {
+            if let Err(e) = discard_queued(&db, id).await {
+                tracing::warn!(error = %e, "sheets export: releasing an abandoned slot failed");
+            }
+        });
+    }
+}
+
 /// Job `id` of workbook `workbook` in `workspace`, **only if `viewer` created it**.
 pub async fn get_own(
     db: &Db,

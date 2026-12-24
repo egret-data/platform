@@ -930,3 +930,69 @@ async fn a_sheet_export_keeps_blank_rows_and_columns_inside_the_used_range() {
         ["B,C", ",", ","]
     );
 }
+
+// ── a start that never finishes planning ────────────────────────────────────
+
+/// Start a pivot export whose engine query never answers, and give up on it after 200 ms:
+/// the client went away, so the handler future is dropped while it plans.
+async fn abandoned_pivot_start(f: &Fixture, wb: Uuid, session: &str) {
+    let gone = tokio::time::timeout(
+        Duration::from_millis(200),
+        f.start(
+            wb,
+            "p1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "tab", "session": session }),
+        ),
+    )
+    .await;
+    assert!(gone.is_err(), "the planning query should still be waiting");
+}
+
+#[tokio::test]
+async fn a_start_dropped_while_planning_gives_its_slot_back() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(3));
+    f.engine.block_viz.store(true, Ordering::SeqCst);
+    let wb = f
+        .workbook(
+            "Sales",
+            vec![f.data_tab("t1", "Orders"), Fixture::pivot_tab("p1", "t1")],
+        )
+        .await;
+    let session = f.open(wb, "t1", &f.a_tok).await;
+    // Two abandoned starts: without the release they hold both of the user's slots.
+    abandoned_pivot_start(&f, wb, &session).await;
+    abandoned_pivot_start(&f, wb, &session).await;
+    for _ in 0..500 {
+        if f.job_rows().await == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        f.job_rows().await,
+        0,
+        "an abandoned start left a queued row"
+    );
+    // A new start is accepted, not 429.
+    f.engine.block_viz.store(false, Ordering::SeqCst);
+    *f.engine.viz.lock().unwrap() = Some(TabularResult {
+        columns: vec![col("region", "varchar"), col("sum:id", "bigint")],
+        rows: vec![vec![json!("EU"), json!(3)]],
+        row_count: 1,
+        ..Default::default()
+    });
+    let id = f
+        .start_ok(
+            wb,
+            "p1",
+            &f.a_tok,
+            json!({ "format": "csv", "scope": "tab", "session": session }),
+        )
+        .await;
+    // A start that did spawn its job is not discarded by the release.
+    let done = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(f.job_rows().await, 1);
+}

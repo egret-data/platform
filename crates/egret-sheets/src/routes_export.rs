@@ -129,6 +129,9 @@ pub(crate) async fn start_export(
             InsertError::TooMany => domain(SheetsHttpError::TooManyExports),
             InsertError::Db(e) => e.into(),
         })?;
+    // From here until the job is spawned, a dropped handler (the client went away) or a panic
+    // must give the slot back: the guard does it, and is disarmed once `run_job` owns the row.
+    let mut slot = job::QueuedSlot::new(&st.db, row.id);
     let planned: SheetsResult<(Vec<ExportColumn>, ExportPlan, &'static str)> = async {
         Ok(match tab.kind {
             TabKind::Data => {
@@ -178,6 +181,7 @@ pub(crate) async fn start_export(
         Ok(p) => p,
         Err(e) => {
             // The plan failed: give the slot back, leave no queued job behind.
+            slot.disarm();
             if let Err(db) = job::discard_queued(&st.db, row.id).await {
                 tracing::warn!(error = %db, "sheets export: releasing a slot failed");
             }
@@ -205,6 +209,7 @@ pub(crate) async fn start_export(
     };
     let token = svc.track(dto.id);
     tokio::spawn(run_job(st.clone(), input, token));
+    slot.disarm();
     Ok((StatusCode::ACCEPTED, Json(dto)))
 }
 

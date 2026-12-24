@@ -54,6 +54,8 @@ pub struct ExportEngine {
     pub batch: AtomicUsize,
     /// After the first batch the stream never yields again (until dropped).
     pub stall: AtomicBool,
+    /// A viz (pivot/chart) statement never answers (until its future is dropped).
+    pub block_viz: AtomicBool,
     /// Streams started / streams dropped before their end.
     pub started: AtomicUsize,
     pub dropped_early: Arc<AtomicUsize>,
@@ -77,6 +79,7 @@ impl ExportEngine {
             viz: Mutex::new(None),
             batch: AtomicUsize::new(500),
             stall: AtomicBool::new(false),
+            block_viz: AtomicBool::new(false),
             started: AtomicUsize::new(0),
             dropped_early: Arc::new(AtomicUsize::new(0)),
             fail_with: Mutex::new(None),
@@ -234,6 +237,9 @@ impl QueryExecPort for ExportEngine {
             .lock()
             .unwrap()
             .push((principal.0, sql.to_string()));
+        if self.block_viz.load(Ordering::SeqCst) {
+            futures_util::future::pending::<()>().await;
+        }
         Ok(self.viz.lock().unwrap().clone().unwrap_or_default())
     }
 
