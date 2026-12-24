@@ -282,13 +282,15 @@ test.describe("Sheets G7a formatting (real server)", () => {
     await loginAs(page, { email, password });
     await openWorkbook(page, id);
     await select(page, "A1");
-    for (const name of ["Bold", "Fill colour", "Borders", "Format as currency", "Merge cells"]) {
+    for (const name of ["Bold", "Fill colour", "Borders", "Format as currency"]) {
       const button = page.getByRole("button", { name, exact: true }).first();
       await expect(button, `${name} is on the toolbar`).toBeVisible();
       await expect(button, `${name} locked`).toHaveAttribute("aria-disabled", "true");
     }
     await page.getByRole("menuitem", { name: "Format", exact: true }).click();
     await expect(page.getByRole("menuitem", { name: "Clear formatting" })).toHaveAttribute("aria-disabled", "true");
+    await page.getByRole("menuitem", { name: "Merge cells" }).hover();
+    await expect(page.getByRole("menuitem", { name: "Merge all", exact: true }), "Merge all locked").toHaveAttribute("aria-disabled", "true");
   });
 
   test("two tabs send format ops at the same time: no lost update, no broken grid", async ({ browser }) => {
@@ -382,6 +384,7 @@ test.describe("Sheets G7a formatting (real server)", () => {
   });
   test("a tab whose version is stale gets a 409, says so, and redoes the change after Reload", async ({ page }) => {
     const { id, session } = await make("g7a forced conflict", { A1: "one", B1: "two" });
+    await loginLocalAdmin(page);
     await openWorkbook(page, id);
     await select(page, "A1");
     // Someone else writes first, so this tab's version is stale before it sends anything.

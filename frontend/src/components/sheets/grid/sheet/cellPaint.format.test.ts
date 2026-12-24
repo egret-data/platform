@@ -129,15 +129,13 @@ describe("border and strike geometry", () => {
   const segments = (log: string[]) => {
     const out: string[] = [];
     let from = "";
-    let width = "";
-    let color = "";
+    let span = "";
     for (const l of log) {
       if (l.startsWith("move:")) from = l.slice(5);
-      else if (l.startsWith("line:")) width = `${from}>${l.slice(5)}`;
+      else if (l.startsWith("line:")) span = `${from}>${l.slice(5)}`;
       else if (l.startsWith("stroke:")) {
-        [, color] = l.split(":");
-        const w = l.split(":")[2];
-        out.push(`${w} ${color} ${width}`);
+        const [, color, width] = l.split(":");
+        out.push(`${width} ${color} ${span}`);
       }
     }
     return out;
