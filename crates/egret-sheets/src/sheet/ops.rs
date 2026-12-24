@@ -12,12 +12,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dto::{
-    BorderSide, BordersPatch, CellOp, CellRange, ClearWhat, CopyMode, MergeMode, StylePatch,
+    Anchor, BorderSide, BordersPatch, CellOp, CellRange, ClearWhat, CopyMode, MergeMode,
+    SheetObject, StylePatch,
 };
 use crate::sheet::content::{
     Grid, GridCell, StoredBorders, StyleAttrs, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS,
     MAX_ROWS,
 };
+use crate::sheet::objects;
 use crate::sheet::series;
 use crate::sheet::shift::{self, Axis, Edit};
 use crate::sheet::{borders, merges};
@@ -42,7 +44,13 @@ pub enum OpFailure {
         object: String,
         reason: String,
     },
+    /// `409 object_overlap`: op `index` would put an input, or an object's footprint, over a
+    /// table or pivot (or an object over filled cells); `message` names what it meets.
+    Overlap { index: usize, message: String },
 }
+
+/// Objects of every sheet tab, by host tab key (G2).
+pub type ObjectMap = BTreeMap<String, Vec<SheetObject>>;
 
 /// The tab an op targets: the path's tab unless the op names another.
 pub fn op_tab<'a>(op: &'a CellOp, default_tab: &'a str) -> &'a str {
@@ -133,6 +141,10 @@ pub struct Applied {
     pub tabs: BTreeSet<String>,
     /// Tabs whose merged areas differ from before the ops (G7a).
     pub merges: BTreeSet<String>,
+    /// Sheet tabs whose objects changed (G2): the response carries their full lists.
+    pub object_tabs: BTreeSet<String>,
+    /// How many object ops applied (the audit's `objects_changed`).
+    pub objects_changed: usize,
 }
 
 fn invalid(index: usize, reason: impl Into<String>) -> OpFailure {
@@ -598,6 +610,7 @@ pub fn apply(
     default_tab: &str,
     ops: &[CellOp],
 ) -> Result<Applied, OpFailure> {
+    let mut objects = ObjectMap::new();
     let names: BTreeMap<String, String> = grids.keys().map(|k| (k.clone(), k.clone())).collect();
     let values = BTreeMap::new();
     let footprints = BTreeMap::new();
@@ -608,7 +621,7 @@ pub fn apply(
         max_rows: MAX_ROWS,
         footprints: &footprints,
     };
-    apply_in(grids, &env, default_tab, ops)
+    apply_in(grids, &env, default_tab, ops, &mut objects)
 }
 
 /// Apply `ops` in order to `grids` (tab key → grid of every sheet tab). On failure nothing tells
@@ -618,6 +631,7 @@ pub fn apply_in(
     env: &Env<'_>,
     default_tab: &str,
     ops: &[CellOp],
+    objects: &mut ObjectMap,
 ) -> Result<Applied, OpFailure> {
     let mut applied = Applied::default();
     let mut undo: Vec<Vec<CellOp>> = Vec::with_capacity(ops.len());
@@ -639,6 +653,11 @@ pub fn apply_in(
                 format!("No sheet tab `{key}` in this workbook"),
             ));
         }
+        if is_object_op(op) {
+            let inv = object_op(index, op, &key, grids, env, objects, &mut applied)?;
+            undo.push(inv);
+            continue;
+        }
         let rows_before = last_rows(grids, env.max_rows);
         let inv = match op {
             CellOp::SetAll { .. }
@@ -656,6 +675,7 @@ pub fn apply_in(
             }
         };
         check_rows(index, grids, &rows_before, env.max_rows)?;
+        check_cells_vs_objects(index, grids, objects, &applied.touched)?;
         applied.tabs.insert(key);
         undo.push(inv);
     }
@@ -667,6 +687,294 @@ pub fn apply_in(
         .map(|(k, _)| k.clone())
         .collect();
     Ok(applied)
+}
+
+/// Cells of `grid` inside `range` that hold input.
+fn filled_in(grid: &Grid, range: &CellRange) -> bool {
+    grid.cells
+        .range((range.r0, 0)..=(range.r1, u32::MAX))
+        .any(|(&(_, c), cell)| c >= range.c0 && c <= range.c1 && !cell.input.is_empty())
+}
+
+fn filled_message(range: &CellRange) -> String {
+    format!(
+        "That would cover filled cells in {}. Clear them or pick another place.",
+        objects::a1_range(range)
+    )
+}
+
+fn object_host<'o>(
+    index: usize,
+    objects: &'o mut ObjectMap,
+    tab: &str,
+) -> Result<&'o mut Vec<SheetObject>, OpFailure> {
+    objects
+        .get_mut(tab)
+        .ok_or_else(|| invalid(index, format!("No sheet tab `{tab}` in this workbook")))
+}
+
+/// Refuse `object` at its footprint when another object's footprint or a filled cell of `grid`
+/// is there. `list` must not hold the object itself (or `skip_id` names it).
+fn check_place(
+    index: usize,
+    object: &SheetObject,
+    list: &[SheetObject],
+    grid: &Grid,
+    skip_id: Option<&str>,
+) -> Result<(), OpFailure> {
+    let Some(fp) = objects::footprint(object, (MAX_ROWS, MAX_COLS)) else {
+        return Ok(());
+    };
+    if let Some(other) = objects::first_overlap(list, &fp, skip_id) {
+        let other_fp = objects::footprint(other, (MAX_ROWS, MAX_COLS)).unwrap_or(fp);
+        return Err(OpFailure::Overlap {
+            index,
+            message: objects::overlap_message(other, &other_fp),
+        });
+    }
+    if filled_in(grid, &fp) {
+        return Err(OpFailure::Overlap {
+            index,
+            message: filled_message(&fp),
+        });
+    }
+    Ok(())
+}
+
+/// After a cell op: no touched cell with input may sit inside a table or pivot footprint.
+/// Clearing is allowed (it writes no input).
+fn check_cells_vs_objects(
+    index: usize,
+    grids: &BTreeMap<String, &mut Grid>,
+    objects: &ObjectMap,
+    touched: &BTreeMap<String, BTreeSet<(u32, u32)>>,
+) -> Result<(), OpFailure> {
+    for (tab, cells) in touched {
+        let (Some(list), Some(grid)) = (objects.get(tab), grids.get(tab)) else {
+            continue;
+        };
+        for obj in list {
+            let Some(fp) = objects::footprint(obj, (MAX_ROWS, MAX_COLS)) else {
+                continue;
+            };
+            let hit = cells.iter().any(|&(r, c)| {
+                r >= fp.r0
+                    && r <= fp.r1
+                    && c >= fp.c0
+                    && c <= fp.c1
+                    && grid.cells.get(&(r, c)).is_some_and(|x| !x.input.is_empty())
+            });
+            if hit {
+                return Err(OpFailure::Overlap {
+                    index,
+                    message: objects::overlap_message(obj, &fp),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn object_anchor(o: &SheetObject) -> Anchor {
+    match o {
+        SheetObject::Table { anchor, .. }
+        | SheetObject::Pivot { anchor, .. }
+        | SheetObject::Chart { anchor, .. } => *anchor,
+    }
+}
+
+fn set_anchor(o: &mut SheetObject, to: Anchor) {
+    match o {
+        SheetObject::Table { anchor, .. }
+        | SheetObject::Pivot { anchor, .. }
+        | SheetObject::Chart { anchor, .. } => *anchor = to,
+    }
+}
+
+fn same_kind(a: &SheetObject, b: &SheetObject) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
+/// Apply one object op; returns its inverse. Records the changed sheets in `applied`.
+fn object_op(
+    index: usize,
+    op: &CellOp,
+    host: &str,
+    grids: &mut BTreeMap<String, &mut Grid>,
+    env: &Env<'_>,
+    objects: &mut ObjectMap,
+    applied: &mut Applied,
+) -> Result<Vec<CellOp>, OpFailure> {
+    let host = host.to_string();
+    let mark = |applied: &mut Applied, tab: &str| {
+        applied.object_tabs.insert(tab.to_string());
+    };
+    let inv = match op {
+        CellOp::ObjectInsert { object, .. } => {
+            let id = object.id().to_string();
+            if objects.values().flatten().any(|o| o.id() == id) || grids.contains_key(&id) {
+                return Err(invalid(index, format!("The id `{id}` is already in use")));
+            }
+            let list = object_host(index, objects, &host)?;
+            if list.len() >= objects::MAX_OBJECTS_PER_SHEET {
+                return Err(invalid(
+                    index,
+                    format!(
+                        "A sheet holds at most {} objects",
+                        objects::MAX_OBJECTS_PER_SHEET
+                    ),
+                ));
+            }
+            if let Some(fp) = objects::footprint(object, (MAX_ROWS, MAX_COLS)) {
+                if !matches!(
+                    object,
+                    SheetObject::Table {
+                        fill_sheet: true,
+                        ..
+                    }
+                ) && fp.r1 >= env.max_rows
+                {
+                    return Err(invalid(
+                        index,
+                        format!(
+                            "Row {} is past this workspace's limit of {} rows per sheet tab",
+                            fp.r1 + 1,
+                            env.max_rows
+                        ),
+                    ));
+                }
+            }
+            check_place(index, object, list, grid_mut(grids, &host), None)?;
+            let list = object_host(index, objects, &host)?;
+            list.push(object.clone());
+            mark(applied, &host);
+            vec![CellOp::ObjectDelete {
+                tab: Some(host),
+                id,
+            }]
+        }
+        CellOp::ObjectDelete { id, .. } => {
+            let list = object_host(index, objects, &host)?;
+            let Some(pos) = list.iter().position(|o| o.id() == id) else {
+                return Err(invalid(index, format!("No object `{id}` on this sheet")));
+            };
+            let object = list.remove(pos);
+            mark(applied, &host);
+            vec![CellOp::ObjectInsert {
+                tab: Some(host),
+                object,
+            }]
+        }
+        CellOp::ObjectMove {
+            id, anchor, to_tab, ..
+        } => {
+            let target = to_tab.clone().unwrap_or_else(|| host.clone());
+            if !grids.contains_key(&target) || env.data_tabs.contains(&target) {
+                return Err(invalid(
+                    index,
+                    format!("No sheet tab `{target}` in this workbook"),
+                ));
+            }
+            let list = object_host(index, objects, &host)?;
+            let Some(pos) = list.iter().position(|o| o.id() == id) else {
+                return Err(invalid(index, format!("No object `{id}` on this sheet")));
+            };
+            let mut moved = list[pos].clone();
+            let old = object_anchor(&moved);
+            set_anchor(&mut moved, *anchor);
+            let others: Vec<SheetObject> = {
+                let tl = object_host(index, objects, &target)?;
+                tl.iter()
+                    .filter(|o| o.id() != id.as_str())
+                    .cloned()
+                    .collect()
+            };
+            check_place(index, &moved, &others, grid_mut(grids, &target), None)?;
+            if target == host {
+                object_host(index, objects, &host)?[pos] = moved;
+            } else {
+                object_host(index, objects, &host)?.remove(pos);
+                object_host(index, objects, &target)?.push(moved);
+                mark(applied, &target);
+            }
+            mark(applied, &host);
+            vec![CellOp::ObjectMove {
+                tab: Some(target.clone()),
+                id: id.clone(),
+                anchor: old,
+                to_tab: (target != host).then_some(host),
+            }]
+        }
+        CellOp::ObjectResize { id, size, px, .. } => {
+            let list = object_host(index, objects, &host)?;
+            let Some(pos) = list.iter().position(|o| o.id() == id) else {
+                return Err(invalid(index, format!("No object `{id}` on this sheet")));
+            };
+            let mut next = list[pos].clone();
+            let inverse = match &mut next {
+                SheetObject::Table { size: s, .. } => {
+                    let Some(new) = size else {
+                        return Err(invalid(index, "A table resizes with `size`"));
+                    };
+                    let old = std::mem::replace(s, *new);
+                    CellOp::ObjectResize {
+                        tab: Some(host.clone()),
+                        id: id.clone(),
+                        size: Some(old),
+                        px: None,
+                    }
+                }
+                SheetObject::Chart { px: p, .. } => {
+                    let Some(new) = px else {
+                        return Err(invalid(index, "A chart resizes with `px`"));
+                    };
+                    let old = std::mem::replace(p, *new);
+                    CellOp::ObjectResize {
+                        tab: Some(host.clone()),
+                        id: id.clone(),
+                        size: None,
+                        px: Some(old),
+                    }
+                }
+                SheetObject::Pivot { .. } => {
+                    return Err(invalid(
+                        index,
+                        "A pivot resizes with its output, not by hand",
+                    ))
+                }
+            };
+            let list = object_host(index, objects, &host)?.clone();
+            check_place(index, &next, &list, grid_mut(grids, &host), Some(id))?;
+            object_host(index, objects, &host)?[pos] = next;
+            mark(applied, &host);
+            vec![inverse]
+        }
+        CellOp::ObjectUpdate { object, .. } => {
+            let id = object.id().to_string();
+            let list = object_host(index, objects, &host)?;
+            let Some(pos) = list.iter().position(|o| o.id() == id) else {
+                return Err(invalid(index, format!("No object `{id}` on this sheet")));
+            };
+            let previous = list[pos].clone();
+            if !same_kind(&previous, object) {
+                return Err(invalid(index, "An object's type cannot change"));
+            }
+            if object_anchor(&previous) != object_anchor(object) {
+                return Err(invalid(index, "Use object_move to change an anchor"));
+            }
+            let snapshot = list.clone();
+            check_place(index, object, &snapshot, grid_mut(grids, &host), Some(&id))?;
+            object_host(index, objects, &host)?[pos] = object.clone();
+            mark(applied, &host);
+            vec![CellOp::ObjectUpdate {
+                tab: Some(host),
+                object: previous,
+            }]
+        }
+        _ => unreachable!("only object ops reach here"),
+    };
+    applied.objects_changed += 1;
+    Ok(inv)
 }
 
 /// Per tab key: the last used row (cell or row height) and how many cells and row heights

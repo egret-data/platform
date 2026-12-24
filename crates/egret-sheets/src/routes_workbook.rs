@@ -211,6 +211,9 @@ pub enum SheetsHttpError {
     /// 409 `doc_schema`: an object op reached a server that keeps documents at schema 1
     /// (`sheets.doc_schema = 1`, G2).
     DocSchema,
+    /// 409 `object_overlap`: the change would put a table or pivot over another one or over
+    /// filled cells, or an input over one (G2); nothing is stored.
+    PlacementOverlap { message: String },
     /// 413 `sheet_too_large`: the workbook would hold more filled cells than `limit`.
     SheetTooLarge { limit: u64, would: u64 },
     /// 413 `sheet_too_large`: one request touches more cells than `limit`.
@@ -743,6 +746,15 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: "Objects are not enabled on this server yet".into(),
                     code: Some("doc_schema".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::PlacementOverlap { message } => (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: message,
+                    code: Some("object_overlap".into()),
                     details: None,
                 }),
             )

@@ -27,8 +27,8 @@ use crate::collab::lease::{self, LeaseCheck};
 use crate::collab::routes_edit::{lease_refused, write_guard};
 use crate::dto::{
     ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, OpenTabResponse, ReadCellsRequest,
-    ReadCellsResponse, RefreshMode, SheetCell, SheetTab, TabKind, TabMerges, ValidationError,
-    Workbook,
+    ReadCellsResponse, RefreshMode, SheetCell, SheetTab, TabKind, TabMerges, TabObjects,
+    ValidationError, Workbook,
 };
 use crate::routes_workbook::{
     domain, etag, find_tab, if_match, read_json, readable_workbook, resolve, session_error,
@@ -83,11 +83,10 @@ async fn load_grids(
     }
     let wanted: Vec<_> = hashes.iter().flatten().cloned().collect();
     let stored = store::load_contents(&st.db, wb.id, &wanted).await?;
-    if let Some((t, _)) = sheets
-        .iter()
-        .zip(&hashes)
-        .find(|(_, h)| h.as_ref().is_some_and(|h| !stored.iter().any(|(k, _)| k == h)))
-    {
+    if let Some((t, _)) = sheets.iter().zip(&hashes).find(|(_, h)| {
+        h.as_ref()
+            .is_some_and(|h| !stored.iter().any(|(k, _)| k == h))
+    }) {
         return Err(missing_content(st, ctx, wb, &t.key).await);
     }
     sheets
@@ -408,6 +407,9 @@ enum OpsOutcome {
         filled: u64,
         extent: (u32, u32),
         merges: Vec<TabMerges>,
+        objects: ops::ObjectMap,
+        object_tabs: BTreeSet<String>,
+        objects_changed: usize,
     },
 }
 
@@ -468,8 +470,8 @@ pub(crate) async fn apply_ops(
     if wb.rev != expected {
         return Err(stale_write(&st, &ctx, id, &guard, wb.rev).await);
     }
-    // G2 T1: object ops are frozen on the wire but not implemented yet (T5).
-    if req.ops.iter().any(ops::is_object_op) {
+    // Object ops need document schema 2 (`sheets.doc_schema`).
+    if !st.sheets.objects_enabled() && req.ops.iter().any(ops::is_object_op) {
         return Err(domain(SheetsHttpError::DocSchema));
     }
     if !ws_settings.paste_allowed() {
@@ -510,6 +512,13 @@ pub(crate) async fn apply_ops(
         .collect();
     let op_list = req.ops.clone();
     let path_key = tab.clone();
+    let mut object_map: ops::ObjectMap = wb
+        .doc
+        .tabs
+        .iter()
+        .filter(|t| t.kind == TabKind::Sheet)
+        .map(|t| (t.key.clone(), t.objects.clone()))
+        .collect();
     let outcome = with_model(&st, &ctx, &wb, &key, &pins, issued_at, move |mut model| {
         let mut values: BTreeMap<String, BTreeMap<(u32, u32), String>> = BTreeMap::new();
         for (src_tab, range) in ops::value_sources(&op_list) {
@@ -527,7 +536,7 @@ pub(crate) async fn apply_ops(
         };
         let applied = {
             let mut grids = model.grids_mut();
-            ops::apply_in(&mut grids, &env, &path_key, &op_list)
+            ops::apply_in(&mut grids, &env, &path_key, &op_list, &mut object_map)
         };
         let applied = match applied {
             Ok(a) => a,
@@ -564,6 +573,9 @@ pub(crate) async fn apply_ops(
             styles,
             contents,
             extent,
+            objects: object_map,
+            object_tabs: applied.object_tabs,
+            objects_changed: applied.objects_changed,
         })
     })
     .await;
@@ -583,6 +595,9 @@ pub(crate) async fn apply_ops(
         filled,
         extent,
         merges,
+        objects: object_map,
+        object_tabs,
+        objects_changed,
     } = outcome
     else {
         let OpsOutcome::Failed(f) = outcome else {
@@ -609,6 +624,7 @@ pub(crate) async fn apply_ops(
                 object,
                 reason,
             },
+            OpFailure::Overlap { message, .. } => SheetsHttpError::PlacementOverlap { message },
         }));
     };
     if filled > max_filled_cells {
@@ -619,6 +635,11 @@ pub(crate) async fn apply_ops(
     }
 
     let mut doc = wb.doc.clone();
+    for t in doc.tabs.iter_mut().filter(|t| object_tabs.contains(&t.key)) {
+        if let Some(list) = object_map.get(&t.key) {
+            t.objects = list.clone();
+        }
+    }
     for (key, c) in &contents {
         if let Some(t) = doc.tabs.iter_mut().find(|t| &t.key == key) {
             t.content = Some(content::content_ref(&c.hash));
@@ -659,14 +680,13 @@ pub(crate) async fn apply_ops(
         CacheKey::new(saved.id, saved.rev, viewer, req.session.as_deref(), &pins),
         model,
     );
-    audit::emit(
-        &st.audit,
-        &ctx,
-        audit::UPDATE,
-        saved.id,
-        saved.version,
-        json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched }),
-    );
+    audit::emit(&st.audit, &ctx, audit::UPDATE, saved.id, saved.version, {
+        let mut detail = json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched });
+        if objects_changed > 0 {
+            detail["objects_changed"] = json!(objects_changed);
+        }
+        detail
+    });
     for (paste_tab, from, cells) in ops::data_pastes(&req.ops, &tab) {
         audit::emit(
             &st.audit,
@@ -700,7 +720,15 @@ pub(crate) async fn apply_ops(
         cols: extent.1,
         reload,
         merges,
-        objects: Vec::new(),
+        objects: object_tabs
+            .iter()
+            .filter_map(|k| {
+                object_map.get(k).map(|list| TabObjects {
+                    tab: k.clone(),
+                    objects: list.clone(),
+                })
+            })
+            .collect(),
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }
