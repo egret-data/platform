@@ -58,6 +58,10 @@ struct FakeEngine {
     forbid_describe: Mutex<Vec<Uuid>>,
     /// When set, a viz statement waits for a permit here: the test decides when runs finish.
     gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// When set, a describe waits for a permit here (a stage before the engine run, which has
+    /// no timeout of its own), and `describing` counts the describes waiting on it.
+    describe_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    describing: AtomicUsize,
     /// Viz statements at the engine right now, and the most there ever were at once.
     in_flight: AtomicUsize,
     max_in_flight: AtomicUsize,
@@ -99,6 +103,8 @@ impl FakeEngine {
             ]),
             forbid_describe: Mutex::new(Vec::new()),
             gate: Mutex::new(None),
+            describe_gate: Mutex::new(None),
+            describing: AtomicUsize::new(0),
             in_flight: AtomicUsize::new(0),
             max_in_flight: AtomicUsize::new(0),
             snap: AtomicI64::new(7),
@@ -143,6 +149,12 @@ impl QueryExecPort for FakeEngine {
         });
         if self.forbid_describe.lock().unwrap().contains(&principal.0) {
             return Err(Error::Forbidden);
+        }
+        let gate = self.describe_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            self.describing.fetch_add(1, Ordering::SeqCst);
+            gate.acquire().await.expect("gate open").forget();
+            self.describing.fetch_sub(1, Ordering::SeqCst);
         }
         Ok(self.describe_cols.lock().unwrap().clone())
     }
@@ -1432,4 +1444,63 @@ async fn a_tile_whose_budget_ends_while_it_waits_for_a_slot_is_too_busy() {
     assert_eq!(viz.waiting(), 0);
     assert!(f.engine.viz_calls().is_empty());
     drop(busy);
+}
+
+#[tokio::test]
+async fn a_tile_whose_describe_hangs_still_answers_at_55_seconds() {
+    // The engine run has its own timeout; a stage before it (here the describe, which has
+    // none) is bounded only by the tile's budget, and the slot it holds is freed then.
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.engine.describe_gate.lock().unwrap() = Some(gate.clone());
+    let mut tile = Driven::new(f.tile(wb, "t4", &f.a_tok));
+    let engine = f.engine.clone();
+    tile.until("the describe hangs", || {
+        engine.describing.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    // The budget started before the pause (on the real clock), so it ends within 55 s of it.
+    tokio::time::pause();
+    let paused = tokio::time::Instant::now();
+    assert!(!tile.finished(), "{:?}", tile.out);
+    let held: Vec<_> = (0..4).filter_map(|_| f.viz.try_slot(f.a)).collect();
+    assert_eq!(held.len(), 3, "the run holds one slot");
+    drop(held);
+    tokio::time::advance(Duration::from_secs(55)).await;
+    // Without the tile's own deadline the run waits on the describe for ever.
+    tile.until("the tile answers", || false).await;
+    assert!(
+        paused.elapsed() < Duration::from_millis(55_500),
+        "answered {:?} after the pause",
+        paused.elapsed()
+    );
+    let (s, v) = tile.out.take().unwrap();
+    assert_eq!(s, StatusCode::IM_A_TEAPOT, "{v}");
+    assert!(v["msg"].as_str().unwrap().contains("took more than"), "{v}");
+    let again: Vec<_> = (0..4).filter_map(|_| f.viz.try_slot(f.a)).collect();
+    assert_eq!(again.len(), 4, "a slot was kept after the timeout");
+    assert!(f.engine.viz_calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_tile_dropped_at_the_engine_frees_its_slot() {
+    // The client went away (its request future is dropped) while the run was at the engine.
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.engine.gate.lock().unwrap() = Some(gate.clone());
+    let mut tile = Driven::new(f.tile(wb, "t4", &f.a_tok));
+    let engine = f.engine.clone();
+    tile.until("the run reaches the engine", || {
+        engine.in_flight.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    assert!(!tile.finished(), "{:?}", tile.out);
+    let held: Vec<_> = (0..4).filter_map(|_| f.viz.try_slot(f.a)).collect();
+    assert_eq!(held.len(), 3, "the run holds one slot");
+    drop(held);
+    drop(tile);
+    let again: Vec<_> = (0..4).filter_map(|_| f.viz.try_slot(f.a)).collect();
+    assert_eq!(again.len(), 4, "the dropped run kept its slot");
 }
