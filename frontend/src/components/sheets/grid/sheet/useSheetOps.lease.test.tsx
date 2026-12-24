@@ -1,0 +1,105 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
+import { LeaseController } from "../../collab/leaseController";
+import type { LeaseClient } from "../../collab/client";
+import { editState } from "../../collab/__tests__/fixtures";
+import { SheetCellSource } from "./SheetCellSource";
+import type { ApplyOpsResponse, CellOp, SheetSnapshot } from "./types";
+
+const apiFetch = vi.fn();
+vi.mock("@/api/client", async importOriginal => ({ ...(await importOriginal<typeof import("@/api/client")>()), apiFetch: (...args: unknown[]) => apiFetch(...args) }));
+
+import { useSheetOps } from "./useSheetOps";
+
+const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false });
+const set = (r: number, c: number, input: string): CellOp => ({ op: "set", r, c, input });
+const reply = (over: Partial<ApplyOpsResponse> = {}): Response =>
+  new Response(JSON.stringify({ rev: 1, version: 1, changed: [], styles: [], inverse: [], rows: 100, cols: 26, reload: false, ...over }), { status: 200, headers: { "content-type": "application/json" } });
+const me = { id: "u1", name: "Ada" };
+const lan = { id: "u2", name: "Lan" };
+const grant = { lease_id: "lease-1", renew_every_ms: 15_000, state: editState({ status: "held", holder: { user: me, you: true, this_client: true } }) };
+const heldByLan = editState({ status: "held", holder: { user: lan, you: false, this_client: false } });
+
+interface Call { resolve: (r: Response) => void; reject: (e: unknown) => void; init: RequestInit }
+let calls: Call[];
+beforeEach(() => {
+  apiFetch.mockReset();
+  calls = [];
+  apiFetch.mockImplementation((_p: string, init: RequestInit) => new Promise<Response>((resolve, reject) => calls.push({ resolve, reject, init })));
+});
+
+function setup(client: Partial<LeaseClient> = {}) {
+  const lease = new LeaseController({
+    client: { start: vi.fn(async () => grant), release: vi.fn(), renew: vi.fn(async () => grant.state), get: vi.fn(async () => editState()), releaseOnLeave: vi.fn(), ...client } as unknown as LeaseClient,
+    flushAll: async () => true,
+    syncTo: async () => undefined,
+    isQuiet: () => true,
+  });
+  const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+  const onConflict = vi.fn();
+  const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "sess", rev: 5, source, onReload: vi.fn(), onConflict, gate: lease }));
+  return { lease, hook, onConflict };
+}
+const header = (i: number, n: string) => new Headers(calls[i]!.init.headers).get(n);
+
+describe("useSheetOps with the edit lease", () => {
+  it("sends the lease and a write id on each batch; a new batch gets a new id", async () => {
+    const { hook } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(header(0, "X-Egret-Sheet-Lease")).toBe("lease-1");
+    const first = header(0, "X-Egret-Sheet-Write");
+    expect(first).toMatch(/\S/);
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    act(() => void hook.result.current.submit([set(1, 0, "b")]));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(header(1, "X-Egret-Sheet-Write")).not.toBe(first);
+  });
+
+  it("two edits typed before the start answers make exactly one start", async () => {
+    const { hook, lease } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    act(() => void hook.result.current.submit([set(1, 0, "b")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(lease.getSnapshot().status).toBe("holder");
+  });
+
+  it("a refused start posts nothing, keeps the typed ops as unsent and shows the server's sentence", async () => {
+    const start = vi.fn(async () => Promise.reject(new ApiError(409, "Lan is editing this workbook.", "edit_locked", { state: heldByLan })));
+    const { hook, onConflict } = setup({ start });
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(hook.result.current.problem).not.toBeNull());
+    expect(calls).toHaveLength(0);
+    expect(hook.result.current.problem).toMatchObject({ kind: "error", message: "Lan is editing this workbook." });
+    expect(hook.result.current.problem?.unsent).toEqual([[set(0, 0, "a")]]);
+    expect(onConflict).not.toHaveBeenCalled();
+  });
+
+  it("edit_lost from the server is an error, not a conflict, and blocks the next typing", async () => {
+    const { hook, lease, onConflict } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(new ApiError(409, "Your editing session ended.", "edit_lost", { state: heldByLan })));
+    expect(hook.result.current.problem?.kind).toBe("error");
+    expect(onConflict).not.toHaveBeenCalled();
+    expect(lease.getSnapshot()).toMatchObject({ status: "lost", canEdit: false });
+  });
+
+  it("a version_conflict keeps meaning conflict", async () => {
+    const { hook } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(new ApiError(409, "changed", "version_conflict")));
+    expect(hook.result.current.problem?.kind).toBe("conflict");
+  });
+
+  it("without a gate nothing about the lease is sent", async () => {
+    const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "sess", rev: 5, source, onReload: vi.fn() }));
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(header(0, "X-Egret-Sheet-Lease")).toBeNull();
+    expect(header(0, "X-Egret-Sheet-Write")).toBeNull();
+  });
+});

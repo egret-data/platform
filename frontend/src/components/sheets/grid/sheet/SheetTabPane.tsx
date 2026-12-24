@@ -12,6 +12,7 @@ import type { SheetGridApi } from "../../shell/gridApi";
 import { SheetCellSource, type SelectionStats } from "./SheetCellSource";
 import { SheetTabGrid } from "./SheetTabGrid";
 import type { Jump } from "../../shell/nameBoxParse";
+import type { LeaseGate } from "../../collab/gate";
 import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
 
 export interface SheetTabPaneProps {
@@ -43,6 +44,8 @@ export interface SheetTabPaneProps {
   onApi?: (api: SheetGridApi | null) => void;
   /** What this open said about the data shown, for the screen to say above the grid. Must be stable. */
   onNotices?: (notices: { tab: string; warnings: readonly TabWarning[] }) => void;
+  /** The edit lease (spec §4): the grid asks it on the first edit; the ops send its headers. */
+  gate?: LeaseGate;
   /** The open tab's cell source, so the live view can re-read the rows on screen; null when the tab closes. */
   onSource?: (source: SheetCellSource | null) => void;
   /** The cell to select when the tab opens: a re-open after another editor's layout change keeps the reader's place. */
@@ -104,7 +107,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, initialCell, gridlines, zoom, tabNames, onJumpTab, jumpRequest, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, gate, initialCell, gridlines, zoom, tabNames, onJumpTab, jumpRequest, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
@@ -122,17 +125,17 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onReload: onReopen, onDocStep });
-  const { canUndo, canRedo, undo, redo, idle, recordDocStep } = ops;
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, gate, onReload: onReopen, onDocStep });
+  const { canUndo, canRedo, undo, redo, idle, settled, recordDocStep } = ops;
   useEffect(() => {
     onOps?.({ ...ops });
     // `ops` is a new object each render; what the screen uses is below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canUndo, canRedo, undo, redo, idle, recordDocStep, onOps]);
+  }, [canUndo, canRedo, undo, redo, idle, settled, recordDocStep, onOps]);
   useEffect(() => () => onOps?.(null), [onOps]);
   useEffect(() => {
     onSource?.(source);
     return () => onSource?.(null);
   }, [source, onSource]);
-  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} />;
+  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} />;
 }

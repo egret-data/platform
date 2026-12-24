@@ -13,6 +13,8 @@ export function makeGrid(over: Partial<SheetGridApi> = {}): SheetGridApi {
     clear: vi.fn(),
     exec: vi.fn(),
     focus: vi.fn(),
+    commitEditor: vi.fn(),
+    editorOpen: () => false,
     borders: vi.fn(),
     merge: vi.fn(),
     unmerge: vi.fn(),

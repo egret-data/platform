@@ -4,6 +4,8 @@ import { pasteProblemText } from "../clipboard/pasteParse";
 import { canRedoStep, canUndoStep, createSteps, popRedoStep, popUndoStep, pushStep, type Step, type StepHistory } from "../../doc/docHistory";
 import type { SheetCellSource } from "./SheetCellSource";
 import { sheetOpsErrorText } from "./sheetOpsErrors";
+import { OPEN_GATE, type LeaseGate } from "../../collab/gate";
+import { leaseCode } from "../../collab/pendingB2";
 import type { ApplyOpsResponse, CellOp } from "./types";
 
 /** `POST …/cells` takes at most 500 ops. */
@@ -44,6 +46,8 @@ export interface UseSheetOpsOptions {
   exclusive?: <T>(write: () => Promise<T>) => Promise<T>;
   /** The server asked for a re-open (`reload: true`, or the user chose Reload after a conflict). */
   onReload: () => void;
+  /** The edit lease (spec §4): asked before a batch is sent, and its headers go with the request. Without one nothing changes. */
+  gate?: LeaseGate;
   /** The top of the mixed undo stack is a doc change: the workbook editor applies it. */
   onDocStep?: (direction: "undo" | "redo", step: Extract<Step<unknown, CellOp>, { kind: "doc" }>) => void;
 }
@@ -65,6 +69,8 @@ export interface SheetOps {
   reload: () => void;
   /** Resolves once every queued batch has been answered (or the queue stopped on a problem): what must wait for the server's latest state. */
   idle: () => Promise<void>;
+  /** Nothing is waiting, in flight or refused: every batch the user made has been answered. Reads the live state, not the last render's. */
+  settled: () => boolean;
   /** Puts a document change (a tab added, renamed, moved…) on the same undo stack as the cell batches. */
   recordDocStep: (before: unknown, after: unknown) => void;
   dismissProblem: () => void;
@@ -156,7 +162,10 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     }
     queue.current = [];
     source.clearPending();
-    const conflict = error instanceof ApiError && error.status === 409;
+    // `edit_locked` and `edit_lost` are about control, not the version: the document is not stale, nothing to reload.
+    const lease = leaseCode(error);
+    if (lease !== null && error instanceof ApiError) optionsRef.current.gate?.refused(lease, error.body);
+    const conflict = error instanceof ApiError && error.status === 409 && lease === null;
     if (conflict) {
       // The write that beat ours moved the workbook on, and its document may be newer than ours: nothing sends its revision before a Reload has read both.
       const current = (error.body as { details?: { current_version?: unknown } } | undefined)?.details?.current_version;
@@ -165,7 +174,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     }
     const next: SheetOpsProblem = {
       kind: conflict ? "conflict" : "error",
-      message: pasteProblemText(error instanceof ApiError ? error.code : undefined) ?? sheetOpsErrorText(error, "The change did not save."),
+      message: lease !== null && error instanceof ApiError ? error.message : (pasteProblemText(error instanceof ApiError ? error.code : undefined) ?? sheetOpsErrorText(error, "The change did not save.")),
       code: error instanceof ApiError ? error.code : undefined,
       unsent,
     };
@@ -177,22 +186,31 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const postOne = useCallback(async (ops: CellOp[]): Promise<ApplyOpsResponse> => {
     const { ws, workbookId, tab, session, exclusive } = optionsRef.current;
     const path = `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(workbookId)}/tabs/${encodeURIComponent(tab)}/cells`;
+    const gate = optionsRef.current.gate ?? OPEN_GATE;
+    // Control first, outside the write queue: getting it may load the latest revision, which needs a turn of that queue.
+    if (!(await gate.ensure())) throw new ApiError(409, gate.refusal() ?? "Someone else is editing this workbook.", "edit_locked");
     const send = async (): Promise<ApplyOpsResponse> => {
       const { currentRev, refreshRev } = optionsRef.current;
       let rev = currentRev?.() ?? revRef.current;
       if (rev === null && refreshRev !== undefined) rev = await refreshRev();
       const res = await apiFetch(path, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "If-Match": String(rev) },
+        headers: { "Content-Type": "application/json", "If-Match": String(rev), ...gate.headers(ops) },
         body: JSON.stringify({ session, ops }),
       });
+      gate.settle(ops);
       const body = (await res.json()) as ApplyOpsResponse;
       revRef.current = body.rev;
       optionsRef.current.onRev?.(body.rev);
       return body;
     };
-    const reply = await (exclusive === undefined ? send() : exclusive(send));
-    return reply;
+    try {
+      return await (exclusive === undefined ? send() : exclusive(send));
+    } catch (error) {
+      // A reply that says no ends this write; a lost connection leaves its id for the same write sent again.
+      if (error instanceof ApiError && error.status < 500) gate.settle(ops);
+      throw error;
+    }
   }, []);
 
   /** One batch as one undo step, sent in requests of at most 500 ops; the inverse of the whole is the chunks' inverses, last chunk first. */
@@ -312,6 +330,8 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     }
   }, [fail, keepApplied, post]);
 
+  const settled = useCallback(() => !busy.current && queue.current.length === 0 && problemRef.current === null, []);
+
   const idle = useCallback(
     () =>
       busy.current || (queue.current.length > 0 && problemRef.current === null)
@@ -384,6 +404,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     unsavedCopy,
     reload,
     idle,
+    settled,
     recordDocStep,
     dismissProblem,
     dismissUnsavedCopy,

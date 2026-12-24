@@ -81,6 +81,9 @@ import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
+import { EditControlBar } from "@/components/sheets/collab/EditControlBar";
+import { EditRequestBanner } from "@/components/sheets/collab/EditRequestBanner";
+import { useEditLease, useGateProxy } from "@/components/sheets/collab/useEditLease";
 import type { SheetCellSource } from "@/components/sheets/grid/sheet/SheetCellSource";
 import type { CopyOutcome } from "@/components/sheets/grid/clipboard/copySelection";
 import { SheetGrid, type SheetGridHandle } from "@/components/sheets/grid/SheetGrid";
@@ -104,6 +107,7 @@ const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
   saving: "Saving…",
   offline: "Not saved: reconnecting",
   readonly: "View only",
+  locked: "Not saved: someone else is editing",
 };
 
 const GRIDLINES_KEY = "egret.sheets.gridlines";
@@ -245,11 +249,14 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
   const { trash, duplicate: copyWorkbook } = useWorkbookMutations(ws);
   const id = workbook.id;
 
+  // The edit lease (spec §4) is built after the editor and the ops, which it needs to save; they reach it through this gate.
+  const leaseGate = useGateProxy();
   const editor = useWorkbookEditor({
     ws,
     workbook,
     canWrite,
     etag,
+    gate: leaseGate.gate,
     onSaved: () => void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) }),
   });
   const { value, saved, edit: editRaw } = editor;
@@ -416,6 +423,40 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
   });
   const getShown = useCallback(() => liveShown.current, []);
   const live = useWorkbookLive(ws, id, clientId, { getShown, onCells: onCellsLive, onReopen: onReopenLive });
+  // This tab's side of the edit lease. `flushAll` is what a hand-over runs first: commit the open cell editor, send the queued
+  // ops, save the document (spec §4.4). `syncTo` brings a new holder up to the revision its grant carries before it types.
+  const sheetGridRef = useRef<SheetGridApi | null>(null);
+  const editorRef = useRef(editor);
+  useEffect(() => {
+    editorRef.current = editor;
+  });
+  const flushAll = useCallback(async (): Promise<boolean> => {
+    sheetGridRef.current?.commitEditor();
+    await sheetOps.current?.idle();
+    const saved = await editorRef.current.flushNow();
+    return saved && (sheetOps.current?.settled() ?? true);
+  }, []);
+  const syncTo = useCallback(async (rev: number): Promise<void> => {
+    const known = editorRef.current.currentRev();
+    if (known !== null && rev <= known) return;
+    await editorRef.current.reload();
+    const source = sheetSource.current;
+    // A look the open session lacks needs a re-open; it waits for the queued ops so none is lost with the old session.
+    if (source !== null && (await source.refreshVisible())) void (sheetOps.current?.idle() ?? Promise.resolve()).then(() => reloadAllRef.current());
+  }, []);
+  const isQuiet = useCallback(() => sheetGridRef.current?.editorOpen() !== true && (sheetOps.current?.settled() ?? true) && editorStatusRef.current === "saved", []);
+  const lease = useEditLease({ ws, id, clientId, live: live.state, flushAll, syncTo, isQuiet });
+  const bindGate = leaseGate.bind;
+  useEffect(() => {
+    bindGate(lease.gate);
+  }, [bindGate, lease.gate]);
+  // Control is back (or free) and a save was refused meanwhile: send it now.
+  const { flushNow } = editor;
+  const regained = lease.canEdit;
+  const editorLocked = editor.status === "locked";
+  useEffect(() => {
+    if (regained && editorLocked) void flushNow();
+  }, [regained, editorLocked, flushNow]);
   const liveClosed = live.closed;
   useEffect(() => {
     if (liveClosed !== null) onClosed(liveClosed);
@@ -854,7 +895,11 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
 
   // The menu bar, the toolbar and the global shortcuts read one action table through one context (G1 T3).
   const shellActions = useMemo(() => buildActions(), []);
-  const [sheetGrid, setSheetGrid] = useState<SheetGridApi | null>(null);
+  const [sheetGrid, setSheetGridState] = useState<SheetGridApi | null>(null);
+  const setSheetGrid = useCallback((api: SheetGridApi | null) => {
+    sheetGridRef.current = api;
+    setSheetGridState(api);
+  }, []);
   const [gridlines, setGridlinesState] = useState(() => localStorage.getItem(GRIDLINES_KEY) !== "off");
   const setGridlines = useCallback((on: boolean) => {
     setGridlinesState(on);
@@ -946,7 +991,8 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
     else if (writable && importer.state.phase === "idle" && tabLimitWhy !== null) setTabNotice(tabLimitWhy);
   };
   const shell: ShellContext = {
-    writable,
+    // The toolbars and menus are off while someone else has control; typing in the grid is not (it waits in the editor).
+    writable: writable && !lease.blocked,
     canCreate: canWrite,
     canTrash,
     trashing: trash.isPending,
@@ -1051,6 +1097,8 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
           {errorText(trash.error, "Failed to move the workbook to Trash.")}
         </p>
       )}
+      <EditControlBar lease={lease} />
+      <EditRequestBanner requests={lease.requests} answer={lease.answer} />
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}
 
       {tab !== undefined && !sheetTab && !vizTab && (
@@ -1151,6 +1199,7 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
               reloadWorkbook={editor.reload}
               refreshRev={editor.refreshRev}
               exclusive={editor.exclusive}
+              gate={leaseGate.gate}
               onDocStep={onDocStep}
               onOps={onOps}
               onRange={onSheetRange}
@@ -1312,7 +1361,7 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
               ws={ws}
               id={id}
               currentVersion={editor.version}
-              canRestore={writable && status === "saved"}
+              canRestore={writable && !lease.blocked && status === "saved"}
               unsavedCopies={editor.unsavedCopies}
               onRestore={editor.restoreVersion}
               onApplyCopy={editor.applyCopy}

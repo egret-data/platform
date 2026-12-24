@@ -13,6 +13,7 @@ import { MAX_DRAG_WIDTH, MIN_DRAG_WIDTH, useColumnDrag } from "../columnDrag";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
 import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintOverlay, textPlan, type Painted } from "./cellPaint";
 import { HeaderMenu } from "./HeaderMenus";
+import type { LeaseGate } from "../../collab/gate";
 import type { SheetGridApi } from "../../shell/gridApi";
 import { dataEdge } from "./dataEdge";
 import { browserKey, isMacPlatform, match, type GridKeyLike } from "../../shell/keymap";
@@ -49,6 +50,8 @@ export interface SheetTabGridProps {
   onStats?: (stats: SelectionStats | null) => void;
   /** The format, clear and clipboard calls for the menu bar and toolbar; null when the tab closes. */
   onApi?: (api: SheetGridApi | null) => void;
+  /** The edit lease (spec §4): the first edit asks it for control; while someone else has it a commit keeps the text in the editor. */
+  gate?: LeaseGate;
   /** False hides the grid lines (View > Gridlines). */
   gridlines?: boolean;
   /** Every tab's name, for the name box's list and `Sheet2!C3`. */
@@ -102,7 +105,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1 }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1 }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -319,6 +322,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     return () => window.clearTimeout(timer);
   }, [spoken]);
   // `send` changes whenever the ops object does; the handle reads it through a ref so the shell is not re-rendered for that.
+  // The open editor's text, for a hand-over that commits it from outside (the editor owns the buffer; `onChange` reports it).
+  const bufferRef = useRef("");
+  const commitNow = useRef<() => void>(() => undefined);
+  const editingNow = useRef<Editing | null>(null);
   const sendNow = useRef(send);
   useEffect(() => {
     sendNow.current = send;
@@ -384,6 +391,8 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         if (canWrite) setPainter({ src: rangeNow.current, sticky });
       },
       disarmPaint: () => setPainter(null),
+      commitEditor: () => commitNow.current(),
+      editorOpen: () => editingNow.current !== null,
     }),
     [styleKey, canWrite, selectionIsSingle, selectionHasMerge, painter, source],
   );
@@ -436,6 +445,8 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const commit = useCallback(
     (value: string, move: CommitMove) => {
       if (editing === null) return;
+      // Someone else has control: the text stays in the editor (the bar says who), nothing is sent.
+      if (gate?.blocked() === true) return;
       const state: EditState = { ...edit.current, mode: editing.mode, row: editing.row, col: editing.col, original: editing.value, buffer: value, caret: value.length };
       const key = move.dCol !== 0 ? "Tab" : "Enter";
       const next = reduceEditKey(state, { key, shiftKey: move.dRow < 0 || move.dCol < 0 });
@@ -446,11 +457,21 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       moveTo(next.row, next.col);
       gridRef.current?.focus();
     },
-    [applyIntent, editing, moveTo],
+    [applyIntent, editing, gate, moveTo],
   );
+
+  useEffect(() => {
+    commitNow.current = () => {
+      if (editing !== null) commit(bufferRef.current, { dRow: 1, dCol: 0 });
+    };
+    editingNow.current = editing;
+  });
 
   const startEditing = useCallback((hitRow: number, hitCol: number, value: string, kind: "enter" | "edit") => {
     if (!canWrite) return;
+    // The first edit asks for control, once: the answer is shared with every write that waits for it. Typing goes on meanwhile.
+    void gate?.ensure();
+    bufferRef.current = value;
     const { row, col } = ownerOf(source.mergeLookup(), hitRow, hitCol);
     // The editor mounts with this very keystroke (it takes focus in its mount effect), so keys typed right after the first
     // are not lost to the canvas. Its place is the cell's box when the grid can say it now, else it is measured next frame.
@@ -459,7 +480,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     const known = bounds !== undefined && frame !== undefined && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && bounds.width > 0;
     setAnchorBounds(known ? { x: bounds.x - frame.left, y: bounds.y - frame.top, width: bounds.width, height: bounds.height } : null);
     setEditing({ row, col, value, mode: kind });
-  }, [canWrite, source]);
+  }, [canWrite, gate, source]);
 
   const onKeyDown = useCallback(
     (event: GridKeyLike & { cancel: () => void; preventDefault: () => void }) => {
@@ -689,6 +710,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
             functions={functions}
             check={check}
             onCommit={commit}
+            onChange={value => {
+              bufferRef.current = value;
+            }}
             multiline
             onFill={value => {
               const range = rangeNow.current;
