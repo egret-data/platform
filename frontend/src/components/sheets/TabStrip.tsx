@@ -385,7 +385,7 @@ export function TabStrip({
             {onDownload !== undefined && (
               <>
                 {writable && <DropdownMenuSeparator />}
-                <DownloadItems onDownload={format => onDownload(menuTab.key, format)} />
+                <DownloadItems data={tabKind(menuTab) === "chart"} onDownload={format => onDownload(menuTab.key, format)} />
               </>
             )}
           </DropdownMenuContent>

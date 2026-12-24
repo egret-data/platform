@@ -339,6 +339,26 @@ describe("TabStrip", () => {
     });
   });
 
+  it("a chart tab's menu offers Download data as CSV or Excel", async () => {
+    const onDownload = vi.fn();
+    const { u } = setup({ onDownload, tabs: [...tabs, { key: "t3", name: "Sales chart", kind: "chart" }] });
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Sales chart" }) });
+    const menu = await screen.findByRole("menu", { name: "Tab Sales chart" });
+    expect(within(menu).queryByRole("menuitem", { name: "Download as CSV" })).toBeNull();
+    await u.click(within(menu).getByRole("menuitem", { name: "Download data as CSV" }));
+    expect(onDownload).toHaveBeenLastCalledWith("t3", "csv");
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Sales chart" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Download data as Excel (.xlsx)" }));
+    expect(onDownload).toHaveBeenLastCalledWith("t3", "xlsx");
+  });
+
+  it("a chart tab shows no Download data without sheet:export", async () => {
+    const { u } = setup({ tabs: [...tabs, { key: "t3", name: "Sales chart", kind: "chart" }] });
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Sales chart" }) });
+    const menu = await screen.findByRole("menu", { name: "Tab Sales chart" });
+    expect(within(menu).queryByRole("menuitem", { name: /Download/ })).toBeNull();
+  });
+
   it("Duplicate works on a sheet tab as on a data tab", async () => {
     const { u, onDuplicate } = setup({ tabs: [...tabs, { key: "t3", name: "Plan", kind: "sheet" }] });
     await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
