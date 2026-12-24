@@ -79,6 +79,9 @@ import {
 } from "@/components/sheets/doc/docOps";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
+import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
+import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
+import type { SheetCellSource } from "@/components/sheets/grid/sheet/SheetCellSource";
 import type { CopyOutcome } from "@/components/sheets/grid/clipboard/copySelection";
 import { SheetGrid, type SheetGridHandle } from "@/components/sheets/grid/SheetGrid";
 import { ServerWindowSource } from "@/components/sheets/grid/source/ServerWindowSource";
@@ -171,6 +174,7 @@ export default function SheetView() {
   const { workspace: ws = "", id = "" } = useParams();
   const query = useSheetsGetWorkbook(ws, id, { query: { retry: false, refetchOnWindowFocus: false } });
   const workbook = query.data && "name" in (query.data.data as object) ? (query.data.data as Workbook) : null;
+  const [closed, setClosed] = useState<"revoked" | "trashed" | null>(null);
 
   if (query.isError) {
     return (
@@ -197,7 +201,18 @@ export default function SheetView() {
       </PageContainer>
     );
   }
-  return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} />;
+  // Access taken away or the workbook trashed (the live view heard it): a full message, and the cells are dropped with the screen.
+  if (closed !== null) {
+    return (
+      <PageContainer>
+        <BackLink ws={ws} />
+        <p role="alert" className="rounded-md border px-3 py-2 text-sm text-muted-foreground" data-name="workbook-closed">
+          {closed === "revoked" ? "You no longer have access to this workbook." : "This workbook was moved to Trash."}
+        </p>
+      </PageContainer>
+    );
+  }
+  return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} onClosed={setClosed} />;
 }
 
 interface OpenNoticesState {
@@ -213,7 +228,12 @@ interface OpenState {
   error: unknown;
 }
 
-function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; etag: string | null }) {
+/** A random id for this browser tab's live view, so the server can tell two tabs of one person apart. */
+function newClientId(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `c-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+}
+
+function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Workbook; etag: string | null; onClosed: (why: "revoked" | "trashed") => void }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const can = useWorkspacePermission();
@@ -259,6 +279,32 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     void refreshSources(queryClient, ws, id, dataTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
   }, [editor, queryClient, ws, id]);
   const [tabNotice, setTabNotice] = useState<string | null>(null);
+  // The live view (spec §6): the stream only says that something moved; this reader re-reads through its own routes.
+  const [clientId] = useState(newClientId);
+  const sheetSource = useRef<SheetCellSource | null>(null);
+  const onSource = useCallback((source: SheetCellSource | null) => {
+    sheetSource.current = source;
+  }, []);
+  const reloadAllRef = useRef(() => {});
+  const editorStatusRef = useRef<SaveStatus>("saved");
+  const liveShown = useRef({ rev: 0, tabKind: "data" as "sheet" | "data" | "other" });
+  const onCellsLive = useCallback(async (): Promise<"done" | "busy"> => {
+    const source = sheetSource.current;
+    if (source === null) return "busy";
+    const ops = sheetOps.current;
+    if (ops !== null && (ops.pending > 0 || ops.problem !== null)) return "busy";
+    const newStyle = await source.refreshVisible();
+    // A look the open session has not got can only come with a re-open.
+    if (newStyle) reloadAllRef.current();
+    return "done";
+  }, []);
+  const onReopenLive = useCallback(async (): Promise<"done" | "busy"> => {
+    const ops = sheetOps.current;
+    const own = editorStatusRef.current;
+    if ((ops !== null && (ops.pending > 0 || ops.problem !== null)) || own === "dirty" || own === "saving" || own === "offline" || own === "conflict" || own === "too_large") return "busy";
+    reloadAllRef.current();
+    return "done";
+  }, []);
   const onDocStep = useCallback<NonNullable<UseSheetOpsOptions["onDocStep"]>>(
     (direction, step) => {
       const target = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
@@ -349,7 +395,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // A load error belongs to the session it came from; a new session starts clean.
   const [failedLoad, setFailedLoad] = useState<{ source: ServerWindowSource; error: unknown } | null>(null);
 
-  const activeKey = value.doc.active_tab ?? value.doc.tabs?.[0]?.key ?? "";
+  const docActive = value.doc.active_tab ?? value.doc.tabs?.[0]?.key ?? "";
+  const docTabs = value.doc.tabs ?? [];
+  // Another editor deleted the open tab (a re-open brought the new list): the reader moves to the next one and is told.
+  const { activeKey, notice: movedNotice } = useActiveTab(docTabs, docActive);
   const tab = tabByKey(value.doc, activeKey);
   const copyOrigin = useMemo(() => ({ ws, workbook: id, tab: activeKey, kind: "data" as const }), [ws, id, activeKey]);
   const savedTab = tabByKey(saved.doc, activeKey);
@@ -358,6 +407,30 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // A pivot or chart tab draws a viz/run result; it has no rows of its own to open (spec §5, §6).
   const vizTab = tab !== undefined && (tabKind(tab) === "pivot" || tabKind(tab) === "chart");
   // A pivot or chart tab opens its editor on arrival; closing it sticks until the tab is left and entered again.
+  const [sheetRange, setSheetRange] = useState<CellRange | null>(null);
+  // The live view (spec §6): the callbacks read the screen through refs, so the stream is not reopened by a re-render.
+  useEffect(() => {
+    reloadAllRef.current = reloadAll;
+    editorStatusRef.current = editor.status;
+    liveShown.current = { rev: editor.currentRev() ?? 0, tabKind: sheetTab ? "sheet" : vizTab ? "other" : "data" };
+  });
+  const getShown = useCallback(() => liveShown.current, []);
+  const live = useWorkbookLive(ws, id, clientId, { getShown, onCells: onCellsLive, onReopen: onReopenLive });
+  const liveClosed = live.closed;
+  useEffect(() => {
+    if (liveClosed !== null) onClosed(liveClosed);
+  }, [liveClosed, onClosed]);
+  // The selected cell of each sheet tab, so a re-open (another editor changed the layout) keeps the reader's place.
+  const [placeByTab, setPlaceByTab] = useState<Record<string, { row: number; col: number }>>({});
+  const activeKeyRef = useRef(activeKey);
+  useEffect(() => {
+    activeKeyRef.current = activeKey;
+  });
+  const onSheetRange = useCallback((range: CellRange | null) => {
+    const key = activeKeyRef.current;
+    if (range !== null) setPlaceByTab(m => (m[key]?.row === range.r0 && m[key]?.col === range.c0 ? m : { ...m, [key]: { row: range.r0, col: range.c0 } }));
+    setSheetRange(range);
+  }, []);
   const vizKind = tab !== undefined && vizTab ? (tabKind(tab) as "pivot" | "chart") : null;
   // The result header's double-click and Edit button bring the editor back; with it open there is nothing to reopen.
   const reopenEditor = vizPanelOpen || vizKind === null ? undefined : () => sidePanel.open({ kind: vizKind, tabKey: activeKey });
@@ -369,7 +442,6 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const vizPersisted = tab === undefined || (savedTab !== undefined && tabKind(savedTab) === tabKind(tab));
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
   // The sheet tab's selected range feeds Insert > Chart (a range source); it clears when the tab closes.
-  const [sheetRange, setSheetRange] = useState<CellRange | null>(null);
   // The same tab's count, sum and average for the status bar.
   const [sheetStats, setSheetStats] = useState<SelectionStats | null>(null);
   const onSheetStats = useCallback(
@@ -1014,9 +1086,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
-      {tabNotice !== null && (
+      {(tabNotice ?? movedNotice) !== null && (
         <p role="alert" className="mt-2 text-sm text-destructive" data-name="tab-notice">
-          {tabNotice}
+          {tabNotice ?? movedNotice}
         </p>
       )}
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area"
@@ -1081,7 +1153,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               exclusive={editor.exclusive}
               onDocStep={onDocStep}
               onOps={onOps}
-              onRange={setSheetRange}
+              onRange={onSheetRange}
+              onSource={onSource}
+              initialCell={placeByTab[activeKey]}
               onStats={onSheetStats}
               onApi={setSheetGrid}
               onNotices={onNotices}
