@@ -23357,7 +23357,7 @@
             }
           },
           "409": {
-            "description": "Stale version (`version_conflict`); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28188,7 +28188,7 @@
             }
           },
           "409": {
-            "description": "`version_conflict`: the workbook changed since it was read; `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -30253,7 +30253,7 @@
             }
           },
           "409": {
-            "description": "S5: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `version_conflict` when `If-Match` is stale",
+            "description": "S5: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `version_conflict` when `If-Match` is stale (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)",
             "content": {
               "application/json": {
                 "schema": {
@@ -129080,6 +129080,16 @@
                 "description": "The last refresh run of a `scheduled`/`manual` workbook (S4 spec §4.5), for the\nbanner; `null` for `on_open` or before the first run. Always sent."
               }
             ]
+          },
+          "layout_rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "S5 §5: the last `rev` that moved rows or columns, changed the ordered tab keys or restored\na version. Ops made at a `rev` below it may not be reapplied by position."
+          },
+          "doc_rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "S5 §5: the last `rev` made by a document PUT or a version restore (not cell ops)."
           }
         }
       },

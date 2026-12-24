@@ -1062,6 +1062,7 @@ async fn a_start_dropped_while_planning_gives_its_slot_back() {
     let done = f.wait(wb, id, &f.a_tok).await;
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(f.job_rows().await, 1);
+}
 
 /// S5 B2: export is not a guarded write; it works while someone else holds the edit lease.
 #[tokio::test]

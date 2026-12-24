@@ -24,4 +24,11 @@ export interface Workbook {
   deleted_at?: string | null;
   doc: WorkbookDoc;
   refresh_status: null | RefreshStatus;
+  /**
+     * S5 §5: the last `rev` that moved rows or columns, changed the ordered tab keys or restored
+     * a version. Ops made at a `rev` below it may not be reapplied by position.
+     */
+  layout_rev?: number;
+  /** S5 §5: the last `rev` made by a document PUT or a version restore (not cell ops). */
+  doc_rev?: number;
 }
