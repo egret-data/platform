@@ -1186,7 +1186,10 @@ fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
         },
         import_max_mb: s.import_max_mb,
         export_max_rows: s.export_max_rows,
-        refresh_schedules: s.refresh_schedules,
+        refresh_schedules: match s.refresh_schedules {
+            settings::RefreshSchedules::Allow => crate::dto::RefreshSchedulesMode::Allow,
+            settings::RefreshSchedules::Block => crate::dto::RefreshSchedulesMode::Block,
+        },
     }
 }
 

@@ -167,10 +167,9 @@ pub(crate) async fn put_refresh(
     // `refresh_schedules = block`: no new schedule and no new timing, but a schedule that
     // exists can still be paused, resumed or removed.
     if req.mode == RefreshMode::Scheduled
-        && crate::settings::load(&st.db, ctx.workspace_id)
+        && !crate::settings::load(&st.db, ctx.workspace_id)
             .await?
-            .refresh_schedules
-            == crate::dto::RefreshSchedulesMode::Block
+            .schedules_allowed()
         && !stored
             .as_ref()
             .is_some_and(|p| p.mode == RefreshMode::Scheduled && p.schedule == req.schedule)
