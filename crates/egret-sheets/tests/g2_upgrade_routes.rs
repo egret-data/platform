@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 struct Fixture {
     db: Db,
+    st: SheetsApiState,
     app: Router,
     ws: Uuid,
     slug: String,
@@ -141,7 +142,8 @@ async fn fixture(doc_schema: u32) -> Fixture {
     let outsider_tok = token_for(&sessions, outsider).await;
     Fixture {
         db,
-        app: sheets_app(st),
+        app: sheets_app(st.clone()),
+        st,
         ws,
         slug,
         owner,
@@ -373,4 +375,111 @@ async fn a_schema_1_version_restored_at_switch_2_returns_schema_2() {
     assert_eq!(status, StatusCode::OK, "{restored}");
     assert_eq!(restored["doc"]["schema"], 2);
     assert_eq!(restored["doc"]["tabs"][0]["objects"][0]["id"], "t1");
+}
+
+fn owner_ctx(f: &Fixture) -> egret_core::WorkspaceContext {
+    egret_core::WorkspaceContext {
+        workspace_id: egret_core::WorkspaceId(f.ws),
+        principal: egret_core::Principal {
+            user_id: egret_core::ids::UserId(f.owner),
+            email: format!("{}@x.local", f.owner),
+            platform_roles: Vec::new(),
+            permissions: Vec::new(),
+            group_ids: Vec::new(),
+            impersonator: None,
+        },
+        workspace_role: "ws_editor".into(),
+    }
+}
+
+/// The upgrade fixture with its source database pointing at a real row of the workspace.
+async fn all_kinds_v1(f: &Fixture) -> Value {
+    let p = format!(
+        "{}/tests/fixtures/g2/upgrade_all_kinds.in.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let database: Uuid = sqlx::query_scalar(
+        "INSERT INTO query.databases (workspace_id, name, engine, host, port) \
+         VALUES ($1, $2, 'trino', 'localhost', 8080) RETURNING id",
+    )
+    .bind(f.ws)
+    .bind(format!("db_{}", Uuid::new_v4().simple()))
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("insert database");
+    let text = std::fs::read_to_string(p).expect("fixture").replace(
+        "00000000-0000-0000-0000-000000000001",
+        &database.to_string(),
+    );
+    serde_json::from_str(&text).expect("json")
+}
+
+/// Review Focus 1: a dashboard card made from a chart tab before the upgrade (id = old tab key
+/// `t3`) still resolves for `check` and `run` once the document is stored as schema 2.
+#[tokio::test]
+async fn upgraded_chart_keeps_dashboard_card() {
+    use egret_analytics_api::{SheetChartError, SheetChartPort};
+    let f = fixture(2).await;
+    let port = egret_sheets::viz::port::SheetsChartPort::new(f.st.clone());
+    let ctx = owner_ctx(&f);
+    // Before: stored as schema 1 straight to the store.
+    let old = doc::parse(all_kinds_v1(&f).await).expect("schema 1");
+    let before = store::create(
+        &f.db,
+        egret_core::WorkspaceId(f.ws),
+        egret_core::ids::UserId(f.owner),
+        "Before",
+        None,
+        &old,
+    )
+    .await
+    .expect("create");
+    assert_eq!(before.doc.schema, 1);
+    port.check(&ctx, before.id, "t3").await.expect("v1 check");
+    let ran_before = port
+        .run(&ctx, Uuid::nil(), before.id, "t3")
+        .await
+        .map(|_| ());
+    // After: the same document saved through the switch-2 route is stored as schema 2.
+    let (status, created) =
+        create_workbook(&f, &f.owner_tok, "After", all_kinds_v1(&f).await).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let stored = store::get(&f.db, egret_core::WorkspaceId(f.ws), id)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(stored.doc.schema, 2, "stored upgraded");
+    assert!(
+        stored.doc.tabs.iter().all(|t| t.key != "t3"),
+        "t3 is an object now"
+    );
+    port.check(&ctx, id, "t3")
+        .await
+        .expect("v2 check by the old tab key");
+    // The host sheet and the table are not charts.
+    assert_eq!(
+        port.check(&ctx, id, "t1").await,
+        Err(SheetChartError::NotAChart)
+    );
+    assert_eq!(
+        port.check(&ctx, id, "nope").await,
+        Err(SheetChartError::NotFound)
+    );
+    // `run` finds the chart too: whatever it answers here (no engine), it answers what it
+    // answered before the upgrade, and it is not "gone".
+    let ran_after = port.run(&ctx, Uuid::nil(), id, "t3").await.map(|_| ());
+    assert_eq!(
+        ran_after, ran_before,
+        "run answers the same after the upgrade"
+    );
+    assert!(
+        !matches!(
+            ran_after,
+            Err(SheetChartError::Gone { .. }
+                | SheetChartError::NotAChart
+                | SheetChartError::NotFound)
+        ),
+        "run must resolve the chart: {ran_after:?}"
+    );
 }
