@@ -1241,14 +1241,16 @@ pub struct StylePatch {
     )]
     #[schema(value_type = Option<String>)]
     pub font: Option<Option<String>>,
-    /// Font size in pt, 6–72.
+    /// Font size in pt, a whole number from 6 to 72.
+    // Read as any JSON value so a wrong one (`300`, `6.5`, `"12"`) is answered as
+    // `ops[i].style.size` with a plain sentence rather than a serde error.
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schema(value_type = Option<u8>)]
-    pub size: Option<Option<u8>>,
+    #[schema(value_type = Option<i64>, minimum = 6, maximum = 72)]
+    pub size: Option<Option<serde_json::Value>>,
     /// Text colour `#rrggbb`.
     #[serde(
         default,
@@ -1303,6 +1305,9 @@ pub struct StylePatch {
 /// path's tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
+// `Format` carries a lenient `StylePatch` (size read as a JSON value, G7a QA #1); ops are
+// short-lived request items, so boxing it would only churn every constructor.
+#[allow(clippy::large_enum_variant)]
 pub enum CellOp {
     /// Type into one cell (`input: ""` clears contents, keeps style).
     Set {

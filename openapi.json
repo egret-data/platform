@@ -119424,9 +119424,10 @@
               "integer",
               "null"
             ],
-            "format": "int32",
-            "description": "Font size in pt, 6–72.",
-            "minimum": 0
+            "format": "int64",
+            "description": "Font size in pt, a whole number from 6 to 72.",
+            "maximum": 72,
+            "minimum": 6
           },
           "color": {
             "type": [

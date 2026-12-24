@@ -11,9 +11,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::dto::{CellOp, CellRange, ClearWhat, CopyMode, StylePatch};
+use crate::dto::{BorderSide, BordersPatch, CellOp, CellRange, ClearWhat, CopyMode, StylePatch};
+use crate::sheet::borders;
 use crate::sheet::content::{
-    Grid, GridCell, StyleAttrs, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS, MAX_ROWS,
+    Grid, GridCell, StoredBorders, StyleAttrs, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS,
+    MAX_ROWS,
 };
 use crate::sheet::series;
 use crate::sheet::shift::{self, Axis, Edit};
@@ -23,6 +25,12 @@ use crate::sheet::shift::{self, Axis, Edit};
 pub enum OpFailure {
     /// `400 invalid_op { index, reason }`.
     Invalid { index: usize, reason: String },
+    /// `400 invalid_op { index, reason, field }`: a value the field does not allow.
+    Field {
+        index: usize,
+        field: String,
+        reason: String,
+    },
 }
 
 /// The tab an op targets: the path's tab unless the op names another.
@@ -115,35 +123,146 @@ fn check_range(index: usize, r: &CellRange) -> Result<(), OpFailure> {
 }
 
 fn full_patch(s: &StyleAttrs) -> StylePatch {
-    // G7a fields are not patchable yet (T2): a `format` naming one is refused, so nothing
-    // sets them and their restore is a no-op.
+    let b = &s.borders;
     StylePatch {
         num_fmt: Some(s.num_fmt.clone()),
         b: Some(Some(s.b)),
         i: Some(Some(s.i)),
         u: Some(Some(s.u)),
         h: Some(s.halign()),
-        ..StylePatch::default()
+        font: Some(s.font.clone()),
+        size: Some(s.size.map(serde_json::Value::from)),
+        color: Some(s.color.clone()),
+        fill: Some(s.fill.clone()),
+        strike: Some(Some(s.strike)),
+        v: Some(s.v),
+        wrap: Some(s.wrap),
+        borders: Some((!b.is_empty()).then(|| BordersPatch {
+            top: Some(b.top.clone()),
+            right: Some(b.right.clone()),
+            bottom: Some(b.bottom.clone()),
+            left: Some(b.left.clone()),
+        })),
     }
 }
 
-/// Reason for an op or field the contract names but this build does not apply yet.
+/// Reason for an op the contract names but this build does not apply yet.
 const NOT_IMPLEMENTED: &str = "is not implemented yet";
 
-/// The first G7a style field a patch names, while they are not applied (T2 adds them).
-fn g7a_field(p: &StylePatch) -> Option<&'static str> {
-    [
-        ("font", p.font.is_some()),
-        ("size", p.size.is_some()),
-        ("color", p.color.is_some()),
-        ("fill", p.fill.is_some()),
-        ("strike", p.strike.is_some()),
-        ("v", p.v.is_some()),
-        ("wrap", p.wrap.is_some()),
-        ("borders", p.borders.is_some()),
-    ]
-    .into_iter()
-    .find_map(|(name, set)| set.then_some(name))
+/// Font families a cell may use (spec §12.3).
+pub const FONTS: &[&str] = &[
+    "Inter",
+    "Arial",
+    "Calibri",
+    "Courier New",
+    "Georgia",
+    "Roboto Mono",
+    "Times New Roman",
+    "Verdana",
+];
+const FONT_REASON: &str = "Pick a font from the list: Inter, Arial, Calibri, Courier New, \
+                           Georgia, Roboto Mono, Times New Roman or Verdana.";
+const SIZE_REASON: &str = "Font size must be a whole number from 6 to 72.";
+const COLOR_REASON: &str = "Text colour must be a hex colour such as #1f2937.";
+const FILL_REASON: &str = "Fill colour must be a hex colour such as #fde68a.";
+const BORDER_COLOR_REASON: &str = "Border colour must be a hex colour such as #000000.";
+
+fn is_hex(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A font size from a patch: a whole number from 6 to 72.
+fn font_size(v: &serde_json::Value) -> Option<u8> {
+    v.as_u64()
+        .filter(|n| (6..=72).contains(n))
+        .and_then(|n| u8::try_from(n).ok())
+}
+
+fn field_failure(index: usize, field: String, reason: &str) -> OpFailure {
+    OpFailure::Field {
+        index,
+        field,
+        reason: reason.to_string(),
+    }
+}
+
+/// Check a border side's colour; `at` is its field path inside op `index`.
+fn validate_side(index: usize, at: &str, side: &BorderSide) -> Result<(), OpFailure> {
+    if is_hex(&side.color) {
+        Ok(())
+    } else {
+        Err(field_failure(
+            index,
+            format!("ops[{index}].{at}.color"),
+            BORDER_COLOR_REASON,
+        ))
+    }
+}
+
+/// Check a style patch's values (G7a table in the plan's Global Constraints): an unknown font,
+/// a size outside 6–72, or a colour that is not `#rrggbb` names its field `ops[i].style.<field>`.
+pub fn validate_patch(index: usize, p: &StylePatch) -> Result<(), OpFailure> {
+    let bad = |field: &str, reason: &str| {
+        Err(field_failure(
+            index,
+            format!("ops[{index}].style.{field}"),
+            reason,
+        ))
+    };
+    if let Some(Some(f)) = &p.font {
+        if !FONTS.contains(&f.as_str()) {
+            return bad("font", FONT_REASON);
+        }
+    }
+    if let Some(Some(v)) = &p.size {
+        if font_size(v).is_none() {
+            return bad("size", SIZE_REASON);
+        }
+    }
+    if let Some(Some(c)) = &p.color {
+        if !is_hex(c) {
+            return bad("color", COLOR_REASON);
+        }
+    }
+    if let Some(Some(c)) = &p.fill {
+        if !is_hex(c) {
+            return bad("fill", FILL_REASON);
+        }
+    }
+    if let Some(Some(b)) = &p.borders {
+        for (name, side) in [
+            ("top", &b.top),
+            ("right", &b.right),
+            ("bottom", &b.bottom),
+            ("left", &b.left),
+        ] {
+            if let Some(Some(side)) = side {
+                validate_side(index, &format!("style.borders.{name}"), side)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A border side as stored: its colour lower-case.
+fn stored_side(side: &Option<BorderSide>) -> Option<BorderSide> {
+    side.as_ref().map(|s| BorderSide {
+        style: s.style,
+        color: s.color.to_ascii_lowercase(),
+    })
+}
+
+fn apply_borders(b: &mut StoredBorders, p: &BordersPatch) {
+    for (slot, v) in [
+        (&mut b.top, &p.top),
+        (&mut b.right, &p.right),
+        (&mut b.bottom, &p.bottom),
+        (&mut b.left, &p.left),
+    ] {
+        if let Some(v) = v {
+            *slot = stored_side(v);
+        }
+    }
 }
 
 fn apply_patch(s: &mut StyleAttrs, p: &StylePatch) {
@@ -161,6 +280,69 @@ fn apply_patch(s: &mut StyleAttrs, p: &StylePatch) {
     }
     if let Some(v) = p.h {
         s.h = StyleAttrs::h_code(v);
+    }
+    if let Some(v) = &p.font {
+        s.font = v.clone();
+    }
+    if let Some(v) = &p.size {
+        // Validated first; a value that slipped through resets rather than guessing.
+        s.size = v.as_ref().and_then(font_size);
+    }
+    if let Some(v) = &p.color {
+        s.color = v.as_ref().map(|c| c.to_ascii_lowercase());
+    }
+    if let Some(v) = &p.fill {
+        s.fill = v.as_ref().map(|c| c.to_ascii_lowercase());
+    }
+    if let Some(v) = p.strike {
+        s.strike = v.unwrap_or(false);
+    }
+    if let Some(v) = p.v {
+        s.v = v;
+    }
+    if let Some(v) = p.wrap {
+        s.wrap = v;
+    }
+    match &p.borders {
+        None => {}
+        Some(None) => s.borders = StoredBorders::default(),
+        Some(Some(b)) => apply_borders(&mut s.borders, b),
+    }
+}
+
+/// Apply `patch` over `range`: existing cells take it; empty cells get a style only if the
+/// patched default is not the default.
+fn patch_range(
+    grid: &mut Grid,
+    range: &CellRange,
+    patch: &StylePatch,
+    touched: &mut BTreeSet<(u32, u32)>,
+) {
+    let mut patched_default = StyleAttrs::default();
+    apply_patch(&mut patched_default, patch);
+    for r in range.r0..=range.r1 {
+        for c in range.c0..=range.c1 {
+            match grid.cells.get_mut(&(r, c)) {
+                Some(cell) => {
+                    apply_patch(&mut cell.style, patch);
+                    if cell.input.is_empty() && cell.style.is_default() {
+                        grid.cells.remove(&(r, c));
+                    }
+                    touched.insert((r, c));
+                }
+                None if !patched_default.is_default() => {
+                    grid.cells.insert(
+                        (r, c),
+                        GridCell {
+                            input: String::new(),
+                            style: patched_default.clone(),
+                        },
+                    );
+                    touched.insert((r, c));
+                }
+                None => {}
+            }
+        }
     }
 }
 
@@ -543,40 +725,33 @@ fn one_tab(
             inv
         }
         CellOp::Format { range, style, .. } => {
-            if let Some(field) = g7a_field(style) {
-                return Err(invalid(
-                    index,
-                    format!("Style field `{field}` {NOT_IMPLEMENTED}"),
-                ));
-            }
+            validate_patch(index, style)?;
             check_range(index, range)?;
             let inv = style_restore(&key, grid, range);
-            // Existing cells take the patch; empty cells get a style only if it is not default.
-            let mut patched_default = StyleAttrs::default();
-            apply_patch(&mut patched_default, style);
-            for r in range.r0..=range.r1 {
-                for c in range.c0..=range.c1 {
-                    match grid.cells.get_mut(&(r, c)) {
-                        Some(cell) => {
-                            apply_patch(&mut cell.style, style);
-                            if cell.input.is_empty() && cell.style.is_default() {
-                                grid.cells.remove(&(r, c));
-                            }
-                            touched.insert((r, c));
-                        }
-                        None if !patched_default.is_default() => {
-                            grid.cells.insert(
-                                (r, c),
-                                GridCell {
-                                    input: String::new(),
-                                    style: patched_default.clone(),
-                                },
-                            );
-                            touched.insert((r, c));
-                        }
-                        None => {}
-                    }
-                }
+            patch_range(grid, range, style, touched);
+            inv
+        }
+        CellOp::Borders {
+            range,
+            preset,
+            side,
+            ..
+        } => {
+            check_range(index, range)?;
+            if let Some(side) = side {
+                validate_side(index, "side", side)?;
+            }
+            let patches = borders::expand_borders(range, *preset, side.as_ref());
+            // `none` also edits the cells just outside the range: restore them too.
+            let inv = borders::bounds(&patches)
+                .map(|b| style_restore(&key, grid, &b))
+                .unwrap_or_default();
+            for (r, p) in &patches {
+                let patch = StylePatch {
+                    borders: Some(Some(p.clone())),
+                    ..StylePatch::default()
+                };
+                patch_range(grid, r, &patch, touched);
             }
             inv
         }
@@ -623,9 +798,6 @@ fn one_tab(
                 rows: old.rows,
                 columns: old.columns,
             }]
-        }
-        CellOp::Borders { .. } => {
-            return Err(invalid(index, format!("The borders op {NOT_IMPLEMENTED}")))
         }
         CellOp::Merge { .. } => {
             return Err(invalid(index, format!("The merge op {NOT_IMPLEMENTED}")))
@@ -1267,7 +1439,7 @@ fn fill(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dto::{CellAddr, CellSource, HAlign};
+    use crate::dto::{BorderPreset, BorderStyle, CellAddr, CellSource, HAlign};
     use crate::sheet::content::hash;
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
@@ -1336,7 +1508,48 @@ mod tests {
                 ))
             }
         }
+        // G7a fields: reset or set, mixed-case colours (stored lower-case).
+        match pick(rng) {
+            0 => {}
+            1 => p.fill = Some(None),
+            _ => {
+                p.fill = Some(Some(
+                    ["#FDE68A", "#fde68a", "#000000"][rng.gen_range(0..3)].into(),
+                ))
+            }
+        }
+        match pick(rng) {
+            0 => {}
+            1 => p.size = Some(None),
+            _ => p.size = Some(Some(serde_json::json!(rng.gen_range(6..=72)))),
+        }
+        match pick(rng) {
+            0 => {}
+            1 => p.font = Some(None),
+            _ => p.font = Some(Some(FONTS[rng.gen_range(0..FONTS.len())].into())),
+        }
+        if rng.gen_bool(0.3) {
+            p.strike = Some(Some(rng.gen_bool(0.5)));
+        }
+        match pick(rng) {
+            0 => {}
+            1 => p.borders = Some(None),
+            _ => {
+                p.borders = Some(Some(BordersPatch {
+                    top: Some(rng.gen_bool(0.5).then(|| rng_side(rng))),
+                    left: rng.gen_bool(0.5).then(|| Some(rng_side(rng))),
+                    ..Default::default()
+                }))
+            }
+        }
         p
+    }
+
+    fn rng_side(rng: &mut StdRng) -> BorderSide {
+        BorderSide {
+            style: [BorderStyle::Thin, BorderStyle::Double][rng.gen_range(0..2)],
+            color: ["#00FF00", "#112233"][rng.gen_range(0..2)].into(),
+        }
     }
 
     fn rng_op(rng: &mut StdRng) -> CellOp {
@@ -1373,6 +1586,26 @@ mod tests {
                 what: [ClearWhat::Contents, ClearWhat::Formats, ClearWhat::All]
                     [rng.gen_range(0..3)],
             },
+            3 if rng.gen_bool(0.4) => {
+                let preset = [
+                    BorderPreset::All,
+                    BorderPreset::Outer,
+                    BorderPreset::Inner,
+                    BorderPreset::Horizontal,
+                    BorderPreset::Vertical,
+                    BorderPreset::Top,
+                    BorderPreset::Bottom,
+                    BorderPreset::Left,
+                    BorderPreset::Right,
+                    BorderPreset::None,
+                ][rng.gen_range(0..10)];
+                CellOp::Borders {
+                    tab,
+                    range: rng_range(rng),
+                    preset,
+                    side: (preset != BorderPreset::None).then(|| rng_side(rng)),
+                }
+            }
             3 => CellOp::Format {
                 tab,
                 range: rng_range(rng),

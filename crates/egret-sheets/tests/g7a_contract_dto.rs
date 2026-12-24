@@ -188,7 +188,7 @@ fn style_patch_absent_keeps_null_resets_value_sets() {
         "strike": true, "v": "bottom", "wrap": "overflow"
     }));
     assert_eq!(set.font, Some(Some("Verdana".into())));
-    assert_eq!(set.size, Some(Some(12)));
+    assert_eq!(set.size, Some(Some(json!(12))));
     assert_eq!(set.color, Some(Some("#ABCDEF".into())));
     assert_eq!(set.strike, Some(Some(true)));
     assert_eq!(set.v, Some(Some(VAlign::Bottom)));
@@ -581,16 +581,10 @@ async fn new_ops_answer_not_implemented_and_write_nothing() {
     let f = fixture().await;
     let (id, etag) = one_sheet_workbook(&f).await;
     let cases = vec![
-        json!({ "op": "borders", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 },
-                "preset": "outer", "side": { "style": "thin", "color": "#000000" } }),
         json!({ "op": "merge", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 }, "mode": "all" }),
         json!({ "op": "unmerge", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 } }),
         json!({ "op": "copy", "src": { "tab": "s1", "range": { "r0": 0, "c0": 0, "r1": 0, "c1": 0 } },
                 "dst": { "r0": 4, "c0": 4, "r1": 4, "c1": 4 }, "mode": "formats" }),
-        json!({ "op": "format", "range": { "r0": 0, "c0": 0, "r1": 0, "c1": 0 },
-                "style": { "size": 0 } }),
-        json!({ "op": "format", "range": { "r0": 0, "c0": 0, "r1": 0, "c1": 0 },
-                "style": { "b": true, "borders": { "top": null } } }),
     ];
     for op in cases {
         let (s, _, b) = ops(
@@ -609,21 +603,22 @@ async fn new_ops_answer_not_implemented_and_write_nothing() {
 }
 
 #[tokio::test]
-async fn each_new_style_field_alone_is_refused_by_name_at_the_route() {
+async fn each_new_style_field_alone_applies_at_the_route() {
+    // T2 implements the fields (T1 refused them by name).
     let f = fixture().await;
-    let (id, etag) = one_sheet_workbook(&f).await;
+    let (id, mut etag) = one_sheet_workbook(&f).await;
     let cases = [
-        ("font", json!({ "font": "Arial" })),
-        ("size", json!({ "size": 12 })),
-        ("color", json!({ "color": "#FF0000" })),
-        ("fill", json!({ "fill": "#FFFF00" })),
-        ("strike", json!({ "strike": true })),
-        ("v", json!({ "v": "middle" })),
-        ("wrap", json!({ "wrap": "wrap" })),
-        ("borders", json!({ "borders": { "top": null } })),
+        json!({ "font": "Arial" }),
+        json!({ "size": 12 }),
+        json!({ "color": "#FF0000" }),
+        json!({ "fill": "#FFFF00" }),
+        json!({ "strike": true }),
+        json!({ "v": "middle" }),
+        json!({ "wrap": "wrap" }),
+        json!({ "borders": { "top": null } }),
     ];
-    for (field, style) in cases {
-        let (s, _, b) = ops(
+    for style in cases {
+        let (s, h, b) = ops(
             &f,
             id,
             "s1",
@@ -631,13 +626,9 @@ async fn each_new_style_field_alone_is_refused_by_name_at_the_route() {
             json!([{ "op": "format", "range": { "r0": 0, "c0": 0, "r1": 0, "c1": 0 }, "style": style }]),
         )
         .await;
-        assert_eq!(s, StatusCode::BAD_REQUEST, "{field}: {b}");
-        not_implemented(&b, 0);
-        let reason = b["details"]["reason"].as_str().unwrap_or_default();
-        assert!(reason.contains(&format!("`{field}`")), "{field}: {b}");
+        assert_eq!(s, StatusCode::OK, "{style}: {b}");
+        etag = etag_of(&h);
     }
-    let (_, etag_after) = get(&f, id).await;
-    assert_eq!(etag_after, etag, "nothing was written");
 }
 
 #[tokio::test]

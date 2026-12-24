@@ -391,8 +391,18 @@ pub(crate) async fn apply_ops(
         let OpsOutcome::Failed(f) = outcome else {
             unreachable!()
         };
-        let OpFailure::Invalid { index, reason } = f;
-        return Err(domain(SheetsHttpError::InvalidOp { index, reason }));
+        return Err(domain(match f {
+            OpFailure::Invalid { index, reason } => SheetsHttpError::InvalidOp { index, reason },
+            OpFailure::Field {
+                index,
+                field,
+                reason,
+            } => SheetsHttpError::InvalidOpField {
+                index,
+                field,
+                reason,
+            },
+        }));
     };
     if filled > max_filled_cells {
         return Err(domain(SheetsHttpError::SheetTooLarge {

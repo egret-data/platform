@@ -29,8 +29,9 @@ export interface StylePatch {
      */
   font?: string | null;
   /**
-     * Font size in pt, 6–72.
-     * @minimum 0
+     * Font size in pt, a whole number from 6 to 72.
+     * @minimum 6
+     * @maximum 72
      * @nullable
      */
   size?: number | null;

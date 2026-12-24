@@ -1,6 +1,7 @@
 //! Sheet tabs (S2 spec §4.4, §5.1, §6): stored content, the IronCalc model, cell ops, the
 //! per-viewer model cache and the function whitelist.
 
+pub mod borders;
 pub mod cache;
 pub mod content;
 pub mod gate;
