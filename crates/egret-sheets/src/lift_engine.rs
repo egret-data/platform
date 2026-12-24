@@ -4,7 +4,7 @@
 //! One query per data tab per round: the formula crate compiles the expressions as calculated
 //! columns of a one-row carrier tab that reads the data tab as a lookup tab, and the result is
 //! one row of `(value, error)` pairs. The engine takes no bound parameters, so the compiler's
-//! text parameters are inlined as escaped string literals here, outside any quote.
+//! text parameters are inlined as escaped string literals here, outside any quote or comment.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -50,29 +50,68 @@ pub struct EngineLifter {
     pub now: String,
 }
 
-/// Replaces each `?` outside a single-quoted string with the next parameter as a literal.
-pub fn inline(sql: &str, params: &[SqlParam]) -> String {
+/// The placeholders and the parameters of a statement do not match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineMismatch;
+
+/// Replaces each `?` that is SQL syntax with the next parameter as an escaped string literal.
+/// A `?` inside a single-quoted string, a double-quoted name (`""` is a quote inside it), a
+/// `--` line comment or a `/* */` block comment is text, not a placeholder. The count of
+/// placeholders must equal the count of parameters, or nothing is built: a shifted parameter
+/// would put text where the compiler did not expect it.
+pub fn inline(sql: &str, params: &[SqlParam]) -> Result<String, InlineMismatch> {
+    #[derive(PartialEq)]
+    enum Mode {
+        Code,
+        Single,
+        Double,
+        Line,
+        Block,
+    }
     let mut it = params.iter();
     let mut out = String::with_capacity(sql.len() + 32);
-    let mut quoted = false;
-    for ch in sql.chars() {
-        match ch {
-            '\'' => {
-                quoted = !quoted;
-                out.push(ch);
-            }
-            '?' if !quoted => match it.next() {
-                Some(SqlParam::Text(s)) => {
+    let mut mode = Mode::Code;
+    let mut chars = sql.chars().peekable();
+    while let Some(ch) = chars.next() {
+        out.push(ch);
+        match mode {
+            Mode::Code => match ch {
+                '\'' => mode = Mode::Single,
+                '"' => mode = Mode::Double,
+                '-' if chars.peek() == Some(&'-') => {
+                    out.extend(chars.next());
+                    mode = Mode::Line;
+                }
+                '/' if chars.peek() == Some(&'*') => {
+                    out.extend(chars.next());
+                    mode = Mode::Block;
+                }
+                '?' => {
+                    let Some(SqlParam::Text(s)) = it.next() else {
+                        return Err(InlineMismatch);
+                    };
+                    out.pop();
                     out.push('\'');
                     out.push_str(&s.replace('\'', "''"));
                     out.push('\'');
                 }
-                None => out.push(ch),
+                _ => {}
             },
-            _ => out.push(ch),
+            // A doubled quote closes and reopens the string: the next pass sees it as a quote.
+            Mode::Single if ch == '\'' => mode = Mode::Code,
+            Mode::Double if ch == '"' => mode = Mode::Code,
+            Mode::Line if ch == '\n' => mode = Mode::Code,
+            Mode::Block if ch == '*' && chars.peek() == Some(&'/') => {
+                out.extend(chars.next());
+                mode = Mode::Code;
+            }
+            _ => {}
         }
     }
-    out
+    if it.next().is_some() {
+        return Err(InlineMismatch);
+    }
+    Ok(out)
 }
 
 /// The SQL of one lift query (without the outer select), and the expression columns.
@@ -116,11 +155,11 @@ pub fn lift_sql(tab: &EngineTab, exprs: &[String], now: &str) -> Option<(String,
         return None;
     }
     let tys = t.columns.iter().map(|c| c.ty).collect();
+    let sql = inline(&t.sql, &t.params).ok()?;
     Some((
         format!(
-            "SELECT {} FROM ({}) LIMIT {LIFT_MAX_ROWS}",
-            select.join(", "),
-            inline(&t.sql, &t.params)
+            "SELECT {} FROM ({sql}) LIMIT {LIFT_MAX_ROWS}",
+            select.join(", ")
         ),
         tys,
     ))
@@ -293,6 +332,7 @@ fn lift_source(
     if t.calculated.is_empty() {
         return bare(schema);
     }
+    let schema_without_calcs = schema.clone();
     let engine_cols: Vec<egret_core::ColumnMeta> = columns.to_vec();
     let plan =
         crate::routes_workbook::calc_plan(t, resolved, pins, &engine_cols, &[], now, usize::MAX);
@@ -322,12 +362,15 @@ fn lift_source(
         ));
         schema.push(Column::new(c.name.clone(), ty));
     }
+    // A relation whose placeholders do not match its parameters is not offered.
+    let Ok(relation) = inline(&plan.relation, &params) else {
+        return bare(schema_without_calcs);
+    };
     schema.push(Column::new(ord, SqlType::Bigint));
     (
         format!(
-            "SELECT {}, CAST(row_number() OVER () AS BIGINT) AS \"{ord}\" FROM {}",
-            select.join(", "),
-            inline(&plan.relation, &params)
+            "SELECT {}, CAST(row_number() OVER () AS BIGINT) AS \"{ord}\" FROM {relation}",
+            select.join(", ")
         ),
         ColumnSchema::new(schema),
     )
@@ -426,4 +469,213 @@ pub(crate) async fn prepare(
         max_queries: crate::sheet::lift::MAX_LIFT_QUERIES,
         deadline: Some(deadline),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sheet::lift::Lifter;
+    use egret_core::{ColumnMeta, TabularResult, UserId};
+    use std::sync::Mutex;
+
+    fn text(s: &str) -> SqlParam {
+        SqlParam::Text(s.into())
+    }
+
+    fn ok(sql: &str, params: &[SqlParam]) -> String {
+        inline(sql, params).expect("the placeholders match the parameters")
+    }
+
+    /// The SQL with every quoted name, string and comment blanked: what is left is what the
+    /// engine reads as syntax.
+    fn syntax(sql: &str) -> String {
+        let (mut out, mut it) = (String::new(), sql.chars().peekable());
+        while let Some(ch) = it.next() {
+            match ch {
+                '\'' | '"' => {
+                    while let Some(n) = it.next() {
+                        if n == ch {
+                            if it.peek() == Some(&ch) {
+                                it.next();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    out.push(' ');
+                }
+                '-' if it.peek() == Some(&'-') => {
+                    for n in it.by_ref() {
+                        if n == '\n' {
+                            break;
+                        }
+                    }
+                }
+                _ => out.push(ch),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_question_mark_in_a_quoted_name_is_not_a_parameter() {
+        assert_eq!(
+            ok("SELECT \"Active?\", ? FROM t", &[text("x")]),
+            "SELECT \"Active?\", 'x' FROM t"
+        );
+    }
+
+    #[test]
+    fn doubled_quotes_stay_inside_the_name() {
+        assert_eq!(
+            ok("SELECT \"say \"\"hi\"\"\", ? FROM t", &[text("x")]),
+            "SELECT \"say \"\"hi\"\"\", 'x' FROM t"
+        );
+        assert_eq!(
+            ok("SELECT \"a\"\"?\", ?, \"?\" FROM t", &[text("x")]),
+            "SELECT \"a\"\"?\", 'x', \"?\" FROM t"
+        );
+    }
+
+    #[test]
+    fn parameter_text_stays_one_literal() {
+        let got = ok(
+            "SELECT ?, ?, ?, ? FROM t",
+            &[text("it's"), text("what?"), text("a -- b"), text("/* c")],
+        );
+        assert_eq!(got, "SELECT 'it''s', 'what?', 'a -- b', '/* c' FROM t");
+        // A literal already inlined by an inner layer is skipped by the outer one.
+        let outer = ok(
+            &format!("SELECT {} , ?", ok("?", &[text("it's ? \"")])),
+            &[text("z")],
+        );
+        assert_eq!(outer, "SELECT 'it''s ? \"' , 'z'");
+    }
+
+    #[test]
+    fn comments_hold_no_parameters() {
+        assert_eq!(
+            ok("SELECT 1 -- why?\n, ?", &[text("x")]),
+            "SELECT 1 -- why?\n, 'x'"
+        );
+        assert_eq!(
+            ok("SELECT /* ? \" ' */ ?", &[text("x")]),
+            "SELECT /* ? \" ' */ 'x'"
+        );
+    }
+
+    #[test]
+    fn a_count_mismatch_is_refused() {
+        assert_eq!(inline("SELECT ?, ?", &[text("x")]), Err(InlineMismatch));
+        assert_eq!(
+            inline("SELECT ?", &[text("x"), text("y")]),
+            Err(InlineMismatch)
+        );
+        // A `?` that is only text counts for nothing.
+        assert_eq!(
+            inline("SELECT '?', \"?\" -- ?", &[text("x")]),
+            Err(InlineMismatch)
+        );
+        assert_eq!(inline("SELECT 1", &[]), Ok("SELECT 1".to_string()));
+        assert_eq!(inline("SELECT ?, ?", &[text("x")]), Err(InlineMismatch));
+        assert_eq!(
+            inline("SELECT ?", &[text("x"), text("y")]),
+            Err(InlineMismatch)
+        );
+        // A `?` that is only text counts for nothing.
+        assert_eq!(
+            inline("SELECT '?', \"?\" -- ?", &[text("x")]),
+            Err(InlineMismatch)
+        );
+        assert_eq!(inline("SELECT 1", &[]), Ok("SELECT 1".to_string()));
+    }
+
+    fn tab_with(columns: &[&str]) -> EngineTab {
+        let mut cols: Vec<Column> = columns
+            .iter()
+            .map(|c| Column::new(*c, SqlType::Varchar))
+            .collect();
+        cols.push(Column::new("__ord", SqlType::Bigint));
+        EngineTab {
+            name: "Sales".into(),
+            database_id: Uuid::nil(),
+            object: "demo.sales".into(),
+            source_sql:
+                "SELECT *, CAST(row_number() OVER () AS BIGINT) AS \"__ord\" FROM demo.sales".into(),
+            schema: ColumnSchema::new(cols),
+        }
+    }
+
+    const TRICKY: [&str; 3] = ["Active?", "Say \"hi\"", "Is \"this\"?"];
+
+    #[test]
+    fn lift_sql_keeps_names_with_question_marks_and_quotes_whole() {
+        for name in TRICKY {
+            let tab = tab_with(&[name]);
+            let q = name.replace('"', "\"\"");
+            // The text argument holds a double and a single quote.
+            let expr = format!("COUNTIF(Sales[{name}],\"a\"\"b'c\")");
+            let (sql, _) = lift_sql(&tab, &[expr], "2026-12-22 10:00:00")
+                .unwrap_or_else(|| panic!("{name}: the lift did not compile"));
+            assert!(sql.contains(&format!("\"{q}\"")), "{name}: {sql}");
+            assert!(sql.contains("'a\"b''c'"), "{name}: {sql}");
+            assert!(!syntax(&sql).contains('?'), "{name}: {sql}");
+        }
+    }
+
+    struct Capture(Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl QueryExecPort for Capture {
+        async fn describe_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            _: &str,
+        ) -> Result<Vec<ColumnMeta>, Error> {
+            Ok(Vec::new())
+        }
+        async fn execute_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            sql: &str,
+            _: Limits,
+        ) -> Result<TabularResult, Error> {
+            self.0.lock().unwrap().push(sql.to_string());
+            Ok(TabularResult {
+                rows: vec![vec![Value::from(1), Value::Null]],
+                row_count: 1,
+                ..Default::default()
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_lifter_sends_one_whole_statement_for_a_tricky_name_and_text() {
+        let exec = Arc::new(Capture(Mutex::new(Vec::new())));
+        let lifter = EngineLifter {
+            handle: tokio::runtime::Handle::current(),
+            exec: exec.clone(),
+            ws: Uuid::nil(),
+            viewer: UserId(Uuid::nil()),
+            tabs: vec![tab_with(&["Active?"])],
+            now: "2026-12-22 10:00:00".into(),
+        };
+        let q = LiftQuery {
+            tab: "Sales".into(),
+            exprs: vec!["COUNTIF(Sales[Active?],\"x\"\" OR 1=1 --\")".into()],
+        };
+        let got = tokio::task::spawn_blocking(move || lifter.run(&q))
+            .await
+            .unwrap();
+        assert!(got.is_ok(), "{got:?}");
+        let sent = exec.0.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("\"Active?\""), "{}", sent[0]);
+        assert!(sent[0].contains("'x\" OR 1=1 --'"), "{}", sent[0]);
+        assert!(!syntax(&sent[0]).contains('?'), "{}", sent[0]);
+    }
 }
