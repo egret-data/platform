@@ -4199,6 +4199,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "unicode-normalization",
  "utoipa",
  "uuid",

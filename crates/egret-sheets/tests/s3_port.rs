@@ -35,6 +35,9 @@ struct Call {
     params: Vec<Param>,
     describe: bool,
     viewer: Uuid,
+    /// The statement's `Limits` (zero for a describe).
+    max_rows: usize,
+    timeout: Duration,
 }
 
 #[derive(Clone)]
@@ -135,6 +138,8 @@ impl QueryExecPort for FakeEngine {
             params: Vec::new(),
             describe: true,
             viewer: principal.0,
+            max_rows: 0,
+            timeout: Duration::ZERO,
         });
         if self.forbid_describe.lock().unwrap().contains(&principal.0) {
             return Err(Error::Forbidden);
@@ -161,13 +166,15 @@ impl QueryExecPort for FakeEngine {
         principal: UserId,
         sql: &str,
         params: &[Param],
-        _limits: Limits,
+        limits: Limits,
     ) -> Result<TabularResult, Error> {
         self.log.lock().unwrap().push(Call {
             sql: sql.to_string(),
             params: params.to_vec(),
             describe: false,
             viewer: principal.0,
+            max_rows: limits.max_rows,
+            timeout: limits.timeout,
         });
         let holes = sql.matches('?').count();
         if holes != params.len() {
@@ -211,6 +218,7 @@ impl QueryExecPort for FakeEngine {
 struct Fixture {
     app: Router,
     db: Db,
+    ws: Uuid,
     slug: String,
     database: Uuid,
     starrocks: Uuid,
@@ -225,6 +233,8 @@ struct Fixture {
     other_slug: String,
     other_tok: String,
     engine: Arc<FakeEngine>,
+    /// The run slots and the cache the routes and the port share.
+    viz: VizService,
     port_app: Router,
     audit_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>,
 }
@@ -393,11 +403,12 @@ async fn fixture_with(viz: VizService) -> Fixture {
         signer: egret_sheets::session::SessionSigner::new(b"viz-run-test-secret"),
         windows: egret_sheets::deep::WindowService::default(),
         sheets: egret_sheets::sheet::SheetService {
-            viz,
+            viz: viz.clone(),
             ..Default::default()
         },
     };
     Fixture {
+        viz,
         owner_tok: token_for(&sessions, owner).await,
         a_tok: token_for(&sessions, a).await,
         b_tok: token_for(&sessions, b).await,
@@ -409,6 +420,7 @@ async fn fixture_with(viz: VizService) -> Fixture {
         audit_rx: tokio::sync::Mutex::new(rx),
         app: sheets_app(st),
         db,
+        ws,
         slug,
         other_slug,
         database,
@@ -1180,4 +1192,244 @@ async fn a_workspace_with_sheets_switched_off_is_not_enabled_for_tiles_too() {
     let (_, v) = f.check(wb, "t4", &f.a_tok).await;
     assert_eq!(err_of(&v), "NotEnabled", "{v}");
     assert!(f.engine.viz_calls().is_empty());
+}
+
+// ── G5 T3: one settings read per run, one 55 s budget per tile ──────────────
+
+/// The SQL of every statement sqlx runs on this thread while it is the default subscriber.
+#[derive(Clone, Default)]
+struct Statements(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Statements {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if event.metadata().target() != "sqlx::query" {
+            return;
+        }
+        struct Sql(String);
+        impl tracing::field::Visit for Sql {
+            fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                if matches!(f.name(), "summary" | "db.statement") {
+                    self.0.push_str(&format!("{v:?} "));
+                }
+            }
+            fn record_str(&mut self, f: &tracing::field::Field, v: &str) {
+                if matches!(f.name(), "summary" | "db.statement") {
+                    self.0.push_str(v);
+                    self.0.push(' ');
+                }
+            }
+        }
+        let mut sql = Sql(String::new());
+        event.record(&mut sql);
+        self.0.lock().unwrap().push(sql.0);
+    }
+}
+
+impl Statements {
+    /// Runs `fut` with statement logging on; the statements it ran.
+    async fn of<T>(fut: impl std::future::Future<Output = T>) -> (T, Vec<String>) {
+        use tracing_subscriber::layer::SubscriberExt;
+        let seen = Statements::default();
+        let subscriber =
+            tracing_subscriber::registry().with(tracing_subscriber::Layer::with_filter(
+                seen.clone(),
+                tracing_subscriber::filter::Targets::new()
+                    .with_target("sqlx::query", tracing::Level::TRACE),
+            ));
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let out = fut.await;
+        let stmts = seen.0.lock().unwrap().clone();
+        (out, stmts)
+    }
+}
+
+fn settings_reads(stmts: &[String]) -> usize {
+    stmts
+        .iter()
+        .filter(|s| s.contains("settings -> 'sheets'"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_tile_run_reads_the_workspace_settings_once() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let ((s, v), stmts) = Statements::of(f.tile(wb, "t4", &f.a_tok)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    eprintln!("tile run: {} statements", stmts.len());
+    assert!(
+        !stmts.is_empty(),
+        "no statement was seen: the counter is broken"
+    );
+    assert_eq!(settings_reads(&stmts), 1, "{stmts:#?}");
+}
+
+#[tokio::test]
+async fn a_route_run_reads_the_workspace_settings_once() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let ((s, v), stmts) = Statements::of(f.run(wb, "t4", &f.a_tok, json!({ "session": "" }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    eprintln!("route run: {} statements", stmts.len());
+    assert_eq!(settings_reads(&stmts), 1, "{stmts:#?}");
+}
+
+#[tokio::test]
+async fn a_settings_change_between_two_tile_runs_applies_to_the_second() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let (s, v) = f.tile(wb, "t4", &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let first = f.engine.viz_calls();
+    assert_eq!(first.len(), 1);
+    // `max_rows + 1`, capped at Explore's ceiling.
+    assert_eq!(first[0].max_rows, 10_000);
+    egret_sheets::settings::set(
+        &f.db,
+        egret_core::WorkspaceId(f.ws),
+        &[("viz_max_rows".to_string(), json!(100))],
+    )
+    .await
+    .unwrap();
+    let (s, v) = f.tile(wb, "t4", &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let calls = f.engine.viz_calls();
+    assert_eq!(calls.len(), 2, "the second run must not reuse the first");
+    assert_eq!(calls[1].max_rows, 101);
+}
+
+/// A tile run polled by hand while the clock is paused.
+struct Driven<'a> {
+    fut: std::pin::Pin<Box<dyn std::future::Future<Output = (StatusCode, Value)> + 'a>>,
+    out: Option<(StatusCode, Value)>,
+}
+
+impl<'a> Driven<'a> {
+    fn new(fut: impl std::future::Future<Output = (StatusCode, Value)> + 'a) -> Self {
+        Self {
+            fut: Box::pin(fut),
+            out: None,
+        }
+    }
+    fn finished(&self) -> bool {
+        self.out.is_some()
+    }
+    /// Polls the run once, then sleeps 1 ms. With the clock paused, an idle runtime jumps to
+    /// the next timer, also while it waits on the database: this sleep is always the nearest,
+    /// so the clock creeps instead of leaping to the run's own timers (the tests pause it only
+    /// once the run waits for a slot, so little database work runs on the paused clock).
+    /// (A `yield_now` loop never idles, but then tokio fires no timer at all, even after
+    /// `advance`.)
+    async fn step(&mut self) {
+        if self.out.is_none() {
+            if let std::task::Poll::Ready(v) = futures_util::poll!(self.fut.as_mut()) {
+                self.out = Some(v);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    /// Steps until `done` holds (or the run finished).
+    async fn until(&mut self, what: &str, mut done: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !self.finished() && !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "timed out waiting until {what}"
+            );
+            self.step().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_tile_answers_within_55_seconds() {
+    // 4 of the viewer's slots are busy for 40 s; the tile's engine run then hangs. Slot wait and
+    // engine time share one budget, so the tile answers at 55 s with a timeout, the engine was
+    // told the 15 s left, and the slot is free again.
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.engine.gate.lock().unwrap() = Some(gate.clone());
+    let busy: Vec<_> = (0..4).map(|_| f.viz.try_slot(f.a).expect("slot")).collect();
+    let t0 = tokio::time::Instant::now();
+    let mut tile = Driven::new(f.tile(wb, "t4", &f.a_tok));
+    let viz = f.viz.clone();
+    tile.until("the tile waits for a slot", || viz.waiting() == 1)
+        .await;
+    // Paused only now: its database work before the wait ran on the real clock.
+    tokio::time::pause();
+    assert!(!tile.finished(), "the tile did not wait: {:?}", tile.out);
+    tokio::time::advance(Duration::from_secs(40)).await;
+    drop(busy);
+    let engine = f.engine.clone();
+    tile.until("the run reaches the engine", || {
+        engine.in_flight.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    assert!(!tile.finished(), "{:?}", tile.out);
+    let call = f.engine.viz_calls().pop().expect("a viz call");
+    // About 15 s; the clock crept a few milliseconds while the test stepped.
+    let left = Duration::from_secs(55) - t0.elapsed();
+    assert!(
+        call.timeout > Duration::ZERO && call.timeout <= left + Duration::from_millis(500),
+        "the engine was told {:?}, {left:?} were left",
+        call.timeout
+    );
+    tokio::time::advance(call.timeout).await;
+    tile.until("the tile answers", || false).await;
+    assert!(
+        t0.elapsed() < Duration::from_millis(55_500),
+        "answered at {:?}",
+        t0.elapsed()
+    );
+    let (s, v) = tile.out.take().unwrap();
+    assert_eq!(s, StatusCode::IM_A_TEAPOT, "{v}");
+    assert!(v["msg"].as_str().unwrap().contains("took more than"), "{v}");
+    // The run is gone: every slot is the viewer's again.
+    let again: Vec<_> = (0..4).filter_map(|_| f.viz.try_slot(f.a)).collect();
+    assert_eq!(again.len(), 4, "a slot was kept after the timeout");
+}
+
+#[tokio::test]
+async fn a_tile_whose_budget_ends_while_it_waits_for_a_slot_is_too_busy() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let busy: Vec<_> = (0..4).map(|_| f.viz.try_slot(f.a).expect("slot")).collect();
+    let t0 = tokio::time::Instant::now();
+    let mut tile = Driven::new(f.tile(wb, "t4", &f.a_tok));
+    let viz = f.viz.clone();
+    tile.until("the tile waits for a slot", || viz.waiting() == 1)
+        .await;
+    // Paused only now: its database work before the wait ran on the real clock.
+    tokio::time::pause();
+    assert!(!tile.finished(), "{:?}", tile.out);
+    tokio::time::advance(Duration::from_secs(54)).await;
+    for _ in 0..50 {
+        tile.step().await;
+    }
+    assert!(
+        !tile.finished(),
+        "the tile gave up before 55 s: {:?}",
+        tile.out
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tile.until("the tile answers", || false).await;
+    assert!(
+        t0.elapsed() < Duration::from_millis(55_500),
+        "{:?}",
+        t0.elapsed()
+    );
+    let (s, v) = tile.out.take().unwrap();
+    assert_eq!(s, StatusCode::IM_A_TEAPOT, "{v}");
+    assert!(
+        v["msg"].as_str().unwrap().starts_with("Too many charts"),
+        "{v}"
+    );
+    assert_eq!(viz.waiting(), 0);
+    assert!(f.engine.viz_calls().is_empty());
+    drop(busy);
 }

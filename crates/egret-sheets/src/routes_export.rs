@@ -156,7 +156,7 @@ pub(crate) async fn start_export(
                         session,
                         draft: None,
                     },
-                    limits.max_calc_columns,
+                    &limits,
                 )
                 .await?;
                 let (cols, rows) = flatten_viz(&run.columns, run.rows);
