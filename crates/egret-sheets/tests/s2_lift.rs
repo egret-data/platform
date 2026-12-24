@@ -414,6 +414,93 @@ fn the_engine_failure_fails_the_build() {
     assert!(r.is_err());
 }
 
+/// Answers `Sales` with 42 and refuses `Bad` as unreadable, as the engine lifter does for a
+/// source whose SQL it cannot pass on safely.
+struct HalfBad(Mutex<Vec<String>>);
+
+impl Lifter for HalfBad {
+    fn run(&self, q: &LiftQuery) -> Result<Vec<LiftValue>, LiftFail> {
+        self.0.lock().unwrap().push(q.tab.clone());
+        if q.tab == "Bad" {
+            return Err(LiftFail::Unreadable(
+                "Formulas cannot read bad.src (data tab Bad)".into(),
+            ));
+        }
+        Ok(q.exprs.iter().map(|_| LiftValue::Num(42.0)).collect())
+    }
+}
+
+fn half_bad_cells() -> [(u32, u32, &'static str); 5] {
+    [
+        (0, 0, "=SUM(Sales[a])"),
+        (1, 0, "=SUM(Bad[x])"),
+        (2, 0, "=A2+1"),
+        (3, 0, "=A1*2"),
+        (4, 0, "=1+1"),
+    ]
+}
+
+#[test]
+fn an_unreadable_source_errors_only_the_cells_that_read_it() {
+    let lifter = Arc::new(HalfBad(Mutex::new(Vec::new())));
+    let e = LiftEnv::new(
+        vec![
+            LiftTab {
+                name: "Sales".into(),
+                access: open("db", &[]),
+            },
+            LiftTab {
+                name: "Bad".into(),
+                access: open("db", &[]),
+            },
+        ],
+        lifter.clone(),
+    );
+    let m = SheetModel::build_with(
+        vec![("t1".into(), "S".into(), grid(&half_bad_cells()))],
+        Some(e),
+    )
+    .expect("one unreadable source does not fail the sheet");
+    let sentence = Some("Formulas cannot read bad.src (data tab Bad)");
+    assert_eq!(at(&m, 0, 0), num("42"));
+    assert_eq!(at(&m, 1, 0), err("#VALUE!", sentence));
+    assert!(matches!(at(&m, 2, 0), Cell::E { .. }), "{:?}", at(&m, 2, 0));
+    assert_eq!(at(&m, 3, 0), num("84"));
+    assert_eq!(at(&m, 4, 0), num("2"));
+}
+
+#[test]
+fn an_unavailable_tab_errors_only_its_cells_and_is_never_queried() {
+    let lifter = Arc::new(HalfBad(Mutex::new(Vec::new())));
+    let e = LiftEnv::new(
+        vec![
+            LiftTab {
+                name: "Sales".into(),
+                access: open("db", &[]),
+            },
+            LiftTab {
+                name: "Bad".into(),
+                access: TabAccess::Unavailable {
+                    sentence: "Formulas cannot read data tab Bad on StarRocks".into(),
+                },
+            },
+        ],
+        lifter.clone(),
+    );
+    let m = SheetModel::build_with(
+        vec![("t1".into(), "S".into(), grid(&half_bad_cells()))],
+        Some(e),
+    )
+    .unwrap();
+    let sentence = Some("Formulas cannot read data tab Bad on StarRocks");
+    assert_eq!(at(&m, 0, 0), num("42"));
+    assert_eq!(at(&m, 1, 0), err("#VALUE!", sentence));
+    assert!(matches!(at(&m, 2, 0), Cell::E { .. }), "{:?}", at(&m, 2, 0));
+    assert_eq!(at(&m, 3, 0), num("84"));
+    assert_eq!(at(&m, 4, 0), num("2"));
+    assert_eq!(*lifter.0.lock().unwrap(), vec!["Sales".to_string()]);
+}
+
 // ---------------------------------------------------------------- per-build budget
 
 fn many_tabs(f: Arc<Fake>, n: usize) -> LiftEnv {

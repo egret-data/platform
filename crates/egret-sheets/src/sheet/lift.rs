@@ -94,6 +94,9 @@ pub struct LiftQuery {
 pub enum LiftFail {
     /// The viewer may not read the source (`You do not have access to <object>`).
     Forbidden(String),
+    /// The tab's source cannot be read by a formula (its SQL cannot be passed on safely, or
+    /// the query cannot be built); only the cells that read the tab show `sentence`.
+    Unreadable(String),
     /// Anything else; the request fails.
     Failed(String),
 }
@@ -124,6 +127,11 @@ pub enum TabAccess {
     },
     Forbidden {
         object: String,
+    },
+    /// Formulas cannot read the tab at all (for example its engine is not one the lift
+    /// supports); its cells show `sentence` and no query is sent.
+    Unavailable {
+        sentence: String,
     },
 }
 
@@ -651,9 +659,15 @@ impl Drafter<'_> {
             return self.error(ErrorCode::Value, BARE_REF_SENTENCE.to_string());
         };
         for &t in &tabs {
-            if let TabAccess::Forbidden { object } = &self.env.tabs[t].access {
-                let s = format!("You do not have access to {object}");
-                return self.error(ErrorCode::Ref, s);
+            match &self.env.tabs[t].access {
+                TabAccess::Forbidden { object } => {
+                    let s = format!("You do not have access to {object}");
+                    return self.error(ErrorCode::Ref, s);
+                }
+                TabAccess::Unavailable { sentence } => {
+                    return self.error(ErrorCode::Value, sentence.clone());
+                }
+                TabAccess::Open { .. } => {}
             }
         }
         if tabs.len() > 1 {
@@ -1184,6 +1198,18 @@ impl SheetModel {
                                 self.lift.memo.insert(
                                     (t, e.clone()),
                                     LiftValue::err(ErrorCode::Ref, Reason::UnknownTab, &object),
+                                );
+                            }
+                        }
+                        Err(LiftFail::Unreadable(sentence)) => {
+                            for e in chunk {
+                                self.lift.memo.insert(
+                                    (t, e.clone()),
+                                    LiftValue::err(
+                                        ErrorCode::Value,
+                                        Reason::Unsupported,
+                                        &sentence,
+                                    ),
                                 );
                             }
                         }
