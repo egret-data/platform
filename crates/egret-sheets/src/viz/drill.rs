@@ -228,6 +228,7 @@ pub fn drill_tab(
         sort: source.sort.clone(),
         filters,
         viz: None,
+        objects: Vec::new(),
     })
 }
 

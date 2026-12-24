@@ -208,6 +208,9 @@ pub enum SheetsHttpError {
         object: String,
         reason: String,
     },
+    /// 409 `doc_schema`: an object op reached a server that keeps documents at schema 1
+    /// (`sheets.doc_schema = 1`, G2).
+    DocSchema,
     /// 413 `sheet_too_large`: the workbook would hold more filled cells than `limit`.
     SheetTooLarge { limit: u64, would: u64 },
     /// 413 `sheet_too_large`: one request touches more cells than `limit`.
@@ -732,6 +735,15 @@ impl IntoResponse for SheetsHttpError {
                     details: Some(
                         serde_json::json!({ "index": index, "object": object, "reason": reason }),
                     ),
+                }),
+            )
+                .into_response(),
+            Self::DocSchema => (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: "Objects are not enabled on this server yet".into(),
+                    code: Some("doc_schema".into()),
+                    details: None,
                 }),
             )
                 .into_response(),
@@ -3001,6 +3013,7 @@ async fn open_data(
         warnings,
         refresh_mode: at.mode,
         point_at,
+        objects: Vec::new(),
     })
 }
 

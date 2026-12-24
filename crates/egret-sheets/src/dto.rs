@@ -316,6 +316,184 @@ pub struct SheetTab {
     /// not `null`, when unset, so S1/S2 documents re-serialise byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viz: Option<SheetViz>,
+    /// Tables, pivots and charts anchored on this sheet (G2, document schema 2); absent, not
+    /// `[]`, when there are none, so schema-1 documents re-serialise byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<SheetObject>,
+}
+
+// ── G2: sheet objects (grid-first spec §5.2; plan 2026-12-24-r5-sheets-g2) ───
+
+/// Zero-based cell a sheet object is anchored at (its top-left corner).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Anchor {
+    #[schema(minimum = 0)]
+    pub r: u32,
+    #[schema(minimum = 0)]
+    pub c: u32,
+}
+
+/// Data rows and columns a connected table shows (excluding its caption and header lines).
+/// Validated by the server, not the wire type: rows 1–500, columns 1–500.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TableSize {
+    #[schema(minimum = 1, maximum = 500)]
+    pub rows: u32,
+    #[schema(minimum = 1, maximum = 500)]
+    pub cols: u32,
+}
+
+/// Pixel size of a floating chart. Validated by the server: width 120–4000, height 80–4000.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ChartPx {
+    #[schema(minimum = 120, maximum = 4000)]
+    pub w: u32,
+    #[schema(minimum = 80, maximum = 4000)]
+    pub h: u32,
+}
+
+/// Cells a pivot's output covers. Written by G4 only; absent until then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PivotExtent {
+    pub rows: u32,
+    pub cols: u32,
+}
+
+/// An object on a sheet. Object ids and tab keys share one namespace per document
+/// (`[a-z0-9]{1,16}`); a migrated tab's key becomes its object id. Table and pivot objects
+/// occupy a footprint of cells that no input may overlap; a chart floats.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SheetObject {
+    /// A connected table: rows from `source`, read-only in the grid.
+    Table {
+        id: String,
+        /// Unique among sheet names and table names (case-folded); `Name[Col]` in formulas.
+        name: String,
+        anchor: Anchor,
+        size: TableSize,
+        /// The table fills the whole sheet; nothing else except charts may be on that sheet.
+        #[serde(default)]
+        fill_sheet: bool,
+        source: TabSource,
+        #[serde(default)]
+        columns: Vec<TabColumn>,
+        #[serde(default)]
+        order: Vec<String>,
+        #[serde(default)]
+        sort: Vec<SortSpec>,
+        #[serde(default)]
+        filters: Vec<FilterSpec>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        calculated: Vec<CalcColumn>,
+        #[serde(default)]
+        frozen: FrozenConfig,
+    },
+    /// A pivot over a table (or another pivot), its output shown from the anchor.
+    Pivot {
+        id: String,
+        name: String,
+        anchor: Anchor,
+        viz: SheetViz,
+        /// Output extent; written by G4 only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extent: Option<PivotExtent>,
+    },
+    /// A floating chart; never blocks cells.
+    Chart {
+        id: String,
+        name: String,
+        anchor: Anchor,
+        px: ChartPx,
+        viz: SheetViz,
+    },
+}
+
+/// The `type` tags of [`SheetObject`].
+pub const OBJECT_TYPES: &[&str] = &["table", "pivot", "chart"];
+
+/// Check the shape of an object literal the way a client sent it and name the failing field.
+/// serde loses the path inside an internally tagged enum, so the tag and the small structs
+/// (`anchor`, `size`, `px`, `extent`) are checked here with their paths, under `base`
+/// (`ops[2].object`, `tabs[0].objects[1]`). It leaves the rest (`source`, `viz`, …) to the
+/// caller's `serde_path_to_error`, which reports `base` for those.
+pub fn check_object_json(value: &serde_json::Value, base: &str) -> Result<(), ValidationError> {
+    let Some(tag) = value.get("type").and_then(serde_json::Value::as_str) else {
+        return Err(ValidationError::new(format!("{base}.type"), "missing type"));
+    };
+    if !OBJECT_TYPES.contains(&tag) {
+        return Err(ValidationError::new(
+            format!("{base}.type"),
+            format!("unknown object type `{tag}`"),
+        ));
+    }
+    fn part<T: serde::de::DeserializeOwned>(
+        value: &serde_json::Value,
+        base: &str,
+        key: &str,
+        required: bool,
+    ) -> Result<(), ValidationError> {
+        match value.get(key) {
+            None | Some(serde_json::Value::Null) if !required => Ok(()),
+            None => Err(ValidationError::new(
+                format!("{base}.{key}"),
+                format!("missing field `{key}`"),
+            )),
+            Some(v) => serde_path_to_error::deserialize::<_, T>(v.clone())
+                .map(|_| ())
+                .map_err(|e| {
+                    let path = e.path().to_string();
+                    let field = if path == "." {
+                        format!("{base}.{key}")
+                    } else {
+                        format!("{base}.{key}.{path}")
+                    };
+                    ValidationError::new(field, e.inner().to_string())
+                }),
+        }
+    }
+    part::<Anchor>(value, base, "anchor", true)?;
+    match tag {
+        "table" => part::<TableSize>(value, base, "size", true)?,
+        "pivot" => part::<PivotExtent>(value, base, "extent", false)?,
+        _ => part::<ChartPx>(value, base, "px", true)?,
+    }
+    Ok(())
+}
+
+/// One object of a sheet as `open` returns it: no definition, only what the grid needs to
+/// draw it. Table headers carry the viewer's columns (masks applied); windows load lazily.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ObjectHeader {
+    pub id: String,
+    /// `table`, `pivot` or `chart`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub anchor: Anchor,
+    /// Cells the object occupies; `null` for a chart.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub footprint: Option<CellRange>,
+    /// A table's columns for this viewer; `[]` for other objects or when describing failed.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub columns: Vec<ColumnMeta>,
+    /// When the table's data was read; `null` for other objects.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub data_as_of: Option<DateTime<Utc>>,
+    /// Whether the table's Iceberg tables are pinned to the session's snapshot ids.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub pinned: bool,
+}
+
+/// The full object list of one sheet whose objects an op request changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct TabObjects {
+    pub tab: String,
+    pub objects: Vec<SheetObject>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -596,6 +774,9 @@ pub struct OpenTabResponse {
     #[serde(default)]
     #[schema(required = true)]
     pub point_at: Option<DateTime<Utc>>,
+    /// The objects of a sheet tab (G2); absent when there are none or on other tabs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<ObjectHeader>,
 }
 
 // ── Window (S0 §4.1 contract) ───────────────────────────────────────────────
@@ -1316,7 +1497,7 @@ pub struct StylePatch {
 
 /// One edit of a sheet tab (spec §6.3). Every op may name another `tab`; the default is the
 /// path's tab.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 // `Format` carries a lenient `StylePatch` (size read as a JSON value, G7a QA #1); ops are
 // short-lived request items, so boxing it would only churn every constructor.
@@ -1469,6 +1650,49 @@ pub enum CellOp {
         tab: Option<String>,
         range: CellRange,
     },
+    /// Add a table, pivot or chart (G2). The inverse is `object_delete`. 409 `object_overlap`
+    /// when its footprint meets another footprint or a filled cell, `doc_schema` while the
+    /// server keeps documents at schema 1.
+    ObjectInsert {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        object: SheetObject,
+    },
+    /// Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it
+    /// is now. The inverse is `object_move` back.
+    ObjectMove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        id: String,
+        anchor: Anchor,
+        #[serde(default)]
+        to_tab: Option<String>,
+    },
+    /// Resize a table (`size`) or a chart (`px`); the other is ignored. The inverse is
+    /// `object_resize` to the previous size.
+    ObjectResize {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        id: String,
+        #[serde(default)]
+        size: Option<TableSize>,
+        #[serde(default)]
+        px: Option<ChartPx>,
+    },
+    /// Replace an object's definition (table settings, viz); same id, type and anchor. The
+    /// inverse is `object_update` with the previous definition.
+    ObjectUpdate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        object: SheetObject,
+    },
+    /// Remove an object. Its cells were never stored, so nothing else changes. The inverse is
+    /// `object_insert` with the full object.
+    ObjectDelete {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        id: String,
+    },
 }
 
 /// The `op` tags of [`CellOp`], in spec §6.3 order.
@@ -1490,10 +1714,16 @@ pub const CELL_OP_TAGS: &[&str] = &[
     "borders",
     "merge",
     "unmerge",
+    "object_insert",
+    "object_move",
+    "object_resize",
+    "object_update",
+    "object_delete",
+    // Reserved for G6, not accepted yet: "extract", "explode".
 ];
 
 /// `POST …/tabs/{tab}/cells` (≤ 500 ops).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct ApplyOpsRequest {
     #[serde(default)]
     pub session: Option<String>,
@@ -1509,7 +1739,13 @@ impl ApplyOpsRequest {
             for (i, op) in ops.iter().enumerate() {
                 let field = format!("ops[{i}].op");
                 match op.get("op").and_then(serde_json::Value::as_str) {
-                    Some(tag) if CELL_OP_TAGS.contains(&tag) => {}
+                    Some(tag) if CELL_OP_TAGS.contains(&tag) => {
+                        if matches!(tag, "object_insert" | "object_update") {
+                            if let Some(object) = op.get("object") {
+                                check_object_json(object, &format!("ops[{i}].object"))?;
+                            }
+                        }
+                    }
                     Some(tag) => {
                         return Err(ValidationError::new(field, format!("unknown op `{tag}`")))
                     }
@@ -1560,7 +1796,7 @@ impl ApplyOpsRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct ApplyOpsResponse {
     /// New workbook rev (the next `If-Match`).
     pub rev: i64,
@@ -1581,6 +1817,9 @@ pub struct ApplyOpsResponse {
     /// The full merge list of every tab whose merges changed; absent when none did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merges: Vec<TabMerges>,
+    /// The full object list of every sheet whose objects changed (G2); absent when none did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<TabObjects>,
 }
 
 /// `POST …/tabs/{tab}/cells/read`.

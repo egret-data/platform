@@ -711,6 +711,10 @@ pub struct SheetsConfig {
     /// Live workbook streams this replica serves at once (S5 spec §9.6,
     /// `EGRET_SHEETS__MAX_STREAMS`, default 1000, 0–20,000). `0` turns streams off; clients poll.
     pub max_streams: u32,
+    /// Document schema the server reads and writes (`EGRET_SHEETS__DOC_SCHEMA`, 1 or 2,
+    /// default 1). With 1 documents stay schema 1 and object ops answer 409 `doc_schema`; with
+    /// 2 a schema-1 document is upgraded on read and save (G2). Flipped to 2 by the G3 UI.
+    pub doc_schema: u32,
 }
 
 impl SheetsConfig {
@@ -722,6 +726,8 @@ impl SheetsConfig {
     pub const DEFAULT_MAX_STREAMS: u32 = 1000;
     /// Largest `max_streams`.
     pub const MAX_STREAMS_LIMIT: u32 = 20_000;
+    /// Default `doc_schema`.
+    pub const DEFAULT_DOC_SCHEMA: u32 = 1;
 
     fn validate(&self) -> Result<(), String> {
         if !(16..=65_536).contains(&self.model_cache_mb) {
@@ -740,6 +746,12 @@ impl SheetsConfig {
             return Err(format!(
                 "sheets.max_streams must be between 0 and 20000 (got {})",
                 self.max_streams
+            ));
+        }
+        if !(1..=2).contains(&self.doc_schema) {
+            return Err(format!(
+                "sheets.doc_schema must be 1 or 2 (got {})",
+                self.doc_schema
             ));
         }
         Ok(())
@@ -762,6 +774,7 @@ impl Default for SheetsConfig {
             model_cache_mb: Self::DEFAULT_MODEL_CACHE_MB,
             viz_cache_mb: Self::DEFAULT_VIZ_CACHE_MB,
             max_streams: Self::DEFAULT_MAX_STREAMS,
+            doc_schema: Self::DEFAULT_DOC_SCHEMA,
         }
     }
 }
@@ -3766,6 +3779,27 @@ mod tests {
             jail.set_env("EGRET_DBT__CI_STALE_DAYS", "30");
             let d = Config::load()?.dbt;
             assert!(!d.webhooks_enabled && d.preview_enabled && d.ci_stale_days == 30);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn sheets_doc_schema_defaults_to_1_reads_the_env_and_allows_only_1_or_2() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            assert_eq!(Config::load()?.sheets.doc_schema, 1);
+            jail.set_env("EGRET_SHEETS__DOC_SCHEMA", "2");
+            let cfg = Config::load()?;
+            assert_eq!(cfg.sheets.doc_schema, 2);
+            assert!(cfg.sheets.validate().is_ok());
+            for bad in [0, 3] {
+                let s = SheetsConfig {
+                    doc_schema: bad,
+                    ..SheetsConfig::default()
+                };
+                let err = s.validate().expect_err("out of range");
+                assert!(err.contains("sheets.doc_schema"), "{err}");
+            }
             Ok(())
         });
     }

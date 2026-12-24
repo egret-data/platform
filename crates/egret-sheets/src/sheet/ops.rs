@@ -64,6 +64,11 @@ pub fn op_tab<'a>(op: &'a CellOp, default_tab: &'a str) -> &'a str {
         | CellOp::Borders { tab, .. }
         | CellOp::Merge { tab, .. }
         | CellOp::Unmerge { tab, .. } => tab,
+        | CellOp::ObjectInsert { tab, .. }
+        | CellOp::ObjectMove { tab, .. }
+        | CellOp::ObjectResize { tab, .. }
+        | CellOp::ObjectUpdate { tab, .. }
+        | CellOp::ObjectDelete { tab, .. } => tab,
     };
     tab.as_deref().unwrap_or(default_tab)
 }
@@ -95,8 +100,26 @@ pub fn cells_touched(ops: &[CellOp]) -> u64 {
             | CellOp::InsertCols { count, .. }
             | CellOp::DeleteCols { count, .. } => u64::from(*count),
             CellOp::Resize { .. } | CellOp::Freeze { .. } => 0,
+            // Objects hold no cells (G2): they count as ops, not as cells touched.
+            CellOp::ObjectInsert { .. }
+            | CellOp::ObjectMove { .. }
+            | CellOp::ObjectResize { .. }
+            | CellOp::ObjectUpdate { .. }
+            | CellOp::ObjectDelete { .. } => 0,
         })
         .sum()
+}
+
+/// Whether `op` edits a sheet object rather than cells (G2).
+pub fn is_object_op(op: &CellOp) -> bool {
+    matches!(
+        op,
+        CellOp::ObjectInsert { .. }
+            | CellOp::ObjectMove { .. }
+            | CellOp::ObjectResize { .. }
+            | CellOp::ObjectUpdate { .. }
+            | CellOp::ObjectDelete { .. }
+    )
 }
 
 /// What applying a list of ops did.
@@ -1026,6 +1049,15 @@ fn one_tab(
                     mode: MergeMode::All,
                 })
                 .collect()
+        }
+        // G2 T1: the contract only. The route answers 409 `doc_schema` before ops apply; T5
+        // implements these.
+        CellOp::ObjectInsert { .. }
+        | CellOp::ObjectMove { .. }
+        | CellOp::ObjectResize { .. }
+        | CellOp::ObjectUpdate { .. }
+        | CellOp::ObjectDelete { .. } => {
+            return Err(invalid(index, "Objects are not enabled on this server yet"))
         }
         _ => unreachable!("reference-shifting ops are applied by `shifting`"),
     })

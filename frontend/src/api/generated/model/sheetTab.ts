@@ -8,6 +8,7 @@
 import type { CalcColumn } from './calcColumn';
 import type { FilterSpec } from './filterSpec';
 import type { FrozenConfig } from './frozenConfig';
+import type { SheetObject } from './sheetObject';
 import type { SheetViz } from './sheetViz';
 import type { SortSpec } from './sortSpec';
 import type { TabColumn } from './tabColumn';
@@ -37,4 +38,9 @@ export interface SheetTab {
   sort?: SortSpec[];
   filters?: FilterSpec[];
   viz?: null | SheetViz;
+  /**
+     * Tables, pivots and charts anchored on this sheet (G2, document schema 2); absent, not
+     * `[]`, when there are none, so schema-1 documents re-serialise byte-identical.
+     */
+  objects?: SheetObject[];
 }

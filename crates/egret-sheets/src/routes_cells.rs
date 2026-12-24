@@ -311,6 +311,7 @@ pub(crate) async fn open_sheet(
         warnings,
         refresh_mode: RefreshMode::OnOpen,
         point_at: None,
+        objects: Vec::new(),
     })
 }
 
@@ -371,7 +372,7 @@ enum OpsOutcome {
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`, or the change would put a table or pivot over another one or over filled cells, or insert or delete lines through one (the message names the object, e.g. `That would overlap the table \"Orders\" (A1:F17). Move the table or pick another place.`; nothing is stored); `doc_schema`: an object op while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
@@ -404,6 +405,10 @@ pub(crate) async fn apply_ops(
     }
     if wb.rev != expected {
         return Err(stale_write(&st, &ctx, id, &guard, wb.rev).await);
+    }
+    // G2 T1: object ops are frozen on the wire but not implemented yet (T5).
+    if req.ops.iter().any(ops::is_object_op) {
+        return Err(domain(SheetsHttpError::DocSchema));
     }
     if !ws_settings.paste_allowed() {
         if let Some(index) = ops::first_data_paste(&req.ops) {
@@ -636,6 +641,7 @@ pub(crate) async fn apply_ops(
         cols: extent.1,
         reload,
         merges,
+        objects: Vec::new(),
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }
