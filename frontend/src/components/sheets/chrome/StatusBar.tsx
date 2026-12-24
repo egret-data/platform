@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/api/client";
 import type { RowsRange, SummaryResponse } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
-import { DecimalSum, formatDecimal } from "../decimal";
+import { DecimalSum, formatDecimalCapped } from "../decimal";
 import { isWindowUnavailable, sheetErrorText } from "@/components/sheets/sheetErrors";
 import type { SelectionStats } from "../grid/sheet/SheetCellSource";
 import { planSummary, type SheetSelection } from "./selection";
@@ -196,8 +196,8 @@ function SheetStatus({ stats }: SheetStatusProps) {
     } else {
       body = (
         <>
-          {stats.numeric >= 2 && <Figure label="Sum" value={formatDecimal(stats.sum)} />}
-          {stats.numeric >= 2 && <Figure label="Avg" value={formatDecimal(total.average(stats.numeric))} />}
+          {stats.numeric >= 2 && <Figure label="Sum" value={formatDecimalCapped(stats.sum)} />}
+          {stats.numeric >= 2 && <Figure label="Avg" value={formatDecimalCapped(total.average(stats.numeric))} />}
           <Figure label="Count" value={text(stats.count)} />
         </>
       );

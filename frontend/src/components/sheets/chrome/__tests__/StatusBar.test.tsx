@@ -234,6 +234,18 @@ describe("StatusBar on a sheet tab and with the data-as-of stamp", () => {
     expect(screen.getByTitle("Avg 617.28")).toBeInTheDocument();
   });
 
+  it("a sum of 400 digits is shown in exponent form, so it cannot blow the layout", () => {
+    render(<StatusBar kind="sheet" stats={stats({ count: 2, numeric: 2, sum: `1${"0".repeat(400)}` })} />);
+    expect(screen.getByTitle("Sum 1e+400")).toBeInTheDocument();
+    expect(screen.getByTitle("Avg 5e+399")).toBeInTheDocument();
+    expect(group().textContent!.length).toBeLessThan(80);
+  });
+
+  it("a 30-digit sum is still written out in full", () => {
+    render(<StatusBar kind="sheet" stats={stats({ count: 2, numeric: 2, sum: "123456789012345678901234567890" })} />);
+    expect(screen.getByTitle("Sum 123,456,789,012,345,678,901,234,567,890")).toBeInTheDocument();
+  });
+
   it("shows 0.1 + 0.2 as 0.3 and a 20-digit sum with every digit", () => {
     const { rerender } = render(<StatusBar kind="sheet" stats={stats({ sum: "0.3" })} />);
     expect(screen.getByTitle("Sum 0.3")).toBeInTheDocument();

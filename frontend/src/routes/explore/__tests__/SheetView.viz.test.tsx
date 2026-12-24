@@ -311,6 +311,30 @@ describe("workbook screen: pivot editor in the side panel", () => {
     expect(await screen.findByRole("complementary", { name: "Pivot table" })).toBeInTheDocument();
   });
 
+  it("Edit is offered only while the editor is closed, and brings it back", async () => {
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    const panel = await screen.findByRole("complementary", { name: "Pivot table" });
+    await screen.findByTestId("pivot-result");
+    expect(screen.queryByRole("button", { name: "Edit pivot table" })).toBeNull();
+    await u.click(within(panel).getByRole("button", { name: "Close panel" }));
+    await u.click(await screen.findByRole("button", { name: "Edit pivot table" }));
+    expect(await screen.findByRole("complementary", { name: "Pivot table" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit pivot table" })).toBeNull();
+  });
+
+  it("a viewer is never offered Edit on a pivot", async () => {
+    h.perms = new Set(["sheet:read"]);
+    seedDoc("p1");
+    const u = user();
+    renderScreen();
+    const panel = await screen.findByRole("complementary", { name: "Pivot table" });
+    await u.click(within(panel).getByRole("button", { name: "Close panel" }));
+    await screen.findByTestId("pivot-result");
+    expect(screen.queryByRole("button", { name: "Edit pivot table" })).toBeNull();
+  });
+
   it("leaving for a data tab closes the editor, coming back opens it, and a closed editor stays closed on the same tab", async () => {
     seedDoc("p1");
     const u = user();

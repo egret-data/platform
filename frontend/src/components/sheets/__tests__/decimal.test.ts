@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { averageDecimal, DecimalSum, formatDecimal } from "../decimal";
+import { averageDecimal, DecimalSum, formatDecimal, formatDecimalCapped } from "../decimal";
 
 const sum = (...values: string[]) => {
   const acc = new DecimalSum();
@@ -60,5 +60,26 @@ describe("formatDecimal: thousands grouping on the integer part only", () => {
     expect(formatDecimal("1234567.891")).toBe("1,234,567.891");
     expect(formatDecimal("-12345678901234567890.12")).toBe("-12,345,678,901,234,567,890.12");
     expect(formatDecimal("0.3")).toBe("0.3");
+  });
+});
+
+describe("average of nothing", () => {
+  it("is 0, not a division by zero", () => {
+    expect(() => new DecimalSum().average(0)).not.toThrow();
+    expect(sum("5").average(0)).toBe("0");
+  });
+});
+
+describe("formatDecimalCapped: exponent form past 30 integer digits", () => {
+  it("leaves up to 30 digits grouped and exact", () => {
+    expect(formatDecimalCapped("123456789012345678901234567890.5")).toBe("123,456,789,012,345,678,901,234,567,890.5");
+  });
+  it("switches to a short mantissa and exponent beyond that", () => {
+    expect(formatDecimalCapped(`1${"0".repeat(400)}`)).toBe("1e+400");
+    expect(formatDecimalCapped(`-1234567${"0".repeat(40)}`)).toBe("-1.23456e+46");
+    expect(formatDecimalCapped(`1${"0".repeat(30)}.25`)).toBe("1e+30");
+  });
+  it("leaves text it cannot read as it came", () => {
+    expect(formatDecimalCapped("NaN")).toBe("NaN");
   });
 });

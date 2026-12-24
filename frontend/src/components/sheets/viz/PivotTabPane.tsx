@@ -108,7 +108,7 @@ export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTab
         persisted={persisted}
         savedRev={savedRev}
         editorHost={editorHost}
-        onOpenEditor={onOpenEditor}
+        onOpenEditor={writable ? onOpenEditor : undefined}
       />
     </>
   );

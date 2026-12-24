@@ -62,6 +62,7 @@ export class DecimalSum {
 
   /** Mean over `count` values, rounded half away from zero to `places` decimals. */
   average(count: number, places = 2): string {
+    if (count <= 0) return "0";
     const n = BigInt(count);
     const negative = this.int < 0n;
     const numerator = (negative ? -this.int : this.int) * 10n ** BigInt(places);
@@ -82,4 +83,19 @@ export function formatDecimal(text: string): string {
   if (m === null) return text;
   const [, sign = "", whole = "", frac = ""] = m;
   return `${sign}${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${frac}`;
+}
+
+/** Past this many integer digits a figure is written as a short mantissa and an exponent, so it cannot widen the status bar. */
+const MAX_PLAIN_DIGITS = 30;
+
+/** `formatDecimal`, but a number of more than 30 integer digits becomes `1.23457e+46` (six significant digits, truncated). */
+export function formatDecimalCapped(text: string): string {
+  const m = /^(-?)(\d+)(\.\d+)?$/.exec(text);
+  if (m === null) return text;
+  const [, sign = "", whole = ""] = m;
+  const digits = whole.replace(/^0+(?=\d)/, "");
+  if (digits.length <= MAX_PLAIN_DIGITS) return formatDecimal(text);
+  const mantissa = digits.slice(0, 6).replace(/0+$/, "");
+  const head = mantissa.length > 1 ? `${mantissa[0]}.${mantissa.slice(1)}` : mantissa;
+  return `${sign}${head}e+${digits.length - 1}`;
 }

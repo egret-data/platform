@@ -173,6 +173,14 @@ describe("reopening the editor from the result header (spec §5, §6)", () => {
     expect(screen.queryByRole("button", { name: "Edit pivot table" })).toBeNull();
   });
 
+  it("a viewer has no pivot editor to reopen", async () => {
+    const { u } = mount("pivot", false, false);
+    await screen.findByTestId("viz-result-header");
+    expect(screen.queryByRole("button", { name: "Edit pivot table" })).toBeNull();
+    await u.dblClick(screen.getByTestId("viz-result-header"));
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it("a viewer has no chart editor to reopen", async () => {
     const { u } = mount("chart", false, false);
     await screen.findByTestId("chart");
