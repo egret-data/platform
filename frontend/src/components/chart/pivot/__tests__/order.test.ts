@@ -65,6 +65,22 @@ describe("pivot label order", () => {
     expect(cmp("abc", "abc")).toBe(0);
   });
 
+  it("counts only decimal text as a number: not hex, binary or octal", async () => {
+    const { comparePivotValues: cmp } = await import("../engine");
+    // "0x10" is 16 to JS Number(), but to a reader it is a code, not a number.
+    for (const code of ["0x10", "0X1f", "0b11", "0o7", "Infinity", "-Infinity"]) {
+      expect(cmp(1e9, code), code).toBeLessThan(0);
+    }
+    expect(["0x10", "0b11", 17, "3"].sort(cmp)).toEqual(["3", 17, "0b11", "0x10"]);
+  });
+
+  it("counts signed, dot-led and space-padded decimals as numbers", async () => {
+    const { comparePivotValues: cmp } = await import("../engine");
+    const nbsp = "\u00a05\u00a0";
+    expect(["10", nbsp, "+5", ".5", "5.", "-1e1", "\ufeff7"].sort(cmp))
+      .toEqual(["-1e1", ".5", "+5", "5.", nbsp, "\ufeff7", "10"]);
+  });
+
   it("orders an empty string after null and before other text", async () => {
     const { comparePivotValues: cmp } = await import("../engine");
     expect([" x", "a", "", null].sort(cmp)).toEqual([null, "", " x", "a"]);

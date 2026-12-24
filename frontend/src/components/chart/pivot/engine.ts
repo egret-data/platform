@@ -225,10 +225,17 @@ function cmpCodePoints(a: string, b: string): number {
   }
 }
 
+/** Decimal text: an optional sign, digits with an optional point (or a point and digits), an
+ * optional exponent. Number() also reads `0x10`, `0b11`, `0o7` and `Infinity`, which a reader sees
+ * as codes, not numbers; the Rust layout (G4 T2) applies the same pattern. */
+const DECIMAL_TEXT = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
 const numericOf = (v: unknown): number | null => {
   if (typeof v === "number") return Number.isFinite(v) ? v : null;
-  if (typeof v === "string" && v.trim() !== "") {
-    const n = Number(v);
+  if (typeof v === "string") {
+    const t = v.trim();
+    if (!DECIMAL_TEXT.test(t)) return null;
+    const n = Number(t);
     return Number.isFinite(n) ? n : null;
   }
   return null;
