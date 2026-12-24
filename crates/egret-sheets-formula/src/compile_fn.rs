@@ -110,7 +110,7 @@ impl Compiler<'_> {
     }
 
     fn ifs(&self, args: &[Expr]) -> Result<Val, FormulaError> {
-        if args.len() < 2 || args.len() % 2 != 0 {
+        if args.len() < 2 || !args.len().is_multiple_of(2) {
             return Err(FormulaError::WrongArgs {
                 func: "IFS".to_string(),
                 min: 2,

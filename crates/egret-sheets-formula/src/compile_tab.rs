@@ -821,13 +821,13 @@ impl Compiler<'_> {
                 (None, vec![(&args[0], &args[1])])
             }
             "COUNTIFS" => {
-                if args.len() < 2 || args.len() % 2 != 0 {
+                if args.len() < 2 || !args.len().is_multiple_of(2) {
                     return Err(wrong(2, None));
                 }
                 (None, args.chunks(2).map(|c| (&c[0], &c[1])).collect())
             }
             _ => {
-                if args.len() < 3 || args.len() % 2 == 0 {
+                if args.len() < 3 || args.len().is_multiple_of(2) {
                     return Err(wrong(3, None));
                 }
                 (
