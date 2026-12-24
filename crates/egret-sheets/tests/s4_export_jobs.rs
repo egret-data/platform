@@ -706,6 +706,29 @@ async fn a_job_past_its_time_fails_with_export_timeout() {
 }
 
 #[tokio::test]
+async fn a_stalled_upload_fails_with_export_timeout_within_the_timeout() {
+    let timeout = Duration::from_millis(300);
+    let f = fixture_with(Opts {
+        timeout,
+        stall_upload: true,
+        ..Opts::default()
+    })
+    .await;
+    f.engine.set_rows(f.a, rows(3));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let started = std::time::Instant::now();
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    let v = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(v["state"], "failed", "{v}");
+    assert_eq!(v["error"]["code"], "export_timeout");
+    assert_eq!(v["error"]["message"], job::TIMEOUT_MESSAGE);
+    // The job ends itself, long before the sweeper's timeout + grace.
+    assert!(started.elapsed() < timeout * 10, "{:?}", started.elapsed());
+    assert!(f.store.keys().is_empty());
+    assert!(f.exports_audited().await.is_empty());
+}
+
+#[tokio::test]
 async fn an_engine_error_fails_the_job_without_the_engines_words() {
     let f = fixture().await;
     f.engine.set_rows(f.a, rows(1000));

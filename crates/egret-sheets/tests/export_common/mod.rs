@@ -359,12 +359,48 @@ impl QueryExecPort for PlainEngine {
     }
 }
 
+/// [`MemStore`] whose `put_stream` never returns, and says it was entered.
+pub struct StallingStore(pub Arc<MemStore>);
+
+#[async_trait::async_trait]
+impl egret_storage::ObjectStore for StallingStore {
+    async fn put(&self, uri: &str, bytes: Vec<u8>) -> Result<(), egret_storage::StorageError> {
+        self.0.put(uri, bytes).await
+    }
+    async fn get(&self, uri: &str) -> Result<Vec<u8>, egret_storage::StorageError> {
+        self.0.get(uri).await
+    }
+    async fn delete(&self, uri: &str) -> Result<(), egret_storage::StorageError> {
+        self.0.delete(uri).await
+    }
+    async fn copy(&self, src: &str, dst: &str) -> Result<(), egret_storage::StorageError> {
+        self.0.copy(src, dst).await
+    }
+    async fn list(
+        &self,
+        prefix: &str,
+        delimiter: Option<&str>,
+    ) -> Result<egret_storage::Listing, egret_storage::StorageError> {
+        self.0.list(prefix, delimiter).await
+    }
+    async fn put_stream(
+        &self,
+        _uri: &str,
+        _body: &mut (dyn tokio::io::AsyncRead + Send + Unpin),
+        _size_hint: Option<u64>,
+    ) -> Result<u64, egret_storage::StorageError> {
+        std::future::pending().await
+    }
+}
+
 pub struct Opts {
     /// The port's default `execute_stream_as` instead of the fake's stream.
     pub plain: bool,
     pub timeout: Duration,
     /// No object store: exports answer 503.
     pub no_store: bool,
+    /// The store's `put_stream` never returns (a stuck upload).
+    pub stall_upload: bool,
 }
 
 impl Default for Opts {
@@ -373,6 +409,7 @@ impl Default for Opts {
             plain: false,
             timeout: Duration::from_secs(30),
             no_store: false,
+            stall_upload: false,
         }
     }
 }
@@ -523,6 +560,8 @@ pub async fn fixture_with(opts: Opts) -> Fixture {
     let clock = Arc::new(AtomicI64::new(0));
     let mut exports = if opts.no_store {
         ExportService::default()
+    } else if opts.stall_upload {
+        ExportService::new(Arc::new(StallingStore(store.clone())), "test-bucket")
     } else {
         ExportService::new(store.clone(), "test-bucket")
     };

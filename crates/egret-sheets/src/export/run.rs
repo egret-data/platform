@@ -373,7 +373,9 @@ pub async fn run_job(st: SheetsApiState, input: JobInput, cancel: CancellationTo
     svc.untrack(id);
 }
 
-/// The running part: write (cancel and timeout race it), then upload.
+/// The running part: write, then upload. Cancel races both, and both share one
+/// [`ExportService::timeout`](super::job::ExportService) budget, so a stuck upload ends the job
+/// as `export_timeout` within the timeout too, not only through the stale sweep.
 async fn run_marked(
     st: &SheetsApiState,
     input: &JobInput,
@@ -382,6 +384,7 @@ async fn run_marked(
     cancel: &CancellationToken,
 ) -> Result<(u64, bool, u64), Stop> {
     let svc = &st.sheets.exports;
+    let deadline = tokio::time::Instant::now() + svc.timeout;
     let storage = svc.storage().cloned().ok_or(Stop::Failed {
         code: "export_unavailable",
         message: STORE_MESSAGE.into(),
@@ -399,7 +402,7 @@ async fn run_marked(
     let produced = tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(Stop::Cancelled),
-        r = tokio::time::timeout(svc.timeout, work) => r.unwrap_or(Err(Stop::Timeout)),
+        r = tokio::time::timeout_at(deadline, work) => r.unwrap_or(Err(Stop::Timeout)),
     };
     // The sender is gone either way: the thread finishes or deletes its partial file.
     let written = writer.await;
@@ -445,7 +448,10 @@ async fn run_marked(
     tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(Stop::Cancelled),
-        r = upload => r.map(|_| (rows, truncated, bytes)),
+        r = tokio::time::timeout_at(deadline, upload) => match r {
+            Ok(r) => r.map(|_| (rows, truncated, bytes)),
+            Err(_) => Err(Stop::Timeout),
+        },
     }
 }
 
