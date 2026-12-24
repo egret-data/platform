@@ -32,17 +32,25 @@ pub async fn require_sql_authoring(
     doc: &WorkbookDoc,
     before: Option<&WorkbookDoc>,
 ) -> Result<(), Error> {
-    let known = |src: &TabSource| {
-        before.is_some_and(|b| b.tabs.iter().any(|t| t.source.as_ref() == Some(src)))
-    };
-    let introduces_sql = doc.tabs.iter().any(|t| match &t.source {
-        Some(src @ TabSource::Sql { .. }) => !known(src),
-        _ => false,
-    });
+    let known = |src: &TabSource| before.is_some_and(|b| sources_of(b).any(|s| s == src));
+    let introduces_sql =
+        sources_of(doc).any(|src| matches!(src, TabSource::Sql { .. }) && !known(src));
     if introduces_sql {
         require(pdp, ctx, QUERY_RUN).await?;
     }
     Ok(())
+}
+
+/// Every source a document carries: its tabs' and its table objects' (schema 2).
+fn sources_of(doc: &WorkbookDoc) -> impl Iterator<Item = &TabSource> {
+    doc.tabs.iter().flat_map(|t| {
+        t.source
+            .iter()
+            .chain(t.objects.iter().filter_map(|o| match o {
+                crate::dto::SheetObject::Table { source, .. } => Some(source),
+                _ => None,
+            }))
+    })
 }
 
 /// A physical table; the session pins its Iceberg snapshot when it has a catalog.

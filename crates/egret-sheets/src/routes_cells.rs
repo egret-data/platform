@@ -645,6 +645,11 @@ pub(crate) async fn apply_ops(
             t.content = Some(content::content_ref(&c.hash));
         }
     }
+    // Object ops store sources and definitions: the same SQL-authoring permission and document
+    // validation as a PUT, before anything is stored.
+    if !object_tabs.is_empty() {
+        crate::source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&wb.doc)).await?;
+    }
     let new: Vec<NewContent> = contents.into_iter().map(|(_, c)| c).collect();
     let saved = store::update_contents(
         &st.db,
