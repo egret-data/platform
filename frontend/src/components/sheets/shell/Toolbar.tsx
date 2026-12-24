@@ -50,13 +50,13 @@ export function Toolbar({ actions, ctx }: ToolbarProps) {
   };
 
   return (
-    <div ref={root} role="toolbar" aria-label="Formatting" className="flex flex-wrap items-center gap-0.5" onKeyDown={onKeyDown}>
+    <div ref={root} role="toolbar" aria-label="Formatting" className="flex items-center gap-0.5 overflow-x-auto md:flex-wrap md:overflow-visible" onKeyDown={onKeyDown}>
       {GROUPS.map((group, g) => {
         const more = overflow(group);
         const own = buttons(group);
         if (own.length === 0 && more.length === 0) return null;
         return (
-          <div key={group} className="flex items-center gap-0.5" data-group={group}>
+          <div key={group} className="flex shrink-0 items-center gap-0.5" data-group={group}>
             {g > 0 && <div role="separator" aria-orientation="vertical" className="mx-1 h-5 w-px bg-border" />}
             {own.map(a => {
               const spec = a.toolbar!;
