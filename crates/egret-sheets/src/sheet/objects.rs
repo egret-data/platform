@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 
 use crate::doc::Limits;
-use crate::dto::{CellRange, SheetObject, TabKind, ValidationError, WorkbookDoc};
+use crate::dto::{Anchor, CellRange, SheetObject, TabKind, ValidationError, WorkbookDoc};
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
+use crate::sheet::shift::Axis;
 
 /// Objects one sheet may hold, and one document.
 pub const MAX_OBJECTS_PER_SHEET: usize = 50;
@@ -127,6 +128,153 @@ pub fn overlap_message(other: &SheetObject, at: &CellRange) -> String {
         a1_range(at),
         other.kind_word()
     )
+}
+
+/// An object whose anchor a row or column edit moved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnchorChange {
+    pub id: String,
+    pub from: Anchor,
+    pub to: Anchor,
+}
+
+/// Why an insert or delete cannot move the objects of a sheet: the message of the 409.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub message: String,
+}
+
+fn axis_line(axis: Axis, a: &Anchor) -> u32 {
+    match axis {
+        Axis::Rows => a.r,
+        Axis::Cols => a.c,
+    }
+}
+
+fn with_axis_line(axis: Axis, a: &Anchor, v: u32) -> Anchor {
+    match axis {
+        Axis::Rows => Anchor { r: v, c: a.c },
+        Axis::Cols => Anchor { r: a.r, c: v },
+    }
+}
+
+fn anchor_of(o: &SheetObject) -> Anchor {
+    match o {
+        SheetObject::Table { anchor, .. }
+        | SheetObject::Pivot { anchor, .. }
+        | SheetObject::Chart { anchor, .. } => *anchor,
+    }
+}
+
+fn set_anchor_of(o: &mut SheetObject, to: Anchor) {
+    match o {
+        SheetObject::Table { anchor, .. }
+        | SheetObject::Pivot { anchor, .. }
+        | SheetObject::Chart { anchor, .. } => *anchor = to,
+    }
+}
+
+/// Move the anchors of `objs` for inserting (`insert`) or deleting `count` lines of `axis` at
+/// `at`. A table or pivot never splits or loses lines: an insert strictly inside its footprint,
+/// or a delete that meets it, is a [`Conflict`]. An insert at or before its anchor moves it
+/// down or right; one just past its last line does not. A chart floats: it moves with the
+/// lines above it, and when its own line is deleted it takes the next one. Nothing changes
+/// when the result is a conflict.
+pub fn shift_anchors(
+    objs: &mut [SheetObject],
+    axis: Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+) -> Result<Vec<AnchorChange>, Conflict> {
+    let max = match axis {
+        Axis::Rows => MAX_ROWS,
+        Axis::Cols => MAX_COLS,
+    };
+    let word = match axis {
+        Axis::Rows => "row",
+        Axis::Cols => "column",
+    };
+    let end = at.saturating_add(count);
+    let mut changes = Vec::new();
+    for o in objs.iter() {
+        let from = anchor_of(o);
+        let line = axis_line(axis, &from);
+        let moved = if let Some(fp) = footprint(o, (MAX_ROWS, MAX_COLS)) {
+            let (f0, f1) = match axis {
+                Axis::Rows => (fp.r0, fp.r1),
+                Axis::Cols => (fp.c0, fp.c1),
+            };
+            let fill = matches!(
+                o,
+                SheetObject::Table {
+                    fill_sheet: true,
+                    ..
+                }
+            );
+            if insert {
+                if fill || (f0 < at && at <= f1) {
+                    return Err(Conflict {
+                        message: format!(
+                            "That would split the {} \"{}\" ({}). Move the {} or pick another place.",
+                            o.kind_word(),
+                            o.name(),
+                            a1_range(&fp),
+                            o.kind_word()
+                        ),
+                    });
+                }
+                if at <= f0 {
+                    if u64::from(f1) + u64::from(count) >= u64::from(max) {
+                        return Err(Conflict {
+                            message: format!(
+                                "That would push the {} \"{}\" past the last {word} of the sheet.",
+                                o.kind_word(),
+                                o.name()
+                            ),
+                        });
+                    }
+                    Some(line + count)
+                } else {
+                    None
+                }
+            } else {
+                if fill || (at <= f1 && f0 < end) {
+                    return Err(Conflict {
+                        message: format!(
+                            "That would cut the {} \"{}\" ({}). Move the {} or pick another place.",
+                            o.kind_word(),
+                            o.name(),
+                            a1_range(&fp),
+                            o.kind_word()
+                        ),
+                    });
+                }
+                (end <= f0).then(|| line - count)
+            }
+        } else if insert {
+            (at <= line).then(|| (line + count).min(max - 1))
+        } else if end <= line {
+            Some(line - count)
+        } else if at <= line {
+            Some(at.min(max - 1))
+        } else {
+            None
+        };
+        if let Some(v) = moved.filter(|v| *v != line) {
+            changes.push(AnchorChange {
+                id: o.id().to_string(),
+                from,
+                to: with_axis_line(axis, &from, v),
+            });
+        }
+    }
+    for ch in &changes {
+        if let Some(o) = objs.iter_mut().find(|o| o.id() == ch.id) {
+            set_anchor_of(o, ch.to);
+        }
+    }
+    Ok(changes)
 }
 
 /// Which kind a source id names in a schema-2 document: a sheet tab key, a table, a pivot or a

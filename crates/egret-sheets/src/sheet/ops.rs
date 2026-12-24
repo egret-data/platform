@@ -72,7 +72,7 @@ pub fn op_tab<'a>(op: &'a CellOp, default_tab: &'a str) -> &'a str {
         | CellOp::Borders { tab, .. }
         | CellOp::Merge { tab, .. }
         | CellOp::Unmerge { tab, .. } => tab,
-        | CellOp::ObjectInsert { tab, .. }
+        CellOp::ObjectInsert { tab, .. }
         | CellOp::ObjectMove { tab, .. }
         | CellOp::ObjectResize { tab, .. }
         | CellOp::ObjectUpdate { tab, .. }
@@ -667,7 +667,9 @@ pub fn apply_in(
             | CellOp::InsertRows { .. }
             | CellOp::DeleteRows { .. }
             | CellOp::InsertCols { .. }
-            | CellOp::DeleteCols { .. } => shifting(index, op, &key, grids, env, &mut applied)?,
+            | CellOp::DeleteCols { .. } => {
+                shifting(index, op, &key, grids, env, &mut applied, objects)?
+            }
             _ => {
                 let grid = grid_mut(grids, &key);
                 let touched = applied.touched.entry(key.clone()).or_default();
@@ -1438,6 +1440,44 @@ fn rewrite_all(
     restores
 }
 
+/// Move the anchors of `key`'s objects for an insert or delete of lines, and return the ops
+/// that put each anchor back (a chart whose line was deleted needs them; the rest they only
+/// confirm).
+#[allow(clippy::too_many_arguments)]
+fn shift_objects(
+    index: usize,
+    objects: &mut ObjectMap,
+    key: &str,
+    axis: Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+    applied: &mut Applied,
+) -> Result<Vec<CellOp>, OpFailure> {
+    let Some(list) = objects.get_mut(key) else {
+        return Ok(Vec::new());
+    };
+    let changes =
+        objects::shift_anchors(list, axis, at, count, insert).map_err(|c| OpFailure::Overlap {
+            index,
+            message: c.message,
+        })?;
+    if !changes.is_empty() {
+        applied.object_tabs.insert(key.to_string());
+        applied.objects_changed += changes.len();
+    }
+    Ok(changes
+        .into_iter()
+        .rev()
+        .map(|ch| CellOp::ObjectMove {
+            tab: Some(key.to_string()),
+            id: ch.id,
+            anchor: ch.from,
+            to_tab: None,
+        })
+        .collect())
+}
+
 fn line_max(axis: Axis) -> u32 {
     match axis {
         Axis::Rows => MAX_ROWS,
@@ -1491,6 +1531,7 @@ fn shifting(
     grids: &mut BTreeMap<String, &mut Grid>,
     env: &Env<'_>,
     applied: &mut Applied,
+    objects: &mut ObjectMap,
 ) -> Result<Vec<CellOp>, OpFailure> {
     match op {
         CellOp::SetAll { range, input, .. } => {
@@ -1782,18 +1823,50 @@ fn shifting(
             refuse_hidden(index, &grid.merges, dst, |r, c| has_input(grid, r, c))?;
             Ok(inv)
         }
-        CellOp::InsertRows { at, count, .. } => {
-            insert_lines(index, key, Axis::Rows, *at, *count, grids, env, applied)
-        }
-        CellOp::InsertCols { at, count, .. } => {
-            insert_lines(index, key, Axis::Cols, *at, *count, grids, env, applied)
-        }
-        CellOp::DeleteRows { at, count, .. } => {
-            delete_lines(index, key, Axis::Rows, *at, *count, grids, env, applied)
-        }
-        CellOp::DeleteCols { at, count, .. } => {
-            delete_lines(index, key, Axis::Cols, *at, *count, grids, env, applied)
-        }
+        CellOp::InsertRows { at, count, .. } => insert_lines(
+            index,
+            key,
+            Axis::Rows,
+            *at,
+            *count,
+            grids,
+            env,
+            applied,
+            objects,
+        ),
+        CellOp::InsertCols { at, count, .. } => insert_lines(
+            index,
+            key,
+            Axis::Cols,
+            *at,
+            *count,
+            grids,
+            env,
+            applied,
+            objects,
+        ),
+        CellOp::DeleteRows { at, count, .. } => delete_lines(
+            index,
+            key,
+            Axis::Rows,
+            *at,
+            *count,
+            grids,
+            env,
+            applied,
+            objects,
+        ),
+        CellOp::DeleteCols { at, count, .. } => delete_lines(
+            index,
+            key,
+            Axis::Cols,
+            *at,
+            *count,
+            grids,
+            env,
+            applied,
+            objects,
+        ),
         _ => unreachable!("one-tab ops are applied by `one_tab`"),
     }
 }
@@ -1827,6 +1900,7 @@ fn insert_lines(
     grids: &mut BTreeMap<String, &mut Grid>,
     env: &Env<'_>,
     applied: &mut Applied,
+    objects: &mut ObjectMap,
 ) -> Result<Vec<CellOp>, OpFailure> {
     let max = line_max(axis);
     if count == 0 || at >= max {
@@ -1836,6 +1910,7 @@ fn insert_lines(
         ));
     }
     let pushed_off = |v: u32| v >= at && u64::from(v) + u64::from(count) >= u64::from(max);
+    let anchors = shift_objects(index, objects, key, axis, at, count, true, applied)?;
     let grid = grid_mut(grids, key);
     if grid.cells.keys().any(|p| pushed_off(line_of(axis, *p)))
         || sizes_mut(grid, axis).keys().any(|v| pushed_off(*v))
@@ -1882,6 +1957,7 @@ fn insert_lines(
     grid.merges = merges::shift(&grid.merges, axis, at, count, true);
     let mut inv = vec![line_op(axis, false, key, at, count)];
     inv.extend(restores);
+    inv.extend(anchors);
     Ok(inv)
 }
 
@@ -1895,6 +1971,7 @@ fn delete_lines(
     grids: &mut BTreeMap<String, &mut Grid>,
     env: &Env<'_>,
     applied: &mut Applied,
+    objects: &mut ObjectMap,
 ) -> Result<Vec<CellOp>, OpFailure> {
     let max = line_max(axis);
     let end = at.checked_add(count).filter(|e| count > 0 && *e <= max);
@@ -1905,6 +1982,7 @@ fn delete_lines(
         ));
     };
     let deleted = |v: u32| v >= at && v < end;
+    let anchors = shift_objects(index, objects, key, axis, at, count, false, applied)?;
     // The inverse puts the lines back, then their cells, styles and sizes, then the formulas
     // the delete rewrote.
     let mut inv = vec![line_op(axis, true, key, at, count)];
@@ -1996,6 +2074,7 @@ fn delete_lines(
         .collect();
     grid.merges = merges::shift(&grid.merges, axis, at, count, false);
     inv.extend(crossed.into_iter().map(|m| merge_op(key, m)));
+    inv.extend(anchors);
     Ok(inv)
 }
 
