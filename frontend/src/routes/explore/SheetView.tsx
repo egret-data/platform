@@ -812,9 +812,13 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       window.removeEventListener("drop", hold);
     };
   }, []);
+  const tabLimitWhy = tabsNow.length >= maxTabs ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
   const pickImportFile = (files: FileList | null | undefined) => {
     const file = files?.[0];
-    if (file !== undefined && canImport) importer.upload(file);
+    if (file === undefined) return;
+    if (canImport) importer.upload(file);
+    // A writer dropping a file at the tab limit is told why, in the words the disabled File → Import file… item uses.
+    else if (writable && importer.state.phase === "idle" && tabLimitWhy !== null) setTabNotice(tabLimitWhy);
   };
   const shell: ShellContext = {
     writable,
@@ -832,7 +836,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     gridlines,
     setGridlines,
     insert: choices,
-    tabLimitWhy: tabsNow.length >= maxTabs ? `This workbook already has the most tabs allowed (${maxTabs}).` : null,
+    tabLimitWhy,
     insertPivot: () => choices.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, choices.pivot.sourceKey!) })),
     insertChart: () => choices.chart.source !== null && edit(c => ({ ...c, doc: insertChartTab(c.doc, choices.chart.source!) })),
     insertSheet: () => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) })),

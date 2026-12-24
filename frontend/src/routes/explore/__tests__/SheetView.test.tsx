@@ -740,6 +740,7 @@ describe("workbook screen: import, QA findings (S4 F4)", () => {
     expect(await screen.findByRole("menuitem", { name: "Import file…" })).toHaveAttribute("aria-disabled", "true");
     await u.keyboard("{Escape}");
     fireEvent.drop(area(), files(csv()));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This workbook already has the most tabs allowed (1).");
     await pastDebounce();
     expect(uploads()).toHaveLength(0);
     expect(screen.queryByRole("dialog")).toBeNull();
