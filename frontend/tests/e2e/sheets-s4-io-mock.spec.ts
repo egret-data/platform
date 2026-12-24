@@ -9,7 +9,8 @@ import { FakeSheetsServer, IMPORT_PREVIEW, WB_URL, WORKBOOK, WS } from "../../sr
  *  3. a refused file (.xls, or over import_max_mb) shows the server's sentence and nothing is uploaded;
  *  4. a 409 on the save after an import reloads and keeps the imported tab;
  *  5. a viewer sees Import off with the read-only reason (a click uploads nothing), gets no export items without
- *     sheet:export, and a chart tab's menu offers "Download data" only with it.
+ *     sheet:export, and a chart tab's menu offers "Download data" only with it;
+ *  6. a viewer dropping a file on the grid uploads nothing, opens no import preview and the page stays on the workbook.
  * Opt-in: EGRET_E2E_SHEETS_S4_IO_MOCK=1 with Vite on EGRET_E2E_BASE_URL.
  */
 const ENABLED = process.env.EGRET_E2E_SHEETS_S4_IO_MOCK === "1";
@@ -268,6 +269,40 @@ test.describe("Sheets S4 import and export, mock API", () => {
     await page.getByRole("tab", { name: "Orders chart" }).click({ button: "right" });
     await expect(page.getByRole("menu", { name: "Tab Orders chart" })).toHaveCount(0);
     await expect(page.getByRole("menuitem", { name: /Download/ })).toHaveCount(0);
+  });
+
+  test("a viewer drops a file on the grid: nothing is uploaded and no import starts", async ({ page }) => {
+    const { io } = await open(page, { permissions: ["sheet:read", "workspace:read"] });
+    const before = page.url();
+    const area = page.locator('[data-name="workbook-grid-area"]');
+    // A real DataTransfer holding a File, dispatched as the browser would for an OS drag over the grid.
+    const dataTransfer = await page.evaluateHandle(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(["Tên,Số\nAn,1\n"], "khách.csv", { type: "text/csv" }));
+      return dt;
+    });
+    await area.dispatchEvent("dragenter", { dataTransfer });
+    const over = await area.evaluate((el, dt) => {
+      const event = new DragEvent("dragover", { dataTransfer: dt as DataTransfer, bubbles: true, cancelable: true });
+      el.dispatchEvent(event);
+      return { held: event.defaultPrevented, effect: event.dataTransfer!.dropEffect };
+    }, dataTransfer);
+    expect(over).toEqual({ held: true, effect: "none" });
+    const dropHeld = await area.evaluate((el, dt) => {
+      const event = new DragEvent("drop", { dataTransfer: dt as DataTransfer, bubbles: true, cancelable: true });
+      el.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, dataTransfer);
+    // held from the browser, which would otherwise open the file and leave the workbook
+    expect(dropHeld).toBe(true);
+    await page.waitForTimeout(1_000);
+    expect(io.uploads).toBe(0);
+    expect(io.log.filter((l) => l.includes("/imports"))).toEqual([]);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.locator('[data-name="tab-notice"]')).toHaveCount(0);
+    expect(page.url()).toBe(before);
+    await expect(page.locator('[data-name="sheet-grid"] canvas').first()).toBeVisible();
+    await expect((await fileMenu(page, "Import file…"))).toHaveAttribute("aria-disabled", "true");
   });
 
   test("a viewer with sheet:export: the chart tab menu offers Download data only", async ({ page }) => {
