@@ -214,6 +214,8 @@ export class FakeSheetsServer {
   /** Tab keys of every `open` call, in order: a test asserts a re-open for the tab it switched back to. */
   openedTabs: string[] = [];
   /** Every `POST …/tabs/{tab}/cells` (a sheet tab's ops), in order. */
+  /** A sheet tab opens with this snapshot instead of the empty one (styles, merges, borders for the visual specs). */
+  sheetSnapshot: Record<string, unknown> | null = null;
   sheetOps: { tab: string; ifMatch: string | null; body: unknown }[] = [];
   /** Cell ops check `If-Match` against `rev` like the real route (409 `version_conflict`) and move `rev` on success. */
   strictCellRev = false;
@@ -348,7 +350,7 @@ export class FakeSheetsServer {
             columns: [],
             data_as_of: this.dataAsOf,
             pinned: false,
-            sheet: { rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false, merges: [] },
+            sheet: this.sheetSnapshot ?? { rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false, merges: [] },
           },
         };
       }
