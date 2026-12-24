@@ -150,6 +150,62 @@ describe("useExportJobs + ExportToast", () => {
     expect(download.mock.calls.map(c => c[0])).toEqual(["/api/v1/ws/acme/sheets/wb1/exports/j1/file", "/api/v1/ws/acme/sheets/wb1/exports/j2/file"]);
   });
 
+  it("a poll reply saying done that lands after Cancel neither revives the line nor downloads", async () => {
+    api.sheetsStartExport.mockResolvedValue(reply(job({ state: "running" }), 202));
+    let answer: (v: unknown) => void = () => undefined;
+    api.sheetsGetExport.mockImplementationOnce(() => new Promise(resolve => (answer = resolve))).mockResolvedValue(reply(job({ state: "done", bytes: 1 })));
+    api.sheetsCancelExport.mockResolvedValue(reply(undefined, 204));
+    render(<Host />);
+    act(() => start());
+    await tick(0);
+    await tick();
+    expect(api.sheetsGetExport).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Cancel export of Sales - Orders.xlsx" }));
+    vi.useFakeTimers();
+    await act(async () => answer(reply(job({ state: "done", rows_written: 12345, bytes: 2048 }))));
+    await tick(0);
+    const toast = screen.getByRole("region", { name: "Downloads" });
+    expect(toast).toHaveTextContent("Export cancelled");
+    expect(toast).not.toHaveTextContent("Downloaded");
+    await tick(3000);
+    expect(download).not.toHaveBeenCalled();
+    expect(api.sheetsGetExport).toHaveBeenCalledTimes(1);
+  });
+
+  it("a second export started after the first finished polls only the new job and downloads only its file", async () => {
+    api.sheetsStartExport.mockResolvedValueOnce(reply(job(), 202)).mockResolvedValueOnce(reply(job({ id: "j2", file_name: "Plan.xlsx" }), 202));
+    api.sheetsGetExport.mockImplementation((_ws: string, _id: string, id: string) =>
+      Promise.resolve(
+        id === "j1"
+          ? reply(job({ state: "done", bytes: 1 }))
+          : reply(job({ id: "j2", file_name: "Plan.xlsx", state: api.sheetsGetExport.mock.calls.length < 3 ? "running" : "done", bytes: 1 })),
+      ),
+    );
+    render(<Host />);
+    act(() => start());
+    await tick(0);
+    await tick();
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("region", { name: "Downloads" })).toHaveTextContent("Downloaded Sales - Orders.xlsx");
+    act(() => start());
+    await tick(0);
+    expect(screen.getByRole("region", { name: "Downloads" })).toHaveTextContent("Exporting Plan.xlsx");
+    await tick();
+    expect(download).toHaveBeenCalledTimes(1);
+    await tick();
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(download.mock.calls[1]).toEqual(["/api/v1/ws/acme/sheets/wb1/exports/j2/file", "Plan.xlsx"]);
+    // The finished first job is never read again, and nothing more is read once both are done.
+    expect(api.sheetsGetExport.mock.calls.map(c => c[2])).toEqual(["j1", "j2", "j2"]);
+    await tick(5000);
+    expect(api.sheetsGetExport).toHaveBeenCalledTimes(3);
+    expect(download).toHaveBeenCalledTimes(2);
+    const toast = screen.getByRole("region", { name: "Downloads" });
+    expect(toast).toHaveTextContent("Downloaded Sales - Orders.xlsx");
+    expect(toast).toHaveTextContent("Downloaded Plan.xlsx");
+  });
+
   it("a truncated export says the rows were capped", async () => {
     api.sheetsStartExport.mockResolvedValue(reply(job(), 202));
     api.sheetsGetExport.mockResolvedValue(reply(job({ state: "done", rows_written: 1000, truncated: true, bytes: 10 })));
