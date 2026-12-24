@@ -861,11 +861,23 @@ fn object_op(
                 return Err(invalid(index, format!("No object `{id}` on this sheet")));
             };
             let object = list.remove(pos);
+            // The objects above it (later in the list) are re-stacked after it, so undo
+            // restores the z-order without a position on the wire.
+            let above: Vec<SheetObject> = list[pos..].to_vec();
             mark(applied, &host);
-            vec![CellOp::ObjectInsert {
-                tab: Some(host),
+            let mut inverse = vec![CellOp::ObjectInsert {
+                tab: Some(host.clone()),
                 object,
-            }]
+            }];
+            inverse.extend(above.iter().map(|o| CellOp::ObjectDelete {
+                tab: Some(host.clone()),
+                id: o.id().to_string(),
+            }));
+            inverse.extend(above.into_iter().map(|object| CellOp::ObjectInsert {
+                tab: Some(host.clone()),
+                object,
+            }));
+            inverse
         }
         CellOp::ObjectMove {
             id, anchor, to_tab, ..

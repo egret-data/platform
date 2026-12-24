@@ -206,6 +206,32 @@ fn delete_then_undo_restores_calculated_columns_and_filters() {
 }
 
 #[test]
+fn deleting_the_middle_object_and_undoing_keeps_the_z_order() {
+    let mut w = World::new();
+    w.run(&[
+        insert("s1", table("t1", "A", 0, 0, 3, 2)),
+        insert("s1", chart("c1", 10, 0)),
+        insert("s1", chart("c2", 10, 10)),
+        insert("s1", chart("c3", 30, 0)),
+    ])
+    .expect("insert");
+    let before = w.objects.clone();
+    for id in ["t1", "c1", "c2", "c3"] {
+        let applied = w
+            .run(&[op(json!({ "op": "object_delete", "tab": "s1", "id": id }))])
+            .expect("delete");
+        w.run(&applied.inverse).expect("undo");
+        assert_eq!(w.objects, before, "undo of deleting {id}");
+        // Redo then undo again lands in the same place.
+        let again = w
+            .run(&[op(json!({ "op": "object_delete", "tab": "s1", "id": id }))])
+            .expect("delete again");
+        w.run(&again.inverse).expect("undo again");
+        assert_eq!(w.ids("s1"), ["t1", "c1", "c2", "c3"], "second undo of {id}");
+    }
+}
+
+#[test]
 fn update_undo_restores_the_previous_definition() {
     let mut w = World::new();
     w.run(&[insert("s1", table("t1", "Orders", 0, 0, 15, 6))])
