@@ -1,0 +1,102 @@
+{
+  "name": "r0_c1_m1",
+  "input": {
+    "columns": [
+      "seg",
+      "revenue",
+      "__grp_0"
+    ],
+    "rows": [
+      [
+        "SMB",
+        440,
+        0
+      ],
+      [
+        "ENT",
+        1080,
+        0
+      ],
+      [
+        null,
+        1520,
+        1
+      ]
+    ],
+    "rowDims": [],
+    "colDims": [
+      "seg"
+    ],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [],
+    "topHeader": [
+      [
+        {
+          "label": "ENT",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": "ENT"
+        },
+        {
+          "label": "SMB",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": "SMB"
+        },
+        {
+          "label": "Total",
+          "colSpan": 1,
+          "rowSpan": 1
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [
+          "ENT"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": true
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 0
+          }
+        ],
+        "values": [
+          1080,
+          440,
+          1520
+        ]
+      }
+    ]
+  }
+}

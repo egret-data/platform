@@ -1,0 +1,557 @@
+{
+  "name": "missing_combinations",
+  "input": {
+    "columns": [
+      "region",
+      "country",
+      "seg",
+      "channel",
+      "revenue",
+      "__grp_0",
+      "__grp_1",
+      "__grp_2",
+      "__grp_3"
+    ],
+    "rows": [
+      [
+        "North",
+        "Norway",
+        "SMB",
+        "Web",
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "South",
+        "Spain",
+        "ENT",
+        "Store",
+        2,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "SMB",
+        "Store",
+        3,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        "Norway",
+        "SMB",
+        null,
+        1,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "South",
+        "Spain",
+        "ENT",
+        null,
+        2,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "SMB",
+        null,
+        3,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "North",
+        "Norway",
+        null,
+        null,
+        1,
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        "South",
+        "Spain",
+        null,
+        null,
+        2,
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        "East",
+        "Viet Nam",
+        null,
+        null,
+        3,
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        "North",
+        null,
+        "SMB",
+        "Web",
+        1,
+        0,
+        1,
+        0,
+        0
+      ],
+      [
+        "South",
+        null,
+        "ENT",
+        "Store",
+        2,
+        0,
+        1,
+        0,
+        0
+      ],
+      [
+        "East",
+        null,
+        "SMB",
+        "Store",
+        3,
+        0,
+        1,
+        0,
+        0
+      ],
+      [
+        "North",
+        null,
+        "SMB",
+        null,
+        1,
+        0,
+        1,
+        0,
+        1
+      ],
+      [
+        "South",
+        null,
+        "ENT",
+        null,
+        2,
+        0,
+        1,
+        0,
+        1
+      ],
+      [
+        "East",
+        null,
+        "SMB",
+        null,
+        3,
+        0,
+        1,
+        0,
+        1
+      ],
+      [
+        "North",
+        null,
+        null,
+        null,
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        "South",
+        null,
+        null,
+        null,
+        2,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        "East",
+        null,
+        null,
+        null,
+        3,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        null,
+        null,
+        "SMB",
+        "Web",
+        1,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        null,
+        null,
+        "ENT",
+        "Store",
+        2,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        null,
+        null,
+        "SMB",
+        "Store",
+        3,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        null,
+        null,
+        "SMB",
+        null,
+        4,
+        1,
+        1,
+        0,
+        1
+      ],
+      [
+        null,
+        null,
+        "ENT",
+        null,
+        2,
+        1,
+        1,
+        0,
+        1
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        6,
+        1,
+        1,
+        1,
+        1
+      ]
+    ],
+    "rowDims": [
+      "region",
+      "country"
+    ],
+    "colDims": [
+      "seg",
+      "channel"
+    ],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "region",
+      "country"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "ENT",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": "ENT"
+        },
+        {
+          "label": "SMB",
+          "colSpan": 2,
+          "dim": "seg",
+          "raw": "SMB"
+        },
+        {
+          "label": "Total",
+          "colSpan": 1,
+          "rowSpan": 2
+        }
+      ],
+      [
+        {
+          "label": "Store",
+          "colSpan": 1,
+          "dim": "channel",
+          "raw": "Store"
+        },
+        {
+          "label": "Store",
+          "colSpan": 1,
+          "dim": "channel",
+          "raw": "Store"
+        },
+        {
+          "label": "Web",
+          "colSpan": 1,
+          "dim": "channel",
+          "raw": "Web"
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [
+          "ENT",
+          "Store"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Store"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Web"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": true
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "East",
+          "Viet Nam"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "East",
+            "raw": "East",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1,
+            "path": [
+              "East"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Viet Nam",
+            "raw": "Viet Nam",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          3,
+          null,
+          3
+        ]
+      },
+      {
+        "rowPath": [
+          "East"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for East",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          null,
+          3,
+          null,
+          3
+        ]
+      },
+      {
+        "rowPath": [
+          "North",
+          "Norway"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "North",
+            "raw": "North",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1,
+            "path": [
+              "North"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Norway",
+            "raw": "Norway",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          null,
+          1,
+          1
+        ]
+      },
+      {
+        "rowPath": [
+          "North"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for North",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          null,
+          null,
+          1,
+          1
+        ]
+      },
+      {
+        "rowPath": [
+          "South",
+          "Spain"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "South",
+            "raw": "South",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1,
+            "path": [
+              "South"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Spain",
+            "raw": "Spain",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          2,
+          null,
+          null,
+          2
+        ]
+      },
+      {
+        "rowPath": [
+          "South"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for South",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          2,
+          null,
+          null,
+          2
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          2,
+          3,
+          1,
+          6
+        ]
+      }
+    ]
+  }
+}

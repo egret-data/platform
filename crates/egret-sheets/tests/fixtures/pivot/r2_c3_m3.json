@@ -1,0 +1,1906 @@
+{
+  "name": "r2_c3_m3",
+  "input": {
+    "columns": [
+      "region",
+      "country",
+      "seg",
+      "channel",
+      "tier",
+      "revenue",
+      "units",
+      "max_price",
+      "__grp_0",
+      "__grp_1",
+      "__grp_2",
+      "__grp_3",
+      "__grp_4"
+    ],
+    "rows": [
+      [
+        "North",
+        "Norway",
+        "SMB",
+        "Web",
+        "A",
+        120,
+        3,
+        40,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        "Norway",
+        "ENT",
+        "Store",
+        "B",
+        300,
+        5,
+        60,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        "Sweden",
+        "SMB",
+        "Store",
+        "A",
+        80,
+        2,
+        40,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        "Sweden",
+        "SMB",
+        "Web",
+        "B",
+        50,
+        1,
+        50,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "South",
+        "Spain",
+        "ENT",
+        "Web",
+        "A",
+        410,
+        7,
+        58,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "South",
+        "Spain",
+        "SMB",
+        "Store",
+        "A",
+        90,
+        3,
+        30,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "South",
+        "Italy",
+        "ENT",
+        "Store",
+        "B",
+        220,
+        4,
+        55,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "SMB",
+        "Web",
+        "A",
+        60,
+        2,
+        30,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "ENT",
+        "Web",
+        "B",
+        150,
+        3,
+        50,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "SMB",
+        "Store",
+        "A",
+        40,
+        1,
+        40,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        "Norway",
+        "SMB",
+        "Web",
+        null,
+        120,
+        3,
+        40,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "North",
+        "Norway",
+        "ENT",
+        "Store",
+        null,
+        300,
+        5,
+        60,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "North",
+        "Sweden",
+        "SMB",
+        "Store",
+        null,
+        80,
+        2,
+        40,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "North",
+        "Sweden",
+        "SMB",
+        "Web",
+        null,
+        50,
+        1,
+        50,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "South",
+        "Spain",
+        "ENT",
+        "Web",
+        null,
+        410,
+        7,
+        58,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "South",
+        "Spain",
+        "SMB",
+        "Store",
+        null,
+        90,
+        3,
+        30,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "South",
+        "Italy",
+        "ENT",
+        "Store",
+        null,
+        220,
+        4,
+        55,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "SMB",
+        "Web",
+        null,
+        60,
+        2,
+        30,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "ENT",
+        "Web",
+        null,
+        150,
+        3,
+        50,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "SMB",
+        "Store",
+        null,
+        40,
+        1,
+        40,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        "North",
+        "Norway",
+        "SMB",
+        null,
+        null,
+        120,
+        3,
+        40,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        "North",
+        "Norway",
+        "ENT",
+        null,
+        null,
+        300,
+        5,
+        60,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        "North",
+        "Sweden",
+        "SMB",
+        null,
+        null,
+        130,
+        3,
+        50,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        "South",
+        "Spain",
+        "ENT",
+        null,
+        null,
+        410,
+        7,
+        58,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        "South",
+        "Spain",
+        "SMB",
+        null,
+        null,
+        90,
+        3,
+        30,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        "South",
+        "Italy",
+        "ENT",
+        null,
+        null,
+        220,
+        4,
+        55,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "SMB",
+        null,
+        null,
+        100,
+        3,
+        40,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "ENT",
+        null,
+        null,
+        150,
+        3,
+        50,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        "North",
+        "Norway",
+        null,
+        null,
+        null,
+        420,
+        8,
+        60,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        "North",
+        "Sweden",
+        null,
+        null,
+        null,
+        130,
+        3,
+        50,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        "South",
+        "Spain",
+        null,
+        null,
+        null,
+        500,
+        10,
+        58,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        "South",
+        "Italy",
+        null,
+        null,
+        null,
+        220,
+        4,
+        55,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        "East",
+        "Viet Nam",
+        null,
+        null,
+        null,
+        250,
+        6,
+        50,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        "North",
+        null,
+        "SMB",
+        "Web",
+        "A",
+        120,
+        3,
+        40,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        null,
+        "ENT",
+        "Store",
+        "B",
+        300,
+        5,
+        60,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        null,
+        "SMB",
+        "Store",
+        "A",
+        80,
+        2,
+        40,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        null,
+        "SMB",
+        "Web",
+        "B",
+        50,
+        1,
+        50,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        "South",
+        null,
+        "ENT",
+        "Web",
+        "A",
+        410,
+        7,
+        58,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        "South",
+        null,
+        "SMB",
+        "Store",
+        "A",
+        90,
+        3,
+        30,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        "South",
+        null,
+        "ENT",
+        "Store",
+        "B",
+        220,
+        4,
+        55,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        "East",
+        null,
+        "SMB",
+        "Web",
+        "A",
+        60,
+        2,
+        30,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        "East",
+        null,
+        "ENT",
+        "Web",
+        "B",
+        150,
+        3,
+        50,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        "East",
+        null,
+        "SMB",
+        "Store",
+        "A",
+        40,
+        1,
+        40,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        null,
+        "SMB",
+        "Web",
+        null,
+        170,
+        4,
+        50,
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        "North",
+        null,
+        "ENT",
+        "Store",
+        null,
+        300,
+        5,
+        60,
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        "North",
+        null,
+        "SMB",
+        "Store",
+        null,
+        80,
+        2,
+        40,
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        "South",
+        null,
+        "ENT",
+        "Web",
+        null,
+        410,
+        7,
+        58,
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        "South",
+        null,
+        "SMB",
+        "Store",
+        null,
+        90,
+        3,
+        30,
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        "South",
+        null,
+        "ENT",
+        "Store",
+        null,
+        220,
+        4,
+        55,
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        "East",
+        null,
+        "SMB",
+        "Web",
+        null,
+        60,
+        2,
+        30,
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        "East",
+        null,
+        "ENT",
+        "Web",
+        null,
+        150,
+        3,
+        50,
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        "East",
+        null,
+        "SMB",
+        "Store",
+        null,
+        40,
+        1,
+        40,
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        "North",
+        null,
+        "SMB",
+        null,
+        null,
+        250,
+        6,
+        50,
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      [
+        "North",
+        null,
+        "ENT",
+        null,
+        null,
+        300,
+        5,
+        60,
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      [
+        "South",
+        null,
+        "ENT",
+        null,
+        null,
+        630,
+        11,
+        58,
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      [
+        "South",
+        null,
+        "SMB",
+        null,
+        null,
+        90,
+        3,
+        30,
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      [
+        "East",
+        null,
+        "SMB",
+        null,
+        null,
+        100,
+        3,
+        40,
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      [
+        "East",
+        null,
+        "ENT",
+        null,
+        null,
+        150,
+        3,
+        50,
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      [
+        "North",
+        null,
+        null,
+        null,
+        null,
+        550,
+        11,
+        60,
+        0,
+        1,
+        1,
+        1,
+        1
+      ],
+      [
+        "South",
+        null,
+        null,
+        null,
+        null,
+        720,
+        14,
+        58,
+        0,
+        1,
+        1,
+        1,
+        1
+      ],
+      [
+        "East",
+        null,
+        null,
+        null,
+        null,
+        250,
+        6,
+        50,
+        0,
+        1,
+        1,
+        1,
+        1
+      ],
+      [
+        null,
+        null,
+        "SMB",
+        "Web",
+        "A",
+        180,
+        5,
+        40,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        null,
+        null,
+        "ENT",
+        "Store",
+        "B",
+        520,
+        9,
+        60,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        null,
+        null,
+        "SMB",
+        "Store",
+        "A",
+        210,
+        6,
+        40,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        null,
+        null,
+        "SMB",
+        "Web",
+        "B",
+        50,
+        1,
+        50,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        null,
+        null,
+        "ENT",
+        "Web",
+        "A",
+        410,
+        7,
+        58,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        null,
+        null,
+        "ENT",
+        "Web",
+        "B",
+        150,
+        3,
+        50,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        null,
+        null,
+        "SMB",
+        "Web",
+        null,
+        230,
+        6,
+        50,
+        1,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        null,
+        null,
+        "ENT",
+        "Store",
+        null,
+        520,
+        9,
+        60,
+        1,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        null,
+        null,
+        "SMB",
+        "Store",
+        null,
+        210,
+        6,
+        40,
+        1,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        null,
+        null,
+        "ENT",
+        "Web",
+        null,
+        560,
+        10,
+        58,
+        1,
+        1,
+        0,
+        0,
+        1
+      ],
+      [
+        null,
+        null,
+        "SMB",
+        null,
+        null,
+        440,
+        12,
+        50,
+        1,
+        1,
+        0,
+        1,
+        1
+      ],
+      [
+        null,
+        null,
+        "ENT",
+        null,
+        null,
+        1080,
+        19,
+        60,
+        1,
+        1,
+        0,
+        1,
+        1
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null,
+        1520,
+        31,
+        60,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    ],
+    "rowDims": [
+      "region",
+      "country"
+    ],
+    "colDims": [
+      "seg",
+      "channel",
+      "tier"
+    ],
+    "metrics": [
+      "revenue",
+      "units",
+      "max_price"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "region",
+      "country"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "ENT",
+          "colSpan": 9,
+          "dim": "seg",
+          "raw": "ENT"
+        },
+        {
+          "label": "SMB",
+          "colSpan": 9,
+          "dim": "seg",
+          "raw": "SMB"
+        },
+        {
+          "label": "Total",
+          "colSpan": 3,
+          "rowSpan": 3
+        }
+      ],
+      [
+        {
+          "label": "Store",
+          "colSpan": 3,
+          "dim": "channel",
+          "raw": "Store"
+        },
+        {
+          "label": "Web",
+          "colSpan": 6,
+          "dim": "channel",
+          "raw": "Web"
+        },
+        {
+          "label": "Store",
+          "colSpan": 3,
+          "dim": "channel",
+          "raw": "Store"
+        },
+        {
+          "label": "Web",
+          "colSpan": 6,
+          "dim": "channel",
+          "raw": "Web"
+        }
+      ],
+      [
+        {
+          "label": "B",
+          "colSpan": 3,
+          "dim": "tier",
+          "raw": "B"
+        },
+        {
+          "label": "A",
+          "colSpan": 3,
+          "dim": "tier",
+          "raw": "A"
+        },
+        {
+          "label": "B",
+          "colSpan": 3,
+          "dim": "tier",
+          "raw": "B"
+        },
+        {
+          "label": "A",
+          "colSpan": 3,
+          "dim": "tier",
+          "raw": "A"
+        },
+        {
+          "label": "A",
+          "colSpan": 3,
+          "dim": "tier",
+          "raw": "A"
+        },
+        {
+          "label": "B",
+          "colSpan": 3,
+          "dim": "tier",
+          "raw": "B"
+        }
+      ],
+      [
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        },
+        {
+          "label": "units",
+          "colSpan": 1,
+          "metric": "units"
+        },
+        {
+          "label": "max_price",
+          "colSpan": 1,
+          "metric": "max_price"
+        },
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        },
+        {
+          "label": "units",
+          "colSpan": 1,
+          "metric": "units"
+        },
+        {
+          "label": "max_price",
+          "colSpan": 1,
+          "metric": "max_price"
+        },
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        },
+        {
+          "label": "units",
+          "colSpan": 1,
+          "metric": "units"
+        },
+        {
+          "label": "max_price",
+          "colSpan": 1,
+          "metric": "max_price"
+        },
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        },
+        {
+          "label": "units",
+          "colSpan": 1,
+          "metric": "units"
+        },
+        {
+          "label": "max_price",
+          "colSpan": 1,
+          "metric": "max_price"
+        },
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        },
+        {
+          "label": "units",
+          "colSpan": 1,
+          "metric": "units"
+        },
+        {
+          "label": "max_price",
+          "colSpan": 1,
+          "metric": "max_price"
+        },
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        },
+        {
+          "label": "units",
+          "colSpan": 1,
+          "metric": "units"
+        },
+        {
+          "label": "max_price",
+          "colSpan": 1,
+          "metric": "max_price"
+        },
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        },
+        {
+          "label": "units",
+          "colSpan": 1,
+          "metric": "units"
+        },
+        {
+          "label": "max_price",
+          "colSpan": 1,
+          "metric": "max_price"
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [
+          "ENT",
+          "Store",
+          "B"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "ENT",
+          "Store",
+          "B"
+        ],
+        "metric": "units",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "ENT",
+          "Store",
+          "B"
+        ],
+        "metric": "max_price",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "ENT",
+          "Web",
+          "A"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "ENT",
+          "Web",
+          "A"
+        ],
+        "metric": "units",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "ENT",
+          "Web",
+          "A"
+        ],
+        "metric": "max_price",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "ENT",
+          "Web",
+          "B"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "ENT",
+          "Web",
+          "B"
+        ],
+        "metric": "units",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "ENT",
+          "Web",
+          "B"
+        ],
+        "metric": "max_price",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Store",
+          "A"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Store",
+          "A"
+        ],
+        "metric": "units",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Store",
+          "A"
+        ],
+        "metric": "max_price",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Web",
+          "A"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Web",
+          "A"
+        ],
+        "metric": "units",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Web",
+          "A"
+        ],
+        "metric": "max_price",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Web",
+          "B"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Web",
+          "B"
+        ],
+        "metric": "units",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Web",
+          "B"
+        ],
+        "metric": "max_price",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": true
+      },
+      {
+        "colPath": [],
+        "metric": "units",
+        "isTotal": true
+      },
+      {
+        "colPath": [],
+        "metric": "max_price",
+        "isTotal": true
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "East",
+          "Viet Nam"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "East",
+            "raw": "East",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1,
+            "path": [
+              "East"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Viet Nam",
+            "raw": "Viet Nam",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          150,
+          3,
+          50,
+          40,
+          1,
+          40,
+          60,
+          2,
+          30,
+          null,
+          null,
+          null,
+          250,
+          6,
+          50
+        ]
+      },
+      {
+        "rowPath": [
+          "East"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for East",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          150,
+          3,
+          50,
+          40,
+          1,
+          40,
+          60,
+          2,
+          30,
+          null,
+          null,
+          null,
+          250,
+          6,
+          50
+        ]
+      },
+      {
+        "rowPath": [
+          "North",
+          "Norway"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "North",
+            "raw": "North",
+            "depth": 0,
+            "rowSpan": 2,
+            "colSpan": 1,
+            "path": [
+              "North"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Norway",
+            "raw": "Norway",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          300,
+          5,
+          60,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          120,
+          3,
+          40,
+          null,
+          null,
+          null,
+          420,
+          8,
+          60
+        ]
+      },
+      {
+        "rowPath": [
+          "North",
+          "Sweden"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Sweden",
+            "raw": "Sweden",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          80,
+          2,
+          40,
+          null,
+          null,
+          null,
+          50,
+          1,
+          50,
+          130,
+          3,
+          50
+        ]
+      },
+      {
+        "rowPath": [
+          "North"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for North",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          300,
+          5,
+          60,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          80,
+          2,
+          40,
+          120,
+          3,
+          40,
+          50,
+          1,
+          50,
+          550,
+          11,
+          60
+        ]
+      },
+      {
+        "rowPath": [
+          "South",
+          "Italy"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "South",
+            "raw": "South",
+            "depth": 0,
+            "rowSpan": 2,
+            "colSpan": 1,
+            "path": [
+              "South"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Italy",
+            "raw": "Italy",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          220,
+          4,
+          55,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          220,
+          4,
+          55
+        ]
+      },
+      {
+        "rowPath": [
+          "South",
+          "Spain"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Spain",
+            "raw": "Spain",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          null,
+          null,
+          410,
+          7,
+          58,
+          null,
+          null,
+          null,
+          90,
+          3,
+          30,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          500,
+          10,
+          58
+        ]
+      },
+      {
+        "rowPath": [
+          "South"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for South",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          220,
+          4,
+          55,
+          410,
+          7,
+          58,
+          null,
+          null,
+          null,
+          90,
+          3,
+          30,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          720,
+          14,
+          58
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          520,
+          9,
+          60,
+          410,
+          7,
+          58,
+          150,
+          3,
+          50,
+          210,
+          6,
+          40,
+          180,
+          5,
+          40,
+          50,
+          1,
+          50,
+          1520,
+          31,
+          60
+        ]
+      }
+    ]
+  }
+}

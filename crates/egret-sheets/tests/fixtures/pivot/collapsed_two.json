@@ -1,0 +1,511 @@
+{
+  "name": "collapsed_two",
+  "input": {
+    "columns": [
+      "region",
+      "country",
+      "city",
+      "revenue",
+      "__grp_0",
+      "__grp_1",
+      "__grp_2"
+    ],
+    "rows": [
+      [
+        "North",
+        "Norway",
+        "Oslo",
+        120,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        "Norway",
+        "Bergen",
+        300,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        "Sweden",
+        "Malmö",
+        80,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        "Sweden",
+        "Örebro",
+        50,
+        0,
+        0,
+        0
+      ],
+      [
+        "South",
+        "Spain",
+        "Ávila",
+        410,
+        0,
+        0,
+        0
+      ],
+      [
+        "South",
+        "Spain",
+        "Sevilla",
+        90,
+        0,
+        0,
+        0
+      ],
+      [
+        "South",
+        "Italy",
+        "Roma",
+        220,
+        0,
+        0,
+        0
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "Đà Nẵng",
+        60,
+        0,
+        0,
+        0
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "Hà Nội",
+        150,
+        0,
+        0,
+        0
+      ],
+      [
+        "East",
+        "Viet Nam",
+        "Da Nang",
+        40,
+        0,
+        0,
+        0
+      ],
+      [
+        "North",
+        "Norway",
+        null,
+        420,
+        0,
+        0,
+        1
+      ],
+      [
+        "North",
+        "Sweden",
+        null,
+        130,
+        0,
+        0,
+        1
+      ],
+      [
+        "South",
+        "Spain",
+        null,
+        500,
+        0,
+        0,
+        1
+      ],
+      [
+        "South",
+        "Italy",
+        null,
+        220,
+        0,
+        0,
+        1
+      ],
+      [
+        "East",
+        "Viet Nam",
+        null,
+        250,
+        0,
+        0,
+        1
+      ],
+      [
+        "North",
+        null,
+        null,
+        550,
+        0,
+        1,
+        1
+      ],
+      [
+        "South",
+        null,
+        null,
+        720,
+        0,
+        1,
+        1
+      ],
+      [
+        "East",
+        null,
+        null,
+        250,
+        0,
+        1,
+        1
+      ],
+      [
+        null,
+        null,
+        null,
+        1520,
+        1,
+        1,
+        1
+      ]
+    ],
+    "rowDims": [
+      "region",
+      "country",
+      "city"
+    ],
+    "colDims": [],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": [
+      "[\"South\"]",
+      "[\"North\",\"Sweden\"]"
+    ]
+  },
+  "output": {
+    "rowDimNames": [
+      "region",
+      "country",
+      "city"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": false
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "East",
+          "Viet Nam",
+          "Da Nang"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "East",
+            "raw": "East",
+            "depth": 0,
+            "rowSpan": 4,
+            "colSpan": 1,
+            "path": [
+              "East"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Viet Nam",
+            "raw": "Viet Nam",
+            "depth": 1,
+            "rowSpan": 3,
+            "colSpan": 1,
+            "path": [
+              "East",
+              "Viet Nam"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Da Nang",
+            "raw": "Da Nang",
+            "depth": 2,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          40
+        ]
+      },
+      {
+        "rowPath": [
+          "East",
+          "Viet Nam",
+          "Đà Nẵng"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Đà Nẵng",
+            "raw": "Đà Nẵng",
+            "depth": 2,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          60
+        ]
+      },
+      {
+        "rowPath": [
+          "East",
+          "Viet Nam",
+          "Hà Nội"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Hà Nội",
+            "raw": "Hà Nội",
+            "depth": 2,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          150
+        ]
+      },
+      {
+        "rowPath": [
+          "East",
+          "Viet Nam"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for Viet Nam",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          250
+        ]
+      },
+      {
+        "rowPath": [
+          "East"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for East",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 3
+          }
+        ],
+        "values": [
+          250
+        ]
+      },
+      {
+        "rowPath": [
+          "North",
+          "Norway",
+          "Bergen"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "North",
+            "raw": "North",
+            "depth": 0,
+            "rowSpan": 4,
+            "colSpan": 1,
+            "path": [
+              "North"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Norway",
+            "raw": "Norway",
+            "depth": 1,
+            "rowSpan": 2,
+            "colSpan": 1,
+            "path": [
+              "North",
+              "Norway"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Bergen",
+            "raw": "Bergen",
+            "depth": 2,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          300
+        ]
+      },
+      {
+        "rowPath": [
+          "North",
+          "Norway",
+          "Oslo"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Oslo",
+            "raw": "Oslo",
+            "depth": 2,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          120
+        ]
+      },
+      {
+        "rowPath": [
+          "North",
+          "Norway"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for Norway",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          420
+        ]
+      },
+      {
+        "rowPath": [
+          "North",
+          "Sweden"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Sweden",
+            "raw": "Sweden",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 2,
+            "path": [
+              "North",
+              "Sweden"
+            ],
+            "collapsible": true,
+            "collapsed": true
+          }
+        ],
+        "values": [
+          130
+        ]
+      },
+      {
+        "rowPath": [
+          "North"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for North",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 3
+          }
+        ],
+        "values": [
+          550
+        ]
+      },
+      {
+        "rowPath": [
+          "South"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "South",
+            "raw": "South",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 3,
+            "path": [
+              "South"
+            ],
+            "collapsible": true,
+            "collapsed": true
+          }
+        ],
+        "values": [
+          720
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 3
+          }
+        ],
+        "values": [
+          1520
+        ]
+      }
+    ]
+  }
+}

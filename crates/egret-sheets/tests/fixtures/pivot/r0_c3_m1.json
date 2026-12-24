@@ -1,0 +1,318 @@
+{
+  "name": "r0_c3_m1",
+  "input": {
+    "columns": [
+      "seg",
+      "channel",
+      "tier",
+      "revenue",
+      "__grp_0",
+      "__grp_1",
+      "__grp_2"
+    ],
+    "rows": [
+      [
+        "SMB",
+        "Web",
+        "A",
+        180,
+        0,
+        0,
+        0
+      ],
+      [
+        "ENT",
+        "Store",
+        "B",
+        520,
+        0,
+        0,
+        0
+      ],
+      [
+        "SMB",
+        "Store",
+        "A",
+        210,
+        0,
+        0,
+        0
+      ],
+      [
+        "SMB",
+        "Web",
+        "B",
+        50,
+        0,
+        0,
+        0
+      ],
+      [
+        "ENT",
+        "Web",
+        "A",
+        410,
+        0,
+        0,
+        0
+      ],
+      [
+        "ENT",
+        "Web",
+        "B",
+        150,
+        0,
+        0,
+        0
+      ],
+      [
+        "SMB",
+        "Web",
+        null,
+        230,
+        0,
+        0,
+        1
+      ],
+      [
+        "ENT",
+        "Store",
+        null,
+        520,
+        0,
+        0,
+        1
+      ],
+      [
+        "SMB",
+        "Store",
+        null,
+        210,
+        0,
+        0,
+        1
+      ],
+      [
+        "ENT",
+        "Web",
+        null,
+        560,
+        0,
+        0,
+        1
+      ],
+      [
+        "SMB",
+        null,
+        null,
+        440,
+        0,
+        1,
+        1
+      ],
+      [
+        "ENT",
+        null,
+        null,
+        1080,
+        0,
+        1,
+        1
+      ],
+      [
+        null,
+        null,
+        null,
+        1520,
+        1,
+        1,
+        1
+      ]
+    ],
+    "rowDims": [],
+    "colDims": [
+      "seg",
+      "channel",
+      "tier"
+    ],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [],
+    "topHeader": [
+      [
+        {
+          "label": "ENT",
+          "colSpan": 3,
+          "dim": "seg",
+          "raw": "ENT"
+        },
+        {
+          "label": "SMB",
+          "colSpan": 3,
+          "dim": "seg",
+          "raw": "SMB"
+        },
+        {
+          "label": "Total",
+          "colSpan": 1,
+          "rowSpan": 3
+        }
+      ],
+      [
+        {
+          "label": "Store",
+          "colSpan": 1,
+          "dim": "channel",
+          "raw": "Store"
+        },
+        {
+          "label": "Web",
+          "colSpan": 2,
+          "dim": "channel",
+          "raw": "Web"
+        },
+        {
+          "label": "Store",
+          "colSpan": 1,
+          "dim": "channel",
+          "raw": "Store"
+        },
+        {
+          "label": "Web",
+          "colSpan": 2,
+          "dim": "channel",
+          "raw": "Web"
+        }
+      ],
+      [
+        {
+          "label": "B",
+          "colSpan": 1,
+          "dim": "tier",
+          "raw": "B"
+        },
+        {
+          "label": "A",
+          "colSpan": 1,
+          "dim": "tier",
+          "raw": "A"
+        },
+        {
+          "label": "B",
+          "colSpan": 1,
+          "dim": "tier",
+          "raw": "B"
+        },
+        {
+          "label": "A",
+          "colSpan": 1,
+          "dim": "tier",
+          "raw": "A"
+        },
+        {
+          "label": "A",
+          "colSpan": 1,
+          "dim": "tier",
+          "raw": "A"
+        },
+        {
+          "label": "B",
+          "colSpan": 1,
+          "dim": "tier",
+          "raw": "B"
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [
+          "ENT",
+          "Store",
+          "B"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "ENT",
+          "Web",
+          "A"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "ENT",
+          "Web",
+          "B"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Store",
+          "A"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Web",
+          "A"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB",
+          "Web",
+          "B"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": true
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 0
+          }
+        ],
+        "values": [
+          520,
+          410,
+          150,
+          210,
+          180,
+          50,
+          1520
+        ]
+      }
+    ]
+  }
+}

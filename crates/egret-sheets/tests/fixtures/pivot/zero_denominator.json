@@ -1,0 +1,217 @@
+{
+  "name": "zero_denominator",
+  "input": {
+    "columns": [
+      "region",
+      "seg",
+      "revenue",
+      "__grp_0",
+      "__grp_1"
+    ],
+    "rows": [
+      [
+        "North",
+        "SMB",
+        5,
+        0,
+        0
+      ],
+      [
+        "North",
+        "ENT",
+        -5,
+        0,
+        0
+      ],
+      [
+        "South",
+        "SMB",
+        0,
+        0,
+        0
+      ],
+      [
+        "South",
+        "ENT",
+        null,
+        0,
+        0
+      ],
+      [
+        "North",
+        null,
+        0,
+        0,
+        1
+      ],
+      [
+        "South",
+        null,
+        0,
+        0,
+        1
+      ],
+      [
+        null,
+        "SMB",
+        5,
+        1,
+        0
+      ],
+      [
+        null,
+        "ENT",
+        -5,
+        1,
+        0
+      ],
+      [
+        null,
+        null,
+        0,
+        1,
+        1
+      ]
+    ],
+    "rowDims": [
+      "region"
+    ],
+    "colDims": [
+      "seg"
+    ],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "showValuesAs": {
+      "revenue": "pct_row"
+    },
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "region"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "ENT",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": "ENT"
+        },
+        {
+          "label": "SMB",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": "SMB"
+        },
+        {
+          "label": "Total",
+          "colSpan": 1,
+          "rowSpan": 1
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [
+          "ENT"
+        ],
+        "metric": "revenue",
+        "isTotal": false,
+        "showAs": "pct_row"
+      },
+      {
+        "colPath": [
+          "SMB"
+        ],
+        "metric": "revenue",
+        "isTotal": false,
+        "showAs": "pct_row"
+      },
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": true,
+        "showAs": "pct_row"
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "North"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "North",
+            "raw": "North",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          "—",
+          "—",
+          "—"
+        ],
+        "raw": [
+          -5,
+          5,
+          0
+        ]
+      },
+      {
+        "rowPath": [
+          "South"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "South",
+            "raw": "South",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          "—",
+          "—"
+        ],
+        "raw": [
+          null,
+          0,
+          0
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          "—",
+          "—",
+          "—"
+        ],
+        "raw": [
+          -5,
+          5,
+          0
+        ]
+      }
+    ]
+  }
+}

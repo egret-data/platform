@@ -1,0 +1,135 @@
+{
+  "name": "r1_c0_m1",
+  "input": {
+    "columns": [
+      "region",
+      "revenue",
+      "__grp_0"
+    ],
+    "rows": [
+      [
+        "North",
+        550,
+        0
+      ],
+      [
+        "South",
+        720,
+        0
+      ],
+      [
+        "East",
+        250,
+        0
+      ],
+      [
+        null,
+        1520,
+        1
+      ]
+    ],
+    "rowDims": [
+      "region"
+    ],
+    "colDims": [],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "region"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": false
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "East"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "East",
+            "raw": "East",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          250
+        ]
+      },
+      {
+        "rowPath": [
+          "North"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "North",
+            "raw": "North",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          550
+        ]
+      },
+      {
+        "rowPath": [
+          "South"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "South",
+            "raw": "South",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          720
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          1520
+        ]
+      }
+    ]
+  }
+}
