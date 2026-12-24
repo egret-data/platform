@@ -41,6 +41,7 @@ import { ExportToast } from "@/components/sheets/export/ExportToast";
 import { useExportJobs } from "@/components/sheets/export/useExportJob";
 import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDialog";
 import { IMPORT_ACCEPT, useImport } from "@/components/sheets/import/useImport";
+import { isSaved } from "@/components/sheets/import/pendingImport";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
@@ -786,7 +787,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   useEffect(() => {
     const pending = pendingImport.current;
     if (pending === null) return;
-    if (status === "saved" && (saved.doc.tabs ?? []).some(t => t.key === pending.key && t.kind === "sheet" && t.content === pending.tab.content)) pendingImport.current = null;
+    if (status === "saved" && isSaved(pending, saved.doc.tabs ?? [])) pendingImport.current = null;
     else if (status === "conflict") {
       if (pending.retried) {
         pendingImport.current = null;
