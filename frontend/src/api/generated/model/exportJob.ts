@@ -8,6 +8,7 @@
 import type { ExportFormat } from './exportFormat';
 import type { ExportJobError } from './exportJobError';
 import type { ExportState } from './exportState';
+import type { ExportWarning } from './exportWarning';
 
 /**
  * An export job, visible only to its creator (S4 spec §6.2).
@@ -29,6 +30,8 @@ export interface ExportJob {
      */
   bytes: number | null;
   error: null | ExportJobError;
+  /** What the file holds differently from the tab, once `done`; absent when nothing. */
+  warnings?: ExportWarning[];
   created_at: string;
   /** When the file is deleted if never downloaded. */
   expires_at: string;

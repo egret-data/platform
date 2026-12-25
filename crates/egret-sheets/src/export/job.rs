@@ -24,7 +24,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::dto::{ExportFormat, ExportJob, ExportJobError, ExportState};
+use crate::dto::{ExportFormat, ExportJob, ExportJobError, ExportState, ExportWarning};
 
 /// `EGRET_SHEETS__EXPORT_DIR_PREFIX` default: object keys live under `sheets-exports/`.
 pub const DEFAULT_PREFIX: &str = "sheets-exports";
@@ -141,6 +141,7 @@ pub struct JobRow {
     pub file_name: String,
     pub bytes: Option<i64>,
     pub error: Option<Value>,
+    pub warnings: Option<Value>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
 }
@@ -148,7 +149,7 @@ pub struct JobRow {
 macro_rules! job_columns {
     () => {
         "id, workspace_id, workbook_id, tab_key, created_by, format, state, rows_written, \
-         truncated, object_key, file_name, bytes, error, created_at, expires_at"
+         truncated, object_key, file_name, bytes, error, warnings, created_at, expires_at"
     };
 }
 
@@ -207,6 +208,11 @@ impl JobRow {
                 .error
                 .as_ref()
                 .and_then(|e| serde_json::from_value::<ExportJobError>(e.clone()).ok()),
+            warnings: self
+                .warnings
+                .as_ref()
+                .and_then(|w| serde_json::from_value::<Vec<ExportWarning>>(w.clone()).ok())
+                .unwrap_or_default(),
             created_at: self.created_at,
             expires_at: self.expires_at,
         }

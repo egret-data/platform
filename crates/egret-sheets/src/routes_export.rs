@@ -118,6 +118,7 @@ pub(crate) async fn start_export(
         file_name: safe_file_name(&wb.name, &tab.name, job::format_str(req.format)),
         bytes: None,
         error: None,
+        warnings: None,
         created_at: now,
         expires_at: now + svc.ttl,
     };

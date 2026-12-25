@@ -280,6 +280,11 @@ pub enum ImportWarningCode {
     TextTruncated,
     FakeLeapDay,
     TooManyCells,
+    FormatsChanged,
+    FormatsDropped,
+    MergesDropped,
+    RulesDropped,
+    StylesUnreadable,
 }
 
 // TODO(B1): move to dto

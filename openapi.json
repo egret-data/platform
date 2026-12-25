@@ -110397,6 +110397,13 @@
               }
             ]
           },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportWarning"
+            },
+            "description": "What the file holds differently from the tab, once `done`; absent when nothing."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -110474,6 +110481,41 @@
           "failed",
           "cancelled",
           "expired"
+        ]
+      },
+      "ExportWarning": {
+        "type": "object",
+        "description": "One notice about a finished export (G7b): a fixed code, a sentence and a count.",
+        "required": [
+          "code",
+          "message",
+          "count"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ExportWarningCode"
+          },
+          "message": {
+            "type": "string"
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many cells or areas it affects; `null` when not counted.",
+            "minimum": 0
+          }
+        }
+      },
+      "ExportWarningCode": {
+        "type": "string",
+        "enum": [
+          "text_truncated",
+          "not_a_number",
+          "merges_not_exported",
+          "formats_not_in_csv"
         ]
       },
       "FeatureDto": {
@@ -112411,6 +112453,11 @@
           },
           "tab_name": {
             "type": "string"
+          },
+          "keep_formats": {
+            "type": "boolean",
+            "description": "XLSX: keep number formats, fonts, colours, borders, alignment, merged cells, column\nwidths, row heights and frozen panes. `false`: values only. Ignored for CSV/TSV.",
+            "default": true
           }
         }
       },
@@ -112510,6 +112557,28 @@
           "tsv"
         ]
       },
+      "ImportFormats": {
+        "type": "object",
+        "description": "The formats an XLSX worksheet brings when imported with `keep_formats` (G7b).",
+        "required": [
+          "styled_cells",
+          "merges"
+        ],
+        "properties": {
+          "styled_cells": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cells with a format, empty ones included.",
+            "minimum": 0
+          },
+          "merges": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Merged areas.",
+            "minimum": 0
+          }
+        }
+      },
       "ImportPreview": {
         "type": "object",
         "description": "An uploaded file, parsed but not stored as a tab yet (S4 spec §5.1).",
@@ -112608,11 +112677,23 @@
             "format": "int64",
             "minimum": 0
           },
+          "formats": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ImportFormats",
+                "description": "What `keep_formats` keeps; absent for CSV/TSV and when the formats cannot be read."
+              }
+            ]
+          },
           "warnings": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ImportWarning"
-            }
+            },
+            "description": "Notices of an import that keeps the formats."
           },
           "expires_at": {
             "type": "string",
@@ -112743,7 +112824,12 @@
           "import_type_mismatch",
           "text_truncated",
           "fake_leap_day",
-          "too_many_cells"
+          "too_many_cells",
+          "formats_changed",
+          "formats_dropped",
+          "merges_dropped",
+          "rules_dropped",
+          "styles_unreadable"
         ]
       },
       "ImportedFlowDto": {
