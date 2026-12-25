@@ -84,8 +84,8 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   if (state.key !== key) return <Skeleton className="h-full w-full" data-name="sheet-tab-loading" />;
   if (state.opened === null || state.failed) {
     return (
-      <p role="alert" className="flex items-center gap-2 p-4 text-sm text-destructive">
-        {state.movedOn === true ? SHEET_MOVED_ON_TEXT : "Failed to open this sheet tab."}
+      <p role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 p-4 text-sm">
+        <span className="min-w-0 flex-1 text-destructive">{state.movedOn === true ? SHEET_MOVED_ON_TEXT : "Failed to open this sheet tab."}</span>
         <Button variant="outline" size="sm" onClick={() => setOpens(n => n + 1)}>
           {state.movedOn === true ? "Try again" : "Retry"}
         </Button>

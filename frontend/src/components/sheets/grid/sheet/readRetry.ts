@@ -8,7 +8,7 @@ import { sheetOpsErrorText } from "./sheetOpsErrors";
  */
 export const MOVED_ON_RETRY_MS: readonly number[] = [300, 700, 1500];
 
-export const SHEET_MOVED_ON_TEXT = "The workbook changed while it was being read, so this part could not be shown. Try again.";
+export const SHEET_MOVED_ON_TEXT = "The workbook changed while it was being read, so this part could not be shown.";
 
 /** The read-path 409: the workbook moved on under the request. (A write's 409 is a different thing and is not this.) */
 export function isMovedOn(error: unknown): boolean {
