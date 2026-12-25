@@ -448,6 +448,19 @@ describe("LeaseController: handing control over", () => {
     expect(client.start).toHaveBeenCalledTimes(2);
   });
 
+  it("the receiver starts as soon as the live view says the holder let go, without waiting out the grace", async () => {
+    const waiting = editState({ status: "held", holder: { user: lan, you: false, this_client: false }, handover: { to: me, this_client: true, reason: "request", ready: false, remaining_ms: 10_000 } });
+    const client = fakeClient({ start: vi.fn().mockRejectedValueOnce(locked(waiting)).mockResolvedValue(grant()) });
+    const { lease } = make({ client });
+    const answer = lease.ensure();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.start).toHaveBeenCalledTimes(1);
+    lease.setLive(editState({ status: "reserved", handover: { to: me, this_client: true, reason: "request", ready: true, remaining_ms: 29_000 } }));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(client.start, "asked again on the event, 250 ms in").toHaveBeenCalledTimes(2);
+    expect(await answer).toBe(true);
+  });
+
   it("an ask that may start makes this tab try once", async () => {
     const lanHolds = heldByLan();
     const client = fakeClient({ ask: vi.fn(async () => ({ id: "req-1", user: me, expires_in_ms: 60_000, can_start: false })), start: vi.fn().mockRejectedValue(locked(lanHolds)) });

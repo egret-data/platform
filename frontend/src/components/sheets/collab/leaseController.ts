@@ -184,8 +184,23 @@ export class LeaseController implements LeaseGate {
     };
   }
 
+  /** Waits for the holder to let go: until the grace is over, or the live view says control is ready (or no longer coming). */
+  private waker: (() => void) | null = null;
+  private untilReady(ms: number): Promise<void> {
+    return new Promise<void>(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        if (this.waker === done) this.waker = null;
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      this.waker = done;
+    });
+  }
+
   private setView(state: EditState) {
     this.view = state;
+    if (this.waker !== null && (state.handover?.this_client !== true || state.handover.ready)) this.waker();
     if (state.handover === null || state.handover === undefined) this.handOverStalled = false;
     if (this.askId !== null && !state.requests.some(r => r.id === this.askId)) this.askId = null;
     this.emit();
@@ -270,7 +285,7 @@ export class LeaseController implements LeaseGate {
           const handover = state?.handover;
           // Control is coming to this tab: wait for the holder to finish (or the deadline) and ask again.
           if (handover?.this_client === true && !handover.ready && tries < 3) {
-            await sleep(handover.remaining_ms + 100);
+            await this.untilReady(handover.remaining_ms + 100);
             continue;
           }
           return false;
