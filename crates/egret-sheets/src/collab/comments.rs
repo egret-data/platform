@@ -227,15 +227,30 @@ struct CommentRow {
     deleted_at: Option<DateTime<Utc>>,
 }
 
+/// The display names of `ids` that are people of `workspace` today: a live allow
+/// grant of a role in it, given to them or to a group of theirs (the test the mention
+/// candidates use). Anyone else, an author who has left included, gets no entry, so [`person`]
+/// shows them as a former user, the same as an id nobody has. A stored `@[id]` of a person of
+/// another workspace therefore never turns into a name here.
 pub(crate) async fn names(
     conn: &mut PgConnection,
+    workspace: Uuid,
     ids: Vec<Uuid>,
 ) -> SheetsResult<HashMap<Uuid, String>> {
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, COALESCE(NULLIF(btrim(name), ''), split_part(email::text, '@', 1)) \
-           FROM users WHERE id = ANY($1)",
-    )
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(concat!(
+        "SELECT u.id, COALESCE(NULLIF(btrim(u.name), ''), split_part(u.email::text, '@', 1)) \
+           FROM users u \
+          WHERE u.id = ANY($1) \
+            AND EXISTS ( \
+                SELECT 1 FROM access_grants ag \
+                 WHERE ag.scope_type = 'workspace' AND ag.scope_id = $2 AND ",
+        egret_auth::live_allow_grant!("ag"),
+        " AND ( (ag.principal_type = 'user' AND ag.principal_id = u.id) \
+                OR (ag.principal_type = 'group' AND ag.principal_id IN \
+                      (SELECT group_id FROM user_groups WHERE user_id = u.id)) ) )"
+    ))
     .bind(&ids)
+    .bind(workspace)
     .fetch_all(conn)
     .await
     .map_err(db)?;
@@ -276,6 +291,7 @@ fn comment_dto(row: CommentRow, names: &HashMap<Uuid, String>, v: &Viewer) -> Co
 /// The threads `ids` of `workbook`, in the order of `ids`; ids that are gone are left out.
 async fn load_threads(
     conn: &mut PgConnection,
+    workspace: Uuid,
     workbook: Uuid,
     ids: &[Uuid],
     v: &Viewer,
@@ -303,7 +319,7 @@ async fn load_threads(
     who.extend(threads.iter().filter_map(|t| t.resolved_by));
     who.sort();
     who.dedup();
-    let names = names(conn, who).await?;
+    let names = names(conn, workspace, who).await?;
 
     let mut by_thread: HashMap<Uuid, Vec<Comment>> = HashMap::new();
     for row in comments {
@@ -407,7 +423,7 @@ pub(crate) async fn list(
     .map_err(db)?;
     let more = ids.len() > PAGE;
     ids.truncate(PAGE);
-    let threads = load_threads(&mut conn, wb.id, &ids, &v).await?;
+    let threads = load_threads(&mut conn, ctx.workspace_id.0, wb.id, &ids, &v).await?;
     let next = more.then(|| threads.last().map(cursor_of)).flatten();
     let open_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM sheets.comment_threads \
@@ -433,13 +449,14 @@ pub(crate) async fn get(
     let wb = target(st, ctx, id).await?;
     let v = viewer(st, ctx, &wb).await?;
     let mut conn = st.db.pool.acquire().await.map_err(db)?;
-    one_thread(&mut conn, wb.id, thread, &v).await
+    one_thread(&mut conn, ctx.workspace_id.0, wb.id, thread, &v).await
 }
 
 /// A thread of `workbook` that is not a `table_row` thread (those need B8's row lookup and fail
 /// closed until then), else `comment_gone`.
 async fn one_thread(
     conn: &mut PgConnection,
+    workspace: Uuid,
     workbook: Uuid,
     thread: Uuid,
     v: &Viewer,
@@ -456,7 +473,7 @@ async fn one_thread(
     let Some(id) = listed else {
         return Err(domain(SheetsHttpError::CommentGone));
     };
-    load_threads(conn, workbook, &[id], v)
+    load_threads(conn, workspace, workbook, &[id], v)
         .await?
         .into_iter()
         .next()
@@ -620,7 +637,7 @@ pub(crate) async fn create(
     .await
     .map_err(db)?;
     mentions::sync(&mut tx, comment, v.user, &people).await?;
-    let out = one_thread(&mut tx, wb.id, thread, &v).await?;
+    let out = one_thread(&mut tx, ctx.workspace_id.0, wb.id, thread, &v).await?;
     tx.commit().await.map_err(db)?;
 
     emit(
@@ -699,7 +716,7 @@ pub(crate) async fn reply(
     mentions::sync(&mut tx, comment, v.user, &people).await?;
     let mut who = people.clone();
     who.push(v.user);
-    let names = names(&mut tx, who).await?;
+    let names = names(&mut tx, ctx.workspace_id.0, who).await?;
     tx.commit().await.map_err(db)?;
     emit(
         st,
@@ -747,7 +764,7 @@ pub(crate) async fn edit(
     mentions::sync(&mut tx, comment, v.user, &people).await?;
     let mut who = people.clone();
     who.push(v.user);
-    let names = names(&mut tx, who).await?;
+    let names = names(&mut tx, ctx.workspace_id.0, who).await?;
     tx.commit().await.map_err(db)?;
     emit(
         st,
@@ -887,7 +904,7 @@ pub(crate) async fn set_resolved(
     .execute(&mut *tx)
     .await
     .map_err(db)?;
-    let out = one_thread(&mut tx, wb.id, thread, &v).await?;
+    let out = one_thread(&mut tx, ctx.workspace_id.0, wb.id, thread, &v).await?;
     tx.commit().await.map_err(db)?;
     let action = if resolved {
         audit::COMMENT_RESOLVE

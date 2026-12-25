@@ -388,7 +388,7 @@ pub(crate) async fn list(
     who.sort();
     who.dedup();
     let mut conn = st.db.pool.acquire().await.map_err(db)?;
-    let names = names(&mut conn, who).await?;
+    let names = names(&mut conn, ctx.workspace_id.0, who).await?;
     let mentions = keep
         .iter()
         .map(|row| Mention {

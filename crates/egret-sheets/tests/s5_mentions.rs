@@ -957,3 +957,87 @@ async fn candidates_hold_no_comment_text() {
     let (_, v) = candidates(&f, wb, &f.owner_tok, "").await;
     assert!(!v.to_string().contains(CANARY), "{v}");
 }
+
+// ── QA R6 follow-ups ──────────────────────────────────────────────────────────────────
+
+async fn comments_of(f: &Fixture, wb: Uuid) -> Value {
+    let (s, v) = f
+        .call("GET", &format!("/{wb}/comments"), &f.viewer_tok, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v
+}
+
+/// A comment body that already holds `@[uuid]` (B5 stored free text; a body is also changed by
+/// restores and admin tools) must not turn a stranger's id into a name in the thread.
+#[tokio::test]
+async fn qa_a_stored_mark_of_a_stranger_shows_no_name() {
+    let f = fixture().await;
+    let wb = sheet_workbook(&f).await;
+    let stranger: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (provider, email, name) VALUES ('local', $1, 'CANARY_STRANGER') RETURNING id",
+    )
+    .bind(format!("s_{}@other.example", Uuid::new_v4().simple()))
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let unknown = Uuid::new_v4();
+    let (s, v) = post(&f, wb, &f.editor_tok, "plain", &[]).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let stored = |id: Uuid| format!("hi {}", mark(id));
+    sqlx::query("UPDATE sheets.comments SET body = $1")
+        .bind(stored(stranger))
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let with_stranger = comments_of(&f, wb).await;
+    assert!(
+        !with_stranger.to_string().contains("CANARY_STRANGER"),
+        "a stranger's name reached a reader: {with_stranger}"
+    );
+    // The stranger looks exactly like an id nobody has: same shape, same name.
+    sqlx::query("UPDATE sheets.comments SET body = $1")
+        .bind(stored(unknown))
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let with_unknown = comments_of(&f, wb).await;
+    let mentions = |v: &Value| v["threads"][0]["comments"][0]["mentions"][0]["name"].clone();
+    assert_eq!(mentions(&with_stranger), mentions(&with_unknown));
+    assert!(mentions(&with_unknown).is_string(), "{with_unknown}");
+}
+
+/// Decision: a name resolves for a person who holds a live allow grant in the workbook's
+/// workspace today. Someone who left it shows as "Former user", an author included, the same as
+/// an id nobody has.
+#[tokio::test]
+async fn a_person_who_left_the_workspace_shows_as_a_former_user() {
+    let f = fixture().await;
+    let wb = sheet_workbook(&f).await;
+    let (leaver, _) = member(&f, "CANARY_LEAVER", "ws_viewer").await;
+    let (s, v) = post(&f, wb, &f.editor_tok, &mark(leaver), &[leaver]).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let (s, v) = f
+        .call("GET", &format!("/{wb}/comments"), &f.viewer_tok, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(
+        v.to_string().contains("CANARY_LEAVER"),
+        "a member has a name: {v}"
+    );
+
+    sqlx::query("DELETE FROM access_grants WHERE principal_id = $1")
+        .bind(leaver)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (s, v) = f
+        .call("GET", &format!("/{wb}/comments"), &f.viewer_tok, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!v.to_string().contains("CANARY_LEAVER"), "{v}");
+    assert_eq!(
+        v["threads"][0]["comments"][0]["mentions"][0]["name"],
+        "Former user"
+    );
+}
