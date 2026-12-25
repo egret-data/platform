@@ -90,4 +90,28 @@ describe("SheetOpsBanner", () => {
     render(<SheetOpsBanner ops={ops({ kept: kept({ rows, canReapply: true }) })} />);
     expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("40 unsaved changes");
   });
+
+  describe("Copy all", () => {
+    const withClipboard = (writeText: () => Promise<void>) => Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const list = (text: string) => kept({ rows: [row("A1", text, "")], copyText: `A1\t${text}` });
+
+    it("when the browser refuses, says so and never says Copied; Discard then warns that nothing was copied", async () => {
+      withClipboard(() => Promise.reject(new DOMException("denied", "NotAllowedError")));
+      render(<SheetOpsBanner ops={ops({ kept: list("x") })} />);
+      await userEvent.click(screen.getByRole("button", { name: "Copy all" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/could not copy/i);
+      expect(screen.queryByText("Copied")).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Discard" }));
+      expect(screen.getByRole("alertdialog")).toHaveTextContent(/not copied/i);
+    });
+
+    it("Copied goes away when the list changes", async () => {
+      withClipboard(() => Promise.resolve());
+      const { rerender } = render(<SheetOpsBanner ops={ops({ kept: list("x") })} />);
+      await userEvent.click(screen.getByRole("button", { name: "Copy all" }));
+      expect(await screen.findByRole("status")).toHaveTextContent("Copied");
+      rerender(<SheetOpsBanner ops={ops({ kept: list("y") })} />);
+      expect(screen.queryByText("Copied")).toBeNull();
+    });
+  });
 });

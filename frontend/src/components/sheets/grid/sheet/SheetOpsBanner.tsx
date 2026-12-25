@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { SheetOps } from "./useSheetOps";
 
@@ -11,7 +11,10 @@ export function SheetOpsBanner({ ops }: { ops: SheetOps }) {
   const keepFailed = ops.keepFailed === true;
   // A blocked paste has its own notice at the bottom of the grid; repeating it here would cover the column headers.
   const problem = ops.problem?.code === "paste_blocked" ? null : ops.problem;
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"no" | "yes" | "failed">("no");
+  // What was copied is the list as it was: once the list changes, "Copied" (or the failure) is about an older list.
+  const copyText = kept?.copyText ?? null;
+  useEffect(() => setCopied("no"), [copyText]);
   const [asking, setAsking] = useState(false);
   if (problem === null && kept === null && !keepFailed) return null;
   const unsent = problem === null ? 0 : problem.unsent.reduce((n, batch) => n + batch.length, 0);
@@ -57,6 +60,7 @@ export function SheetOpsBanner({ ops }: { ops: SheetOps }) {
             <div role="alertdialog" aria-label="Discard unsaved changes" className="mt-1 flex flex-wrap items-center gap-2">
               <span>
                 Discard {kept.total} unsaved {kept.total === 1 ? "change" : "changes"}? They cannot be brought back.
+                {copied === "failed" ? " They were not copied." : ""}
               </span>
               <Button type="button" size="sm" onClick={() => setAsking(false)}>
                 Keep them
@@ -85,7 +89,12 @@ export function SheetOpsBanner({ ops }: { ops: SheetOps }) {
                 size="sm"
                 variant={kept.canReapply ? "outline" : "default"}
                 onClick={() => {
-                  void navigator.clipboard.writeText(kept.copyText).then(() => setCopied(true));
+                  const text = kept.copyText;
+                  const write = navigator.clipboard === undefined ? Promise.reject(new Error("no clipboard")) : navigator.clipboard.writeText(text);
+                  void write.then(
+                    () => setCopied("yes"),
+                    () => setCopied("failed"),
+                  );
                 }}
               >
                 Copy all
@@ -93,9 +102,14 @@ export function SheetOpsBanner({ ops }: { ops: SheetOps }) {
               <Button type="button" size="sm" variant="ghost" onClick={() => setAsking(true)}>
                 Discard
               </Button>
-              {copied && (
+              {copied === "yes" && (
                 <span role="status" className="self-center text-xs text-muted-foreground">
                   Copied
+                </span>
+              )}
+              {copied === "failed" && (
+                <span role="alert" className="self-center text-xs text-destructive">
+                  Could not copy: this browser did not allow it. Select the list above and copy it by hand before you discard it.
                 </span>
               )}
             </div>
