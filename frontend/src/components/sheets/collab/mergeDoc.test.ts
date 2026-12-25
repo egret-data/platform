@@ -32,6 +32,15 @@ describe("mergeDoc, per field", () => {
     expect(conflicts).toEqual([]);
   });
 
+  it("a null and a missing field are the same: no false conflict", () => {
+    // The server may send `frozen: null` where my copy has no key; that is not a change by me.
+    const mine = doc([tab("a", { frozen: null as unknown as FrozenConfig }), base.tabs![1]!, tab("c")]);
+    const theirs = doc([tab("a", { frozen: { columns: 2 } }), base.tabs![1]!, tab("c")]);
+    const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
+    expect(byKey(out, "a")!.frozen).toEqual({ columns: 2 });
+    expect(conflicts).toEqual([]);
+  });
+
   it("both changed a field the same way: no conflict", () => {
     const changed = doc([tab("a", { name: "Same" }), base.tabs![1]!, tab("c")]);
     const { doc: out, conflicts } = mergeDoc(base, changed, structuredClone(changed));

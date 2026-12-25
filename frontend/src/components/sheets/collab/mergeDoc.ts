@@ -18,9 +18,10 @@ const TAB_FIELDS = ["name", "kind", "source", "calculated", "columns", "order", 
 
 type Json = unknown;
 
-/** Deep equality of JSON values; object key order does not count, and a missing key equals `undefined`. */
+/** Deep equality of JSON values; object key order does not count, and a missing key, `undefined` and `null` are all "no value". */
 function same(a: Json, b: Json): boolean {
   if (a === b) return true;
+  if ((a === null || a === undefined) && (b === null || b === undefined)) return true;
   if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
   if (Array.isArray(a)) {
