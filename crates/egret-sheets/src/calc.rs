@@ -889,7 +889,7 @@ pub fn check_sheet(formula: &str) -> FormulaCheckResponse {
             let end = chars.get(j).map_or(formula.len(), |(b, _)| *b);
             if chars.get(j).is_some_and(|(_, c)| *c == '(') {
                 let name = formula[start..end].to_ascii_uppercase();
-                if !registry::is_published(&name) {
+                if !registry::is_published(&name, registry::Path::Sheet) {
                     let (s, e) = crate::dto::utf16_span(formula, start..end);
                     return ok(Some(crate::dto::FormulaError {
                         code: "#NAME?".into(),

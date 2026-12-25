@@ -1,0 +1,342 @@
+//! The published function list (spec §8): names, categories, paths and documentation.
+//! This table is the single source for the editor autocomplete, the docs generator and the compilers.
+//!
+//! Every function IronCalc 0.9.1 has is in exactly one of three places
+//! (`tests/registry.rs::every_ironcalc_function_is_classified_once`): published here, pending
+//! its golden cases (each batch file's `PENDING`, emptied by G6 T3a–T3d), or refused with a
+//! reason ([`REFUSED`]). Only [`core`]'s 64 run on the SQL path (D6); everything else is
+//! evaluated in cells only and never reaches a table column or the data-tab lift.
+
+mod cells;
+mod common;
+mod core;
+mod engineering;
+mod financial;
+mod statistical;
+
+use std::sync::LazyLock;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    Math,
+    Logic,
+    Text,
+    Date,
+    Lookup,
+    Aggregate,
+    Info,
+    Statistical,
+    Financial,
+    Engineering,
+    Database,
+}
+
+impl Category {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Category::Math => "math",
+            Category::Logic => "logic",
+            Category::Text => "text",
+            Category::Date => "date",
+            Category::Lookup => "lookup",
+            Category::Aggregate => "aggregate",
+            Category::Info => "info",
+            Category::Statistical => "statistical",
+            Category::Financial => "financial",
+            Category::Engineering => "engineering",
+            Category::Database => "database",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Path {
+    Data,
+    Sheet,
+}
+
+impl Path {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Path::Data => "data",
+            Path::Sheet => "sheet",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArgDoc {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub optional: bool,
+    pub repeat: bool,
+}
+
+pub(super) const fn req(name: &'static str, summary: &'static str) -> ArgDoc {
+    ArgDoc {
+        name,
+        summary,
+        optional: false,
+        repeat: false,
+    }
+}
+pub(super) const fn opt(name: &'static str, summary: &'static str) -> ArgDoc {
+    ArgDoc {
+        name,
+        summary,
+        optional: true,
+        repeat: false,
+    }
+}
+pub(super) const fn rep(name: &'static str, summary: &'static str) -> ArgDoc {
+    ArgDoc {
+        name,
+        summary,
+        optional: true,
+        repeat: true,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FunctionDoc {
+    pub name: &'static str,
+    pub category: Category,
+    pub syntax: &'static str,
+    pub summary: &'static str,
+    pub args: &'static [ArgDoc],
+    pub paths: &'static [Path],
+    pub notes: Option<&'static str>,
+    pub docs_anchor: &'static str,
+}
+
+const BOTH: &[Path] = &[Path::Data, Path::Sheet];
+const SHEET: &[Path] = &[Path::Sheet];
+
+pub(super) const fn f(
+    name: &'static str,
+    category: Category,
+    syntax: &'static str,
+    summary: &'static str,
+    args: &'static [ArgDoc],
+    notes: Option<&'static str>,
+) -> FunctionDoc {
+    FunctionDoc {
+        name,
+        category,
+        syntax,
+        summary,
+        args,
+        paths: BOTH,
+        notes,
+        docs_anchor: name,
+    }
+}
+
+/// A function evaluated in cells only (IronCalc): never compiled to SQL.
+pub(super) const fn c(
+    name: &'static str,
+    category: Category,
+    syntax: &'static str,
+    summary: &'static str,
+    args: &'static [ArgDoc],
+) -> FunctionDoc {
+    FunctionDoc {
+        name,
+        category,
+        syntax,
+        summary,
+        args,
+        paths: SHEET,
+        notes: None,
+        docs_anchor: name,
+    }
+}
+
+/// Why a function stays refused (`#NAME?` "Egret does not support … yet") on both paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedReason {
+    /// Its result spills over several cells, which the grid would not show.
+    Spill,
+    /// It defines names or functions, which the whitelist and the table rewrite do not read.
+    Names,
+    /// Its value changes between two evaluations of the same data.
+    Volatile,
+    /// It builds a reference or reads outside the cell values.
+    Reference,
+    /// IronCalc 0.9.1 answers `#N/IMPL!`.
+    NotImplemented,
+    /// IronCalc's result differs from Excel's.
+    Differs,
+    /// It reaches the network; IronCalc does not have it, refused by name.
+    Network,
+}
+
+impl RefusedReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RefusedReason::Spill => "spill",
+            RefusedReason::Names => "names",
+            RefusedReason::Volatile => "volatile",
+            RefusedReason::Reference => "reference",
+            RefusedReason::NotImplemented => "not_implemented",
+            RefusedReason::Differs => "differs",
+            RefusedReason::Network => "network",
+        }
+    }
+}
+
+/// Functions refused on both paths, with the reason (plan G6 "Functions", "Refused").
+pub static REFUSED: &[(&str, RefusedReason)] = &[
+    ("FILTER", RefusedReason::Spill),
+    ("SORT", RefusedReason::Spill),
+    ("SORTBY", RefusedReason::Spill),
+    ("UNIQUE", RefusedReason::Spill),
+    ("SEQUENCE", RefusedReason::Spill),
+    ("TRANSPOSE", RefusedReason::Spill),
+    ("MMULT", RefusedReason::Spill),
+    ("MINVERSE", RefusedReason::Spill),
+    ("MUNIT", RefusedReason::Spill),
+    ("FREQUENCY", RefusedReason::Spill),
+    ("GROWTH", RefusedReason::Spill),
+    ("TREND", RefusedReason::Spill),
+    ("LINEST", RefusedReason::Spill),
+    ("LOGEST", RefusedReason::Spill),
+    ("MODE.MULT", RefusedReason::Spill),
+    ("TEXTSPLIT", RefusedReason::Spill),
+    ("CHOOSECOLS", RefusedReason::Spill),
+    ("CHOOSEROWS", RefusedReason::Spill),
+    ("EXPAND", RefusedReason::Spill),
+    ("HSTACK", RefusedReason::Spill),
+    ("VSTACK", RefusedReason::Spill),
+    ("WRAPCOLS", RefusedReason::Spill),
+    ("WRAPROWS", RefusedReason::Spill),
+    ("TAKE", RefusedReason::Spill),
+    ("DROP", RefusedReason::Spill),
+    ("TOCOL", RefusedReason::Spill),
+    ("TOROW", RefusedReason::Spill),
+    ("TRIMRANGE", RefusedReason::Spill),
+    ("LET", RefusedReason::Names),
+    ("LAMBDA", RefusedReason::Names),
+    ("BYCOL", RefusedReason::Names),
+    ("BYROW", RefusedReason::Names),
+    ("MAP", RefusedReason::Names),
+    ("REDUCE", RefusedReason::Names),
+    ("SCAN", RefusedReason::Names),
+    ("MAKEARRAY", RefusedReason::Names),
+    ("ISOMITTED", RefusedReason::Names),
+    ("RAND", RefusedReason::Volatile),
+    ("RANDBETWEEN", RefusedReason::Volatile),
+    ("RANDARRAY", RefusedReason::Volatile),
+    ("INDIRECT", RefusedReason::Reference),
+    ("OFFSET", RefusedReason::Reference),
+    ("CELL", RefusedReason::Reference),
+    ("INFO", RefusedReason::Reference),
+    ("SHEET", RefusedReason::Reference),
+    ("SHEETS", RefusedReason::Reference),
+    ("FORMULATEXT", RefusedReason::Reference),
+    ("HYPERLINK", RefusedReason::Reference),
+    ("FORECAST.ETS", RefusedReason::NotImplemented),
+    ("FORECAST.ETS.CONFINT", RefusedReason::NotImplemented),
+    ("FORECAST.ETS.SEASONALITY", RefusedReason::NotImplemented),
+    ("FORECAST.ETS.STAT", RefusedReason::NotImplemented),
+    ("REGEXEXTRACT", RefusedReason::Differs),
+    ("REGEXREPLACE", RefusedReason::Differs),
+    ("REGEXTEST", RefusedReason::Differs),
+    ("SUBTOTAL", RefusedReason::Differs),
+    ("FINDB", RefusedReason::Differs),
+    ("LEFTB", RefusedReason::Differs),
+    ("LENB", RefusedReason::Differs),
+    ("MIDB", RefusedReason::Differs),
+    ("REPLACEB", RefusedReason::Differs),
+    ("RIGHTB", RefusedReason::Differs),
+    ("SEARCHB", RefusedReason::Differs),
+    ("ASC", RefusedReason::Differs),
+    ("WEBSERVICE", RefusedReason::Network),
+    ("FILTERXML", RefusedReason::Network),
+    ("RTD", RefusedReason::Network),
+    ("IMAGE", RefusedReason::Network),
+    ("CALL", RefusedReason::Network),
+    ("REGISTER.ID", RefusedReason::Network),
+];
+
+/// Every published function: the 64 of both paths first, then the cells-only ones.
+static ALL: LazyLock<Vec<FunctionDoc>> = LazyLock::new(|| {
+    [
+        core::FUNCTIONS,
+        cells::FUNCTIONS,
+        common::FUNCTIONS,
+        statistical::FUNCTIONS,
+        financial::FUNCTIONS,
+        engineering::FUNCTIONS,
+    ]
+    .concat()
+});
+
+pub fn all() -> &'static [FunctionDoc] {
+    &ALL
+}
+
+/// `name` upper-cased, trimmed and without the `_xlfn.` / `_xlws.` prefixes of a saved file.
+fn bare(name: &str) -> String {
+    let upper = name.trim().to_ascii_uppercase();
+    upper
+        .strip_prefix("_XLFN._XLWS.")
+        .or_else(|| upper.strip_prefix("_XLFN."))
+        .or_else(|| upper.strip_prefix("_XLWS."))
+        .unwrap_or(&upper)
+        .to_string()
+}
+
+/// Case-insensitive lookup on any path; `_xlfn.` prefixes are ignored.
+pub fn lookup(name: &str) -> Option<&'static FunctionDoc> {
+    let name = bare(name);
+    all().iter().find(|d| d.name == name)
+}
+
+/// Whether `name` is published on `path`.
+pub fn is_published(name: &str, path: Path) -> bool {
+    lookup(name).is_some_and(|d| d.paths.contains(&path))
+}
+
+/// Why `name` is refused, or `None` when it is not (case-insensitive, prefixes ignored).
+pub fn refused_reason(name: &str) -> Option<RefusedReason> {
+    let name = bare(name);
+    REFUSED
+        .iter()
+        .find(|(r, _)| *r == name)
+        .map(|(_, why)| *why)
+}
+
+/// Case-insensitive; refused names are never published.
+pub fn is_refused(name: &str) -> bool {
+    refused_reason(name).is_some()
+}
+
+/// Every refused function with its reason.
+pub fn refused() -> impl Iterator<Item = &'static (&'static str, RefusedReason)> {
+    REFUSED.iter()
+}
+
+/// IronCalc functions waiting for their golden cases: neither published nor refused.
+pub fn pending() -> impl Iterator<Item = &'static str> {
+    [
+        common::PENDING,
+        statistical::PENDING,
+        financial::PENDING,
+        engineering::PENDING,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+}
+
+/// `(min, max)` argument counts from the argument docs; `max` is `None` when the last argument repeats.
+pub fn arity(doc: &FunctionDoc) -> (usize, Option<usize>) {
+    let min = doc.args.iter().filter(|a| !a.optional).count();
+    let max = if doc.args.iter().any(|a| a.repeat) {
+        None
+    } else {
+        Some(doc.args.len())
+    };
+    (min, max)
+}

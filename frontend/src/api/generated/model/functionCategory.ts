@@ -20,4 +20,8 @@ export const FunctionCategory = {
   lookup: 'lookup',
   aggregate: 'aggregate',
   info: 'info',
+  statistical: 'statistical',
+  financial: 'financial',
+  engineering: 'engineering',
+  database: 'database',
 } as const;

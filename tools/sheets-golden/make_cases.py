@@ -37,7 +37,12 @@ LOOKUP_FIRST_COL = OUT_COL + 2  # K: first lookup table (one empty column betwee
 PATHS = {"D", "S", "DS"}
 
 # Functions newer than Excel 2007 must carry the _xlfn. prefix inside OOXML (Excel and LibreOffice both expect it).
-XLFN = ["XLOOKUP", "IFS", "SWITCH", "CONCAT", "TEXTJOIN", "MINIFS", "MAXIFS", "IFNA", "DAYS"]
+XLFN = [
+    "XLOOKUP", "IFS", "SWITCH", "CONCAT", "TEXTJOIN", "MINIFS", "MAXIFS", "IFNA", "DAYS",
+    # Excel 2013 (G6 T1 cells-only functions)
+    "XOR", "COMBINA", "COT", "COTH", "CSC", "CSCH", "SEC", "SECH", "ACOT", "ACOTH",
+    "UNICHAR", "UNICODE", "BITAND", "BITOR", "BITXOR", "BITLSHIFT", "BITRSHIFT",
+]
 XLFN_RE = re.compile(r"(?<![A-Za-z0-9_.])(" + "|".join(XLFN) + r")\(")
 
 EPOCH = datetime.date(1899, 12, 30)

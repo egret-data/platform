@@ -351,7 +351,13 @@ fn row_goldens_agree_with_ironcalc_or_are_listed() {
     let mut unlisted = Vec::new();
     let mut stale = Vec::new();
     let mut seen = HashSet::new();
-    for c in golden::row_cases().cases {
+    // Sheet-path hand cases (Microsoft's documented value) are held to the same check: IronCalc is the
+    // sheet engine, so a hand case it disagrees with is listed like any other difference.
+    let hand = golden::hand_cases()
+        .cases
+        .into_iter()
+        .filter(|c| c.paths.sheet);
+    for c in golden::row_cases().cases.into_iter().chain(hand) {
         let lo = key(&c.expected);
         let ic = match ironcalc_eval(&c) {
             Ok(cell) => key(&cell),

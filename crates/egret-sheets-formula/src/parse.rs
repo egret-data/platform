@@ -376,6 +376,15 @@ impl Converter<'_> {
                 end,
             });
         };
+        // D6: the SQL path keeps its 64; a cells-only function never reaches the compiler.
+        if !doc.paths.contains(&registry::Path::Data) {
+            let (start, end) = self.function_span(&upper);
+            return Err(FormulaError::CellOnlyFunction {
+                name: doc.name.to_string(),
+                start,
+                end,
+            });
+        }
         let min = doc.args.iter().filter(|a| !a.optional).count();
         let max = if doc.args.iter().any(|a| a.repeat) {
             None

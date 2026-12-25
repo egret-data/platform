@@ -1,114 +1,8 @@
-//! The published function list (spec §8): names, categories, paths and documentation.
-//! This table is the single source for the editor autocomplete, the docs generator and the compilers.
+//! The 64 functions of spec §8, on both paths: compiled to SQL on a data tab and evaluated by
+//! IronCalc on a sheet tab.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Category {
-    Math,
-    Logic,
-    Text,
-    Date,
-    Lookup,
-    Aggregate,
-    Info,
-}
-
-impl Category {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Category::Math => "math",
-            Category::Logic => "logic",
-            Category::Text => "text",
-            Category::Date => "date",
-            Category::Lookup => "lookup",
-            Category::Aggregate => "aggregate",
-            Category::Info => "info",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Path {
-    Data,
-    Sheet,
-}
-
-impl Path {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Path::Data => "data",
-            Path::Sheet => "sheet",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArgDoc {
-    pub name: &'static str,
-    pub summary: &'static str,
-    pub optional: bool,
-    pub repeat: bool,
-}
-
-const fn req(name: &'static str, summary: &'static str) -> ArgDoc {
-    ArgDoc {
-        name,
-        summary,
-        optional: false,
-        repeat: false,
-    }
-}
-const fn opt(name: &'static str, summary: &'static str) -> ArgDoc {
-    ArgDoc {
-        name,
-        summary,
-        optional: true,
-        repeat: false,
-    }
-}
-const fn rep(name: &'static str, summary: &'static str) -> ArgDoc {
-    ArgDoc {
-        name,
-        summary,
-        optional: true,
-        repeat: true,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FunctionDoc {
-    pub name: &'static str,
-    pub category: Category,
-    pub syntax: &'static str,
-    pub summary: &'static str,
-    pub args: &'static [ArgDoc],
-    pub paths: &'static [Path],
-    pub notes: Option<&'static str>,
-    pub docs_anchor: &'static str,
-}
-
-const BOTH: &[Path] = &[Path::Data, Path::Sheet];
-
-const fn f(
-    name: &'static str,
-    category: Category,
-    syntax: &'static str,
-    summary: &'static str,
-    args: &'static [ArgDoc],
-    notes: Option<&'static str>,
-) -> FunctionDoc {
-    FunctionDoc {
-        name,
-        category,
-        syntax,
-        summary,
-        args,
-        paths: BOTH,
-        notes,
-        docs_anchor: name,
-    }
-}
-
-use Category::*;
+use super::Category::*;
+use super::{f, opt, rep, req, ArgDoc, FunctionDoc};
 
 const NUMS: &[ArgDoc] = &[
     req("value1", "A number, column or range."),
@@ -134,7 +28,7 @@ const COND_RANGE: &[ArgDoc] = &[
     ),
 ];
 
-pub static FUNCTIONS: &[FunctionDoc] = &[
+pub(super) static FUNCTIONS: &[FunctionDoc] = &[
     // Math (12)
     f(
         "SUM",
@@ -744,55 +638,3 @@ pub static FUNCTIONS: &[FunctionDoc] = &[
         None,
     ),
 ];
-
-/// Functions refused on both paths (`#NAME?`): they reach outside the workbook or are dynamic (spec §8).
-pub static REFUSED: &[&str] = &[
-    "WEBSERVICE",
-    "FILTERXML",
-    "HYPERLINK",
-    "INFO",
-    "CELL",
-    "INDIRECT",
-    "OFFSET",
-    "RTD",
-    "CALL",
-    "REGISTER.ID",
-    "IMAGE",
-    "FILTER",
-    "SORT",
-    "UNIQUE",
-    "SEQUENCE",
-    "LET",
-    "LAMBDA",
-];
-
-pub fn all() -> &'static [FunctionDoc] {
-    FUNCTIONS
-}
-
-/// Case-insensitive lookup.
-pub fn lookup(name: &str) -> Option<&'static FunctionDoc> {
-    FUNCTIONS
-        .iter()
-        .find(|d| d.name.eq_ignore_ascii_case(name.trim()))
-}
-
-pub fn is_published(name: &str) -> bool {
-    lookup(name).is_some()
-}
-
-/// Case-insensitive; refused names are never published.
-pub fn is_refused(name: &str) -> bool {
-    REFUSED.iter().any(|r| r.eq_ignore_ascii_case(name.trim()))
-}
-
-/// `(min, max)` argument counts from the argument docs; `max` is `None` when the last argument repeats.
-pub fn arity(doc: &FunctionDoc) -> (usize, Option<usize>) {
-    let min = doc.args.iter().filter(|a| !a.optional).count();
-    let max = if doc.args.iter().any(|a| a.repeat) {
-        None
-    } else {
-        Some(doc.args.len())
-    };
-    (min, max)
-}

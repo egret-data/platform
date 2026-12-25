@@ -35,6 +35,10 @@ fn category(c: Category) -> FunctionCategory {
         Category::Lookup => FunctionCategory::Lookup,
         Category::Aggregate => FunctionCategory::Aggregate,
         Category::Info => FunctionCategory::Info,
+        Category::Statistical => FunctionCategory::Statistical,
+        Category::Financial => FunctionCategory::Financial,
+        Category::Engineering => FunctionCategory::Engineering,
+        Category::Database => FunctionCategory::Database,
     }
 }
 
@@ -43,7 +47,7 @@ pub fn function_list() -> FunctionList {
     FunctionList {
         items: registry::all()
             .iter()
-            .filter(|f| registry::is_published(f.name))
+            .filter(|f| f.paths.iter().any(|p| registry::is_published(f.name, *p)))
             .map(|f| FunctionDoc {
                 name: f.name.to_string(),
                 category: category(f.category),

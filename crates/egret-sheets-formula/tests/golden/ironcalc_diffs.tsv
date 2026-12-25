@@ -1,4 +1,5 @@
 # IronCalc 0.9.1 (ironcalc_base) results that differ from the LibreOffice golden. B6 burns this list down.
+# h_* rows compare with the hand.tsv value (Microsoft's documented result) instead of LibreOffice.
 # columns: id	ironcalc	libreoffice   (dates compare by serial; strings are quoted)
 ifna_07	0	2
 ifna_08	-1	7
@@ -15,3 +16,8 @@ xlookup_02	#N/A	"b"
 xlookup_03	#N/A	"c"
 xlookup_04	#N/A	2
 xlookup_05	#N/A	"z"
+g6_product_04	#N/IMPL	24
+g6_lcm_07	4	0
+g6_fact_06	7.25741561530799e+306	7.257415615308e+306
+h_g6_factdouble_01	1	#NUM!
+h_g6_unichar_02	#VALUE!	#N/A

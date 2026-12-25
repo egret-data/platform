@@ -1,14 +1,13 @@
 //! Sheet-tab function whitelist (S2-3, spec §8, §10): a formula reaches IronCalc only when every
 //! function it calls is published for sheet tabs and it does not reference the hidden sheet.
 //!
-//! The list mirrors the 64 functions of spec §8 (all on the sheet path). When the formula crate's
-//! registry (`egret_sheets_formula::registry`, B2) lands on this branch, [`is_supported`] reads it
-//! instead and [`SHEET_FUNCTIONS`] goes away; `published_list_matches_spec_section_8` pins the count.
+//! [`is_supported`] reads the formula crate's registry for the sheet path: the 64 functions of
+//! spec §8 (both paths) plus the cells-only functions G6 opens. `SHEET_FUNCTIONS` pins the 64.
 
 /// Name of the hidden sheet that holds lifted values (spec §4.4).
 pub const HIDDEN_SHEET: &str = "__x";
 
-/// Functions sheet tabs evaluate (spec §8), upper case.
+/// The functions both paths publish (spec §8), upper case.
 #[cfg(test)]
 const SHEET_FUNCTIONS: &[&str] = &[
     // Math (12)
@@ -86,16 +85,7 @@ const SHEET_FUNCTIONS: &[&str] = &[
 
 /// Whether sheet tabs evaluate `name` (case-insensitive, `_xlfn.` prefixes ignored).
 pub fn is_supported(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    let bare = upper
-        .strip_prefix("_XLFN._XLWS.")
-        .or_else(|| upper.strip_prefix("_XLFN."))
-        .or_else(|| upper.strip_prefix("_XLWS."))
-        .unwrap_or(&upper);
-    egret_sheets_formula::registry::lookup(bare).is_some_and(|d| {
-        d.paths
-            .contains(&egret_sheets_formula::registry::Path::Sheet)
-    })
+    egret_sheets_formula::registry::is_published(name, egret_sheets_formula::registry::Path::Sheet)
 }
 
 /// The most cells the ranges of one formula may cover, counted as written (spec §4.4 eval cap).
@@ -450,19 +440,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_sheet_path_matches_the_spec_list() {
+    fn registry_both_paths_match_the_spec_list() {
+        use egret_sheets_formula::registry::Path;
         let mut want = SHEET_FUNCTIONS.to_vec();
         want.sort_unstable();
         let mut got: Vec<&str> = egret_sheets_formula::registry::all()
             .iter()
-            .filter(|d| {
-                d.paths
-                    .contains(&egret_sheets_formula::registry::Path::Sheet)
-            })
+            .filter(|d| d.paths.contains(&Path::Data))
             .map(|d| d.name)
             .collect();
         got.sort_unstable();
         assert_eq!(got, want);
+        for d in egret_sheets_formula::registry::all() {
+            assert!(
+                d.paths.contains(&Path::Sheet),
+                "{} misses the sheet path",
+                d.name
+            );
+        }
+    }
+
+    #[test]
+    fn cells_only_functions_pass_the_whitelist() {
+        // G6 T1: 64 on both paths plus 74 cells-only.
+        let sheet = egret_sheets_formula::registry::all()
+            .iter()
+            .filter(|d| is_supported(d.name))
+            .count();
+        assert_eq!(sheet, 138);
+        for name in ["MEDIAN", "median", "_xlfn.XOR", "BITLSHIFT", "PI"] {
+            assert!(is_supported(name), "{name}");
+        }
+        assert!(!is_supported("WEBSERVICE"));
+        assert!(
+            !is_supported("STDEV.S"),
+            "pending functions stay closed until T3"
+        );
     }
 
     #[test]

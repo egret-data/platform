@@ -683,6 +683,13 @@ impl Compiler<'_> {
             start: 0,
             end: 0,
         })?;
+        if !doc.paths.contains(&registry::Path::Data) {
+            return Err(FormulaError::CellOnlyFunction {
+                name: doc.name.to_string(),
+                start: 0,
+                end: 0,
+            });
+        }
         let (min, max) = registry::arity(doc);
         if args.len() < min || max.is_some_and(|m| args.len() > m) {
             return Err(FormulaError::WrongArgs {

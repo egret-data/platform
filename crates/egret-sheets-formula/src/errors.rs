@@ -67,10 +67,11 @@ pub enum Reason {
     NeedsAggregate,
     TypeMismatch,
     Unsupported,
+    CellsOnly,
 }
 
 impl Reason {
-    pub const ALL: [Reason; 21] = [
+    pub const ALL: [Reason; 22] = [
         Reason::DivZero,
         Reason::NotFound,
         Reason::BadNumber,
@@ -92,6 +93,7 @@ impl Reason {
         Reason::NeedsAggregate,
         Reason::TypeMismatch,
         Reason::Unsupported,
+        Reason::CellsOnly,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -117,6 +119,7 @@ impl Reason {
             Reason::NeedsAggregate => "needs_aggregate",
             Reason::TypeMismatch => "type_mismatch",
             Reason::Unsupported => "unsupported",
+            Reason::CellsOnly => "cells_only",
         }
     }
 
@@ -137,6 +140,7 @@ impl Reason {
             Reason::BadValue => "A value has the wrong type".to_string(),
             Reason::OutOfRange => "A number is out of range".to_string(),
             Reason::UnknownFunction => format!("Egret does not support {arg} yet"),
+            Reason::CellsOnly => format!("{arg} works in cells only, not in a table column"),
             Reason::UnknownColumn => format!("There is no column named {arg}"),
             Reason::UnknownTab => format!("There is no tab named {arg}"),
             Reason::Circular if named => format!("This formula refers to itself through {arg}"),
@@ -212,6 +216,12 @@ pub enum FormulaError {
         start: usize,
         end: usize,
     },
+    /// A function published for cells only, used where the formula runs as SQL (a table column).
+    CellOnlyFunction {
+        name: String,
+        start: usize,
+        end: usize,
+    },
     WrongArgs {
         func: String,
         min: usize,
@@ -254,7 +264,9 @@ impl FormulaError {
             | FormulaError::UnknownTab { .. }
             | FormulaError::Circular { .. }
             | FormulaError::BadReference { .. } => ErrorCode::Ref,
-            FormulaError::UnknownFunction { .. } => ErrorCode::Name,
+            FormulaError::UnknownFunction { .. } | FormulaError::CellOnlyFunction { .. } => {
+                ErrorCode::Name
+            }
             FormulaError::WrongArgs { .. }
             | FormulaError::BadValue { .. }
             | FormulaError::UnsupportedFormat { .. }
@@ -271,6 +283,7 @@ impl FormulaError {
             FormulaError::UnknownColumn { .. } => Reason::UnknownColumn,
             FormulaError::UnknownTab { .. } => Reason::UnknownTab,
             FormulaError::UnknownFunction { .. } => Reason::UnknownFunction,
+            FormulaError::CellOnlyFunction { .. } => Reason::CellsOnly,
             FormulaError::WrongArgs { .. } => Reason::WrongArgs,
             FormulaError::BadReference { .. } => Reason::BadReference,
             FormulaError::BadValue { .. } => Reason::BadValue,
@@ -288,7 +301,8 @@ impl FormulaError {
         match self {
             FormulaError::UnknownColumn { name, .. }
             | FormulaError::UnknownTab { name, .. }
-            | FormulaError::UnknownFunction { name, .. } => name,
+            | FormulaError::UnknownFunction { name, .. }
+            | FormulaError::CellOnlyFunction { name, .. } => name,
             FormulaError::WrongArgs { func, .. }
             | FormulaError::BadValue { func }
             | FormulaError::UnsupportedFormat { func }
@@ -308,6 +322,7 @@ impl FormulaError {
             | FormulaError::UnknownColumn { start, end, .. }
             | FormulaError::UnknownTab { start, end, .. }
             | FormulaError::UnknownFunction { start, end, .. }
+            | FormulaError::CellOnlyFunction { start, end, .. }
             | FormulaError::BadReference { start, end } => Some((*start, *end)),
             _ => None,
         }
