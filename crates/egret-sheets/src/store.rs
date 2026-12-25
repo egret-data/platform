@@ -904,28 +904,55 @@ async fn contents_by_hash<'e>(
 /// `canReapply` refuses the replay. Compared per key, so swapping two names in one PUT counts.
 /// A pure format or value change (widths, formats, freezes, sort, filters, the active tab, a
 /// first resize that adds an unlabelled column entry) leaves it alone.
+///
+/// Schema 2 (G2 join): a sheet tab's ordered object keys, and a table object's name,
+/// calculated columns and column labels, count the same way: `Orders[Amount]` is a formula
+/// name like a data tab's. Pivot and chart names are not, and their other settings are plain
+/// updates.
 fn moves_layout(previous: &WorkbookDoc, doc: &WorkbookDoc) -> bool {
     use std::collections::BTreeSet;
     type Pairs<'a> = BTreeSet<(&'a str, &'a str)>;
-    type Names<'a> = Vec<(&'a str, &'a str, Pairs<'a>, Pairs<'a>)>;
-    fn names(d: &WorkbookDoc) -> Names<'_> {
+    /// (key, name, calculated (id, name), column (id, label)).
+    type Named<'a> = (&'a str, &'a str, Pairs<'a>, Pairs<'a>);
+    fn named<'a>(
+        key: &'a str,
+        name: &'a str,
+        calc: &'a [crate::dto::CalcColumn],
+        columns: &'a [crate::dto::TabColumn],
+    ) -> Named<'a> {
+        let calc = calc
+            .iter()
+            .map(|c| (c.id.as_str(), c.name.as_str()))
+            .collect();
+        let labels = columns
+            .iter()
+            .filter_map(|c| Some((c.id.as_str(), c.label.as_deref()?)))
+            .collect();
+        (key, name, calc, labels)
+    }
+    fn names(d: &WorkbookDoc) -> Vec<(Named<'_>, Vec<Named<'_>>)> {
         d.tabs
             .iter()
             .map(|t| {
-                let data = t.kind == TabKind::Data;
-                let calc = t
-                    .calculated
+                let tab = match t.kind {
+                    TabKind::Data => named(&t.key, &t.name, &t.calculated, &t.columns),
+                    _ => named(&t.key, &t.name, &[], &[]),
+                };
+                let objects = t
+                    .objects
                     .iter()
-                    .filter(|_| data)
-                    .map(|c| (c.id.as_str(), c.name.as_str()))
+                    .map(|o| match o {
+                        crate::dto::SheetObject::Table {
+                            id,
+                            name,
+                            calculated,
+                            columns,
+                            ..
+                        } => named(id, name, calculated, columns),
+                        other => named(other.id(), "", &[], &[]),
+                    })
                     .collect();
-                let labels = t
-                    .columns
-                    .iter()
-                    .filter(|_| data)
-                    .filter_map(|c| Some((c.id.as_str(), c.label.as_deref()?)))
-                    .collect();
-                (t.key.as_str(), t.name.as_str(), calc, labels)
+                (tab, objects)
             })
             .collect()
     }
@@ -1143,10 +1170,13 @@ async fn save_doc_flagged(
             }
             // A renamed table reaches formulas on every sheet, not only the ones this batch
             // touched; the stored contents (just written) are rewritten in this transaction.
-            if let Some(previous) = load(&mut tx, ws, id).await?.map(|w| w.doc) {
-                *rewrote = apply_renames(&mut tx, id, &mut doc, &previous).await?;
+            let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
+            if let Some(previous) = &previous {
+                *rewrote = apply_renames(&mut tx, id, &mut doc, previous).await?;
             }
-            (false, layout)
+            // An `object_update` that renames a table moves it like the same PUT would.
+            let renamed = previous.as_ref().is_some_and(|p| moves_layout(p, &doc));
+            (false, layout || renamed)
         }
     };
     let doc_json = doc_to_json(&doc)?;

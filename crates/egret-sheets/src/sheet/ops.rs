@@ -1130,8 +1130,10 @@ pub fn first_data_paste(ops: &[CellOp]) -> Option<usize> {
     })
 }
 
-/// Whether `ops` move rows or columns, which moves the workbook's `layout_rev` (S5 spec §5.3).
-/// Values, formats, sizes and freezes leave it alone.
+/// Whether `ops` move rows or columns, or place, move, resize or remove an object, which moves
+/// the workbook's `layout_rev` (S5 spec §5.3, plan B2). Values, formats, sizes, freezes and a
+/// plain `object_update` leave it alone; an update that renames a table or relabels its column
+/// moves it through the document compare in the store.
 pub fn moves_layout(ops: &[CellOp]) -> bool {
     ops.iter().any(|op| {
         matches!(
@@ -1140,6 +1142,10 @@ pub fn moves_layout(ops: &[CellOp]) -> bool {
                 | CellOp::DeleteRows { .. }
                 | CellOp::InsertCols { .. }
                 | CellOp::DeleteCols { .. }
+                | CellOp::ObjectInsert { .. }
+                | CellOp::ObjectMove { .. }
+                | CellOp::ObjectResize { .. }
+                | CellOp::ObjectDelete { .. }
         )
     })
 }
