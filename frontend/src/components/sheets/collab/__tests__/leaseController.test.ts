@@ -165,6 +165,24 @@ describe("LeaseController: getting control", () => {
   });
 });
 
+describe("LeaseController: the live view announces this tab's own start before its answer arrives", () => {
+  // Real server: the stream's `state` event (holder = this very tab) can reach the browser before the response of `edit/start`.
+  // Typing was committed with Enter in that moment and refused as "someone else is editing": the text stayed in the editor.
+  it("does not block this tab while its own start is in flight and the stream already says this tab holds control", async () => {
+    let answer: (g: EditGrant) => void = () => undefined;
+    const client = fakeClient({ start: vi.fn(() => new Promise<EditGrant>(ok => (answer = ok))) });
+    const { lease } = make({ client });
+    const started = lease.ensure();
+    expect(lease.blocked()).toBe(false);
+    lease.setLive(editState({ status: "held", holder: { user: me, you: true, this_client: true }, remaining_ms: 59_000 }));
+    expect(lease.blocked(), "the stream said so first").toBe(false);
+    expect(lease.getSnapshot().status).toBe("starting");
+    answer(grant());
+    await expect(started).resolves.toBe(true);
+    expect(lease.getSnapshot().status).toBe("holder");
+  });
+});
+
 describe("LeaseController: a blocked write reads the state again before it refuses", () => {
   it("the live view says Lan holds, the server says free: the write gets control", async () => {
     const { lease, client } = make();

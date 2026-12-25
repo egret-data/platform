@@ -124,7 +124,8 @@ export class LeaseController implements LeaseGate {
     if (v === null || v.status === "free") return v?.handover?.this_client === true ? "starting" : "free";
     // The view says this very tab holds control, but this tab holds none (it gave it up, or the event is older than its release):
     // a late event must not lock the tab out of its own workbook. The next write asks again and the server decides.
-    if (v.holder !== null && v.holder.you && v.holder.this_client && this.leaseId === null && this.flight === null) return "free";
+    // While this tab's own start is still in flight the stream can already say so (its event beats the response): not "other".
+    if (v.holder !== null && v.holder.you && v.holder.this_client && this.leaseId === null) return this.flight === null ? "free" : "starting";
     if (v.handover?.this_client === true) return "starting";
     if (v.holder !== null && v.holder.you && !v.holder.this_client) return "other_tab";
     if (v.holder === null && v.handover?.reason === "own_tab") return "other_tab";
