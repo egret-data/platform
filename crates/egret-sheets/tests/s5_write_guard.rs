@@ -832,3 +832,67 @@ async fn renames_move_layout_rev_and_format_changes_do_not() {
         assert_eq!(put_moves_layout(&f, wb, edit).await, moves, "{name}");
     }
 }
+
+/// G7a's merge and unmerge ride the cell-ops route, so the lease guard covers them: while
+/// someone else holds the lease neither op applies, and nothing of the workbook moves.
+#[tokio::test]
+async fn merge_and_unmerge_ops_go_through_the_lease_check() {
+    let f = fixture().await;
+    let range = json!({ "r0": 1, "c0": 1, "r1": 2, "c1": 2 });
+    let merge = json!([{ "op": "merge", "range": range, "mode": "all" }]);
+    let unmerge = json!([{ "op": "unmerge", "range": range }]);
+    let post = |list: Value, wb: Uuid, tok: String, hdr: Vec<(String, String)>| {
+        let f = &f;
+        async move {
+            let h: Vec<(&str, &str)> = hdr.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+            let (s, _, v) = f
+                .call_with(
+                    "POST",
+                    &format!("/{wb}/tabs/s1/cells"),
+                    &tok,
+                    &h,
+                    Some(json!({ "ops": list })),
+                )
+                .await;
+            (s, v)
+        }
+    };
+    let wb = workbook(&f).await;
+    let holder = Uuid::new_v4();
+    let lease = take(&f, wb, &f.owner_tok, holder).await;
+
+    // Someone else, with and without a stale lease header: refused, nothing changes.
+    for (list, what) in [(merge.clone(), "merge"), (unmerge.clone(), "unmerge")] {
+        let before = snapshot(&f, wb).await;
+        let (_, etag) = get_wb(&f, wb, &f.owner_tok).await;
+        let wrong = Uuid::new_v4().to_string();
+        for lease_hdr in [None, Some(wrong)] {
+            let mut h = vec![("if-match".to_string(), etag.clone())];
+            if let Some(l) = lease_hdr {
+                h.push((LEASE.to_string(), l));
+            }
+            let (s, v) = post(list.clone(), wb, f.editor_tok.clone(), h).await;
+            assert_eq!(s, StatusCode::CONFLICT, "{what}: {v}");
+            assert!(
+                matches!(v["code"].as_str(), Some("edit_locked" | "edit_lost")),
+                "{what}: {v}"
+            );
+        }
+        assert_eq!(
+            snapshot(&f, wb).await,
+            before,
+            "{what} changed the workbook"
+        );
+    }
+
+    // The holder merges and unmerges with the lease id.
+    for list in [merge, unmerge] {
+        let (_, etag) = get_wb(&f, wb, &f.owner_tok).await;
+        let h = vec![
+            ("if-match".to_string(), etag),
+            (LEASE.to_string(), lease.to_string()),
+        ];
+        let (s, v) = post(list, wb, f.owner_tok.clone(), h).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+}
