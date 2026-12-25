@@ -1890,15 +1890,20 @@ impl<'a> Model<'a> {
         }
     }
 
-    // Day-count factors shared by PRICEMAT and YIELDMAT, mirroring
-    // `getMatFactors` in ExcelFinancialFunctions: all three terms share a single
-    // denominator `b = DaysInYear(issue, settlement)`, and the settlement→maturity
-    // span is `dim - a` (issue-anchored), not an independent year fraction.
+    // Day-count factors shared by PRICEMAT and YIELDMAT: all three terms share a
+    // single denominator `b = DaysInYear(issue, settlement)`.
     //
     // Returns `(a, dim, dsm)` already divided by `b`, i.e. in year units:
     //   a   = DaysBetween(issue, settlement) / b   (= YEARFRAC(issue, settlement))
     //   dim = DaysBetween(issue, maturity)   / b
-    //   dsm = dim - a
+    //   dsm = DaysBetween(settlement, maturity) / b
+    //
+    // EGRET PATCH (mat-dsm): upstream took dsm as `dim - a`, mirroring
+    // ExcelFinancialFunctions. Microsoft's PRICEMAT and YIELDMAT pages define DSM
+    // as the days from settlement to maturity, and a 30/360 count (basis 0) does
+    // not add up: 2019-01-01 to 2019-02-28 is 57 and to 2019-12-31 is 360, yet
+    // 2019-02-28 to 2019-12-31 is 301, not 303. Basis 1 still divides actual days
+    // by the same `b` (actual days do add up).
     fn get_mat_factors(
         &mut self,
         issue: i64,
@@ -1928,7 +1933,12 @@ impl<'a> Model<'a> {
             // Constant DaysInYear, so the common denominator is automatic.
             self.get_yearfrac(issue, maturity, basis, cell)?
         };
-        Ok((a, dim, dim - a))
+        let dsm = if basis == 1.0 {
+            dim - a
+        } else {
+            self.get_yearfrac(settlement, maturity, basis, cell)?
+        };
+        Ok((a, dim, dsm))
     }
 
     // DISC(settlement, maturity, pr, redemption, [basis])
