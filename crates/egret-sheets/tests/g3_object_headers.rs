@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +25,10 @@ struct Gate {
     max_in_flight: AtomicUsize,
     describes: AtomicUsize,
     finished: Mutex<Vec<String>>,
+    /// Every read of the current snapshot finds one more.
+    moving: AtomicBool,
+    /// The engine no longer keeps this snapshot (0: it keeps all).
+    expired: AtomicUsize,
 }
 
 fn col(name: &str, ty: &str) -> ColumnMeta {
@@ -42,6 +46,8 @@ impl Gate {
             max_in_flight: AtomicUsize::new(0),
             describes: AtomicUsize::new(0),
             finished: Mutex::new(Vec::new()),
+            moving: AtomicBool::new(false),
+            expired: AtomicUsize::new(0),
         })
     }
 
@@ -82,6 +88,10 @@ impl QueryExecPort for Gate {
         .await;
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         self.finished.lock().unwrap().push(sql.to_string());
+        let expired = self.expired.load(Ordering::SeqCst);
+        if expired > 0 && pinned_ids(&[sql.to_string()]) == vec![expired as i64] {
+            return Err(Error::InvalidInput("snapshot expired".into()));
+        }
         if sql.contains("gone") {
             return Err(Error::NotFound("gone".into()));
         }
@@ -100,7 +110,8 @@ impl QueryExecPort for Gate {
         _table: &str,
         _timeout: Duration,
     ) -> Result<Option<i64>, Error> {
-        Ok(Some(self.live.load(Ordering::SeqCst) as i64))
+        let step = usize::from(self.moving.load(Ordering::SeqCst));
+        Ok(Some(self.live.fetch_add(step, Ordering::SeqCst) as i64))
     }
 
     async fn execute_as(
@@ -181,6 +192,14 @@ async fn workbook(f: &Fixture, tables: &[&str]) -> Uuid {
         .await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     Uuid::parse_str(v["id"].as_str().unwrap()).unwrap()
+}
+
+async fn rev_of(f: &Fixture, wb: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT rev FROM sheets.workbooks WHERE id = $1")
+        .bind(wb)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap()
 }
 
 async fn open_objects(f: &Fixture, wb: Uuid) -> Vec<Value> {
@@ -440,4 +459,119 @@ async fn a_live_workbook_reads_a_table_inserted_in_the_session() {
         last = v;
     }
     assert_eq!(last["changed"][0]["v"]["v"], json!("10"), "{last}");
+}
+
+/// One open chooses a source's snapshot once: its formulas and the headers of its tables read the
+/// same one, the fallback of an expired point included, however fast the data changes.
+#[tokio::test]
+async fn one_open_reads_one_snapshot_while_the_data_changes() {
+    let (f, gate) = fixture_gate().await;
+    let wb = workbook(&f, &["orders_0", "orders_0"]).await;
+    f.set_manual(wb).await;
+    let (s, _, v) = f
+        .call_with(
+            "POST",
+            &format!("/{wb}/tabs/s1/cells"),
+            &f.owner_tok,
+            &[("If-Match", rev_of(&f, wb).await.to_string().as_str())],
+            Some(json!({ "ops": [
+                { "op": "set", "r": 0, "c": 5, "input": "=SUM(Orders0[amount])" },
+                { "op": "set", "r": 1, "c": 5, "input": "=SUM(Orders1[amount])" }] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    gate.live.store(5, Ordering::SeqCst);
+    gate.moving.store(true, Ordering::SeqCst);
+    for expired in [true, false] {
+        gate.expired.store(usize::from(expired), Ordering::SeqCst);
+        gate.finished.lock().unwrap().clear();
+        let (s, open) = if expired {
+            f.open(wb, "s1", &f.owner_tok).await
+        } else {
+            // No point at all: the caller's own Refresh.
+            f.personal_refresh(wb, "s1", &f.owner_tok).await
+        };
+        assert_eq!(s, StatusCode::OK, "{open}");
+        let mut read = pinned_ids(&gate.finished.lock().unwrap());
+        read.retain(|id| *id != 1);
+        read.dedup();
+        assert_eq!(read.len(), 1, "one snapshot, expired {expired}: {read:?}");
+        for r in [0, 1] {
+            let cells = open["sheet"]["cells"].as_array().unwrap();
+            let cell = cells.iter().find(|c| c["r"] == r && c["c"] == 5).unwrap();
+            assert_eq!(cell["v"]["v"], json!((read[0] * 10).to_string()));
+        }
+        assert_eq!(open["objects"][0]["pinned"], json!(true));
+        assert_eq!(
+            open["warnings"].as_array().unwrap().len(),
+            usize::from(expired),
+            "{open}"
+        );
+        // An expired point is not the time of the data the headers describe.
+        assert_eq!(open["objects"][0]["data_as_of"], open["data_as_of"]);
+    }
+}
+
+/// One request that inserts a table and writes a formula over it answers with the value; a
+/// request that deletes the table answers without the old one.
+#[tokio::test]
+async fn a_table_and_its_formula_in_one_request_answer_with_the_value() {
+    let (f, gate) = fixture_gate().await;
+    let wb = workbook(&f, &["orders_1"]).await;
+    f.set_manual(wb).await;
+    gate.live.store(2, Ordering::SeqCst);
+    let mut rev = rev_of(&f, wb).await;
+    for cached in [false, true] {
+        let session = if cached {
+            // The open leaves a model that knows nothing of the new table.
+            let (_, open) = f.open(wb, "s1", &f.owner_tok).await;
+            open["session"].clone()
+        } else {
+            Value::Null
+        };
+        let id = if cached { "b" } else { "a" };
+        let name = if cached { "Later" } else { "Fresh" };
+        let r = if cached { 40 } else { 20 };
+        let post = |rev: i64, ops: Value| {
+            let (f, session) = (&f, session.clone());
+            async move {
+                let (s, _, v) = f
+                    .call_with(
+                        "POST",
+                        &format!("/{wb}/tabs/s1/cells"),
+                        &f.owner_tok,
+                        &[("If-Match", rev.to_string().as_str())],
+                        Some(json!({ "ops": ops, "session": session })),
+                    )
+                    .await;
+                assert_eq!(s, StatusCode::OK, "{v}");
+                v
+            }
+        };
+        let cell = |v: &Value, r: u32| {
+            let list = v["changed"].as_array().unwrap();
+            list.iter()
+                .find(|c| c["r"] == r && c["c"] == 8)
+                .map(|c| c["v"].clone())
+                .unwrap_or_default()
+        };
+        let v = post(
+            rev,
+            json!([
+                { "op": "set", "r": r, "c": 8, "input": format!("=SUM({name}[amount])") },
+                { "op": "set", "r": r + 1, "c": 8, "input": "=SUM(Orders0[amount])" },
+                { "op": "object_insert", "object": table(&f, id, name, r, "orders_0") }
+            ]),
+        )
+        .await;
+        assert_eq!(cell(&v, r)["v"], json!("20"), "new to the point: {v}");
+        assert_eq!(cell(&v, r + 1)["v"], json!("10"), "at the point: {v}");
+        let v = post(
+            v["rev"].as_i64().unwrap(),
+            json!([{ "op": "object_delete", "id": id }]),
+        )
+        .await;
+        assert_eq!(cell(&v, r)["t"], json!("e"), "the table is gone: {v}");
+        rev = v["rev"].as_i64().unwrap();
+    }
 }

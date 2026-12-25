@@ -272,7 +272,7 @@ pub(crate) async fn open_sheet(
     let viewer = ctx.principal.user_id.0;
     // A personal Refresh reads the latest data and never the shared point (O7), as on a data tab.
     let at = crate::refresh::point::open_at(st, wb.id, action == audit::REFRESH).await?;
-    // One resolution per source for the whole open.
+    // One resolution per source for the whole open: the formulas and the headers of the tables.
     let reads = crate::refresh::point::Reads::new(at);
     let crate::lift_engine::LiftPins { pins, expired } =
         crate::lift_engine::lift_pins(st, ctx, wb, &reads).await?;
@@ -319,8 +319,17 @@ pub(crate) async fn open_sheet(
         warnings,
         refresh_mode: RefreshMode::OnOpen,
         point_at: None,
-        objects: object_headers(st, ctx, wb, tab, &at, now).await,
+        objects: object_headers(st, ctx, wb, tab, &reads, now).await,
     })
+}
+
+/// Whether formulas read the same through both lists of data tabs; how a tab is laid out,
+/// sorted or filtered does not reach them.
+fn same_tables(a: &[SheetTab], b: &[SheetTab]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.name == b.name && a.source == b.source && a.calculated == b.calculated)
 }
 
 /// The `point_expired` warnings of an opened sheet: one per source its numbers come from.
@@ -345,13 +354,13 @@ fn expired_warnings(
 /// The headers of the objects on `tab` for `open` (G2 T4): a table's columns come from a
 /// describe of its source as the viewer, so the engine's masks and row filters apply; a
 /// failed describe (or a source the viewer cannot resolve) leaves `columns` empty and the
-/// sheet still opens. `at` is what the sheet's own formulas were read at.
+/// sheet still opens. `reads` is what the sheet's own formulas were read at.
 async fn object_headers(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
     tab: &SheetTab,
-    at: &crate::refresh::point::OpenAt,
+    reads: &crate::refresh::point::Reads,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<crate::dto::ObjectHeader> {
     use crate::dto::{ObjectHeader, SheetObject};
@@ -381,7 +390,7 @@ async fn object_headers(
         if let Some(src) = crate::doc::resolve_source(&wb.doc, obj.id()) {
             let as_tab = src.to_data_tab();
             let _permit = gate.acquire().await.ok();
-            match crate::routes_workbook::table_columns_checked(st, ctx, wb, &as_tab, at).await {
+            match crate::routes_workbook::table_columns_checked(st, ctx, wb, &as_tab, reads).await {
                 Ok((cols, pins, point_at)) => {
                     columns = cols;
                     pinned = pins;
@@ -567,7 +576,8 @@ pub(crate) async fn apply_ops(
     }
 
     let viewer = ctx.principal.user_id.0;
-    let pins = crate::lift_engine::read_pins(&st, &ctx, &wb, pins).await?;
+    let held = pins;
+    let pins = crate::lift_engine::read_pins(&st, &ctx, &wb, held.clone()).await?;
     let key = CacheKey::new(wb.id, wb.rev, viewer, req.session.as_deref(), &pins);
     let data_tabs: BTreeSet<String> = crate::doc::data_sources(&wb.doc)
         .iter()
@@ -590,6 +600,9 @@ pub(crate) async fn apply_ops(
         .filter(|t| t.kind == TabKind::Sheet)
         .map(|t| (t.key.clone(), t.objects.clone()))
         .collect();
+    let deadline = std::time::Instant::now() + st.sheets.limits.eval_timeout;
+    let handle = tokio::runtime::Handle::current();
+    let (st2, ctx2, mut after) = (st.clone(), ctx.clone(), wb.clone());
     let outcome = with_model(&st, &ctx, &wb, &key, &pins, issued_at, move |mut model| {
         let mut values: BTreeMap<String, BTreeMap<(u32, u32), String>> = BTreeMap::new();
         for (src_tab, range) in ops::value_sources(&op_list) {
@@ -613,6 +626,26 @@ pub(crate) async fn apply_ops(
             Ok(a) => a,
             Err(f) => return Ok(OpsOutcome::Failed(f)),
         };
+        // The formulas of this request read the tables it leaves behind, not those it found.
+        // `precheck_sources` has checked that the caller may read every source new to the
+        // document; the queries run as the caller like all lifts.
+        let before = crate::doc::data_sources(&after.doc);
+        for t in &mut after.doc.tabs {
+            if let Some(list) = object_map.get(&t.key) {
+                t.objects.clone_from(list);
+            }
+        }
+        if !same_tables(&before, &crate::doc::data_sources(&after.doc)) && model.names_data_tabs() {
+            let env = handle
+                .block_on(tokio::time::timeout_at(deadline.into(), async {
+                    let pins = crate::lift_engine::read_pins(&st2, &ctx2, &after, held).await?;
+                    crate::lift_engine::prepare(&st2, &ctx2, &after, &pins, deadline, issued_at)
+                        .await
+                }))
+                .map_err(|_| "reading the edited tables ran out of time".to_string())?
+                .map_err(|_| "the edited tables could not be read".to_string())?;
+            model.replace_env(env)?;
+        }
         let (changed, styles) = model.sync(&applied.touched)?;
         let contents = model
             .tabs()

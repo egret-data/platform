@@ -3187,15 +3187,15 @@ async fn open_data(
 /// The columns and pin state of table object `tab` (a table read as a data tab) as this viewer
 /// sees them: the same describe, mask and calculated-column steps as `open` of a data tab, with
 /// the reason (G3 C8) when it has none: the caller may not read the source, or the source could
-/// not be read now. Reads at the workbook's refresh point `at` when it has one
-/// (the same choice `open` of a data tab makes); the third value is the point's time when this
-/// table was read there, `None` when it was read live.
+/// not be read now. Reads what `reads` resolved for the source, the snapshot the sheet's formulas
+/// read it at; the third value is the refresh point's time when this table was read there,
+/// `None` when the latest data was read.
 pub(crate) async fn table_columns_checked(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
     tab: &SheetTab,
-    at: &refresh::point::OpenAt,
+    reads: &refresh::point::Reads,
 ) -> Result<
     (
         Vec<crate::dto::ColumnMeta>,
@@ -3212,31 +3212,24 @@ pub(crate) async fn table_columns_checked(
             SourceError::Forbidden { .. } => E::SourceForbidden,
             _ => E::SourceError,
         })?;
-    // A current snapshot that cannot be read leaves the header live.
-    let (chosen, latest) = refresh::point::resolve_primary(st, ctx, &src, at)
-        .await
-        .unwrap_or_else(|_| (refresh::point::choose_primary(at, None), None));
-    let mut point_at = chosen
-        .at_point
-        .then(|| at.point.as_ref().map(|p| p.at))
-        .flatten();
-    let mut pins = chosen.pins;
+    let at = &reads.at;
+    let chosen = match reads.primary(st, ctx, &src).await {
+        Ok(p) => p,
+        Err(refresh::point::ReadFail::Forbidden) => return Err(E::SourceForbidden),
+        // Neither the point nor the latest can be read.
+        Err(_) if at.held(&src).is_some() => return Err(E::SourceError),
+        // A current snapshot that cannot be read leaves the header live.
+        Err(_) => refresh::point::choose_primary(at, None),
+    };
+    let point_at = chosen.point_at(at);
+    let pins = chosen.pins;
     let map_err = |e: ApiError<SheetsHttpError>| match e {
         ApiError::Domain(SheetsHttpError::SourceForbidden { .. }) => E::SourceForbidden,
         _ => E::SourceError,
     };
-    let columns = match describe(st, ctx, &src, &pins).await {
-        Ok(c) => c,
-        // The engine no longer keeps the point's snapshot: read the latest, as `open` does.
-        Err(e) if point_at.is_some() => match latest {
-            Some((key, snap)) => {
-                point_at = None;
-                pins = BTreeMap::from([(key, snap)]);
-                describe(st, ctx, &src, &pins).await.map_err(map_err)?
-            }
-            None => return Err(map_err(e)),
-        },
-        Err(e) => return Err(map_err(e)),
+    let columns = match chosen.columns {
+        Some(c) => c,
+        None => describe(st, ctx, &src, &pins).await.map_err(map_err)?,
     };
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;

@@ -186,7 +186,7 @@ impl LiftEnv {
         self
     }
 
-    fn find(&self, name: &str) -> Option<usize> {
+    pub(super) fn find(&self, name: &str) -> Option<usize> {
         let n = name.trim().to_lowercase();
         self.tabs.iter().position(|t| t.name.to_lowercase() == n)
     }
@@ -1007,6 +1007,34 @@ impl SheetModel {
         if let Some(env) = &mut self.lift.env {
             env.deadline = Some(deadline);
         }
+    }
+
+    /// Whether any formula names a data tab, known to the workbook or not.
+    pub fn names_data_tabs(&self) -> bool {
+        let mut cells = self.tabs.iter().flat_map(|t| t.grid.cells.values());
+        cells.any(|c| !tables_named(&c.input).is_empty())
+    }
+
+    /// Reads the data tabs of `env` from now on: a table came, went or changed. Every formula
+    /// that names a data tab is drafted again; [`Self::sync`] evaluates and reports what changed.
+    pub fn replace_env(&mut self, env: Option<LiftEnv>) -> Result<(), String> {
+        let owners: BTreeSet<_> = self.lift.calls.values().map(|c| c.owner).collect();
+        for owner in owners {
+            self.unlift_cell(owner);
+        }
+        self.lift = LiftState::new(env);
+        let mut cells = Vec::new();
+        for t in &self.tabs {
+            for ((r, c), cell) in &t.grid.cells {
+                if !tables_named(&cell.input).is_empty() {
+                    cells.push((t.sheet, *r, *c, cell.clone()));
+                }
+            }
+        }
+        for (sheet, r, c, cell) in cells {
+            self.write_cell(sheet, r, c, Some(&cell))?;
+        }
+        Ok(())
     }
 
     fn hidden_index(&self) -> u32 {

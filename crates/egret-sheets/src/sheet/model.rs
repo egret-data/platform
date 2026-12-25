@@ -336,7 +336,7 @@ impl SheetModel {
 
     /// Push one grid cell (or its absence) into IronCalc. Style first, then the input (IronCalc
     /// may pick a number format from what was typed, e.g. `10%`), then an explicit format.
-    fn write_cell(
+    pub(super) fn write_cell(
         &mut self,
         sheet: u32,
         r: u32,
