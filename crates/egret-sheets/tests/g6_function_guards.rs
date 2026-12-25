@@ -559,7 +559,14 @@ const QUARANTINED_PANICS: [&str; 14] = [
 ];
 
 /// The longest one fuzz call may take (the fastest of 3 runs, so a stalled run is not counted).
-const FUZZ_CALL_LIMIT: Duration = Duration::from_millis(100);
+/// 100 ms holds in release, where the run budget is measured. Debug keeps the panic check with
+/// 1 s: unoptimised, the date loops (NETWORKDAYS, WORKDAY and their .INTL forms at a guarded
+/// span) take 115-380 ms, already at 858b4c466, before the G6 join.
+const FUZZ_CALL_LIMIT: Duration = if cfg!(debug_assertions) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_millis(100)
+};
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)

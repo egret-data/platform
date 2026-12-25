@@ -300,9 +300,6 @@ debug = "line-tables-only"
 # `sys` half of the cost being dsymutil's file churn.
 split-debuginfo = "unpacked"
 
-# W9a Task 8 fix round 1: `ion-rs` unoptimised parses about 9 s per MiB (release:
-# 0.46 s), so a dev server or a test previewing a few MiB of Ion would take
-# minutes. Optimising this one dependency keeps dev time close to release.
 # IronCalc 0.9.1 does unchecked i32 arithmetic on values from cells, e.g. a D* field near
 # i32::MAX in `database.rs` (`db_left.column + index - 1`). Without overflow checks a release
 # build wraps and returns a wrong number (DSUM 0) with no error; with them it panics like the
@@ -314,6 +311,9 @@ overflow-checks = true
 [profile.dev.package.ironcalc_base]
 overflow-checks = true
 
+# W9a Task 8 fix round 1: `ion-rs` unoptimised parses about 9 s per MiB (release:
+# 0.46 s), so a dev server or a test previewing a few MiB of Ion would take
+# minutes. Optimising this one dependency keeps dev time close to release.
 [profile.dev.package.ion-rs]
 opt-level = 3
 
