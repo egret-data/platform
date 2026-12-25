@@ -1142,3 +1142,68 @@ async fn probe_many_answers_like_probe() {
     let allowed: Vec<bool> = many.iter().map(|d| d.allow).collect();
     assert_eq!(allowed, [true, false, true, false, true, true]);
 }
+
+/// A grant that ended counts for neither question and one that ends later counts for both,
+/// whether it allows or denies.
+#[tokio::test]
+async fn probe_many_follows_grant_expiry_like_probe() {
+    use egret_core::authz::{ObjectRef, Resource, Subject};
+    let mut f = fixture().await;
+    let wb = sheet_workbook(&f).await;
+    let ws = workspace_id(&f).await;
+    let mut ids = Vec::new();
+    for name in ["AllowEnded", "AllowEndsLater", "DenyEnded", "DenyEndsLater"] {
+        ids.push(member(&f, name, "ws_viewer").await.0);
+    }
+    for (user, hours) in [(ids[0], -1.0), (ids[1], 1.0)] {
+        let done = sqlx::query(
+            "UPDATE access_grants SET expires_at = now() + $2::float8 * interval '1 hour' \
+              WHERE principal_id = $1",
+        )
+        .bind(user)
+        .bind(hours)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+    for (user, hours) in [(ids[2], -1.0), (ids[3], 1.0)] {
+        deny_read(&mut f, wb, user).await;
+        let done = sqlx::query(
+            "UPDATE access_grants SET expires_at = now() + $2::float8 * interval '1 hour' \
+              WHERE principal_id = $1 AND effect = 'deny'",
+        )
+        .bind(user)
+        .bind(hours)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+    let object = Resource::Object(ObjectRef {
+        kind: "sheet".into(),
+        id: wb,
+        folder_id: None,
+        workspace_id: egret_core::ids::WorkspaceId(ws),
+    });
+    let subjects: Vec<Subject> = ids
+        .iter()
+        .map(|u| Subject {
+            user_id: egret_core::ids::UserId(*u),
+            group_ids: vec![],
+            impersonator: None,
+        })
+        .collect();
+    let pdp = &f.state.pdp;
+    let many = pdp
+        .probe_many(&subjects, "sheet:read", &object)
+        .await
+        .unwrap();
+    let mut single = Vec::new();
+    for s in &subjects {
+        single.push(pdp.probe(s, "sheet:read", &object).await.unwrap().allow);
+    }
+    let many: Vec<bool> = many.iter().map(|d| d.allow).collect();
+    assert_eq!(single, [false, true, true, false]);
+    assert_eq!(many, single);
+}

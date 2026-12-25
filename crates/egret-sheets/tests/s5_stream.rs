@@ -691,6 +691,27 @@ async fn revoked_after_the_role_is_removed() {
     .await;
 }
 
+/// The person is still a member; only this workbook is denied to them. The membership checks
+/// pass, so the read permission is what ends the stream.
+#[tokio::test]
+async fn revoked_after_this_workbook_is_denied() {
+    revoked_after("ws_viewer", |f, wb, uid, _| async move {
+        sqlx::query(
+            "INSERT INTO access_grants \
+               (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect) \
+             SELECT 'user', $1, r.id, 'object', 'sheet', $2, 'deny' FROM roles r \
+              WHERE r.scope = 'workspace' AND r.name = 'ws_viewer'",
+        )
+        .bind(uid)
+        .bind(wb)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+        f
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn revoked_after_the_share_is_removed() {
     revoked_after("guest", |f, wb, uid, _| async move {

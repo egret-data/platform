@@ -135,9 +135,11 @@ impl StepTransport for Fake {
     }
 }
 
-/// Reads: everybody not in `deny`; an error for everybody in `broken`.
+/// Reads: everybody not in `deny`; an error for everybody in `broken`. With `deactivates` set, the
+/// person asked about is deactivated while the question is answered.
 #[derive(Default)]
 struct Policy {
+    deactivates: Mutex<Option<Db>>,
     deny: Mutex<HashSet<Uuid>>,
     broken: Mutex<HashSet<Uuid>>,
 }
@@ -154,12 +156,24 @@ impl Pdp for Policy {
         if self.broken.lock().unwrap().contains(&who) {
             return Err(egret_core::Error::DependencyUnavailable("policy".into()));
         }
+        let deactivates = self.deactivates.lock().unwrap().clone();
+        if let Some(db) = deactivates {
+            deactivate(&db, who).await;
+        }
         let allow = !self.deny.lock().unwrap().contains(&who);
         Ok(Decision {
             allow,
             reasons: vec![],
         })
     }
+}
+
+async fn deactivate(db: &Db, who: Uuid) {
+    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+        .bind(who)
+        .execute(&db.pool)
+        .await
+        .unwrap();
 }
 
 struct World {
@@ -465,11 +479,18 @@ async fn a_person_who_left_the_workspace_gets_no_mail() {
 async fn a_deactivated_person_gets_no_mail() {
     let w = world().await;
     let c = w.mention(120).await;
-    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
-        .bind(w.reader)
-        .execute(&w.db.pool)
-        .await
-        .unwrap();
+    deactivate(&w.db, w.reader).await;
+    skipped_after(&w, c).await;
+}
+
+/// The access lookup already refuses a deactivated person, so the test above never reaches the
+/// address lookup. Here the person is deactivated after the lookup saw them active: the address
+/// lookup is what stops the mail.
+#[tokio::test]
+async fn a_person_deactivated_during_the_access_check_gets_no_mail() {
+    let w = world().await;
+    let c = w.mention(120).await;
+    *w.policy.deactivates.lock().unwrap() = Some(w.db.clone());
     skipped_after(&w, c).await;
 }
 
