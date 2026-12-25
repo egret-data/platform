@@ -12,6 +12,7 @@ import { createEditState, reduceEditKey, setSelection, syncCell, type EditState 
 import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintOverlay, textPlan, type Painted } from "./cellPaint";
 import { HeaderMenu } from "./HeaderMenus";
 import type { SheetGridApi } from "../../shell/gridApi";
+import { dataEdge } from "./dataEdge";
 import { browserKey, isMacPlatform, match, type GridKeyLike } from "../../shell/keymap";
 import { WorkbookFormulaBar } from "../../shell/WorkbookFormulaBar";
 import { formatAddress, type Jump } from "../../shell/nameBoxParse";
@@ -476,6 +477,29 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         return;
       }
       const arrow = ARROWS[event.key];
+      // Ctrl/Cmd+arrow (with or without Shift) is the keymap's grid.edge-*: the edge of the data, not of the sheet.
+      const edgeId = arrow === undefined ? null : match(new KeyboardEvent("keydown", { key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey }), "grid", isMacPlatform());
+      if (arrow !== undefined && edgeId?.startsWith("grid.edge-") === true) {
+        event.cancel();
+        event.preventDefault();
+        const dir = { dRow: arrow[0], dCol: arrow[1] };
+        if (!event.shiftKey) {
+          const to = dataEdge(source.edgeGrid(), activeCell, dir);
+          moveTo(to.row, to.col);
+          return;
+        }
+        // Shift moves the selection's far side from its anchor, along the anchor's row or column.
+        const anchor = activeCell;
+        const far = { row: arrow[0] === 0 ? anchor.row : range.r0 < anchor.row ? range.r0 : range.r1, col: arrow[1] === 0 ? anchor.col : range.c0 < anchor.col ? range.c0 : range.c1 };
+        const to = dataEdge(source.edgeGrid(), far, dir);
+        const r0 = arrow[0] === 0 ? range.r0 : Math.min(anchor.row, to.row);
+        const r1 = arrow[0] === 0 ? range.r1 : Math.max(anchor.row, to.row);
+        const c0 = arrow[1] === 0 ? range.c0 : Math.min(anchor.col, to.col);
+        const c1 = arrow[1] === 0 ? range.c1 : Math.max(anchor.col, to.col);
+        gridRef.current?.scrollTo(to.col, to.row);
+        setSel({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [anchor.col, anchor.row], range: { x: c0, y: r0, width: c1 - c0 + 1, height: r1 - r0 + 1 }, rangeStack: [] } });
+        return;
+      }
       if (arrow !== undefined && !mod && !event.shiftKey && !event.altKey && source.merges().length > 0) {
         event.cancel();
         const to = step(source.mergeLookup(), activeCell, arrow[0], arrow[1], { rows: source.rowCount(), cols: source.colCount() });
@@ -508,7 +532,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         startEditing(activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col), "edit");
       }
     },
-    [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, painter, selection, source, startEditing],
+    [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, painter, selection, setSel, source, startEditing],
   );
 
   const openMenu = (axis: "row" | "col", index: number, x: number, y: number) => setMenu(headerMenuAt(selection, axis, index, x, y));

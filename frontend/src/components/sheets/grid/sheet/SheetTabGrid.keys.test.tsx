@@ -468,3 +468,71 @@ describe("SheetTabGrid: formatting through the handle", () => {
     expect(sent(ops).flat().filter(op => op.op === "copy")).toHaveLength(1);
   });
 });
+
+describe("SheetTabGrid: Ctrl/Cmd+arrow goes to the edge of the data", () => {
+  const cell = (r: number, c: number) => ({ r, c, i: "v", v: { t: "s" as const, v: "v" }, f: null, s: 0 });
+  // Column C: rows 1-3 filled, 4-6 empty, 7-8 filled; nothing below. Row 2: C and D filled, then G.
+  const data: SheetSnapshot = { ...snapshot, cells: [cell(1, 2), cell(2, 2), cell(3, 2), cell(7, 2), cell(8, 2), cell(2, 3), cell(2, 6)] };
+  const ctrl = (canvas: HTMLElement, key: string, shiftKey = false) => fireEvent.keyDown(canvas, { key, ctrlKey: true, shiftKey });
+
+  it("stops at the end of the block, then jumps the empty cells to the next block, then to the sheet's last row", async () => {
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(data, {}, undefined, r => seen.push(r), { row: 1, col: 2 });
+    ctrl(canvas, "ArrowDown");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 3, c0: 2, r1: 3, c1: 2 }));
+    ctrl(canvas, "ArrowDown");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 7, c0: 2, r1: 7, c1: 2 }));
+    ctrl(canvas, "ArrowDown");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 8, c0: 2, r1: 8, c1: 2 }));
+    ctrl(canvas, "ArrowDown");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 99, c0: 2, r1: 99, c1: 2 }));
+    ctrl(canvas, "ArrowUp");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 8, c0: 2, r1: 8, c1: 2 }));
+  });
+
+  it("across a row: block end, next block, last column", async () => {
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(data, {}, undefined, r => seen.push(r), { row: 2, col: 2 });
+    ctrl(canvas, "ArrowRight");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 2, c0: 3, r1: 2, c1: 3 }));
+    ctrl(canvas, "ArrowRight");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 2, c0: 6, r1: 2, c1: 6 }));
+    ctrl(canvas, "ArrowRight");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 2, c0: 25, r1: 2, c1: 25 }));
+  });
+
+  it("Shift extends the selection from where it started to the data's edge", async () => {
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(data, {}, undefined, r => seen.push(r), { row: 1, col: 2 });
+    ctrl(canvas, "ArrowDown", true);
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 2, r1: 3, c1: 2 }));
+    ctrl(canvas, "ArrowDown", true);
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 2, r1: 7, c1: 2 }));
+    // Sideways it reads the anchor's own row (row 1): nothing right of C there, so the last column.
+    ctrl(canvas, "ArrowRight", true);
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 2, r1: 7, c1: 25 }));
+    // Back left, the far side walks to the anchor row's next filled cell, C itself: the selection shrinks to column C.
+    ctrl(canvas, "ArrowLeft", true);
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 2, r1: 7, c1: 2 }));
+  });
+
+  it("lands on a merge's top-left and Shift holds the whole merge", async () => {
+    const merged: SheetSnapshot = { ...snapshot, cells: [cell(0, 1), cell(5, 1)], merges: [{ r0: 5, c0: 1, r1: 6, c1: 3 }] };
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(merged, {}, undefined, r => seen.push(r), { row: 0, col: 1 });
+    ctrl(canvas, "ArrowDown");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 5, c0: 1, r1: 6, c1: 3 }));
+    ctrl(canvas, "ArrowUp");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 0, c0: 1, r1: 0, c1: 1 }));
+    ctrl(canvas, "ArrowDown", true);
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 0, c0: 1, r1: 6, c1: 3 }));
+  });
+
+  it("is named for the data's edge in the keymap, and Mac uses Cmd", async () => {
+    const { KEYMAP, shortcutText } = await import("../../shell/keymap");
+    const labels = KEYMAP.filter(b => b.id.startsWith("grid.edge-")).map(b => b.label);
+    expect(labels).toEqual(["Go to the data's up edge", "Go to the data's down edge", "Go to the data's left edge", "Go to the data's right edge"]);
+    expect(shortcutText("grid.edge-down", false)).toBe("Ctrl+↓");
+    expect(shortcutText("grid.edge-down", true)).toBe("⌘↓");
+  });
+});

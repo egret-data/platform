@@ -1,5 +1,6 @@
 import { DecimalSum } from "../../decimal";
 import type { Cell, CellSource } from "../source/CellSource";
+import type { EdgeGrid } from "./dataEdge";
 import { MergeIndex } from "./merges";
 import { columnLetter } from "../theme/sheetTheme";
 import type { ApplyOpsResponse, CellOp, CellRange, CellStyle, SheetCell, SheetSnapshot } from "./types";
@@ -148,6 +149,24 @@ export class SheetCellSource implements CellSource {
   /** The merge index itself, for selection and arrow-key steps. */
   mergeLookup(): MergeIndex {
     return this.mergeIndex;
+  }
+
+  /**
+   * The tab as a Ctrl/Cmd+arrow jump reads it: a cell is filled when it shows or holds anything (a typed value still out
+   * counts). Rows a truncated snapshot has not loaded read as empty.
+   */
+  edgeGrid(): EdgeGrid {
+    let row = -1;
+    let col = -1;
+    const see = (k: string) => {
+      const [r, c] = k.split(":").map(Number) as [number, number];
+      if (this.display(r, c) === "" && this.input(r, c) === "") return;
+      row = Math.max(row, r);
+      col = Math.max(col, c);
+    };
+    for (const k of this.cells.keys()) see(k);
+    for (const k of this.pending.keys()) see(k);
+    return { filled: (r, c) => this.display(r, c) !== "" || this.input(r, c) !== "", merges: this.mergeIndex, rows: this.rows, cols: this.cols, last: { row, col } };
   }
 
   /** Every merged area of the tab, sorted by top-left cell. */
