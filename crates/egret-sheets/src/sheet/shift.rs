@@ -120,6 +120,36 @@ fn lexer_env() -> (&'static Locale, &'static Language) {
 /// The rewritten formula, or `None` when `input` is not a formula or nothing changed. `here` is
 /// the name of the tab the formula lives on (what unqualified refs point at).
 pub fn rewrite(input: &str, here: &str, edit: &Edit<'_>) -> Option<String> {
+    rewrite_seen(input, here, edit, &mut |_| {})
+}
+
+/// The cells formula `input` points at: the tab as written (`None` on the formula's own tab) and
+/// the zero-based range. Data-tab references (`Orders[Revenue]`) are not cells.
+pub fn refs(input: &str) -> Vec<(Option<String>, CellRange)> {
+    let mut out = Vec::new();
+    rewrite_seen(input, "", &Edit::Offset { dr: 0, dc: 0 }, &mut |r| {
+        let row = |p: &Pt| (p.row - 1).clamp(0, MAX_R - 1) as u32;
+        let col = |p: &Pt| (p.col - 1).clamp(0, MAX_C - 1) as u32;
+        let (mut r0, mut r1) = (row(&r.a).min(row(&r.b)), row(&r.a).max(row(&r.b)));
+        let (mut c0, mut c1) = (col(&r.a).min(col(&r.b)), col(&r.a).max(col(&r.b)));
+        if !uses_rows(r.form) {
+            (r0, r1) = (0, MAX_ROWS - 1);
+        }
+        if !uses_cols(r.form) {
+            (c0, c1) = (0, MAX_COLS - 1);
+        }
+        out.push((r.sheet.clone(), CellRange { r0, c0, r1, c1 }));
+    });
+    out
+}
+
+/// [`rewrite`], calling `seen` with every cell reference it meets.
+fn rewrite_seen(
+    input: &str,
+    here: &str,
+    edit: &Edit<'_>,
+    seen: &mut dyn FnMut(&Ref),
+) -> Option<String> {
     let body = input.strip_prefix('=')?;
     if let Edit::Rename(list) = edit {
         // Cheap skip: no old name appears at all.
@@ -220,6 +250,7 @@ pub fn rewrite(input: &str, here: &str, edit: &Edit<'_>) -> Option<String> {
                     a: pt,
                     b: pt,
                 };
+                seen(&r);
                 changed |= emit(&mut out, &text, &r, here, edit);
             }
             TokenType::Range { sheet, left, right } => {
@@ -247,6 +278,7 @@ pub fn rewrite(input: &str, here: &str, edit: &Edit<'_>) -> Option<String> {
                         abs_col: right.absolute_column,
                     },
                 };
+                seen(&r);
                 changed |= emit(&mut out, &text, &r, here, edit);
             }
             _ => out.push_str(&text),

@@ -19,8 +19,8 @@ use egret_sheets_formula::{
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::dto::{TabKind, Workbook};
-use crate::refresh::point::{open_at, resolve_primary, OpenAt};
+use crate::dto::{TabKind, TabWarning, Workbook};
+use crate::refresh::point::{open_at, Reads};
 use crate::routes_workbook::{SheetsApiState, SheetsResult};
 use crate::sheet::lift::{LiftEnv, LiftFail, LiftQuery, LiftTab, LiftValue, Lifter, TabAccess};
 use crate::source::{self, ResolvedSource, SourceError};
@@ -332,16 +332,32 @@ pub fn sql_type(ty: &str) -> Option<SqlType> {
     }
 }
 
+/// The snapshots the lifts of one evaluation read at.
+#[derive(Default)]
+pub(crate) struct LiftPins {
+    pub pins: BTreeMap<String, i64>,
+    /// The data tabs whose refresh point the engine no longer keeps: `pins` hold the latest.
+    pub expired: Vec<ExpiredTab>,
+}
+
+/// A data tab read at the latest data because its refresh point expired.
+pub(crate) struct ExpiredTab {
+    pub name: String,
+    /// The pin key of its source; tabs over one table share it.
+    pub source: String,
+    pub warning: TabWarning,
+}
+
 /// Snapshot pins for every data tab of the workbook the viewer can resolve, chosen exactly as
-/// the tab's own open chooses them ([`resolve_primary`]): what a session carries so every lift
-/// of the session reads the same data (spec §6.4).
+/// the tab's own open chooses them (`refresh::point::resolve_primary`): what a session carries
+/// so every lift of the session reads the same data (spec §6.4).
 pub(crate) async fn lift_pins(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
-    at: &OpenAt,
-) -> SheetsResult<BTreeMap<String, i64>> {
-    pins_for(st, ctx, wb, at, |_| true).await
+    reads: &Reads,
+) -> SheetsResult<LiftPins> {
+    pins_for(st, ctx, wb, reads, |_| true).await
 }
 
 /// The pins a read of a sheet evaluates at. A session keeps the ones it was opened with; what it
@@ -361,13 +377,16 @@ pub(crate) async fn read_pins(
         return Ok(session.unwrap_or_default());
     };
     let Some(mut held) = session else {
-        return lift_pins(st, ctx, wb, &at).await;
+        return Ok(lift_pins(st, ctx, wb, &Reads::new(at)).await?.pins);
     };
     let missing = |key: &str| point.pins.contains_key(key) && !held.contains_key(key);
-    if point.pins.keys().any(|k| missing(k)) {
-        let found = pins_for(st, ctx, wb, &at, missing).await?;
-        held.extend(found);
+    if !point.pins.keys().any(|k| missing(k)) {
+        return Ok(held);
     }
+    let point = point.pins.clone();
+    let missing = |key: &str| point.contains_key(key) && !held.contains_key(key);
+    let found = pins_for(st, ctx, wb, &Reads::new(at), missing).await?;
+    held.extend(found.pins);
     Ok(held)
 }
 
@@ -376,33 +395,36 @@ async fn pins_for(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
-    at: &OpenAt,
+    reads: &Reads,
     wanted: impl Fn(&str) -> bool,
-) -> SheetsResult<BTreeMap<String, i64>> {
-    let mut pins = BTreeMap::new();
+) -> SheetsResult<LiftPins> {
+    let mut out = LiftPins::default();
     for t in wb.doc.tabs.iter().filter(|t| t.kind == TabKind::Data) {
         let Some(src) = &t.source else { continue };
         let Ok(resolved) = source::resolve(&st.db, &*st.pdp, ctx, src).await else {
             continue;
         };
-        let key = resolved.pin_key();
-        if !key.as_deref().is_some_and(&wanted) {
+        let Some(source) = resolved.pin_key().filter(|k| wanted(k)) else {
             continue;
-        }
-        match resolve_primary(st, ctx, &resolved, at).await {
-            Ok((chosen, _)) => pins.extend(chosen.pins),
-            // The current snapshot cannot be read: the point still says which one to read. A tab
-            // the point does not know stays live; the lift still runs as the viewer.
-            Err(_) => {
-                let known = |k: String| {
-                    let snap = *at.point.as_ref()?.pins.get(&k)?;
-                    Some((k, snap))
-                };
-                pins.extend(key.and_then(known));
+        };
+        match reads.primary(st, ctx, &resolved).await {
+            Ok(chosen) => {
+                if let Some(w) = chosen.expired() {
+                    out.expired.push(ExpiredTab {
+                        name: t.name.clone(),
+                        source,
+                        warning: w.clone(),
+                    });
+                }
+                out.pins.extend(chosen.pins);
             }
+            // Neither the point's snapshot nor the latest can be read: the lift stays on the
+            // point's, where it fails and says why. A tab the point does not know stays live;
+            // the lift still runs as the viewer.
+            Err(_) => out.pins.extend(reads.at.held(&resolved)),
         }
     }
-    Ok(pins)
+    Ok(out)
 }
 
 /// The relation a lift reads for one data tab: the source with a row order, plus each
@@ -534,8 +556,9 @@ pub(crate) async fn prepare(
                 });
                 continue;
             }
-            // Pinned and unreadable: most likely the engine no longer keeps the snapshot. The
-            // formula says so; it never falls back to the number of another snapshot.
+            // Pinned and unreadable, although the pins were chosen as the table chooses them: the
+            // latest cannot be read either, or the session outlived its snapshot. The table fails
+            // on the same pins, so the formula shows no number.
             Err(_) if resolved.is_pinned(pins) => {
                 tabs.push(LiftTab {
                     name: t.name.clone(),

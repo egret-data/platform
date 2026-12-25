@@ -769,6 +769,73 @@ impl SheetModel {
         )
     }
 
+    /// Which of the data tabs `names` the numbers of tab `key` come from: named by its own
+    /// formulas, or by formulas of other tabs they point at, however many steps away.
+    pub fn data_tabs_read(&self, key: &str, names: &[&str]) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        let Some(start) = self.tab(key) else {
+            return found;
+        };
+        let wanted: BTreeMap<String, &str> = names
+            .iter()
+            .map(|n| (n.trim().to_lowercase(), *n))
+            .collect();
+        // Every formula of the opened tab is a start, so references that stay on it lead nowhere
+        // new; on another tab they do.
+        let formulas = |t: &ModelTab, range: CellRange| -> Vec<(u32, u32, u32)> {
+            t.grid
+                .cells
+                .range((range.r0, 0)..=(range.r1, u32::MAX))
+                .filter(|((_, c), x)| *c >= range.c0 && *c <= range.c1 && x.input.starts_with('='))
+                .map(|((r, c), _)| (t.sheet, *r, *c))
+                .collect()
+        };
+        let whole = CellRange {
+            r0: 0,
+            c0: 0,
+            r1: u32::MAX,
+            c1: u32::MAX,
+        };
+        let mut todo = formulas(start, whole);
+        let mut met: BTreeSet<(u32, u32, u32)> = todo.iter().copied().collect();
+        while let Some((sheet, r, c)) = todo.pop() {
+            if found.len() == wanted.len() {
+                break;
+            }
+            let tab = &self.tabs[sheet as usize];
+            let input = &tab.grid.cells[&(r, c)].input;
+            for name in super::lift::tables_named(input) {
+                if let Some(n) = wanted.get(&name.trim().to_lowercase()) {
+                    found.insert(n.to_string());
+                }
+            }
+            if sheet == start.sheet && !input.contains('!') {
+                continue;
+            }
+            for (name, range) in super::shift::refs(input) {
+                let target = match &name {
+                    None => sheet,
+                    Some(n) => match self.names.iter().position(|x| same_name(x, n)) {
+                        Some(i) => i as u32,
+                        None => continue,
+                    },
+                };
+                if target == start.sheet {
+                    continue;
+                }
+                let Some(t) = self.tabs.get(target as usize) else {
+                    continue;
+                };
+                for k in formulas(t, range) {
+                    if met.insert(k) {
+                        todo.push(k);
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// Computed values of the formula cells of `range`, as inputs that paste the same value
     /// (`copy` with `mode: values`): text that would parse as something else gets a `'`.
     pub fn value_inputs(&self, key: &str, range: CellRange) -> BTreeMap<(u32, u32), String> {
@@ -1004,6 +1071,47 @@ mod tests {
         .pop()
         .map(|x| x.v)
         .unwrap_or(Cell::Null)
+    }
+
+    #[test]
+    fn data_tabs_are_found_through_other_tabs_and_only_where_the_numbers_come_from() {
+        let m = SheetModel::build(vec![
+            (
+                "a".into(),
+                "A".into(),
+                grid(&[
+                    (0, 0, "=SUM('My B'!A:A)"),
+                    (0, 1, "=Gone!A1"),
+                    (0, 2, "=B9"),
+                ]),
+            ),
+            // `C!A1` leads to Orders; B's own column B reads Stock, which A does not point at.
+            (
+                "b".into(),
+                "My B".into(),
+                grid(&[(4, 0, "=C2"), (1, 2, "=C!A1"), (0, 1, "=SUM(Stock[Qty])")]),
+            ),
+            (
+                "c".into(),
+                "C".into(),
+                grid(&[(0, 0, "=SUM(orders[Rev])+'My B'!A5"), (1, 0, "=A!A1")]),
+            ),
+            (
+                "d".into(),
+                "D".into(),
+                grid(&[(0, 0, "Orders[Rev]"), (0, 1, "=\"C!A1\"")]),
+            ),
+        ])
+        .unwrap();
+        let read = |key: &str| -> Vec<String> {
+            let found = m.data_tabs_read(key, &["Orders", "Stock"]);
+            found.into_iter().collect()
+        };
+        assert_eq!(read("a"), ["Orders"]);
+        assert_eq!(read("b"), ["Orders", "Stock"]);
+        assert_eq!(read("c"), ["Orders"]);
+        assert!(read("d").is_empty());
+        assert!(read("nope").is_empty());
     }
 
     #[test]

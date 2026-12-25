@@ -5,9 +5,11 @@
 //! so their own row filters and masks apply at that snapshot.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use egret_core::http::ApiError;
 use egret_core::{Error, WorkspaceContext};
 use egret_query_api::Engine;
 use serde::{Deserialize, Serialize};
@@ -20,8 +22,8 @@ use crate::dto::{
     TabWarning, TabWarningCode, Workbook,
 };
 use crate::routes_workbook::{
-    calc_lookups, calc_plan, current_snapshot, data_source, lookup_snapshots, LookupPins,
-    SheetsApiState, SheetsResult,
+    calc_lookups, calc_plan, current_snapshot, data_source, describe, lookup_snapshots, LookupPins,
+    SheetsApiState, SheetsHttpError, SheetsResult,
 };
 use crate::source::{self, ResolvedSource, SourceError};
 use crate::tab::{self, ViewerExec};
@@ -83,6 +85,15 @@ pub(crate) struct OpenAt {
     pub point: Option<RefreshPoint>,
 }
 
+impl OpenAt {
+    /// The point's snapshot of `src`, when it holds one.
+    pub fn held(&self, src: &ResolvedSource) -> Option<(String, i64)> {
+        let key = src.pin_key()?;
+        let snap = *self.point.as_ref()?.pins.get(&key)?;
+        Some((key, snap))
+    }
+}
+
 /// The mode and point an open reads at. A personal Refresh (`personal`) reads the latest data
 /// and never the point (O7), but still reports the mode.
 pub(crate) async fn open_at(
@@ -100,11 +111,29 @@ pub(crate) async fn open_at(
 }
 
 /// The snapshot a data tab's own source is read at.
+#[derive(Clone)]
 pub(crate) struct Primary {
     pub pins: BTreeMap<String, i64>,
     /// The point's snapshot was used for the source.
     pub at_point: bool,
     pub warnings: Vec<TabWarning>,
+    /// The source's columns at `pins`, when choosing the snapshot had to read them.
+    pub columns: Option<Vec<egret_core::ColumnMeta>>,
+}
+
+impl Primary {
+    /// The `point_expired` warning, when the engine no longer keeps the point's snapshot and
+    /// `pins` hold the latest one instead.
+    pub fn expired(&self) -> Option<&TabWarning> {
+        self.warnings
+            .iter()
+            .find(|w| w.code == TabWarningCode::PointExpired)
+    }
+
+    /// The time of the data read: the point's, or `None` when the latest is read.
+    pub fn point_at(&self, at: &OpenAt) -> Option<DateTime<Utc>> {
+        at.point.as_ref().filter(|_| self.at_point).map(|p| p.at)
+    }
 }
 
 fn warning(code: TabWarningCode, message: &str) -> TabWarning {
@@ -125,6 +154,7 @@ pub(crate) fn choose_primary(at: &OpenAt, latest: Option<(String, i64)>) -> Prim
         pins: BTreeMap::new(),
         at_point: false,
         warnings: Vec::new(),
+        columns: None,
     };
     let Some((key, latest)) = latest else {
         if at.mode != RefreshMode::OnOpen {
@@ -148,17 +178,152 @@ pub(crate) fn choose_primary(at: &OpenAt, latest: Option<(String, i64)>) -> Prim
     out
 }
 
-/// The snapshot `ctx` reads `src` at, and the source's current one: the single resolution behind
-/// a table's open, its header and every sheet formula over it, so they all read the same data.
-/// An error is a failed read of the current snapshot.
+/// The snapshot `ctx` reads `src` at: the single resolution behind a table's open, its header,
+/// every sheet formula over it and every chart or pivot on it, so they all read the same data.
+///
+/// The point's snapshot is tried as `ctx`. When the engine no longer keeps it, the latest is
+/// read instead, with the `point_expired` warning. The point needs no current snapshot: a failed
+/// read of that one is an error only where the latest data is what would be read.
 pub(crate) async fn resolve_primary(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     src: &ResolvedSource,
     at: &OpenAt,
-) -> SheetsResult<(Primary, Option<(String, i64)>)> {
-    let latest = current_snapshot(st, ctx, src).await?;
-    Ok((choose_primary(at, latest.clone()), latest))
+) -> SheetsResult<Primary> {
+    let (mut chosen, latest) = match current_snapshot(st, ctx, src).await {
+        Ok(latest) => (choose_primary(at, latest.clone()), Ok(latest)),
+        Err(e) => {
+            let known = at.held(src);
+            if known.is_none() || forbidden(&e) {
+                return Err(e);
+            }
+            (choose_primary(at, known), Err(e))
+        }
+    };
+    if !chosen.at_point {
+        return Ok(chosen);
+    }
+    if let Ok(columns) = describe(st, ctx, src, &chosen.pins).await {
+        chosen.columns = Some(columns);
+        return Ok(chosen);
+    }
+    let pins: BTreeMap<_, _> = latest?.into_iter().collect();
+    let columns = describe(st, ctx, src, &pins).await?;
+    let warnings = at.point.iter().map(|p| expired_warning(p.at)).collect();
+    Ok(Primary {
+        pins,
+        at_point: false,
+        warnings,
+        columns: Some(columns),
+    })
+}
+
+fn forbidden(e: &ApiError<SheetsHttpError>) -> bool {
+    matches!(
+        e,
+        ApiError::Domain(SheetsHttpError::SourceForbidden { .. })
+            | ApiError::Auth(Error::Forbidden)
+    )
+}
+
+/// Why a source could not be resolved; what a table's header may say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadFail {
+    Forbidden,
+    Failed,
+}
+
+/// The sources of one request, each resolved once: whatever reads a source during the request
+/// reads the same snapshot, even when its data changes in between.
+pub(crate) struct Reads {
+    pub at: OpenAt,
+    #[allow(clippy::type_complexity)]
+    seen: std::sync::Mutex<
+        BTreeMap<(Uuid, String), Arc<tokio::sync::OnceCell<Result<Primary, ReadFail>>>>,
+    >,
+}
+
+impl Reads {
+    pub fn new(at: OpenAt) -> Self {
+        Self {
+            at,
+            seen: Default::default(),
+        }
+    }
+
+    /// [`resolve_primary`] of `src`, run once per source and answered from memory after that.
+    pub async fn primary(
+        &self,
+        st: &SheetsApiState,
+        ctx: &WorkspaceContext,
+        src: &ResolvedSource,
+    ) -> Result<Primary, ReadFail> {
+        let key = (src.database_id, src.from_clause(&BTreeMap::new()));
+        let cell = {
+            let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+            seen.entry(key).or_default().clone()
+        };
+        cell.get_or_init(|| async {
+            resolve_primary(st, ctx, src, &self.at).await.map_err(|e| {
+                if forbidden(&e) {
+                    ReadFail::Forbidden
+                } else {
+                    ReadFail::Failed
+                }
+            })
+        })
+        .await
+        .clone()
+    }
+}
+
+/// What a data tab is read at.
+pub(crate) struct TabRead {
+    /// The tab's own source.
+    pub primary: Primary,
+    pub columns: Vec<egret_core::ColumnMeta>,
+    /// The source's snapshot and those of the lookup tables its calculated columns read; empty
+    /// when the source cannot be pinned.
+    pub pins: BTreeMap<String, i64>,
+    pub warnings: Vec<TabWarning>,
+}
+
+/// Data tab `tab` of `doc` as an open reads it at `at`: what its session pins, and what a chart
+/// or pivot on it reads without one.
+pub(crate) async fn read_tab(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    doc: &crate::dto::WorkbookDoc,
+    tab: &SheetTab,
+    src: &ResolvedSource,
+    at: &OpenAt,
+) -> SheetsResult<TabRead> {
+    let mut primary = resolve_primary(st, ctx, src, at).await?;
+    let columns = match primary.columns.take() {
+        Some(c) => c,
+        None => describe(st, ctx, src, &primary.pins).await?,
+    };
+    let mut pins = primary.pins.clone();
+    let mut warnings = primary.warnings.clone();
+    if !pins.is_empty() {
+        let partial = |w: &TabWarning| w.code == TabWarningCode::PointPartial;
+        let (lookups, warn) = choose_lookups(
+            at,
+            primary.at_point,
+            lookup_snapshots(st, ctx, doc, tab).await,
+            warnings.iter().any(partial),
+        );
+        warnings.extend(warn);
+        for (key, snap) in lookups {
+            pins.entry(key).or_insert(snap);
+        }
+    }
+    Ok(TabRead {
+        primary,
+        columns,
+        pins,
+        warnings,
+    })
 }
 
 /// The lookup tables' snapshots: the point's where it has them (the source was read at the

@@ -160,7 +160,10 @@ where
     let cache = st.sheets.cache.clone();
     let ran = EvalGate::run_blocking(permits, deadline, move || {
         let model = match (cached, grids) {
-            (Some(m), _) => m,
+            (Some(mut m), _) => {
+                m.set_lift_deadline(deadline.into_std());
+                m
+            }
             (None, Some((g, env))) => SheetModel::build_with(g, env)?,
             (None, None) => unreachable!("grids are loaded on a cache miss"),
         };
@@ -229,7 +232,10 @@ pub(crate) async fn open_sheet(
     let viewer = ctx.principal.user_id.0;
     // A personal Refresh reads the latest data and never the shared point (O7), as on a data tab.
     let at = crate::refresh::point::open_at(st, wb.id, action == audit::REFRESH).await?;
-    let pins = crate::lift_engine::lift_pins(st, ctx, wb, &at).await?;
+    // One resolution per source for the whole open.
+    let reads = crate::refresh::point::Reads::new(at);
+    let crate::lift_engine::LiftPins { pins, expired } =
+        crate::lift_engine::lift_pins(st, ctx, wb, &reads).await?;
     let claims = SessionClaims::new(
         wb.id,
         tab.key.clone(),
@@ -243,11 +249,13 @@ pub(crate) async fn open_sheet(
     let session = st.signer.encode(&claims);
     let key = CacheKey::new(wb.id, wb.rev, viewer, Some(&session), &pins);
     let tab_key = tab.key.clone();
-    let (model, snapshot) = with_model(st, ctx, wb, &key, &pins, Some(issued_at), move |m| {
-        let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
-        Ok((m, snap))
-    })
-    .await?;
+    let (model, snapshot, warnings) =
+        with_model(st, ctx, wb, &key, &pins, Some(issued_at), move |m| {
+            let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
+            let warnings = expired_warnings(&m, &tab_key, expired);
+            Ok((m, snap, warnings))
+        })
+        .await?;
     let sheet = snapshot.ok_or_else(|| internal("opened tab is not in the model"))?;
     st.sheets.cache.put(key, model);
     audit::emit(
@@ -268,10 +276,29 @@ pub(crate) async fn open_sheet(
         viz_source: None,
         // S4 B1: the contract only; B2 fills `stale`, B3 the refresh mode and point.
         stale: Vec::new(),
-        warnings: Vec::new(),
+        warnings,
         refresh_mode: RefreshMode::OnOpen,
         point_at: None,
     })
+}
+
+/// The `point_expired` warnings of an opened sheet: one per source its numbers come from.
+fn expired_warnings(
+    model: &SheetModel,
+    tab: &str,
+    expired: Vec<crate::lift_engine::ExpiredTab>,
+) -> Vec<crate::dto::TabWarning> {
+    if expired.is_empty() {
+        return Vec::new();
+    }
+    let names: Vec<&str> = expired.iter().map(|e| e.name.as_str()).collect();
+    let read = model.data_tabs_read(tab, &names);
+    let mut said = BTreeSet::new();
+    expired
+        .into_iter()
+        .filter(|e| read.contains(&e.name) && said.insert(e.source.clone()))
+        .map(|e| e.warning)
+        .collect()
 }
 
 /// What the blocking part of an ops request produced. Moved once, never stored.
