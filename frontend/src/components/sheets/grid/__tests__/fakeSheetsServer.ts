@@ -217,6 +217,8 @@ export class FakeSheetsServer {
   /** A sheet tab opens with this snapshot instead of the empty one (styles, merges, borders for the visual specs). */
   sheetSnapshot: Record<string, unknown> | null = null;
   sheetOps: { tab: string; ifMatch: string | null; body: unknown }[] = [];
+  /** The `inverse` a non-strict cell-ops reply carries, so an Undo has something to send. */
+  sheetOpsInverse: unknown[] = [];
   /** Cell ops check `If-Match` against `rev` like the real route (409 `version_conflict`) and move `rev` on success. */
   strictCellRev = false;
   /** With `strictCellRev`: a 409 that does not say which revision is current. */
@@ -369,7 +371,7 @@ export class FakeSheetsServer {
         this.rev += 1;
         return { status: 200, body: { rev: this.rev, version: this.workbook.version, changed: [], styles: [], inverse: [], rows: 100, cols: 26, reload: false }, headers: this.etag() };
       }
-      return { status: 200, body: { rev: 100 + this.sheetOps.length, version: this.workbook.version, changed: [], styles: [], inverse: [], rows: 100, cols: 26, reload: false } };
+      return { status: 200, body: { rev: 100 + this.sheetOps.length, version: this.workbook.version, changed: [], styles: [], inverse: this.sheetOpsInverse, rows: 100, cols: 26, reload: false } };
     }
     if (method === "POST" && routeTab !== null && tabRoute![1] === "window") {
       const request = body as WindowRequest;

@@ -1,0 +1,105 @@
+import { describe, expect, it, vi } from "vitest";
+import { chordsFor, perms, pressAndRecord, installKeymapScreen } from "./keymapHarness";
+
+// G6 T8 step 4 (Windows and Linux): every chord of the keyboard map pressed on the real grid, and what it did. The handlers
+// behind the chords may change; a change to this table is a change in behaviour and is named in its commit.
+
+vi.mock("@/hooks/useWorkspaceFeatures", () => ({
+  useWorkspacePermission: () => (p: string | readonly string[] | undefined) =>
+    p === undefined || (typeof p === "string" ? perms.current.has(p) : p.some(x => perms.current.has(x))),
+  useWorkspaceFeatures: () => ["sheets"],
+}));
+
+installKeymapScreen();
+
+const EXPECTED: Record<string, string> = {
+  "comment.add#0": "nothing",
+  "edit.copy#0": `clipboard "\\t\\r\\n\\t"`,
+  "edit.cut#0": `clipboard "\\t\\r\\n\\t"`,
+  "edit.fill-down#0": `ops [{"op":"fill","src":{"r0":0,"c0":0,"r1":0,"c1":1},"dst":{"r0":0,"c0":0,"r1":1,"c1":1},"series":false}]`,
+  "edit.fill-right#0": `ops [{"op":"fill","src":{"r0":0,"c0":0,"r1":1,"c1":0},"dst":{"r0":0,"c0":0,"r1":1,"c1":1},"series":false}]`,
+  "edit.paste#0": `ops [{"op":"set_range","r":0,"c":0,"inputs":[["7","7"],["7","7"]]}]`,
+  "edit.paste-values#0": `ops [{"op":"set_range","r":0,"c":0,"inputs":[["7","7"],["7","7"]]}]`,
+  "edit.redo#0": `ops [{"op":"clear","range":{"r0":0,"c0":0,"r1":0,"c1":0},"what":"contents"}]`,
+  "edit.redo#1": `ops [{"op":"clear","range":{"r0":0,"c0":0,"r1":0,"c1":0},"what":"contents"}]`,
+  "edit.undo#0": `ops [{"op":"clear","range":{"r0":0,"c0":0,"r1":0,"c1":0},"what":"contents"}]`,
+  "format.bold#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"b":true}}]`,
+  "format.clear#0": `prevented; ops [{"op":"clear","range":{"r0":0,"c0":0,"r1":1,"c1":1},"what":"formats"}]`,
+  "format.italic#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"i":true}}]`,
+  "format.num.currency#0": "nothing",
+  "format.num.date#0": "nothing",
+  "format.num.number#0": "nothing",
+  "format.num.percent#0": "nothing",
+  "format.num.scientific#0": "nothing",
+  "format.num.time#0": "nothing",
+  "format.underline#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"u":true}}]`,
+  "grid.context-menu#0": "nothing",
+  "grid.context-menu#1": "nothing",
+  "grid.edge-down#0": "prevented; cell A100",
+  "grid.edge-left#0": "nothing",
+  "grid.edge-right#0": "prevented; cell Z1",
+  "grid.edge-up#0": "nothing",
+  "grid.edit-cell#0": "prevented; editor",
+  "grid.edit-cell#1": "editor",
+  "help.shortcuts#0": "nothing",
+  "menu.data#0": "nothing",
+  "menu.edit#0": "nothing",
+  "menu.file#0": "nothing",
+  "menu.format#0": "nothing",
+  "menu.help#0": "nothing",
+  "menu.insert#0": "nothing",
+  "menu.view#0": "nothing",
+  "shell.region-next#0": "nothing",
+  "shell.region-prev#0": "nothing",
+  "tabs.next#0": "prevented; tab Data tabOrders; cell A1",
+  "tabs.prev#0": "prevented; tab Sheet tabBefore; cell A1",
+};
+
+describe("every chord of the keyboard map on the real grid (Windows and Linux)", () => {
+  const chords = chordsFor(false);
+  it("names an answer for every chord, and only for chords in the map", () => {
+    expect(Object.keys(EXPECTED).sort()).toEqual(chords.map(c => c.name).sort());
+  });
+  it.each(chords.map(c => [c.name, c] as const))("%s", async (_name, c) => {
+    expect(await pressAndRecord(c.chord, false, c.id)).toBe(EXPECTED[c.name]);
+  });
+});
+
+describe("where a shortcut must do nothing", () => {
+  const BOLD = { key: "b", mod: true } as const;
+  const FORMAT_KEYS = [
+    ["format.bold", BOLD],
+    ["format.num.currency", { code: "Digit4", mod: true, shift: true }],
+    ["format.clear", { code: "Backslash", mod: true }],
+    ["edit.fill-down", { key: "d", mod: true }],
+  ] as const;
+
+  it.each(FORMAT_KEYS)("a viewer pressing %s changes nothing", async (id, chord) => {
+    perms.current = new Set(["sheet:read"]);
+    expect(await pressAndRecord(chord, false, id)).toBe("nothing");
+  });
+
+  it.each(["editor", "formula-bar", "name-box"] as const)("Ctrl+B inside the %s does not format the cells", async target => {
+    expect(await pressAndRecord(BOLD, false, "format.bold", { target })).not.toMatch(/ops/);
+  });
+
+  it("Ctrl+Shift+4 inside the cell editor does not format the cells", async () => {
+    expect(await pressAndRecord({ code: "Digit4", mod: true, shift: true }, false, "format.num.currency", { target: "editor" })).not.toMatch(/ops/);
+  });
+
+  // Today's shell handler formats during a composition: fixed when it reads the keymap.
+  it.fails.each([
+    ["isComposing", { isComposing: true }],
+    ["keyCode 229", { keyCode: 229 }],
+  ] as const)("Ctrl+B while an input method composes (%s) does nothing", async (_name, init) => {
+    expect(await pressAndRecord(BOLD, false, "format.bold", { init })).toBe("nothing");
+  });
+
+  it("AltGr (Ctrl+Alt on Windows) typing µ is not Ctrl+Alt+M, nor any other chord", async () => {
+    expect(await pressAndRecord({ key: "m", mod: true, alt: true }, false, "comment.add", { init: { key: "µ" } })).toBe("nothing");
+  });
+
+  it("AltGr named by the browser with B is not Ctrl+B", async () => {
+    expect(await pressAndRecord({ key: "b", mod: true, alt: true }, false, "format.bold", { altGraph: true })).toBe("nothing");
+  });
+});
