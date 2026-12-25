@@ -101,10 +101,21 @@ test.describe("sheet tab cell editor, menu bar, toolbar and formula bar (mock)",
     await page.getByRole("button", { name: "Bold" }).click();
     await expect.poll(() => api.posted.length).toBe(2);
     expect(api.posted[1]).toEqual([{ op: "format", range: { r0: 3, c0: 2, r1: 3, c1: 2 }, style: { b: true } }]);
+    // The Format menu is grouped: Text holds Italic, Fill colour opens a palette.
+    await page.getByRole("menuitem", { name: "Format" }).click();
+    await page.getByRole("menuitem", { name: "Text", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Italic" }).click();
+    await expect.poll(() => api.posted.length).toBe(3);
+    expect(api.posted[2]).toEqual([{ op: "format", range: { r0: 3, c0: 2, r1: 3, c1: 2 }, style: { i: true } }]);
+    await page.getByRole("menuitem", { name: "Format" }).click();
+    await page.getByRole("menuitem", { name: "Fill colour" }).click();
+    await page.getByRole("gridcell", { name: "#ffff00" }).click();
+    await expect.poll(() => api.posted.length).toBe(4);
+    expect(api.posted[3]).toEqual([{ op: "format", range: { r0: 3, c0: 2, r1: 3, c1: 2 }, style: { fill: "#ffff00" } }]);
     await page.getByRole("menuitem", { name: "Format" }).click();
     await page.getByRole("menuitem", { name: "Clear formatting" }).click();
-    await expect.poll(() => api.posted.length).toBe(3);
-    expect(api.posted[2]).toEqual([{ op: "clear", range: { r0: 3, c0: 2, r1: 3, c1: 2 }, what: "formats" }]);
+    await expect.poll(() => api.posted.length).toBe(5);
+    expect(api.posted[4]).toEqual([{ op: "clear", range: { r0: 3, c0: 2, r1: 3, c1: 2 }, what: "formats" }]);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/sheet-tab-formula-bar-format.png` });
   });
 });

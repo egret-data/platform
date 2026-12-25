@@ -41,7 +41,7 @@ describe("headerOps: resizing", () => {
   });
 
   const snap = (over: Partial<SheetSnapshot> = {}): SheetSnapshot => ({
-    rows: 100, cols: 26, styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false,
+    rows: 100, cols: 26, styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false, merges: [],
     cells: [
       { r: 0, c: 0, i: "short", v: { t: "s", v: "short" }, f: null, s: 0 },
       { r: 1, c: 0, i: "a much longer sentence", v: { t: "s", v: "a much longer sentence" }, f: null, s: 0 },

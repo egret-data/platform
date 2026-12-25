@@ -17,7 +17,7 @@ const snapshot: SheetSnapshot = {
   col_widths: {},
   row_heights: {},
   frozen: { rows: 0, columns: 0 },
-  truncated: false,
+  truncated: false, merges: [],
 };
 
 function fakeOps(): SheetOps & { submit: ReturnType<typeof vi.fn> } {
@@ -67,10 +67,10 @@ afterEach(async () => {
   delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
 });
 
-async function mount(snap: SheetSnapshot = snapshot, opsOver: Partial<SheetOps> = {}, readCells?: ConstructorParameters<typeof SheetCellSource>[1]["readCells"], onRange?: (r: CellRange | null) => void) {
+async function mount(snap: SheetSnapshot = snapshot, opsOver: Partial<SheetOps> = {}, readCells?: ConstructorParameters<typeof SheetCellSource>[1]["readCells"], onRange?: (r: CellRange | null) => void, initialCell = { row: 4, col: 2 }) {
   const source = new SheetCellSource(snap, { tab: "Sheet 1", readCells });
   const ops = { ...fakeOps(), ...opsOver } as ReturnType<typeof fakeOps>;
-  const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onRange={onRange} onApi={api => (gridApi = api)} />);
+  const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={initialCell} onRange={onRange} onApi={api => (gridApi = api)} />);
   const canvas = await vi.waitFor(() => {
     const el = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
     expect(el).not.toBeNull();
@@ -305,5 +305,166 @@ describe("SheetTabGrid: the selected range is reported for Insert > Chart", () =
     expect(seen.at(-1)).toEqual({ r0: 4, c0: 2, r1: 4, c1: 2 });
     fireEvent.keyDown(canvas, { key: "ArrowDown", shiftKey: true });
     await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 4, c0: 2, r1: 5, c1: 2 }));
+  });
+});
+
+describe("SheetTabGrid: merged cells", () => {
+  const merged: SheetSnapshot = { ...snapshot, merges: [{ r0: 1, c0: 1, r1: 3, c1: 3 }] };
+
+  it("ArrowRight from A3 selects B2:D4, and the next ArrowRight leaves it for E2", async () => {
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(merged, {}, undefined, r => seen.push(r), { row: 2, col: 0 });
+    press(canvas, "ArrowRight");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 1, r1: 3, c1: 3 }));
+    press(canvas, "ArrowRight");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 4, r1: 1, c1: 4 }));
+  });
+
+  it.each([1, 3])("ArrowUp from row 2, column %i selects the whole banner A1:F1, not just column A", async col => {
+    const banner: SheetSnapshot = { ...snapshot, merges: [{ r0: 0, c0: 0, r1: 0, c1: 5 }] };
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(banner, {}, undefined, r => seen.push(r), { row: 1, col });
+    press(canvas, "ArrowUp");
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 0, c0: 0, r1: 0, c1: 5 }));
+  });
+
+  it("Shift+ArrowUp from B2 extends to include the whole banner A1:F1", async () => {
+    const banner: SheetSnapshot = { ...snapshot, merges: [{ r0: 0, c0: 0, r1: 0, c1: 5 }] };
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(banner, {}, undefined, r => seen.push(r), { row: 1, col: 1 });
+    fireEvent.keyDown(canvas, { key: "ArrowUp", shiftKey: true });
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 0, c0: 0, r1: 1, c1: 5 }));
+  });
+
+  it("Shift+ArrowRight from A3 into B2:D4 grows to hold the whole merge", async () => {
+    const seen: (CellRange | null)[] = [];
+    const { canvas } = await mount(merged, {}, undefined, r => seen.push(r), { row: 2, col: 0 });
+    fireEvent.keyDown(canvas, { key: "ArrowRight", shiftKey: true });
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 0, r1: 3, c1: 3 }));
+  });
+
+  it("shows the merge's top-left in the name box when a hidden cell is active", async () => {
+    const seen: (CellRange | null)[] = [];
+    await mount(merged, {}, undefined, r => seen.push(r), { row: 2, col: 2 });
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ r0: 1, c0: 1, r1: 3, c1: 3 }));
+    expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("B2");
+  });
+});
+
+describe("SheetTabGrid: a viewer's handle changes nothing", () => {
+  it("format, clear, borders, merge, unmerge and paint format are no-ops when the grid is not writable", async () => {
+    const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+    const ops = fakeOps();
+    let api: SheetGridApi | null = null;
+    render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite={false} functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onApi={a => (api = a)} />);
+    await vi.waitFor(() => expect(api).not.toBeNull());
+    const handle = api as unknown as SheetGridApi;
+    expect(handle.canWrite).toBe(false);
+    act(() => {
+      handle.format({ b: true, fill: "#ff0000" });
+      handle.clear("all");
+      handle.borders("outer", { style: "thin", color: "#000000" });
+      handle.borders("none");
+      handle.merge("all");
+      handle.unmerge();
+      handle.armPaint(true);
+    });
+    expect(ops.submit).not.toHaveBeenCalled();
+    expect((api as unknown as SheetGridApi).paint).toBe("off");
+  });
+});
+
+describe("SheetTabGrid: formatting through the handle", () => {
+  const side = { style: "thin", color: "#000000" } as const;
+  const sent = (ops: ReturnType<typeof fakeOps>) => ops.submit.mock.calls.map(call => call[0] as CellOp[]);
+
+  it("Borders > Outer is one borders op for the selection", async () => {
+    const { ops } = await mount();
+    act(() => gridApi!.borders("outer", side));
+    expect(sent(ops)).toEqual([[{ op: "borders", range: { r0: 4, c0: 2, r1: 4, c1: 2 }, preset: "outer", side }]]);
+  });
+
+  it("Borders > None sends no side, merge and unmerge send their ops", async () => {
+    const { ops } = await mount();
+    act(() => gridApi!.borders("none"));
+    act(() => gridApi!.merge("all"));
+    act(() => gridApi!.unmerge());
+    const range = { r0: 4, c0: 2, r1: 4, c1: 2 };
+    expect(sent(ops)).toEqual([[{ op: "borders", range, preset: "none" }], [{ op: "merge", range, mode: "all" }], [{ op: "unmerge", range }]]);
+  });
+
+  it("reports one cell, a merged selection, and whether merging would drop a value", async () => {
+    const withValues: SheetSnapshot = {
+      ...snapshot,
+      merges: [{ r0: 8, c0: 0, r1: 9, c1: 0 }],
+      cells: [{ r: 0, c: 0, i: "keep", v: { t: "s", v: "keep" }, f: null, s: 0 }, { r: 1, c: 1, i: "gone", v: { t: "s", v: "gone" }, f: null, s: 0 }],
+    };
+    await mount(withValues, {}, undefined, undefined, { row: 0, col: 0 });
+    expect(gridApi!.selection).toMatchObject({ single: true, merged: false });
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("textbox", { name: "Name box" }));
+    await u.keyboard("{Control>}a{/Control}A1:B2{Enter}");
+    await vi.waitFor(() => expect(gridApi!.selection.single).toBe(false));
+    expect(gridApi!.selection.hiddenValues("all")).toBe(true);
+    expect(gridApi!.selection.hiddenValues("vertical")).toBe(true);
+    await u.click(screen.getByRole("textbox", { name: "Name box" }));
+    await u.keyboard("{Control>}a{/Control}A9{Enter}");
+    await vi.waitFor(() => expect(gridApi!.selection).toMatchObject({ single: true, merged: true }));
+  });
+
+  it("asks before merging when part of the range is not loaded (a truncated snapshot), but not for loaded empty cells", async () => {
+    const cut: SheetSnapshot = { ...snapshot, truncated: true, cells: [{ r: 3, c: 0, i: "top", v: { t: "s", v: "top" }, f: null, s: 0 }] };
+    await mount(cut, {}, undefined, undefined, { row: 0, col: 0 });
+    const u = userEvent.setup();
+    const select = async (address: string) => {
+      await u.click(screen.getByRole("textbox", { name: "Name box" }));
+      await u.keyboard("{Control>}a{/Control}");
+      await u.keyboard(`${address}{Enter}`);
+    };
+    await select("A1:B3");
+    await vi.waitFor(() => expect(gridApi!.selection.single).toBe(false));
+    expect(gridApi!.selection.hiddenValues("all")).toBe(false);
+    await select("A1:B60");
+    await vi.waitFor(() => expect(gridApi!.selection.hiddenValues("all")).toBe(true));
+    expect(gridApi!.selection.hiddenValues("horizontal")).toBe(true);
+    expect(gridApi!.selection.hiddenValues("vertical")).toBe(true);
+  });
+
+  it("paint format armed sticky paints two selections with copy formats, and Esc disarms it", async () => {
+    const { ops, canvas } = await mount();
+    act(() => gridApi!.armPaint(true));
+    await vi.waitFor(() => expect(gridApi!.paint).toBe("sticky"));
+    const u = userEvent.setup();
+    const jump = async (address: string) => {
+      const box = screen.getByRole("textbox", { name: "Name box" });
+      await u.click(box);
+      await u.keyboard("{Control>}a{/Control}");
+      await u.keyboard(`${address}{Enter}`);
+      fireEvent.mouseUp(canvas);
+    };
+    await jump("C9");
+    await jump("D9");
+    const copies = sent(ops).flat().filter(op => op.op === "copy");
+    expect(copies).toEqual([
+      { op: "copy", src: { tab: "Sheet 1", range: { r0: 4, c0: 2, r1: 4, c1: 2 } }, dst: { r0: 8, c0: 2, r1: 8, c1: 2 }, mode: "formats" },
+      { op: "copy", src: { tab: "Sheet 1", range: { r0: 4, c0: 2, r1: 4, c1: 2 } }, dst: { r0: 8, c0: 3, r1: 8, c1: 3 }, mode: "formats" },
+    ]);
+    press(canvas, "Escape");
+    await vi.waitFor(() => expect(gridApi!.paint).toBe("off"));
+    await jump("E9");
+    expect(sent(ops).flat().filter(op => op.op === "copy")).toHaveLength(2);
+  });
+
+  it("paint format armed once disarms after one paint", async () => {
+    const { ops, canvas } = await mount();
+    act(() => gridApi!.armPaint(false));
+    await vi.waitFor(() => expect(gridApi!.paint).toBe("once"));
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("textbox", { name: "Name box" }));
+    await u.keyboard("{Control>}a{/Control}");
+    await u.keyboard("C9{Enter}");
+    fireEvent.mouseUp(canvas);
+    await vi.waitFor(() => expect(gridApi!.paint).toBe("off"));
+    expect(sent(ops).flat().filter(op => op.op === "copy")).toHaveLength(1);
   });
 });

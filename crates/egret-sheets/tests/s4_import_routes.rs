@@ -770,6 +770,141 @@ async fn commit_over_max_cells_with_the_workbooks_own_cells_is_400_and_stores_no
     assert_eq!(t.uploads().await, 1, "the upload stays for another try");
 }
 
+/// G7a × S4: committing an import into a workbook whose sheet tab already carries formats,
+/// borders and a merge. The cell cap counts only filled cells (a format alone is not one), the
+/// new tab has the file's values and no formats, and the formatted tab keeps its values,
+/// styles and merge through the PUT that adds the new tab.
+#[tokio::test]
+async fn commit_into_a_workbook_with_formats_keeps_them_and_counts_only_filled_cells() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let tok = &t.f.editor_tok;
+    let first = t.import_tab(wb, tok, "a.csv", &csv_rows(1)).await;
+    let (s, v) = t.add_tab(wb, tok, &first).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let old = first["key"].as_str().unwrap();
+    let (_, h, _) = t
+        .send("GET", &format!("/{wb}"), tok, &[], Body::empty())
+        .await;
+    let ops = json!({ "ops": [
+        { "op": "format", "range": { "r0": 0, "c0": 0, "r1": 1, "c1": 1 },
+          "style": { "b": true, "fill": "#FDE68A", "num_fmt": "0.00" } },
+        { "op": "borders", "range": { "r0": 0, "c0": 0, "r1": 1, "c1": 1 },
+          "preset": "outer", "side": { "style": "thin", "color": "#000000" } },
+        // Thirty formatted cells with no input, and a merge over two of them.
+        { "op": "format", "range": { "r0": 0, "c0": 3, "r1": 9, "c1": 5 },
+          "style": { "fill": "#DBEAFE" } },
+        { "op": "merge", "range": { "r0": 0, "c0": 3, "r1": 0, "c1": 4 }, "mode": "all" }
+    ] });
+    let (s, _, v) = t
+        .send(
+            "POST",
+            &format!("/{wb}/tabs/{old}/cells"),
+            tok,
+            &[
+                ("content-type", "application/json".into()),
+                ("if-match", h["etag"].to_str().unwrap().to_string()),
+            ],
+            Body::from(ops.to_string()),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // 4 filled cells in the workbook + 4 in the file = the cap exactly.
+    let (s, v) = t
+        .json(
+            "PUT",
+            "/settings",
+            &t.f.admin_tok,
+            Some(json!({ "max_cells": 8 })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let (s, p) = t.upload_to(wb, tok, "b.csv", b"City,Total\nHue,7\n").await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let (s, r) = t
+        .json(
+            "POST",
+            &format!("/{wb}/imports/{}/commit", id_of(&p)),
+            tok,
+            Some(accept(&p, "B")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "formats are not filled cells: {r}");
+    assert_eq!(r["cells"], 4);
+    let (s, v) = t.add_tab(wb, tok, &r["tab"]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let new = r["tab"]["key"].as_str().unwrap();
+    let (s, o) = t.f.open(wb, new, tok).await;
+    assert_eq!(s, StatusCode::OK, "{o}");
+    let sheet = &o["sheet"];
+    assert_eq!(
+        cell_at(&sheet["cells"], 0, 0),
+        Some(&json!({ "t": "s", "v": "City" }))
+    );
+    assert_eq!(
+        cell_at(&sheet["cells"], 1, 0),
+        Some(&json!({ "t": "s", "v": "Hue" }))
+    );
+    assert_eq!(
+        cell_at(&sheet["cells"], 1, 1),
+        Some(&json!({ "t": "n", "v": "7" }))
+    );
+    assert_eq!(sheet["merges"], json!([]), "{sheet}");
+    // Only the import's own bold header; none of the other tab's formats leak in.
+    for st in sheet["styles"].as_array().unwrap() {
+        assert!(
+            st.get("fill").is_none() && st.get("borders").is_none(),
+            "{sheet}"
+        );
+    }
+    for c in sheet["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["r"] != 0)
+    {
+        assert_eq!(c["s"], 0, "{sheet}");
+    }
+
+    let (s, o) = t.f.open(wb, old, tok).await;
+    assert_eq!(s, StatusCode::OK, "{o}");
+    let sheet = &o["sheet"];
+    let cells = &sheet["cells"];
+    assert_eq!(
+        cell_at(cells, 0, 0),
+        Some(&json!({ "t": "s", "v": "Region" }))
+    );
+    assert_eq!(cell_at(cells, 1, 0), Some(&json!({ "t": "s", "v": "R0" })));
+    assert_eq!(cell_at(cells, 1, 1), Some(&json!({ "t": "n", "v": "0" })));
+    let b2 = cells
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["r"] == 1 && c["c"] == 1)
+        .unwrap();
+    assert_eq!(b2["f"], "0.00", "the number format still applies: {b2}");
+    let style = sheet["styles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|st| st["id"] == b2["s"])
+        .unwrap_or_else(|| panic!("B2's style: {sheet}"));
+    assert_eq!(style["b"], true, "{style}");
+    assert_eq!(style["fill"], "#fde68a", "{style}");
+    assert_eq!(
+        style["borders"]["bottom"],
+        json!({ "style": "thin", "color": "#000000" }),
+        "{style}"
+    );
+    assert_eq!(
+        sheet["merges"],
+        json!([{ "r0": 0, "c0": 3, "r1": 0, "c1": 4 }]),
+        "{sheet}"
+    );
+}
+
 #[tokio::test]
 async fn import_max_mb_5_refuses_a_6_mb_file() {
     let t = setup().await;

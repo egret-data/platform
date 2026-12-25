@@ -58,7 +58,7 @@ export type DrawHeaderCallback = (
 ) => void;
 
 /** @category Types */
-export type DrawCellCallback = (
+export type DrawCellCallback = ((
     args: {
         ctx: CanvasRenderingContext2D;
         cell: GridCell;
@@ -73,7 +73,13 @@ export type DrawCellCallback = (
         imageLoader: ImageWindowLoader;
     },
     drawContent: () => void
-) => void;
+) => void) & {
+    /**
+     * Egret patch: called with the canvas once the cells and the grid lines of a pass are drawn, so a caller can
+     * paint what a cell's own clip cannot hold (borders on the grid line, merged areas, overflowing text).
+     */
+    afterGrid?: (ctx: CanvasRenderingContext2D) => void;
+};
 
 /** @category Cells */
 export enum GridCellKind {

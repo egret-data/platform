@@ -1,8 +1,32 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ActionItem, actsOnGrid } from "./ActionItem";
-import { isHidden, MENU_ORDER, type MenuName, type ShellAction, type ShellContext } from "./menuModel";
+import { ColorPicker } from "./format/ColorPicker";
+import { availability, isHidden, MENU_ORDER, type MenuName, type ShellAction, type ShellContext } from "./menuModel";
+
+type Entry = { kind: "item"; action: ShellAction } | { kind: "color"; action: ShellAction } | { kind: "sub"; name: string; entries: Entry[] };
+
+/**
+ * A menu's rows in table order; the items of one submenu fold into a single entry where the first of them stands.
+ * `Text/Font` puts the item in the Font submenu inside Text.
+ */
+function menuEntries(list: readonly ShellAction[]): Entry[] {
+  const root: Entry[] = [];
+  for (const action of list) {
+    let level = root;
+    for (const name of action.sub === undefined ? [] : action.sub.split("/")) {
+      let sub = level.find((e): e is Extract<Entry, { kind: "sub" }> => e.kind === "sub" && e.name === name);
+      if (sub === undefined) {
+        sub = { kind: "sub", name, entries: [] };
+        level.push(sub);
+      }
+      level = sub.entries;
+    }
+    level.push(action.colorKey === undefined ? { kind: "item", action } : { kind: "color", action });
+  }
+  return root;
+}
 
 interface MenuBarProps {
   actions: readonly ShellAction[];
@@ -44,6 +68,55 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
     triggers.current.get(to)?.focus();
   };
 
+  const onRan = (ran: ShellAction) => {
+    if (actsOnGrid(ran) && ctx.sheetGrid !== null) keepFocus.current = "grid";
+  };
+
+  const renderEntries = (entries: readonly Entry[]): ReactNode =>
+    entries.map(entry => {
+      if (entry.kind === "item") return <ActionItem key={entry.action.id} action={entry.action} ctx={ctx} onRan={onRan} />;
+      if (entry.kind === "color") {
+        const key = entry.action.colorKey!;
+        const why = availability(entry.action, ctx);
+        return (
+          <DropdownMenuSub key={entry.action.id}>
+            <DropdownMenuSubTrigger disabled={why !== null} aria-labelledby={`${entry.action.id}-label`} aria-describedby={why !== null && why !== "" ? `${entry.action.id}-why` : undefined} className="items-start">
+              <span className="flex min-w-0 flex-col">
+                <span id={`${entry.action.id}-label`}>{entry.action.label}</span>
+                {why !== null && why !== "" && (
+                  <span id={`${entry.action.id}-why`} className="max-w-56 text-xs text-muted-foreground">
+                    {why}
+                  </span>
+                )}
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="p-2">
+              {/* A menu steals typed letters for its typeahead and ArrowLeft for closing: the palette keeps its own keys. */}
+              <div role="presentation" onKeyDown={event => event.stopPropagation()}>
+                <ColorPicker
+                  label={entry.action.label}
+                  value={ctx.sheetGrid?.style[key] ?? null}
+                  onPick={color => {
+                    ctx.sheetGrid?.format({ [key]: color });
+                    keepFocus.current = "grid";
+                    setOpen(null);
+                  }}
+                />
+              </div>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        );
+      }
+      return (
+        <DropdownMenuSub key={`sub-${entry.name}`}>
+          <DropdownMenuSubTrigger>{entry.name}</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="max-h-80 overflow-y-auto">
+            {renderEntries(entry.entries.map(e => (e.kind === "item" ? { ...e, action: { ...e.action, separatorBefore: false } } : e)))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      );
+    });
+
   return (
     <div role="menubar" tabIndex={-1} aria-label="Workbook menu" className="flex items-center gap-0.5" onKeyDown={onKeyDown}>
       {MENU_ORDER.map(name => (
@@ -76,7 +149,7 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="start"
-            className="min-w-52"
+            className="max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-52 overflow-y-auto"
             onCloseAutoFocus={event => {
               const keep = keepFocus.current;
               keepFocus.current = null;
@@ -87,18 +160,7 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
               }
             }}
           >
-            {actions
-              .filter(a => a.menu === name && !isHidden(a, ctx))
-              .map(a => (
-                <ActionItem
-                  key={a.id}
-                  action={a}
-                  ctx={ctx}
-                  onRan={ran => {
-                    if (actsOnGrid(ran) && ctx.sheetGrid !== null) keepFocus.current = "grid";
-                  }}
-                />
-              ))}
+            {renderEntries(menuEntries(actions.filter(a => a.menu === name && !isHidden(a, ctx))))}
           </DropdownMenuContent>
         </DropdownMenu>
       ))}

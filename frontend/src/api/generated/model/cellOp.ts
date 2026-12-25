@@ -5,11 +5,14 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { BorderPreset } from './borderPreset';
+import type { BorderSide } from './borderSide';
 import type { CellAddr } from './cellAddr';
 import type { CellRange } from './cellRange';
 import type { CellSource } from './cellSource';
 import type { ClearWhat } from './clearWhat';
 import type { CopyMode } from './copyMode';
+import type { MergeMode } from './mergeMode';
 import type { StylePatch } from './stylePatch';
 
 /**
@@ -125,4 +128,22 @@ export type CellOp = {
   /** @minimum 0 */
   columns: number;
   op: 'freeze';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  range: CellRange;
+  preset: BorderPreset;
+  side?: null | BorderSide;
+  op: 'borders';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  range: CellRange;
+  mode: MergeMode;
+  op: 'merge';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  range: CellRange;
+  op: 'unmerge';
 };

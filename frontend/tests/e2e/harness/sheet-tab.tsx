@@ -41,6 +41,7 @@ const snapshot: SheetSnapshot = {
   row_heights: {},
   frozen: { rows: 0, columns: 0 },
   truncated: false,
+  merges: [],
 };
 
 function Harness() {
@@ -56,7 +57,7 @@ function Harness() {
     togglePanel: (kind: PanelKind) => (side.panel?.kind === kind ? side.close() : side.open({ kind })), gridlines: true, setGridlines: noop,
     insert: { pivot: { why: "Not in this harness", sourceKey: null }, chart: { why: "Not in this harness", source: null } },
     tabLimitWhy: null, insertPivot: noop, insertChart: noop, insertSheet: noop, insertDataTab: noop, canRefresh: false, refresh: noop,
-    canGoToRow: false, goToRow: noop, newWorkbook: noop, openList: noop, makeCopy: noop, moveToTrash: noop, customFormat: noop,
+    canGoToRow: false, goToRow: noop, newWorkbook: noop, openList: noop, makeCopy: noop, moveToTrash: noop, customFormat: noop, confirmMerge: noop,
     openShortcuts: noop, openDocs: noop, canExport: false, exportSelection: null, exportAs: noop, canImport: false, importFile: noop,
   };
   return (

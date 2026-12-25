@@ -1053,14 +1053,20 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
         )
     );
 
+    const drawCellWrapped = React.useCallback<NonNullable<typeof drawCellIn>>(
+        (args, draw) => {
+            return drawCellIn?.({ ...args, col: args.col - rowMarkerOffset }, draw) ?? false;
+        },
+        [drawCellIn, rowMarkerOffset]
+    );
+    // The renderer calls `drawCell.afterGrid` itself, so the wrapper must carry it (a new function has no properties).
     const drawCell = whenDefined(
         drawCellIn,
-        React.useCallback<NonNullable<typeof drawCellIn>>(
-            (args, draw) => {
-                return drawCellIn?.({ ...args, col: args.col - rowMarkerOffset }, draw) ?? false;
-            },
-            [drawCellIn, rowMarkerOffset]
-        )
+        React.useMemo(() => {
+            const wrapped: NonNullable<typeof drawCellIn> = (args, draw) => drawCellWrapped(args, draw);
+            wrapped.afterGrid = drawCellIn?.afterGrid;
+            return wrapped;
+        }, [drawCellWrapped, drawCellIn?.afterGrid])
     );
 
     const onDelete = React.useCallback<NonNullable<DataEditorProps["onDelete"]>>(

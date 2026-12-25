@@ -170,7 +170,7 @@ async function mockApi(page: Page, st: State) {
       if (op === "open") {
         if (found?.kind === "sheet") {
           return json({ kind: "sheet", session: `ss-${key}`, columns: [], data_as_of: "2026-12-23T07:45:00Z", pinned: false,
-            sheet: { rows: 100, cols: 26, cells: PLAN_CELLS, styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false } });
+            sheet: { rows: 100, cols: 26, cells: PLAN_CELLS, styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false, merges: [] } });
         }
         return json({ kind: "data", session: `s-${key}-${st.runs.length}`, columns: COLUMNS, data_as_of: "2026-12-23T07:45:00Z", pinned: true });
       }

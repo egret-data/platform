@@ -477,7 +477,10 @@ impl SheetModel {
                 .model
                 .get_formatted_cell_value(sheet, row, col)
                 .ok()
-                .filter(|f| *f != plain),
+                .filter(|f| *f != plain)
+                // A number format IronCalc cannot read formats every value as `#VALUE!`:
+                // show the plain value instead (G7a T6).
+                .filter(|f| matches!(v, Cell::E { .. }) || f != "#VALUE!"),
         };
         (v, f)
     }
@@ -539,6 +542,7 @@ impl SheetModel {
                 rows: content.frozen.rows,
                 columns: content.frozen.columns,
             },
+            merges: tab.grid.merges.clone(),
         })
     }
 

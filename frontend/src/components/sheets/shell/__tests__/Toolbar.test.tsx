@@ -68,4 +68,48 @@ describe("Toolbar", () => {
     await u.click(await screen.findByRole("menuitem", { name: "Plain text" }));
     expect(ctx.sheetGrid!.format).toHaveBeenCalledWith({ num_fmt: "@" });
   });
+
+  it("Paint format: a click arms once, a double click arms it until Esc", async () => {
+    const { ctx, u } = setup();
+    await u.dblClick(within(bar()).getByRole("button", { name: "Paint format" }));
+    expect(ctx.sheetGrid!.armPaint).toHaveBeenCalledWith(true);
+  });
+
+  it("the Borders popover applies a preset as one borders call", async () => {
+    const { ctx, u } = setup();
+    await u.click(within(bar()).getByRole("button", { name: "Borders" }));
+    await u.click(await screen.findByRole("button", { name: "Outer borders" }));
+    expect(ctx.sheetGrid!.borders).toHaveBeenCalledTimes(1);
+    expect(ctx.sheetGrid!.borders).toHaveBeenCalledWith("outer", { style: "thin", color: "#000000" });
+  });
+
+  it("the fill colour palette formats the selection, and a viewer's colour buttons are off", async () => {
+    const { ctx, u } = setup();
+    await u.click(within(bar()).getByRole("button", { name: "Fill colour" }));
+    await u.click((await screen.findAllByRole("gridcell"))[0]!);
+    expect(ctx.sheetGrid!.format).toHaveBeenCalledWith({ fill: "#000000" });
+    const viewer = setup({ writable: false });
+    for (const name of ["Text colour", "Fill colour", "Borders"]) {
+      for (const b of within(viewer.container).getAllByRole("button", { name })) expect(b).toHaveAttribute("aria-disabled", "true");
+    }
+  });
+
+  it("a viewer clicking Text colour, Fill colour or Borders opens no palette and changes nothing", async () => {
+    const { ctx, u } = setup({ writable: false });
+    for (const name of ["Text colour", "Fill colour"]) {
+      await u.click(within(bar()).getByRole("button", { name }));
+      expect(screen.queryAllByRole("gridcell")).toHaveLength(0);
+    }
+    await u.click(within(bar()).getByRole("button", { name: "Borders" }));
+    expect(screen.queryByRole("button", { name: "Outer borders" })).not.toBeInTheDocument();
+    expect(ctx.sheetGrid!.format).not.toHaveBeenCalled();
+    expect(ctx.sheetGrid!.borders).not.toHaveBeenCalled();
+  });
+
+  it("Font size lists the sizes and sends the chosen one", async () => {
+    const { ctx, u } = setup();
+    await u.click(within(bar()).getByRole("button", { name: "Font size" }));
+    await u.click(await screen.findByRole("menuitemcheckbox", { name: "12" }));
+    expect(ctx.sheetGrid!.format).toHaveBeenCalledWith({ size: 12 });
+  });
 });

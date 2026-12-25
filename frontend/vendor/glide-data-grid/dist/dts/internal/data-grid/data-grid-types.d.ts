@@ -42,7 +42,7 @@ export type DrawHeaderCallback = (args: {
     hoverY: number | undefined;
 }, drawContent: () => void) => void;
 /** @category Types */
-export type DrawCellCallback = (args: {
+export type DrawCellCallback = ((args: {
     ctx: CanvasRenderingContext2D;
     cell: GridCell;
     theme: Theme;
@@ -54,7 +54,10 @@ export type DrawCellCallback = (args: {
     hoverY: number | undefined;
     highlighted: boolean;
     imageLoader: ImageWindowLoader;
-}, drawContent: () => void) => void;
+}, drawContent: () => void) => void) & {
+    /** Egret patch: called with the canvas once the cells and the grid lines of a pass are drawn. */
+    afterGrid?: (ctx: CanvasRenderingContext2D) => void;
+};
 /** @category Cells */
 export declare enum GridCellKind {
     Uri = "uri",

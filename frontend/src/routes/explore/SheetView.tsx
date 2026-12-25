@@ -10,8 +10,9 @@ import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook 
 import { PageContainer } from "@/components/layout/PageContainer";
 import { MenuBar } from "@/components/sheets/shell/MenuBar";
 import { Toolbar } from "@/components/sheets/shell/Toolbar";
-import { CustomFormatDialog, ShortcutsDialog } from "@/components/sheets/shell/ShellDialogs";
+import { CustomFormatDialog, MergeConfirmDialog, ShortcutsDialog } from "@/components/sheets/shell/ShellDialogs";
 import type { SheetGridApi } from "@/components/sheets/shell/gridApi";
+import type { MergeMode } from "@/components/sheets/grid/sheet/types";
 import { buildActions, type ShellContext } from "@/components/sheets/shell/menuModel";
 import { runShortcut } from "@/components/sheets/shell/shortcuts";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
@@ -743,6 +744,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     localStorage.setItem(GRIDLINES_KEY, on ? "on" : "off");
   }, []);
   const [customOpen, setCustomOpen] = useState(false);
+  const [pendingMerge, setPendingMerge] = useState<MergeMode | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const tabsNow = value.doc.tabs ?? [];
   const choices = insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
@@ -857,6 +859,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       ),
     moveToTrash: () => trash.mutate(id, { onSuccess: () => navigate(`/explore/${ws}/sheets`) }),
     customFormat: () => setCustomOpen(true),
+    confirmMerge: setPendingMerge,
     openShortcuts: () => setShortcutsOpen(true),
     openDocs: () => window.open(DOCS_URL, "_blank", "noopener,noreferrer"),
     canExport,
@@ -1158,6 +1161,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           />
         )}
         <CustomFormatDialog open={customOpen} initial={sheetGrid?.style.num_fmt ?? ""} onApply={code => sheetGrid?.format({ num_fmt: code })} onOpenChange={setCustomOpen} />
+        <MergeConfirmDialog open={pendingMerge !== null} onConfirm={() => pendingMerge !== null && sheetGrid?.merge(pendingMerge)} onOpenChange={open => !open && setPendingMerge(null)} />
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
         <SidePanel panel={sidePanel.panel} onClose={sidePanel.close}>
           {historyOpen && (

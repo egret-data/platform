@@ -4,6 +4,12 @@ import {
   AlignRight,
   BarChart3,
   Bold,
+  Merge,
+  PaintRoller,
+  Strikethrough,
+  WrapText,
+  AlignVerticalJustifyCenter,
+  ALargeSmall,
   DollarSign,
   Italic,
   MoveLeft,
@@ -22,6 +28,8 @@ import type { CellRange, ExportFormat, ExportScope } from "@/api/generated/model
 import { SHORTCUT_FORMATS } from "../grid/sheet/formats";
 import type { InsertChoices } from "../chrome/InsertMenu";
 import type { SheetGridApi } from "./gridApi";
+import type { MergeMode } from "../grid/sheet/types";
+import { BORDER_PRESETS, DEFAULT_SIDE } from "./format/BorderPicker";
 import type { PanelKind } from "./panels";
 
 export type MenuName = "File" | "Edit" | "View" | "Insert" | "Format" | "Data" | "Help";
@@ -70,6 +78,8 @@ export interface ShellContext {
   makeCopy: () => void;
   moveToTrash: () => void;
   customFormat: () => void;
+  /** Ask before merging when the merge would drop a value; the dialog calls `sheetGrid.merge(mode)` on OK. */
+  confirmMerge: (mode: MergeMode) => void;
   openShortcuts: () => void;
   openDocs: () => void;
   /** The person holds `sheet:export`: the export items are shown (the server refuses without it too). */
@@ -87,12 +97,12 @@ export interface ShellContext {
 export interface ToolbarSpec {
   icon: LucideIcon;
   /** Buttons of one group sit together; groups are separated by a divider. */
-  group: "history" | "numfmt" | "text" | "align" | "insert" | "data";
+  group: "history" | "numfmt" | "font" | "text" | "align" | "cells" | "insert" | "data";
   /** The button's name when it differs from the menu label. */
   label?: string;
   pressed?: (ctx: ShellContext) => boolean;
   /** Not a button of its own: the action lives in the dropdown button of this name. */
-  overflow?: "More number formats" | "Align";
+  overflow?: "More number formats" | "Align" | "Font" | "Font size" | "Vertical align" | "Wrap" | "Merge";
 }
 
 export interface ShellAction {
@@ -116,11 +126,23 @@ export interface ShellAction {
   separatorBefore?: boolean;
   /** Left out of the menu entirely (a missing permission), rather than shown off. */
   hidden?: (ctx: ShellContext) => boolean;
+  /** The Format menu submenu the item sits in (Number, Merge cells…); `Text/Font` is the Font submenu inside Text. Items without one are direct. */
+  sub?: string;
+  /** A colour item: the menu shows a palette that sets this style field (Text colour, Fill colour). */
+  colorKey?: "color" | "fill";
+  /** What a double click on the toolbar button does (Paint format stays armed). */
+  runSticky?: (ctx: ShellContext) => void;
 }
 
 /** Whether the action is left out of the menu for this person. */
 export function isHidden(action: ShellAction, ctx: ShellContext): boolean {
   return action.hidden?.(ctx) === true;
+}
+
+/** Why a format control outside the action table (the colour pickers) is off, or null. */
+export function formatAvailability(ctx: ShellContext): string | null {
+  if (!ctx.writable) return READ_ONLY_WHY;
+  return ctx.sheetGrid === null ? NEEDS_SHEET_WHY : null;
 }
 
 /** The reason an action is off, or null when it can run. */
@@ -163,6 +185,9 @@ export function stepDecimals(code: string | null, delta: 1 | -1): string {
   return `${base.slice(0, end - 1)}${base.slice(end)}`;
 }
 
+export const FONT_SIZES = [6, 7, 8, 9, 10, 11, 12, 14, 18, 24, 36] as const;
+export const FONTS = ["Arial", "Calibri", "Courier New", "Georgia", "Roboto Mono", "Times New Roman", "Verdana"] as const;
+
 const SELECT_NUMBER = (id: string) => NUMBER_FORMATS.find(f => f.id === id)!;
 
 function formatAction(id: string, label: string, patch: (ctx: ShellContext) => Parameters<SheetGridApi["format"]>[0], extra: Partial<ShellAction> = {}): ShellAction {
@@ -191,16 +216,32 @@ function exportAction(id: string, label: string, format: ExportFormat, scope: Ex
   };
 }
 
+function mergeAction(id: string, label: string, mode: MergeMode): ShellAction {
+  const toolbar: ToolbarSpec = { icon: Merge, group: "cells", overflow: "Merge" };
+  return {
+    id,
+    menu: "Format",
+    label,
+    sub: "Merge cells",
+    write: true,
+    enabled: ctx => ctx.sheetGrid !== null && !ctx.sheetGrid.selection.single,
+    why: ctx => (ctx.sheetGrid === null ? NEEDS_SHEET_WHY : "Select two or more cells to merge"),
+    run: ctx => (ctx.sheetGrid?.selection.hiddenValues(mode) === true ? ctx.confirmMerge(mode) : ctx.sheetGrid?.merge(mode)),
+    toolbar,
+  };
+}
+
 /** The one action table: the menu bar, the toolbar, the shortcuts and the shortcuts dialog all read it. */
 export function buildActions(): ShellAction[] {
   const numberAction = (id: string, toolbar?: ToolbarSpec): ShellAction => {
     const f = SELECT_NUMBER(id);
-    return formatAction(`format.num.${id}`, f.label, () => ({ num_fmt: f.code }), toolbar === undefined ? {} : { toolbar });
+    return formatAction(`format.num.${id}`, f.label, () => ({ num_fmt: f.code }), { sub: "Number", ...(toolbar === undefined ? {} : { toolbar }) });
   };
   const alignAction = (h: "left" | "center" | "right", icon: LucideIcon): ShellAction =>
-    formatAction(`format.align.${h}`, `Align ${h}`, () => ({ h }), { toolbar: { icon, group: "align", overflow: "Align" }, ...(h === "left" ? { separatorBefore: true } : {}) });
+    formatAction(`format.align.${h}`, `Align ${h}`, () => ({ h }), { sub: "Alignment", toolbar: { icon, group: "align", overflow: "Align" } });
   const toggle = (key: "b" | "i" | "u", id: string, label: string, icon: LucideIcon, code: string, shortcut: string): ShellAction =>
     formatAction(id, label, ctx => ({ [key]: ctx.sheetGrid?.style[key] === true ? null : true }), {
+      sub: "Text",
       shortcut,
       bind: true,
       code,
@@ -290,12 +331,13 @@ export function buildActions(): ShellAction[] {
     numberAction("date", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
     numberAction("time", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
     numberAction("scientific", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
-    formatAction("format.num.dec-less", "Decrease decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, -1) }), { toolbar: { icon: MoveLeft, group: "numfmt" } }),
-    formatAction("format.num.dec-more", "Increase decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, 1) }), { toolbar: { icon: MoveRight, group: "numfmt" } }),
+    formatAction("format.num.dec-less", "Decrease decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, -1) }), { sub: "Number", toolbar: { icon: MoveLeft, group: "numfmt" } }),
+    formatAction("format.num.dec-more", "Increase decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, 1) }), { sub: "Number", toolbar: { icon: MoveRight, group: "numfmt" } }),
     {
       id: "format.num.custom",
       menu: "Format",
       label: "Custom format…",
+      sub: "Number",
       write: true,
       enabled: onSheet,
       why: sheetWhy,
@@ -305,10 +347,70 @@ export function buildActions(): ShellAction[] {
     toggle("b", "format.bold", "Bold", Bold, "KeyB", "Ctrl+B"),
     toggle("i", "format.italic", "Italic", Italic, "KeyI", "Ctrl+I"),
     toggle("u", "format.underline", "Underline", Underline, "KeyU", "Ctrl+U"),
+    formatAction("format.strike", "Strikethrough", ctx => ({ strike: ctx.sheetGrid?.style.strike === true ? null : true }), {
+      sub: "Text",
+      checked: ctx => ctx.sheetGrid?.style.strike === true,
+      toolbar: { icon: Strikethrough, group: "text", pressed: ctx => ctx.sheetGrid?.style.strike === true },
+    }),
     alignAction("left", AlignLeft),
     alignAction("center", AlignCenter),
     alignAction("right", AlignRight),
-    { id: "format.clear", menu: "Format", label: "Clear formatting", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("formats"), separatorBefore: true },
+    ...FONTS.map(name =>
+      formatAction(`format.font.${name}`, name, () => ({ font: name }), { sub: "Text/Font", checked: ctx => ctx.sheetGrid?.style.font === name, toolbar: { icon: Type, group: "font", overflow: "Font" } }),
+    ),
+    ...FONT_SIZES.map(size =>
+      formatAction(`format.size.${size}`, String(size), () => ({ size }), { sub: "Text/Font size", checked: ctx => ctx.sheetGrid?.style.size === size, toolbar: { icon: ALargeSmall, group: "font", overflow: "Font size" } }),
+    ),
+    ...(["top", "middle", "bottom"] as const).map(v =>
+      formatAction(`format.valign.${v}`, `${v[0]!.toUpperCase()}${v.slice(1)}`, () => ({ v }), { sub: "Alignment/Vertical align", checked: ctx => (ctx.sheetGrid?.style.v ?? null) === v, toolbar: { icon: AlignVerticalJustifyCenter, group: "align", overflow: "Vertical align" } }),
+    ),
+    ...(["overflow", "wrap", "clip"] as const).map(w =>
+      formatAction(`format.wrap.${w}`, `${w[0]!.toUpperCase()}${w.slice(1)}`, () => ({ wrap: w }), { sub: "Alignment/Wrapping", checked: ctx => (ctx.sheetGrid?.style.wrap ?? "overflow") === w, toolbar: { icon: WrapText, group: "align", overflow: "Wrap" } }),
+    ),
+    ...(["all", "horizontal", "vertical"] as const).map(mode =>
+      mergeAction(`format.merge.${mode}`, mode === "all" ? "Merge all" : `Merge ${mode}ly`, mode),
+    ),
+    {
+      id: "format.unmerge",
+      menu: "Format",
+      label: "Unmerge",
+      sub: "Merge cells",
+      write: true,
+      enabled: ctx => ctx.sheetGrid !== null && ctx.sheetGrid.selection.merged,
+      why: ctx => (ctx.sheetGrid === null ? NEEDS_SHEET_WHY : "The selection holds no merged cells"),
+      run: ctx => ctx.sheetGrid?.unmerge(),
+      toolbar: { icon: Merge, group: "cells", overflow: "Merge" },
+    },
+    ...BORDER_PRESETS.map(p =>
+      formatAction(`format.borders.${p.id}`, p.label, () => ({}), {
+        sub: "Borders",
+        run: ctx => ctx.sheetGrid?.borders(p.id, p.id === "none" ? undefined : DEFAULT_SIDE),
+      }),
+    ),
+    ...(["color", "fill"] as const).map(
+      (key): ShellAction => ({
+        id: `format.${key === "color" ? "text" : "fill"}-colour`,
+        menu: "Format",
+        label: key === "color" ? "Text colour" : "Fill colour",
+        colorKey: key,
+        write: true,
+        enabled: onSheet,
+        why: sheetWhy,
+        run: () => undefined,
+      }),
+    ),
+    {
+      id: "format.paint",
+      menu: "Format",
+      label: "Paint format",
+      write: true,
+      enabled: onSheet,
+      why: sheetWhy,
+      run: ctx => (ctx.sheetGrid?.paint === "off" ? ctx.sheetGrid.armPaint(false) : ctx.sheetGrid?.disarmPaint()),
+      runSticky: ctx => ctx.sheetGrid?.armPaint(true),
+      toolbar: { icon: PaintRoller, group: "history", pressed: ctx => ctx.sheetGrid !== null && ctx.sheetGrid.paint !== "off" },
+    },
+    { id: "format.clear", menu: "Format", label: "Clear formatting", shortcut: "Ctrl+\\", bind: true, code: "Backslash", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("formats"), separatorBefore: true },
     // Data
     {
       id: "data.refresh",

@@ -491,6 +491,56 @@ async fn a_sheet_tab_exports_its_evaluated_values_for_the_used_range() {
     assert_eq!(audited[0]["rows"], 3);
 }
 
+/// G7a × S4: cell formats (number format, font, fill, borders, a merge) never change what a
+/// sheet tab exports. The file holds the evaluated values, not the formatted text, and a cell
+/// that only carries a format does not widen the used range. Keeping the formats in the XLSX
+/// is G7b.
+#[tokio::test]
+async fn a_formatted_sheet_tab_exports_its_values_unchanged() {
+    let f = fixture().await;
+    let wb = f
+        .workbook("Plan", vec![Fixture::sheet_tab("s1", "Budget")])
+        .await;
+    f.ops(
+        wb,
+        "s1",
+        json!([
+            { "op": "set_range", "r": 0, "c": 0, "inputs": [["1234.5", "x"], ["=A1*2", ""]] },
+            { "op": "format", "range": { "r0": 0, "c0": 0, "r1": 1, "c1": 1 },
+              "style": { "num_fmt": "#,##0.00", "b": true, "i": true, "fill": "#FDE68A",
+                         "color": "#1D4ED8", "h": "right", "size": 14 } },
+            { "op": "borders", "range": { "r0": 0, "c0": 0, "r1": 1, "c1": 1 },
+              "preset": "all", "side": { "style": "thin", "color": "#000000" } },
+            { "op": "merge", "range": { "r0": 1, "c0": 0, "r1": 1, "c1": 1 }, "mode": "all" },
+            // Formatted but empty: outside the used range.
+            { "op": "format", "range": { "r0": 4, "c0": 3, "r1": 6, "c1": 5 },
+              "style": { "fill": "#FDE68A" } }
+        ]),
+    )
+    .await;
+    let id = f.start_ok(wb, "s1", &f.a_tok, csv()).await;
+    let done = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["rows_written"], 2, "{done}");
+    let file = f.file(wb, id, &f.a_tok).await;
+    assert_eq!(csv_lines(&file.bytes), ["A,B", "1234.5,x", "2469,"]);
+    let id = f
+        .start_ok(
+            wb,
+            "s1",
+            &f.a_tok,
+            json!({ "format": "xlsx", "scope": "tab" }),
+        )
+        .await;
+    let done = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(done["state"], "done", "{done}");
+    let sheet = xlsx_rows(&f.file(wb, id, &f.a_tok).await.bytes);
+    assert_eq!(
+        sheet,
+        [vec!["A", "B"], vec!["1234.5", "x"], vec!["2469", ""]]
+    );
+}
+
 #[tokio::test]
 async fn a_pivot_exports_its_flat_result_with_totals_labelled() {
     let f = fixture().await;
@@ -573,12 +623,19 @@ async fn cancel_mid_stream_drops_the_stream_and_leaves_no_file() {
         1,
         "stream dropped"
     );
-    settle().await;
-    assert!(f.store.keys().is_empty());
-    let left: Vec<_> = std::fs::read_dir(&f.st.sheets.exports.temp_dir)
-        .unwrap()
-        .collect();
+    // The cancel route answers before the job has removed its partial file, so wait for that.
+    let mut left = Vec::new();
+    for _ in 0..200 {
+        left = std::fs::read_dir(&f.st.sheets.exports.temp_dir)
+            .unwrap()
+            .collect();
+        if left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(left.is_empty(), "partial file deleted: {left:?}");
+    assert!(f.store.keys().is_empty());
     assert!(f.exports_audited().await.is_empty());
     assert_eq!(f.file(wb, id, &f.a_tok).await.status, StatusCode::GONE);
 }

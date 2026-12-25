@@ -1,5 +1,6 @@
 import { DecimalSum } from "../../decimal";
 import type { Cell, CellSource } from "../source/CellSource";
+import { MergeIndex } from "./merges";
 import { columnLetter } from "../theme/sheetTheme";
 import type { ApplyOpsResponse, CellOp, CellRange, CellStyle, SheetCell, SheetSnapshot } from "./types";
 
@@ -47,6 +48,7 @@ export class SheetCellSource implements CellSource {
   private pending = new Map<string, string>();
   private colWidths: Record<string, number> = {};
   private rowHeights: Record<string, number> = {};
+  private mergeIndex = new MergeIndex([]);
   private rows = 0;
   private cols = 0;
   /** Rows [0, loadedTo) are known; rows a `cells/read` brought in are in `extra`. */
@@ -72,6 +74,7 @@ export class SheetCellSource implements CellSource {
     this.colWidths = { ...snapshot.col_widths };
     this.rowHeights = { ...snapshot.row_heights };
     this.frozen = { ...snapshot.frozen };
+    this.mergeIndex = new MergeIndex(snapshot.merges);
     this.pending = new Map();
     this.extra = [];
     // A truncated snapshot holds whole rows up to the last cell it carries (the last row may be cut), so trust rows below it.
@@ -135,6 +138,21 @@ export class SheetCellSource implements CellSource {
   style(row: number, col: number): CellStyle {
     const id = this.cells.get(key(row, col))?.s ?? 0;
     return this.styles.get(id) ?? DEFAULT_STYLE;
+  }
+
+  /** The merged area that holds the cell, if any (its top-left cell shows it, the others are hidden). */
+  mergeAt(row: number, col: number): CellRange | undefined {
+    return this.mergeIndex.at(row, col);
+  }
+
+  /** The merge index itself, for selection and arrow-key steps. */
+  mergeLookup(): MergeIndex {
+    return this.mergeIndex;
+  }
+
+  /** Every merged area of the tab, sorted by top-left cell. */
+  merges(): readonly CellRange[] {
+    return this.mergeIndex.list;
   }
 
   /** The displayed text of every loaded, non-empty cell of one column (autofit). */
@@ -244,6 +262,12 @@ export class SheetCellSource implements CellSource {
   }
 
   private applyShape(response: ApplyOpsResponse): void {
+    // The server sends the whole merge list of a tab whose merges changed (a merge, an unmerge, a line insert, an undo).
+    const own = response.merges?.find(m => m.tab === this.tab);
+    if (own !== undefined) {
+      this.mergeIndex = new MergeIndex(own.ranges);
+      this.notify(0, Math.max(0, this.rows - 1));
+    }
     if (response.rows !== this.rows || response.cols !== this.cols) {
       this.rows = response.rows;
       this.cols = response.cols;

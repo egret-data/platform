@@ -8,7 +8,7 @@ import { DEFAULT_COL_WIDTH, SheetCellSource } from "./SheetCellSource";
 import type { ApplyOpsResponse, SheetCell, SheetSnapshot } from "./types";
 
 const plain = { id: 0, num_fmt: null, b: false, i: false, u: false, h: null } as const;
-const snap = (over: Partial<SheetSnapshot> = {}): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [plain], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false, ...over });
+const snap = (over: Partial<SheetSnapshot> = {}): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [plain], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false, merges: [], ...over });
 const reply = (over: Partial<ApplyOpsResponse> = {}): ApplyOpsResponse => ({ rev: 1, version: 1, changed: [], styles: [], inverse: [], rows: 100, cols: 26, reload: false, ...over });
 const cell = (r: number, c: number, over: Partial<SheetCell> = {}): SheetCell => ({ r, c, i: "x", v: { t: "s", v: "x" }, f: null, s: 0, ...over });
 
