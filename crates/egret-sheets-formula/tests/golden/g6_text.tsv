@@ -1,0 +1,63 @@
+# egret-sheets formula goldens, format v1; see tests/golden/README.md
+# oracle: libreoffice=26.8.3.1 package=4:26.8.3.1-0+deb13u1 image=egret-sheets-golden (tools/sheets-golden/Dockerfile)
+# columns: id	fn	paths	formula	a1	inputs	expected
+g6_tx_amp_01	CONCAT	S	=""&(0.1+0.2)	=""&(0.1+0.2)	{}	{"t":"s","v":"0.3"}
+g6_tx_amp_02	CONCAT	S	=""&(-0)	=""&(-0)	{}	{"t":"s","v":"0"}
+g6_tx_amp_03	CONCAT	S	=""&(0*-1)	=""&(0*-1)	{}	{"t":"s","v":"0"}
+g6_tx_amp_04	CONCAT	S	=""&(1E15)	=""&(1E15)	{}	{"t":"s","v":"1000000000000000"}
+g6_tx_amp_06	CONCAT	S	=""&(1E-10)	=""&(1E-10)	{}	{"t":"s","v":"0.0000000001"}
+g6_tx_amp_07	CONCAT	S	=""&(123456789012345)	=""&(123456789012345)	{}	{"t":"s","v":"123456789012345"}
+g6_tx_amp_09	CONCAT	S	=""&(1/3)	=""&(1/3)	{}	{"t":"s","v":"0.333333333333333"}
+g6_tx_amp_10	CONCAT	S	=""&(0.0001)	=""&(0.0001)	{}	{"t":"s","v":"0.0001"}
+g6_tx_amp_11	CONCAT	S	=""&(0.00001)	=""&(0.00001)	{}	{"t":"s","v":"0.00001"}
+g6_tx_amp_12	CONCAT	S	=""&(1E-9)	=""&(1E-9)	{}	{"t":"s","v":"0.000000001"}
+g6_tx_amp_14	CONCAT	S	=""&(999999999999999)	=""&(999999999999999)	{}	{"t":"s","v":"999999999999999"}
+g6_tx_amp_16	CONCAT	S	=""&(1E14)	=""&(1E14)	{}	{"t":"s","v":"100000000000000"}
+g6_tx_amp_17	CONCAT	S	=""&(123456.7890123456)	=""&(123456.7890123456)	{}	{"t":"s","v":"123456.789012346"}
+g6_tx_amp_18	CONCAT	S	=""&(-0.1-0.2)	=""&(-0.1-0.2)	{}	{"t":"s","v":"-0.3"}
+g6_tx_amp_19	CONCAT	S	=""&(1E-5*3)	=""&(1E-5*3)	{}	{"t":"s","v":"0.00003"}
+g6_tx_amp_20	CONCAT	S	=""&(12345678901234.56)	=""&(12345678901234.56)	{}	{"t":"s","v":"12345678901234.6"}
+g6_tx_concat_02	CONCAT	S	=CONCAT(1/3)	=CONCAT(1/3)	{}	{"t":"s","v":"0.333333333333333"}
+g6_tx_len_01	LEN	S	=LEN(1/3)	=LEN(1/3)	{}	{"t":"n","v":"17"}
+g6_tx_len_03	LEN	S	=LEN(1234567890123456)	=LEN(1234567890123456)	{}	{"t":"n","v":"16"}
+g6_tx_left_01	LEFT	S	=LEFT(0.1+0.2,3)	=LEFT(0.1+0.2,3)	{}	{"t":"s","v":"0.3"}
+g6_tx_left_02	LEFT	S	=LEFT(1E20,2)	=LEFT(1E20,2)	{}	{"t":"s","v":"1E"}
+g6_tx_right_01	RIGHT	S	=RIGHT(1/3,2)	=RIGHT(1/3,2)	{}	{"t":"s","v":"33"}
+g6_tx_mid_01	MID	S	=MID(1/3,1,6)	=MID(1/3,1,6)	{}	{"t":"s","v":"0.3333"}
+g6_tx_subst_01	SUBSTITUTE	S	=SUBSTITUTE(0.1+0.2,".",",")	=SUBSTITUTE(0.1+0.2,".",",")	{}	{"t":"s","v":"0,3"}
+g6_tx_textjoin_n1	TEXTJOIN	S	=TEXTJOIN(",",TRUE,0.1+0.2,1E15)	=TEXTJOIN(",",TRUE,0.1+0.2,1E15)	{}	{"t":"s","v":"0.3,1000000000000000"}
+g6_tx_total_01	CONCAT	S	="Total "&[@Price]*1.1	="Total "&D2*1.1	{"Price":10.5,"Qty":5}	{"t":"s","v":"Total 11.55"}
+g6_tx_total_02	CONCAT	S	="Avg "&[@Qty]/3	="Avg "&C2/3	{"Price":10.5,"Qty":5}	{"t":"s","v":"Avg 1.66666666666667"}
+g6_tx_amp_05	CONCAT	S	=""&(1E20)	=""&(1E20)	{}	{"t":"s","v":"1E+020"}
+g6_tx_amp_13	CONCAT	S	=""&(2/3*1E-7)	=""&(2/3*1E-7)	{}	{"t":"s","v":"0.0000000666666666666667"}
+g6_tx_concat_03	CONCAT	S	=CONCAT(0.1+0.2,"|",1E20)	=CONCAT(0.1+0.2,"|",1E20)	{}	{"t":"s","v":"0.3|1E+020"}
+g6_tx_len_02	LEN	S	=LEN(1E20)	=LEN(1E20)	{}	{"t":"n","v":"6"}
+g6_tx_upper_01	UPPER	S	=UPPER(1E20)	=UPPER(1E20)	{}	{"t":"s","v":"1E+020"}
+g6_tx_text_01	TEXT	S	=TEXT(2.5,"0")	=TEXT(2.5,"0")	{}	{"t":"s","v":"3"}
+g6_tx_text_02	TEXT	S	=TEXT(-2.5,"0")	=TEXT(-2.5,"0")	{}	{"t":"s","v":"-3"}
+g6_tx_text_03	TEXT	S	=TEXT(-0.5,"0")	=TEXT(-0.5,"0")	{}	{"t":"s","v":"-1"}
+g6_tx_text_04	TEXT	S	=TEXT(0.5,"0")	=TEXT(0.5,"0")	{}	{"t":"s","v":"1"}
+g6_tx_text_05	TEXT	S	=TEXT(-1.5,"0")	=TEXT(-1.5,"0")	{}	{"t":"s","v":"-2"}
+g6_tx_text_06	TEXT	S	=TEXT(-0.4,"0")	=TEXT(-0.4,"0")	{}	{"t":"s","v":"0"}
+g6_tx_text_07	TEXT	S	=TEXT(-2.25,"0.0")	=TEXT(-2.25,"0.0")	{}	{"t":"s","v":"-2.3"}
+g6_tx_text_08	TEXT	S	=TEXT(-1.35,"0.0")	=TEXT(-1.35,"0.0")	{}	{"t":"s","v":"-1.4"}
+g6_tx_text_09	TEXT	S	=TEXT(2.25,"0.0")	=TEXT(2.25,"0.0")	{}	{"t":"s","v":"2.3"}
+g6_tx_text_10	TEXT	S	=TEXT(-0.125,"0.00")	=TEXT(-0.125,"0.00")	{}	{"t":"s","v":"-0.13"}
+g6_tx_text_11	TEXT	S	=TEXT(-1.005,"0.00")	=TEXT(-1.005,"0.00")	{}	{"t":"s","v":"-1.01"}
+g6_tx_text_12	TEXT	S	=TEXT(1.005,"0.00")	=TEXT(1.005,"0.00")	{}	{"t":"s","v":"1.01"}
+g6_tx_text_13	TEXT	S	=TEXT(-2.675,"0.00")	=TEXT(-2.675,"0.00")	{}	{"t":"s","v":"-2.68"}
+g6_tx_text_14	TEXT	S	=TEXT(-1234.5,"#,##0")	=TEXT(-1234.5,"#,##0")	{}	{"t":"s","v":"-1,235"}
+g6_tx_text_15	TEXT	S	=TEXT(1234.5,"#,##0")	=TEXT(1234.5,"#,##0")	{}	{"t":"s","v":"1,235"}
+g6_tx_text_16	TEXT	S	=TEXT(-1234567.5,"#,##0")	=TEXT(-1234567.5,"#,##0")	{}	{"t":"s","v":"-1,234,568"}
+g6_tx_text_17	TEXT	S	=TEXT(-1234.25,"#,##0.0")	=TEXT(-1234.25,"#,##0.0")	{}	{"t":"s","v":"-1,234.3"}
+g6_tx_text_18	TEXT	S	=TEXT(-0.5,"#,##0")	=TEXT(-0.5,"#,##0")	{}	{"t":"s","v":"-1"}
+g6_tx_textjoin_01	TEXTJOIN	S	=TEXTJOIN("-",TRUE,"","")	=TEXTJOIN("-",TRUE,"","")	{}	{"t":"s","v":""}
+g6_tx_textjoin_02	TEXTJOIN	S	=TEXTJOIN("-",TRUE,"","a","")	=TEXTJOIN("-",TRUE,"","a","")	{}	{"t":"s","v":"a"}
+g6_tx_textjoin_03	TEXTJOIN	S	=TEXTJOIN("-",TRUE,[@Note],[@Region])	=TEXTJOIN("-",TRUE,B2,A2)	{"Region":"east"}	{"t":"s","v":"east"}
+g6_tx_textjoin_04	TEXTJOIN	S	=TEXTJOIN("-",TRUE,[@Note],"")	=TEXTJOIN("-",TRUE,B2,"")	{}	{"t":"s","v":""}
+g6_tx_textjoin_05	TEXTJOIN	S	=TEXTJOIN("-",TRUE,"a",[@Note],"","b")	=TEXTJOIN("-",TRUE,"a",B2,"","b")	{}	{"t":"s","v":"a-b"}
+g6_tx_textjoin_06	TEXTJOIN	S	=TEXTJOIN("-",FALSE,"","")	=TEXTJOIN("-",FALSE,"","")	{}	{"t":"s","v":"-"}
+g6_tx_textjoin_07	TEXTJOIN	S	=TEXTJOIN("-",FALSE,"a",[@Note],"b")	=TEXTJOIN("-",FALSE,"a",B2,"b")	{}	{"t":"s","v":"a--b"}
+g6_tx_textjoin_08	TEXTJOIN	S	=TEXTJOIN("-",TRUE,[@Note],"x",[@Note])	=TEXTJOIN("-",TRUE,B2,"x",B2)	{"Note":""}	{"t":"s","v":"x"}
+g6_tx_factdouble_01	FACTDOUBLE	S	=FACTDOUBLE(0)	=FACTDOUBLE(0)	{}	{"t":"n","v":"1"}
+g6_tx_factdouble_02	FACTDOUBLE	S	=FACTDOUBLE(6)	=FACTDOUBLE(6)	{}	{"t":"n","v":"48"}
