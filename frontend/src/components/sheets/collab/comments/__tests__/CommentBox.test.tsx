@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -50,6 +50,18 @@ describe("CommentBox", () => {
     expect(screen.getByRole("button", { name: "Comment" })).toBeDisabled();
     answer(null);
     await vi.waitFor(() => expect(box()).toHaveValue(""));
+  });
+
+  it("text typed while the save is on its way survives when the save succeeds", async () => {
+    let answer: (v: string | null) => void = () => undefined;
+    const onSubmit = vi.fn(() => new Promise<string | null>(r => (answer = r)));
+    render(<Host target="B12" onSubmit={onSubmit} />);
+    await userEvent.type(box(), "first");
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await userEvent.type(box(), " second");
+    await act(async () => answer(null));
+    expect(onSubmit).toHaveBeenCalledWith("first");
+    expect(box()).toHaveValue("first second");
   });
 
   it.each([

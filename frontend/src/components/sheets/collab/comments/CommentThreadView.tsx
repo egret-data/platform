@@ -99,9 +99,11 @@ function TextForm({ label, initial, submitLabel, onSubmit, onCancel }: { label: 
     if (pending || text.trim() === "") return;
     setPending(true);
     setError(null);
-    const answer = await onSubmit(text);
+    const sent = text;
+    const answer = await onSubmit(sent);
     setPending(false);
-    if (answer === null) setText("");
+    // Clear only what was sent: text typed while the save was on its way stays.
+    if (answer === null) setText(now => (now === sent ? "" : now));
     else setError(answer);
   };
   return (

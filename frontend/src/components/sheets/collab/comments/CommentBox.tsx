@@ -28,6 +28,8 @@ export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusK
   const errorId = useId();
   const left = MAX_COMMENT - value.length;
   const box = useRef<HTMLTextAreaElement>(null);
+  const latest = useRef(value);
+  latest.current = value;
   useEffect(() => {
     if (focusKey > 0) box.current?.focus();
   }, [focusKey]);
@@ -36,9 +38,13 @@ export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusK
     if (pending || target === null || value.trim() === "") return;
     setPending(true);
     setError(null);
-    const answer = await onSubmit(value);
+    const sent = value;
+    const answer = await onSubmit(sent);
     setPending(false);
-    if (answer === null) onChange("");
+    // Clear only what was sent: text typed while the save was on its way stays.
+    if (answer === null) {
+      if (latest.current === sent) onChange("");
+    }
     else setError(answer);
   };
 

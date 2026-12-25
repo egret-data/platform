@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { CommentThreadView, linkParts, placeText, type ThreadActions } from "../CommentThreadView";
@@ -123,5 +123,21 @@ describe("CommentThreadView: buttons follow can.* only", () => {
     await userEvent.type(box, "new");
     await userEvent.click(within(screen.getByRole("group", { name: "Edit comment" })).getByRole("button", { name: "Save" }));
     expect(a.edit).toHaveBeenCalledWith(t.id, t.comments[0]!.id, "new");
+  });
+});
+
+describe("CommentThreadView: reply box", () => {
+  it("text typed while a reply is saved survives when the save succeeds", async () => {
+    let answer: (v: string | null) => void = () => undefined;
+    const a = actions();
+    a.reply = vi.fn(() => new Promise<string | null>(r => (answer = r)));
+    render(<CommentThreadView thread={thread()} tabName={tabName} actions={a} />);
+    const box = screen.getByRole("textbox", { name: "Reply" });
+    await userEvent.type(box, "first");
+    await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+    await userEvent.type(box, " second");
+    await act(async () => answer(null));
+    expect(a.reply).toHaveBeenCalledWith(expect.anything(), "first");
+    expect(screen.getByRole("textbox", { name: "Reply" })).toHaveValue("first second");
   });
 });
