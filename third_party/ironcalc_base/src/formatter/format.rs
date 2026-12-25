@@ -16,6 +16,47 @@ pub struct Formatted {
     pub error: Option<String>,
 }
 
+// EGRET PATCH (text-round): Excel rounds a formatted number half away from zero, as written in
+// decimal with 15 significant digits: 2.5 -> 3, -2.5 -> -3, 1.005 -> 1.01, 2.25 -> 2.3.
+/// Rounds `value` to `decimals` places after the point, half away from zero, using its
+/// 15-significant-digit decimal form rather than the binary value.
+fn round_half_away(value: f64, decimals: i32) -> f64 {
+    if !value.is_finite() || value == 0.0 {
+        return value;
+    }
+    let sci = format!("{:.14e}", value.abs());
+    let Some((mantissa, exponent)) = sci.split_once('e') else {
+        return value;
+    };
+    let Ok(exponent) = exponent.parse::<i32>() else {
+        return value;
+    };
+    let digits: Vec<u64> = mantissa
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .map(|b| u64::from(b - b'0'))
+        .collect();
+    let sign = if value < 0.0 { -1.0 } else { 1.0 };
+    // Digits that stay: those worth at least 10^-decimals.
+    let keep = exponent + 1 + decimals;
+    if keep >= digits.len() as i32 {
+        // Nothing to round at this precision; the digits are cut to 15 further down.
+        return value;
+    }
+    if keep < 0 {
+        return sign * 0.0;
+    }
+    let keep = keep as usize;
+    let mut kept = digits[..keep].iter().fold(0_u64, |acc, d| acc * 10 + d);
+    if digits[keep] >= 5 {
+        kept += 1;
+    }
+    let scale = exponent + 1 - keep as i32;
+    sign * format!("{kept}e{scale}")
+        .parse::<f64>()
+        .unwrap_or(value.abs())
+}
+
 /// Returns the vector of chars of the fractional part of a *positive* number:
 /// 3.1415926 ==> ['1', '4', '1', '5', '9', '2', '6']
 fn get_fract_part(value: f64, precision: i32, int_len: usize) -> Vec<char> {
@@ -438,10 +479,15 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
             let tokens = &p.tokens;
             value = value * 100.0_f64.powi(p.percent) / (1000.0_f64.powi(p.comma));
             // p.precision is the number of significant digits _after_ the decimal point
-            value = to_precision(
-                value,
-                (p.precision as usize) + format!("{}", value.abs().floor()).len(),
-            );
+            if p.is_scientific {
+                value = to_precision(
+                    value,
+                    (p.precision as usize) + format!("{}", value.abs().floor()).len(),
+                );
+            } else {
+                // EGRET PATCH (text-round): half away from zero on the 15-digit decimal form.
+                value = round_half_away(value, p.precision);
+            }
             let mut value_abs = value.abs();
             let mut exponent_part: Vec<char> = vec![];
             let mut exponent_is_negative = value_abs < 10.0;
@@ -481,7 +527,13 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
             let group_separator = symbols.group.to_owned();
             let decimal_separator = symbols.decimal.to_owned();
             // There probably are better ways to check if a number at a given precision is negative :/
-            let is_negative = value < -(10.0_f64.powf(-(p.precision as f64)));
+            // EGRET PATCH (text-round): the value is already rounded, so any value below zero is
+            // negative; the old test dropped the sign of -1 at 0 decimals (TEXT(-0.5,"0") was "1").
+            let is_negative = if p.is_scientific {
+                value < -(10.0_f64.powf(-(p.precision as f64)))
+            } else {
+                value < 0.0
+            };
             let mut needs_period = false;
 
             for token in tokens {

@@ -235,6 +235,30 @@ pub fn format_number(value: f64, format_code: &str, locale: &str) -> Formatted {
 mod tests {
     use super::*;
 
+    // EGRET PATCH (text-round): halves round away from zero, on the 15-digit decimal form.
+    #[test]
+    fn formatted_halves_round_away_from_zero() {
+        let rows: &[(f64, &str, &str)] = &[
+            (2.5, "0", "3"),
+            (-2.5, "0", "-3"),
+            (-0.5, "0", "-1"),
+            (-1.0, "0", "-1"),
+            (-0.4, "0", "0"),
+            (-2.25, "0.0", "-2.3"),
+            (2.25, "0.0", "2.3"),
+            (-0.125, "0.00", "-0.13"),
+            (1.005, "0.00", "1.01"),
+            (-2.675, "0.00", "-2.68"),
+            (-1234.5, "#,##0", "-1,235"),
+            (-1234567.5, "#,##0", "-1,234,568"),
+            (-1234.25, "#,##0.0", "-1,234.3"),
+            (0.125, "0%", "13%"),
+        ];
+        for (value, code, text) in rows {
+            assert_eq!(format_number(*value, code, "en").text, *text, "{value} {code}");
+        }
+    }
+
     // EGRET PATCH (num-text): rows from Apache POI's NumberToTextConverter table (Excel's output).
     #[test]
     fn excel_text_matches_the_poi_table() {

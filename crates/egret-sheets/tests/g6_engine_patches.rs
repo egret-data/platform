@@ -113,3 +113,81 @@ fn text_that_is_not_a_number_and_exact_numbers_keep_their_form() {
         ],
     );
 }
+
+#[test]
+fn text_rounds_halves_away_from_zero() {
+    // B1 = -2.5, B2 = 1.005 (binary 1.00499...), B3 = -1234.5
+    expect(
+        &["-2.5", "1.005", "-1234.5"],
+        &[
+            ("=TEXT(2.5,\"0\")", s("3")),
+            ("=TEXT(B1,\"0\")", s("-3")),
+            ("=TEXT(-0.5,\"0\")", s("-1")),
+            ("=TEXT(-1,\"0\")", s("-1")),
+            ("=TEXT(-1.5,\"0\")", s("-2")),
+            ("=TEXT(-0.4,\"0\")", s("0")),
+            ("=TEXT(-2.25,\"0.0\")", s("-2.3")),
+            ("=TEXT(2.25,\"0.0\")", s("2.3")),
+            ("=TEXT(-0.125,\"0.00\")", s("-0.13")),
+            ("=TEXT(B2,\"0.00\")", s("1.01")),
+            ("=TEXT(-B2,\"0.00\")", s("-1.01")),
+            ("=TEXT(B3,\"#,##0\")", s("-1,235")),
+            ("=TEXT(-1234567.5,\"#,##0\")", s("-1,234,568")),
+            ("=TEXT(-1234.25,\"#,##0.0\")", s("-1,234.3")),
+            ("=\"Due \"&TEXT(B1,\"0\")", s("Due -3")),
+            // Unaffected: exact values, scientific and two-section formats.
+            ("=TEXT(1234.567,\"#,##0.00\")", s("1,234.57")),
+            ("=TEXT(12345,\"0.00E+00\")", s("1.23E+04")),
+            ("=TEXT(-2.5,\"0;(0)\")", s("(3)")),
+        ],
+    );
+}
+
+#[test]
+fn a_cell_number_format_rounds_halves_the_same_way() {
+    let mut g = Grid::default();
+    for (r, (input, fmt)) in [
+        ("-2.5", "0"),
+        ("2.5", "0"),
+        ("-0.125", "0.00"),
+        ("-1234.5", "#,##0"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        g.cells.insert(
+            (r as u32, 0),
+            GridCell {
+                input: (*input).to_string(),
+                style: StyleAttrs {
+                    num_fmt: Some((*fmt).to_string()),
+                    ..StyleAttrs::default()
+                },
+            },
+        );
+    }
+    let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), g)]).expect("open");
+    let shown: Vec<Option<String>> = m
+        .read(
+            "t1",
+            CellRange {
+                r0: 0,
+                c0: 0,
+                r1: 3,
+                c1: 0,
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .map(|c| c.f)
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            Some("-3".to_string()),
+            Some("3".to_string()),
+            Some("-0.13".to_string()),
+            Some("-1,235".to_string()),
+        ]
+    );
+}
