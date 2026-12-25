@@ -657,14 +657,36 @@ async fn pruning_removes_only_content_no_version_refers_to() {
     let (id, etag) = two_sheet_workbook(&f).await;
     let (_, h, _) = ops(&f, id, "in", &etag, json!([set(0, 0, "1")])).await;
     let (_, h, _) = ops(&f, id, "in", &etag_of(&h), json!([set(0, 0, "2")])).await;
-    let (_, _, _) = ops(&f, id, "in", &etag_of(&h), json!([set(0, 0, "3")])).await;
-    // v1 refers to the empty content, v2 (coalesced) to the latest only.
+    let (_, h, _) = ops(&f, id, "in", &etag_of(&h), json!([set(0, 0, "3")])).await;
+    // v1 refers to the empty content, v2 (coalesced) to the latest only. The contents the
+    // coalesced saves replaced stay pinned a little for late readers (S5 B3); once the pin
+    // ends, the next save prunes them.
+    let pinned: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sheets.tab_contents WHERE workbook_id = $1 AND pinned_until > now()",
+    )
+    .bind(id)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(pinned, 2, "the two replaced contents are pinned");
+    sqlx::query(
+        "UPDATE sheets.tab_contents SET pinned_until = now() - interval '1 second' \
+          WHERE workbook_id = $1",
+    )
+    .bind(id)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let (before, _) = get(&f, id).await;
+    let replaced = tab_content(&before, "in").unwrap();
+    let (_, h, _) = ops(&f, id, "in", &etag_of(&h), json!([set(0, 1, "x")])).await;
     let rows = content_rows(&f, id).await;
     let (wb, _) = get(&f, id).await;
     let latest = tab_content(&wb, "in").unwrap();
     let mut refs: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
     refs.sort();
-    let mut want = vec![empty_ref(), latest];
+    // The content this last save replaced is pinned in its turn.
+    let mut want = vec![empty_ref(), latest, replaced];
     want.sort();
     assert_eq!(refs, want, "the intermediate contents were pruned");
     // Another workbook's rows are untouched by this workbook's pruning.

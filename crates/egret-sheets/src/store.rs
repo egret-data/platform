@@ -706,6 +706,10 @@ async fn tab_rows_breach(
 /// tab, and a save in between must not prune it.
 const IMPORT_PIN: &str = "10 minutes";
 
+/// How long a coalesced save keeps the contents only the replaced document used, for a
+/// request that read that document just before (it loads the contents in a second query).
+const REPLACED_PIN: &str = "1 minute";
+
 /// Delete the workbook's contents no remaining version refers to, unless an import commit
 /// pinned them less than [`IMPORT_PIN`] ago.
 async fn prune_contents(conn: &mut sqlx::PgConnection, workbook_id: Uuid) -> Result<()> {
@@ -999,6 +1003,27 @@ async fn save_doc(
         });
 
     if coalesce {
+        // The row's document is replaced in place: a request that read it a moment ago may
+        // still load its contents, so the ones only it used are kept a little (S5 B3).
+        sqlx::query(
+            "UPDATE sheets.tab_contents c \
+                SET pinned_until = GREATEST(c.pinned_until, now() + $4::interval) \
+              WHERE c.workbook_id = $1 \
+                AND (c.pinned_until IS NULL OR c.pinned_until < now() + $4::interval) \
+                AND EXISTS (SELECT 1 FROM sheets.workbook_versions v, \
+                                   jsonb_array_elements(v.doc -> 'tabs') t \
+                             WHERE v.workbook_id = $1 AND v.version = $3 \
+                               AND t ->> 'content' = 'sha256:' || encode(c.hash, 'hex')) \
+                AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements($2::jsonb -> 'tabs') n \
+                                 WHERE n ->> 'content' = 'sha256:' || encode(c.hash, 'hex'))",
+        )
+        .bind(id)
+        .bind(&doc_json)
+        .bind(current)
+        .bind(REPLACED_PIN)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
         sqlx::query(
             "UPDATE sheets.workbook_versions SET doc = $2 WHERE workbook_id = $1 AND version = $3",
         )
