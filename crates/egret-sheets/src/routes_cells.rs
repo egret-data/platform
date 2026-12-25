@@ -111,10 +111,40 @@ async fn missing_content(
 ) -> ApiError<SheetsHttpError> {
     match store::get(&st.db, ctx.workspace_id, wb.id).await {
         Ok(Some(now)) if now.rev == wb.rev => internal(format!("content of tab {tab} is missing")),
+        // A read has no write id: `applied` is for the write routes, which answer through
+        // [`stale_write`].
         Ok(Some(now)) => domain(SheetsHttpError::VersionConflict {
             current_rev: now.rev,
+            applied: false,
         }),
         Ok(None) => Error::NotFound("sheet".into()).into(),
+        Err(e) => e.into(),
+    }
+}
+
+/// The answer to a write made on a workbook that moved on (stale `If-Match`, or a content a save
+/// pruned since the row was read): the lease answers first (S5 spec §4.5), then `version_conflict`
+/// with whether this very write was the last accepted one.
+async fn stale_write(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    guard: &lease::WriteGuard,
+    current_rev: i64,
+) -> ApiError<SheetsHttpError> {
+    let (check, row) = match lease::peek(&st.db, id, guard).await {
+        Ok(p) => p,
+        Err(e) => return e.into(),
+    };
+    if !check.accepts() {
+        let lost = check == LeaseCheck::Lost;
+        return lease_refused(st, ctx, id, row, lost).await;
+    }
+    match store::write_applied(&st.db, id, guard).await {
+        Ok(applied) => domain(SheetsHttpError::VersionConflict {
+            current_rev,
+            applied,
+        }),
         Err(e) => e.into(),
     }
 }
@@ -373,16 +403,7 @@ pub(crate) async fn apply_ops(
         }));
     }
     if wb.rev != expected {
-        // The lease answers first, as in the store (S5 spec §4.5).
-        let (check, row) = lease::peek(&st.db, id, &guard).await?;
-        if !check.accepts() {
-            let lost = check == LeaseCheck::Lost;
-            return Err(lease_refused(&st, &ctx, id, row, lost).await);
-        }
-        return Err(domain(SheetsHttpError::VersionConflict {
-            current_rev: wb.rev,
-            applied: store::write_applied(&st.db, id, &guard).await?,
-        }));
+        return Err(stale_write(&st, &ctx, id, &guard, wb.rev).await);
     }
     if !ws_settings.paste_allowed() {
         if let Some(index) = ops::first_data_paste(&req.ops) {
@@ -481,7 +502,14 @@ pub(crate) async fn apply_ops(
             extent,
         })
     })
-    .await?;
+    .await;
+    // The content a save pruned since the row was read: a stale write like any other.
+    let outcome = match outcome {
+        Err(ApiError::Domain(SheetsHttpError::VersionConflict { current_rev, .. })) => {
+            return Err(stale_write(&st, &ctx, id, &guard, current_rev).await)
+        }
+        done => done?,
+    };
     let OpsOutcome::Done {
         model,
         inverse,

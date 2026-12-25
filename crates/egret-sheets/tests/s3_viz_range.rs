@@ -1248,14 +1248,42 @@ mod route {
             &f.db,
             WorkspaceId(ws),
             id,
-            UserId(f.owner),
+            &egret_sheets::collab::lease::WriteGuard::none(UserId(f.owner)),
             &doc,
             wb.rev,
             &[content],
+            false,
         )
         .await
         .unwrap();
-        assert!(matches!(saved, UpdateOutcome::Updated(ref w) if w.version == wb.version));
+        let UpdateOutcome::Updated(saved) = saved else {
+            panic!("autosave: {saved:?}")
+        };
+        assert_eq!(saved.version, wb.version, "the autosave coalesced");
+        // The content it replaced stays pinned for a minute (S5 B3); once the pin ended, the
+        // next coalescing save prunes it.
+        sqlx::query(
+            "UPDATE sheets.tab_contents SET pinned_until = now() - interval '1 second' \
+              WHERE workbook_id = $1",
+        )
+        .bind(id)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+        let content = NewContent::of(fresh.to_content(), fresh.filled());
+        let again = store::update_contents(
+            &f.db,
+            WorkspaceId(ws),
+            id,
+            &egret_sheets::collab::lease::WriteGuard::none(UserId(f.owner)),
+            &doc,
+            saved.rev,
+            &[content],
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(again, UpdateOutcome::Updated(ref w) if w.version == wb.version));
         drop(held);
         let resp = task.await.unwrap();
         let s = resp.status();
