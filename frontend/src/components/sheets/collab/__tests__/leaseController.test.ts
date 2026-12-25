@@ -14,7 +14,7 @@ const grant = (over: Partial<EditGrant> = {}): EditGrant => ({
   state: editState({ status: "held", holder: { user: me, you: true, this_client: true }, rev: 10 }),
   ...over,
 });
-const locked = (state: EditState) => new ApiError(409, "Lan is editing this workbook.", "edit_locked", { state });
+const locked = (state: EditState) => new ApiError(409, "Lan is editing this workbook.", "edit_locked", { details: { state } });
 
 function fakeClient(over: Partial<LeaseClient> = {}): { [K in keyof LeaseClient]: ReturnType<typeof vi.fn> } & LeaseClient {
   return {
@@ -208,7 +208,7 @@ describe("LeaseController: keeping and losing control", () => {
 
   it("edit_lost on a renewal stops typing at once and says so", async () => {
     const lanHolds = heldByLan();
-    const client = fakeClient({ renew: vi.fn(async () => Promise.reject(new ApiError(409, "lost", "edit_lost", { state: lanHolds }))) });
+    const client = fakeClient({ renew: vi.fn(async () => Promise.reject(new ApiError(409, "lost", "edit_lost", { details: { state: lanHolds } }))) });
     const { lease } = make({ client });
     await lease.ensure();
     expect(lease.getSnapshot().canEdit).toBe(true);
@@ -250,7 +250,7 @@ describe("LeaseController: keeping and losing control", () => {
   it("a guarded write that answers edit_lost does the same", async () => {
     const { lease } = make();
     await lease.ensure();
-    lease.refused("edit_lost", { state: heldByLan() });
+    lease.refused("edit_lost", { details: { state: heldByLan() } });
     expect(lease.getSnapshot()).toMatchObject({ status: "lost", canEdit: false });
   });
 
@@ -304,7 +304,7 @@ describe("LeaseController: handing control over", () => {
     // Not stuck: the person is back at the bar with Done editing and is told what happened.
     expect(lease.getSnapshot()).toMatchObject({ status: "holder", notice: TEXT.handover_unsaved, handingTo: null });
     // The deadline passes, the receiver is granted: the next renewal says so.
-    client.renew.mockRejectedValueOnce(new ApiError(409, "lost", "edit_lost", { state: heldByLan() }));
+    client.renew.mockRejectedValueOnce(new ApiError(409, "lost", "edit_lost", { details: { state: heldByLan() } }));
     await vi.advanceTimersByTimeAsync(15_000);
     expect(lease.getSnapshot().status).toBe("lost");
   });

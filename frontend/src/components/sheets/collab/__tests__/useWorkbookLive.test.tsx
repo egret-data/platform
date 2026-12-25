@@ -38,12 +38,12 @@ function fakeServer() {
   return { log, fetcher, send: (t: string) => send(t), refuseWith: (s: number) => (refuse = s) };
 }
 
-function mount(over: Partial<UseWorkbookLiveOptions> = {}, shownRev = 10, refuse?: number) {
+function mount(over: Partial<UseWorkbookLiveOptions> = {}, shownRev = 10, refuse?: number, shownNumbers = { layout_rev: 2, doc_rev: 4 }) {
   const server = fakeServer();
   if (refuse !== undefined) server.refuseWith(refuse);
   const onCells = vi.fn(async (): Promise<RefreshResult> => "done");
   const onReopen = vi.fn(async (): Promise<RefreshResult> => "done");
-  const hook = renderHook(() => useWorkbookLive("w1", "b1", "c1", { getShown: () => ({ rev: shownRev, tabKind: "sheet" }), onCells, onReopen, fetcher: server.fetcher, ...over }));
+  const hook = renderHook(() => useWorkbookLive("w1", "b1", "c1", { getShown: () => ({ rev: shownRev, ...shownNumbers, tabKind: "sheet" }), onCells, onReopen, fetcher: server.fetcher, ...over }));
   return { server, onCells, onReopen, ...hook };
 }
 
@@ -89,10 +89,19 @@ describe("useWorkbookLive", () => {
     expect(onReopen).toHaveBeenCalledTimes(2);
   });
 
-  it("a first hello that is ahead of the screen reopens (the document numbers of the screen are not known yet)", async () => {
-    const { server, onReopen } = mount({}, 9);
+  it("a first hello ahead of the screen only in rev reads the cells: the screen's own layout_rev and doc_rev are the baseline", async () => {
+    const { server, onCells, onReopen } = mount({}, 9);
     await tick(0);
-    act(() => server.send(frame("hello", editState({ rev: 10 }))));
+    act(() => server.send(frame("hello", editState({ rev: 10, layout_rev: 2, doc_rev: 4 }))));
+    await tick(0);
+    expect(onCells).toHaveBeenCalledTimes(1);
+    expect(onReopen).not.toHaveBeenCalled();
+  });
+
+  it("a first hello whose layout_rev is above the one the screen shows reopens", async () => {
+    const { server, onReopen } = mount({}, 9, undefined, { layout_rev: 1, doc_rev: 4 });
+    await tick(0);
+    act(() => server.send(frame("hello", editState({ rev: 10, layout_rev: 2, doc_rev: 4 }))));
     await tick(0);
     expect(onReopen).toHaveBeenCalledTimes(1);
   });

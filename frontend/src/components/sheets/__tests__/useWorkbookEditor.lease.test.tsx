@@ -103,18 +103,35 @@ describe("useWorkbookEditor with the edit lease", () => {
     const lease = controller({ start: vi.fn(async () => grant) });
     const r = mount(lease);
     await act(async () => { await lease.ensure(); });
-    reply = { status: 409, body: { error: "Lan is editing this workbook.", code: "edit_locked", state: editState({ status: "held", holder: { user: lan, you: false, this_client: false } }) } };
+    reply = { status: 409, body: { error: "Lan is editing this workbook.", code: "edit_locked", details: { state: editState({ status: "held", holder: { user: lan, you: false, this_client: false } }) } } };
     rename(r, "A");
     await advance(1600);
     await waitFor(() => expect(r.result.current.status).toBe("locked"));
     expect(server.requests.filter(q => q.method === "GET" && q.path === WB_URL)).toHaveLength(0);
   });
 
+  it("a 409 version_conflict with details.applied is a save that landed, not a conflict", async () => {
+    const r = mount(controller());
+    reply = { status: 409, body: { error: "version conflict", code: "version_conflict", details: { current_version: 4, applied: true } } };
+    rename(r, "A");
+    await advance(1600);
+    await waitFor(() => expect(r.result.current.status).toBe("saved"));
+    expect(r.result.current.currentRev()).toBe(4);
+  });
+
+  it("a 409 version_conflict without details.applied stays a conflict", async () => {
+    const r = mount(controller());
+    reply = { status: 409, body: { error: "version conflict", code: "version_conflict", details: { current_version: 4, applied: false } } };
+    rename(r, "A");
+    await advance(1600);
+    await waitFor(() => expect(r.result.current.status).toBe("conflict"));
+  });
+
   it("edit_lost on a save stops this tab from writing at once", async () => {
     const lease = controller();
     const r = mount(lease);
     await act(async () => { await lease.ensure(); });
-    reply = { status: 409, body: { error: "You lost control.", code: "edit_lost", state: editState({ status: "held", holder: { user: lan, you: false, this_client: false } }) } };
+    reply = { status: 409, body: { error: "You lost control.", code: "edit_lost", details: { state: editState({ status: "held", holder: { user: lan, you: false, this_client: false } }) } } };
     rename(r, "A");
     await advance(1600);
     await waitFor(() => expect(r.result.current.status).toBe("locked"));
@@ -122,7 +139,7 @@ describe("useWorkbookEditor with the edit lease", () => {
   });
 
   it("a refused start keeps the text, says locked and sends no PUT", async () => {
-    const lease = controller({ start: vi.fn(async () => Promise.reject(new ApiError(409, "Lan is editing this workbook.", "edit_locked", { state: editState({ status: "held", holder: { user: lan, you: false, this_client: false } }) }))) });
+    const lease = controller({ start: vi.fn(async () => Promise.reject(new ApiError(409, "Lan is editing this workbook.", "edit_locked", { details: { state: editState({ status: "held", holder: { user: lan, you: false, this_client: false } }) } }))) });
     const r = mount(lease);
     rename(r, "Mine");
     await advance(1600);

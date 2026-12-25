@@ -1,4 +1,4 @@
-import type { LeaseCode } from "./pendingB2";
+import type { LeaseCode } from "./leaseErrors";
 
 /**
  * What a writer (the document save, the cell ops, a version restore, an import) asks of the edit lease before it writes

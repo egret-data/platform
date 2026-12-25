@@ -113,7 +113,7 @@ describe("SheetTabGrid with the edit lease", () => {
 
   it("a refused start keeps the editor open with the text, sends nothing, and names the editor", async () => {
     const { startFn, controller } = lease(async () => {
-      throw new ApiError(409, "Lan is editing this workbook.", "edit_locked", { state: editState({ status: "held", holder: { user: lan, you: false, this_client: false } }) });
+      throw new ApiError(409, "Lan is editing this workbook.", "edit_locked", { details: { state: editState({ status: "held", holder: { user: lan, you: false, this_client: false } }) } });
     });
     const { ops, canvas } = await mount(controller);
     const u = userEvent.setup();

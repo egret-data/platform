@@ -5,7 +5,7 @@ import type { Workbook, WorkbookDoc } from "@/api/generated/model";
 import { sheetsGetWorkbook, sheetsRestoreVersion, sheetsUpdateWorkbook } from "@/api/generated/sheets/sheets";
 import { errorText } from "@/lib/errorText";
 import { OPEN_GATE, type LeaseGate } from "../collab/gate";
-import { leaseCode } from "../collab/pendingB2";
+import { appliedOf, leaseCode } from "../collab/leaseErrors";
 
 import { canRedo, canUndo, commit, createHistory, redo as redoHistory, undo as undoHistory } from "./docHistory";
 import { sortFilterKey, tabByKey } from "./docOps";
@@ -57,6 +57,8 @@ export interface WorkbookEditor {
   reload: () => Promise<void>;
   /** The workbook revision the next save sends, from the last `ETag`; null when unknown. Cell ops share this revision. */
   currentRev: () => number | null;
+  /** `layout_rev` and `doc_rev` of the workbook this editor last read or wrote (0 when the server sends none). */
+  shownRevs: () => { layout_rev: number; doc_rev: number };
   /** A cell-ops reply moved the workbook revision (our own write): the next document save must send the new one. */
   adoptRev: (rev: number) => void;
   /**
@@ -134,6 +136,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
   const presentRef = useRef(history.present);
   const savedRef = useRef(saved);
   const versionRef = useRef(version);
+  const revsRef = useRef({ layout_rev: workbook.layout_rev ?? 0, doc_rev: workbook.doc_rev ?? 0 });
   // The concurrency token the next PUT sends; null means "unknown, fetch it first".
   const etagRef = useRef<string | null>(etag ?? null);
   // The revision a 409 reported, kept for when the next GET carries no ETag.
@@ -175,6 +178,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     const value = asValue(next);
     savedRef.current = value;
     versionRef.current = next.version;
+    revsRef.current = { layout_rev: next.layout_rev ?? revsRef.current.layout_rev, doc_rev: next.doc_rev ?? revsRef.current.doc_rev };
     setSaved(value);
     setVersion(next.version);
   }, []);
@@ -221,6 +225,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       const next = response.data as Workbook;
       savedRef.current = sending;
       versionRef.current = next.version;
+      revsRef.current = { layout_rev: next.layout_rev ?? revsRef.current.layout_rev, doc_rev: next.doc_rev ?? revsRef.current.doc_rev };
       setSaved(sending);
       setVersion(next.version);
       inFlight.current = false;
@@ -243,6 +248,19 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       } else if (lease !== null && error instanceof ApiError) {
         gateRef.current.refused(lease, error.body);
         setStatusBoth("locked");
+      } else if (error instanceof ApiError && error.status === 409 && appliedOf(error.body)) {
+        // The answer to this very write was lost and it is retried: the server says it already landed (`details.applied`).
+        // Not a conflict: take its revision as the token and go on as after a save.
+        etagRef.current = currentTagOf(error.body);
+        tokenEpoch.current += 1;
+        savedRef.current = sending;
+        setSaved(sending);
+        onSavedRef.current?.();
+        if (presentRef.current !== sending) {
+          setStatusBoth("dirty");
+          timer.current = setTimeout(() => void flushRef.current(), saveNowRef.current ? 0 : AUTOSAVE_DEBOUNCE_MS);
+        } else setStatusBoth("saved");
+        setRejection(null);
       } else if (error instanceof ApiError && error.status === 409) {
         conflictTagRef.current = currentTagOf(error.body);
         setStatusBoth("conflict");
@@ -331,6 +349,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     [history, schedule],
   );
 
+  const shownRevs = useCallback(() => revsRef.current, []);
   const currentRev = useCallback((): number | null => {
     const n = Number.parseInt((etagRef.current ?? "").replace(/[^0-9]/g, ""), 10);
     return Number.isFinite(n) ? n : null;
@@ -460,6 +479,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       redo,
       reload,
       currentRev,
+      shownRevs,
       adoptRev,
       noteConflict,
       refreshRev,
@@ -469,6 +489,6 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       unsavedCopies: copies,
       applyCopy,
     }),
-    [adoptRev, applyCopy, copies, currentRev, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
+    [adoptRev, applyCopy, copies, currentRev, shownRevs, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
   );
 }

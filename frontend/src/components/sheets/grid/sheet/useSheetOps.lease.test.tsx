@@ -38,8 +38,9 @@ function setup(client: Partial<LeaseClient> = {}) {
   });
   const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
   const onConflict = vi.fn();
-  const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "sess", rev: 5, source, onReload: vi.fn(), onConflict, gate: lease }));
-  return { lease, hook, onConflict };
+  const onReload = vi.fn();
+  const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "sess", rev: 5, source, onReload: onReload, onConflict, gate: lease }));
+  return { lease, hook, onConflict, onReload };
 }
 const header = (i: number, n: string) => new Headers(calls[i]!.init.headers).get(n);
 
@@ -66,7 +67,7 @@ describe("useSheetOps with the edit lease", () => {
   });
 
   it("a refused start posts nothing, keeps the typed ops as unsent and shows the server's sentence", async () => {
-    const start = vi.fn(async () => Promise.reject(new ApiError(409, "Lan is editing this workbook.", "edit_locked", { state: heldByLan })));
+    const start = vi.fn(async () => Promise.reject(new ApiError(409, "Lan is editing this workbook.", "edit_locked", { details: { state: heldByLan } })));
     const { hook, onConflict } = setup({ start });
     act(() => void hook.result.current.submit([set(0, 0, "a")]));
     await waitFor(() => expect(hook.result.current.problem).not.toBeNull());
@@ -80,7 +81,7 @@ describe("useSheetOps with the edit lease", () => {
     const { hook, lease, onConflict } = setup();
     act(() => void hook.result.current.submit([set(0, 0, "a")]));
     await waitFor(() => expect(calls).toHaveLength(1));
-    await act(async () => calls[0]!.reject(new ApiError(409, "Your editing session ended.", "edit_lost", { state: heldByLan })));
+    await act(async () => calls[0]!.reject(new ApiError(409, "Your editing session ended.", "edit_lost", { details: { state: heldByLan } })));
     expect(hook.result.current.problem?.kind).toBe("error");
     expect(onConflict).not.toHaveBeenCalled();
     expect(lease.getSnapshot()).toMatchObject({ status: "lost", canEdit: false });
@@ -92,6 +93,16 @@ describe("useSheetOps with the edit lease", () => {
     await waitFor(() => expect(calls).toHaveLength(1));
     await act(async () => calls[0]!.reject(new ApiError(409, "changed", "version_conflict")));
     expect(hook.result.current.problem?.kind).toBe("conflict");
+  });
+
+  it("a version_conflict with details.applied is a write that landed: no problem, the workbook is read again", async () => {
+    const { hook, onConflict, onReload } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(new ApiError(409, "changed", "version_conflict", { details: { current_version: 6, applied: true } })));
+    expect(hook.result.current.problem).toBeNull();
+    expect(onConflict).not.toHaveBeenCalled();
+    expect(onReload).toHaveBeenCalledTimes(1);
   });
 
   it("without a gate nothing about the lease is sent", async () => {

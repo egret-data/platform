@@ -311,7 +311,7 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
   }, []);
   const reloadAllRef = useRef(() => {});
   const editorStatusRef = useRef<SaveStatus>("saved");
-  const liveShown = useRef({ rev: 0, tabKind: "data" as "sheet" | "data" | "other" });
+  const liveShown = useRef({ rev: 0, layout_rev: 0, doc_rev: 0, tabKind: "data" as "sheet" | "data" | "other" });
   const onCellsLive = useCallback(async (): Promise<"done" | "busy"> => {
     const source = sheetSource.current;
     if (source === null) return "busy";
@@ -442,7 +442,7 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
   useEffect(() => {
     reloadAllRef.current = reloadAll;
     editorStatusRef.current = editor.status;
-    liveShown.current = { rev: editor.currentRev() ?? 0, tabKind: sheetTab ? "sheet" : vizTab ? "other" : "data" };
+    liveShown.current = { rev: editor.currentRev() ?? 0, ...editor.shownRevs(), tabKind: sheetTab ? "sheet" : vizTab ? "other" : "data" };
   });
   const getShown = useCallback(() => liveShown.current, []);
   // A 401 on the stream or a poll: the same path a 401 anywhere takes; `me` answers null and the route guard goes to the sign-in page.

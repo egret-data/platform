@@ -2,7 +2,7 @@ import { ApiError } from "@/api/client";
 import type { EditGrant, EditRequest, EditState } from "@/api/generated/model";
 import type { LeaseClient } from "./client";
 import type { LeaseGate } from "./gate";
-import { leaseCode, type LeaseCode } from "./pendingB2";
+import { leaseCode, stateOf, type LeaseCode } from "./leaseErrors";
 import { settleWrite, writeIdFor } from "./writeId";
 
 /** Sentences of spec §9.4 (the server sends the same). */
@@ -61,11 +61,6 @@ const DEFAULT_RENEW_MS = 15_000;
 const ROUTES_MISSING_RETRY_MS = 60_000;
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-
-function stateOf(body: unknown): EditState | null {
-  const state = (body as { state?: unknown } | null | undefined)?.state;
-  return typeof state === "object" && state !== null && "status" in state && "can" in state ? (state as EditState) : null;
-}
 
 const notBuilt = (error: unknown) => error instanceof ApiError && error.status === 501;
 const routesMissing = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 405);

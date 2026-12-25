@@ -6,7 +6,7 @@ import type { SheetCellSource } from "./SheetCellSource";
 import { sheetOpsErrorText } from "./sheetOpsErrors";
 import { OPEN_GATE, type LeaseGate } from "../../collab/gate";
 import { TEXT } from "../../collab/leaseController";
-import { leaseCode } from "../../collab/pendingB2";
+import { appliedOf, leaseCode } from "../../collab/leaseErrors";
 import type { ApplyOpsResponse, CellOp } from "./types";
 
 /** `POST …/cells` takes at most 500 ops. */
@@ -166,6 +166,12 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     // `edit_locked` and `edit_lost` are about control, not the version: the document is not stale, nothing to reload.
     const lease = leaseCode(error);
     if (lease !== null && error instanceof ApiError) optionsRef.current.gate?.refused(lease, error.body);
+    // `details.applied`: the answer to this write was lost and its retry found it already landed. Nothing is unsent; the screen reads the workbook again.
+    if (error instanceof ApiError && error.status === 409 && lease === null && appliedOf(error.body)) {
+      setPending(0);
+      optionsRef.current.onReload();
+      return;
+    }
     const conflict = error instanceof ApiError && error.status === 409 && lease === null;
     if (conflict) {
       // The write that beat ours moved the workbook on, and its document may be newer than ours: nothing sends its revision before a Reload has read both.

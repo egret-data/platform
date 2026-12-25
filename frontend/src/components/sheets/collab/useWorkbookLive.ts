@@ -3,7 +3,6 @@ import { apiFetch } from "@/api/client";
 import { planRefresh, type Shown } from "./liveRefresh";
 import { createLiveConnection, type LiveMode } from "./liveStream";
 import { createRefreshControl, type RefreshKind } from "./refreshControl";
-import { UNKNOWN_REV } from "./pendingB2";
 import type { EditState, LiveEvent } from "./types";
 
 /** What a screen callback answers: the read is done, or the reader is busy (own unsaved work) and it will be asked again soon. */
@@ -13,7 +12,7 @@ export interface UseWorkbookLiveOptions {
   /** Off until the workbook is on screen; the hook then asks nothing. */
   enabled?: boolean;
   /** What the screen shows now (the workbook revision of the last read, and the active tab's kind). */
-  getShown: () => Pick<Shown, "rev" | "tabKind">;
+  getShown: () => Pick<Shown, "rev" | "layout_rev" | "doc_rev" | "tabKind">;
   /** Re-read the visible cells of the open sheet tab. */
   onCells: () => Promise<RefreshResult>;
   /** Load the workbook again and open the active tab again. */
@@ -51,9 +50,10 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
 
   useEffect(() => {
     if (!enabled || ws === "" || id === "") return;
-    // Not known yet, so a first event that is ahead of the screen reopens instead of guessing (TODO(S5-B2): see pendingB2.ts).
-    const known = { rev: 0, layout_rev: UNKNOWN_REV, doc_rev: UNKNOWN_REV, refresh_point_at: null as string | null };
-    const asked = { rev: 0, layout_rev: UNKNOWN_REV, doc_rev: UNKNOWN_REV, refresh_point_at: null as string | null };
+    // The screen's own `layout_rev` and `doc_rev` (from the workbook it read or saved) are the baseline for the first event.
+    const first = optionsRef.current.getShown();
+    const known = { rev: 0, layout_rev: first.layout_rev, doc_rev: first.doc_rev, refresh_point_at: null as string | null };
+    const asked = { rev: 0, layout_rev: first.layout_rev, doc_rev: first.doc_rev, refresh_point_at: null as string | null };
     let minMs = 1000;
     let gone = false;
     const control = createRefreshControl({
@@ -90,7 +90,7 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
         return;
       }
       const shown = optionsRef.current.getShown();
-      const plan = planRefresh(event, { ...shown, rev: Math.max(shown.rev, known.rev), layout_rev: known.layout_rev, doc_rev: known.doc_rev, refresh_point_at: known.refresh_point_at });
+      const plan = planRefresh(event, { ...shown, rev: Math.max(shown.rev, known.rev), layout_rev: Math.max(shown.layout_rev, known.layout_rev), doc_rev: Math.max(shown.doc_rev, known.doc_rev), refresh_point_at: known.refresh_point_at });
       const numbers = event.event === "hello" || event.event === "state" || event.event === "rev" ? event.data : null;
       if (numbers !== null) {
         asked.rev = Math.max(asked.rev, numbers.rev);

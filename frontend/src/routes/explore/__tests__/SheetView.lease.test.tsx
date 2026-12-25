@@ -82,7 +82,7 @@ function install(mode: Mode): Lease {
     if (path.startsWith(`${WB_URL}/edit`)) {
       if (mode === "501") return json(501, { error: "not implemented", code: "not_implemented" });
       if (path === `${WB_URL}/edit/start`) {
-        if (mode === "locked") return json(409, { error: "Lan is editing this workbook.", code: "edit_locked", state: held });
+        if (mode === "locked") return json(409, { error: "Lan is editing this workbook.", code: "edit_locked", details: { state: held } });
         return json(200, { lease_id: "lease-1", renew_every_ms: 15_000, state: editState({ status: "held", holder: { user: ME, you: true, this_client: true }, rev: server.rev + (mode === "ahead" ? 3 : 0) }) });
       }
       if (path === `${WB_URL}/edit`) return json(200, mode === "locked" ? held : editState({ rev: server.rev }));
