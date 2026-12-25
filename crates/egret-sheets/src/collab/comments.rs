@@ -248,7 +248,7 @@ fn comment_dto(row: CommentRow, names: &HashMap<Uuid, String>, v: &Viewer) -> Co
         edited_at: row.edited_at,
         deleted,
         can: CommentCan {
-            edit: !deleted && row.author == v.user,
+            edit: !deleted && row.author == v.user && v.comment,
             delete: !deleted && (row.author == v.user || v.creator || v.manage),
         },
     }
@@ -517,8 +517,8 @@ pub(crate) async fn create(
     let mut tx = st.db.pool.begin().await.map_err(db)?;
     // The share lock keeps a move of rows (which holds the row exclusively) from running between
     // the `layout_rev` check and the insert (§7.1).
-    let row: Option<(i64, i64, sqlx::types::Json<Value>)> = sqlx::query_as(
-        "SELECT w.layout_rev, w.version, v.doc \
+    let row: Option<(i64, i64, i64, sqlx::types::Json<Value>)> = sqlx::query_as(
+        "SELECT w.layout_rev, w.rev, w.version, v.doc \
            FROM sheets.workbooks w \
            JOIN sheets.workbook_versions v ON v.workbook_id = w.id AND v.version = w.version \
           WHERE w.id = $1 AND w.workspace_id = $2 AND w.deleted_at IS NULL \
@@ -529,9 +529,14 @@ pub(crate) async fn create(
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
-    let Some((layout_rev, version, doc)) = row else {
+    let Some((layout_rev, rev, version, doc)) = row else {
         return Err(Error::NotFound("sheet".into()).into());
     };
+    // An honest client read `rev` from the workbook, so it is never ahead of it; one that is
+    // would skip the moved-place check for every later move.
+    if req.rev > rev {
+        return Err(invalid("rev", "this revision is newer than the workbook's"));
+    }
     if req.rev < layout_rev {
         return Err(domain(SheetsHttpError::PlaceMoved { layout_rev }));
     }
@@ -693,6 +698,10 @@ pub(crate) async fn edit(
 ) -> SheetsResult<Comment> {
     let wb = target(st, ctx, id).await?;
     let v = viewer(st, ctx, &wb).await?;
+    // Like create and reply: an admin who stops comments stops editing too (spec S5-9).
+    if !v.comment {
+        return Err(domain(SheetsHttpError::CommentForbidden));
+    }
     let mut tx = st.db.pool.begin().await.map_err(db)?;
     let author = lock_comment(&mut tx, wb.id, thread, comment).await?;
     if author != v.user {

@@ -683,7 +683,7 @@ async fn a_place_that_moved_or_does_not_exist_is_refused() {
     let tok = &f.owner_tok;
 
     // rev < layout_rev: 409 with the current layout_rev.
-    sqlx::query("UPDATE sheets.workbooks SET layout_rev = rev + 5 WHERE id = $1")
+    sqlx::query("UPDATE sheets.workbooks SET rev = rev + 5, layout_rev = rev + 5 WHERE id = $1")
         .bind(wb2)
         .execute(&f.db.pool)
         .await
@@ -715,7 +715,7 @@ async fn a_place_that_moved_or_does_not_exist_is_refused() {
     );
     let (s, v) = send(layout, cell(0, 0)).await;
     assert_eq!(s, StatusCode::CREATED, "rev = layout_rev is current: {v}");
-    assert!(layout > rev);
+    assert_eq!(layout, rev, "the layout moved at the current revision");
 
     // Outside the sheet, a data tab as a cell, an unknown tab.
     for (what, anchor) in [
@@ -769,10 +769,10 @@ async fn a_place_that_moved_or_does_not_exist_is_refused() {
     let (s, _) = resolve(&f, wb2, first, tok, true).await;
     assert_eq!(s, StatusCode::OK);
     let after = (revs(&f, wb2).await, versions(&f, wb2).await);
-    // Only the layout_rev bump of this test differs.
+    // Only the rev and layout_rev bump this test made itself differs.
     assert_eq!(
         (after.0 .0, after.0 .1, after.1),
-        (before.0 .0, before.0 .1, before.1)
+        (rev, before.0 .1, before.1)
     );
 }
 
@@ -1410,4 +1410,108 @@ async fn no_comment_text_or_address_reaches_the_audit_trail_or_the_log() {
     let log = String::from_utf8_lossy(&sink.0.lock().unwrap()).to_string();
     assert!(!log.contains(CANARY), "comment text reached the log");
     assert!(!log.contains("H42"), "a cell address reached the log");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Editing needs the comment right; a rev from the future is refused
+// ---------------------------------------------------------------------------------------------
+
+async fn drop_perm(f: &mut Fixture, uid: Uuid, perm: &str) {
+    sqlx::query(
+        "DELETE FROM role_permissions WHERE permission = $2 AND role_id IN \
+           (SELECT role_id FROM access_grants WHERE principal_id = $1)",
+    )
+    .bind(uid)
+    .bind(perm)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    f.state.pdp = Arc::new(
+        CedarPdp::build(f.db.clone(), &egret_events::EventBus::new())
+            .await
+            .unwrap(),
+    );
+    f.app = sheets_app(f.state.clone());
+}
+
+#[tokio::test]
+async fn an_author_who_lost_the_comment_right_cannot_edit_but_can_delete() {
+    let mut f = fixture().await;
+    let wb = sheet_workbook(&f).await;
+    let (uid, tok) = custom_member(&mut f, &["sheet:read", "sheet:comment"]).await;
+    let t = thread(&f, wb, &tok, "mine").await;
+    let (th, c) = (id_of(&t), id_of(&t["comments"][0]));
+    assert_eq!(t["comments"][0]["can"]["edit"], true);
+
+    drop_perm(&mut f, uid, "sheet:comment").await;
+    let (s, v) = get_thread(&f, wb, th, &tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["comments"][0]["can"]["edit"], false,
+        "the flag follows the rule: {v}"
+    );
+    let (s, v) = edit(&f, wb, th, c, &tok, "new text").await;
+    assert_eq!(
+        (s, code(&v)),
+        (StatusCode::FORBIDDEN, "comment_forbidden"),
+        "{v}"
+    );
+    let body: String = sqlx::query_scalar("SELECT body FROM sheets.comments WHERE id = $1")
+        .bind(c)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(body, "mine", "nothing was written");
+    let (s, v) = delete(&f, wb, th, c, &tok).await;
+    assert_eq!(
+        s,
+        StatusCode::NO_CONTENT,
+        "delete stays with the author: {v}"
+    );
+}
+
+#[tokio::test]
+async fn an_author_with_write_only_can_edit() {
+    let mut f = fixture().await;
+    let wb = sheet_workbook(&f).await;
+    let (_, tok) = custom_member(&mut f, &["sheet:read", "sheet:write"]).await;
+    let t = thread(&f, wb, &tok, "mine").await;
+    assert_eq!(t["comments"][0]["can"]["edit"], true, "{t}");
+    let (s, v) = edit(&f, wb, id_of(&t), id_of(&t["comments"][0]), &tok, "changed").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["body"], "changed");
+}
+
+#[tokio::test]
+async fn a_rev_from_the_future_is_refused_and_the_current_one_is_taken() {
+    let f = fixture().await;
+    let wb = sheet_workbook(&f).await;
+    let rev = revs(&f, wb).await.0;
+    async fn call(f: &Fixture, wb: Uuid, rev: i64) -> (StatusCode, Value) {
+        f.call(
+            "POST",
+            &format!("/{wb}/comments"),
+            &f.owner_tok,
+            Some(json!({ "rev": rev, "anchor": cell(0, 0), "body": "x", "mentions": [] })),
+        )
+        .await
+    }
+    let (s, v) = call(&f, wb, rev).await;
+    assert_eq!(s, StatusCode::CREATED, "the current rev: {v}");
+    let (s, v) = call(&f, wb, rev + 1).await;
+    assert_eq!(
+        (s, code(&v)),
+        (StatusCode::BAD_REQUEST, "invalid_input"),
+        "{v}"
+    );
+    assert!(v.to_string().contains("rev"), "names the field: {v}");
+    assert_eq!(
+        rows(
+            &f,
+            "SELECT count(*) FROM sheets.comment_threads WHERE workbook_id = $1",
+            wb
+        )
+        .await,
+        1
+    );
 }
