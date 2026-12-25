@@ -61,6 +61,8 @@ const DEFAULT_RENEW_MS = 15_000;
 const ROUTES_MISSING_RETRY_MS = 60_000;
 
 const RECHECK_MS = 5_000;
+/** While someone else holds control the server sends no event when their lease runs out: the state is read again this often. */
+const WATCH_MS = 3_000;
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 const notBuilt = (error: unknown) => error instanceof ApiError && error.status === 501;
@@ -92,6 +94,7 @@ export class LeaseController implements LeaseGate {
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   private lastInput = Date.now();
   private disposed = false;
+  private watchTimer: ReturnType<typeof setTimeout> | null = null;
   private checkedAt = -RECHECK_MS;
   /** Counts `pagehide`s and unmounts: a lease granted after one of them is given back at once. */
   private leaves = 0;
@@ -206,6 +209,27 @@ export class LeaseController implements LeaseGate {
     if (state.handover === null || state.handover === undefined) this.handOverStalled = false;
     if (this.askId !== null && !state.requests.some(r => r.id === this.askId)) this.askId = null;
     this.emit();
+    this.watchOther();
+  }
+
+  /** Another person holds control: read the state again soon, for a lease that ran out sends nothing. */
+  private watchOther() {
+    if (this.disposed || this.off() || this.leaseId !== null || this.viewStatus() !== "other") {
+      if (this.watchTimer !== null) clearTimeout(this.watchTimer);
+      this.watchTimer = null;
+      return;
+    }
+    if (this.watchTimer !== null) return;
+    this.watchTimer = setTimeout(() => {
+      this.watchTimer = null;
+      this.checkedAt = Date.now();
+      this.deps.client.get().then(
+        state => {
+          if (!this.disposed) this.setView(state);
+        },
+        () => this.watchOther(),
+      );
+    }, WATCH_MS);
   }
 
   // --- the gate the writers use -----------------------------------------------------------------------------------------
@@ -502,6 +526,8 @@ export class LeaseController implements LeaseGate {
     this.leave();
     this.disposed = true;
     this.stopTimers();
+    if (this.watchTimer !== null) clearTimeout(this.watchTimer);
+    this.watchTimer = null;
   }
 
   // --- the person's buttons ---------------------------------------------------------------------------------------------

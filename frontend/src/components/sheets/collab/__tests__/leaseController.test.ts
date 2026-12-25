@@ -649,3 +649,30 @@ describe("LeaseController: leaving while start is in flight", () => {
     expect(client.renew).not.toHaveBeenCalled();
   });
 });
+
+describe("LeaseController: someone else holds control and the lease runs out", () => {
+  it("reads the state again every few seconds while another person holds it, so a holder who vanished frees the tab without a keystroke", async () => {
+    const { lease, client } = make();
+    lease.setLive(heldByLan());
+    expect(lease.getSnapshot().status).toBe("other");
+    // The server sends no event when a lease expires: the answer to the next read is "free".
+    (client.get as ReturnType<typeof vi.fn>).mockResolvedValue(editState({ status: "free", holder: null }));
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(client.get).toHaveBeenCalledTimes(1);
+    expect(lease.getSnapshot()).toMatchObject({ status: "free", blocked: false, canEdit: true });
+    // Free: no more reads.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(client.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps reading while the holder is still there, and stops when the controller is disposed", async () => {
+    const { lease, client } = make();
+    (client.get as ReturnType<typeof vi.fn>).mockResolvedValue(heldByLan());
+    lease.setLive(heldByLan());
+    await vi.advanceTimersByTimeAsync(9_500);
+    expect(client.get).toHaveBeenCalledTimes(3);
+    lease.dispose();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(client.get).toHaveBeenCalledTimes(3);
+  });
+});
