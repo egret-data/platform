@@ -290,6 +290,7 @@ pub static REFUSED: &[(&str, RefusedReason)] = &[
     ("IMSUM", RefusedReason::Differs),  // IMSUM("1+i"): #ERROR!, "1+i"
     ("CONVERT", RefusedReason::Differs), // CONVERT(68,"F","C"): 19.65, 20
     ("DGET", RefusedReason::Differs), // DGET on a blank matched field: 0, #VALUE! in LibreOffice (Excel unverified)
+    ("IMTAN", RefusedReason::Differs), // IMTAN(blank): "0", #VALUE! in LibreOffice; no source for Excel's blank
     ("WEBSERVICE", RefusedReason::Network),
     ("FILTERXML", RefusedReason::Network),
     ("RTD", RefusedReason::Network),

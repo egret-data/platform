@@ -302,15 +302,6 @@ g6_imsinh_06	IMSINH	S	=IMSINH([@Qty])	=IMSINH(C2)	{}	{"lo":"Err:502","t":"e","v"
 g6_imsinh_07	IMSINH	S	=IMSINH([@Note])	=IMSINH(B2)	{"Note":"1+j"}	{"t":"s","v":"0.634963914784736+1.29845758141598j"}
 g6_imsinh_08	IMSINH	S	=IMSINH(1/0)	=IMSINH(1/0)	{}	{"t":"e","v":"#DIV/0!"}
 g6_imsinh_09	IMSINH	S	=IMSINH(TRUE)	=IMSINH(TRUE)	{}	{"t":"s","v":"1.1752011936438"}
-g6_imtan_01	IMTAN	S	=IMTAN("4+3i")	=IMTAN("4+3i")	{}	{"t":"s","v":"0.00490825806749606+1.00070953606723i"}
-g6_imtan_02	IMTAN	S	=IMTAN("1+j")	=IMTAN("1+j")	{}	{"t":"s","v":"0.271752585319512+1.08392332733869j"}
-g6_imtan_03	IMTAN	S	=IMTAN(0)	=IMTAN(0)	{}	{"t":"s","v":"0"}
-g6_imtan_04	IMTAN	S	=IMTAN("x")	=IMTAN("x")	{}	{"lo":"Err:502","t":"e","v":"#VALUE!"}
-g6_imtan_05	IMTAN	S	=IMTAN("i")	=IMTAN("i")	{}	{"t":"s","v":"0.761594155955765i"}
-g6_imtan_06	IMTAN	S	=IMTAN([@Qty])	=IMTAN(C2)	{}	{"lo":"Err:502","t":"e","v":"#VALUE!"}
-g6_imtan_07	IMTAN	S	=IMTAN([@Note])	=IMTAN(B2)	{"Note":"1+j"}	{"t":"s","v":"0.271752585319512+1.08392332733869j"}
-g6_imtan_08	IMTAN	S	=IMTAN(1/0)	=IMTAN(1/0)	{}	{"t":"e","v":"#DIV/0!"}
-g6_imtan_09	IMTAN	S	=IMTAN(TRUE)	=IMTAN(TRUE)	{}	{"t":"s","v":"1.5574077246549"}
 g6_imdiv_01	IMDIV	S	=IMDIV("-238+240i","10+24i")	=IMDIV("-238+240i","10+24i")	{}	{"t":"s","v":"5+12i"}
 g6_imdiv_02	IMDIV	S	=IMDIV("1+j","1-j")	=IMDIV("1+j","1-j")	{}	{"t":"s","v":"j"}
 g6_imdiv_03	IMDIV	S	=IMDIV("1","0")	=IMDIV("1","0")	{}	{"lo":"Err:502","t":"e","v":"#VALUE!"}

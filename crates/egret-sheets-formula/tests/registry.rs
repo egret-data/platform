@@ -349,7 +349,7 @@ fn the_common_functions_are_published_in_cells_only_and_the_rest_refused_or_pend
     }
 }
 
-/// G6 T3d: the engineering and database functions whose golden cases pass; the other 21 of the 59 are refused.
+/// G6 T3d: the engineering and database functions whose golden cases pass; the other 22 of the 59 are refused.
 const ENGINEERING: &[&str] = &[
     "BESSELJ",
     "BESSELY",
@@ -375,7 +375,6 @@ const ENGINEERING: &[&str] = &[
     "IMSECH",
     "IMSIN",
     "IMSINH",
-    "IMTAN",
     "IMDIV",
     "IMSUB",
     "DAVERAGE",
@@ -414,6 +413,7 @@ const ENGINEERING_REFUSED: &[&str] = &[
     "IMSUM",
     "CONVERT",
     "DGET",
+    "IMTAN",
 ];
 
 #[test]
@@ -480,7 +480,7 @@ fn counts_per_group_are_the_plans() {
         .iter()
         .filter(|n| registry::is_published(n, Path::Sheet))
         .count();
-    assert_eq!(published, 213);
+    assert_eq!(published, 212);
     assert_eq!(registry::pending().count(), 183);
     let reasons = |r: RefusedReason| registry::refused().filter(|(_, w)| *w == r).count();
     assert_eq!(reasons(RefusedReason::Spill), 28);
@@ -488,9 +488,9 @@ fn counts_per_group_are_the_plans() {
     assert_eq!(reasons(RefusedReason::Volatile), 3);
     assert_eq!(reasons(RefusedReason::Reference), 8);
     assert_eq!(reasons(RefusedReason::NotImplemented), 4);
-    assert_eq!(reasons(RefusedReason::Differs), 49);
+    assert_eq!(reasons(RefusedReason::Differs), 50);
     assert_eq!(reasons(RefusedReason::Network), 6);
-    assert_eq!(registry::refused().count(), 107);
+    assert_eq!(registry::refused().count(), 108);
 }
 
 #[test]

@@ -1,5 +1,5 @@
-# G6 T3d golden cases: engineering and database (38 published functions). Sheet path only; see tests/golden/README.md.
-# The 21 functions refused as Differs have no rows here; see registry/mod.rs REFUSED.
+# G6 T3d golden cases: engineering and database (37 published functions). Sheet path only; see tests/golden/README.md.
+# The 22 functions refused as Differs have no rows here; see registry/mod.rs REFUSED.
 # D* cases fill K1:Y13 with Microsoft's database example (K5:O11), its criteria (K1:P3) and a mixed block (R5:S10).
 g6_besselj_01	BESSELJ	S	=BESSELJ(1.9,2)	{}
 g6_besselj_02	BESSELJ	S	=BESSELJ(0,0)	{}
@@ -302,15 +302,6 @@ g6_imsinh_06	IMSINH	S	=IMSINH([@Qty])	{}
 g6_imsinh_07	IMSINH	S	=IMSINH([@Note])	{"Note":"1+j"}
 g6_imsinh_08	IMSINH	S	=IMSINH(1/0)	{}
 g6_imsinh_09	IMSINH	S	=IMSINH(TRUE)	{}
-g6_imtan_01	IMTAN	S	=IMTAN("4+3i")	{}
-g6_imtan_02	IMTAN	S	=IMTAN("1+j")	{}
-g6_imtan_03	IMTAN	S	=IMTAN(0)	{}
-g6_imtan_04	IMTAN	S	=IMTAN("x")	{}
-g6_imtan_05	IMTAN	S	=IMTAN("i")	{}
-g6_imtan_06	IMTAN	S	=IMTAN([@Qty])	{}
-g6_imtan_07	IMTAN	S	=IMTAN([@Note])	{"Note":"1+j"}
-g6_imtan_08	IMTAN	S	=IMTAN(1/0)	{}
-g6_imtan_09	IMTAN	S	=IMTAN(TRUE)	{}
 g6_imdiv_01	IMDIV	S	=IMDIV("-238+240i","10+24i")	{}
 g6_imdiv_02	IMDIV	S	=IMDIV("1+j","1-j")	{}
 g6_imdiv_03	IMDIV	S	=IMDIV("1","0")	{}
