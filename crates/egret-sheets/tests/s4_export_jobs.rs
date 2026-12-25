@@ -623,12 +623,19 @@ async fn cancel_mid_stream_drops_the_stream_and_leaves_no_file() {
         1,
         "stream dropped"
     );
-    settle().await;
-    assert!(f.store.keys().is_empty());
-    let left: Vec<_> = std::fs::read_dir(&f.st.sheets.exports.temp_dir)
-        .unwrap()
-        .collect();
+    // The cancel route answers before the job has removed its partial file, so wait for that.
+    let mut left = Vec::new();
+    for _ in 0..200 {
+        left = std::fs::read_dir(&f.st.sheets.exports.temp_dir)
+            .unwrap()
+            .collect();
+        if left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(left.is_empty(), "partial file deleted: {left:?}");
+    assert!(f.store.keys().is_empty());
     assert!(f.exports_audited().await.is_empty());
     assert_eq!(f.file(wb, id, &f.a_tok).await.status, StatusCode::GONE);
 }
