@@ -454,7 +454,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     (event: GridKeyLike & { cancel: () => void; preventDefault: () => void }) => {
       if (editing !== null) return;
       const id = match(browserKey(event), "grid", isMacPlatform());
-      if (clip.onKey(event) || fill.onKey(id)) {
+      if (clip.onKey(event, id) || fill.onKey(id)) {
         event.cancel();
         return;
       }

@@ -173,12 +173,14 @@ export function useSheetClipboard(options: UseSheetClipboardOptions) {
     };
   }, [dispatch]);
 
-  /** Keys the clipboard owns; true when the key was used. Ctrl+V itself is left to the browser's paste event. */
+  /**
+   * Keys the clipboard owns, given the keymap action a key press matched; true when the key was used. The paste keys
+   * (edit.paste, edit.paste-values) only note which one it was: the browser's paste event does the work.
+   */
   const onKey = useCallback(
-    (event: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }) => {
-      const mod = event.ctrlKey || event.metaKey;
-      if (mod && event.key.toLowerCase() === "v") {
-        valuesOnly.current = event.shiftKey;
+    (event: { key: string }, id: string | null) => {
+      if (id === "edit.paste" || id === "edit.paste-values") {
+        valuesOnly.current = id === "edit.paste-values";
         return false;
       }
       if (event.key === "Escape" && marqueeRef.current !== null) {

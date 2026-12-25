@@ -20,7 +20,7 @@ const EXPECTED: Record<string, string> = {
   "edit.cut#0": `clipboard "\\t\\r\\n\\t"`,
   "edit.fill-down#0": `ops [{"op":"fill","src":{"r0":0,"c0":0,"r1":0,"c1":1},"dst":{"r0":0,"c0":0,"r1":1,"c1":1},"series":false}]`,
   "edit.fill-right#0": `ops [{"op":"fill","src":{"r0":0,"c0":0,"r1":1,"c1":0},"dst":{"r0":0,"c0":0,"r1":1,"c1":1},"series":false}]`,
-  "edit.paste#0": `ops [{"op":"set_range","r":0,"c":0,"inputs":[["7","7"],["7","7"]]}]`,
+  "edit.paste#0": `ops [{"op":"set_range","r":0,"c":0,"inputs":[["7","7"],["7","7"]]},{"op":"format","range":{"r0":0,"c0":0,"r1":0,"c1":1},"style":{"num_fmt":"0.0"}},{"op":"format","range":{"r0":1,"c0":0,"r1":1,"c1":1},"style":{"num_fmt":"0.0"}}]`,
   "edit.paste-values#0": `ops [{"op":"set_range","r":0,"c":0,"inputs":[["7","7"],["7","7"]]}]`,
   "edit.redo#0": `ops [{"op":"clear","range":{"r0":0,"c0":0,"r1":0,"c1":0},"what":"contents"}]`,
   "edit.undo#0": `ops [{"op":"clear","range":{"r0":0,"c0":0,"r1":0,"c1":0},"what":"contents"}]`,

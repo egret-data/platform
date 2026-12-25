@@ -60,8 +60,8 @@ export function eventFor(chord: Chord, mac: boolean) {
   return { key, code, ctrlKey, metaKey, altKey, shiftKey };
 }
 
-function fakeClipboard(text = "") {
-  const data = new Map<string, string>([["text/plain", text]]);
+function fakeClipboard(text = "", html?: string) {
+  const data = new Map<string, string>(html === undefined ? [["text/plain", text]] : [["text/plain", text], ["text/html", html]]);
   return { getData: (t: string) => data.get(t) ?? "", setData: (t: string, v: string) => void data.set(t, v), types: [...data.keys()], data };
 }
 
@@ -143,7 +143,8 @@ export async function pressAndRecord(chord: Chord, mac: boolean, id: string, opt
   if (event.defaultPrevented) notes.push("prevented");
   if (/^edit\.(copy|cut|paste|paste-values)$/.test(id)) {
     const kind = id === "edit.copy" ? "copy" : id === "edit.cut" ? "cut" : "paste";
-    const clip = fakeClipboard("7");
+    // A "7" with a number format from Excel: a plain paste also sends the format, a values-only paste does not.
+    const clip = kind === "paste" ? fakeClipboard("7", `<table><tr><td x:num="7" style="mso-number-format:'0\\.0'">7.0</td></tr></table>`) : fakeClipboard("7");
     const clipEvent = createEvent[kind](document.activeElement ?? grid, { clipboardData: clip });
     fireEvent(document.activeElement ?? grid, clipEvent);
     if (kind !== "paste") notes.push(`clipboard ${JSON.stringify(clip.data.get("text/plain"))}`);
