@@ -485,7 +485,8 @@ async fn a_sheet_tab_exports_its_evaluated_values_for_the_used_range() {
         .await;
     f.wait(wb, id, &f.a_tok).await;
     let sheet = xlsx_rows(&f.file(wb, id, &f.a_tok).await.bytes);
-    assert_eq!(sheet, [vec!["A", "B", "C"], vec!["3", "x", ""]]);
+    // G7b: the cells of row 2 at their own addresses, without a row of column letters.
+    assert_eq!(sheet, [vec!["3", "x"]]);
     let audited = f.exports_audited().await;
     assert_eq!(audited[0]["kind"], "sheet");
     assert_eq!(audited[0]["rows"], 3);
@@ -493,8 +494,8 @@ async fn a_sheet_tab_exports_its_evaluated_values_for_the_used_range() {
 
 /// G7a × S4: cell formats (number format, font, fill, borders, a merge) never change what a
 /// sheet tab exports. The file holds the evaluated values, not the formatted text, and a cell
-/// that only carries a format does not widen the used range. Keeping the formats in the XLSX
-/// is G7b.
+/// that only carries a format does not widen a CSV. What an XLSX keeps of the formats is in
+/// `g7b_export_formats.rs`.
 #[tokio::test]
 async fn a_formatted_sheet_tab_exports_its_values_unchanged() {
     let f = fixture().await;
@@ -535,9 +536,18 @@ async fn a_formatted_sheet_tab_exports_its_values_unchanged() {
     let done = f.wait(wb, id, &f.a_tok).await;
     assert_eq!(done["state"], "done", "{done}");
     let sheet = xlsx_rows(&f.file(wb, id, &f.a_tok).await.bytes);
+    // G7b: every cell at its own address; the format-only cells D5:F7 are in the file too.
     assert_eq!(
-        sheet,
-        [vec!["A", "B"], vec!["1234.5", "x"], vec!["2469", ""]]
+        sheet[..2],
+        [["1234.5", "x"], ["2469", ""]].map(|r| {
+            let mut r: Vec<String> = r.iter().map(|s| s.to_string()).collect();
+            r.resize(sheet[0].len(), String::new());
+            r
+        })
+    );
+    assert!(
+        sheet[2..].iter().flatten().all(String::is_empty),
+        "{sheet:?}"
     );
 }
 

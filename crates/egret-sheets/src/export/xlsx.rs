@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rust_xlsxwriter::{ColNum, Format, RowNum, Workbook, XlsxError};
+use rust_xlsxwriter::{ColNum, Format, RowNum, Workbook, Worksheet, XlsxError};
 use serde_json::Value;
 
 use super::format::{classify, column_num_format, CellValue};
@@ -21,17 +21,9 @@ const DATE_YEARS: std::ops::RangeInclusive<i32> = 1900..=9999;
 
 /// An XLSX writer into `path`, its one sheet named after `sheet_name` (made safe for Excel).
 pub fn xlsx_writer(path: &Path, sheet_name: &str) -> Result<Box<dyn TableWriter>> {
-    let dir = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    let mut wb = Workbook::new();
-    wb.set_tempdir(&dir).map_err(xlsx_err)?;
+    let mut wb = workbook_beside(path)?;
     let ws = wb.add_worksheet_with_constant_memory().map_err(xlsx_err)?;
-    if ws.set_name(safe_sheet_name(sheet_name)).is_err() {
-        // A reserved name (`History`): keep the default `Sheet1`.
-        ws.set_name("Sheet1").map_err(xlsx_err)?;
-    }
+    set_sheet_name(ws, sheet_name)?;
     Ok(Box::new(XlsxWriter {
         wb: Some(wb),
         path: path.to_path_buf(),
@@ -41,7 +33,26 @@ pub fn xlsx_writer(path: &Path, sheet_name: &str) -> Result<Box<dyn TableWriter>
     }))
 }
 
-fn xlsx_err(e: XlsxError) -> WriteError {
+/// A workbook whose temp files go to the directory of `path`.
+pub(super) fn workbook_beside(path: &Path) -> Result<Workbook> {
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let mut wb = Workbook::new();
+    wb.set_tempdir(&dir).map_err(xlsx_err)?;
+    Ok(wb)
+}
+
+pub(super) fn set_sheet_name(ws: &mut Worksheet, name: &str) -> Result<()> {
+    if ws.set_name(safe_sheet_name(name)).is_err() {
+        // A reserved name (`History`): keep the default `Sheet1`.
+        ws.set_name("Sheet1").map_err(xlsx_err)?;
+    }
+    Ok(())
+}
+
+pub(super) fn xlsx_err(e: XlsxError) -> WriteError {
     WriteError::Xlsx(e.to_string())
 }
 
@@ -72,7 +83,7 @@ pub(crate) fn safe_sheet_name(name: &str) -> String {
 }
 
 /// `s` cut to at most [`XLSX_MAX_TEXT_UNITS`] UTF-16 units, between characters; `true` when cut.
-fn fit_text(s: &str) -> (&str, bool) {
+pub(super) fn fit_text(s: &str) -> (&str, bool) {
     // Each char is at most 2 UTF-16 units, so a short string needs no count.
     if s.len() <= XLSX_MAX_TEXT_UNITS {
         return (s, false);

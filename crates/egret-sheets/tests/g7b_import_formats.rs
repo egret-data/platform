@@ -465,6 +465,13 @@ fn header_cells_hold_what_the_file_holds_unless_renamed() {
     let (g, _, _) = import(&report());
     assert_eq!(input(&g, 0, 0), "Report");
     assert_eq!(input(&g, 0, 1), "", "not the column letter");
+    let file = book(&format!(
+        "<sheetData>{}{}</sheetData>",
+        row(1, &[t("A1", 1, "Day"), e("B1", 2)]),
+        row(2, &[n("A2", 3, 45350.0), n("B2", 2, 1.0)])
+    ));
+    let (g, _, _) = import(&file);
+    assert_eq!(style(&g, 0, 1).num_fmt.as_deref(), Some("#,##0.00"));
     let (g, _, _) = import_with(&report(), |c| c.columns[1].name = "Total".into());
     assert_eq!(input(&g, 0, 1), "Total");
 }

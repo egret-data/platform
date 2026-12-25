@@ -1753,7 +1753,8 @@ impl<'s> SheetReader<'s> {
         let (lo, hi) = (min - 1, max.min(self.max_cols) - 1);
         let style = num::<u32>(e, "style").filter(|s| *s != 0);
         let width = num::<f64>(e, "width")
-            .filter(|w| w.is_finite() && *w >= 0.0 && flag(e, "customWidth", false))
+            .filter(|w| w.is_finite() && *w >= 0.0)
+            .filter(|_| flag(e, "customWidth", false) || flag(e, "bestFit", false))
             .map(|w| (w * 7.0).round().clamp(1.0, 2000.0) as u32);
         let hidden = flag(e, "hidden", false);
         if style.is_some() && self.col_styles.is_empty() {

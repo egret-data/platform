@@ -388,7 +388,8 @@ pub(super) fn apply(
         let cell = grid.cells.entry((r, j)).or_default();
         if let Some(code) = &style.num_fmt {
             let held = held.get(c as usize).copied().unwrap_or_default();
-            let own = held.mixed && !(commit.header && r == 0);
+            // The header row is no part of the column the user gave a type.
+            let own = held.mixed || (commit.header && r == 0);
             if !own && !keeps_num_fmt(raw, ty, held, code) {
                 // The conversion's own format (an ISO date, `0%`), but not the file's percent
                 // it passes on for a number.

@@ -1,0 +1,365 @@
+//! G7b B7: a sheet tab as an XLSX file that looks like the tab. Every cell stays at its own
+//! address (a selection too: its first cell is not moved to A1), and no row of column letters is
+//! added.
+//!
+//! The writer runs in `rust_xlsxwriter`'s constant-memory mode, where a row already passed cannot
+//! change: a merge is written when its first row is reached, then each of its cells over it. The
+//! library keeps every merged cell in memory, which is why their total is limited.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Worksheet, XlsxError};
+use serde_json::Value;
+
+use super::format::{classify, CellValue};
+use super::xlsx::{fit_text, set_sheet_name, workbook_beside, xlsx_err};
+use super::{Counts, ExportWarning, Result, Written};
+use crate::dto::{BorderSide, BorderStyle, Cell, CellRange, ColumnType, HAlign, VAlign, Wrap};
+use crate::import::detect::number_text;
+use crate::import::xlsx_formats::MAX_MERGED_CELLS;
+use crate::sheet::content::{Grid, StyleAttrs, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT};
+
+/// What a cell without a font or a size shows (the grid font). The file's default is the same,
+/// so only a font the user chose is one in the file.
+const DEFAULT_FONT: &str = "Inter";
+const DEFAULT_SIZE: u8 = 10;
+/// The library's default column width, in pixels. With it, widths use the 7 px digit the import
+/// reads them with.
+const LIBRARY_COL_PX: u32 = 64;
+/// Excel's tallest row (409.5 pt) in pixels; the library holds its widest column (255
+/// characters, 1,790 px) itself.
+const MAX_ROW_PX: u32 = 546;
+/// Cells between looks at the stop flag.
+const CHECK_EVERY: usize = 1024;
+
+/// A sheet tab, or a part of it, ready to write. Rows and columns are the sheet's own.
+#[derive(Debug, Clone, Default)]
+pub struct StyledSheet {
+    /// `(row, column, value, index in styles)`, by row then column.
+    pub cells: Vec<(u32, u32, Cell, usize)>,
+    pub styles: Vec<StyleAttrs>,
+    /// Sorted by first row, no overlaps.
+    pub merges: Vec<CellRange>,
+    /// Pixels, 0 = hidden.
+    pub col_widths: BTreeMap<u32, u32>,
+    pub row_heights: BTreeMap<u32, u32>,
+    /// (rows, columns).
+    pub frozen: (u32, u32),
+    /// Rows the file covers, blank ones included.
+    pub rows: u64,
+    pub columns: u32,
+    /// The row cap cut the sheet.
+    pub truncated: bool,
+    /// Merges past the limit, or cut by the edge of the selection or by the row cap.
+    pub merges_left_out: u64,
+}
+
+impl StyledSheet {
+    /// `grid` with the viewer's `value`s: the whole tab (as far as anything is written), or
+    /// `selection`; at most `max_rows` rows.
+    pub fn new<'v>(
+        grid: &Grid,
+        value: impl Fn(u32, u32) -> Option<&'v Cell>,
+        selection: Option<CellRange>,
+        max_rows: u64,
+    ) -> Self {
+        let range = match selection {
+            Some(r) => r,
+            None => {
+                let shown = grid.cells.iter().filter(|(&(r, c), cell)| {
+                    !cell.style.is_default() || !matches!(value(r, c), None | Some(Cell::Null))
+                });
+                let corners = shown
+                    .map(|(&k, _)| k)
+                    .chain(grid.merges.iter().map(|m| (m.r1, m.c1)));
+                let Some((r1, c1)) = corners.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))) else {
+                    return Self::default();
+                };
+                CellRange {
+                    r0: 0,
+                    c0: 0,
+                    r1,
+                    c1,
+                }
+            }
+        };
+        let height = u64::from(range.r1 - range.r0) + 1;
+        let rows = height.min(max_rows);
+        // The last row written; `max_rows` is at least 1.
+        let last = range.r0 + (rows.max(1) - 1) as u32;
+        let mut out = Self {
+            rows,
+            columns: range.c1 - range.c0 + 1,
+            truncated: height > rows,
+            ..Self::default()
+        };
+
+        let mut index: HashMap<&StyleAttrs, usize> = HashMap::new();
+        for (&(r, c), cell) in grid.cells.range((range.r0, 0)..=(last, u32::MAX)) {
+            if c < range.c0 || c > range.c1 {
+                continue;
+            }
+            let v = value(r, c).cloned().unwrap_or(Cell::Null);
+            if v == Cell::Null && cell.style.is_default() {
+                continue;
+            }
+            let style = *index.entry(&cell.style).or_insert_with(|| {
+                out.styles.push(cell.style.clone());
+                out.styles.len() - 1
+            });
+            out.cells.push((r, c, v, style));
+        }
+
+        let mut merged = 0;
+        for m in &grid.merges {
+            if m.r1 < range.r0 || m.r0 > range.r1 || m.c1 < range.c0 || m.c0 > range.c1 {
+                continue;
+            }
+            let area = u64::from(m.r1 - m.r0 + 1) * u64::from(m.c1 - m.c0 + 1);
+            let whole = m.r0 >= range.r0 && m.r1 <= last && m.c0 >= range.c0 && m.c1 <= range.c1;
+            if !whole || merged + area > MAX_MERGED_CELLS {
+                out.merges_left_out += 1;
+                continue;
+            }
+            merged += area;
+            out.merges.push(*m);
+        }
+
+        // Egret's default column is wider than Excel's: written out, the file looks like the tab
+        // and long numbers do not turn into ####.
+        for c in range.c0..=range.c1 {
+            let w = grid.col_widths.get(&c).copied();
+            out.col_widths.insert(c, w.unwrap_or(DEFAULT_COL_WIDTH));
+        }
+        if selection.is_none() {
+            out.col_widths.extend(&grid.col_widths);
+        }
+        let lines = if selection.is_none() && !out.truncated {
+            range.r0..=u32::MAX
+        } else {
+            range.r0..=last
+        };
+        out.row_heights = grid
+            .row_heights
+            .range(lines)
+            .map(|(r, h)| (*r, *h))
+            .collect();
+        // A pane whose first row or column is not in the file would freeze blank cells.
+        out.frozen = (
+            if range.r0 < grid.frozen.rows {
+                grid.frozen.rows
+            } else {
+                0
+            },
+            if range.c0 < grid.frozen.columns {
+                grid.frozen.columns
+            } else {
+                0
+            },
+        );
+        out
+    }
+}
+
+fn color(hex: &str) -> Color {
+    u32::from_str_radix(hex.trim_start_matches('#'), 16).map_or(Color::Default, Color::RGB)
+}
+
+fn border(s: BorderStyle) -> FormatBorder {
+    match s {
+        BorderStyle::Thin => FormatBorder::Thin,
+        BorderStyle::Medium => FormatBorder::Medium,
+        BorderStyle::Thick => FormatBorder::Thick,
+        BorderStyle::Dashed => FormatBorder::Dashed,
+        BorderStyle::Dotted => FormatBorder::Dotted,
+        BorderStyle::Double => FormatBorder::Double,
+    }
+}
+
+fn format(s: &StyleAttrs) -> Format {
+    let mut f = Format::new()
+        .set_font_name(s.font.as_deref().unwrap_or(DEFAULT_FONT))
+        .set_font_size(s.size.unwrap_or(DEFAULT_SIZE));
+    if s.b {
+        f = f.set_bold();
+    }
+    if s.i {
+        f = f.set_italic();
+    }
+    if s.u {
+        f = f.set_underline(rust_xlsxwriter::FormatUnderline::Single);
+    }
+    if s.strike {
+        f = f.set_font_strikethrough();
+    }
+    if let Some(c) = &s.color {
+        f = f.set_font_color(color(c));
+    }
+    if let Some(c) = &s.fill {
+        f = f.set_background_color(color(c));
+    }
+    if let Some(code) = &s.num_fmt {
+        f = f.set_num_format(code);
+    }
+    f = match s.halign() {
+        Some(HAlign::Left) => f.set_align(FormatAlign::Left),
+        Some(HAlign::Center) => f.set_align(FormatAlign::Center),
+        Some(HAlign::Right) => f.set_align(FormatAlign::Right),
+        None => f,
+    };
+    f = match s.v {
+        Some(VAlign::Top) => f.set_align(FormatAlign::Top),
+        Some(VAlign::Middle) => f.set_align(FormatAlign::VerticalCenter),
+        // Excel's default too.
+        Some(VAlign::Bottom) | None => f,
+    };
+    // Excel has no "clip": such a cell overflows there.
+    if s.wrap == Some(Wrap::Wrap) {
+        f = f.set_text_wrap();
+    }
+    let side = |b: &Option<BorderSide>| b.as_ref().map(|b| (border(b.style), color(&b.color)));
+    if let Some((b, c)) = side(&s.borders.top) {
+        f = f.set_border_top(b).set_border_top_color(c);
+    }
+    if let Some((b, c)) = side(&s.borders.right) {
+        f = f.set_border_right(b).set_border_right_color(c);
+    }
+    if let Some((b, c)) = side(&s.borders.bottom) {
+        f = f.set_border_bottom(b).set_border_bottom_color(c);
+    }
+    if let Some((b, c)) = side(&s.borders.left) {
+        f = f.set_border_left(b).set_border_left_color(c);
+    }
+    f
+}
+
+/// Write `sheet` to `path`, its one worksheet named after `name`. `Ok(None)`: `stop` was set.
+pub fn write_styled_sheet(
+    path: &Path,
+    name: &str,
+    sheet: &StyledSheet,
+    stop: &AtomicBool,
+) -> Result<Option<Written>> {
+    let plain = format(&StyleAttrs::default());
+    let mut wb = workbook_beside(path)?;
+    wb.set_default_format(&plain, DEFAULT_ROW_HEIGHT, LIBRARY_COL_PX)
+        .map_err(xlsx_err)?;
+    let mut counts = Counts {
+        merges: sheet.merges_left_out,
+        ..Counts::default()
+    };
+    let ws = wb.add_worksheet_with_constant_memory().map_err(xlsx_err)?;
+    set_sheet_name(ws, name)?;
+    if !write_all(ws, sheet, &plain, &mut counts, stop).map_err(xlsx_err)? {
+        return Ok(None);
+    }
+    wb.save(path).map_err(xlsx_err)?;
+    drop(wb);
+    Ok(Some(Written {
+        rows: sheet.rows,
+        bytes: std::fs::metadata(path)?.len(),
+        warnings: counts.list(),
+    }))
+}
+
+fn write_all(
+    ws: &mut Worksheet,
+    sheet: &StyledSheet,
+    plain: &Format,
+    counts: &mut Counts,
+    stop: &AtomicBool,
+) -> std::result::Result<bool, XlsxError> {
+    for (&c, &w) in &sheet.col_widths {
+        if w == LIBRARY_COL_PX {
+            // As a set width the library would leave this one unmarked, and a reader take the
+            // column for one of default width.
+            ws.set_column_autofit_width(c as u16, w)?;
+        } else {
+            ws.set_column_width_pixels(c as u16, w)?;
+        }
+    }
+    for (&r, &h) in &sheet.row_heights {
+        ws.set_row_height_pixels(r, h.min(MAX_ROW_PX))?;
+    }
+    if sheet.frozen != (0, 0) {
+        ws.set_freeze_panes(sheet.frozen.0, sheet.frozen.1 as u16)?;
+    }
+    let formats: Vec<Format> = sheet.styles.iter().map(format).collect();
+    let merge = |ws: &mut Worksheet, m: &CellRange| {
+        // No format of its own: every cell of the merge is written with its own below.
+        ws.merge_range(m.r0, m.c0 as u16, m.r1, m.c1 as u16, "", plain)
+            .map(|_| ())
+    };
+    let mut merges = sheet.merges.iter().peekable();
+    for (i, (r, c, v, s)) in sheet.cells.iter().enumerate() {
+        if i % CHECK_EVERY == 0 && stop.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        while let Some(m) = merges.next_if(|m| m.r0 <= *r) {
+            merge(ws, m)?;
+        }
+        write_cell(ws, *r, *c as u16, v, &formats[*s], counts)?;
+    }
+    for m in merges {
+        merge(ws, m)?;
+    }
+    Ok(!stop.load(Ordering::Relaxed))
+}
+
+fn write_cell(
+    ws: &mut Worksheet,
+    r: u32,
+    c: u16,
+    v: &Cell,
+    f: &Format,
+    counts: &mut Counts,
+) -> std::result::Result<(), XlsxError> {
+    match v {
+        Cell::Null => ws.write_blank(r, c, f)?,
+        Cell::B { v } => ws.write_boolean_with_format(r, c, *v, f)?,
+        Cell::N { v } => match classify(&Value::String(v.clone()), ColumnType::N) {
+            CellValue::Number(_, x) => ws.write_number_with_format(r, c, x, f)?,
+            // The sheet's own numbers are doubles: 0.1+0.2 has 17 digits and is still exactly
+            // the number the cell holds. More digits than that came from a source: exact text.
+            CellValue::LongNumber(t) => match t.parse::<f64>() {
+                Ok(x) if x.is_finite() && number_text(x) == t => {
+                    ws.write_number_with_format(r, c, x, f)?
+                }
+                _ => ws.write_string_with_format(r, c, t.into_owned(), f)?,
+            },
+            CellValue::NotANumber => {
+                counts.not_a_number += 1;
+                ws.write_blank(r, c, f)?
+            }
+            _ => ws.write_string_with_format(r, c, v, f)?,
+        },
+        // Always a string cell: `=1+1` and `00123` stay the text they are. An error is its code.
+        Cell::S { v } | Cell::E { v, .. } | Cell::D { v } | Cell::Ts { v } => {
+            let (text, cut) = fit_text(v);
+            counts.truncated += u64::from(cut);
+            ws.write_string_with_format(r, c, text, f)?
+        }
+    };
+    Ok(())
+}
+
+/// Whether the CSV of `range` leaves formats out.
+pub fn has_formats(grid: &Grid, range: CellRange) -> bool {
+    grid.merges
+        .iter()
+        .any(|m| crate::sheet::merges::intersects(m, &range))
+        || grid
+            .cells
+            .range((range.r0, 0)..=(range.r1, u32::MAX))
+            .any(|(&(_, c), cell)| c >= range.c0 && c <= range.c1 && !cell.style.is_default())
+}
+
+/// The notice of a CSV file made from a formatted tab.
+pub fn formats_not_in_csv() -> ExportWarning {
+    ExportWarning {
+        code: super::ExportWarningCode::FormatsNotInCsv,
+        count: 0,
+    }
+}

@@ -8,6 +8,7 @@
 //! deleted too unless the job ends `done`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use egret_core::WorkspaceContext;
@@ -19,7 +20,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::job::{self, JobRow, PROGRESS_EVERY, TIMEOUT_MESSAGE};
-use super::{csv_writer, xlsx_writer, ExportColumn, TableWriter, WriteError};
+use super::styled::{formats_not_in_csv, write_styled_sheet, StyledSheet};
+use super::{
+    csv_writer, xlsx_writer, ExportColumn, ExportWarning, TableWriter, WriteError, Written,
+};
 use crate::dto::ExportFormat;
 use crate::routes_workbook::SheetsApiState;
 
@@ -44,7 +48,11 @@ pub enum ExportPlan {
         cells: Vec<(u32, u32, Value)>,
         n_rows: u64,
         width: usize,
+        /// The range has formats, which a CSV cannot hold.
+        formatted: bool,
     },
+    /// A sheet tab as XLSX, formats and addresses kept (G7b B7). The row cap is already applied.
+    Styled(Arc<StyledSheet>),
     /// A pivot or chart tab: the flat viz result, rollup rows labelled "Total".
     Viz {
         rows: Vec<Vec<Value>>,
@@ -171,7 +179,7 @@ pub(crate) fn write_file(
     factory: Factory,
     cols: &[ExportColumn],
     mut rx: mpsc::Receiver<Msg>,
-) -> super::Result<Option<(u64, u64)>> {
+) -> super::Result<Option<Written>> {
     let out = (|| {
         let mut w = factory(path)?;
         w.header(cols)?;
@@ -179,9 +187,12 @@ pub(crate) fn write_file(
             match rx.blocking_recv() {
                 Some(Msg::Rows(batch)) => w.rows(&batch)?,
                 Some(Msg::Finish) => {
-                    let rows = w.rows_written();
-                    let bytes = w.finish()?;
-                    return Ok(Some((rows, bytes)));
+                    let (rows, warnings) = (w.rows_written(), w.warnings());
+                    return Ok(Some(Written {
+                        rows,
+                        bytes: w.finish()?,
+                        warnings,
+                    }));
                 }
                 None => return Ok(None),
             }
@@ -271,6 +282,7 @@ async fn produce(
             cells,
             n_rows,
             width,
+            ..
         } => {
             let take = (*n_rows).min(cap);
             // About 64k cells per batch, whatever the width.
@@ -295,6 +307,7 @@ async fn produce(
             }
             *n_rows > take
         }
+        ExportPlan::Styled(_) => unreachable!("written whole by `write_styled`"),
         ExportPlan::Viz { rows, .. } => {
             let take = rows.len().min(usize::try_from(cap).unwrap_or(usize::MAX));
             for chunk in rows[..take].chunks(PROGRESS_EVERY as usize) {
@@ -361,8 +374,10 @@ pub async fn run_job(st: SheetsApiState, input: JobInput, cancel: CancellationTo
         }
     };
     match outcome {
-        Ok((rows, truncated, bytes)) => {
-            match job::mark_done(&st.db, id, rows, truncated, &uri, bytes).await {
+        Ok((truncated, file)) => {
+            let Written { rows, bytes, .. } = file;
+            let warnings: Vec<_> = file.warnings.iter().map(ExportWarning::dto).collect();
+            match job::mark_done(&st.db, id, rows, truncated, &uri, bytes, &warnings).await {
                 Ok(true) => {
                     let a = &input.audit;
                     crate::audit::emit(
@@ -420,13 +435,101 @@ async fn run_marked(
     path: &Path,
     uri: &str,
     cancel: &CancellationToken,
-) -> Result<(u64, bool, u64), Stop> {
+) -> Result<(bool, Written), Stop> {
     let svc = &st.sheets.exports;
     let deadline = tokio::time::Instant::now() + svc.timeout;
     let storage = svc.storage().cloned().ok_or(Stop::Failed {
         code: "export_unavailable",
         message: STORE_MESSAGE.into(),
     })?;
+    let (truncated, mut file) = match &input.plan {
+        ExportPlan::Styled(sheet) => {
+            let file = write_styled(sheet, &input.sheet_name, path, deadline, cancel).await?;
+            (sheet.truncated, file)
+        }
+        _ => write_rows(st, input, path, deadline, cancel).await?,
+    };
+    if let ExportPlan::Sheet {
+        formatted: true, ..
+    } = input.plan
+    {
+        file.warnings.push(formats_not_in_csv());
+    }
+    if cancel.is_cancelled() {
+        return Err(Stop::Cancelled);
+    }
+    let upload = async {
+        let mut f = tokio::fs::File::open(path)
+            .await
+            .map_err(|_| write_failed())?;
+        storage
+            .put_stream(uri, &mut f, Some(file.bytes))
+            .await
+            .map_err(|e| {
+                tracing::warn!(error = %e, "sheets export: uploading a file failed");
+                Stop::Failed {
+                    code: "export_unavailable",
+                    message: STORE_MESSAGE.into(),
+                }
+            })
+    };
+    let uploaded = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(Stop::Cancelled),
+        r = tokio::time::timeout_at(deadline, upload) => r.unwrap_or(Err(Stop::Timeout)),
+    };
+    uploaded.map(|_| (truncated, file))
+}
+
+fn write_failed() -> Stop {
+    Stop::Failed {
+        code: "export_failed",
+        message: WRITE_MESSAGE.into(),
+    }
+}
+
+/// Write a [`StyledSheet`] on a blocking thread; a cancel or the deadline stops it there.
+async fn write_styled(
+    sheet: &Arc<StyledSheet>,
+    name: &str,
+    path: &Path,
+    deadline: tokio::time::Instant,
+    cancel: &CancellationToken,
+) -> Result<Written, Stop> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut writer = {
+        let (sheet, name, path, stop) = (
+            sheet.clone(),
+            name.to_string(),
+            path.to_path_buf(),
+            stop.clone(),
+        );
+        tokio::task::spawn_blocking(move || write_styled_sheet(&path, &name, &sheet, &stop))
+    };
+    let stopped = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Stop::Cancelled,
+        _ = tokio::time::sleep_until(deadline) => Stop::Timeout,
+        r = &mut writer => return match r {
+            Ok(Ok(Some(file))) => Ok(file),
+            Ok(Err(e)) => Err(write_stop(&e)),
+            Ok(Ok(None)) | Err(_) => Err(write_failed()),
+        },
+    };
+    stop.store(true, Ordering::Relaxed);
+    // The caller deletes the file: the thread must be done with it.
+    let _ = writer.await;
+    Err(stopped)
+}
+
+/// Stream the plan's rows through the format's writer.
+async fn write_rows(
+    st: &SheetsApiState,
+    input: &JobInput,
+    path: &Path,
+    deadline: tokio::time::Instant,
+    cancel: &CancellationToken,
+) -> Result<(bool, Written), Stop> {
     let (tx, rx) = mpsc::channel::<Msg>(4);
     let writer_path = path.to_path_buf();
     let cols = input.columns.clone();
@@ -445,59 +548,19 @@ async fn run_marked(
     // The sender is gone either way: the thread finishes or deletes its partial file.
     let written = writer.await;
     let (rows, truncated) = produced?;
-    let (file_rows, bytes) = match written {
-        Ok(Ok(Some(done))) => done,
-        Ok(Ok(None)) => {
-            return Err(Stop::Failed {
-                code: "export_failed",
-                message: WRITE_MESSAGE.into(),
-            })
-        }
+    let file = match written {
+        Ok(Ok(Some(file))) => file,
         Ok(Err(e)) => return Err(write_stop(&e)),
-        Err(_) => {
-            return Err(Stop::Failed {
-                code: "export_failed",
-                message: WRITE_MESSAGE.into(),
-            })
-        }
+        Ok(Ok(None)) | Err(_) => return Err(write_failed()),
     };
-    debug_assert_eq!(file_rows, rows);
-    if cancel.is_cancelled() {
-        return Err(Stop::Cancelled);
-    }
-    let upload = async {
-        let mut f = tokio::fs::File::open(path)
-            .await
-            .map_err(|_| Stop::Failed {
-                code: "export_failed",
-                message: WRITE_MESSAGE.into(),
-            })?;
-        storage
-            .put_stream(uri, &mut f, Some(bytes))
-            .await
-            .map_err(|e| {
-                tracing::warn!(error = %e, "sheets export: uploading a file failed");
-                Stop::Failed {
-                    code: "export_unavailable",
-                    message: STORE_MESSAGE.into(),
-                }
-            })
-    };
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Err(Stop::Cancelled),
-        r = tokio::time::timeout_at(deadline, upload) => match r {
-            Ok(r) => r.map(|_| (rows, truncated, bytes)),
-            Err(_) => Err(Stop::Timeout),
-        },
-    }
+    debug_assert_eq!(file.rows, rows);
+    Ok((truncated, file))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dto::ColumnType;
-    use crate::export::ExportWarning;
 
     fn cols() -> Vec<ExportColumn> {
         vec![ExportColumn {
@@ -570,9 +633,9 @@ mod tests {
             .unwrap();
         tx.try_send(Msg::Finish).unwrap();
         let out = write_file(&path, factory(ExportFormat::Csv, "s".into()), &cols(), rx);
-        let (rows, bytes) = out.unwrap().unwrap();
-        assert_eq!(rows, 2);
-        assert_eq!(bytes, std::fs::metadata(&path).unwrap().len());
+        let file = out.unwrap().unwrap();
+        assert_eq!(file.rows, 2);
+        assert_eq!(file.bytes, std::fs::metadata(&path).unwrap().len());
         std::fs::remove_file(&path).unwrap();
     }
 

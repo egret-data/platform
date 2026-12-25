@@ -408,10 +408,12 @@ pub async fn mark_done(
     truncated: bool,
     object_key: &str,
     bytes: u64,
+    warnings: &[ExportWarning],
 ) -> Result<bool> {
     let n = sqlx::query(
         "UPDATE sheets.export_jobs \
-            SET state = 'done', rows_written = $2, truncated = $3, object_key = $4, bytes = $5 \
+            SET state = 'done', rows_written = $2, truncated = $3, object_key = $4, bytes = $5, \
+                warnings = $6 \
           WHERE id = $1 AND state = 'running'",
     )
     .bind(id)
@@ -419,6 +421,7 @@ pub async fn mark_done(
     .bind(truncated)
     .bind(object_key)
     .bind(bytes as i64)
+    .bind((!warnings.is_empty()).then(|| serde_json::json!(warnings)))
     .execute(&db.pool)
     .await
     .map_err(db_err)?

@@ -382,15 +382,6 @@ impl Grid {
         out
     }
 
-    /// Id of `attrs` in this grid's style table.
-    pub fn style_id(table: &BTreeMap<u32, StyleAttrs>, attrs: &StyleAttrs) -> u32 {
-        table
-            .iter()
-            .find(|(_, a)| *a == attrs)
-            .map(|(id, _)| *id)
-            .unwrap_or(0)
-    }
-
     /// Number of cells with an input (the workbook cap counts these).
     pub fn filled(&self) -> u32 {
         self.cells.values().filter(|c| !c.input.is_empty()).count() as u32
