@@ -5,6 +5,7 @@ import type { Workbook, WorkbookDoc } from "@/api/generated/model";
 import { sheetsGetWorkbook, sheetsRestoreVersion, sheetsUpdateWorkbook } from "@/api/generated/sheets/sheets";
 import { errorText } from "@/lib/errorText";
 import { OPEN_GATE, type LeaseGate } from "../collab/gate";
+import { mergeDoc } from "../collab/mergeDoc";
 import { appliedOf, leaseCode } from "../collab/leaseErrors";
 
 import { canRedo, canUndo, commit, createHistory, redo as redoHistory, undo as undoHistory } from "./docHistory";
@@ -31,6 +32,8 @@ export interface UnsavedCopy {
   id: number;
   at: Date;
   value: EditorDoc;
+  /** The document `value` was made from (what the server held when this tab last read or saved it): the base of the merge. */
+  base: EditorDoc;
 }
 
 export interface SaveRejection {
@@ -386,6 +389,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     clearTimer();
     // One response carries the document and its token, read in the write queue's turn so no write lands between them and us.
     const lost = presentRef.current;
+    const base = savedRef.current;
     const fresh = await exclusive(async () => {
       const got = await sheetsGetWorkbook(ws, id);
       etagRef.current = got.headers?.get("etag") ?? conflictTagRef.current ?? `"${(got.data as Workbook).version}"`;
@@ -394,7 +398,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     });
     if (lost !== savedRef.current) {
       copyId.current += 1;
-      setCopies(list => [{ id: copyId.current, at: new Date(), value: lost }, ...list]);
+      setCopies(list => [{ id: copyId.current, at: new Date(), value: lost, base }, ...list]);
     }
     adopt(fresh);
     const value = asValue(fresh);
@@ -407,6 +411,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     async (target: number) => {
       if (!writableRef.current || statusRef.current !== "saved") return;
       const typedBefore = presentRef.current;
+      const baseBefore = savedRef.current;
       const gate = gateRef.current;
       if (!(await gate.ensure())) throw new ApiError(409, gate.refusal() ?? "Someone else is editing this workbook.", "edit_locked");
       // One logical write: the same owner object for its headers. `If-Match` is the revision this tab shows (spec §4.5).
@@ -431,7 +436,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       if (presentRef.current !== typedBefore) {
         const lost = presentRef.current;
         copyId.current += 1;
-        setCopies(list => [{ id: copyId.current, at: new Date(), value: lost }, ...list]);
+        setCopies(list => [{ id: copyId.current, at: new Date(), value: lost, base: baseBefore }, ...list]);
       }
       adopt(restored);
       const value = asValue(restored);
@@ -448,7 +453,13 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     (copy: number) => {
       const found = copies.find(c => c.id === copy);
       if (found === undefined) return;
-      edit(() => found.value, { now: keyOf(found.value) !== keyOf(presentRef.current) });
+      // Not the old document over the new one: that would undo what the other person did meanwhile. What only I changed comes
+      // back; what we both changed stays theirs (S5 §5.4).
+      const theirs = savedRef.current;
+      const merged = mergeDoc(found.base.doc, found.value.doc, theirs.doc);
+      const name = found.value.name !== found.base.name && theirs.name === found.base.name ? found.value.name : theirs.name;
+      const next: EditorDoc = { name, doc: merged.doc };
+      edit(() => next, { now: keyOf(next) !== keyOf(presentRef.current) });
     },
     [copies, edit],
   );

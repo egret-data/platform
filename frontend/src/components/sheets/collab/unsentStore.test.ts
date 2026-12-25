@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CellOp, WorkbookDoc } from "@/api/generated/model";
-import { UNSENT_MAX_BYTES, clearUnsent, loadUnsent, saveUnsent, type Unsent } from "./unsentStore";
+import { UNSENT_MAX_BYTES, clearAllUnsent, clearUnsent, clearUnsentExcept, loadUnsent, saveUnsent, type Unsent } from "./unsentStore";
 
 const U1 = "11111111-1111-4111-8111-111111111111";
 const U2 = "22222222-2222-4222-8222-222222222222";
@@ -153,5 +153,37 @@ describe("clearUnsent", () => {
     expect(loadUnsent(U1, WB2)).toBeNull();
     expect(loadUnsent(U2, WB)).not.toBeNull();
     expect(sessionStorage.getItem("other-app")).toBe("keep");
+  });
+});
+
+describe("sign-out and a different user (S5 §5.1)", () => {
+  const ops = [{ op: "set", r: 0, c: 0, input: "x" }] as Unsent["ops"];
+  beforeEach(() => sessionStorage.clear());
+
+  it("clearAllUnsent drops every user's copy and nothing else", () => {
+    saveUnsent("u1", "wb1", { baseRev: 1, ops });
+    saveUnsent("u2", "wb2", { baseRev: 1, ops });
+    sessionStorage.setItem("other", "keep");
+    clearAllUnsent();
+    expect(loadUnsent("u1", "wb1")).toBeNull();
+    expect(loadUnsent("u2", "wb2")).toBeNull();
+    expect(sessionStorage.getItem("other")).toBe("keep");
+  });
+
+  it("clearUnsentExcept keeps the signed-in user's copy and drops the others", () => {
+    saveUnsent("u1", "wb1", { baseRev: 1, ops });
+    saveUnsent("u2", "wb1", { baseRev: 2, ops });
+    clearUnsentExcept("u2");
+    expect(loadUnsent("u1", "wb1")).toBeNull();
+    expect(loadUnsent("u2", "wb1")?.baseRev).toBe(2);
+  });
+
+  it("does not throw when storage is forbidden", () => {
+    vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+      throw new DOMException("denied", "SecurityError");
+    });
+    expect(() => clearAllUnsent()).not.toThrow();
+    expect(() => clearUnsentExcept("u1")).not.toThrow();
+    vi.restoreAllMocks();
   });
 });

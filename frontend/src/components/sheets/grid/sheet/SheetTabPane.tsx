@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { sheetsOpenTab, sheetsReadCells } from "@/api/generated/sheets/sheets";
 import type { SheetSnapshot, TabWarning } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
@@ -46,6 +46,10 @@ export interface SheetTabPaneProps {
   onNotices?: (notices: { tab: string; warnings: readonly TabWarning[] }) => void;
   /** The edit lease (spec §4): the grid asks it on the first edit; the ops send its headers. */
   gate?: LeaseGate;
+  /** Who is signed in: unsent edits are kept for this user and workbook (S5 §5.1). */
+  user?: string | null;
+  /** The workbook's `layout_rev` as the editor last read it (S5 §5.3). */
+  layoutRev?: () => number;
   /** The open tab's cell source, so the live view can re-read the rows on screen; null when the tab closes. */
   onSource?: (source: SheetCellSource | null) => void;
   /** True while a cell draft is open in the grid: a re-open would drop it, so the live view waits. */
@@ -109,7 +113,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, initialCell, gridlines, zoom, tabNames, onJumpTab, jumpRequest, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, tabNames, onJumpTab, jumpRequest, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
@@ -127,7 +131,8 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, gate, onReload: onReopen, onDocStep });
+  const tabNamesNow = useCallback(() => tabNames ?? [], [tabNames]);
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, onReload: onReopen, onDocStep });
   const { canUndo, canRedo, undo, redo, idle, settled, recordDocStep } = ops;
   useEffect(() => {
     onOps?.({ ...ops });

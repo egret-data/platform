@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, apiJson } from "./client";
 import { clearUserScopedCache } from "./queryClient";
+import { announceSignOut, noteSignedIn } from "@/components/sheets/collab/signOutSync";
+import { clearAllUnsent, clearUnsentExcept } from "@/components/sheets/collab/unsentStore";
 
 export interface Me {
   user_id: string;
@@ -40,14 +42,24 @@ export interface WorkspaceSummary {
   access?: "member" | "shared";
 }
 
+async function fetchMe(): Promise<Me | null> {
+  try { return await apiJson<Me>("/auth/me"); }
+  catch { return null; } // UnauthorizedError → unauthenticated
+}
+
 export function useMe() {
-  return useQuery<Me | null>({
-    queryKey: ["me"],
-    queryFn: async () => {
-      try { return await apiJson<Me>("/auth/me"); }
-      catch { return null; } // UnauthorizedError → unauthenticated
-    },
-  });
+  return useQuery<Me | null>({ queryKey: ["me"], queryFn: fetchMe });
+}
+
+/**
+ * Somebody signed in or the identity changed: the sheet edits a tab kept for anyone else go (S5 §5.1). The same user signing in
+ * again after the session expired keeps theirs, so what they typed can still be reapplied.
+ */
+async function adoptIdentityForKeptEdits(qc: ReturnType<typeof useQueryClient>): Promise<void> {
+  noteSignedIn();
+  const me = await qc.fetchQuery({ queryKey: ["me"], queryFn: fetchMe, staleTime: 5000 });
+  if (me === null) clearAllUnsent();
+  else clearUnsentExcept(me.user_id);
 }
 
 export function useAuthConfig() {
@@ -77,6 +89,7 @@ export function useLogin() {
     onSuccess: async () => {
       clearUserScopedCache(qc);
       await qc.invalidateQueries({ queryKey: ["me"] });
+      await adoptIdentityForKeptEdits(qc);
     },
   });
 }
@@ -91,6 +104,8 @@ export function useLogout() {
       // still go — otherwise the next login in this tab can render off them.
       clearUserScopedCache(qc);
       qc.setQueryData(["me"], null);
+      // Typing a sheet tab kept for a reload goes with the session, here and in the other tabs.
+      announceSignOut();
     },
   });
 }
@@ -104,6 +119,7 @@ export function useExitImpersonation() {
     onSuccess: async () => {
       clearUserScopedCache(qc);
       await qc.invalidateQueries({ queryKey: ["me"] });
+      await adoptIdentityForKeptEdits(qc);
     },
   });
 }

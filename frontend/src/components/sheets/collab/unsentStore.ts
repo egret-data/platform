@@ -9,6 +9,8 @@ export interface Unsent {
   ops: CellOp[];
   /** A pending document change: the document it was made from, and mine. */
   doc?: { base: WorkbookDoc; mine: WorkbookDoc };
+  /** The tab names of the workbook when the ops were made: a kept formula that names one that is gone is never reapplied. */
+  tabNames?: string[];
 }
 
 /** 1 MB of UTF-8. Above it the copy is not kept and the screen says the changes are only in this tab. */
@@ -62,6 +64,7 @@ function isUnsent(v: unknown): v is Unsent {
   if (!isObject(v)) return false;
   if (typeof v.baseRev !== "number" || !Number.isInteger(v.baseRev) || v.baseRev < 0) return false;
   if (!Array.isArray(v.ops) || !v.ops.every(op => isObject(op) && typeof op.op === "string")) return false;
+  if (v.tabNames !== undefined && !(Array.isArray(v.tabNames) && v.tabNames.every(n => typeof n === "string"))) return false;
   if (v.doc === undefined) return true;
   return isObject(v.doc) && isObject(v.doc.base) && isObject(v.doc.mine);
 }
@@ -97,4 +100,30 @@ export function clearUnsent(user: string, wb?: string): void {
   } catch {
     // As in remove().
   }
+}
+
+function removeWhere(drop: (key: string) => boolean): void {
+  try {
+    const s = storage();
+    if (s === null) return;
+    const doomed: string[] = [];
+    for (let i = 0; i < s.length; i++) {
+      const key = s.key(i);
+      if (key?.startsWith(PREFIX) === true && drop(key)) doomed.push(key);
+    }
+    for (const key of doomed) s.removeItem(key);
+  } catch {
+    // As in remove().
+  }
+}
+
+/** Drops every kept copy of every user in this tab (sign-out). */
+export function clearAllUnsent(): void {
+  removeWhere(() => true);
+}
+
+/** Drops the kept copies of every user but `user` (another person signed in on this browser tab). */
+export function clearUnsentExcept(user: string): void {
+  const mine = userPrefix(user);
+  removeWhere(key => !key.startsWith(mine));
 }

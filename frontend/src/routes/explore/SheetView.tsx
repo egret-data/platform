@@ -273,6 +273,7 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
     onSaved: () => void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) }),
   });
   const { value, saved, edit: editRaw } = editor;
+  const layoutRevNow = useCallback(() => editor.shownRevs().layout_rev, [editor]);
   // The open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
   // open goes on it too (spec §9). A change that only moves `active_tab`, or one coalesced into the previous (typing a name), stays in
   // the document's own history.
@@ -1229,6 +1230,8 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
               refreshRev={editor.refreshRev}
               exclusive={editor.exclusive}
               gate={leaseGate.gate}
+              user={me?.user_id ?? null}
+              layoutRev={layoutRevNow}
               onDocStep={onDocStep}
               onOps={onOps}
               onRange={onSheetRange}
