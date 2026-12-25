@@ -12,10 +12,12 @@ Regenerate with `just sheets-golden` (see `tools/sheets-golden/README.md`).
 | `cases.tsv` | LibreOffice | Row cases with results |
 | `tab_cases.tsv` | LibreOffice | Tab cases with one result per base row |
 | `hand.tsv` | hand (`#hand`) | Cases where LibreOffice differs from Excel, expected value from Microsoft's function page |
+| `g6_<batch>.src.tsv` | source | G6 T3 batch row cases (`g6_common`, …), same columns as `cases.src.tsv`, sheet path (`S`) only |
+| `g6_<batch>.tsv`, `.xlsx` | LibreOffice | One generated pair per batch; `ONLY=g6_common tools/sheets-golden/recalc.sh` regenerates one |
 | `cases.xlsx` | generated | The workbook LibreOffice recalculated; open it in Excel to spot-check |
 | `ironcalc_diffs.tsv` | IronCalc 0.9.1 | Row cases where IronCalc disagrees with the golden (B6 burns this down) |
 
-A formula has one oracle: a formula in `hand.tsv` is never also in `cases.tsv`.
+A formula has one oracle: a formula in `hand.tsv` is never also in `cases.tsv` or a batch. Ids are unique across all files.
 
 ## Header
 

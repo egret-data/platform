@@ -51,6 +51,12 @@ fn headers_pin_the_dockerfile_libreoffice() {
         assert_eq!(h.format, golden::FORMAT_LINE, "{file}: format line");
     }
     assert_eq!(row.oracle, want, "cases.tsv oracle line");
+    for b in golden::batch_names() {
+        let h = golden::batch_cases(&b).header;
+        assert_eq!(h.format, golden::FORMAT_LINE, "{b}.tsv: format line");
+        assert_eq!(h.oracle, want, "{b}.tsv oracle line");
+        assert_eq!(h.columns, row.columns, "{b}.tsv columns");
+    }
     assert_eq!(tab.oracle, want, "tab_cases.tsv oracle line");
     assert!(
         hand.oracle.starts_with("hand #hand"),
@@ -71,17 +77,16 @@ fn src_rows(name: &str, cols: usize) -> Vec<Vec<String>> {
         .collect()
 }
 
-#[test]
-fn goldens_match_their_sources() {
-    let src = src_rows("cases.src.tsv", 5);
-    let gold = golden::row_cases().cases;
+/// A generated row-case file holds exactly its source's cases, in order.
+fn rows_match_source(src_name: &str, gold_name: &str, gold: &[golden::RowCase]) {
+    let src = src_rows(src_name, 5);
     let src_ids: Vec<&str> = src.iter().map(|r| r[0].as_str()).collect();
     let gold_ids: Vec<&str> = gold.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(
         gold_ids, src_ids,
-        "cases.tsv ids differ from cases.src.tsv; run `just sheets-golden`"
+        "{gold_name} ids differ from {src_name}; run `just sheets-golden`"
     );
-    for (s, g) in src.iter().zip(&gold) {
+    for (s, g) in src.iter().zip(gold) {
         let inputs: Value = serde_json::from_str(&s[4]).unwrap();
         assert_eq!(
             (s[1].as_str(), s[2].as_str(), s[3].as_str(), &inputs),
@@ -91,7 +96,7 @@ fn goldens_match_their_sources() {
                 g.formula.as_str(),
                 &Value::Object(g.inputs.clone())
             ),
-            "{}: cases.tsv is stale against cases.src.tsv; run `just sheets-golden`",
+            "{}: {gold_name} is stale against {src_name}; run `just sheets-golden`",
             g.id
         );
         for k in g.inputs.keys() {
@@ -99,6 +104,22 @@ fn goldens_match_their_sources() {
                 BASE_COLUMNS.iter().any(|(n, _)| n == k),
                 "{}: unknown input column {k}",
                 g.id
+            );
+        }
+    }
+}
+
+#[test]
+fn goldens_match_their_sources() {
+    rows_match_source("cases.src.tsv", "cases.tsv", &golden::row_cases().cases);
+    for b in golden::batch_names() {
+        let gold = golden::batch_cases(&b).cases;
+        rows_match_source(&format!("{b}.src.tsv"), &format!("{b}.tsv"), &gold);
+        for c in &gold {
+            assert_eq!(
+                c.paths_raw, "S",
+                "{b}.tsv: {} must be a sheet-path case",
+                c.id
             );
         }
     }
@@ -200,7 +221,7 @@ fn check_cell(id: &str, c: &Cell) -> Result<(), String> {
 fn expected_cells_are_well_formed() {
     let mut bad = Vec::new();
     let mut ids = HashSet::new();
-    let row = golden::row_cases().cases;
+    let row = golden::all_row_cases();
     let hand = golden::hand_cases().cases;
     for c in row.iter().chain(&hand) {
         assert!(ids.insert(c.id.clone()), "duplicate id {}", c.id);
@@ -357,7 +378,7 @@ fn row_goldens_agree_with_ironcalc_or_are_listed() {
         .cases
         .into_iter()
         .filter(|c| c.paths.sheet);
-    for c in golden::row_cases().cases.into_iter().chain(hand) {
+    for c in golden::all_row_cases().into_iter().chain(hand) {
         let lo = key(&c.expected);
         let ic = match ironcalc_eval(&c) {
             Ok(cell) => key(&cell),
