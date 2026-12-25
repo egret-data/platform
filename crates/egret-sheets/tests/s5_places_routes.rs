@@ -806,6 +806,111 @@ async fn a_new_thread_in_a_merge_goes_to_its_top_left_and_none_goes_under_a_tabl
     thread_at(&f, wb, row("s1", 14)).await;
 }
 
+// ── connected tables (G3) ───────────────────────────────────────────────────────────────────
+
+fn insert_auto(f: &Fixture, id: &str, r: u32, c: u32) -> Value {
+    let mut t = table(f, id, r, c, "orders");
+    t["size"]["cols"] = json!(1);
+    json!({ "op": "object_insert", "object": t, "auto_cols": true })
+}
+
+#[tokio::test]
+async fn rows_above_a_table_move_it_and_the_comments_beside_it_and_undo_restores_both() {
+    let f = fx().await;
+    let wb = sheet_workbook(&f).await;
+    ops(&f, wb, json!([insert_auto(&f, "t1", 5, 0)])).await;
+    let anchor = |d: Value| d["tabs"][0]["objects"][0]["anchor"].clone();
+    let beside = thread_at(&f, wb, cell("s1", 6, 4)).await;
+    let line = thread_at(&f, wb, row("s1", 12)).await;
+    let above = thread_at(&f, wb, cell("s1", 1, 0)).await;
+    let done = ops(
+        &f,
+        wb,
+        json!([{ "op": "insert_rows", "at": 5, "count": 3 }]),
+    )
+    .await;
+    assert_eq!(anchor(doc_of(&f, wb).await), json!({ "r": 8, "c": 0 }));
+    assert_eq!(place(&f, beside).await, on("s1", 9, Some(4)));
+    assert_eq!(place(&f, line).await, on("s1", 15, None));
+    assert_eq!(place(&f, above).await, on("s1", 1, Some(0)));
+    let undone = ops(&f, wb, done["inverse"].clone()).await;
+    assert_eq!(anchor(doc_of(&f, wb).await), json!({ "r": 5, "c": 0 }));
+    assert_eq!(place(&f, beside).await, on("s1", 6, Some(4)));
+    assert_eq!(place(&f, line).await, on("s1", 12, None));
+    ops(&f, wb, undone["inverse"].clone()).await;
+    assert_eq!(anchor(doc_of(&f, wb).await), json!({ "r": 8, "c": 0 }));
+    assert_eq!(place(&f, beside).await, on("s1", 9, Some(4)), "redo");
+}
+
+/// A comment on an empty cell stays on that cell while a table lies over it, and is there again
+/// when the table goes. The width comes from the server (`auto_cols`), so it is the second
+/// column of the table that covers the second comment.
+#[tokio::test]
+async fn a_table_placed_over_a_commented_cell_keeps_the_comment_on_its_cell() {
+    let f = fx().await;
+    let wb = sheet_workbook(&f).await;
+    let under = thread_at(&f, wb, cell("s1", 4, 2)).await;
+    let widened = thread_at(&f, wb, cell("s1", 5, 3)).await;
+    let before = places_of(&f, wb).await;
+    let done = ops(&f, wb, json!([insert_auto(&f, "t1", 4, 2)])).await;
+    assert_eq!(
+        done["objects"][0]["objects"][0]["size"]["cols"], 2,
+        "{done}"
+    );
+    assert_eq!(places_of(&f, wb).await, before);
+    // Rows above it: the table and the comments under it stay together.
+    let moved = ops(
+        &f,
+        wb,
+        json!([{ "op": "insert_rows", "at": 0, "count": 2 }]),
+    )
+    .await;
+    assert_eq!(place(&f, under).await, on("s1", 6, Some(2)));
+    assert_eq!(place(&f, widened).await, on("s1", 7, Some(3)));
+    ops(&f, wb, moved["inverse"].clone()).await;
+    assert_eq!(places_of(&f, wb).await, before);
+    // Undo the table itself, and redo it.
+    let undone = ops(&f, wb, done["inverse"].clone()).await;
+    assert!(doc_of(&f, wb).await["tabs"][0]["objects"]
+        .as_array()
+        .is_none_or(Vec::is_empty));
+    assert_eq!(places_of(&f, wb).await, before);
+    ops(&f, wb, undone["inverse"].clone()).await;
+    assert_eq!(places_of(&f, wb).await, before);
+}
+
+#[tokio::test]
+async fn styling_a_table_and_a_merge_refused_by_it_leave_every_comment() {
+    let f = fx().await;
+    let wb = sheet_workbook(&f).await;
+    ops(&f, wb, json!([insert_auto(&f, "t1", 5, 0)])).await;
+    thread_at(&f, wb, cell("s1", 5, 3)).await;
+    thread_at(&f, wb, row("s1", 9)).await;
+    let before = places_of(&f, wb).await;
+    let mut styled = table(&f, "t1", 5, 0, "orders");
+    styled["styles"] = json!({ "header": { "b": true, "fill": "#fde68a" } });
+    let done = ops(&f, wb, json!([{ "op": "object_update", "object": styled }])).await;
+    assert_eq!(places_of(&f, wb).await, before);
+    ops(&f, wb, done["inverse"].clone()).await;
+    assert_eq!(places_of(&f, wb).await, before);
+    // The merge would take the comment at (5, 3) to (5, 1): it cuts the table, so nothing moves.
+    let (s, v) = ops_as(
+        &f,
+        wb,
+        "s1",
+        &f.owner_tok,
+        &[],
+        json!([{ "op": "merge", "range": rng(5, 1, 5, 3), "mode": "all" }]),
+    )
+    .await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("object_overlap")),
+        "{v}"
+    );
+    assert_eq!(places_of(&f, wb).await, before);
+}
+
 // ── cost ────────────────────────────────────────────────────────────────────────────────────
 
 /// 1,000 threads and one insert: the added time of the write, printed for the report.
