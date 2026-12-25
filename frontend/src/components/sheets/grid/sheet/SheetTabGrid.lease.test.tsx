@@ -8,6 +8,8 @@ import { SheetTabGrid } from "./SheetTabGrid";
 import type { CellOp, CellRange, SheetSnapshot } from "./types";
 import type { SheetOps } from "./useSheetOps";
 import { LeaseController } from "../../collab/leaseController";
+import { OPEN_GATE, type LeaseGate } from "../../collab/gate";
+import type { SheetGridApi } from "../../shell/gridApi";
 import type { LeaseClient } from "../../collab/client";
 import { editState } from "../../collab/__tests__/fixtures";
 
@@ -142,5 +144,49 @@ describe("SheetTabGrid with the edit lease", () => {
     }
     expect(ops.submit).toHaveBeenCalledTimes(2);
     expect(startFn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SheetTabGrid while control is being handed over", () => {
+  // The hand-over (Give control, Done editing, a take-over) first saves what is typed: it asks the grid to commit the open editor.
+  // That commit must go out although the gate is already closed for new typing (`blocked()` is true while handing over).
+  async function open(handing: { on: boolean }) {
+    const gate: LeaseGate = { ...OPEN_GATE, blocked: () => handing.on, refusal: () => (handing.on ? "Handing control over." : null) };
+    const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+    const ops = fakeOps();
+    let api: SheetGridApi | null = null;
+    const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite gate={gate} functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onApi={a => (api = a)} />);
+    const canvas = await vi.waitFor(() => {
+      const el = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    return { ops, canvas, api: () => api! };
+  }
+
+  it("the commit the hand-over asks for saves the open editor's text", async () => {
+    const handing = { on: false };
+    const { ops, canvas, api } = await open(handing);
+    const u = userEvent.setup();
+    press(canvas, "a");
+    const box = await screen.findByRole("textbox", { name: "Formula" });
+    await u.type(box, "bc");
+    handing.on = true;
+    await act(async () => api().commitEditor());
+    expect(ops.submit).toHaveBeenCalledTimes(1);
+    expect((ops.submit.mock.calls[0]![0] as CellOp[])[0]).toEqual({ op: "set", r: 4, c: 2, input: "abc" });
+  });
+
+  it("but the person's own Enter while handing over is still refused and the text stays", async () => {
+    const handing = { on: false };
+    const { ops, canvas } = await open(handing);
+    const u = userEvent.setup();
+    press(canvas, "a");
+    const box = await screen.findByRole("textbox", { name: "Formula" });
+    await u.type(box, "bc");
+    handing.on = true;
+    await act(async () => void (await u.keyboard("{Enter}")));
+    expect(ops.submit).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Formula" })).toHaveValue("abc");
   });
 });

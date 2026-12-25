@@ -482,10 +482,11 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   }, [setSel]);
 
   const commit = useCallback(
-    (value: string, move: CommitMove) => {
+    (value: string, move: CommitMove, flush = false) => {
       if (editing === null) return;
-      // Someone else has control: the text stays in the editor (the bar says who), nothing is sent.
-      if (gate?.blocked() === true) return;
+      // Someone else has control: the text stays in the editor (the bar says who), nothing is sent. A flush (the hand-over saving
+      // what is typed before it lets go) is not new typing: this tab still holds the lease then, and the text must go out.
+      if (!flush && gate?.blocked() === true) return;
       const state: EditState = { ...edit.current, mode: editing.mode, row: editing.row, col: editing.col, original: editing.value, buffer: value, caret: value.length };
       const key = move.dCol !== 0 ? "Tab" : "Enter";
       const next = reduceEditKey(state, { key, shiftKey: move.dRow < 0 || move.dCol < 0 });
@@ -501,7 +502,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
 
   useEffect(() => {
     commitNow.current = () => {
-      if (editing !== null) commit(bufferRef.current, { dRow: 1, dCol: 0 });
+      if (editing !== null) commit(bufferRef.current, { dRow: 1, dCol: 0 }, true);
     };
     editingNow.current = editing;
   });
