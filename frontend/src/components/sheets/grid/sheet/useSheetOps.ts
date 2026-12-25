@@ -11,7 +11,7 @@ import { appliedOf, leaseCode } from "../../collab/leaseErrors";
 import { tabNamesIn } from "../../collab/keptFormulas";
 import { canReapply, describeOps, type OpRow } from "../../collab/reapply";
 import { isSignedOut, onSignOut } from "../../collab/signOutSync";
-import { clearUnsent, clearUnsentExcept, loadUnsent, saveUnsent, type Unsent } from "../../collab/unsentStore";
+import { clearUnsent, clearUnsentExcept, loadUnsent, saveUnsent, splitByTab, type Unsent } from "../../collab/unsentStore";
 import type { ApplyOpsResponse, CellOp } from "./types";
 
 /** `POST …/cells` takes at most 500 ops. */
@@ -27,6 +27,8 @@ export interface SheetOpsProblem {
   code?: string;
   /** Every batch not applied, in order: the failed one and the ones queued behind it. */
   unsent: CellOp[][];
+  /** The request for the first of them got no answer (the network or the server failed): the server may have applied it. */
+  uncertain?: boolean;
 }
 
 export interface UseSheetOpsOptions {
@@ -146,13 +148,30 @@ function cellsOf(op: CellOp): { r: number; c: number; input: string }[] {
 
 const countOf = (op: CellOp): number => (op.op === "set_range" ? op.inputs.reduce((n, row) => n + row.length, 0) : 1);
 
-/** The text each cell of an op holds now, in the order `describeOps` lists them; "" where there is no single cell. */
+/** The text each cell of an op holds now, in the order `describeOps` lists them: for an op that is not a set, its first target cell; "" where there is none. */
 function nowOf(op: CellOp, tab: string, source: SheetCellSource): string[] {
   if ((op.tab ?? tab) !== tab) return op.op === "set_range" ? op.inputs.flatMap(row => row.map(() => "")) : [""];
-  if (op.op === "set") return [source.input(op.r, op.c)];
-  if (op.op === "set_range") return op.inputs.flatMap((row, i) => row.map((_, j) => source.input(op.r + i, op.c + j)));
-  return [""];
+  const first = (r: { r0: number; c0: number; r1: number; c1: number }) => [source.input(Math.min(r.r0, r.r1), Math.min(r.c0, r.c1))];
+  switch (op.op) {
+    case "set":
+      return [source.input(op.r, op.c)];
+    case "set_range":
+      return op.inputs.flatMap((row, i) => row.map((_, j) => source.input(op.r + i, op.c + j)));
+    case "set_all":
+    case "clear":
+      return first(op.range);
+    case "copy":
+    case "fill":
+      return first(op.dst);
+    case "move":
+      return [source.input(op.dst.r, op.dst.c)];
+    default:
+      return [""];
+  }
 }
+
+/** Doing these twice is not the same as doing them once: a move empties its source, an insert or delete shifts rows again. */
+const NOT_REPEATABLE = new Set<string>(["move", "copy", "insert_rows", "insert_cols", "delete_rows", "delete_cols"]);
 
 /** Every change of the ops as `address<TAB>text`, with no cap. */
 function copyTextOf(ops: readonly CellOp[]): string {
@@ -234,18 +253,22 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   }, []);
 
   /** Keeps `batches` (and what a list on screen still holds) for this user and workbook; nothing when none is signed in. */
-  const keep = useCallback((batches: readonly CellOp[][], baseRev: number) => {
+  const keep = useCallback((batches: readonly CellOp[][], baseRev: number, inFlight = false) => {
     const { user, workbookId, tab, tabNames } = optionsRef.current;
     if (user == null || isSignedOut()) return;
     const earlier = keptRef.current;
     if (batches.length === 0) {
-      // The list on screen is still the only copy of what it holds: leave it be.
+      // Nothing waits: what is kept is the list on screen (other tabs' ops, or what a reload brought back), or nothing.
       if (earlier === null) clearUnsent(user, workbookId);
+      else saveUnsent(user, workbookId, earlier);
       setKeepFailed(false);
       return;
     }
     const ops = [...(earlier?.ops ?? []), ...batches.flat().map((op): CellOp => (op.tab == null ? { ...op, tab } : op))];
-    const result = saveUnsent(user, workbookId, { baseRev: earlier === null ? baseRev : Math.min(earlier.baseRev, baseRev), ops, tabNames: tabNames?.() });
+    // The first batch is the one in a request (or the one whose request just failed without an answer): the server may have it.
+    const from = earlier?.ops.length ?? 0;
+    const sent = [...(earlier?.sent ?? []), ...(inFlight ? Array.from({ length: batches[0]!.length }, (_, i) => from + i) : [])];
+    const result = saveUnsent(user, workbookId, { baseRev: earlier === null ? baseRev : Math.min(earlier.baseRev, baseRev), ops, tabNames: tabNames?.(), ...(sent.length > 0 ? { sent } : {}) });
     setKeepFailed(result === "too_large");
   }, []);
 
@@ -305,12 +328,13 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       message: lease !== null ? (lease === "edit_lost" ? TEXT.lost : ((optionsRef.current.gate ?? OPEN_GATE).refusal() ?? "Someone else is editing this workbook.")) : (pasteProblemText(error instanceof ApiError ? error.code : undefined) ?? sheetOpsErrorText(error, "The change did not save.")),
       code: error instanceof ApiError ? error.code : undefined,
       unsent,
+      uncertain: !(error instanceof ApiError && error.status < 500),
     };
     problemRef.current = next;
     setProblem(next);
     setPending(0);
     // What was not answered stays in this tab's storage: a reload, a sign-in again or a tab that lost control finds it there.
-    keep(unsent, baseRef.current);
+    keep(unsent, baseRef.current, next.uncertain === true);
   }, [keep, waiting]);
 
   const postOne = useCallback(async (ops: CellOp[]): Promise<ApplyOpsResponse> => {
@@ -411,6 +435,8 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
           ops = batch.kind === "undo" ? step.undo : step.redo;
         }
         let response: ApplyOpsResponse;
+        // From here the server may have it, whatever happens to the page: a reload must not offer a move or an insert again.
+        keep(waiting(), baseRef.current, true);
         try {
           response = await post(ops);
         } catch (error) {
@@ -488,7 +514,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         const next: SheetOpsProblem = { ...shown, unsent: [...shown.unsent, ops] };
         problemRef.current = next;
         setProblem(next);
-        keep(next.unsent, baseRef.current);
+        keep(next.unsent, baseRef.current, shown.uncertain === true);
         return;
       }
       optionsRef.current.source.setPending(ops.flatMap(cellsOf));
@@ -548,8 +574,14 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
 
   const discardKept = useCallback(() => {
     const { user, workbookId } = optionsRef.current;
-    if (user != null) clearUnsent(user, workbookId);
-    setKept(null);
+    // Only this tab's ops: what other tabs of the workbook kept stays for them.
+    const current = keptRef.current;
+    const rest = current === null ? null : splitByTab(current, optionsRef.current.tab).rest;
+    if (user != null) {
+      if (rest === null) clearUnsent(user, workbookId);
+      else saveUnsent(user, workbookId, rest);
+    }
+    setKept(rest);
     setKeepFailed(false);
   }, [setKept]);
 
@@ -562,18 +594,24 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const { source: sourceNow, tab: tabNow } = options;
   const keptView = useMemo((): KeptView | null => {
     if (kept === null) return null;
-    const nows = kept.ops.flatMap(op => nowOf(op, tabNow, sourceNow));
-    const rows = describeOps(kept.ops).map((row, i): KeptRow => ({ ...row, now: nows[i] ?? "" }));
+    // Kept edits are stored per workbook; this tab lists and reapplies only its own (an op without a tab is this tab's).
+    const { mine, mineSent } = splitByTab(kept, tabNow);
+    if (mine.length === 0) return null;
+    const nows = mine.flatMap(op => nowOf(op, tabNow, sourceNow));
+    const rows = describeOps(mine).map((row, i): KeptRow => ({ ...row, now: nows[i] ?? "" }));
     const moved = !canReapply(kept, { layout_rev: layoutNow });
-    const gone = !moved && namesGoneTab(kept, tabNamesNow);
+    const gone = !moved && namesGoneTab({ ...kept, ops: mine }, tabNamesNow);
+    const twice = !moved && !gone && mine.some((op, i) => mineSent[i] === true && NOT_REPEATABLE.has(op.op));
     const why = moved
       ? "Rows, columns, tabs or objects changed since you typed this, so a cell such as B7 may be another cell now. Copy the list and enter it again."
       : gone
         ? "A formula names a tab that was renamed or removed since you typed it. Copy the list and enter it again with the new name."
-        : holds
-          ? (gate.refusal() ?? "Someone else is editing this workbook.")
-          : null;
-    return { rows, total: kept.ops.reduce((n, op) => n + countOf(op), 0), copyText: copyTextOf(kept.ops), canReapply: why === null, why };
+        : twice
+          ? "Some of these changes were being sent when the page closed, so they may already be applied. Doing a move, copy, insert or delete twice would damage the sheet. Check the sheet, then copy the list and enter what is missing."
+          : holds
+            ? (gate.refusal() ?? "Someone else is editing this workbook.")
+            : null;
+    return { rows, total: mine.reduce((n, op) => n + countOf(op), 0), copyText: copyTextOf(mine), canReapply: why === null, why };
     // `tabNamesNow` is a new array each render; `tabNamesKey` is its content.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kept, layoutNow, tabNamesKey, holds, gate, sourceNow, tabNow]);
@@ -581,9 +619,10 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const reapplyKept = useCallback(async () => {
     const current = keptRef.current;
     if (current === null || problemRef.current !== null || keptView?.canReapply !== true) return;
-    // The ops go through the queue like typing, which keeps them again until each is answered.
-    setKept(null);
-    await submit(current.ops);
+    // The ops go through the queue like typing, which keeps them again until each is answered; other tabs' ops stay kept.
+    const { mine, rest } = splitByTab(current, optionsRef.current.tab);
+    setKept(rest);
+    await submit(mine);
   }, [keptView, setKept, submit]);
 
   return {

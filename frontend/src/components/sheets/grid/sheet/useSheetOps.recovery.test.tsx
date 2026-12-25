@@ -54,7 +54,7 @@ describe("keeping unsent ops (S5 §5.1)", () => {
     const { hook } = setup();
     act(() => void hook.result.current.submit([set(0, 0, "a")]));
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(loadUnsent("u1", "wb1")).toEqual({ baseRev: 5, ops: [stamped(0, 0, "a")], tabNames: ["Sheet 1"] });
+    expect(loadUnsent("u1", "wb1")).toEqual({ baseRev: 5, ops: [stamped(0, 0, "a")], tabNames: ["Sheet 1"], sent: [0] });
     await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
     expect(loadUnsent("u1", "wb1")).toBeNull();
   });
@@ -68,7 +68,7 @@ describe("keeping unsent ops (S5 §5.1)", () => {
     await waitFor(() => expect(calls).toHaveLength(1));
     await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(loadUnsent("u1", "wb1")).toEqual({ baseRev: 6, ops: [stamped(1, 0, "b")], tabNames: ["Sheet 1"] });
+    expect(loadUnsent("u1", "wb1")).toEqual({ baseRev: 6, ops: [stamped(1, 0, "b")], tabNames: ["Sheet 1"], sent: [0] });
   });
 
   it("keeps nothing without a signed-in user, and nothing for another user's key", async () => {
@@ -293,5 +293,107 @@ describe("sign-out (S5 §5.1)", () => {
     const other = setup({ user: "u2", layoutRev: 5 });
     expect(other.hook.result.current.kept).toBeNull();
     expect(loadUnsent("u2", "wb1")).toBeNull();
+  });
+});
+
+const on2 = (r: number, c: number, input: string): CellOp => ({ op: "set", tab: "Sheet 2", r, c, input });
+
+describe("kept edits belong to their tab (QA S3)", () => {
+  it("Sheet 2's kept ops do not show on Sheet 1, and only Sheet 1's are reapplied and dropped", async () => {
+    saveUnsent("u1", "wb1", { baseRev: 5, ops: [stamped(0, 0, "one"), on2(1, 1, "two")] });
+    const { hook } = setup({ layoutRev: 5 });
+    expect(hook.result.current.kept?.rows.map(r => r.text)).toEqual(["one"]);
+    expect(hook.result.current.kept?.total).toBe(1);
+    expect(hook.result.current.kept?.copyText).not.toContain("two");
+    act(() => void hook.result.current.reapplyKept());
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(JSON.parse(calls[0]!.init.body as string).ops).toEqual([stamped(0, 0, "one")]);
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    expect(loadUnsent("u1", "wb1")?.ops).toEqual([on2(1, 1, "two")]);
+  });
+
+  it("Discard on Sheet 1 keeps what Sheet 2 holds, and a tab with none shows no list", () => {
+    saveUnsent("u1", "wb1", { baseRev: 5, ops: [stamped(0, 0, "one"), on2(1, 1, "two")] });
+    const { hook } = setup({ layoutRev: 5 });
+    act(() => hook.result.current.discardKept());
+    expect(hook.result.current.kept).toBeNull();
+    expect(loadUnsent("u1", "wb1")?.ops).toEqual([on2(1, 1, "two")]);
+  });
+
+  it("a workbook whose kept ops are all Sheet 2's shows nothing on Sheet 1", () => {
+    saveUnsent("u1", "wb1", { baseRev: 5, ops: [on2(1, 1, "two")] });
+    expect(setup({ layoutRev: 5 }).hook.result.current.kept).toBeNull();
+  });
+});
+
+const move = (): CellOp => ({ op: "move", tab: "Sheet 1", src: { tab: "Sheet 1", range: { r0: 0, c0: 0, r1: 0, c1: 0 } }, dst: { r: 4, c: 4 } });
+
+describe("ops that were in flight at the reload (QA S3)", () => {
+  it("a move that may already be applied is listed with the reason and not offered again; a typed value in flight still is", async () => {
+    const first = setup();
+    act(() => void first.hook.result.current.submit([move()]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    first.hook.unmount(); // the page reloads with the request out
+    const again = setup({ layoutRev: 5 });
+    expect(again.hook.result.current.kept?.canReapply).toBe(false);
+    expect(again.hook.result.current.kept?.why).toMatch(/may already/i);
+    await act(async () => again.hook.result.current.reapplyKept());
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a typed value that was in flight is safe to send again", async () => {
+    const first = setup();
+    act(() => void first.hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    first.hook.unmount();
+    expect(setup({ layoutRev: 5 }).hook.result.current.kept?.canReapply).toBe(true);
+  });
+
+  it("a move that was only queued behind the one in flight has not been sent: Reapply is still offered for it", async () => {
+    const first = setup();
+    act(() => {
+      void first.hook.result.current.submit([set(0, 0, "a")]);
+      void first.hook.result.current.submit([move()]);
+    });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    first.hook.unmount();
+    expect(setup({ layoutRev: 5 }).hook.result.current.kept?.canReapply).toBe(true);
+  });
+});
+
+describe("the value now beside ops that are not a set (QA S4)", () => {
+  it("a clear, a fill and a copy show what their first target cell holds now", () => {
+    saveUnsent("u1", "wb1", {
+      baseRev: 5,
+      ops: [
+        { op: "clear", tab: "Sheet 1", range: { r0: 0, c0: 0, r1: 1, c1: 1 }, what: "all" },
+        { op: "fill", tab: "Sheet 1", src: { r0: 0, c0: 0, r1: 0, c1: 0 }, dst: { r0: 2, c0: 2, r1: 3, c1: 2 }, series: false },
+      ],
+    });
+    const { hook, source } = setup({ layoutRev: 5 });
+    const rows = hook.result.current.kept!.rows;
+    expect(rows.map(r => r.now)).toEqual([source.input(0, 0), source.input(2, 2)]);
+  });
+});
+
+describe("a request that got no answer (QA S3)", () => {
+  it("a move whose request failed on the network may have landed: after Reload it is listed, not offered again", async () => {
+    const first = setup();
+    act(() => void first.hook.result.current.submit([move()]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(new TypeError("network down")));
+    expect(first.hook.result.current.problem).not.toBeNull();
+    first.hook.unmount();
+    const again = setup({ layoutRev: 5 });
+    expect(again.hook.result.current.kept?.canReapply).toBe(false);
+    expect(again.hook.result.current.kept?.why).toMatch(/may already/i);
+  });
+  it("a move the server refused (409) did not land: it may be offered again", async () => {
+    const first = setup();
+    act(() => void first.hook.result.current.submit([move()]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(conflict()));
+    first.hook.unmount();
+    expect(setup({ layoutRev: 5 }).hook.result.current.kept?.canReapply).toBe(true);
   });
 });

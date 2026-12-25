@@ -11,6 +11,11 @@ export interface Unsent {
   doc?: { base: WorkbookDoc; mine: WorkbookDoc };
   /** The tab names of the workbook when the ops were made: a kept formula that names one that is gone is never reapplied. */
   tabNames?: string[];
+  /**
+   * Indices into `ops` of ops that were in a request when the copy was last written: the server may have applied them
+   * already, so an op that is not safe to do twice (a move, an insert…) is never offered again for them.
+   */
+  sent?: number[];
 }
 
 /** 1 MB of UTF-8. Above it the copy is not kept and the screen says the changes are only in this tab. */
@@ -65,6 +70,7 @@ function isUnsent(v: unknown): v is Unsent {
   if (typeof v.baseRev !== "number" || !Number.isInteger(v.baseRev) || v.baseRev < 0) return false;
   if (!Array.isArray(v.ops) || !v.ops.every(op => isObject(op) && typeof op.op === "string")) return false;
   if (v.tabNames !== undefined && !(Array.isArray(v.tabNames) && v.tabNames.every(n => typeof n === "string"))) return false;
+  if (v.sent !== undefined && !(Array.isArray(v.sent) && v.sent.every(n => typeof n === "number" && Number.isInteger(n) && n >= 0))) return false;
   if (v.doc === undefined) return true;
   return isObject(v.doc) && isObject(v.doc.base) && isObject(v.doc.mine);
 }
@@ -126,4 +132,25 @@ export function clearAllUnsent(): void {
 export function clearUnsentExcept(user: string): void {
   const mine = userPrefix(user);
   removeWhere(key => !key.startsWith(mine));
+}
+
+/** The ops of `u` that belong to `tab` (an op without a tab belongs to it), which of them were in flight, and what is left for the other tabs. */
+export function splitByTab(u: Unsent, tab: string): { mine: CellOp[]; mineSent: boolean[]; rest: Unsent | null } {
+  const sent = new Set(u.sent ?? []);
+  const mine: CellOp[] = [];
+  const mineSent: boolean[] = [];
+  const rest: CellOp[] = [];
+  const restSent: number[] = [];
+  u.ops.forEach((op, i) => {
+    if ((op.tab ?? tab) === tab) {
+      mine.push(op);
+      mineSent.push(sent.has(i));
+    } else {
+      if (sent.has(i)) restSent.push(rest.length);
+      rest.push(op);
+    }
+  });
+  const { sent: _drop, ...others } = u;
+  void _drop;
+  return { mine, mineSent, rest: rest.length === 0 ? null : { ...others, ops: rest, ...(restSent.length > 0 ? { sent: restSent } : {}) } };
 }
