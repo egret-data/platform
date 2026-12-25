@@ -67,15 +67,16 @@ async function type(page: Page, at: string, text: string, commit = true) {
   await page.keyboard.type(text);
   if (commit) await page.keyboard.press("Enter");
 }
-/**
- * "You are editing" is on screen. A new holder's grid re-opens its session a few hundred ms later, and a key typed in that moment is
- * dropped with the old editor (a product race, in the report): wait it out before typing, as a person's reaction time does.
- */
+/** Right-click on a row number, then the menu's insert item (one row). */
+async function insertRowAbove(page: Page, row: number) {
+  const box = (await page.locator('[data-name="sheet-tab-grid"] canvas').first().boundingBox())!;
+  await page.mouse.click(box.x + GUTTER / 2, box.y + HEADER + row * ROW_H + ROW_H / 2, { button: "right" });
+  await page.getByRole("menuitem", { name: /Insert .*above/ }).click();
+}
+/** "You are editing" is on screen: from here on every key counts, also while the grid opens its session again. */
 async function gotControl(page: Page, timeout: number): Promise<number> {
   await expect(bar(page)).toContainText("You are editing", { timeout });
-  const at = Date.now();
-  await page.waitForTimeout(1_000);
-  return at;
+  return Date.now();
 }
 const bar = (page: Page) => page.locator('[data-name="edit-bar"]');
 const recovery = (page: Page) => page.getByRole("region", { name: "Unsaved changes" });
@@ -230,6 +231,95 @@ test.describe("Sheets S5 hand-over and live view (real server, two browsers, two
       const t1 = Date.now();
       await expect.poll(() => ink(a.page, 0, 1), { timeout: 5_000, message: "A sees B's cell" }).toBeGreaterThan(0);
       log("2 A sees B's cell", Date.now() - t1);
+    } finally {
+      await a.context.close();
+      await b.context.close();
+    }
+    await closing(id, accepted);
+  });
+
+  test("2b. B types while the grid opens its session again after the grant: a word, Enter, Tab, a paste and a fill all land", async ({ browser }) => {
+    const id = await make("s5q1 window");
+    const a = await open(browser, ADMIN, id);
+    const b = await open(browser, lanLogin, id);
+    await b.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(b.page.url()).origin });
+    const accepted: Record<string, string> = {};
+    try {
+      await type(a.page, "A1", "first");
+      accepted.A1 = "first";
+      await saved(id, "A1", "first");
+      await expect(bar(b.page)).toContainText("is editing", { timeout: 10_000 });
+      await b.page.getByRole("button", { name: "Ask to edit" }).click();
+      const banner = a.page.locator('[data-name="edit-request"]');
+      await expect(banner).toBeVisible({ timeout: 10_000 });
+      await b.page.evaluate(() => navigator.clipboard.writeText("p1\tp2"));
+      // From here every re-open of B's tab takes 3 s, so all of B's keys fall inside it. A new look (Bold) is what makes B re-open.
+      let opening = 0;
+      await b.page.route(/\/tabs\/[^/]+\/open$/, async (route) => {
+        opening++;
+        await new Promise((r) => setTimeout(r, 3_000));
+        await route.continue().catch(() => {});
+        opening--;
+      });
+      await select(a.page, "A1");
+      await a.page.keyboard.press("Control+b");
+      await expect.poll(() => opening, { timeout: 10_000, message: "B opens its tab again" }).toBeGreaterThan(0);
+      await banner.getByRole("button", { name: "Give control" }).click();
+      await gotControl(b.page, 15_000);
+      await select(b.page, "B1");
+      await b.page.keyboard.type("fast");
+      await b.page.keyboard.press("Enter");
+      await b.page.keyboard.type("tabbed");
+      await b.page.keyboard.press("Tab");
+      await b.page.keyboard.type("next");
+      await b.page.keyboard.press("Enter");
+      await select(b.page, "D1");
+      await b.page.keyboard.press("Control+v");
+      await select(b.page, "B1:B3");
+      await b.page.keyboard.press("Control+d");
+      await select(b.page, "G1");
+      await b.page.keyboard.type("still open");
+      expect(opening, "every key above was pressed while the tab was being opened").toBeGreaterThan(0);
+      await expect.poll(() => opening, { timeout: 15_000 }).toBe(0);
+      await b.page.waitForTimeout(500);
+      await b.page.keyboard.type("!");
+      await b.page.keyboard.press("Enter");
+      // Ctrl+D copies B1 over B2 and B3
+      Object.assign(accepted, { B1: "fast", B2: "fast", B3: "fast", C2: "next", D1: "p1", E1: "p2", G1: "still open!" });
+      await saved(id, "G1", "still open!");
+    } finally {
+      await a.context.close();
+      await b.context.close();
+    }
+    await closing(id, accepted);
+  });
+
+  test("2c. A inserts a row while B has a draft open, then gives control: B's text is listed, not written into what is another cell now", async ({ browser }) => {
+    const id = await make("s5q1 moved");
+    const a = await open(browser, ADMIN, id);
+    const b = await open(browser, lanLogin, id);
+    const accepted: Record<string, string> = {};
+    try {
+      await type(a.page, "A5", "row five");
+      await saved(id, "A5", "row five");
+      await expect(bar(b.page)).toContainText("is editing", { timeout: 10_000 });
+      await b.page.getByRole("button", { name: "Ask to edit" }).click();
+      const banner = a.page.locator('[data-name="edit-request"]');
+      await expect(banner).toBeVisible({ timeout: 10_000 });
+      await type(b.page, "B5", "beside five", false);
+      await insertRowAbove(a.page, 1);
+      accepted.A6 = "row five";
+      await saved(id, "A6", "row five");
+      await banner.getByRole("button", { name: "Give control" }).click();
+      await gotControl(b.page, 15_000);
+      await b.page.keyboard.press("Enter");
+      await expect(recovery(b.page)).toContainText("B5: beside five", { timeout: 10_000 });
+      await expect(recovery(b.page)).toContainText("Rows, columns, tabs or objects changed since you typed this");
+      // B now sees the moved row and what B types next goes out
+      await expect.poll(() => ink(b.page, 5, 0), { timeout: 10_000 }).toBeGreaterThan(0);
+      await type(b.page, "B8", "after");
+      accepted.B8 = "after";
+      await saved(id, "B8", "after");
     } finally {
       await a.context.close();
       await b.context.close();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sheetsOpenTab, sheetsReadCells } from "@/api/generated/sheets/sheets";
 import type { SheetSnapshot, TabWarning } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
@@ -75,10 +75,31 @@ interface Opened {
 
 /** Opens a sheet tab (`POST …/open`) and mounts its grid over the snapshot; Reload and a 410 open it again. */
 export function SheetTabPane(props: SheetTabPaneProps) {
+  return <SheetTabSession key={`${props.ws}:${props.workbookId}:${props.tab}`} {...props} />;
+}
+
+/**
+ * One tab's sessions. A re-open keeps the grid mounted and swaps the new snapshot into it when it arrives: the person may be
+ * typing (control was granted a moment ago), and the editor with its text, caret and focus lives in the grid.
+ */
+function SheetTabSession(props: SheetTabPaneProps) {
   const { ws, workbookId, tab, onNotices } = props;
   const [opens, setOpens] = useState(0);
-  const [state, setState] = useState<{ key: string; opened: Opened | null; failed: boolean; movedOn?: boolean }>({ key: "", opened: null, failed: false });
-  const key = `${ws}:${workbookId}:${tab}:${opens}`;
+  const [opened, setOpened] = useState<Opened | null>(null);
+  const [failed, setFailed] = useState<"failed" | "moved_on" | null>(null);
+  const waiters = useRef<(() => void)[]>([]);
+  /** Asks for a re-open; resolves once its snapshot is in the grid. */
+  const reopen = useCallback(
+    () =>
+      new Promise<void>(resolve => {
+        waiters.current.push(resolve);
+        setOpens(n => n + 1);
+      }),
+    [],
+  );
+  const onSwapped = useCallback(() => {
+    for (const resolve of waiters.current.splice(0)) resolve();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,53 +113,85 @@ export function SheetTabPane(props: SheetTabPaneProps) {
         const reply = response.status === 200 ? response.data : null;
         const snapshot = reply?.sheet ?? null;
         if (reply !== null) onNotices?.({ tab, warnings: reply.warnings });
-        setState({ key, opened: reply === null || snapshot === null ? null : { session: reply.session ?? null, snapshot }, failed: snapshot === null });
+        if (reply === null || snapshot === null) setFailed("failed");
+        else {
+          setFailed(null);
+          setOpened({ session: reply.session ?? null, snapshot });
+        }
       } catch (error) {
-        if (!cancelled) setState({ key, opened: null, failed: true, movedOn: isMovedOn(error) });
+        if (!cancelled) setFailed(isMovedOn(error) ? "moved_on" : "failed");
       }
     })();
     return () => {
       cancelled = true;
       ctl.abort();
     };
-  }, [ws, workbookId, tab, key, onNotices]);
+  }, [ws, workbookId, tab, opens, onNotices]);
 
-  if (state.key !== key) return <Skeleton className="h-full w-full" data-name="sheet-tab-loading" />;
-  if (state.opened === null || state.failed) {
-    return (
-      <p role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 p-4 text-sm">
-        <span className="min-w-0 flex-1 text-destructive">{state.movedOn === true ? SHEET_MOVED_ON_TEXT : "Failed to open this sheet tab."}</span>
-        <Button variant="outline" size="sm" onClick={() => setOpens(n => n + 1)}>
-          {state.movedOn === true ? "Try again" : "Retry"}
-        </Button>
-      </p>
-    );
-  }
-  return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
+  return (
+    <>
+      {failed !== null && (
+        <p role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 p-4 text-sm">
+          <span className="min-w-0 flex-1 text-destructive">{failed === "moved_on" ? SHEET_MOVED_ON_TEXT : "Failed to open this sheet tab."}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setFailed(null);
+              setOpens(n => n + 1);
+            }}
+          >
+            {failed === "moved_on" ? "Try again" : "Retry"}
+          </Button>
+        </p>
+      )}
+      {opened === null ? (
+        failed === null && <Skeleton className="h-full w-full" data-name="sheet-tab-loading" />
+      ) : (
+        // Hidden, not unmounted, while an open has failed: a draft in the grid comes back with Retry.
+        <div className={failed === null ? "contents" : "hidden"}>
+          <OpenedSheetTab {...props} opened={opened} onReopen={reopen} onSwapped={onSwapped} />
+        </div>
+      )}
+    </>
+  );
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void }) {
+  const session = useRef(opened.session);
+  const reopenOps = useRef(onReopen);
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
         tab,
         readCells: createReadCells({
           post: async (body, signal) => (await sheetsReadCells(ws, workbookId, tab, body, { signal })).data as { cells: SheetSnapshot["cells"] },
-          getSession: () => opened.session,
+          getSession: () => session.current,
+          // Resolves when the new snapshot is in, so the read that met the expired session goes again with the new one.
           reopen: async () => {
-            onReopen();
-            return null;
+            await reopenOps.current();
+            return session.current;
           },
         }),
       }),
-    // The snapshot is this open's; a new open remounts this component.
+    // The first open's snapshot; a later one is swapped in below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
   const tabNamesNow = useCallback(() => tabNames ?? [], [tabNames]);
   const tabKeysNow = useCallback(() => tabKeys ?? [], [tabKeys]);
   const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onDocStep });
-  const { canUndo, canRedo, undo, redo, idle, settled, recordDocStep } = ops;
+  const { canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen } = ops;
+  // After the ops hook's own effects, so its next request already has the new session when the re-open is reported done.
+  const shown = useRef(opened);
+  useEffect(() => {
+    reopenOps.current = reopen;
+    if (shown.current === opened) return;
+    shown.current = opened;
+    session.current = opened.session;
+    source.replace(opened.snapshot);
+    onSwapped();
+  }, [opened, onSwapped, reopen, source]);
   useEffect(() => {
     onOps?.({ ...ops });
     // `ops` is a new object each render; what the screen uses is below.
@@ -149,5 +202,5 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     onSource?.(source);
     return () => onSource?.(null);
   }, [source, onSource]);
-  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} />;
+  return <SheetTabGrid opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} />;
 }

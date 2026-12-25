@@ -71,6 +71,8 @@ export interface SheetTabGridProps {
   commentMarks?: CommentMarks;
   /** "Add comment" in the cell and row menus; absent when this person cannot comment (or the server has no comments). */
   onAddComment?: (place: { kind: "cell"; r: number; c: number } | { kind: "row"; r: number }) => void;
+  /** Changes when the tab was opened again under this grid: the rows on screen are asked for again. */
+  opened?: unknown;
 }
 
 interface Editing {
@@ -112,7 +114,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -245,6 +247,14 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     [source],
   );
 
+  const openedOnce = useRef(opened);
+  useEffect(() => {
+    if (openedOnce.current === opened) return;
+    openedOnce.current = opened;
+    const region = lastRegion.current;
+    if (region !== null) ensureRegion(region.y, region.height);
+  }, [opened, ensureRegion]);
+
   const paintGrid = useMemo(() => gridOf(source, zoom), [source, zoom]);
   const measure = useMemo(() => canvasMeasure({ baseFontPx: 13, zoom, fontFamily: theme.fontFamily, fallback: measureSheetText }), [theme.fontFamily, zoom]);
 
@@ -317,6 +327,11 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const errorLine = errorCell?.t === "e" && source.errorMessage(activeRow, activeCol) !== null ? `${errorCell.v} ${source.errorMessage(activeRow, activeCol)}` : null;
 
   const send = useCallback((list: CellOp[]) => void ops.submit(list), [ops]);
+  // A draft names its cell by address. When a re-open moved rows or columns under it, that address is another cell: it is listed.
+  const layoutEpoch = useCallback(() => ops.layoutEpoch?.() ?? 0, [ops]);
+  const draftEpoch = useRef(0);
+  const barEpoch = useRef(0);
+  const sendDraft = useCallback((list: CellOp[], begun: number) => (begun === layoutEpoch() ? send(list) : ops.setAside(list)), [layoutEpoch, ops, send]);
 
   // F5: clipboard and fill handle read the selection when they fire.
   const rangeNow = useRef<CellRange>(rangeOf(selection, activeCell));
@@ -465,15 +480,16 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const fill = useFillHandle({ canWrite, source, frameRef, range: () => rangeNow.current, send, onFilled: selectRange });
 
   const applyIntent = useCallback(
-    (state: EditState) => {
+    (state: EditState, begun?: number) => {
       const { intent } = state;
+      const send = (list: CellOp[]) => sendDraft(list, begun ?? layoutEpoch());
       if (intent === null) return;
       if (intent.kind !== "clear") clip.edited();
       if (intent.kind === "set") send([{ op: "set", r: intent.row, c: intent.col, input: intent.value }]);
       else if (intent.kind === "set_all") send([{ op: "set_all", range: intent.range, input: intent.value }]);
       else send([{ op: "clear", range: intent.range, what: "contents" }]);
     },
-    [clip, send],
+    [clip, layoutEpoch, sendDraft],
   );
 
   const moveTo = useCallback((row: number, col: number) => {
@@ -491,7 +507,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       const key = move.dCol !== 0 ? "Tab" : "Enter";
       const next = reduceEditKey(state, { key, shiftKey: move.dRow < 0 || move.dCol < 0 });
       edit.current = next;
-      applyIntent(next);
+      applyIntent(next, draftEpoch.current);
       setEditing(null);
       setRefs([]);
       moveTo(next.row, next.col);
@@ -512,6 +528,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     // The first edit asks for control, once: the answer is shared with every write that waits for it. Typing goes on meanwhile.
     void gate?.ensure();
     bufferRef.current = value;
+    draftEpoch.current = layoutEpoch();
     const { row, col } = ownerOf(source.mergeLookup(), hitRow, hitCol);
     // The editor mounts with this very keystroke (it takes focus in its mount effect), so keys typed right after the first
     // are not lost to the canvas. Its place is the cell's box when the grid can say it now, else it is measured next frame.
@@ -520,7 +537,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     const known = bounds !== undefined && frame !== undefined && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && bounds.width > 0;
     setAnchorBounds(known ? { x: bounds.x - frame.left, y: bounds.y - frame.top, width: bounds.width, height: bounds.height } : null);
     setEditing({ row, col, value, mode: kind });
-  }, [canWrite, gate, source]);
+  }, [canWrite, gate, layoutEpoch, source]);
 
   const onKeyDown = useCallback(
     (event: GridKeyLike & { cancel: () => void; preventDefault: () => void }) => {
@@ -642,9 +659,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           functions={functions}
           check={check}
           canWrite={canWrite}
+          onDraft={() => {
+            barEpoch.current = layoutEpoch();
+          }}
           onCommit={(value, move) => {
             clip.edited();
-            send([{ op: "set", r: activeRow, c: activeCol, input: value }]);
+            sendDraft([{ op: "set", r: activeRow, c: activeCol, input: value }], barEpoch.current);
             moveTo(Math.max(0, Math.min(source.rowCount() - 1, activeRow + move.dRow)), Math.max(0, Math.min(source.colCount() - 1, activeCol + move.dCol)));
             gridRef.current?.focus();
           }}
@@ -759,7 +779,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
               setEditing(null);
               setRefs([]);
               clip.edited();
-              send([{ op: "set_all", range, input: value }]);
+              sendDraft([{ op: "set_all", range, input: value }], draftEpoch.current);
               gridRef.current?.focus();
             }}
             onCancel={() => {

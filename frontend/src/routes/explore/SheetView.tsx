@@ -302,20 +302,23 @@ function Workbench({
 
   // The edit lease (spec §4) is built after the editor and the ops, which it needs to save; they reach it through this gate.
   const leaseGate = useGateProxy();
+  const sheetOps = useRef<SheetOps | null>(null);
   const editor = useWorkbookEditor({
     ws,
     workbook,
     canWrite,
     etag,
     gate: leaseGate.gate,
-    onSaved: () => void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) }),
+    onSaved: () => {
+      sheetOps.current?.noteSave();
+      void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) });
+    },
   });
   const { value, saved, edit: editRaw } = editor;
   const layoutRevNow = useCallback(() => editor.shownRevs().layout_rev, [editor]);
-  // The open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
+  // `sheetOps`, the open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
   // open goes on it too (spec §9). A change that only moves `active_tab`, or one coalesced into the previous (typing a name), stays in
   // the document's own history.
-  const sheetOps = useRef<SheetOps | null>(null);
   const [sheetUndo, setSheetUndo] = useState({ canUndo: false, canRedo: false });
   const applyingDocStep = useRef(false);
   const onOps = useCallback((ops: SheetOps | null) => {
@@ -521,8 +524,10 @@ function Workbench({
     // which keeps the change visible until they choose Reload.
     if (editorStatusRef.current === "saved") await editorRef.current.reload();
     const source = sheetSource.current;
-    // A look the open session lacks needs a re-open; it waits for the queued ops so none is lost with the old session.
-    if (source !== null && (await source.refreshVisible())) void (sheetOps.current?.idle() ?? Promise.resolve()).then(() => reloadAllRef.current());
+    // Moved rows or columns, or a look the open session lacks, need a re-open. The grid stays mounted, and what is typed from now on
+    // waits for it: `reopen` holds every request from this call on, before the grant lets the first one go.
+    if (sheetOps.current?.layoutMoved() === true) void sheetOps.current.reopen();
+    else if (source !== null && (await source.refreshVisible())) void sheetOps.current?.reopen();
   }, []);
   const isQuiet = useCallback(() => sheetGridRef.current?.editorOpen() !== true && (sheetOps.current?.settled() ?? true) && editorStatusRef.current === "saved", []);
   const lease = useEditLease({ ws, id, clientId, live: live.state, flushAll, syncTo, isQuiet });
