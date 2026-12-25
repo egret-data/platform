@@ -39,6 +39,7 @@ const EXPECTED: Record<string, string> = {
   "grid.edge-left#0": "nothing",
   "grid.edge-right#0": "prevented; cell Z1",
   "grid.edge-up#0": "nothing",
+  "edit.delete#0": `ops [{"op":"clear","range":{"r0":0,"c0":0,"r1":1,"c1":1},"what":"contents"}]`,
   "grid.edit-cell#0": "prevented; editor",
   "grid.edit-cell#1": "editor",
   "help.shortcuts#0": "nothing",
@@ -52,7 +53,9 @@ const EXPECTED: Record<string, string> = {
   "shell.region-next#0": "nothing",
   "shell.region-prev#0": "nothing",
   "tabs.next#0": "prevented; tab Data tabOrders; cell A1",
+  "tabs.next#1": "prevented; tab Data tabOrders; cell A1",
   "tabs.prev#0": "prevented; tab Sheet tabBefore; cell A1",
+  "tabs.prev#1": "prevented; tab Sheet tabBefore; cell A1",
 };
 
 describe("every chord of the keyboard map on the real grid (macOS)", () => {
