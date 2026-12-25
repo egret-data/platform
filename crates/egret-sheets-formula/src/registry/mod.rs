@@ -258,16 +258,18 @@ pub static REFUSED: &[(&str, RefusedReason)] = &[
     ("HLOOKUP", RefusedReason::Differs), // row_index_num 0: #REF!, #VALUE!
     ("LOOKUP", RefusedReason::Differs), // LOOKUP("x",{1,2}): 2, #N/A
     ("MDETERM", RefusedReason::Differs), // a blank cell: 0, #VALUE!
+    // G6 join audit: LCM([@Qty],4) with Qty blank: 4, 0 (Excel counts a blank cell as 0).
+    ("LCM", RefusedReason::Differs),
     ("SERIESSUM", RefusedReason::Differs), // x blank: #NUM!, 0; a text coefficient: 2, #VALUE!
-    ("SUMX2MY2", RefusedReason::Differs), // {1,"a",3},{1,1,1}: 7, 8 (pairs with text are skipped)
-    ("SUMX2PY2", RefusedReason::Differs), // {1,"a",3},{1,1,1}: 13, 12
-    ("SUMXMY2", RefusedReason::Differs), // {1,"a",3},{1,1,1}: 5, 4
-    ("DOLLAR", RefusedReason::Differs), // DOLLAR(1,128): a 128-decimal text, #VALUE!
-    ("FIXED", RefusedReason::Differs),  // FIXED(1,128): a 128-decimal text, #VALUE!
+    ("SUMX2MY2", RefusedReason::Differs),  // {1,"a",3},{1,1,1}: 7, 8 (pairs with text are skipped)
+    ("SUMX2PY2", RefusedReason::Differs),  // {1,"a",3},{1,1,1}: 13, 12
+    ("SUMXMY2", RefusedReason::Differs),   // {1,"a",3},{1,1,1}: 5, 4
+    ("DOLLAR", RefusedReason::Differs),    // DOLLAR(1,128): a 128-decimal text, #VALUE!
+    ("FIXED", RefusedReason::Differs),     // FIXED(1,128): a 128-decimal text, #VALUE!
     ("NUMBERVALUE", RefusedReason::Differs), // NUMBERVALUE(" 3 000 "): #VALUE!, 3000
     ("TEXTAFTER", RefusedReason::Differs), // an omitted instance_num: #VALUE!
     ("TEXTBEFORE", RefusedReason::Differs), // an omitted instance_num: #VALUE!
-    ("WEEKNUM", RefusedReason::Differs), // g6_weeknum_03 WEEKNUM(DATE(2024,12,30),1): 53, 1
+    ("WEEKNUM", RefusedReason::Differs),   // g6_weeknum_03 WEEKNUM(DATE(2024,12,30),1): 53, 1
     // G6 T3d: IronCalc 0.9.1 differs from Excel (case id, IronCalc, Excel or the exact value).
     ("BESSELI", RefusedReason::Differs), // BESSELI(30,2): 730436904437.174, 730436828561.38
     ("BESSELK", RefusedReason::Differs), // BESSELK(1.5,1): 0.277387803632259, 0.277387803602702

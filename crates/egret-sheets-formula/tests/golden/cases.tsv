@@ -345,6 +345,10 @@ date_09	DATE	DS	=DATE(2024,1,1/0)	=DATE(2024,1,1/0)	{}	{"t":"e","v":"#DIV/0!"}
 date_10	DATE	DS	=DATE(2024,-1,31)	=DATE(2024,-1,31)	{}	{"serial":"45261","t":"d","v":"2023-12-01"}
 date_11	DATE	DS	=DATE(9999,12,31)	=DATE(9999,12,31)	{}	{"serial":"2958465","t":"d","v":"9999-12-31"}
 date_12	DATE	DS	=DATE([@Note],1,1)	=DATE(B2,1,1)	{"Note":"x"}	{"t":"e","v":"#VALUE!"}
+date_1900_01	DATE	S	=DATE(1900,1,1)	=DATE(1900,1,1)	{}	{"serial":"2","t":"d","v":"1900-01-01"}
+date_1900_02	DATE	S	=DATE(1900,2,28)	=DATE(1900,2,28)	{}	{"serial":"60","t":"d","v":"1900-02-28"}
+date_1900_03	DATE	S	=DATE(1900,3,1)	=DATE(1900,3,1)	{}	{"serial":"61","t":"d","v":"1900-03-01"}
+day_1900_01	DAY	S	=DAY(60)	=DAY(60)	{}	{"t":"n","v":"28"}
 year_01	YEAR	DS	=YEAR([@Day])	=YEAR(F2)	{"Day":"2024-02-29","Flag":true,"Note":"x","Price":10.5,"Qty":5,"Region":"east","Revenue":52.5}	{"t":"n","v":"2024"}
 year_02	YEAR	DS	=YEAR(DATE(2023,12,31))	=YEAR(DATE(2023,12,31))	{}	{"t":"n","v":"2023"}
 year_03	YEAR	DS	=YEAR([@Day])	=YEAR(F2)	{"Day":"2024-03-01"}	{"t":"n","v":"2024"}
@@ -681,14 +685,6 @@ g6_gcd_05	GCD	S	=GCD(24.9,36)	=GCD(24.9,36)	{}	{"t":"n","v":"12"}
 g6_gcd_06	GCD	S	=GCD(12,18,27)	=GCD(12,18,27)	{}	{"t":"n","v":"3"}
 g6_gcd_07	GCD	S	=GCD([@Qty],4)	=GCD(C2,4)	{"Price":2.5}	{"t":"n","v":"4"}
 g6_gcd_08	GCD	S	=GCD(1/0,2)	=GCD(1/0,2)	{}	{"t":"e","v":"#DIV/0!"}
-g6_lcm_01	LCM	S	=LCM(5,2)	=LCM(5,2)	{}	{"t":"n","v":"10"}
-g6_lcm_02	LCM	S	=LCM(24,36)	=LCM(24,36)	{}	{"t":"n","v":"72"}
-g6_lcm_03	LCM	S	=LCM(3,4,6)	=LCM(3,4,6)	{}	{"t":"n","v":"12"}
-g6_lcm_04	LCM	S	=LCM(5,0)	=LCM(5,0)	{}	{"t":"n","v":"0"}
-g6_lcm_05	LCM	S	=LCM(2.9,3)	=LCM(2.9,3)	{}	{"t":"n","v":"6"}
-g6_lcm_06	LCM	S	=LCM(1,1)	=LCM(1,1)	{}	{"t":"n","v":"1"}
-g6_lcm_07	LCM	S	=LCM([@Qty],4)	=LCM(C2,4)	{"Price":2.5}	{"t":"n","v":"0"}
-g6_lcm_08	LCM	S	=LCM(1/0,2)	=LCM(1/0,2)	{}	{"t":"e","v":"#DIV/0!"}
 g6_fact_01	FACT	S	=FACT(5)	=FACT(5)	{}	{"t":"n","v":"120"}
 g6_fact_02	FACT	S	=FACT(1.9)	=FACT(1.9)	{}	{"t":"n","v":"1"}
 g6_fact_03	FACT	S	=FACT(0)	=FACT(0)	{}	{"t":"n","v":"1"}

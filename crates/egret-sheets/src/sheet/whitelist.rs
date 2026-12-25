@@ -460,6 +460,10 @@ const NPV_NOTE: &str =
 const XNPV_NOTE: &str = "XNPV needs at least two cash flows in a range such as A1:A5";
 const PRICE_NOTE: &str = "PRICE supports basis 0, 1 or 4 typed into the formula; basis 2, 3 and a basis from a cell are not supported yet";
 const YIELD_NOTE: &str = "YIELD supports basis 0, 1 or 4 typed into the formula; basis 2, 3 and a basis from a cell are not supported yet";
+const ROWS_NOTE: &str =
+    "ROWS takes a range, a cell or an array; a typed value is not supported yet";
+const COLUMNS_NOTE: &str =
+    "COLUMNS takes a range, a cell or an array; a typed value is not supported yet";
 
 /// The sentence for a call whose argument shape IronCalc 0.9.1 evaluates differently from
 /// Microsoft's documented result; `None` when the shape is safe. Checked before evaluation, on
@@ -473,6 +477,10 @@ const YIELD_NOTE: &str = "YIELD supports basis 0, 1 or 4 typed into the formula;
 ///   negative value. Values must be a range of at least two cells or an array of at least two.
 /// - PRICE and YIELD count basis 2 and 3 with DSC = E - A, not the documented days from
 ///   settlement to the next coupon date; a basis from a cell cannot be seen here.
+/// - ROWS and COLUMNS count a typed value ("abc", TRUE, 5, text joined with &, a comparison or
+///   arithmetic) as one row and one column; Excel takes an array or a reference and answers
+///   #VALUE!. A function argument is left alone (INDEX and the like return references).
+///
 /// `at` is the formula cell's (row, column) as IronCalc counts them, for relative range corners.
 pub fn argument_shape(
     name: &str,
@@ -537,6 +545,25 @@ pub fn argument_shape(
             };
             (!safe).then_some(note)
         }
+        "ROWS" | "COLUMNS" => matches!(
+            args.first(),
+            Some(
+                Node::BooleanKind(_)
+                    | Node::NumberKind(_)
+                    | Node::StringKind(_)
+                    | Node::OpConcatenateKind { .. }
+                    | Node::CompareKind { .. }
+                    | Node::OpSumKind { .. }
+                    | Node::OpProductKind { .. }
+                    | Node::OpPowerKind { .. }
+                    | Node::UnaryKind { .. }
+            )
+        )
+        .then_some(if name == "ROWS" {
+            ROWS_NOTE
+        } else {
+            COLUMNS_NOTE
+        }),
         _ => None,
     }
 }
@@ -569,12 +596,12 @@ mod tests {
     #[test]
     fn cells_only_functions_pass_the_whitelist() {
         // G6 T1: 64 on both paths plus 74 cells-only; T3a adds 37, T3d 37, T3c 33, T3b 85 and the G6 join 7
-        // finance (NPV, IRR, RATE, XNPV, XIRR, PRICE, YIELD) cells-only.
+        // finance (NPV, IRR, RATE, XNPV, XIRR, PRICE, YIELD) cells-only; the G6 join audit refuses LCM.
         let sheet = egret_sheets_formula::registry::all()
             .iter()
             .filter(|d| is_supported(d.name))
             .count();
-        assert_eq!(sheet, 337);
+        assert_eq!(sheet, 336);
         for name in ["MEDIAN", "median", "_xlfn.XOR", "BITLSHIFT", "PI"] {
             assert!(is_supported(name), "{name}");
         }

@@ -146,16 +146,6 @@ pub(super) static FUNCTIONS: &[FunctionDoc] = &[
         ],
     ),
     c(
-        "LCM",
-        Math,
-        "LCM(number1, [number2], ...)",
-        "The least common multiple of whole numbers.",
-        &[
-            req("number1", "A whole number of at least 0, or a range."),
-            rep("number2", "More numbers or ranges."),
-        ],
-    ),
-    c(
         "FACT",
         Math,
         "FACT(number)",

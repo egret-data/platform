@@ -161,7 +161,7 @@ fn lookups_are_case_insensitive() {
     assert!(registry::lookup("nope").is_none());
 }
 
-/// The 74 functions G6 T1 opens on the sheet path only (plan "Functions", "Safe now").
+/// The 73 functions G6 T1 opens (LCM was refused by the G6 join audit) on the sheet path only (plan "Functions", "Safe now").
 const SAFE: &[&str] = &[
     "TRUE",
     "FALSE",
@@ -182,7 +182,6 @@ const SAFE: &[&str] = &[
     "PRODUCT",
     "SUMSQ",
     "GCD",
-    "LCM",
     "FACT",
     "FACTDOUBLE",
     "COMBIN",
@@ -270,7 +269,12 @@ fn sql_path_stays_at_64() {
 
 #[test]
 fn the_safe_functions_are_published_in_cells_only() {
-    assert_eq!(SAFE.len(), 74);
+    assert_eq!(SAFE.len(), 73);
+    // G6 join audit: LCM([@Qty],4) with a blank Qty gives 4; Excel counts the blank as 0, so 0.
+    assert_eq!(
+        registry::refused_reason("LCM"),
+        Some(RefusedReason::Differs)
+    );
     for name in SAFE {
         let doc = registry::lookup(name).unwrap_or_else(|| panic!("{name} missing"));
         assert_eq!(doc.paths, &[Path::Sheet], "{name}");
@@ -676,7 +680,7 @@ fn counts_per_group_are_the_plans() {
         .iter()
         .filter(|n| registry::is_published(n, Path::Sheet))
         .count();
-    assert_eq!(published, 337);
+    assert_eq!(published, 336);
     assert_eq!(registry::pending().count(), 7);
     let reasons = |r: RefusedReason| registry::refused().filter(|(_, w)| *w == r).count();
     assert_eq!(reasons(RefusedReason::Spill), 28);
@@ -684,9 +688,9 @@ fn counts_per_group_are_the_plans() {
     assert_eq!(reasons(RefusedReason::Volatile), 3);
     assert_eq!(reasons(RefusedReason::Reference), 8);
     assert_eq!(reasons(RefusedReason::NotImplemented), 4);
-    assert_eq!(reasons(RefusedReason::Differs), 101);
+    assert_eq!(reasons(RefusedReason::Differs), 102);
     assert_eq!(reasons(RefusedReason::Network), 6);
-    assert_eq!(registry::refused().count(), 159);
+    assert_eq!(registry::refused().count(), 160);
 }
 
 #[test]

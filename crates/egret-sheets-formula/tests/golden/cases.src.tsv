@@ -344,6 +344,13 @@ date_09	DATE	DS	=DATE(2024,1,1/0)	{}
 date_10	DATE	DS	=DATE(2024,-1,31)	{}
 date_11	DATE	DS	=DATE(9999,12,31)	{}
 date_12	DATE	DS	=DATE([@Note],1,1)	{"Note": "x"}
+# Before 1900-03-01 IronCalc and LibreOffice count serials from 1899-12-30 and show the true calendar date; Excel
+# counts from 1900-01-00 and invents 1900-02-29 (serial 60), so its serials there are one lower (DATE(1900,1,1) = 1,
+# DATE(1900,2,28) = 59, DAY(60) = 29). Decision (G6 join, Egret Lead): keep the 1899-12-30 count, do not shift serials.
+date_1900_01	DATE	S	=DATE(1900,1,1)	{}
+date_1900_02	DATE	S	=DATE(1900,2,28)	{}
+date_1900_03	DATE	S	=DATE(1900,3,1)	{}
+day_1900_01	DAY	S	=DAY(60)	{}
 year_01	YEAR	DS	=YEAR([@Day])	{"Day": "2024-02-29", "Flag": true, "Note": "x", "Price": 10.5, "Qty": 5, "Region": "east", "Revenue": 52.5}
 year_02	YEAR	DS	=YEAR(DATE(2023,12,31))	{}
 year_03	YEAR	DS	=YEAR([@Day])	{"Day": "2024-03-01"}
@@ -680,14 +687,7 @@ g6_gcd_05	GCD	S	=GCD(24.9,36)	{}
 g6_gcd_06	GCD	S	=GCD(12,18,27)	{}
 g6_gcd_07	GCD	S	=GCD([@Qty],4)	{"Price": 2.5}
 g6_gcd_08	GCD	S	=GCD(1/0,2)	{}
-g6_lcm_01	LCM	S	=LCM(5,2)	{}
-g6_lcm_02	LCM	S	=LCM(24,36)	{}
-g6_lcm_03	LCM	S	=LCM(3,4,6)	{}
-g6_lcm_04	LCM	S	=LCM(5,0)	{}
-g6_lcm_05	LCM	S	=LCM(2.9,3)	{}
-g6_lcm_06	LCM	S	=LCM(1,1)	{}
-g6_lcm_07	LCM	S	=LCM([@Qty],4)	{"Price": 2.5}
-g6_lcm_08	LCM	S	=LCM(1/0,2)	{}
+# G6 join audit: LCM is refused (LCM([@Qty],4) with Qty blank gave 4; Excel counts the blank as 0), so its cases were removed.
 g6_fact_01	FACT	S	=FACT(5)	{}
 g6_fact_02	FACT	S	=FACT(1.9)	{}
 g6_fact_03	FACT	S	=FACT(0)	{}
