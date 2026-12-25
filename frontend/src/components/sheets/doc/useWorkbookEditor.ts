@@ -6,6 +6,7 @@ import { sheetsGetWorkbook, sheetsRestoreVersion, sheetsUpdateWorkbook } from "@
 import { errorText } from "@/lib/errorText";
 import { OPEN_GATE, type LeaseGate } from "../collab/gate";
 import { mergeDoc } from "../collab/mergeDoc";
+import { describeConflicts } from "../collab/mergeNotice";
 import { appliedOf, leaseCode } from "../collab/leaseErrors";
 
 import { canRedo, canUndo, commit, createHistory, redo as redoHistory, undo as undoHistory } from "./docHistory";
@@ -79,6 +80,9 @@ export interface WorkbookEditor {
   flushNow: () => Promise<boolean>;
   unsavedCopies: UnsavedCopy[];
   applyCopy: (id: number) => void;
+  /** What the last `applyCopy` could not merge cleanly, one plain sentence each; empty when all of it merged. */
+  mergeNotice: string[];
+  dismissMergeNotice: () => void;
 }
 
 interface Options {
@@ -449,6 +453,9 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     [adopt, clearTimer, exclusive, fetchEtag, id, setStatusBoth, ws],
   );
 
+  const [mergeNotice, setMergeNotice] = useState<string[]>([]);
+  const dismissMergeNotice = useCallback(() => setMergeNotice([]), []);
+
   const applyCopy = useCallback(
     (copy: number) => {
       const found = copies.find(c => c.id === copy);
@@ -459,6 +466,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       const merged = mergeDoc(found.base.doc, found.value.doc, theirs.doc);
       const name = found.value.name !== found.base.name && theirs.name === found.base.name ? found.value.name : theirs.name;
       const next: EditorDoc = { name, doc: merged.doc };
+      setMergeNotice(describeConflicts(merged.conflicts, found.value.doc, merged.doc));
       edit(() => next, { now: keyOf(next) !== keyOf(presentRef.current) });
     },
     [copies, edit],
@@ -499,7 +507,9 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       flushNow,
       unsavedCopies: copies,
       applyCopy,
+      mergeNotice,
+      dismissMergeNotice,
     }),
-    [adoptRev, applyCopy, copies, currentRev, shownRevs, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
+    [adoptRev, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
   );
 }

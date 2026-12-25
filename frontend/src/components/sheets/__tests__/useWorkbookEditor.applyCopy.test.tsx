@@ -67,4 +67,24 @@ describe("applyCopy merges, it does not replay (S5 §5.4)", () => {
     expect(r.result.current.value.name).toBe("My title");
     expect(names(r.result.current.value.doc)).toContain("theirs=Their tab");
   });
+
+  it("tells what could not be merged, in the banner's words, and nothing when all merged", async () => {
+    const r = mount();
+    await loseAConflict(r, d => withTabs(d, tabs => [...tabs, sheetTab("theirs", "Mine, same key")]));
+    expect(r.result.current.mergeNotice).toEqual([]);
+    act(() => r.result.current.applyCopy(r.result.current.unsavedCopies[0]!.id));
+    const lines = r.result.current.mergeNotice;
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.join(" ")).toContain("Mine, same key");
+    expect(names(r.result.current.value.doc).some(n => n.endsWith("=Mine, same key"))).toBe(true);
+    act(() => r.result.current.dismissMergeNotice());
+    expect(r.result.current.mergeNotice).toEqual([]);
+  });
+
+  it("a merge with no conflict leaves the notice empty", async () => {
+    const r = mount();
+    await loseAConflict(r, d => withTabs(d, tabs => [...tabs, sheetTab("mine", "My tab")]));
+    act(() => r.result.current.applyCopy(r.result.current.unsavedCopies[0]!.id));
+    expect(r.result.current.mergeNotice).toEqual([]);
+  });
 });

@@ -84,6 +84,7 @@ import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { EditControlBar } from "@/components/sheets/collab/EditControlBar";
 import { EditRequestBanner } from "@/components/sheets/collab/EditRequestBanner";
+import { MergeNotice } from "@/components/sheets/collab/MergeNotice";
 import { useEditLease, useGateProxy } from "@/components/sheets/collab/useEditLease";
 import type { SheetCellSource } from "@/components/sheets/grid/sheet/SheetCellSource";
 import type { CopyOutcome } from "@/components/sheets/grid/clipboard/copySelection";
@@ -1129,6 +1130,7 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
       )}
       <EditControlBar lease={lease} />
       <EditRequestBanner requests={lease.requests} answer={lease.answer} />
+      <MergeNotice lines={editor.mergeNotice} dismiss={editor.dismissMergeNotice} />
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}
 
       {tab !== undefined && !sheetTab && !vizTab && (
