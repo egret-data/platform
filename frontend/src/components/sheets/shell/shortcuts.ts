@@ -1,5 +1,6 @@
 import { isMacPlatform, KEYMAP, match, shortcutTexts } from "./keymap";
 import { availability, type ShellAction, type ShellContext } from "./menuModel";
+import { overlayOpen } from "./overlay";
 
 /**
  * Keys in the map that do nothing in this build, so neither the shortcuts dialog nor a menu may show them:
@@ -15,12 +16,13 @@ export function shortcutRows(mac: boolean): { id: string; label: string; keys: s
 /**
  * Runs the bound action a key press asks for, when it may: not while a text field, text area or editable element
  * has the key (the keymap's `match` refuses those, an input method's composition and AltGr), not when something
- * already handled it, and not when the action is off (a viewer's Ctrl+B changes nothing). Returns whether it ran.
+ * already handled it, not while a dialog, menu or popover is open, and not when the action is off (a viewer's Ctrl+B
+ * changes nothing). Returns whether it ran.
  */
 export function runShortcut(event: KeyboardEvent, actions: readonly ShellAction[], ctx: ShellContext, mac = isMacPlatform()): boolean {
   if (event.defaultPrevented) return false;
   const id = match(event, "shell", mac) ?? match(event, "grid", mac);
-  if (id === null) return false;
+  if (id === null || overlayOpen()) return false;
   const action = actions.find(a => a.bind === true && a.id === id);
   if (action === undefined || availability(action, ctx) !== null) return false;
   event.preventDefault();

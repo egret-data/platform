@@ -5,6 +5,7 @@ import { ActionItem, actsOnGrid } from "./ActionItem";
 import { ColorPicker } from "./format/ColorPicker";
 import { ariaKeys, isMacPlatform, match } from "./keymap";
 import { availability, isHidden, MENU_ORDER, type MenuName, type ShellAction, type ShellContext } from "./menuModel";
+import { overlayOpen } from "./overlay";
 
 type Entry = { kind: "item"; action: ShellAction } | { kind: "color"; action: ShellAction } | { kind: "sub"; name: string; entries: Entry[] };
 
@@ -37,7 +38,7 @@ interface MenuBarProps {
 /**
  * File Edit View Insert Format Data Help. One tab stop (roving tabindex): Left/Right move between the menus,
  * Down/Enter/Space open one, Left/Right inside an open menu open its neighbour, Esc closes and returns focus.
- * Alt+Shift+letter (Mac Ctrl+Option+letter) opens a menu from anywhere but a text field; Esc then gives focus back to
+ * Alt+Shift+letter (Mac Ctrl+Option+letter) opens a menu from anywhere but a text field, a dialog or another menu; Esc then gives focus back to
  * where the key was pressed, the same grid cell. Typing a letter in an open menu moves to the matching item.
  */
 export function MenuBar({ actions, ctx }: MenuBarProps) {
@@ -55,7 +56,7 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
       if (event.defaultPrevented) return;
       const id = match(event, "shell", isMacPlatform());
       const name = id?.startsWith("menu.") ? MENU_ORDER.find(n => `menu.${n.toLowerCase()}` === id) : undefined;
-      if (name === undefined) return;
+      if (name === undefined || overlayOpen()) return;
       event.preventDefault();
       const from = document.activeElement;
       if (from instanceof HTMLElement && from !== document.body && !from.closest('[role="menubar"], [role="menu"]')) returnTo.current = from;

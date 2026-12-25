@@ -16,6 +16,7 @@ import { HeaderMenu } from "./HeaderMenus";
 import type { SheetGridApi } from "../../shell/gridApi";
 import { dataEdge } from "./dataEdge";
 import { browserKey, isMacPlatform, match, type GridKeyLike } from "../../shell/keymap";
+import { overlayOpen } from "../../shell/overlay";
 import { WorkbookFormulaBar } from "../../shell/WorkbookFormulaBar";
 import { formatAddress, type Jump } from "../../shell/nameBoxParse";
 import { autofitWidths, clampSize, resizeOp } from "./headerOps";
@@ -464,6 +465,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     (event: GridKeyLike & { cancel: () => void; preventDefault: () => void }) => {
       if (editing !== null) return;
       const id = match(browserKey(event), "grid", isMacPlatform());
+      if (id !== null && overlayOpen()) return;
       if (clip.onKey(event, id) || fill.onKey(id)) {
         event.cancel();
         return;

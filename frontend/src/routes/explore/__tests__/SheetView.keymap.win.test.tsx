@@ -1,6 +1,6 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, createEvent, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { chordsFor, openPlan, perms, pressAndRecord, installKeymapScreen } from "./keymapHarness";
+import { chordsFor, openPlan, opsSent, perms, pressAndRecord, installKeymapScreen } from "./keymapHarness";
 
 // G6 T8 step 4 (Windows and Linux): every chord of the keyboard map pressed on the real grid, and what it did. The handlers
 // behind the chords may change; a change to this table is a change in behaviour and is named in its commit.
@@ -81,6 +81,45 @@ describe("where a shortcut must do nothing", () => {
   it.each(FORMAT_KEYS)("a viewer pressing %s changes nothing", async (id, chord) => {
     perms.current = new Set(["sheet:read"]);
     expect(await pressAndRecord(chord, false, id)).toBe("nothing");
+  });
+
+  it.each([
+    ["a dialog", { key: "/", code: "Slash", ctrlKey: true }, "dialog"],
+    ["a menu", { key: "F", code: "KeyF", altKey: true, shiftKey: true }, "menu"],
+  ] as const)("behind %s, grid and menu shortcuts do nothing, and are left to it", async (_name, opener, role) => {
+    const grid = await openPlan();
+    fireEvent.keyDown(grid, opener);
+    const over = await screen.findByRole(role);
+    for (const key of [
+      { key: "b", code: "KeyB", ctrlKey: true },
+      { key: "\\", code: "Backslash", ctrlKey: true },
+      { key: "!", code: "Digit1", ctrlKey: true, shiftKey: true },
+      { key: "O", code: "KeyO", altKey: true, shiftKey: true },
+    ]) {
+      const event = createEvent.keyDown(over, key);
+      fireEvent(over, event);
+      expect(event.defaultPrevented, key.code).toBe(false);
+    }
+    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 30))));
+    expect(opsSent()).toEqual([]);
+    expect(screen.getAllByRole(role)).toEqual([over]);
+    // Closed again, the same key works.
+    fireEvent.keyDown(document.activeElement ?? over, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(screen.queryByRole(role)).toBeNull());
+    act(() => grid.focus());
+    fireEvent.keyDown(grid, { key: "b", code: "KeyB", ctrlKey: true });
+    await waitFor(() => expect(opsSent()).toHaveLength(1));
+  });
+
+  it("behind a toolbar popover too", async () => {
+    await openPlan();
+    fireEvent.click(screen.getByRole("button", { name: "Borders" }));
+    const popover = await screen.findByRole("dialog");
+    fireEvent.keyDown(popover, { key: "b", code: "KeyB", ctrlKey: true });
+    fireEvent.keyDown(popover, { key: "F", code: "KeyF", altKey: true, shiftKey: true });
+    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 30))));
+    expect(opsSent()).toEqual([]);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it.each(["editor", "formula-bar", "name-box"] as const)("Ctrl+B inside the %s does not format the cells", async target => {

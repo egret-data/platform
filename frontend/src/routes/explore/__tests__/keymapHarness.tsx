@@ -67,7 +67,7 @@ function fakeClipboard(text = "", html?: string) {
 }
 
 const canvas = () => document.querySelector<HTMLElement>("canvas[data-testid='data-grid-canvas']");
-const opsSent = () => server.sheetOps.flatMap(o => (o.body as { ops: unknown[] }).ops);
+export const opsSent = () => server.sheetOps.flatMap(o => (o.body as { ops: unknown[] }).ops);
 const activeTab = () => screen.getAllByRole("tab", { hidden: true }).find(t => t.getAttribute("aria-selected") === "true")?.textContent ?? "";
 const nameBox = () => (screen.getByRole("textbox", { name: "Name box", hidden: true }) as HTMLInputElement).value;
 
