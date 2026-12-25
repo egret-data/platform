@@ -204,6 +204,12 @@ test.describe("Sheets S2 (real stack)", () => {
     const banner = page.locator('[data-name="sheet-ops-banner"]');
     await expect(banner).toContainText("This sheet was changed by someone else");
     await banner.getByRole("button", { name: "Reload" }).click();
+    // The save problem is gone, but A's unsent 777 is kept and listed (S5 F3b): the list is the banner now, not a Copy/Dismiss pair.
+    await expect(banner.getByRole("alert")).toBeHidden();
+    const kept = banner.getByRole("region", { name: "Unsaved changes" });
+    await expect(kept).toContainText("777");
+    await kept.getByRole("button", { name: "Discard" }).click();
+    await banner.getByRole("button", { name: "Yes, discard" }).click();
     await expect(banner).toBeHidden();
     // B's change survived and A's value never reached the server
     const after = await admin.workbook(id);
