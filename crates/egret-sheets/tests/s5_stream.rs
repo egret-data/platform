@@ -848,32 +848,6 @@ async fn a_slow_reader_gets_the_newest_state_and_nothing_piles_up() {
 }
 
 #[tokio::test]
-async fn the_check_does_not_keep_the_session_alive() {
-    let f = fixture_with(|st| st.hub = hub_with(st, 100, fast_recheck())).await;
-    let wb = sheet_workbook(&f).await;
-    let (_, tok) = member(&f, "ws_viewer").await;
-    let (mut s, _) = hello(&f, wb, &tok, Uuid::new_v4()).await;
-    type Times = (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>);
-    let times = || async {
-        let t: Times = sqlx::query_as(
-            "SELECT idle_expires_at, last_seen_at FROM sessions WHERE token_hash = $1",
-        )
-        .bind(egret_auth::token::hash_token(&tok))
-        .fetch_one(&f.db.pool)
-        .await
-        .unwrap();
-        t
-    };
-    let before = times().await;
-    // Several checks pass.
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
-    assert_eq!(times().await, before, "a stream check moved the session");
-    // The stream is still open and quiet.
-    assert!(s.next_within(Duration::from_millis(200)).await.is_none());
-    assert_eq!(f.state.hub.streams(wb), 1);
-}
-
-#[tokio::test]
 async fn a_right_that_changes_at_the_check_gives_a_state() {
     let f = fixture_with(|st| st.hub = hub_with(st, 100, fast_recheck())).await;
     let wb = sheet_workbook(&f).await;
@@ -1200,4 +1174,250 @@ async fn a_stream_whose_first_read_never_comes_answers_503_and_frees_its_place()
         assert_eq!(s.status, StatusCode::SERVICE_UNAVAILABLE, "{}", s.json);
     }
     assert_eq!(f.state.hub.watched(), 0);
+}
+
+// ── QA probes (kill M2, M3, M8, group removal) ─────────────────────────────
+
+/// A stream only re-checks while someone reads it, so the body is polled here: a check must not
+/// move the session's expiry or last-seen time.
+#[tokio::test]
+async fn qa_polled_check_does_not_keep_the_session_alive() {
+    let f = fixture_with(|st| st.hub = hub_with(st, 100, fast_recheck())).await;
+    let wb = sheet_workbook(&f).await;
+    let (_, tok) = member(&f, "ws_viewer").await;
+    let (mut s, _) = hello(&f, wb, &tok, Uuid::new_v4()).await;
+    let times = || async {
+        let t: (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+            "SELECT idle_expires_at, last_seen_at FROM sessions WHERE token_hash = $1",
+        )
+        .bind(egret_auth::token::hash_token(&tok))
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+        t
+    };
+    let before = times().await;
+    // Poll for four check periods (300 ms each).
+    assert!(s.next_within(Duration::from_millis(1_300)).await.is_none());
+    assert_eq!(times().await, before, "a stream check moved the session");
+}
+
+#[tokio::test]
+async fn qa_revoked_after_the_workspace_is_archived() {
+    revoked_after("ws_viewer", |f, _, _, _| async move {
+        sqlx::query("UPDATE workspaces SET status = 'archived' WHERE slug = $1")
+            .bind(&f.slug)
+            .execute(&f.db.pool)
+            .await
+            .unwrap();
+        f
+    })
+    .await;
+}
+
+/// A workbook trashed straight in the table (no notify, as a restore job or an admin tool would)
+/// still ends the stream at the next check.
+#[tokio::test]
+async fn qa_trashed_without_notify_ends_at_the_check() {
+    let f = fixture_with(|st| st.hub = hub_with(st, 100, fast_recheck())).await;
+    let wb = sheet_workbook(&f).await;
+    let (_, tok) = member(&f, "ws_viewer").await;
+    let (mut s, _) = hello(&f, wb, &tok, Uuid::new_v4()).await;
+    sqlx::query("UPDATE sheets.workbooks SET deleted_at = now() WHERE id = $1")
+        .bind(wb)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (e, _) = s.until("trashed").await;
+    assert_eq!(e.data, json!({}));
+    assert!(s.ended().await);
+}
+
+/// A person whose only access is a group's role loses the stream when they leave the group.
+#[tokio::test]
+async fn qa_revoked_after_leaving_the_group() {
+    let f = fixture_with(|st| st.hub = hub_with(st, 100, fast_recheck())).await;
+    let wb = sheet_workbook(&f).await;
+    let (uid, tok) = member(&f, "guest").await; // no workspace grant of their own
+    let gid: Uuid = sqlx::query_scalar("INSERT INTO groups (name) VALUES ($1) RETURNING id")
+        .bind(format!("g_{}", Uuid::new_v4().simple()))
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO user_groups (user_id, group_id) VALUES ($1, $2)")
+        .bind(uid)
+        .bind(gid)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'group', $2, r.id, 'workspace', w.id FROM roles r, workspaces w \
+          WHERE r.scope = 'workspace' AND r.name = 'ws_viewer' AND w.slug = $1",
+    )
+    .bind(&f.slug)
+    .bind(gid)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let (mut s, _) = hello(&f, wb, &tok, Uuid::new_v4()).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    sqlx::query("DELETE FROM user_groups WHERE user_id = $1")
+        .bind(uid)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (r, _) = s.until("revoked").await;
+    assert_eq!(r.data, json!({}));
+    assert!(s.ended().await);
+}
+
+// ── re-check: failures, impersonation scope, a switched user ────────────────
+
+/// A permission service that can be told to fail.
+struct FlakyPdp {
+    inner: Arc<dyn Pdp>,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl Pdp for FlakyPdp {
+    async fn authorize(
+        &self,
+        subject: &Subject,
+        action: &str,
+        resource: &Resource,
+    ) -> egret_core::Result<Decision> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(egret_core::Error::Internal(anyhow::anyhow!("pdp is down")));
+        }
+        self.inner.authorize(subject, action, resource).await
+    }
+
+    async fn probe(
+        &self,
+        subject: &Subject,
+        action: &str,
+        resource: &Resource,
+    ) -> egret_core::Result<Decision> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(egret_core::Error::Internal(anyhow::anyhow!("pdp is down")));
+        }
+        self.inner.probe(subject, action, resource).await
+    }
+}
+
+/// A check that cannot be answered is not an answer of "yes": the stream ends (the client
+/// reconnects and is judged again), it does not stay open on the old rights.
+#[tokio::test]
+async fn a_check_that_cannot_be_answered_ends_the_stream() {
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = fail.clone();
+    let f = fixture_with(move |st| {
+        st.pdp = Arc::new(FlakyPdp {
+            inner: st.pdp.clone(),
+            fail: flag,
+        });
+        st.hub = hub_with(st, 100, fast_recheck());
+    })
+    .await;
+    let wb = sheet_workbook(&f).await;
+    let (_, tok) = member(&f, "ws_viewer").await;
+    let (mut s, _) = hello(&f, wb, &tok, Uuid::new_v4()).await;
+    // Healthy checks pass and say nothing.
+    assert!(s.next_within(Duration::from_millis(700)).await.is_none());
+    assert_eq!(f.state.hub.streams(wb), 1);
+    fail.store(true, Ordering::SeqCst);
+    let (bye, seen) = s.until("bye").await;
+    assert!(bye.data["retry_ms"].is_number(), "{bye:?}");
+    assert!(
+        seen.iter()
+            .all(|f| f.comment.is_some() || f.event != "state"),
+        "no state from a failed check: {seen:?}"
+    );
+    assert!(s.ended().await);
+    assert_eq!(f.state.hub.streams(wb), 0, "the place is free");
+}
+
+async fn session_id(f: &Fixture, tok: &str) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM sessions WHERE token_hash = $1")
+        .bind(egret_auth::token::hash_token(tok))
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap()
+}
+
+/// An admin session impersonating `target` inside this workspace only.
+async fn impersonate_here(f: &Fixture) -> (Uuid, String, Uuid) {
+    let (admin, tok) = member(f, "ws_viewer").await;
+    let (target, _) = member(f, "ws_viewer").await;
+    sqlx::query(
+        "INSERT INTO impersonations \
+         (admin_session_id, impersonator_id, target_user_id, workspace_scope_id, reason, expires_at) \
+         VALUES ($1, $2, $3, $4, 'test', now() + interval '1 hour')",
+    )
+    .bind(session_id(f, &tok).await)
+    .bind(admin)
+    .bind(target)
+    .bind(ws_id(f).await)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    (target, tok, admin)
+}
+
+/// An impersonation limited to this workspace keeps the stream; moved to another workspace it
+/// ends it (the person behind the token may no longer act here).
+#[tokio::test]
+async fn revoked_when_the_impersonation_scope_is_not_this_workspace() {
+    let f = fixture_with(|st| st.hub = hub_with(st, 100, fast_recheck())).await;
+    let wb = sheet_workbook(&f).await;
+    let (target, tok, admin) = impersonate_here(&f).await;
+    let (mut s, h) = hello(&f, wb, &tok, Uuid::new_v4()).await;
+    assert!(h["can"].is_object(), "{h}");
+    // Scope equals this workspace: checks pass, nothing is said.
+    assert!(s.next_within(Duration::from_millis(900)).await.is_none());
+    assert_eq!(f.state.hub.streams(wb), 1);
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name, created_by, status) \
+         VALUES ($1, 'other', $2, 'active') RETURNING id",
+    )
+    .bind(format!("o-{}", Uuid::new_v4().simple()))
+    .bind(admin)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let moved =
+        sqlx::query("UPDATE impersonations SET workspace_scope_id = $1 WHERE target_user_id = $2")
+            .bind(other)
+            .bind(target)
+            .execute(&f.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(moved.rows_affected(), 1);
+    let (r, _) = s.until("revoked").await;
+    assert_eq!(r.data, json!({}));
+    assert!(s.ended().await);
+    assert_eq!(f.state.hub.streams(wb), 0);
+}
+
+/// The token now belongs to somebody else (same rights): it is another person, so the stream
+/// ends.
+#[tokio::test]
+async fn revoked_when_the_session_belongs_to_another_user() {
+    let f = fixture_with(|st| st.hub = hub_with(st, 100, fast_recheck())).await;
+    let wb = sheet_workbook(&f).await;
+    let (_, tok) = member(&f, "ws_viewer").await;
+    let (other, _) = member(&f, "ws_viewer").await;
+    let (mut s, _) = hello(&f, wb, &tok, Uuid::new_v4()).await;
+    assert!(s.next_within(Duration::from_millis(700)).await.is_none());
+    sqlx::query("UPDATE sessions SET user_id = $1 WHERE token_hash = $2")
+        .bind(other)
+        .bind(egret_auth::token::hash_token(&tok))
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (r, _) = s.until("revoked").await;
+    assert_eq!(r.data, json!({}));
+    assert!(s.ended().await);
 }
