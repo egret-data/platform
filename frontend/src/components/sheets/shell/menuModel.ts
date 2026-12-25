@@ -24,8 +24,10 @@ import {
   ChevronDown,
   type LucideIcon,
 } from "lucide-react";
+import type { CSSProperties } from "react";
 import type { CellRange, ExportFormat, ExportScope } from "@/api/generated/model";
 import { SHORTCUT_FORMATS } from "../grid/sheet/formats";
+import { fontStack } from "../grid/sheet/cellPaint";
 import { isMacPlatform, shortcutText } from "./keymap";
 import type { InsertChoices } from "../chrome/InsertMenu";
 import type { SheetGridApi } from "./gridApi";
@@ -98,9 +100,11 @@ export interface ShellContext {
 export interface ToolbarSpec {
   icon: LucideIcon;
   /** Buttons of one group sit together; groups are separated by a divider. */
-  group: "history" | "numfmt" | "font" | "text" | "align" | "cells" | "insert" | "data";
+  group: "history" | "numfmt" | "font" | "size" | "text" | "cells" | "align" | "insert" | "data";
   /** The button's name when it differs from the menu label. */
   label?: string;
+  /** Text drawn before the icon (the decimals buttons read `.0` and `.00`). */
+  text?: string;
   pressed?: (ctx: ShellContext) => boolean;
   /** Not a button of its own: the action lives in the dropdown button of this name. */
   overflow?: "More number formats" | "Align" | "Font" | "Font size" | "Vertical align" | "Wrap" | "Merge";
@@ -128,6 +132,8 @@ export interface ShellAction {
   sub?: string;
   /** A colour item: the menu shows a palette that sets this style field (Text colour, Fill colour). */
   colorKey?: "color" | "fill";
+  /** The label's own style: a font item is drawn in its font. */
+  labelStyle?: CSSProperties;
   /** What a double click on the toolbar button does (Paint format stays armed). */
   runSticky?: (ctx: ShellContext) => void;
 }
@@ -184,6 +190,12 @@ export function stepDecimals(code: string | null, delta: 1 | -1): string {
 }
 
 export const FONT_SIZES = [6, 7, 8, 9, 10, 11, 12, 14, 18, 24, 36] as const;
+/** The size a cell without one is drawn in (the server's default, `dto.rs`), in points. */
+export const DEFAULT_FONT_SIZE = 10;
+export const MIN_FONT_SIZE = 6;
+export const MAX_FONT_SIZE = 72;
+/** What the font box shows for a cell without a font: the grid draws it in the system UI font, which has no one name. */
+export const DEFAULT_FONT_LABEL = "Default";
 export const FONTS = ["Arial", "Calibri", "Courier New", "Georgia", "Roboto Mono", "Times New Roman", "Verdana"] as const;
 
 const SELECT_NUMBER = (id: string) => NUMBER_FORMATS.find(f => f.id === id)!;
@@ -326,8 +338,8 @@ export function buildActions(): ShellAction[] {
     numberAction("date", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
     numberAction("time", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
     numberAction("scientific", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
-    formatAction("format.num.dec-less", "Decrease decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, -1) }), { sub: "Number", toolbar: { icon: MoveLeft, group: "numfmt" } }),
-    formatAction("format.num.dec-more", "Increase decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, 1) }), { sub: "Number", toolbar: { icon: MoveRight, group: "numfmt" } }),
+    formatAction("format.num.dec-less", "Decrease decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, -1) }), { sub: "Number", toolbar: { icon: MoveLeft, group: "numfmt", text: ".0" } }),
+    formatAction("format.num.dec-more", "Increase decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, 1) }), { sub: "Number", toolbar: { icon: MoveRight, group: "numfmt", text: ".00" } }),
     {
       id: "format.num.custom",
       menu: "Format",
@@ -350,11 +362,12 @@ export function buildActions(): ShellAction[] {
     alignAction("left", AlignLeft),
     alignAction("center", AlignCenter),
     alignAction("right", AlignRight),
+    formatAction("format.font.default", DEFAULT_FONT_LABEL, () => ({ font: null }), { sub: "Text/Font", checked: ctx => (ctx.sheetGrid?.style.font ?? null) === null, toolbar: { icon: Type, group: "font", overflow: "Font" } }),
     ...FONTS.map(name =>
-      formatAction(`format.font.${name}`, name, () => ({ font: name }), { sub: "Text/Font", checked: ctx => ctx.sheetGrid?.style.font === name, toolbar: { icon: Type, group: "font", overflow: "Font" } }),
+      formatAction(`format.font.${name}`, name, () => ({ font: name }), { sub: "Text/Font", checked: ctx => ctx.sheetGrid?.style.font === name, labelStyle: { fontFamily: fontStack(name) ?? undefined }, toolbar: { icon: Type, group: "font", overflow: "Font" } }),
     ),
     ...FONT_SIZES.map(size =>
-      formatAction(`format.size.${size}`, String(size), () => ({ size }), { sub: "Text/Font size", checked: ctx => ctx.sheetGrid?.style.size === size, toolbar: { icon: ALargeSmall, group: "font", overflow: "Font size" } }),
+      formatAction(`format.size.${size}`, String(size), () => ({ size }), { sub: "Text/Font size", checked: ctx => (ctx.sheetGrid?.style.size ?? DEFAULT_FONT_SIZE) === size, toolbar: { icon: ALargeSmall, group: "size", overflow: "Font size" } }),
     ),
     ...(["top", "middle", "bottom"] as const).map(v =>
       formatAction(`format.valign.${v}`, `${v[0]!.toUpperCase()}${v.slice(1)}`, () => ({ v }), { sub: "Alignment/Vertical align", checked: ctx => (ctx.sheetGrid?.style.v ?? null) === v, toolbar: { icon: AlignVerticalJustifyCenter, group: "align", overflow: "Vertical align" } }),

@@ -31,7 +31,9 @@ export function ActionItem({ action, ctx, onRan }: { action: ShellAction; ctx: S
   const body = (
     <>
       <span className="flex min-w-0 flex-col">
-        <span id={`${id}-label`}>{action.label}</span>
+        <span id={`${id}-label`} style={action.labelStyle}>
+          {action.label}
+        </span>
         {why !== null && why !== "" && (
           <span id={`${id}-why`} className="max-w-56 text-xs text-muted-foreground">
             {why}

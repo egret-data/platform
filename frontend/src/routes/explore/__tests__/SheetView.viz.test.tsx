@@ -89,7 +89,8 @@ beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.stubGlobal("ResizeObserver", class {
     constructor(private readonly cb: ResizeObserverCallback) {}
-    observe(target: Element) { this.cb([{ target, contentRect: { width: 900, height: 400 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+    // The toolbar is given room for every group, so Refresh is on it and not in its More panel.
+    observe(target: Element) { this.cb([{ target, contentRect: { width: target.getAttribute("role") === "toolbar" ? 2000 : 900, height: 400 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
     unobserve() {}
     disconnect() {}
   });

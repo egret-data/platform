@@ -1,9 +1,9 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildActions } from "../menuModel";
 import { Toolbar } from "../Toolbar";
-import { makeCtx, makeGrid } from "./ctx";
+import { makeCtx, makeGrid, PLAIN } from "./ctx";
 
 function setup(over: Parameters<typeof makeCtx>[0] = {}) {
   const ctx = makeCtx(over);
@@ -106,10 +106,211 @@ describe("Toolbar", () => {
     expect(ctx.sheetGrid!.borders).not.toHaveBeenCalled();
   });
 
-  it("Font size lists the sizes and sends the chosen one", async () => {
+  it("the size list sends the chosen size", async () => {
     const { ctx, u } = setup();
-    await u.click(within(bar()).getByRole("button", { name: "Font size" }));
-    await u.click(await screen.findByRole("menuitemcheckbox", { name: "12" }));
+    await u.click(within(bar()).getByRole("combobox", { name: "Font size" }));
+    await u.click(await screen.findByRole("option", { name: "12" }));
     expect(ctx.sheetGrid!.format).toHaveBeenCalledWith({ size: 12 });
+  });
+});
+
+const sized = (over: Partial<typeof PLAIN>) => makeGrid({ style: { ...PLAIN, ...over } });
+const sizeBox = () => within(bar()).getByRole("combobox", { name: "Font size" }) as HTMLInputElement;
+const fontBox = () => within(bar()).getByRole("button", { name: "Font" });
+
+describe("Toolbar: font and size", () => {
+  it("shows the active cell's font and size", () => {
+    setup({ sheetGrid: sized({ font: "Georgia", size: 14 }) });
+    expect(fontBox()).toHaveTextContent("Georgia");
+    expect(sizeBox().value).toBe("14");
+  });
+
+  it("an unset cell shows Default and 10, never the system font's name", () => {
+    setup();
+    expect(fontBox()).toHaveTextContent("Default");
+    expect(fontBox().textContent).not.toMatch(/system-ui|Inter/);
+    expect(sizeBox().value).toBe("10");
+  });
+
+  it("the font list starts with Default, which clears the font; each font is drawn in itself and the current one is checked", async () => {
+    const { ctx, u } = setup({ sheetGrid: sized({ font: "Georgia" }) });
+    await u.click(fontBox());
+    const items = await screen.findAllByRole("menuitemcheckbox");
+    expect(items[0]).toHaveAccessibleName("Default");
+    const georgia = screen.getByRole("menuitemcheckbox", { name: "Georgia" });
+    expect(georgia).toHaveAttribute("aria-checked", "true");
+    expect(within(georgia).getByText("Georgia").style.fontFamily).toContain("Georgia");
+    await u.click(items[0]!);
+    expect(ctx.sheetGrid!.format).toHaveBeenCalledWith({ font: null });
+  });
+
+  it.each(["6", "72", "11"])("Enter sends a whole size from 6 to 72 (%s) and gives the grid back its focus", async typed => {
+    const { ctx, u } = setup();
+    await u.tripleClick(sizeBox());
+    await u.keyboard(`${typed}{Enter}`);
+    expect(ctx.sheetGrid!.format).toHaveBeenCalledWith({ size: Number(typed) });
+    expect(ctx.sheetGrid!.focus).toHaveBeenCalled();
+  });
+
+  it.each(["5", "73", "10.5", "abc", ""])("Enter on %j sends nothing and the box reverts", async typed => {
+    const { ctx, u } = setup({ sheetGrid: sized({ size: 12 }) });
+    await u.tripleClick(sizeBox());
+    await u.keyboard(typed === "" ? "{Backspace}{Enter}" : `${typed}{Enter}`);
+    expect(ctx.sheetGrid!.format).not.toHaveBeenCalled();
+    expect(sizeBox().value).toBe("12");
+  });
+
+  it("Escape and a blur without Enter restore the old size and send nothing", async () => {
+    const { ctx, u } = setup({ sheetGrid: sized({ size: 12 }) });
+    await u.tripleClick(sizeBox());
+    await u.keyboard("30{Escape}");
+    expect(sizeBox().value).toBe("12");
+    expect(ctx.sheetGrid!.focus).toHaveBeenCalled();
+    await u.tripleClick(sizeBox());
+    await u.keyboard("30");
+    await u.click(document.body);
+    expect(sizeBox().value).toBe("12");
+    expect(ctx.sheetGrid!.format).not.toHaveBeenCalled();
+  });
+
+  it("- and + step by one and are off at 6 and 72", async () => {
+    const mid = setup({ sheetGrid: sized({ size: 10 }) });
+    await mid.u.click(within(bar()).getByRole("button", { name: "Decrease font size" }));
+    expect(mid.ctx.sheetGrid!.format).toHaveBeenCalledWith({ size: 9 });
+    await mid.u.click(within(bar()).getByRole("button", { name: "Increase font size" }));
+    expect(mid.ctx.sheetGrid!.format).toHaveBeenCalledWith({ size: 11 });
+    mid.unmount();
+    const low = setup({ sheetGrid: sized({ size: 6 }) });
+    const dec = within(bar()).getByRole("button", { name: "Decrease font size" });
+    expect(dec).toHaveAttribute("aria-disabled", "true");
+    await low.u.click(dec);
+    expect(low.ctx.sheetGrid!.format).not.toHaveBeenCalled();
+    low.unmount();
+    setup({ sheetGrid: sized({ size: 72 }) });
+    expect(within(bar()).getByRole("button", { name: "Increase font size" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it.each([
+    ["data", "Select a cell on a sheet tab to format it"],
+    ["pivot", "Select a cell on a sheet tab to format it"],
+    ["chart", "Select a cell on a sheet tab to format it"],
+  ] as const)("on a %s tab font, size and number formats are off, with Bold's reason", async (tab, why) => {
+    const { u } = setup({ tab, sheetGrid: null });
+    const bold = within(bar()).getByRole("button", { name: "Bold" });
+    expect(bold).toHaveAttribute("title", why);
+    for (const el of [fontBox(), sizeBox(), within(bar()).getByRole("button", { name: "More number formats" }), within(bar()).getByRole("button", { name: "Decrease font size" })]) {
+      expect(el).toHaveAttribute("aria-disabled", "true");
+      expect(el).toHaveAttribute("title", why);
+    }
+    expect(sizeBox()).toHaveAttribute("readonly");
+    await u.click(fontBox());
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Georgia" })).not.toBeInTheDocument();
+  });
+
+  it("a viewer's font, size and number formats are off with the viewer reason", () => {
+    setup({ writable: false });
+    for (const el of [fontBox(), sizeBox(), within(bar()).getByRole("button", { name: "More number formats" })]) {
+      expect(el).toHaveAttribute("aria-disabled", "true");
+      expect(el).toHaveAttribute("title", "You can view this workbook but not edit it");
+    }
+  });
+
+  it("number formats read 123, the decimals .0 and .00, with the same names", () => {
+    setup();
+    expect(within(bar()).getByRole("button", { name: "More number formats" })).toHaveTextContent("123");
+    expect(within(bar()).getByRole("button", { name: "Decrease decimal places" })).toHaveTextContent(".0");
+    expect(within(bar()).getByRole("button", { name: "Increase decimal places" })).toHaveTextContent(".00");
+  });
+
+  it("the colour buttons draw their colour as a bar, even white", () => {
+    setup({ sheetGrid: sized({ color: "#ffffff", fill: "#ff0000" }) });
+    const bar0 = within(within(bar()).getByRole("button", { name: "Text colour" })).getByTestId("colour-bar");
+    expect(bar0.style.backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(bar0.className).toContain("ring");
+    const fill = within(within(bar()).getByRole("button", { name: "Fill colour" })).getByTestId("colour-bar");
+    expect(fill.style.backgroundColor).toBe("rgb(255, 0, 0)");
+  });
+
+  it("in the size box the left and right arrows move the caret, not the focus; the arrows still reach it from the buttons", async () => {
+    const { u } = setup();
+    const items = Array.from(bar().querySelectorAll<HTMLElement>("[data-toolbar-item]"));
+    const at = items.indexOf(sizeBox());
+    expect(at).toBeGreaterThan(0);
+    items[0]!.focus();
+    for (let i = 0; i < at; i++) await u.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(sizeBox());
+    await u.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(sizeBox());
+    await u.keyboard("{End}");
+    expect(document.activeElement).toBe(sizeBox());
+  });
+
+  it("Escape on a toolbar button gives the focus back to the grid", async () => {
+    const { ctx, u } = setup();
+    within(bar()).getByRole("button", { name: "Bold" }).focus();
+    await u.keyboard("{Escape}");
+    expect(ctx.sheetGrid!.focus).toHaveBeenCalled();
+  });
+});
+
+describe("Toolbar: one row at every width", () => {
+  let width = 2000;
+  beforeEach(() => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private cb: ResizeObserverCallback) {}
+        observe() {
+          this.cb([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is one row that never wraps or scrolls", () => {
+    setup();
+    expect(bar().className).toContain("flex-nowrap");
+    expect(bar().className).not.toMatch(/overflow-x-auto|flex-wrap(?!-)/);
+  });
+
+  it("wide: every group shows and there is no More button", () => {
+    width = 2000;
+    setup();
+    expect(within(bar()).queryByRole("button", { name: "More" })).not.toBeInTheDocument();
+    expect(within(bar()).getByRole("button", { name: "Refresh" })).toBeInTheDocument();
+  });
+
+  it("narrow: groups from the right end move into More, and every action is still reachable there", async () => {
+    width = 390;
+    const { ctx, u } = setup();
+    const more = within(bar()).getByRole("button", { name: "More" });
+    expect(within(bar()).queryByRole("button", { name: "Refresh" })).not.toBeInTheDocument();
+    expect(within(bar()).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    await u.click(more);
+    const panel = await screen.findByRole("dialog");
+    for (const name of ["Refresh", "Insert chart", "Insert pivot table", "Align", "Borders", "Fill colour", "Bold"]) {
+      expect(within(panel).getByRole("button", { name })).toBeInTheDocument();
+    }
+    await u.click(within(panel).getByRole("button", { name: "Refresh" }));
+    expect(ctx.refresh).toHaveBeenCalled();
+  });
+
+  it("keeps room for More: a group that fits only without it goes into More too", () => {
+    // Unmeasured widths (jsdom): history 90, number formats 197, font 117, More 34. 410 holds the three, but not with More.
+    width = 410;
+    setup();
+    expect(within(bar()).getByRole("button", { name: "More" })).toBeInTheDocument();
+    expect(within(bar()).queryByRole("button", { name: "Font" })).not.toBeInTheDocument();
+  });
+
+  it("narrow: the roving arrows reach every visible control and More", async () => {
+    width = 390;
+    const { u } = setup();
+    within(bar()).getByRole("button", { name: "Undo" }).focus();
+    await u.keyboard("{End}");
+    expect(document.activeElement).toBe(within(bar()).getByRole("button", { name: "More" }));
   });
 });

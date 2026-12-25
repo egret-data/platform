@@ -116,7 +116,7 @@ const FONT_STACKS: Record<string, string> = {
 /** Points (the size a person picks) to canvas pixels. */
 export const pointsToPx = (pt: number): number => Math.round((pt * 96) / 72);
 
-/** The CSS font stack of a style's font family, or null for Inter (the grid's own font). */
+/** The CSS font stack of a style's font family, or null for the grid's own font (the theme's system UI stack). */
 export function fontStack(font: string | null | undefined): string | null {
   // Own keys only: `__proto__` and `constructor` are on the object too, and must not pass as a font.
   return font != null && Object.hasOwn(FONT_STACKS, font) ? FONT_STACKS[font]! : null;
