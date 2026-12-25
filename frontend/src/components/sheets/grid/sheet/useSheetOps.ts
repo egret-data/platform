@@ -272,7 +272,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const gridRev = useRef(options.rev ?? 0);
   const epoch = useRef(0);
   /** A re-open in progress; every request waits for it. */
-  const hold = useRef<{ done: Promise<void>; release: () => void; count: number } | null>(null);
+  const hold = useRef<{ done: Promise<void>; release: () => void; count: number; landed: boolean } | null>(null);
   const sending = useRef<Promise<unknown> | null>(null);
   const [stepState, setStepState] = useState<StepHistory<unknown, CellOp>>(() => createSteps());
 
@@ -281,7 +281,9 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       const waiters = idleWaiters.current;
       idleWaiters.current = [];
       for (const resolve of waiters) resolve();
-      // The tab was left during a re-open: what waits goes out, or fails and stays in the kept copy.
+      // The tab was left before its re-open landed. Whether rows moved is not known, and the write would carry the revision the workbook
+      // read brought, so the server could not refuse an old address: nothing is sent, what waits stays in the kept copy.
+      if (hold.current !== null) epoch.current += 1;
       hold.current?.release();
       hold.current = null;
     },
@@ -333,7 +335,11 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   useEffect(
     () =>
       onSignOut(() => {
-        // Signing out here or in another tab: the list and the kept copy are the previous person's.
+        // Signing out here or in another tab: the list and the kept copy are the previous person's, and so is what waits for a re-open.
+        if (hold.current !== null) {
+          epoch.current += 1;
+          queue.current = [];
+        }
         keptRef.current = null;
         setKeptState(null);
         setKeepFailed(false);
@@ -374,7 +380,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         const done = new Promise<void>(resolve => {
           release = resolve;
         });
-        hold.current = { done, release, count: 0 };
+        hold.current = { done, release, count: 0, landed: false };
       }
       const mine = hold.current;
       mine.count += 1;
@@ -383,10 +389,15 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         if (sending.current !== null) await sending.current.catch(() => undefined);
         if (read !== undefined) await read().catch(() => undefined);
         await optionsRef.current.onReload();
+        mine.landed = true;
+      } catch {
+        // No new snapshot: the screen says why. What waited must not go out on the old grid.
+        mine.landed = false;
       } finally {
         mine.count -= 1;
         if (mine.count === 0 && hold.current === mine) {
-          landed();
+          if (mine.landed) landed();
+          else epoch.current += 1;
           hold.current = null;
           mine.release();
         }
@@ -408,6 +419,11 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     },
     [keep, setKept],
   );
+  /** The revision of the grid the ops now being typed belong to: while a re-open is on its way the workbook's own revision is ahead of it. */
+  const typedOn = useCallback((): number => {
+    const now = optionsRef.current.currentRev?.() ?? revRef.current ?? 0;
+    return hold.current !== null || layoutMoved() ? Math.min(now, gridRev.current) : now;
+  }, [layoutMoved]);
   /** A revision older than the last move, so the list says why it is not offered to be sent again. */
   const beforeMove = useCallback(() => Math.max(0, Math.min(baseRef.current, (optionsRef.current.layoutRev?.() ?? 0) - 1)), []);
 
@@ -427,7 +443,8 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     source.clearPending();
     if (error instanceof LayoutMoved) {
       setPending(0);
-      if (unsent.length > 0) list(unsent, beforeMove(), false);
+      // Never past the grid they were typed on: Reapply is offered only when the workbook read next shows that nothing moved.
+      if (unsent.length > 0) list(unsent, Math.min(baseRef.current, gridRev.current), false);
       return;
     }
     // `edit_locked` and `edit_lost` are about control, not the version: the document is not stale, nothing to reload.
@@ -467,22 +484,31 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     setProblem(next);
     setPending(0);
     keep(unsent, baseRef.current, next.uncertain === true);
-  }, [beforeMove, keep, list, reopen, waiting]);
+  }, [keep, list, reopen, waiting]);
 
   const postOne = useCallback(async (ops: CellOp[], madeOn: number): Promise<ApplyOpsResponse> => {
     const { ws, workbookId, tab } = optionsRef.current;
     const path = `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(workbookId)}/tabs/${encodeURIComponent(tab)}/cells`;
     const gate = optionsRef.current.gate ?? OPEN_GATE;
     // Control first, outside the write queue: getting it may load the latest revision, which needs a turn of that queue.
-    if (!(await gate.ensure())) throw new ApiError(409, gate.refusal() ?? "Someone else is editing this workbook.", "edit_locked");
-    // The tab is being opened again: the request waits, then goes with the new session, or not at all when its cells moved.
-    while (hold.current !== null) await hold.current.done;
+    for (;;) {
+      if (!(await gate.ensure())) throw new ApiError(409, gate.refusal() ?? "Someone else is editing this workbook.", "edit_locked");
+      if (hold.current === null) break;
+      // The tab is being opened again: the request waits, then goes with the new session, or not at all when its cells moved.
+      while (hold.current !== null) await hold.current.done;
+      if (madeOn !== epoch.current) break;
+      // Control may have gone while it waited: ask again.
+    }
     if (madeOn !== epoch.current) throw new LayoutMoved();
     const { session, exclusive } = optionsRef.current;
     const send = async (): Promise<ApplyOpsResponse> => {
       const { currentRev, refreshRev } = optionsRef.current;
+      // It waited its turn behind a read of the workbook that brought moved rows: the revision is new, the address is not.
+      if (madeOn !== epoch.current || layoutMoved()) throw new LayoutMoved();
       let rev = currentRev?.() ?? revRef.current;
       if (rev === null && refreshRev !== undefined) rev = await refreshRev();
+      // From here the server may have it, whatever happens to the page: a reload must not offer a move or an insert again.
+      keep(waiting(), baseRef.current, true);
       const res = await apiFetch(path, {
         method: "POST",
         headers: { "Content-Type": "application/json", "If-Match": String(rev), ...gate.headers(ops) },
@@ -505,7 +531,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     } finally {
       sending.current = null;
     }
-  }, []);
+  }, [keep, layoutMoved, waiting]);
 
   /** One batch as one undo step, sent in requests of at most 500 ops; the inverse of the whole is the chunks' inverses, last chunk first. */
   const post = useCallback(
@@ -576,8 +602,6 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
           ops = batch.kind === "undo" ? step.undo : step.redo;
         }
         let response: ApplyOpsResponse;
-        // From here the server may have it, whatever happens to the page: a reload must not offer a move or an insert again.
-        keep(waiting(), baseRef.current, true);
         try {
           response = await post(ops, batch.epoch);
         } catch (error) {
@@ -661,26 +685,26 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       }
       optionsRef.current.source.setPending(ops.flatMap(cellsOf));
       carry.current = null;
-      if (queue.current.length === 0) baseRef.current = optionsRef.current.currentRev?.() ?? revRef.current ?? 0;
+      if (queue.current.length === 0) baseRef.current = typedOn();
       queue.current.push({ kind: "edit", ops, epoch: epoch.current });
       setPending(queue.current.length);
       keep(waiting(), baseRef.current);
       await pump();
     },
-    [keep, pump, waiting],
+    [keep, pump, typedOn, waiting],
   );
 
   const enqueueHistory = useCallback(
     async (kind: "undo" | "redo") => {
       if (problemRef.current !== null) return;
       if (kind === "undo" ? !canUndoStep(steps.current) : !canRedoStep(steps.current)) return;
-      if (queue.current.length === 0) baseRef.current = optionsRef.current.currentRev?.() ?? revRef.current ?? 0;
+      if (queue.current.length === 0) baseRef.current = typedOn();
       queue.current.push({ kind, epoch: epoch.current });
       setPending(queue.current.length);
       keep(waiting(), baseRef.current);
       await pump();
     },
-    [keep, pump, waiting],
+    [keep, pump, typedOn, waiting],
   );
 
   const recordDocStep = useCallback((before: unknown, after: unknown) => {

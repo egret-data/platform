@@ -145,4 +145,32 @@ describe("useSheetOps with the edit lease", () => {
     expect(header(0, "X-Egret-Sheet-Lease")).toBeNull();
     expect(header(0, "X-Egret-Sheet-Write")).toBeNull();
   });
+
+  it("control lost while a re-open is on its way: what waited is asked for again, refused and listed, never sent without control", async () => {
+    const { hook, lease, onReload } = setup({ get: vi.fn(async () => heldByLan) });
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    let land!: () => void;
+    onReload.mockReturnValue(new Promise<void>(res => (land = res)));
+    act(() => void hook.result.current.reopen());
+    act(() => void hook.result.current.submit([set(1, 0, "b")]));
+    act(() => lease.refused("edit_lost", { details: { state: heldByLan } }));
+    hook.rerender();
+    await act(async () => land());
+    hook.rerender();
+    await waitFor(() => expect(hook.result.current.kept?.rows.map(r => r.text)).toEqual(["b"]));
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a re-open that fails does not let what waited go out on the old grid", async () => {
+    const { hook, onReload } = setup();
+    let refuse!: (e: unknown) => void;
+    onReload.mockReturnValue(new Promise<void>((_res, rej) => (refuse = rej)));
+    act(() => void hook.result.current.reopen());
+    act(() => void hook.result.current.submit([set(1, 0, "b")]));
+    await act(async () => refuse(new Error("no snapshot")));
+    await waitFor(() => expect(hook.result.current.kept?.rows.map(r => r.text)).toEqual(["b"]));
+    expect(calls).toHaveLength(0);
+  });
 });

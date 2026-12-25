@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
+import { announceSignOut, noteSignedIn } from "../../collab/signOutSync";
+import { loadUnsent } from "../../collab/unsentStore";
+import { canReapply } from "../../collab/reapply";
 import { FUNCTIONS } from "../../formula/fixtures";
 import { SheetTabPane } from "./SheetTabPane";
 import type { CellOp, SheetSnapshot } from "./types";
@@ -25,6 +28,8 @@ const snapshot: SheetSnapshot = {
 const cell = (r: number, c: number, text: string) => ({ r, c, i: text, v: { t: "s" as const, v: text }, f: text, s: 0 });
 const reply = (session: string, cells: SheetSnapshot["cells"] = []) => ({ status: 200, data: { session, sheet: { ...snapshot, cells } } });
 
+const NAMES = ["Budget"];
+const KEYS = ["t1"];
 let rev = 3;
 let layoutRev = 1;
 let ops: SheetOps | null = null;
@@ -67,8 +72,8 @@ const typeOn = (text: string) => fireEvent.change(editor()!, { target: { value: 
 
 /** Mounts the pane, then asks for a re-open whose answer the test holds back; `land` lets it in. */
 async function reopening(cell0 = { row: 1, col: 1 }, before?: () => void) {
-  render(
-    <SheetTabPane ws="ws" workbookId="wb1" tab="t1" mode="light" canWrite functions={FUNCTIONS} user="u1" initialCell={cell0} currentRev={() => rev} layoutRev={() => layoutRev} onRev={r => { rev = r; }} onOps={o => { ops = o; }} />,
+  const view = render(
+    <SheetTabPane ws="ws" workbookId="wb1" tab="t1" mode="light" canWrite functions={FUNCTIONS} user="u1" tabNames={NAMES} tabKeys={KEYS} initialCell={cell0} currentRev={() => rev} layoutRev={() => layoutRev} onRev={r => { rev = r; }} onOps={o => { ops = o; }} />,
   );
   await vi.waitFor(() => expect(grid()).not.toBeNull());
   before?.();
@@ -79,6 +84,10 @@ async function reopening(cell0 = { row: 1, col: 1 }, before?: () => void) {
   await settle();
   expect(api.open).toHaveBeenCalledTimes(2);
   return {
+    leave: async () => {
+      view.unmount();
+      await settle();
+    },
     land: async (cells: SheetSnapshot["cells"] = []) => {
       await act(async () => answer(reply("s2", cells)));
       await settle();
@@ -208,7 +217,7 @@ describe("SheetTabPane: rows or columns moved under what was typed", () => {
 
   it("my own document save that moved the layout (a tab added) does not count: what is typed in the window is sent", async () => {
     render(
-      <SheetTabPane ws="ws" workbookId="wb1" tab="t1" mode="light" canWrite functions={FUNCTIONS} user="u1" initialCell={{ row: 1, col: 1 }} currentRev={() => rev} layoutRev={() => layoutRev} onRev={() => {}} onOps={o => { ops = o; }} />,
+      <SheetTabPane ws="ws" workbookId="wb1" tab="t1" mode="light" canWrite functions={FUNCTIONS} user="u1" tabNames={NAMES} tabKeys={KEYS} initialCell={{ row: 1, col: 1 }} currentRev={() => rev} layoutRev={() => layoutRev} onRev={() => {}} onOps={o => { ops = o; }} />,
     );
     await vi.waitFor(() => expect(grid()).not.toBeNull());
     rev = 4;
@@ -236,5 +245,106 @@ describe("SheetTabPane: rows or columns moved under what was typed", () => {
     await settle();
     expect(sent).toEqual([]);
     expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("B2: four");
+  });
+});
+
+describe("SheetTabPane: ways out of a re-open that has not landed", () => {
+  const typeOne = () => {
+    key(grid(), "o");
+    typeOn("one");
+    key(editor()!, "Enter");
+  };
+  const keptTexts = () => (loadUnsent("u1", "wb1")?.ops ?? []).map(op => (op.op === "set" ? op.input : op.op));
+  const again = async () => {
+    api.open.mockResolvedValue(reply("s9"));
+    render(<SheetTabPane ws="ws" workbookId="wb1" tab="t1" mode="light" canWrite functions={FUNCTIONS} user="u1" tabNames={NAMES} tabKeys={KEYS} initialCell={{ row: 1, col: 1 }} currentRev={() => rev} layoutRev={() => layoutRev} onRev={() => {}} />);
+    await vi.waitFor(() => expect(screen.getByRole("region", { name: "Unsaved changes" })).toBeInTheDocument());
+    return screen.getByRole("region", { name: "Unsaved changes" });
+  };
+
+  it("leaving the tab after rows moved sends nothing with the old address, and the text is in the list on return", async () => {
+    const open = await reopening();
+    typeOne();
+    layoutRev = 4;
+    rev = 4;
+    await open.leave();
+    expect(sent).toEqual([]);
+    expect(keptTexts()).toEqual(["one"]);
+    const list = await again();
+    expect(list).toHaveTextContent("B2: one");
+    expect(screen.queryByRole("button", { name: "Reapply" })).toBeNull();
+  });
+
+  it("leaving the tab when nothing moved keeps the text too, and Reapply is offered on return", async () => {
+    const open = await reopening();
+    typeOne();
+    await open.leave();
+    expect(sent).toEqual([]);
+    await again();
+    expect(screen.getByRole("button", { name: "Reapply" })).toBeInTheDocument();
+  });
+
+  it("an insert that waited for the re-open was never sent, so it is not called one that may already be applied", async () => {
+    const open = await reopening();
+    act(() => void ops!.submit([{ op: "insert_rows", at: 0, count: 1 }]));
+    await settle();
+    await open.leave();
+    expect(sent).toEqual([]);
+    expect(loadUnsent("u1", "wb1")?.sent).toBeUndefined();
+  });
+
+  it("the open failed and the tab is left without Retry: nothing is sent, the text is kept", async () => {
+    const open = await reopening();
+    typeOne();
+    layoutRev = 4;
+    rev = 4;
+    await open.fail(new ApiError(500, "boom"));
+    await open.leave();
+    expect(sent).toEqual([]);
+    expect(keptTexts()).toEqual(["one"]);
+  });
+
+  it("the page is closed in the window: a cell typed after the workbook was read is kept on the revision of the grid it was typed in", async () => {
+    await reopening(undefined, () => {
+      rev = 4;
+      layoutRev = 4;
+    });
+    typeOne();
+    await settle();
+    const kept = loadUnsent("u1", "wb1")!;
+    expect(keptTexts()).toEqual(["one"]);
+    expect(canReapply(kept, { layout_rev: 4 })).toBe(false);
+  });
+
+  it("signing out in the window: the typing is not sent when the snapshot lands, not kept and not listed", async () => {
+    try {
+      const open = await reopening();
+      typeOne();
+      act(() => announceSignOut());
+      noteSignedIn();
+      await open.land();
+      expect(sent).toEqual([]);
+      expect(loadUnsent("u1", "wb1")).toBeNull();
+      expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+    } finally {
+      noteSignedIn();
+    }
+  });
+
+  it("a request waiting in the write queue behind the read that brought moved rows is listed, not sent on the new revision", async () => {
+    let turn!: () => void;
+    const queueBefore = new Promise<void>(res => (turn = res));
+    render(
+      <SheetTabPane ws="ws" workbookId="wb1" tab="t1" mode="light" canWrite functions={FUNCTIONS} user="u1" tabNames={NAMES} tabKeys={KEYS} initialCell={{ row: 1, col: 1 }} currentRev={() => rev} layoutRev={() => layoutRev} onRev={() => {}} exclusive={write => queueBefore.then(write)} />,
+    );
+    await vi.waitFor(() => expect(grid()).not.toBeNull());
+    typeOne();
+    await settle();
+    rev = 4;
+    layoutRev = 4;
+    await act(async () => turn());
+    await settle();
+    expect(sent).toEqual([]);
+    expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("B2: one");
   });
 });
