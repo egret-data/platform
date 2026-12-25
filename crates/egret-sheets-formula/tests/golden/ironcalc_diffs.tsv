@@ -770,3 +770,14 @@ g6_gd_yield_4	0.0573857097668367	0.0573857097668371
 # that formula for one period or less); LibreOffice keeps the compound formula.
 g6_gd_price1_0	100.395021998458	100.399384257521
 g6_gd_price1_4	100.392088550172	100.396562323504
+# g6_qa, inverses: CHISQ.INV, CHISQ.INV.RT, GAMMA.INV and GAMMAINV bisect on statrs' incomplete gamma, whose last
+# digits limit the root to about 2e-15 relative. A 60-digit reference (series for P(a,x), tools outside git) gives
+# inv_03 5.12464349683054e-05, inv_05 3.63424118566428e-100, inv_08 5.34812062744712, inv_12 5.20939790878617e-07,
+# st_chisq_inv_01 3.28302028675954: LibreOffice is the nearer on the 15th digit for inv_03, inv_08 and
+# st_chisq_inv_01, IronCalc is far nearer for inv_05/06 (LibreOffice off by 3e-8) and inv_12 (off by 4e-7).
+g6_qa_inv_03	5.12464349683055e-05	5.12464349683054e-05
+g6_qa_inv_05	3.63424118566439e-100	3.63424107470056e-100
+g6_qa_inv_06	3.63424118566439e-100	3.63424107470056e-100
+g6_qa_inv_08	5.34812062744713	5.34812062744712
+g6_qa_inv_12	5.20939790878618e-07	5.20939974005637e-07
+g6_st_chisq_inv_01	3.28302028675953	3.28302028675954

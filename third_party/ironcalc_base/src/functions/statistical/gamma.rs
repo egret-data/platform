@@ -1,5 +1,5 @@
 use statrs::distribution::{Continuous, ContinuousCDF, Gamma};
-use statrs::function::gamma::{gamma, ln_gamma};
+use statrs::function::gamma::{gamma, gamma_lr, gamma_ur, ln_gamma};
 
 use crate::expressions::types::CellReferenceIndex;
 use crate::{
@@ -133,29 +133,15 @@ impl<'a> Model<'a> {
             );
         }
 
-        let rate = 1.0 / beta_scale;
-
-        let dist = match Gamma::new(alpha, rate) {
-            Ok(d) => d,
-            Err(_) => {
-                return CalcResult::new_error(
-                    Error::NUM,
-                    cell,
-                    "Invalid parameters for Gamma distribution".to_string(),
-                )
-            }
-        };
-
-        let x = dist.inverse_cdf(p);
-        if x.is_nan() || x.is_infinite() || x < 0.0 {
-            return CalcResult::new_error(
+        // EGRET PATCH (gamma-inv-relative): see `gamma_inverse` (EGRET_PATCHES.md).
+        match gamma_inverse(alpha, p, false) {
+            Some(x) if (x * beta_scale).is_finite() => CalcResult::Number(x * beta_scale),
+            _ => CalcResult::new_error(
                 Error::NUM,
                 cell,
                 "Invalid result for GAMMA.INV".to_string(),
-            );
+            ),
         }
-
-        CalcResult::Number(x)
     }
 
     pub(crate) fn fn_gamma_ln(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
@@ -191,4 +177,72 @@ impl<'a> Model<'a> {
     ) -> CalcResult {
         self.fn_gamma_ln(args, cell)
     }
+}
+
+/// EGRET PATCH (gamma-inv-relative): the x >= 0 with P(shape, x) = `p` (or Q(shape, x) = `p` when
+/// `upper`), scale 1. statrs' `Gamma::inverse_cdf` stops on an absolute step, so it cannot go below about
+/// 9.3e-10 and loses digits elsewhere (CHISQ.INV(1E-20,2) gave 9.3e-10, not 2e-20). This brackets the
+/// root within a factor of two and bisects to a relative width of a few ulps, always on the smaller
+/// of P and Q. None (shown as #NUM!) when the root is out of range or the result
+/// does not reproduce `p` to 1e-6, rather than an inaccurate number.
+pub(crate) fn gamma_inverse(shape: f64, p: f64, upper: bool) -> Option<f64> {
+    if !(shape > 0.0 && shape.is_finite()) || !(0.0..=1.0).contains(&p) {
+        return None;
+    }
+    // Solve on the smaller tail: 1 - p is exact for p >= 0.5, and the small tail keeps its digits
+    // (CHISQ.INV.RT(0.9999999999,3) is the lower tail at 1.0000000827e-10).
+    let (p, upper) = if p > 0.5 { (1.0 - p, !upper) } else { (p, upper) };
+    // Increasing in x: the upper tail is negated.
+    let f = |x: f64| -> f64 {
+        if upper {
+            -gamma_ur(shape, x)
+        } else {
+            gamma_lr(shape, x)
+        }
+    };
+    let t = if upper { -p } else { p };
+    let (at_zero, at_inf) = if upper { (1.0, 0.0) } else { (0.0, 1.0) };
+    if p == at_zero {
+        return Some(0.0);
+    }
+    if p == at_inf {
+        return None;
+    }
+    let mut lo = shape.max(1.0);
+    let mut hi = lo;
+    if f(lo) < t {
+        while f(hi) < t {
+            lo = hi;
+            hi *= 2.0;
+            if hi > 1e300 {
+                return None;
+            }
+        }
+    } else {
+        while f(lo) >= t {
+            hi = lo;
+            lo *= 0.5;
+            if lo < 1e-300 {
+                return None;
+            }
+        }
+    }
+    // f(lo) < t <= f(hi) and hi <= 2 lo.
+    for _ in 0..200 {
+        if hi - lo <= 4.0 * f64::EPSILON * lo {
+            break;
+        }
+        let mid = lo + (hi - lo) / 2.0;
+        if f(mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let x = lo + (hi - lo) / 2.0;
+    let got = f(x);
+    if !got.is_finite() || ((got - t) / t).abs() > 1e-6 {
+        return None;
+    }
+    Some(x)
 }

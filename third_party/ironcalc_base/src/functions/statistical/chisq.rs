@@ -1,5 +1,6 @@
 use statrs::distribution::{ChiSquared, Continuous, ContinuousCDF};
 
+use super::gamma::gamma_inverse;
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
 use crate::{
@@ -168,18 +169,9 @@ impl<'a> Model<'a> {
             );
         }
 
-        let dist = match ChiSquared::new(df) {
-            Ok(d) => d,
-            Err(_) => {
-                return CalcResult::new_error(
-                    Error::NUM,
-                    cell,
-                    "Invalid parameters for Chi-squared distribution".to_string(),
-                )
-            }
-        };
-
-        let x = dist.inverse_cdf(p);
+        // EGRET PATCH (gamma-inv-relative): chi-squared with df is gamma with shape df/2 and scale 2;
+        // the right tail is solved on the tail itself, not on 1 - p (EGRET_PATCHES.md).
+        let x = gamma_inverse(df / 2.0, p, false).map_or(f64::NAN, |x| 2.0 * x);
 
         if x.is_nan() || x.is_infinite() || x < 0.0 {
             return CalcResult::new_error(
@@ -231,20 +223,9 @@ impl<'a> Model<'a> {
             );
         }
 
-        let dist = match ChiSquared::new(df) {
-            Ok(d) => d,
-            Err(_) => {
-                return CalcResult::new_error(
-                    Error::NUM,
-                    cell,
-                    "Invalid parameters for Chi-squared distribution".to_string(),
-                )
-            }
-        };
-
-        // Right-tail inverse: p = P(X > x) = SF(x) = 1 - CDF(x)
-        // So x = inverse_cdf(1 - p).
-        let x = dist.inverse_cdf(1.0 - p);
+        // EGRET PATCH (gamma-inv-relative): chi-squared with df is gamma with shape df/2 and scale 2;
+        // the right tail is solved on the tail itself, not on 1 - p (EGRET_PATCHES.md).
+        let x = gamma_inverse(df / 2.0, p, true).map_or(f64::NAN, |x| 2.0 * x);
 
         if x.is_nan() || x.is_infinite() || x < 0.0 {
             return CalcResult::new_error(
