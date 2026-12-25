@@ -36,6 +36,7 @@ import {
   SHEET_HEADER_HEIGHT,
   SHEET_ROW_HEIGHT,
   sheetTheme,
+  zoomedSize,
   zoomTheme,
   type SheetThemeMode,
 } from "./theme/sheetTheme";
@@ -463,7 +464,7 @@ export function SheetGrid({
         id: c.id,
         title: columnTitle(c),
         // Widths (and `resizing`) are at 100 %.
-        width: Math.round((resizing[c.id] ?? c.width) * zoom),
+        width: zoomedSize(resizing[c.id] ?? c.width, zoom),
         hasMenu: true,
       })),
     [shown, resizing, zoom],
@@ -707,7 +708,7 @@ export function SheetGrid({
           className="pointer-events-none absolute top-0 bottom-0"
           style={{
             // A solid line centred on the boundary, as Google Sheets draws it; a shadow read as a rendering glitch.
-            left: rowMarkers.width + shown.slice(0, frozen).reduce((sum, c) => sum + Math.round((resizing[c.id] ?? c.width) * zoom), 0) - 1,
+            left: rowMarkers.width + shown.slice(0, frozen).reduce((sum, c) => sum + zoomedSize(resizing[c.id] ?? c.width, zoom), 0) - 1,
             width: 3,
             background: "color-mix(in srgb, var(--foreground) 28%, var(--background))",
           }}

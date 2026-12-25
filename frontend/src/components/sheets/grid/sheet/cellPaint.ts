@@ -1,4 +1,5 @@
 import { onFontsLoaded, textCanvas } from "../theme/textCanvas";
+import { zoomedSize } from "../theme/sheetTheme";
 import type { BorderSide, CellRange, CellStyle } from "./types";
 
 /** The font a styled cell is drawn in, or null when the style adds nothing to the base font. */
@@ -492,8 +493,8 @@ export function gridOf(source: {
     style: (r, c) => source.style(r, c),
     display: (r, c) => source.display(r, c),
     isText: (r, c) => source.peek(r, c)?.t === "s",
-    width: c => source.size("col", c) * zoom,
-    height: r => source.size("row", r) * zoom,
+    width: c => zoomedSize(source.size("col", c), zoom),
+    height: r => zoomedSize(source.size("row", r), zoom),
     mergeAt: (r, c) => source.mergeAt(r, c),
   };
 }

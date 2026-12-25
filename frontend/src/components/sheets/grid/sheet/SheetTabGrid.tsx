@@ -7,7 +7,7 @@ import { FormulaEditor, type CommitMove } from "../../formula/FormulaEditor";
 import type { EditorRef } from "../../formula/refColors";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
 import { readSheetTokens } from "../theme/cssTokens";
-import { columnLetter, measureSheetText, measureSheetTextToFit, sheetTheme, SHEET_ROW_HEIGHT, zoomTheme, type SheetThemeMode } from "../theme/sheetTheme";
+import { columnLetter, measureSheetText, measureSheetTextToFit, sheetTheme, SHEET_ROW_HEIGHT, zoomedSize, zoomTheme, type SheetThemeMode } from "../theme/sheetTheme";
 import { useFontRevision } from "../theme/textCanvas";
 import { MAX_DRAG_WIDTH, MIN_DRAG_WIDTH, useColumnDrag } from "../columnDrag";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
@@ -208,7 +208,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
 
   const columns = useMemo<GridColumn[]>(
     // `resizing` holds sizes at 100 %, like the source.
-    () => source.columns.map((c, i) => ({ id: c.id, title: columnLetter(i), width: Math.round((resizing[String(i)] ?? c.width) * zoom), hasMenu: true })),
+    () => source.columns.map((c, i) => ({ id: c.id, title: columnLetter(i), width: zoomedSize(resizing[String(i)] ?? c.width, zoom), hasMenu: true })),
     // `tick` re-renders after a merge; the source object is the same, so the columns are read again each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [source, resizing, source.columns, zoom],
@@ -281,7 +281,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   }, [source, theme, paintGrid, measure, zoom]);
 
   let frozenRowsHeight = 0;
-  for (let r = 0; r < source.frozen.rows; r++) frozenRowsHeight += (source.rowHeight(r) ?? SHEET_ROW_HEIGHT) * zoom;
+  for (let r = 0; r < source.frozen.rows; r++) frozenRowsHeight += zoomedSize(source.size("row", r), zoom);
   const errorCell = source.peek(activeRow, activeCol);
   const errorLine = errorCell?.t === "e" && source.errorMessage(activeRow, activeCol) !== null ? `${errorCell.v} ${source.errorMessage(activeRow, activeCol)}` : null;
 
@@ -599,7 +599,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           rows={source.rowCount()}
           getCellContent={getCellContent}
           theme={theme}
-          rowHeight={r => Math.round((source.rowHeight(r) ?? SHEET_ROW_HEIGHT) * zoom)}
+          rowHeight={r => zoomedSize(source.size("row", r), zoom)}
           headerHeight={headerHeight}
           rowMarkers={{ kind: "number", width: Math.round(46 * zoom), headerDisabled: false }}
           freezeColumns={source.frozen.columns}

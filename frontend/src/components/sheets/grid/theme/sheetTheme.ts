@@ -187,6 +187,14 @@ export function fitCellText(
   return fitTextWithTailEllipsis(text, maxWidth, measure);
 }
 
+/**
+ * A row's or column's size on screen at a zoom, in whole pixels as the grid lays it out. Everything placed over the grid
+ * (merged areas, the frozen line) adds these up: sums of unrounded sizes drift from the rows, a pixel every few rows.
+ */
+export function zoomedSize(px: number, zoom: number): number {
+  return Math.round(px * zoom);
+}
+
 /** `px` sizes in a CSS font or size string, times `zoom` ("600 13px" at 2 is "600 26px"). */
 export function scalePx(value: string, zoom: number): string {
   return value.replace(/(\d+(?:\.\d+)?)px/g, (_m, n: string) => `${Math.round(Number(n) * zoom * 10) / 10}px`);

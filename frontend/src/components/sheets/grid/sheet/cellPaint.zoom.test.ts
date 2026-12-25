@@ -101,9 +101,24 @@ describe("sheet paint at a zoom", () => {
     const source = { rowCount: () => 5, colCount: () => 5, style: () => PLAIN, display: () => "", peek: () => undefined, size: (axis: "row" | "col") => (axis === "row" ? 21 : 120), mergeAt: () => undefined };
     const g = gridOf(source, 1.5);
     expect(g.width(0)).toBe(180);
-    expect(g.height(0)).toBe(31.5);
+    // Whole pixels, as the grid lays a row out.
+    expect(g.height(0)).toBe(32);
     expect(g.zoom).toBe(1.5);
     expect(gridOf(source).width(0)).toBe(120);
+  });
+
+  it.each([0.5, 0.75, 1.25])("a merge of 20 rows ends where its last row does at %s, from whichever row is drawn first", z => {
+    const source = { rowCount: () => 40, colCount: () => 5, style: () => PLAIN, display: () => "", peek: () => undefined, size: (axis: "row" | "col") => (axis === "row" ? 21 : 120), mergeAt: (r: number, c: number) => (r < 20 && c === 0 ? { r0: 0, c0: 0, r1: 19, c1: 0 } : undefined) };
+    // The grid's own rows: whole pixels each.
+    const row = Math.round(21 * z);
+    for (const first of [0, 12]) {
+      const { ctx, log } = recorder();
+      const top = 100;
+      paintOverlay(ctx, gridOf(source, z), [{ row: first, col: 0, rect: { x: 0, y: top, width: 120 * z, height: row } }], measure, { bg: "#fff" });
+      const [, y, , h] = /^fill:#fff:([\d.-]+,[\d.-]+,[\d.-]+,[\d.-]+)$/.exec(log.find(l => l.startsWith("fill:#fff:"))!)![1]!.split(",").map(Number) as [number, number, number, number];
+      expect(y - 1).toBe(top - first * row);
+      expect(h + 1).toBe(20 * row);
+    }
   });
 
   it("unset, middle and top text keep their place in the row at every zoom, with capitals centred on the line", () => {

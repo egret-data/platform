@@ -63,10 +63,10 @@ beforeEach(() => {
   );
 });
 
-function mount(zoom: number | undefined, extra: { initialEdit?: { row: number; col: number; value: string; mode: "enter" | "edit" } } = {}) {
+function mount(zoom: number | undefined, extra: { initialEdit?: { row: number; col: number; value: string; mode: "enter" | "edit" } } = {}, shot = snapshot) {
   const submit = vi.fn();
   const ops = { problem: null, unsavedCopy: null, pending: 0, canUndo: false, canRedo: false, submit } as unknown as SheetOps;
-  const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+  const source = new SheetCellSource(shot, { tab: "Sheet 1" });
   const view = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} zoom={zoom} {...extra} />);
   return { submit, ...view };
 }
@@ -109,6 +109,32 @@ describe("SheetTabGrid at a zoom", () => {
     expect(captured.props!.columns[0]!.width).toBe(onScreen);
     act(() => captured.props!.onColumnResizeEnd(undefined, onScreen, 0));
     expect(submit).toHaveBeenCalledWith([resizeOp("col", { "0": saved })]);
+  });
+
+  it.each([0.5, 0.75, 1, 1.25])("the line under 10 frozen rows sits on the grid's own row edge at %s", zoom => {
+    const { container } = mount(zoom, {}, { ...snapshot, rows: 20, frozen: { rows: 10, columns: 0 } });
+    const p = captured.props!;
+    const rows = Array.from({ length: 10 }, (_, r) => p.rowHeight(r)).reduce((a, b) => a + b, 0);
+    const line = container.querySelector<HTMLElement>("[data-name='frozen-rows-divider']")!;
+    // The line is 2 px thick, centred on the edge.
+    expect(parseFloat(line.style.top)).toBe(p.headerHeight + rows - 1);
+  });
+
+  it("a press that never moved saves nothing; Glide's lone resize after a double-click saves the fit", () => {
+    const { submit } = mount(2);
+    act(() => captured.props!.onColumnResizeStart(undefined, 240, 0));
+    act(() => captured.props!.onColumnResizeEnd(undefined, 100, 0));
+    expect(submit).not.toHaveBeenCalled();
+    act(() => captured.props!.onColumnResize(undefined, 180, 0));
+    expect(submit).toHaveBeenCalledTimes(1);
+    // One character: the narrowest fit, not Glide's 90.
+    expect(submit).toHaveBeenCalledWith([resizeOp("col", { "0": 40 })]);
+    expect(captured.props!.columns[0]!.width).not.toBe(180);
+  });
+
+  it("the drag limits scale with the zoom", () => {
+    mount(2);
+    expect([captured.props!.minColumnWidth, captured.props!.maxColumnWidth]).toEqual([100, 1000]);
   });
 
   it("the cell editor is scaled with the grid", () => {
