@@ -77,6 +77,7 @@ pub fn op_tab<'a>(op: &'a CellOp, default_tab: &'a str) -> &'a str {
         | CellOp::ObjectResize { tab, .. }
         | CellOp::ObjectUpdate { tab, .. }
         | CellOp::ObjectDelete { tab, .. } => tab,
+        CellOp::CommentAttach { tab, .. } => tab,
     };
     tab.as_deref().unwrap_or(default_tab)
 }
@@ -114,6 +115,8 @@ pub fn cells_touched(ops: &[CellOp]) -> u64 {
             | CellOp::ObjectResize { .. }
             | CellOp::ObjectUpdate { .. }
             | CellOp::ObjectDelete { .. } => 0,
+            // S5 B6: places of comment threads, no cells.
+            CellOp::CommentAttach { .. } => 0,
         })
         .sum()
 }
@@ -656,6 +659,11 @@ pub fn apply_in(
         if is_object_op(op) {
             let inv = object_op(index, op, &key, grids, env, objects, &mut applied)?;
             undo.push(inv);
+            continue;
+        }
+        // S5 B6: no cell changes; the store moves the threads (`collab::places`).
+        if let CellOp::CommentAttach { items, .. } = op {
+            crate::collab::places::check_attach(items).map_err(|r| invalid(index, r))?;
             continue;
         }
         let rows_before = last_rows(grids, env.max_rows);

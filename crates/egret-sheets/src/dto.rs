@@ -1693,6 +1693,28 @@ pub enum CellOp {
         tab: Option<String>,
         id: String,
     },
+    /// S5 B6: put comment threads back on `tab` exactly; the server ends every `inverse` with it
+    /// when the ops moved or detached a thread. Threads of another workbook and deleted ones are
+    /// ignored; a place outside the sheet or more than 1,000 items is 400 `invalid_op`. `c` is
+    /// null for a row thread. Needs what every op needs (write access and the edit lease).
+    CommentAttach {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[schema(max_items = 1000)]
+        items: Vec<CommentAttachItem>,
+    },
+}
+
+/// One thread of a [`CellOp::CommentAttach`]: where it goes back to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommentAttachItem {
+    pub thread: Uuid,
+    #[schema(minimum = 0)]
+    pub r: u32,
+    /// The column of a cell thread; null for a row thread.
+    #[schema(required = true, minimum = 0)]
+    pub c: Option<u32>,
 }
 
 /// The `op` tags of [`CellOp`], in spec §6.3 order.
@@ -1719,6 +1741,7 @@ pub const CELL_OP_TAGS: &[&str] = &[
     "object_resize",
     "object_update",
     "object_delete",
+    "comment_attach",
     // Reserved for G6, not accepted yet: "extract", "explode".
 ];
 
