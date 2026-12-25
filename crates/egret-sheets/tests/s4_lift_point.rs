@@ -717,6 +717,21 @@ async fn the_expired_warning_is_on_the_sheets_that_read_the_source_once_per_sour
         codes(t.warnings("s2").await),
         vec![expired.clone(), expired]
     );
+    // Two sources, two sentences: each names its table.
+    let texts: Vec<String> = t
+        .warnings("s2")
+        .await
+        .iter()
+        .map(|w| w["message"].as_str().unwrap().to_string())
+        .collect();
+    assert_ne!(texts[0], texts[1]);
+    for table in ["orders", "customers"] {
+        assert_eq!(
+            texts.iter().filter(|m| m.contains(table)).count(),
+            1,
+            "{texts:?}"
+        );
+    }
     // A personal Refresh asks for the latest data: nothing is missing.
     let (s, v) = t.f.personal_refresh(t.wb, "s1", &t.f.owner_tok).await;
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -814,4 +829,21 @@ async fn the_point_gives_no_access() {
     assert!(t.e.lifted().is_empty());
     let log = t.e.log.lock().unwrap().clone();
     assert!(log.iter().all(|(who, _)| *who == t.f.viewer), "{log:?}");
+}
+
+/// An expired source is named only to a reader the engine lets read it.
+#[tokio::test]
+async fn the_expired_warning_never_names_a_source_the_reader_may_not_read() {
+    let t = T::new().await;
+    t.f.set_manual(t.wb).await;
+    t.write_formula(None).await;
+    t.live(2);
+    t.e.expired.lock().unwrap().insert(1);
+    t.e.forbidden.lock().unwrap().insert(t.f.viewer);
+    let (s, v) = t.f.open(t.wb, "s1", &t.f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["warnings"], json!([]), "{v}");
+    let (s, v) = t.f.open(t.wb, "t1", &t.f.viewer_tok).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert!(!v.to_string().contains("no longer kept"), "{v}");
 }

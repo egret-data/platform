@@ -209,7 +209,12 @@ pub(crate) async fn resolve_primary(
     }
     let pins: BTreeMap<_, _> = latest?.into_iter().collect();
     let columns = describe(st, ctx, src, &pins).await?;
-    let warnings = at.point.iter().map(|p| expired_warning(p.at)).collect();
+    // The describe above worked as the viewer, so the name is one they may read.
+    let warnings = at
+        .point
+        .iter()
+        .map(|p| expired_warning(p.at, &src.object))
+        .collect();
     Ok(Primary {
         pins,
         at_point: false,
@@ -354,13 +359,13 @@ pub(crate) fn choose_lookups(
     (pins, warn)
 }
 
-/// "Data from 08:00, 22 Dec is no longer kept. Showing the latest data." (UTC; the response also
+/// "Data of c.s.orders from 08:00, 22 Dec is no longer kept. Showing the latest data." (UTC; the response also
 /// carries no `point_at`, so a client never shows a time it did not read).
-pub(crate) fn expired_warning(point_at: DateTime<Utc>) -> TabWarning {
+pub(crate) fn expired_warning(point_at: DateTime<Utc>, object: &str) -> TabWarning {
     TabWarning {
         code: TabWarningCode::PointExpired,
         message: format!(
-            "Data from {} is no longer kept. Showing the latest data.",
+            "Data of {object} from {} is no longer kept. Showing the latest data.",
             point_at.format("%H:%M, %-d %b")
         ),
     }
