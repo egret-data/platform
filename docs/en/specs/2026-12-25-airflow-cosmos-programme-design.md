@@ -38,6 +38,7 @@ and what it writes in Egret works elsewhere. That is what makes switching to Egr
 4. Egret installs and manages its own Airflow. Connecting a customer's Airflow comes later.
 5. Nobody uses the product yet, so everything old is dropped: no migration of flows, history or data,
    no compatibility layer.
+6. On Kubernetes, Airflow runs with **KubernetesExecutor**, to save resources: no permanent workers.
 
 Still valid from earlier decisions: every action can be done in the Egret UI; ease of use comes first;
 one section covers design, approve, develop, deploy, run and monitor; self-hosted, Apache-2.0.
@@ -285,7 +286,9 @@ They are removed with the old pipeline format rather than kept as controls that 
 
 ### 5.6 Isolation on Kubernetes and in Compose
 
-**Helm (the supported production layout).** KubernetesExecutor, one pod per task [D]. Reuses the rules
+**Helm (the supported production layout).** KubernetesExecutor, one pod per task [D]: decided by the
+owner to save resources. There are no Celery workers and no message broker, so task capacity costs nothing while no
+task runs. The API server, scheduler, DAG processor and triggerer still run all the time; section 10.3 limits that part. Reuses the rules
 that dbt job pods already have [C, `networkpolicy-dbt-jobs.yaml`]: no ingress, and egress limited to
 DNS, engine TLS ports and public endpoints, never Egret's database or the metadata service.
 Additions: the instance's own API server, Egret's internal listener and the log bucket. An
@@ -680,9 +683,13 @@ that prefix [K-6].
 
 The only number available is upstream's recommendation of at least 4 GB of memory [D]. Slice A0 measures
 idle and loaded use of our layout for one instance and for several. The Helm defaults and the sizing
-page come from those measurements. Two measures limit cost regardless of the numbers:
+page come from those measurements. A Cosmos DAG has at least one task per model, so with KubernetesExecutor a large
+project can start hundreds of short pods. A0 therefore also compares pod start-up cost and total CPU and memory for
+one task per model (`LOCAL`, `WATCHER`) with one dbt task for the whole selection, on a small and a large project. The
+form's default follows the result. These measures limit cost regardless of the numbers:
 
 - an instance exists only for a tier that has deployed DAGs;
+- each instance has a cap on task pods running at once, and every task pod has CPU and memory requests and limits;
 - an administrator can **stop** a non-production instance. Schedules then do not run, and the UI says so.
   Automatic sleep is not included, because a stopped scheduler cannot know that a run is due.
 
@@ -760,7 +767,7 @@ stack, so they were not run for this document.
 | K-4 | Do pod identity, broker, secrets backend and dbt work for Trino and StarRocks, including a run longer than the token lifetime? | Per-instance secret instead of pod identity; shorter dbt invocations; StarRocks later |
 | K-5 | Can graph, groups and grid be built from v2 for a large Cosmos DAG with acceptable speed? | Simpler graph first; propose the missing fields upstream |
 | K-6 | Live and stored logs through v2 with prefix-limited, short-lived storage credentials | Egret reads stored logs from the object store itself |
-| K-7 | Cosmos: `WATCHER` with KubernetesExecutor and separate dbt environments; artifact callback through a cluster policy; the final form of the portable DAG file | `LOCAL` mode; explicit callback |
+| K-7 | Cosmos: `WATCHER` with KubernetesExecutor and separate dbt environments, including pod count and overhead per model (section 10.3); artifact callback through a cluster policy; the final form of the portable DAG file | `LOCAL` mode; explicit callback |
 | K-8 | What should a scheduled build write to in a WAP environment? | Keep refusing such DAGs |
 | K-9 | Do Trino and StarRocks tables get asset URIs from Cosmos that match Egret's catalogue? | Map names in Egret |
 
