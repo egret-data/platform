@@ -169,8 +169,12 @@ async fn migration_0303_creates_the_sheets_schema_tables_and_defaults() {
             "version",
             "rev",
             "deleted_at",
+            // Migration 0309 (S5 edit lease) appends these three.
+            "layout_rev",
+            "doc_rev",
+            "last_write_id",
         ],
-        "sheets.workbooks columns must match spec §4"
+        "sheets.workbooks columns must match spec §4 plus the 0309 columns"
     );
 
     let partial_index: i64 = sqlx::query_scalar(
