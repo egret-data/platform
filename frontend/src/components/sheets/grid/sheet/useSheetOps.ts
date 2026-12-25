@@ -331,7 +331,9 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     }
   }, [fail, keepApplied, post]);
 
-  const settled = useCallback(() => !busy.current && queue.current.length === 0 && problemRef.current === null, []);
+  // A refused paste (`paste_blocked`, an admin's rule) applied nothing and is not waiting to be sent: it has its own notice and
+  // must not keep the sheet "unsent", or Done editing, a hand-over and the idle release would fail with nothing to say why.
+  const settled = useCallback(() => !busy.current && queue.current.length === 0 && (problemRef.current === null || problemRef.current.code === "paste_blocked"), []);
 
   const idle = useCallback(
     () =>
