@@ -60,7 +60,6 @@ pub const RETRY_MS: u64 = 1_000;
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 429, description = "`too_many_streams`: this server serves its `max_streams`; poll instead", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); `stream_not_ready`: the server could not start the stream in time, poll instead", body = ErrorBody),
     ),
 )]

@@ -2943,11 +2943,6 @@ export type sheetsGetEditResponse500 = {
   status: 500
 }
 
-export type sheetsGetEditResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsGetEditResponse503 = {
   data: ErrorBody
   status: 503
@@ -2956,7 +2951,7 @@ export type sheetsGetEditResponse503 = {
 export type sheetsGetEditResponseSuccess = (sheetsGetEditResponse200) & {
   headers: Headers;
 };
-export type sheetsGetEditResponseError = (sheetsGetEditResponse400 | sheetsGetEditResponse401 | sheetsGetEditResponse404 | sheetsGetEditResponse500 | sheetsGetEditResponse501 | sheetsGetEditResponse503) & {
+export type sheetsGetEditResponseError = (sheetsGetEditResponse400 | sheetsGetEditResponse401 | sheetsGetEditResponse404 | sheetsGetEditResponse500 | sheetsGetEditResponse503) & {
   headers: Headers;
 };
 
@@ -3121,11 +3116,6 @@ export type sheetsMoveEditHereResponse500 = {
   status: 500
 }
 
-export type sheetsMoveEditHereResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsMoveEditHereResponse503 = {
   data: ErrorBody
   status: 503
@@ -3134,7 +3124,7 @@ export type sheetsMoveEditHereResponse503 = {
 export type sheetsMoveEditHereResponseSuccess = (sheetsMoveEditHereResponse200) & {
   headers: Headers;
 };
-export type sheetsMoveEditHereResponseError = (sheetsMoveEditHereResponse400 | sheetsMoveEditHereResponse401 | sheetsMoveEditHereResponse403 | sheetsMoveEditHereResponse404 | sheetsMoveEditHereResponse409 | sheetsMoveEditHereResponse500 | sheetsMoveEditHereResponse501 | sheetsMoveEditHereResponse503) & {
+export type sheetsMoveEditHereResponseError = (sheetsMoveEditHereResponse400 | sheetsMoveEditHereResponse401 | sheetsMoveEditHereResponse403 | sheetsMoveEditHereResponse404 | sheetsMoveEditHereResponse409 | sheetsMoveEditHereResponse500 | sheetsMoveEditHereResponse503) & {
   headers: Headers;
 };
 
@@ -3239,11 +3229,6 @@ export type sheetsReleaseEditResponse500 = {
   status: 500
 }
 
-export type sheetsReleaseEditResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsReleaseEditResponse503 = {
   data: ErrorBody
   status: 503
@@ -3252,7 +3237,7 @@ export type sheetsReleaseEditResponse503 = {
 export type sheetsReleaseEditResponseSuccess = (sheetsReleaseEditResponse204) & {
   headers: Headers;
 };
-export type sheetsReleaseEditResponseError = (sheetsReleaseEditResponse400 | sheetsReleaseEditResponse401 | sheetsReleaseEditResponse404 | sheetsReleaseEditResponse500 | sheetsReleaseEditResponse501 | sheetsReleaseEditResponse503) & {
+export type sheetsReleaseEditResponseError = (sheetsReleaseEditResponse400 | sheetsReleaseEditResponse401 | sheetsReleaseEditResponse404 | sheetsReleaseEditResponse500 | sheetsReleaseEditResponse503) & {
   headers: Headers;
 };
 
@@ -3367,11 +3352,6 @@ export type sheetsRenewEditResponse500 = {
   status: 500
 }
 
-export type sheetsRenewEditResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsRenewEditResponse503 = {
   data: ErrorBody
   status: 503
@@ -3380,7 +3360,7 @@ export type sheetsRenewEditResponse503 = {
 export type sheetsRenewEditResponseSuccess = (sheetsRenewEditResponse200) & {
   headers: Headers;
 };
-export type sheetsRenewEditResponseError = (sheetsRenewEditResponse400 | sheetsRenewEditResponse401 | sheetsRenewEditResponse403 | sheetsRenewEditResponse404 | sheetsRenewEditResponse409 | sheetsRenewEditResponse500 | sheetsRenewEditResponse501 | sheetsRenewEditResponse503) & {
+export type sheetsRenewEditResponseError = (sheetsRenewEditResponse400 | sheetsRenewEditResponse401 | sheetsRenewEditResponse403 | sheetsRenewEditResponse404 | sheetsRenewEditResponse409 | sheetsRenewEditResponse500 | sheetsRenewEditResponse503) & {
   headers: Headers;
 };
 
@@ -3495,11 +3475,6 @@ export type sheetsCreateEditRequestResponse500 = {
   status: 500
 }
 
-export type sheetsCreateEditRequestResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsCreateEditRequestResponse503 = {
   data: ErrorBody
   status: 503
@@ -3508,7 +3483,7 @@ export type sheetsCreateEditRequestResponse503 = {
 export type sheetsCreateEditRequestResponseSuccess = (sheetsCreateEditRequestResponse201) & {
   headers: Headers;
 };
-export type sheetsCreateEditRequestResponseError = (sheetsCreateEditRequestResponse400 | sheetsCreateEditRequestResponse401 | sheetsCreateEditRequestResponse403 | sheetsCreateEditRequestResponse404 | sheetsCreateEditRequestResponse409 | sheetsCreateEditRequestResponse500 | sheetsCreateEditRequestResponse501 | sheetsCreateEditRequestResponse503) & {
+export type sheetsCreateEditRequestResponseError = (sheetsCreateEditRequestResponse400 | sheetsCreateEditRequestResponse401 | sheetsCreateEditRequestResponse403 | sheetsCreateEditRequestResponse404 | sheetsCreateEditRequestResponse409 | sheetsCreateEditRequestResponse500 | sheetsCreateEditRequestResponse503) & {
   headers: Headers;
 };
 
@@ -3608,11 +3583,6 @@ export type sheetsDeleteEditRequestResponse500 = {
   status: 500
 }
 
-export type sheetsDeleteEditRequestResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsDeleteEditRequestResponse503 = {
   data: ErrorBody
   status: 503
@@ -3621,7 +3591,7 @@ export type sheetsDeleteEditRequestResponse503 = {
 export type sheetsDeleteEditRequestResponseSuccess = (sheetsDeleteEditRequestResponse204) & {
   headers: Headers;
 };
-export type sheetsDeleteEditRequestResponseError = (sheetsDeleteEditRequestResponse401 | sheetsDeleteEditRequestResponse404 | sheetsDeleteEditRequestResponse500 | sheetsDeleteEditRequestResponse501 | sheetsDeleteEditRequestResponse503) & {
+export type sheetsDeleteEditRequestResponseError = (sheetsDeleteEditRequestResponse401 | sheetsDeleteEditRequestResponse404 | sheetsDeleteEditRequestResponse500 | sheetsDeleteEditRequestResponse503) & {
   headers: Headers;
 };
 
@@ -3732,11 +3702,6 @@ export type sheetsAnswerEditRequestResponse500 = {
   status: 500
 }
 
-export type sheetsAnswerEditRequestResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsAnswerEditRequestResponse503 = {
   data: ErrorBody
   status: 503
@@ -3745,7 +3710,7 @@ export type sheetsAnswerEditRequestResponse503 = {
 export type sheetsAnswerEditRequestResponseSuccess = (sheetsAnswerEditRequestResponse200) & {
   headers: Headers;
 };
-export type sheetsAnswerEditRequestResponseError = (sheetsAnswerEditRequestResponse400 | sheetsAnswerEditRequestResponse401 | sheetsAnswerEditRequestResponse403 | sheetsAnswerEditRequestResponse404 | sheetsAnswerEditRequestResponse500 | sheetsAnswerEditRequestResponse501 | sheetsAnswerEditRequestResponse503) & {
+export type sheetsAnswerEditRequestResponseError = (sheetsAnswerEditRequestResponse400 | sheetsAnswerEditRequestResponse401 | sheetsAnswerEditRequestResponse403 | sheetsAnswerEditRequestResponse404 | sheetsAnswerEditRequestResponse500 | sheetsAnswerEditRequestResponse503) & {
   headers: Headers;
 };
 
@@ -3862,11 +3827,6 @@ export type sheetsStartEditResponse500 = {
   status: 500
 }
 
-export type sheetsStartEditResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsStartEditResponse503 = {
   data: ErrorBody
   status: 503
@@ -3875,7 +3835,7 @@ export type sheetsStartEditResponse503 = {
 export type sheetsStartEditResponseSuccess = (sheetsStartEditResponse200) & {
   headers: Headers;
 };
-export type sheetsStartEditResponseError = (sheetsStartEditResponse400 | sheetsStartEditResponse401 | sheetsStartEditResponse403 | sheetsStartEditResponse404 | sheetsStartEditResponse409 | sheetsStartEditResponse500 | sheetsStartEditResponse501 | sheetsStartEditResponse503) & {
+export type sheetsStartEditResponseError = (sheetsStartEditResponse400 | sheetsStartEditResponse401 | sheetsStartEditResponse403 | sheetsStartEditResponse404 | sheetsStartEditResponse409 | sheetsStartEditResponse500 | sheetsStartEditResponse503) & {
   headers: Headers;
 };
 
@@ -3985,11 +3945,6 @@ export type sheetsTakeOverEditResponse500 = {
   status: 500
 }
 
-export type sheetsTakeOverEditResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsTakeOverEditResponse503 = {
   data: ErrorBody
   status: 503
@@ -3998,7 +3953,7 @@ export type sheetsTakeOverEditResponse503 = {
 export type sheetsTakeOverEditResponseSuccess = (sheetsTakeOverEditResponse200) & {
   headers: Headers;
 };
-export type sheetsTakeOverEditResponseError = (sheetsTakeOverEditResponse400 | sheetsTakeOverEditResponse401 | sheetsTakeOverEditResponse403 | sheetsTakeOverEditResponse404 | sheetsTakeOverEditResponse500 | sheetsTakeOverEditResponse501 | sheetsTakeOverEditResponse503) & {
+export type sheetsTakeOverEditResponseError = (sheetsTakeOverEditResponse400 | sheetsTakeOverEditResponse401 | sheetsTakeOverEditResponse403 | sheetsTakeOverEditResponse404 | sheetsTakeOverEditResponse500 | sheetsTakeOverEditResponse503) & {
   headers: Headers;
 };
 
@@ -5863,11 +5818,6 @@ export type sheetsOpenStreamResponse500 = {
   status: 500
 }
 
-export type sheetsOpenStreamResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsOpenStreamResponse503 = {
   data: ErrorBody
   status: 503
@@ -5876,7 +5826,7 @@ export type sheetsOpenStreamResponse503 = {
 export type sheetsOpenStreamResponseSuccess = (sheetsOpenStreamResponse200) & {
   headers: Headers;
 };
-export type sheetsOpenStreamResponseError = (sheetsOpenStreamResponse400 | sheetsOpenStreamResponse401 | sheetsOpenStreamResponse404 | sheetsOpenStreamResponse429 | sheetsOpenStreamResponse500 | sheetsOpenStreamResponse501 | sheetsOpenStreamResponse503) & {
+export type sheetsOpenStreamResponseError = (sheetsOpenStreamResponse400 | sheetsOpenStreamResponse401 | sheetsOpenStreamResponse404 | sheetsOpenStreamResponse429 | sheetsOpenStreamResponse500 | sheetsOpenStreamResponse503) & {
   headers: Headers;
 };
 

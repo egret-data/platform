@@ -285,7 +285,6 @@ pub(crate) async fn edit_target(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
@@ -321,7 +320,6 @@ pub(crate) async fn get_edit(
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 409, description = "`edit_locked`: someone else is editing, or you are in another tab; `details.state` is the `EditState`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
@@ -391,7 +389,6 @@ pub(crate) async fn start_edit(
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 409, description = "`edit_lost`: this tab no longer holds the lease; `details.state` is the `EditState`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
@@ -438,7 +435,6 @@ pub(crate) async fn renew_edit(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
@@ -472,7 +468,6 @@ pub(crate) async fn release_edit(
         (status = 403, description = "`take_over_forbidden`: only the workbook owner or an admin can take over; no write access", body = ErrorBody),
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
@@ -524,7 +519,6 @@ pub(crate) async fn take_over_edit(
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 409, description = "`edit_locked`: someone else holds the lease; `details.state` is the `EditState`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
@@ -571,7 +565,6 @@ pub(crate) async fn move_edit_here(
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 409, description = "`too_many_requests`: too many people are asking to edit", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
@@ -610,7 +603,6 @@ pub(crate) async fn create_edit_request(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 404, description = "No such workbook or request of yours", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
@@ -645,7 +637,6 @@ pub(crate) async fn delete_edit_request(
         (status = 403, description = "Not the holder of the lease", body = ErrorBody),
         (status = 404, description = "`request_closed`: this request is no longer open; no such workbook", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
