@@ -357,9 +357,18 @@ async fn write_rows(
     };
     let ids: Vec<Uuid> = changed.iter().map(|w| w.place.thread).collect();
     let tabs: Vec<&str> = changed.iter().map(|w| w.place.tab.as_str()).collect();
-    let rs: Vec<Option<i32>> = changed.iter().map(|w| w.place.r.map(|r| r as i32)).collect();
-    let cs: Vec<Option<i32>> = changed.iter().map(|w| w.place.c.map(|c| c as i32)).collect();
-    let ds: Vec<Option<&str>> = changed.iter().map(|w| detached_str(w.place.detached)).collect();
+    let rs: Vec<Option<i32>> = changed
+        .iter()
+        .map(|w| w.place.r.map(|r| r as i32))
+        .collect();
+    let cs: Vec<Option<i32>> = changed
+        .iter()
+        .map(|w| w.place.c.map(|c| c as i32))
+        .collect();
+    let ds: Vec<Option<&str>> = changed
+        .iter()
+        .map(|w| detached_str(w.place.detached))
+        .collect();
     let refs: Vec<Option<&str>> = changed.iter().map(|w| w.detached_ref.as_deref()).collect();
     // A table-row thread keeps its stored r and c (null): only its tab, state and ref change.
     sqlx::query(

@@ -47,7 +47,11 @@ fn at(p: &Place) -> (String, Option<u32>, Option<u32>, Option<PlaceDetached>) {
     (p.tab.clone(), p.r, p.c, p.detached)
 }
 
-fn attached(tab: &str, r: u32, c: Option<u32>) -> (String, Option<u32>, Option<u32>, Option<PlaceDetached>) {
+fn attached(
+    tab: &str,
+    r: u32,
+    c: Option<u32>,
+) -> (String, Option<u32>, Option<u32>, Option<PlaceDetached>) {
     (tab.into(), Some(r), c, None)
 }
 
@@ -69,47 +73,80 @@ fn rng(r0: u32, c0: u32, r1: u32, c1: u32) -> Value {
 #[test]
 fn insert_rows_at_the_row_moves_it() {
     let p = cell_at("s1", 5, 2);
-    let q = after(&p, vec![json!({ "op": "insert_rows", "at": 5, "count": 3 })]);
+    let q = after(
+        &p,
+        vec![json!({ "op": "insert_rows", "at": 5, "count": 3 })],
+    );
     assert_eq!(at(&q), attached("s1", 8, Some(2)));
 }
 
 #[test]
 fn insert_rows_one_above_moves_it_one_below_leaves_it() {
     let p = cell_at("s1", 5, 2);
-    let up = after(&p, vec![json!({ "op": "insert_rows", "at": 4, "count": 1 })]);
+    let up = after(
+        &p,
+        vec![json!({ "op": "insert_rows", "at": 4, "count": 1 })],
+    );
     assert_eq!(at(&up), attached("s1", 6, Some(2)));
-    let down = after(&p, vec![json!({ "op": "insert_rows", "at": 6, "count": 1 })]);
+    let down = after(
+        &p,
+        vec![json!({ "op": "insert_rows", "at": 6, "count": 1 })],
+    );
     assert_eq!(at(&down), attached("s1", 5, Some(2)));
 }
 
 #[test]
 fn insert_cols_at_before_and_after_the_column() {
     let p = cell_at("s1", 1, 4);
-    let on = after(&p, vec![json!({ "op": "insert_cols", "at": 4, "count": 2 })]);
+    let on = after(
+        &p,
+        vec![json!({ "op": "insert_cols", "at": 4, "count": 2 })],
+    );
     assert_eq!(at(&on), attached("s1", 1, Some(6)));
-    let left = after(&p, vec![json!({ "op": "insert_cols", "at": 3, "count": 1 })]);
+    let left = after(
+        &p,
+        vec![json!({ "op": "insert_cols", "at": 3, "count": 1 })],
+    );
     assert_eq!(at(&left), attached("s1", 1, Some(5)));
-    let right = after(&p, vec![json!({ "op": "insert_cols", "at": 5, "count": 1 })]);
+    let right = after(
+        &p,
+        vec![json!({ "op": "insert_cols", "at": 5, "count": 1 })],
+    );
     assert_eq!(at(&right), attached("s1", 1, Some(4)));
 }
 
 #[test]
 fn row_threads_follow_rows_not_columns() {
     let p = row_at("s1", 5);
-    let q = after(&p, vec![json!({ "op": "insert_rows", "at": 5, "count": 2 })]);
+    let q = after(
+        &p,
+        vec![json!({ "op": "insert_rows", "at": 5, "count": 2 })],
+    );
     assert_eq!(at(&q), attached("s1", 7, None));
-    let q = after(&p, vec![json!({ "op": "insert_cols", "at": 0, "count": 2 })]);
+    let q = after(
+        &p,
+        vec![json!({ "op": "insert_cols", "at": 0, "count": 2 })],
+    );
     assert_eq!(at(&q), attached("s1", 5, None));
-    let q = after(&p, vec![json!({ "op": "delete_cols", "at": 0, "count": 2 })]);
+    let q = after(
+        &p,
+        vec![json!({ "op": "delete_cols", "at": 0, "count": 2 })],
+    );
     assert_eq!(at(&q), attached("s1", 5, None));
-    let q = after(&p, vec![json!({ "op": "delete_rows", "at": 5, "count": 1 })]);
+    let q = after(
+        &p,
+        vec![json!({ "op": "delete_rows", "at": 5, "count": 1 })],
+    );
     assert_eq!(at(&q), gone("s1", 5, None, PlaceDetached::LineDeleted));
 }
 
 #[test]
 fn inserts_on_another_tab_leave_it() {
     let p = cell_at("s1", 5, 2);
-    let q = after(&p, vec![json!({ "op": "insert_rows", "tab": "s2", "at": 0, "count": 3 })]);
+    let q = after(
+        &p,
+        vec![json!({ "op": "insert_rows", "tab": "s2", "at": 0, "count": 3 })],
+    );
     assert_eq!(at(&q), attached("s1", 5, Some(2)));
 }
 
@@ -118,9 +155,15 @@ fn inserts_on_another_tab_leave_it() {
 #[test]
 fn delete_rows_before_it_moves_it_up_after_it_leaves_it() {
     let p = cell_at("s1", 5, 2);
-    let q = after(&p, vec![json!({ "op": "delete_rows", "at": 1, "count": 4 })]);
+    let q = after(
+        &p,
+        vec![json!({ "op": "delete_rows", "at": 1, "count": 4 })],
+    );
     assert_eq!(at(&q), attached("s1", 1, Some(2)));
-    let q = after(&p, vec![json!({ "op": "delete_rows", "at": 6, "count": 4 })]);
+    let q = after(
+        &p,
+        vec![json!({ "op": "delete_rows", "at": 6, "count": 4 })],
+    );
     assert_eq!(at(&q), attached("s1", 5, Some(2)));
 }
 
@@ -128,16 +171,25 @@ fn delete_rows_before_it_moves_it_up_after_it_leaves_it() {
 fn delete_range_that_starts_ends_or_lies_around_it_detaches() {
     let p = cell_at("s1", 5, 2);
     for (a, n) in [(5, 3), (3, 3), (4, 3), (5, 1)] {
-        let q = after(&p, vec![json!({ "op": "delete_rows", "at": a, "count": n })]);
+        let q = after(
+            &p,
+            vec![json!({ "op": "delete_rows", "at": a, "count": n })],
+        );
         assert_eq!(
             at(&q),
             gone("s1", 5, Some(2), PlaceDetached::LineDeleted),
             "delete {n} at {a}"
         );
     }
-    let q = after(&p, vec![json!({ "op": "delete_cols", "at": 1, "count": 2 })]);
+    let q = after(
+        &p,
+        vec![json!({ "op": "delete_cols", "at": 1, "count": 2 })],
+    );
     assert_eq!(at(&q), gone("s1", 5, Some(2), PlaceDetached::LineDeleted));
-    let q = after(&p, vec![json!({ "op": "delete_cols", "at": 0, "count": 2 })]);
+    let q = after(
+        &p,
+        vec![json!({ "op": "delete_cols", "at": 0, "count": 2 })],
+    );
     assert_eq!(at(&q), attached("s1", 5, Some(0)));
 }
 
@@ -159,14 +211,33 @@ fn a_detached_thread_does_not_move_again() {
 #[test]
 fn pushed_off_the_last_row_and_column_detaches() {
     let p = cell_at("s1", MAX_ROWS - 1, 0);
-    let q = after(&p, vec![json!({ "op": "insert_rows", "at": 0, "count": 1 })]);
-    assert_eq!(at(&q), gone("s1", MAX_ROWS - 1, Some(0), PlaceDetached::LineDeleted));
+    let q = after(
+        &p,
+        vec![json!({ "op": "insert_rows", "at": 0, "count": 1 })],
+    );
+    assert_eq!(
+        at(&q),
+        gone("s1", MAX_ROWS - 1, Some(0), PlaceDetached::LineDeleted)
+    );
     let p = cell_at("s1", MAX_ROWS - 2, 0);
-    let q = after(&p, vec![json!({ "op": "insert_rows", "at": 0, "count": 1 })]);
-    assert_eq!(at(&q), attached("s1", MAX_ROWS - 1, Some(0)), "the last row still holds it");
+    let q = after(
+        &p,
+        vec![json!({ "op": "insert_rows", "at": 0, "count": 1 })],
+    );
+    assert_eq!(
+        at(&q),
+        attached("s1", MAX_ROWS - 1, Some(0)),
+        "the last row still holds it"
+    );
     let p = cell_at("s1", 0, MAX_COLS - 1);
-    let q = after(&p, vec![json!({ "op": "insert_cols", "at": MAX_COLS - 1, "count": 1 })]);
-    assert_eq!(at(&q), gone("s1", 0, Some(MAX_COLS - 1), PlaceDetached::LineDeleted));
+    let q = after(
+        &p,
+        vec![json!({ "op": "insert_cols", "at": MAX_COLS - 1, "count": 1 })],
+    );
+    assert_eq!(
+        at(&q),
+        gone("s1", 0, Some(MAX_COLS - 1), PlaceDetached::LineDeleted)
+    );
 }
 
 // ── move of a range ─────────────────────────────────────────────────────────────────────────
@@ -184,7 +255,10 @@ fn move_carries_cell_threads_and_detaches_the_overwritten_ones() {
     let places = vec![inside.clone(), dest.clone(), outside.clone(), row.clone()];
     let out = shift_places(&places, &[op(mv("s1", rng(0, 0, 2, 2), 10, 0))], "s1", DIMS);
     assert_eq!(at(&out[0]), attached("s1", 11, Some(1)));
-    assert_eq!(at(&out[1]), gone("s1", 11, Some(1), PlaceDetached::Overwritten));
+    assert_eq!(
+        at(&out[1]),
+        gone("s1", 11, Some(1), PlaceDetached::Overwritten)
+    );
     assert_eq!(at(&out[2]), attached("s1", 0, Some(5)));
     assert_eq!(at(&out[3]), attached("s1", 1, None), "row threads stay");
 }
@@ -213,13 +287,18 @@ fn move_across_tabs_takes_the_thread_to_the_other_tab() {
     let out = shift_places(
         &[p, on_s2],
         // The op's tab is the destination; the source names its own tab.
-        &[op(json!({ "op": "move", "tab": "s2", "src": { "tab": "s1", "range": rng(1, 1, 1, 1) },
-                     "dst": { "r": 4, "c": 4 } }))],
+        &[op(
+            json!({ "op": "move", "tab": "s2", "src": { "tab": "s1", "range": rng(1, 1, 1, 1) },
+                     "dst": { "r": 4, "c": 4 } }),
+        )],
         "s1",
         DIMS,
     );
     assert_eq!(at(&out[0]), attached("s2", 4, Some(4)));
-    assert_eq!(at(&out[1]), gone("s2", 4, Some(4), PlaceDetached::Overwritten));
+    assert_eq!(
+        at(&out[1]),
+        gone("s2", 4, Some(4), PlaceDetached::Overwritten)
+    );
 }
 
 // ── copy, fill, clear, formats: stays ───────────────────────────────────────────────────────
@@ -249,7 +328,9 @@ fn merge_moves_hidden_cell_threads_to_the_top_left() {
     let outside = cell_at("s1", 9, 9);
     let out = shift_places(
         &[hidden, corner, outside],
-        &[op(json!({ "op": "merge", "range": rng(1, 1, 3, 3), "mode": "all" }))],
+        &[op(
+            json!({ "op": "merge", "range": rng(1, 1, 3, 3), "mode": "all" }),
+        )],
         "s1",
         DIMS,
     );
@@ -272,10 +353,10 @@ fn several_ops_apply_in_order() {
     let q = after(
         &p,
         vec![
-            json!({ "op": "insert_rows", "at": 0, "count": 2 }),  // (7,5)
-            json!({ "op": "delete_cols", "at": 0, "count": 3 }),  // (7,2)
-            mv("s1", rng(7, 2, 7, 2), 0, 0),                      // (0,0)
-            json!({ "op": "insert_cols", "at": 0, "count": 1 }),  // (0,1)
+            json!({ "op": "insert_rows", "at": 0, "count": 2 }), // (7,5)
+            json!({ "op": "delete_cols", "at": 0, "count": 3 }), // (7,2)
+            mv("s1", rng(7, 2, 7, 2), 0, 0),                     // (0,0)
+            json!({ "op": "insert_cols", "at": 0, "count": 1 }), // (0,1)
         ],
     );
     assert_eq!(at(&q), attached("s1", 0, Some(1)));
@@ -325,13 +406,21 @@ fn attach_ops_put_back_every_thread_that_moved_and_was_attached() {
         ..cell_at("s1", 7, 7)
     };
     let cross = cell_at("s2", 0, 0);
-    let before = vec![moved.clone(), still.clone(), was_detached.clone(), cross.clone()];
+    let before = vec![
+        moved.clone(),
+        still.clone(),
+        was_detached.clone(),
+        cross.clone(),
+    ];
     let mut after = before.clone();
     after[0].r = Some(9);
     after[2].detached = None;
     after[3].tab = "s1".into();
     let ops = attach_ops(&before, &after);
-    let as_json: Vec<Value> = ops.iter().map(|o| serde_json::to_value(o).unwrap()).collect();
+    let as_json: Vec<Value> = ops
+        .iter()
+        .map(|o| serde_json::to_value(o).unwrap())
+        .collect();
     assert_eq!(
         as_json,
         vec![
@@ -339,7 +428,10 @@ fn attach_ops_put_back_every_thread_that_moved_and_was_attached() {
             json!({ "op": "comment_attach", "tab": "s2", "items": [{ "thread": cross.thread, "r": 0, "c": 0 }] }),
         ]
     );
-    assert!(attach_ops(&before, &before).is_empty(), "nothing moved: no op");
+    assert!(
+        attach_ops(&before, &before).is_empty(),
+        "nothing moved: no op"
+    );
 }
 
 #[test]
@@ -368,7 +460,9 @@ fn undo_through_the_inverse_restores_every_place() {
     let places = vec![cell_at("s1", 5, 2), row_at("s1", 6), cell_at("s1", 1, 1)];
     let fwd: Vec<CellOp> = vec![op(json!({ "op": "delete_rows", "at": 5, "count": 1 }))];
     let done = shift_places(&places, &fwd, "s1", DIMS);
-    let mut undo = vec![op(json!({ "op": "insert_rows", "tab": "s1", "at": 5, "count": 1 }))];
+    let mut undo = vec![op(
+        json!({ "op": "insert_rows", "tab": "s1", "at": 5, "count": 1 }),
+    )];
     undo.extend(attach_ops(&places, &done));
     let back = shift_places(&done, &undo, "s1", DIMS);
     assert_eq!(back, places);
@@ -452,7 +546,9 @@ fn property_threads_follow_their_markers_through_ops_apply() {
             let t = TABS[g.below(2) as usize];
             let (r, c) = (g.below(SPAN), g.below(SPAN));
             if marker_of(&grids, &format!("M{i}")).is_some()
-                || places.iter().any(|p: &Place| p.tab == t && p.r == Some(r) && p.c == Some(c))
+                || places
+                    .iter()
+                    .any(|p: &Place| p.tab == t && p.r == Some(r) && p.c == Some(c))
             {
                 continue;
             }

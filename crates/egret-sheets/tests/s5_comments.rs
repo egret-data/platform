@@ -1419,7 +1419,11 @@ async fn can_comment_in_the_edit_state_follows_7_3() {
     for (who, tok, want) in [
         ("owner", f.owner_tok.clone(), true),
         ("editor", f.editor_tok.clone(), true),
-        ("viewer (ws_viewer holds sheet:comment)", f.viewer_tok.clone(), true),
+        (
+            "viewer (ws_viewer holds sheet:comment)",
+            f.viewer_tok.clone(),
+            true,
+        ),
         ("admin", f.admin_tok.clone(), true),
         ("sheet:read only", read_only.clone(), false),
         ("sheet:read + sheet:comment", typed, true),

@@ -1051,9 +1051,19 @@ pub async fn update_contents(
     contents: &[NewContent],
     layout: bool,
 ) -> Result<(UpdateOutcome, bool)> {
-    let (out, rewrote, _) =
-        update_contents_placed(db, ws, id, guard, doc, expected_rev, contents, layout, &[], "")
-            .await?;
+    let (out, rewrote, _) = update_contents_placed(
+        db,
+        ws,
+        id,
+        guard,
+        doc,
+        expected_rev,
+        contents,
+        layout,
+        &[],
+        "",
+    )
+    .await?;
     Ok((out, rewrote))
 }
 

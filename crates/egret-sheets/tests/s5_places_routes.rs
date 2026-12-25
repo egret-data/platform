@@ -151,7 +151,10 @@ async fn places_of(f: &Fixture, wb: Uuid) -> Vec<(Uuid, At)> {
 async fn two_tabs(f: &Fixture) -> Uuid {
     let wb = sheet_workbook(f).await;
     let mut doc = doc_of(f, wb).await;
-    doc["tabs"].as_array_mut().unwrap().push(sheet_tab("s2", "Sheet 2"));
+    doc["tabs"]
+        .as_array_mut()
+        .unwrap()
+        .push(sheet_tab("s2", "Sheet 2"));
     let (s, v) = put_doc(f, wb, doc).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     wb
@@ -170,7 +173,12 @@ async fn insert_then_undo_restores_places() {
     let a = thread_at(&f, wb, cell("s1", 5, 2)).await;
     let b = thread_at(&f, wb, row("s1", 7)).await;
     let c = thread_at(&f, wb, cell("s1", 1, 1)).await;
-    let done = ops(&f, wb, json!([{ "op": "insert_rows", "at": 3, "count": 2 }])).await;
+    let done = ops(
+        &f,
+        wb,
+        json!([{ "op": "insert_rows", "at": 3, "count": 2 }]),
+    )
+    .await;
     assert_eq!(place(&f, a).await, on("s1", 7, Some(2)));
     assert_eq!(place(&f, b).await, on("s1", 9, None));
     assert_eq!(place(&f, c).await, on("s1", 1, Some(1)), "above: stays");
@@ -219,11 +227,20 @@ async fn a_thread_made_between_do_and_undo_follows_its_cell() {
     let f = fx().await;
     let wb = sheet_workbook(&f).await;
     let old = thread_at(&f, wb, cell("s1", 2, 2)).await;
-    let done = ops(&f, wb, json!([{ "op": "insert_rows", "at": 0, "count": 1 }])).await;
+    let done = ops(
+        &f,
+        wb,
+        json!([{ "op": "insert_rows", "at": 0, "count": 1 }]),
+    )
+    .await;
     let new = thread_at(&f, wb, cell("s1", 5, 5)).await;
     ops(&f, wb, done["inverse"].clone()).await;
     assert_eq!(place(&f, old).await, on("s1", 2, Some(2)));
-    assert_eq!(place(&f, new).await, on("s1", 4, Some(5)), "moved up with its row");
+    assert_eq!(
+        place(&f, new).await,
+        on("s1", 4, Some(5)),
+        "moved up with its row"
+    );
 }
 
 #[tokio::test]
@@ -244,7 +261,11 @@ async fn merge_and_move_undo_restore_threads() {
         ]),
     )
     .await;
-    assert_eq!(place(&f, hidden).await, on("s1", 0, Some(0)), "to the merge's top-left");
+    assert_eq!(
+        place(&f, hidden).await,
+        on("s1", 0, Some(0)),
+        "to the merge's top-left"
+    );
     assert_eq!(place(&f, carried).await, on("s2", 0, Some(0)));
     assert_eq!(place(&f, hit).await, off("s2", 0, Some(0), "overwritten"));
     ops(&f, wb, done["inverse"].clone()).await;
@@ -269,13 +290,26 @@ async fn one_insert_moves_a_comment_a_merge_and_a_table_and_one_undo_restores_th
     )
     .await;
     let th = thread_at(&f, wb, cell("s1", 3, 0)).await;
-    let done = ops(&f, wb, json!([{ "op": "insert_rows", "at": 0, "count": 2 }])).await;
-    assert_eq!(done["merges"][0]["ranges"], json!([rng(2, 0, 3, 1)]), "{done}");
+    let done = ops(
+        &f,
+        wb,
+        json!([{ "op": "insert_rows", "at": 0, "count": 2 }]),
+    )
+    .await;
+    assert_eq!(
+        done["merges"][0]["ranges"],
+        json!([rng(2, 0, 3, 1)]),
+        "{done}"
+    );
     let anchor = |d: Value| d["tabs"][0]["objects"][0]["anchor"].clone();
     assert_eq!(anchor(doc_of(&f, wb).await), json!({ "r": 7, "c": 3 }));
     assert_eq!(place(&f, th).await, on("s1", 5, Some(0)));
     let undone = ops(&f, wb, done["inverse"].clone()).await;
-    assert_eq!(undone["merges"][0]["ranges"], json!([rng(0, 0, 1, 1)]), "{undone}");
+    assert_eq!(
+        undone["merges"][0]["ranges"],
+        json!([rng(0, 0, 1, 1)]),
+        "{undone}"
+    );
     assert_eq!(anchor(doc_of(&f, wb).await), json!({ "r": 5, "c": 3 }));
     assert_eq!(place(&f, th).await, on("s1", 3, Some(0)));
 }
@@ -298,15 +332,22 @@ async fn comment_attach_ignores_foreign_and_deleted_threads_and_checks_the_sheet
     ops(
         &f,
         wb,
-        json!([attach("s1", json!([
-            { "thread": mine, "r": 9, "c": 9 },
-            { "thread": foreign, "r": 9, "c": 9 },
-            { "thread": deleted, "r": 9, "c": 9 },
-        ]))]),
+        json!([attach(
+            "s1",
+            json!([
+                { "thread": mine, "r": 9, "c": 9 },
+                { "thread": foreign, "r": 9, "c": 9 },
+                { "thread": deleted, "r": 9, "c": 9 },
+            ])
+        )]),
     )
     .await;
     assert_eq!(place(&f, mine).await, on("s1", 9, Some(9)));
-    assert_eq!(place(&f, foreign).await, on("s1", 1, Some(1)), "another workbook's: untouched");
+    assert_eq!(
+        place(&f, foreign).await,
+        on("s1", 1, Some(1)),
+        "another workbook's: untouched"
+    );
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sheets.comment_threads WHERE id = $1")
         .bind(deleted)
         .fetch_one(&f.db.pool)
@@ -320,19 +361,50 @@ async fn comment_attach_ignores_foreign_and_deleted_threads_and_checks_the_sheet
         json!([{ "thread": mine, "r": 0, "c": 702 }]),
     ];
     for items in outside {
-        let (s, v) = ops_as(&f, wb, "s1", &f.owner_tok, &[], json!([attach("s1", items)])).await;
-        assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_op")), "{v}");
+        let (s, v) = ops_as(
+            &f,
+            wb,
+            "s1",
+            &f.owner_tok,
+            &[],
+            json!([attach("s1", items)]),
+        )
+        .await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("invalid_op")),
+            "{v}"
+        );
     }
     let many: Vec<Value> = (0..1001)
         .map(|i| json!({ "thread": Uuid::new_v4(), "r": i, "c": 0 }))
         .collect();
-    let (s, v) = ops_as(&f, wb, "s1", &f.owner_tok, &[], json!([attach("s1", json!(many))])).await;
-    assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_op")), "{v}");
+    let (s, v) = ops_as(
+        &f,
+        wb,
+        "s1",
+        &f.owner_tok,
+        &[],
+        json!([attach("s1", json!(many))]),
+    )
+    .await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_op")),
+        "{v}"
+    );
     let thousand: Vec<Value> = (0..1000)
         .map(|i| json!({ "thread": Uuid::new_v4(), "r": i, "c": 0 }))
         .collect();
-    let (s, v) =
-        ops_as(&f, wb, "s1", &f.owner_tok, &[], json!([attach("s1", json!(thousand))])).await;
+    let (s, v) = ops_as(
+        &f,
+        wb,
+        "s1",
+        &f.owner_tok,
+        &[],
+        json!([attach("s1", json!(thousand))]),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "1,000 items pass: {v}");
     assert_eq!(places_of(&f, wb).await, before);
 }
@@ -345,11 +417,18 @@ async fn comment_attach_needs_what_every_op_needs() {
     let list = json!([attach("s1", json!([{ "thread": th, "r": 9, "c": 9 }]))]);
     // A reader cannot send ops.
     let (s, v) = ops_as(&f, wb, "s1", &f.viewer_tok, &[], list.clone()).await;
-    assert!(s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND, "{s} {v}");
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND,
+        "{s} {v}"
+    );
     // Someone else holds control.
     take(&f, wb, &f.editor_tok, Uuid::new_v4()).await;
     let (s, v) = ops_as(&f, wb, "s1", &f.owner_tok, &[], list).await;
-    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("edit_locked")), "{v}");
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("edit_locked")),
+        "{v}"
+    );
     assert_eq!(place(&f, th).await, on("s1", 1, Some(1)));
 }
 
@@ -372,7 +451,12 @@ async fn refused_ops_leave_every_place_unchanged() {
 
     // version_conflict: a stale ETag.
     let (_, stale) = get_wb(&f, wb, &f.owner_tok).await;
-    ops(&f, wb, json!([{ "op": "set", "r": 0, "c": 9, "input": "1" }])).await;
+    ops(
+        &f,
+        wb,
+        json!([{ "op": "set", "r": 0, "c": 9, "input": "1" }]),
+    )
+    .await;
     let (s, v) = ops_etag(&f, wb, "s1", &f.owner_tok, &stale, &[], insert.clone()).await;
     assert_eq!(v["code"], "version_conflict", "{s} {v}");
     assert_eq!(places_of(&f, wb).await, before, "version_conflict");
@@ -475,7 +559,10 @@ async fn a_replayed_write_does_not_shift_twice() {
 
 fn without(doc: &Value, key: &str) -> Value {
     let mut d = doc.clone();
-    d["tabs"].as_array_mut().unwrap().retain(|t| t["key"] != key);
+    d["tabs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|t| t["key"] != key);
     d["active_tab"] = json!("s1");
     d
 }
@@ -494,7 +581,12 @@ fn tab_of(doc: &Value, key: &str) -> Value {
 async fn put_tab_removed_detaches_and_only_the_same_content_attaches_again() {
     let f = fx().await;
     let wb = two_tabs(&f).await;
-    ops(&f, wb, json!([{ "op": "set", "r": 0, "c": 0, "input": "one" }])).await;
+    ops(
+        &f,
+        wb,
+        json!([{ "op": "set", "r": 0, "c": 0, "input": "one" }]),
+    )
+    .await;
     let (s, v) = ops_as(
         &f,
         wb,
@@ -588,7 +680,12 @@ async fn a_removed_table_detaches_its_row_threads_and_only_the_same_source_attac
 
 async fn restore(f: &Fixture, wb: Uuid, v: i64) {
     let (s, b) = f
-        .call("POST", &format!("/{wb}/versions/{v}/restore"), &f.owner_tok, None)
+        .call(
+            "POST",
+            &format!("/{wb}/versions/{v}/restore"),
+            &f.owner_tok,
+            None,
+        )
         .await;
     assert_eq!(s, StatusCode::OK, "restore v{v}: {b}");
 }
@@ -599,12 +696,20 @@ async fn restoring_a_version_puts_threads_where_they_were_then() {
     let wb = sheet_workbook(&f).await;
     let th = thread_at(&f, wb, cell("s1", 5, 2)).await;
     let v0 = revs(&f, wb).await.1;
-    ops(&f, wb, json!([{ "op": "insert_rows", "at": 0, "count": 3 }])).await;
+    ops(
+        &f,
+        wb,
+        json!([{ "op": "insert_rows", "at": 0, "count": 3 }]),
+    )
+    .await;
     assert_eq!(place(&f, th).await, on("s1", 8, Some(2)));
     // Made after v0: one on s1 (in the restored document), one on a new tab s2 (not).
     let stays = thread_at(&f, wb, cell("s1", 9, 9)).await;
     let mut doc = doc_of(&f, wb).await;
-    doc["tabs"].as_array_mut().unwrap().push(sheet_tab("s2", "Sheet 2"));
+    doc["tabs"]
+        .as_array_mut()
+        .unwrap()
+        .push(sheet_tab("s2", "Sheet 2"));
     let (s, v) = put_doc(&f, wb, doc).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let lost = thread_at(&f, wb, cell("s2", 1, 1)).await;
@@ -620,7 +725,12 @@ async fn pruning_to_200_versions_keeps_the_place_still_needed() {
     let f = fx().await;
     let wb = sheet_workbook(&f).await;
     let th = thread_at(&f, wb, cell("s1", 5, 2)).await;
-    ops(&f, wb, json!([{ "op": "insert_rows", "at": 0, "count": 1 }])).await;
+    ops(
+        &f,
+        wb,
+        json!([{ "op": "insert_rows", "at": 0, "count": 1 }]),
+    )
+    .await;
     let v = revs(&f, wb).await.1;
     // Many versions since, by somebody else and long ago, so none coalesces.
     sqlx::query(
@@ -641,7 +751,12 @@ async fn pruning_to_200_versions_keeps_the_place_still_needed() {
         .execute(&f.db.pool)
         .await
         .unwrap();
-    ops(&f, wb, json!([{ "op": "insert_rows", "at": 0, "count": 1 }])).await;
+    ops(
+        &f,
+        wb,
+        json!([{ "op": "insert_rows", "at": 0, "count": 1 }]),
+    )
+    .await;
     let newest = revs(&f, wb).await.1;
     let oldest_kept = newest - 199;
     let kept: Vec<i64> = sqlx::query_scalar(
@@ -651,7 +766,11 @@ async fn pruning_to_200_versions_keeps_the_place_still_needed() {
     .fetch_all(&f.db.pool)
     .await
     .unwrap();
-    assert_eq!(kept, vec![v, newest], "the place of v is the one of {oldest_kept}");
+    assert_eq!(
+        kept,
+        vec![v, newest],
+        "the place of v is the one of {oldest_kept}"
+    );
     restore(&f, wb, oldest_kept).await;
     assert_eq!(place(&f, th).await, on("s1", 6, Some(2)));
 }
@@ -719,7 +838,10 @@ async fn timing_1000_threads_and_one_insert() {
         v[v.len() / 2]
     };
     let (b, w) = (median(&mut times[0]), median(&mut times[1]));
-    println!("B6 timing: insert without threads {b:.1} ms, with 1000 threads {w:.1} ms, added {:.1} ms", w - b);
+    println!(
+        "B6 timing: insert without threads {b:.1} ms, with 1000 threads {w:.1} ms, added {:.1} ms",
+        w - b
+    );
     let moved: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM sheets.comment_threads WHERE workbook_id = $1 AND r = 7 AND c = 1",
     )

@@ -604,24 +604,18 @@ pub(crate) async fn create(
     let (kind, tab, r, c) = place_of(&req.anchor, &doc.0)?;
     // S5 B6: a merge's hidden cell goes to its top-left; a connected table's cells take
     // `table_row` threads only.
-    let (r, c) = match places::settle_anchor(
-        &st.db,
-        wb.id,
-        &doc.0,
-        &tab,
-        r as u32,
-        c.map(|c| c as u32),
-    )
-    .await?
-    {
-        places::Anchored::At(r, c) => (r as i32, c.map(|c| c as i32)),
-        places::Anchored::UnderTable => {
-            return Err(invalid(
-                "anchor",
-                "a connected table covers this place; comment on its row instead",
-            ))
-        }
-    };
+    let (r, c) =
+        match places::settle_anchor(&st.db, wb.id, &doc.0, &tab, r as u32, c.map(|c| c as u32))
+            .await?
+        {
+            places::Anchored::At(r, c) => (r as i32, c.map(|c| c as i32)),
+            places::Anchored::UnderTable => {
+                return Err(invalid(
+                    "anchor",
+                    "a connected table covers this place; comment on its row instead",
+                ))
+            }
+        };
 
     // One writer counts at a time, so two creates cannot both pass the limit.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
