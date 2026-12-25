@@ -136,6 +136,50 @@ describe("mergeDoc, tabs", () => {
     expect(keys(mergeDoc(base, mine, base).doc)).toEqual(["a", "c"]);
   });
 
+  it("tab deleted by me while they only edited its cells is kept (theirs) and listed", () => {
+    const mine = doc([tab("a"), base.tabs![1]!]);
+    const theirs = doc([tab("a"), base.tabs![1]!, tab("c", { content: "sha256:c1" })]);
+    const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
+    expect(keys(out)).toEqual(["a", "b", "c"]);
+    expect(byKey(out, "c")!.content).toBe("sha256:c1");
+    expect(conflicts).toEqual([{ tab: "c", field: "deleted" }]);
+  });
+
+  it("tab deleted by me and not changed by them is gone without a conflict", () => {
+    const mine = doc([tab("a"), base.tabs![1]!]);
+    const { doc: out, conflicts } = mergeDoc(base, mine, structuredClone(base));
+    expect(keys(out)).toEqual(["a", "b"]);
+    expect(conflicts).toEqual([]);
+  });
+
+  it("tab deleted by them while I only edited its cells stays deleted and is listed", () => {
+    const mine = doc([tab("a", { content: "sha256:a1" }), base.tabs![1]!, tab("c")]);
+    const theirs = doc([base.tabs![1]!, tab("c")], { active_tab: "b" });
+    const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
+    expect(keys(out)).toEqual(["b", "c"]);
+    expect(conflicts).toEqual([{ tab: "a", field: "deleted" }]);
+  });
+
+  it("data tabs without a content field give no false conflict when deleted on one side", () => {
+    const dataBase = doc([tab("a"), { key: "d", name: "Data", kind: "data" }]);
+    const mineDeleted = doc([tab("a")]);
+    const theirsSame = doc([tab("a"), { key: "d", name: "Data", kind: "data" }]);
+    const one = mergeDoc(dataBase, mineDeleted, theirsSame);
+    expect(keys(one.doc)).toEqual(["a"]);
+    expect(one.conflicts).toEqual([]);
+    const two = mergeDoc(dataBase, structuredClone(dataBase), mineDeleted);
+    expect(keys(two.doc)).toEqual(["a"]);
+    expect(two.conflicts).toEqual([]);
+  });
+
+  it("tab added by both with the same key and only different content: theirs is kept and listed", () => {
+    const mine = doc([...base.tabs!, tab("n", { content: "sha256:mine" })]);
+    const theirs = doc([...base.tabs!, tab("n", { content: "sha256:theirs" })]);
+    const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
+    expect(byKey(out, "n")!.content).toBe("sha256:theirs");
+    expect(conflicts).toEqual([{ tab: "n", field: "added" }]);
+  });
+
   it("tab deleted by both is gone", () => {
     const gone = doc([tab("a"), tab("c")]);
     const { doc: out, conflicts } = mergeDoc(base, gone, structuredClone(gone));

@@ -43,11 +43,6 @@ function pick3(base: Json, mine: Json, theirs: Json): { value: Json; conflict: b
   return { value: theirs, conflict: true };
 }
 
-const withoutContent = (t: SheetTab): Omit<SheetTab, "content"> => {
-  const { content: _content, ...rest } = t;
-  return rest;
-};
-
 function setField(target: Record<string, Json>, name: string, value: Json): void {
   if (value === undefined) delete target[name];
   else target[name] = copy(value);
@@ -159,18 +154,19 @@ export function mergeDoc(base: WorkbookDoc, mine: WorkbookDoc, theirs: WorkbookD
     if (bt !== undefined) {
       if (mt !== undefined && tt !== undefined) merged.set(key, mergeTab(bt, mt, tt, conflicts));
       else if (tt !== undefined) {
-        // I deleted it: gone unless they changed it, then theirs stays.
-        if (!same(withoutContent(tt), withoutContent(bt))) {
+        // I deleted it: gone unless they changed it (its cells count: a new content ref), then theirs stays.
+        if (!same(tt, bt)) {
           merged.set(key, copy(tt));
           conflicts.push({ tab: key, field: "deleted" });
         }
-      } else if (mt !== undefined && !same(withoutContent(mt), withoutContent(bt))) {
-        // They deleted it after I changed it: it stays deleted, and my change is listed.
+      } else if (mt !== undefined && !same(mt, bt)) {
+        // They deleted it after I changed it, cells included: it stays deleted, and my change is listed.
         conflicts.push({ tab: key, field: "deleted" });
       }
     } else if (mt !== undefined && tt !== undefined) {
       merged.set(key, copy(tt));
-      if (!same(withoutContent(mt), withoutContent(tt))) conflicts.push({ tab: key, field: "added" });
+      // Different cells under one key are a different tab too: theirs is kept, mine is listed.
+      if (!same(mt, tt)) conflicts.push({ tab: key, field: "added" });
     } else if (tt !== undefined) merged.set(key, copy(tt));
     else if (mt !== undefined) merged.set(key, copy(mt));
   }
