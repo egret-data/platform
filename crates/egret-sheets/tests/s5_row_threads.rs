@@ -869,6 +869,11 @@ async fn a_thread_stays_with_its_row_when_order_key_and_rows_change() {
         of(&second),
         json!({ "columns": ["code"], "values": ["two"] })
     );
+    // A second row with the same key: which one was meant is not known, so nobody is told.
+    w.e.rows.lock().unwrap().push(row(2, "other", "west"));
+    assert_eq!(w.row_ids(&f.viewer_tok).await, vec![second.clone()]);
+    assert_eq!(w.get(&f.viewer_tok, &th).await.0, StatusCode::NOT_FOUND);
+    w.e.rows.lock().unwrap().pop();
     // The row leaves the source and comes back.
     let all = w.e.rows.lock().unwrap().clone();
     w.e.rows.lock().unwrap().retain(|r| r["id"] != 2);
