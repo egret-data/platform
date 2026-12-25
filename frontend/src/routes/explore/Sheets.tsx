@@ -25,6 +25,7 @@ import { Input } from "@/components/ui/input";
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { copyOrRestoreErrorText } from "@/components/sheets/sheetErrors";
+import { MentionsMenu } from "@/components/sheets/collab/MentionsMenu";
 
 type SortKey = "name" | "updated_at";
 const NOUN = { singular: "workbook", plural: "workbooks" };
@@ -146,16 +147,21 @@ export default function Sheets() {
     <ListPageShell
       title={showTrash ? "Trash" : "Sheets"}
       toolbar={
-        canSeeTrash && !notEnabled ? (
-          <ListToolbarButton
-            icon={Trash2}
-            label="Trash"
-            active={showTrash}
-            filled
-            showLabel
-            onClick={() => { setShowTrash((v) => !v); setQuery(""); }}
-          />
-        ) : null
+        notEnabled ? null : (
+          <>
+            {!showTrash && <MentionsMenu ws={ws} />}
+            {canSeeTrash && (
+              <ListToolbarButton
+                icon={Trash2}
+                label="Trash"
+                active={showTrash}
+                filled
+                showLabel
+                onClick={() => { setShowTrash((v) => !v); setQuery(""); }}
+              />
+            )}
+          </>
+        )
       }
       action={canWrite && !showTrash && !notEnabled ? <Button onClick={() => setDialogOpen(true)}>+ Workbook</Button> : null}
     >
