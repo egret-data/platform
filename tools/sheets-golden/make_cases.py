@@ -2,8 +2,12 @@
 
 Standard library only; run with `python3 -I` (recalc.sh does this). Two steps:
 
-    make_cases.py build    <golden_dir> <work_dir>   # cases.xlsx + cells.json from *.src.tsv + fixtures.json
-    make_cases.py assemble <golden_dir> <work_dir>   # results.json (from recalc.py) -> cases.tsv, tab_cases.tsv
+    make_cases.py build    <golden_dir> <work_dir> [batch]  # cases.xlsx + cells.json from *.src.tsv + fixtures.json
+    make_cases.py assemble <golden_dir> <work_dir> [batch]  # results.json (from recalc.py) -> cases.tsv, tab_cases.tsv
+
+With `batch` (a per-batch file such as `g6_common`, G6 T3), only `<batch>.src.tsv` is read and the step
+writes `<batch>.xlsx` and `<batch>.tsv` instead, so batches worked on in parallel never touch the same
+generated file. Batch files hold sheet-path (`S`) row cases only; ids stay unique across every source.
 
 Both steps are deterministic: the same sources and the same LibreOffice give byte-identical files.
 The workbook layout (which cell holds what) is part of the golden format; see tests/golden/README.md.
@@ -37,8 +41,31 @@ LOOKUP_FIRST_COL = OUT_COL + 2  # K: first lookup table (one empty column betwee
 PATHS = {"D", "S", "DS"}
 
 # Functions newer than Excel 2007 must carry the _xlfn. prefix inside OOXML (Excel and LibreOffice both expect it).
-XLFN = ["XLOOKUP", "IFS", "SWITCH", "CONCAT", "TEXTJOIN", "MINIFS", "MAXIFS", "IFNA", "DAYS"]
-XLFN_RE = re.compile(r"(?<![A-Za-z0-9_.])(" + "|".join(XLFN) + r")\(")
+XLFN = [
+    "XLOOKUP", "IFS", "SWITCH", "CONCAT", "TEXTJOIN", "MINIFS", "MAXIFS", "IFNA", "DAYS",
+    # Excel 2013 (G6 T1 cells-only functions)
+    "XOR", "COMBINA", "COT", "COTH", "CSC", "CSCH", "SEC", "SECH", "ACOT", "ACOTH",
+    "UNICHAR", "UNICODE", "BITAND", "BITOR", "BITXOR", "BITLSHIFT", "BITRSHIFT",
+    # G6 T3a common functions added after Excel 2007
+    "CEILING.MATH", "CEILING.PRECISE", "FLOOR.MATH", "FLOOR.PRECISE",
+    "BASE", "DECIMAL", "ARABIC", "XMATCH", "ISFORMULA", "TEXTAFTER", "TEXTBEFORE",
+    "NUMBERVALUE", "ENCODEURL", "ISOWEEKNUM",
+    # G6 T3d engineering functions added after Excel 2007
+    "ERF.PRECISE", "ERFC.PRECISE",
+    # G6 T3c finance functions added after Excel 2007
+    "PDURATION", "RRI",
+    # G6 T3b statistics functions added after Excel 2007
+    "SKEW.P", "MODE.SNGL", "STDEV.P", "STDEV.S", "VAR.P", "VAR.S", "PERCENTILE.EXC", "PERCENTILE.INC",
+    "PERCENTRANK.EXC", "PERCENTRANK.INC", "QUARTILE.EXC", "QUARTILE.INC", "RANK.AVG", "RANK.EQ",
+    "COVARIANCE.P", "COVARIANCE.S", "FORECAST.LINEAR", "PERMUTATIONA", "BETA.DIST", "BETA.INV",
+    "BINOM.DIST", "BINOM.DIST.RANGE", "BINOM.INV", "CHISQ.DIST", "CHISQ.DIST.RT", "CHISQ.INV",
+    "CHISQ.INV.RT", "CHISQ.TEST", "CONFIDENCE.NORM", "CONFIDENCE.T", "EXPON.DIST", "F.DIST", "F.DIST.RT",
+    "F.INV", "F.INV.RT", "F.TEST", "GAMMA", "GAMMA.DIST", "GAMMA.INV", "GAMMALN.PRECISE", "GAUSS",
+    "HYPGEOM.DIST", "LOGNORM.DIST", "LOGNORM.INV", "NEGBINOM.DIST", "NORM.DIST", "NORM.INV", "NORM.S.DIST",
+    "NORM.S.INV", "PHI", "POISSON.DIST", "T.DIST", "T.DIST.2T", "T.DIST.RT", "T.INV", "T.INV.2T", "T.TEST",
+    "WEIBULL.DIST", "Z.TEST",
+]
+XLFN_RE = re.compile(r"(?<![A-Za-z0-9_.])(" + "|".join(map(re.escape, XLFN)) + r")\(")
 
 EPOCH = datetime.date(1899, 12, 30)
 EXCEL_ERRORS = {"#DIV/0!", "#N/A", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!"}
@@ -64,22 +91,68 @@ def read_tsv(path, ncols):
     return rows
 
 
-def load_sources(golden):
-    fixtures = json.loads((golden / "fixtures.json").read_text(encoding="utf-8"))
-    seen = set()
-    rows, tabs = [], []
-    for lineno, (cid, fn, paths, formula, inputs) in read_tsv(golden / "cases.src.tsv", 5):
-        check_case(cid, paths, formula, seen, f"cases.src.tsv:{lineno}")
+BATCH_RE = re.compile(r"g6_[a-z0-9_]+")
+
+
+def batches(golden):
+    """Per-batch row-case files (`g6_*.src.tsv`), by name."""
+    return sorted(p.name[: -len(".src.tsv")] for p in golden.glob("g6_*.src.tsv"))
+
+
+def read_rows(golden, name, seen, batch):
+    rows = []
+    for lineno, (cid, fn, paths, formula, inputs) in read_tsv(golden / name, 5):
+        check_case(cid, paths, formula, seen, f"{name}:{lineno}")
+        if batch and paths != "S":
+            raise SystemExit(f"{name}:{lineno}: batch files hold sheet-path cases only (paths S)")
         data = json.loads(inputs)
         for k in data:
-            if k not in dict(BASE_COLUMNS):
-                raise SystemExit(f"cases.src.tsv:{lineno}: unknown input column {k}")
+            if k == CELLS_KEY and batch:
+                check_cells(data[k], f"{name}:{lineno}")
+            elif k not in dict(BASE_COLUMNS):
+                raise SystemExit(f"{name}:{lineno}: unknown input column {k}")
         rows.append({"id": cid, "fn": fn, "paths": paths, "formula": formula, "inputs": data})
+    return rows
+
+
+# Batch cases may also fill cells beside the row (`"cells":{"K1":"Name","K2":5}`), for functions that read a
+# block with a header row such as DSUM's database and criteria. Such a case gets its own sheet, named after
+# its id, with the inputs in row 2 and the formula in I2, exactly as the IronCalc runner lays it out.
+CELLS_KEY = "cells"
+CELL_REF = re.compile(r"[K-Z][1-9][0-9]?")
+
+
+def check_cells(cells, where):
+    if not isinstance(cells, dict) or not cells:
+        raise SystemExit(f"{where}: cells must be a non-empty object")
+    for ref, v in cells.items():
+        if not CELL_REF.fullmatch(ref):
+            raise SystemExit(f"{where}: cell {ref!r} must be in K1:Z99")
+        if v is not None and not isinstance(v, (str, int, float, bool)):
+            raise SystemExit(f"{where}: cell {ref} must hold a string, number, boolean or null")
+
+
+def split_ref(ref):
+    return ord(ref[0]) - 65, int(ref[1:])
+
+
+def load_sources(golden, batch=None):
+    """Row and tab cases of the main files, or (with `batch`) the row cases of `<batch>.src.tsv`.
+    Every source is read either way, so an id is unique across all of them."""
+    fixtures = json.loads((golden / "fixtures.json").read_text(encoding="utf-8"))
+    if batch is not None and (not BATCH_RE.fullmatch(batch) or batch not in batches(golden)):
+        raise SystemExit(f"unknown batch {batch!r}; batches are {batches(golden)}")
+    seen = set()
+    rows, tabs = read_rows(golden, "cases.src.tsv", seen, False), []
     for lineno, (cid, fn, paths, fixture, formula) in read_tsv(golden / "tab_cases.src.tsv", 5):
         check_case(cid, paths, formula, seen, f"tab_cases.src.tsv:{lineno}")
         if fixture not in fixtures["bases"]:
             raise SystemExit(f"tab_cases.src.tsv:{lineno}: unknown fixture {fixture}")
         tabs.append({"id": cid, "fn": fn, "paths": paths, "fixture": fixture, "formula": formula})
+    for b in batches(golden):
+        brows = read_rows(golden, f"{b}.src.tsv", seen, True)
+        if b == batch:
+            return fixtures, brows, []
     return fixtures, rows, tabs
 
 
@@ -298,15 +371,16 @@ def header_cells(first, names):
     return [(first + i, n, "value") for i, n in enumerate(names)]
 
 
-def build(golden, work):
-    fixtures, rows, tabs = load_sources(golden)
+def build(golden, work, batch=None):
+    fixtures, rows, tabs = load_sources(golden, batch)
     names = [n for n, _ in BASE_COLUMNS]
     cells_out, sheets = [], []
 
     # Sheet "rows": one row-case per sheet row (from row 2), inputs A..H, formula in I, id and source text after it.
     layout = {BASE_TABLE: (0, names, 1)}
     srows = [(1, header_cells(0, names + ["Out", "id", "formula"]))]
-    for i, case in enumerate(rows):
+    own = [c for c in rows if CELLS_KEY in c["inputs"]]
+    for i, case in enumerate(c for c in rows if CELLS_KEY not in c["inputs"]):
         r = i + 2
         a1 = to_a1(case["formula"], r, layout)
         case["a1"] = to_a1(case["formula"], 2, layout)
@@ -318,6 +392,19 @@ def build(golden, work):
         srows.append((r, cells))
         cells_out.append([case["id"], ROW_SHEET, OUT_COL, r - 1])
     sheets.append((ROW_SHEET, sheet_xml(srows)))
+
+    # Batch cases with `cells`: one sheet each, inputs in row 2, formula in I2, the extra cells where they say.
+    for case in own:
+        if len(case["id"]) > 31:
+            raise SystemExit(f"case id {case['id']} longer than 31 chars (sheet name limit)")
+        case["a1"] = to_a1(case["formula"], 2, layout)
+        inputs = {k: v for k, v in case["inputs"].items() if k != CELLS_KEY}
+        crows = {2: base_cells(inputs) + [(OUT_COL, to_ooxml(case["a1"]), "formula")]}
+        for ref, v in case["inputs"][CELLS_KEY].items():
+            c, r = split_ref(ref)
+            crows.setdefault(r, []).append((c, v, "value"))
+        sheets.append((case["id"], sheet_xml([(r, sorted(crows[r], key=lambda t: t[0])) for r in sorted(crows)])))
+        cells_out.append([case["id"], case["id"], OUT_COL, 1])
 
     # One sheet per tab case, named after its id: base table at A1, formula column I, lookup tables from K.
     for case in tabs:
@@ -348,7 +435,7 @@ def build(golden, work):
             raise SystemExit(f"tab case id {case['id']} longer than 31 chars (sheet name limit)")
 
     work.mkdir(parents=True, exist_ok=True)
-    write_xlsx(golden / "cases.xlsx", sheets)
+    write_xlsx(golden / f"{batch or 'cases'}.xlsx", sheets)
     (work / "cells.json").write_text(json.dumps({"cells": cells_out}, indent=0) + "\n", encoding="utf-8")
     return fixtures, rows, tabs
 
@@ -405,8 +492,8 @@ def header(engine, columns):
     )
 
 
-def assemble(golden, work):
-    fixtures, rows, tabs = build(golden, work)
+def assemble(golden, work, batch=None):
+    fixtures, rows, tabs = build(golden, work, batch)
     res = json.loads((work / "results.json").read_text(encoding="utf-8"))
     engine, cells = res["engine"], res["cells"]
     lines = [header(engine, ["id", "fn", "paths", "formula", "a1", "inputs", "expected"])]
@@ -414,7 +501,9 @@ def assemble(golden, work):
         exp = to_cell(cells[c["id"]], c["id"])
         lines.append("\t".join([c["id"], c["fn"], c["paths"], c["formula"], c["a1"], dumps(c["inputs"]), dumps(exp)]))
         lines.append("\n")
-    (golden / "cases.tsv").write_text("".join(lines), encoding="utf-8")
+    (golden / f"{batch or 'cases'}.tsv").write_text("".join(lines), encoding="utf-8")
+    if batch is not None:
+        return
 
     lines = [header(engine, ["id", "fn", "paths", "formula", "a1", "tables", "expected"])]
     for c in tabs:
@@ -426,13 +515,14 @@ def assemble(golden, work):
 
 
 def main():
-    if len(sys.argv) != 4 or sys.argv[1] not in ("build", "assemble"):
+    if len(sys.argv) not in (4, 5) or sys.argv[1] not in ("build", "assemble"):
         raise SystemExit(__doc__)
     golden, work = Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()
+    batch = sys.argv[4] if len(sys.argv) == 5 else None
     if sys.argv[1] == "build":
-        build(golden, work)
+        build(golden, work, batch)
     else:
-        assemble(golden, work)
+        assemble(golden, work, batch)
 
 
 if __name__ == "__main__":

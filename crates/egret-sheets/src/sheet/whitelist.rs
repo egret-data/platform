@@ -1,14 +1,13 @@
 //! Sheet-tab function whitelist (S2-3, spec §8, §10): a formula reaches IronCalc only when every
 //! function it calls is published for sheet tabs and it does not reference the hidden sheet.
 //!
-//! The list mirrors the 64 functions of spec §8 (all on the sheet path). When the formula crate's
-//! registry (`egret_sheets_formula::registry`, B2) lands on this branch, [`is_supported`] reads it
-//! instead and [`SHEET_FUNCTIONS`] goes away; `published_list_matches_spec_section_8` pins the count.
+//! [`is_supported`] reads the formula crate's registry for the sheet path: the 64 functions of
+//! spec §8 (both paths) plus the cells-only functions G6 opens. `SHEET_FUNCTIONS` pins the 64.
 
 /// Name of the hidden sheet that holds lifted values (spec §4.4).
 pub const HIDDEN_SHEET: &str = "__x";
 
-/// Functions sheet tabs evaluate (spec §8), upper case.
+/// The functions both paths publish (spec §8), upper case.
 #[cfg(test)]
 const SHEET_FUNCTIONS: &[&str] = &[
     // Math (12)
@@ -86,16 +85,7 @@ const SHEET_FUNCTIONS: &[&str] = &[
 
 /// Whether sheet tabs evaluate `name` (case-insensitive, `_xlfn.` prefixes ignored).
 pub fn is_supported(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    let bare = upper
-        .strip_prefix("_XLFN._XLWS.")
-        .or_else(|| upper.strip_prefix("_XLFN."))
-        .or_else(|| upper.strip_prefix("_XLWS."))
-        .unwrap_or(&upper);
-    egret_sheets_formula::registry::lookup(bare).is_some_and(|d| {
-        d.paths
-            .contains(&egret_sheets_formula::registry::Path::Sheet)
-    })
+    egret_sheets_formula::registry::is_published(name, egret_sheets_formula::registry::Path::Sheet)
 }
 
 /// The most cells the ranges of one formula may cover, counted as written (spec §4.4 eval cap).
@@ -120,6 +110,12 @@ pub enum Verdict {
     RangeTooLarge,
     /// A range whose corners are computed (`A1:INDEX(...)`); its size cannot be checked.
     DynamicRange,
+    /// Its loops would pass the workbook's step budget ([`crate::sheet::cost`]); holds the
+    /// upper-case name of its most costly function.
+    TooCostly(String),
+    /// Calls a published function with an argument shape IronCalc evaluates differently from
+    /// Microsoft's documented result (see [`argument_shape`]); holds the sentence for `m`.
+    ArgumentShape { note: &'static str },
 }
 
 impl Verdict {
@@ -144,6 +140,10 @@ impl Verdict {
                 "Ranges built by a formula are not supported; use a fixed range such as A1:B10"
                     .into(),
             )),
+            Verdict::TooCostly(name) => {
+                Some(("=#NUM!", crate::sheet::cost::too_costly_sentence(name)))
+            }
+            Verdict::ArgumentShape { note } => Some(("=#VALUE!", (*note).to_string())),
         }
     }
 }
@@ -193,13 +193,19 @@ pub fn check(input: &str) -> Verdict {
 /// Check one cell input by walking the IronCalc parse tree, the same parser and retry
 /// (append `)`) the model uses, so what is checked is what would run.
 pub fn check_in(input: &str, ctx: &Context<'_>) -> Verdict {
+    check_costed(input, ctx).0
+}
+
+/// [`check_in`] plus the weighted calls of an allowed formula, read from the same parse tree
+/// (the cost guard sums them over the workbook before each evaluation).
+pub fn check_costed(input: &str, ctx: &Context<'_>) -> (Verdict, Vec<crate::sheet::cost::Call>) {
     let Some((formula, explicit)) = formula_of(input) else {
-        return Verdict::Allowed;
+        return (Verdict::Allowed, Vec::new());
     };
     if qualified_call_or_long_column(formula) {
         // IronCalc 0.9.1 panics on these (an i32 overflow in `column_to_number`) in debug
         // builds and wraps in release; refuse them before its parser sees them.
-        return Verdict::Unreadable;
+        return (Verdict::Unreadable, Vec::new());
     }
     check_parsed(formula, explicit, ctx)
 }
@@ -257,13 +263,61 @@ fn qualified_call_or_long_column(formula: &str) -> bool {
     false
 }
 
-/// Run one IronCalc call; a panic inside IronCalc comes back as `Err(())`.
+thread_local! {
+    /// Set while [`parse_guarded`] runs on this thread: the panic hook stays quiet.
+    static GUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Panics [`parse_guarded`] caught since the last [`take_caught_panics`], and where the
+    /// first one happened.
+    static CAUGHT: std::cell::RefCell<(usize, Option<String>)> =
+        const { std::cell::RefCell::new((0, None)) };
+}
+
+/// Wrap the process panic hook once: a panic inside [`parse_guarded`] is counted, not printed
+/// (a workbook with many panicking cells logged one stderr block per panic); any other panic
+/// goes to the previous hook unchanged.
+fn install_quiet_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if GUARDED.with(|g| g.get()) {
+                CAUGHT.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.0 += 1;
+                    if c.1.is_none() {
+                        c.1 = info
+                            .location()
+                            .map(|l| format!("{}:{}", l.file(), l.line()));
+                    }
+                });
+                return;
+            }
+            previous(info)
+        }));
+    });
+}
+
+/// Run one IronCalc call; a panic inside IronCalc comes back as `Err(())`, counted for
+/// [`take_caught_panics`] instead of printed.
 pub(crate) fn parse_guarded<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| ())
+    install_quiet_hook();
+    let outer = GUARDED.with(|g| g.replace(true));
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| ());
+    GUARDED.with(|g| g.set(outer));
+    out
+}
+
+/// Panics caught on this thread since the last call, and where the first one happened.
+pub(crate) fn take_caught_panics() -> (usize, Option<String>) {
+    CAUGHT.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
 /// Parse `formula` (without its `=`) and walk the tree.
-fn check_parsed(formula: &str, explicit: bool, ctx: &Context<'_>) -> Verdict {
+fn check_parsed(
+    formula: &str,
+    explicit: bool,
+    ctx: &Context<'_>,
+) -> (Verdict, Vec<crate::sheet::cost::Call>) {
     use ironcalc_base::expressions::parser::{new_parser_english, Node};
     use ironcalc_base::expressions::types::CellReferenceRC;
 
@@ -278,11 +332,11 @@ fn check_parsed(formula: &str, explicit: bool, ctx: &Context<'_>) -> Verdict {
         column: ctx.col as i32 + 1,
     };
     let Ok(mut node) = parse_guarded(|| parser.parse(formula, &at)) else {
-        return Verdict::Unreadable;
+        return (Verdict::Unreadable, Vec::new());
     };
     if matches!(node, Node::ParseErrorKind { .. }) {
         let Ok(retry) = parse_guarded(|| parser.parse(&format!("{formula})"), &at)) else {
-            return Verdict::Unreadable;
+            return (Verdict::Unreadable, Vec::new());
         };
         if !matches!(retry, Node::ParseErrorKind { .. }) {
             node = retry;
@@ -291,11 +345,12 @@ fn check_parsed(formula: &str, explicit: bool, ctx: &Context<'_>) -> Verdict {
     if matches!(node, Node::ParseErrorKind { .. }) {
         // `=`: IronCalc would show #ERROR!; refuse with a sentence. `+`/`-`: IronCalc reads the
         // same failure as a number or text (`-1,234`), never as a call.
-        return if explicit {
+        let verdict = if explicit {
             Verdict::Unreadable
         } else {
             Verdict::Allowed
         };
+        return (verdict, Vec::new());
     }
     let hidden_index = ctx.sheets.len().saturating_sub(1) as u32;
     let mut walk = Walk {
@@ -304,9 +359,13 @@ fn check_parsed(formula: &str, explicit: bool, ctx: &Context<'_>) -> Verdict {
         cells: 0,
     };
     match walk.node(&node) {
-        Err(v) => v,
-        Ok(()) if walk.cells > MAX_RANGE_CELLS => Verdict::RangeTooLarge,
-        Ok(()) => Verdict::Allowed,
+        Err(v) => (v, Vec::new()),
+        Ok(()) if walk.cells > MAX_RANGE_CELLS => (Verdict::RangeTooLarge, Vec::new()),
+        Ok(()) => {
+            let mut calls = Vec::new();
+            crate::sheet::cost::collect(&node, at.row, at.column, &mut calls);
+            (Verdict::Allowed, calls)
+        }
     }
 }
 
@@ -316,15 +375,7 @@ struct Walk<'a> {
     cells: u64,
 }
 
-fn bare_upper(name: &str) -> String {
-    let upper = name.to_ascii_uppercase();
-    upper
-        .strip_prefix("_XLFN._XLWS.")
-        .or_else(|| upper.strip_prefix("_XLFN."))
-        .or_else(|| upper.strip_prefix("_XLWS."))
-        .unwrap_or(&upper)
-        .to_string()
-}
+use crate::sheet::cost::bare_upper;
 
 impl Walk<'_> {
     fn abs(&self, v: i32, absolute: bool, base: i32) -> i64 {
@@ -434,6 +485,9 @@ impl Walk<'_> {
                 if !is_supported(&name) {
                     return Err(Verdict::Unsupported(bare_upper(&name)));
                 }
+                if let Some(note) = argument_shape(&name, args, (row, col)) {
+                    return Err(Verdict::ArgumentShape { note });
+                }
                 self.all(args)
             }
             Node::NamedFunctionKind { name, .. } => Err(Verdict::Unsupported(bare_upper(name))),
@@ -445,24 +499,227 @@ impl Walk<'_> {
     }
 }
 
+const NPV_NOTE: &str =
+    "NPV here takes numbers, cells and ranges; TRUE, text and functions inside NPV are not supported yet";
+const XNPV_NOTE: &str = "XNPV needs at least two cash flows in a range such as A1:A5";
+const ROWS_NOTE: &str =
+    "ROWS takes a range, a cell or an array; a typed value is not supported yet";
+const COLUMNS_NOTE: &str =
+    "COLUMNS takes a range, a cell or an array; a typed value is not supported yet";
+const XLOOKUP_NOTE: &str = "XLOOKUP looks up one value in a range such as A1:A5 and returns from a range; a typed array such as {1,2,3} or a typed value in place of a range is not supported yet";
+const MINA_MAXA_NOTE: &str = "MINA and MAXA here take ranges such as A1:A5, numbers and typed values; a single cell such as A1 is not supported yet";
+const TEXT_FRACTION_NOTE: &str =
+    "TEXT does not support fraction formats such as \"# ?/?\" yet; use a decimal format such as \"0.00\"";
+
+/// The sentence for a call whose argument shape IronCalc 0.9.1 evaluates differently from
+/// Microsoft's documented result; `None` when the shape is safe. Checked before evaluation, on
+/// the formula as typed, so it holds for every cell, edit and nested call (import stores values).
+///
+/// - NPV ignores a typed TRUE, text or array value, and a function's non-number result; Excel
+///   counts typed logical values and number text. A value must be a number, a cell, a range or
+///   arithmetic (which always yields a number or an error); in cells IronCalc ignores logical
+///   values and text like Excel.
+/// - XNPV answers the one value for a single cash flow; Microsoft requires a positive and a
+///   negative value. Values must be a range of at least two cells or an array of at least two.
+/// - ROWS and COLUMNS count a typed value ("abc", TRUE, 5, text joined with &, a comparison or
+///   arithmetic) as one row and one column; Excel takes an array or a reference and answers
+///   #VALUE!. A function argument is left alone (INDEX and the like return references).
+/// - XLOOKUP reads only ranges: a typed array or value as the lookup or return array answers #N/A
+///   or #VALUE!, and an array lookup value answers #N/A (Excel returns the matches). A function
+///   argument is left alone (INDEX, OFFSET and the like return references).
+/// - MINA and MAXA with a single cell such as `A1` as an argument: IronCalc skips TRUE and text in
+///   it, where Microsoft's MAXA page counts TRUE as 1 and text as 0 (`=MAXA(A1,A2)` with A1 TRUE
+///   and A2 0.5 answered 0.5). Ranges, including `A1:A1`, typed values and functions such as INDEX
+///   are read like Excel and left alone.
+/// - TEXT with a typed fraction format (`# ?/?`, `0/4`): IronCalc has no fraction formats
+///   (Excel answers ` 1/2` for 0.5). A format read from a cell cannot be seen here; IronCalc
+///   answers #VALUE! for it (EGRET_PATCHES.md fraction-format).
+///
+/// `at` is the formula cell's (row, column) as IronCalc counts them, for relative range corners.
+pub fn argument_shape(
+    name: &str,
+    args: &[ironcalc_base::expressions::parser::Node],
+    at: (i32, i32),
+) -> Option<&'static str> {
+    use ironcalc_base::expressions::parser::Node;
+    match name {
+        "NPV" => args
+            .iter()
+            .skip(1)
+            .any(|a| {
+                !matches!(
+                    a,
+                    Node::NumberKind(_)
+                        | Node::ReferenceKind { .. }
+                        | Node::RangeKind { .. }
+                        | Node::OpRangeKind { .. }
+                        | Node::OpSumKind { .. }
+                        | Node::OpProductKind { .. }
+                        | Node::OpPowerKind { .. }
+                        | Node::UnaryKind { .. }
+                )
+            })
+            .then_some(NPV_NOTE),
+        "XNPV" => {
+            let two_or_more = match args.get(1) {
+                Some(Node::RangeKind {
+                    row1,
+                    column1,
+                    row2,
+                    column2,
+                    absolute_row1,
+                    absolute_row2,
+                    absolute_column1,
+                    absolute_column2,
+                    ..
+                }) => {
+                    let abs = |v: &i32, absolute: &bool, base: i32| {
+                        i64::from(*v) + if *absolute { 0 } else { i64::from(base) }
+                    };
+                    let rows = abs(row1, absolute_row1, at.0) != abs(row2, absolute_row2, at.0);
+                    let cols = abs(column1, absolute_column1, at.1)
+                        != abs(column2, absolute_column2, at.1);
+                    rows || cols
+                }
+                Some(Node::ArrayKind(rows)) => rows.iter().map(Vec::len).sum::<usize>() >= 2,
+                _ => false,
+            };
+            (!two_or_more).then_some(XNPV_NOTE)
+        }
+        "ROWS" | "COLUMNS" => matches!(
+            args.first(),
+            Some(
+                Node::BooleanKind(_)
+                    | Node::NumberKind(_)
+                    | Node::StringKind(_)
+                    | Node::OpConcatenateKind { .. }
+                    | Node::CompareKind { .. }
+                    | Node::OpSumKind { .. }
+                    | Node::OpProductKind { .. }
+                    | Node::OpPowerKind { .. }
+                    | Node::UnaryKind { .. }
+            )
+        )
+        .then_some(if name == "ROWS" {
+            ROWS_NOTE
+        } else {
+            COLUMNS_NOTE
+        }),
+        "XLOOKUP" => {
+            let typed = |a: Option<&Node>| {
+                matches!(
+                    a,
+                    Some(
+                        Node::ArrayKind(_)
+                            | Node::BooleanKind(_)
+                            | Node::NumberKind(_)
+                            | Node::StringKind(_)
+                            | Node::OpConcatenateKind { .. }
+                            | Node::CompareKind { .. }
+                            | Node::OpSumKind { .. }
+                            | Node::OpProductKind { .. }
+                            | Node::OpPowerKind { .. }
+                            | Node::UnaryKind { .. }
+                    )
+                )
+            };
+            let array_value = matches!(args.first(), Some(Node::ArrayKind(_)));
+            (array_value || typed(args.get(1)) || typed(args.get(2))).then_some(XLOOKUP_NOTE)
+        }
+        // Refused here rather than changed in third_party (that fix is not approved yet).
+        "MINA" | "MAXA" => args
+            .iter()
+            .any(|a| matches!(a, Node::ReferenceKind { .. }))
+            .then_some(MINA_MAXA_NOTE),
+        "TEXT" => match args.get(1) {
+            // IronCalc's lexer keeps a typed `""` doubled inside the string node.
+            Some(Node::StringKind(format)) => {
+                is_fraction_format(&format.replace("\"\"", "\"")).then_some(TEXT_FRACTION_NOTE)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether a number format has a fraction section: a `/` with a digit placeholder (`?`, `#`, `0`)
+/// or a digit on either side, spaces skipped. Quoted text, `\x` escapes and `[...]` are skipped, so
+/// dates (`dd/mm/yyyy`) and literal slashes are not fractions.
+fn is_fraction_format(format: &str) -> bool {
+    let mut plain = Vec::new();
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                for q in chars.by_ref() {
+                    if q == '"' {
+                        break;
+                    }
+                }
+                plain.push(' ');
+            }
+            '\\' => {
+                chars.next();
+                plain.push(' ');
+            }
+            '[' => {
+                for q in chars.by_ref() {
+                    if q == ']' {
+                        break;
+                    }
+                }
+            }
+            c => plain.push(c),
+        }
+    }
+    let placeholder = |c: Option<&char>| matches!(c, Some('?' | '#' | '0'..='9'));
+    plain.iter().enumerate().any(|(i, c)| {
+        *c == '/'
+            && (placeholder(plain[..i].iter().rev().find(|c| **c != ' '))
+                || placeholder(plain[i + 1..].iter().find(|c| **c != ' ')))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn registry_sheet_path_matches_the_spec_list() {
+    fn registry_both_paths_match_the_spec_list() {
+        use egret_sheets_formula::registry::Path;
         let mut want = SHEET_FUNCTIONS.to_vec();
         want.sort_unstable();
         let mut got: Vec<&str> = egret_sheets_formula::registry::all()
             .iter()
-            .filter(|d| {
-                d.paths
-                    .contains(&egret_sheets_formula::registry::Path::Sheet)
-            })
+            .filter(|d| d.paths.contains(&Path::Data))
             .map(|d| d.name)
             .collect();
         got.sort_unstable();
         assert_eq!(got, want);
+        for d in egret_sheets_formula::registry::all() {
+            assert!(
+                d.paths.contains(&Path::Sheet),
+                "{} misses the sheet path",
+                d.name
+            );
+        }
+    }
+
+    #[test]
+    fn cells_only_functions_pass_the_whitelist() {
+        // G6 T1: 64 on both paths plus 74 cells-only; T3a adds 37, T3d 37, T3c 33, T3b 85 and the G6 join 7
+        // finance (NPV, IRR, RATE, XNPV, XIRR, PRICE, YIELD) cells-only; the G6 join audit refuses LCM and
+        // the G6 QA round PRICE, YIELD, COUPDAYBS, COUPDAYS, COUPNCD and COUPPCD.
+        let sheet = egret_sheets_formula::registry::all()
+            .iter()
+            .filter(|d| is_supported(d.name))
+            .count();
+        assert_eq!(sheet, 330);
+        for name in ["MEDIAN", "median", "_xlfn.XOR", "BITLSHIFT", "PI"] {
+            assert!(is_supported(name), "{name}");
+        }
+        assert!(!is_supported("WEBSERVICE"));
+        assert!(!is_supported("STDEV.S"), "refused functions stay closed");
     }
 
     #[test]
@@ -738,7 +995,7 @@ mod tests {
         assert_eq!(parse_guarded(|| Verdict::Allowed), Ok(Verdict::Allowed));
         // Past the pre-check, the backstop still turns a parser panic into Unreadable.
         assert_eq!(
-            check_parsed("Sheet1!INDIRECT(\"A1\")", true, &one_sheet(&sheets)),
+            check_parsed("Sheet1!INDIRECT(\"A1\")", true, &one_sheet(&sheets)).0,
             Verdict::Unreadable
         );
     }

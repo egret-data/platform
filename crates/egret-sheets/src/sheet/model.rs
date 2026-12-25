@@ -13,6 +13,7 @@ use ironcalc_base::Model;
 
 use crate::dto::{Cell, CellRange, CellStyle, SheetCell, SheetFrozen, SheetSnapshot};
 use crate::sheet::content::{Grid, GridCell, StyleAttrs};
+use crate::sheet::cost;
 use crate::sheet::lift::{self, LiftEnv, LiftState};
 use crate::sheet::whitelist::{self, HIDDEN_SHEET};
 
@@ -48,6 +49,23 @@ pub struct SheetModel {
     quarantined: BTreeMap<(u32, u32, u32), String>,
     /// Full IronCalc evaluations run so far (tests pin the quarantine's cost with it).
     evaluations: usize,
+    /// The evaluation count at which the running quarantine's budget is spent.
+    quarantine_end: usize,
+    /// Weighted calls of every formula fed to IronCalc, with the input fed (G6 T2).
+    costs: HashMap<(u32, u32, u32), Costed>,
+    /// Formulas the cost guard set aside as `#NUM!` in the IronCalc model only: the input to
+    /// feed back once the workbook fits, and the note the cell had before.
+    too_costly: BTreeMap<(u32, u32, u32), (String, Option<String>)>,
+    /// Cells written since the last evaluation that did not panic: where the quarantine looks
+    /// first.
+    dirty: BTreeSet<(u32, u32, u32)>,
+}
+
+/// A fed formula's weighted calls ([`cost::Call`]) and the input IronCalc holds for it.
+#[derive(Debug, Clone)]
+struct Costed {
+    calls: Vec<cost::Call>,
+    fed: String,
 }
 
 impl std::fmt::Debug for SheetModel {
@@ -61,8 +79,30 @@ impl std::fmt::Debug for SheetModel {
 /// Note on a cell whose date arguments panic IronCalc.
 pub(super) const DATE_OUT_OF_RANGE: &str = "A date in this formula is out of range";
 
+/// Note on a cell whose formula panics IronCalc for another reason.
+pub(super) const CALCULATION_FAILED: &str = "This formula could not be calculated";
+
+/// Functions whose out-of-range dates panic IronCalc 0.9.1: their cells get
+/// [`DATE_OUT_OF_RANGE`], any other panicking cell [`CALCULATION_FAILED`].
+const DATE_BUILDERS: [&str; 4] = ["DATE(", "EDATE(", "EOMONTH(", "DATEVALUE("];
+
+/// Bisection rounds the quarantine runs before it sets aside a whole group (2^20 groups is
+/// more than the 200,000 cells a workbook holds).
+const MAX_QUARANTINE_ROUNDS: u32 = 20;
+
+/// Extra IronCalc evaluations one build or one edit may spend finding panicking cells. Past
+/// it, the formulas not yet proven fine stay set aside with [`NOT_CALCULATED`].
+const QUARANTINE_BUDGET: usize = 64;
+
+/// Note on a cell the quarantine set aside unproven because its budget ran out.
+pub(super) const NOT_CALCULATED: &str =
+    "This formula was not calculated: too many formulas in this workbook fail to calculate";
+
 /// What a set-aside formula evaluates to in the IronCalc model: `#NUM!`.
 const QUARANTINE_SUBSTITUTE: &str = "=SQRT(-1)";
+
+/// What a formula the cost guard refuses evaluates to in the IronCalc model.
+const TOO_COSTLY_SUBSTITUTE: &str = "=#NUM!";
 
 fn ic(e: String) -> String {
     format!("sheet model: {e}")
@@ -74,6 +114,15 @@ fn number_text(n: f64) -> String {
         return "0".into();
     }
     format!("{n}")
+}
+
+/// The number a cell input holds when it is a plain typed number (`1E9`, `-5`, `0.5`); `None`
+/// for formulas, text, dates and anything IronCalc might read differently.
+fn typed_number(input: &str) -> Option<f64> {
+    if input.starts_with('=') {
+        return None;
+    }
+    input.trim().parse::<f64>().ok()
 }
 
 /// Text as an input that keeps it text.
@@ -210,6 +259,10 @@ impl SheetModel {
             lift: LiftState::new(env),
             quarantined: BTreeMap::new(),
             evaluations: 0,
+            quarantine_end: 0,
+            costs: HashMap::new(),
+            too_costly: BTreeMap::new(),
+            dirty: BTreeSet::new(),
         };
         for t in 0..me.tabs.len() {
             let sheet = me.tabs[t].sheet;
@@ -230,6 +283,12 @@ impl SheetModel {
             me.values.insert(k, v);
         }
         Ok(me)
+    }
+
+    /// Full IronCalc evaluations run so far (tests pin the quarantine's cost with it).
+    #[doc(hidden)]
+    pub fn evaluations(&self) -> usize {
+        self.evaluations
     }
 
     pub fn tabs(&self) -> &[ModelTab] {
@@ -287,6 +346,9 @@ impl SheetModel {
         let (row, col) = (r as i32 + 1, c as i32 + 1);
         self.notes.remove(&(sheet, r, c));
         self.quarantined.remove(&(sheet, r, c));
+        self.costs.remove(&(sheet, r, c));
+        self.too_costly.remove(&(sheet, r, c));
+        self.dirty.insert((sheet, r, c));
         self.model
             .set_cell_style(sheet, row, col, &Style::default())
             .map_err(ic)?;
@@ -302,14 +364,22 @@ impl SheetModel {
             row: r,
             col: c,
         };
+        let mut calls = Vec::new();
         let refused = match &draft {
-            Some(d) => d
-                .checks
-                .iter()
-                .map(|t| whitelist::check_in(t, &ctx))
-                .find_map(|v| v.substitute()),
-            None => whitelist::check_in(input, &ctx).substitute(),
+            Some(d) => d.checks.iter().find_map(|t| {
+                let (verdict, mut found) = whitelist::check_costed(t, &ctx);
+                calls.append(&mut found);
+                verdict.substitute()
+            }),
+            None => {
+                let (verdict, found) = whitelist::check_costed(input, &ctx);
+                calls = found;
+                verdict.substitute()
+            }
         };
+        if refused.is_some() {
+            calls.clear();
+        }
         let fed = match (refused, draft) {
             (Some((sub, note)), _) => {
                 self.notes.insert((sheet, r, c), note);
@@ -323,6 +393,15 @@ impl SheetModel {
             }
             (None, None) => input.to_string(),
         };
+        if !calls.is_empty() {
+            self.costs.insert(
+                (sheet, r, c),
+                Costed {
+                    calls,
+                    fed: fed.clone(),
+                },
+            );
+        }
         let model = &mut self.model;
         match whitelist::parse_guarded(|| model.set_user_input(sheet, row, col, fed)) {
             Ok(set) => set.map_err(ic)?,
@@ -332,6 +411,7 @@ impl SheetModel {
                     .substitute()
                     .expect("Unreadable has a substitute");
                 self.notes.insert((sheet, r, c), note);
+                self.costs.remove(&(sheet, r, c));
                 self.model
                     .set_user_input(sheet, row, col, sub.to_string())
                     .map_err(ic)?;
@@ -348,63 +428,184 @@ impl SheetModel {
     }
 
     /// Evaluate every formula; a panic inside IronCalc fails the request, never the thread.
+    /// Formulas whose loops would pass the workbook budget are refused first (G6 T2).
     pub(super) fn evaluate(&mut self) -> Result<(), String> {
         // Cells set aside by an earlier evaluation get their real formula back first: their
         // inputs may be valid now.
         for (k, f) in std::mem::take(&mut self.quarantined) {
             self.notes.remove(&k);
             self.set_model_input(k, &f);
+            self.dirty.insert(k);
         }
+        self.guard_cost();
         if self.guarded_evaluate() {
+            self.dirty.clear();
             return Ok(());
         }
-        self.quarantine_panicking_cells()
+        let start = self.evaluations;
+        let out = self.quarantine_panicking_cells();
+        self.dirty.clear();
+        let (panics, first) = whitelist::take_caught_panics();
+        let unproven = self
+            .quarantined
+            .keys()
+            .filter(|k| self.notes.get(*k).map(String::as_str) == Some(NOT_CALCULATED))
+            .count();
+        tracing::warn!(
+            panics,
+            set_aside = self.quarantined.len(),
+            unproven,
+            extra_evaluations = self.evaluations - start,
+            first = first.as_deref().unwrap_or("?"),
+            failed = out.is_err(),
+            "sheet model: IronCalc panicked during evaluation; panicking cells set aside"
+        );
+        out
     }
 
-    /// IronCalc 0.9.1 panics (in debug builds) on some date arguments that are valid input, such
-    /// as `=DATE(2020,99999999,1)`. Arguments can come from other cells, so they cannot all be
-    /// pre-checked. After a panic, set aside every formula that calls a date function, evaluate
-    /// the rest, then bring them back by bisection (about k·log n evaluations for k bad ones of
-    /// n): one that panics on its own becomes `#NUM!` with a sentence, the others keep their
-    /// values. Only the IronCalc model holds the substitute; the grid keeps the user's input and
-    /// the next evaluation retries the real formula.
+    /// Sum every fed formula's worst case over the workbook ([`cost::check_workbook_with`])
+    /// and hold the refused ones as `#NUM!` in the IronCalc model, before anything runs.
+    /// Formulas refused earlier that now fit get their input back. A single-cell argument is
+    /// read from the grid when it holds a typed number.
+    fn guard_cost(&mut self) {
+        let refused: BTreeMap<(u32, u32, u32), String> = {
+            let tabs = &self.tabs;
+            let resolve = |s: u32, r: u32, c: u32| -> Option<f64> {
+                let tab = tabs.get(s as usize)?;
+                match tab.grid.cells.get(&(r, c)) {
+                    None => Some(0.0),
+                    Some(cell) if cell.input.is_empty() => Some(0.0),
+                    Some(cell) => typed_number(&cell.input),
+                }
+            };
+            let items = self.costs.iter().map(|(k, c)| (*k, c.calls.as_slice()));
+            match cost::check_workbook_with(items, resolve) {
+                Ok(()) => BTreeMap::new(),
+                Err(e) => e.refused.into_iter().collect(),
+            }
+        };
+        let back: Vec<(u32, u32, u32)> = self
+            .too_costly
+            .keys()
+            .filter(|k| !refused.contains_key(k))
+            .copied()
+            .collect();
+        for k in back {
+            let (fed, note) = self.too_costly.remove(&k).expect("listed");
+            self.set_model_input(k, &fed);
+            match note {
+                Some(n) => self.notes.insert(k, n),
+                None => self.notes.remove(&k),
+            };
+        }
+        for (k, name) in refused {
+            if self.too_costly.contains_key(&k) {
+                continue;
+            }
+            let Some(fed) = self.costs.get(&k).map(|c| c.fed.clone()) else {
+                continue;
+            };
+            let prior = self.notes.insert(k, cost::too_costly_sentence(&name));
+            self.set_model_input(k, TOO_COSTLY_SUBSTITUTE);
+            self.too_costly.insert(k, (fed, prior));
+        }
+    }
+
+    /// IronCalc 0.9.1 panics (in debug builds) on some valid input, such as
+    /// `=DATE(2020,99999999,1)`. Arguments can come from other cells, so they cannot all be
+    /// pre-checked. After a panic, set aside the formulas written since the last evaluation that
+    /// did not panic (all formulas when that is not enough), evaluate the rest, then bring them
+    /// back by bisection (about k·log n evaluations for k bad ones of n, at most
+    /// [`MAX_QUARANTINE_ROUNDS`] rounds deep, past which the whole group stays aside): one that
+    /// panics on its own becomes `#NUM!` with a sentence, the others keep their values. The
+    /// whole search spends at most [`QUARANTINE_BUDGET`] evaluations; formulas not yet tried
+    /// when it runs out stay `#NUM!` with [`NOT_CALCULATED`], never a number. Only the
+    /// IronCalc model holds the substitute; the grid keeps the user's input and the next
+    /// evaluation retries the real formula.
     fn quarantine_panicking_cells(&mut self) -> Result<(), String> {
-        const SUSPECT: [&str; 4] = ["DATE(", "EDATE(", "EOMONTH(", "DATEVALUE("];
-        let mut suspects = Vec::new();
-        for (sheet, r, c) in self.all_cell_keys() {
-            let formula = self
-                .model
-                .get_cell_formula(sheet, r as i32 + 1, c as i32 + 1)
-                .ok()
-                .flatten();
-            if let Some(f) = formula {
-                let up = f.to_ascii_uppercase();
-                if SUSPECT.iter().any(|s| up.contains(s)) {
-                    suspects.push(((sheet, r, c), f));
+        let formulas = |me: &Self, keys: &mut dyn Iterator<Item = (u32, u32, u32)>| {
+            let mut out = Vec::new();
+            for (sheet, r, c) in keys {
+                let formula = me
+                    .model
+                    .get_cell_formula(sheet, r as i32 + 1, c as i32 + 1)
+                    .ok()
+                    .flatten();
+                if let Some(f) = formula {
+                    if me.too_costly.contains_key(&(sheet, r, c)) {
+                        continue;
+                    }
+                    out.push(((sheet, r, c), f));
                 }
             }
+            out
+        };
+        // The panicking evaluation that led here counts as the first of the budget.
+        self.quarantine_end = self.evaluations - 1 + QUARANTINE_BUDGET;
+        let changed = formulas(self, &mut self.dirty.clone().into_iter());
+        let mut suspects = changed;
+        let mut widened = false;
+        loop {
+            if suspects.is_empty() && widened {
+                return Err(ic("evaluation failed".into()));
+            }
+            for (k, _) in &suspects {
+                self.set_model_input(*k, QUARANTINE_SUBSTITUTE);
+            }
+            if !suspects.is_empty() && self.guarded_evaluate() {
+                break;
+            }
+            if widened {
+                return Err(ic("evaluation failed".into()));
+            }
+            // The changed formulas were not enough: an unchanged one panics on a changed value.
+            for (k, f) in &suspects {
+                self.set_model_input(*k, f);
+            }
+            suspects = formulas(self, &mut self.all_cell_keys().into_iter());
+            widened = true;
         }
-        if suspects.is_empty() {
-            return Err(ic("evaluation failed".into()));
-        }
-        for (k, _) in &suspects {
-            self.set_model_input(*k, QUARANTINE_SUBSTITUTE);
-        }
-        if !self.guarded_evaluate() {
-            return Err(ic("evaluation failed".into()));
-        }
-        let clean = self.restore(&suspects, false);
+        let clean = self.restore(&suspects, false, 0);
         if !clean && !self.guarded_evaluate() {
             return Err(ic("evaluation failed".into()));
         }
         Ok(())
     }
 
+    /// Set a formula aside: `#NUM!` in the model, the real one kept for the next evaluation.
+    /// `proven` says it panicked on its own; otherwise the budget ran out before it was tried.
+    fn set_aside(&mut self, k: (u32, u32, u32), f: &str, proven: bool) {
+        self.set_model_input(k, QUARANTINE_SUBSTITUTE);
+        self.quarantined.insert(k, f.to_string());
+        let up = f.to_ascii_uppercase();
+        let note = if !proven {
+            NOT_CALCULATED
+        } else if DATE_BUILDERS.iter().any(|s| up.contains(s)) {
+            DATE_OUT_OF_RANGE
+        } else {
+            CALCULATION_FAILED
+        };
+        self.notes.insert(k, note.to_string());
+    }
+
     /// Bring back a group of set-aside formulas, splitting it while it panics. `known_bad` says
     /// the group is already known to panic (its sibling restored cleanly), which saves an
-    /// evaluation. Returns whether the last evaluation ran on the model as it now stands.
-    fn restore(&mut self, group: &[((u32, u32, u32), String)], known_bad: bool) -> bool {
+    /// evaluation; `round` is the bisection depth. Returns whether the last evaluation ran on
+    /// the model as it now stands.
+    fn restore(
+        &mut self,
+        group: &[((u32, u32, u32), String)],
+        known_bad: bool,
+        round: u32,
+    ) -> bool {
         if group.is_empty() {
+            return false;
+        }
+        // One evaluation stays in reserve for the final one in `quarantine_panicking_cells`.
+        if !known_bad && self.evaluations + 1 >= self.quarantine_end {
+            for (k, f) in group {
+                self.set_aside(*k, f, false);
+            }
             return false;
         }
         if !known_bad {
@@ -418,17 +619,18 @@ impl SheetModel {
                 self.set_model_input(*k, QUARANTINE_SUBSTITUTE);
             }
         }
-        if let [(k, f)] = group {
-            self.quarantined.insert(*k, f.clone());
-            self.notes.insert(*k, DATE_OUT_OF_RANGE.to_string());
+        if group.len() == 1 || round >= MAX_QUARANTINE_ROUNDS {
+            for (k, f) in group {
+                self.set_aside(*k, f, true);
+            }
             return false;
         }
         let (left, right) = group.split_at(group.len() / 2);
         let before = self.quarantined.len();
-        self.restore(left, false);
+        self.restore(left, false, round + 1);
         let left_all_good = self.quarantined.len() == before;
         // The whole group panicked; if the left half came back whole, the right half panics.
-        self.restore(right, left_all_good)
+        self.restore(right, left_all_good, round + 1)
     }
 
     /// Set one cell's input in the IronCalc model only (never the grid).
@@ -441,8 +643,15 @@ impl SheetModel {
     /// One full IronCalc evaluation; `false` when it panicked.
     fn guarded_evaluate(&mut self) -> bool {
         self.evaluations += 1;
+        #[cfg(test)]
+        let keys = test_panic::armed().then(|| self.all_cell_keys());
         let model = &mut self.model;
-        whitelist::parse_guarded(|| model.evaluate()).is_ok()
+        whitelist::parse_guarded(|| {
+            model.evaluate();
+            #[cfg(test)]
+            test_panic::check(model, keys.as_deref());
+        })
+        .is_ok()
     }
 
     fn compute(&self, sheet: u32, r: u32, c: u32) -> Computed {
@@ -642,9 +851,130 @@ impl SheetModel {
     }
 }
 
+/// A test-only panic that depends on the model like a real IronCalc one: armed with a number,
+/// an evaluation panics whenever any grid cell computes to exactly that number. A cell set
+/// aside as `#NUM!` stops it, so the quarantine can find it.
+#[cfg(test)]
+mod test_panic {
+    use super::*;
+
+    thread_local! {
+        static VALUE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn arm(v: Option<f64>) {
+        VALUE.with(|c| c.set(v));
+    }
+
+    pub(super) fn armed() -> bool {
+        VALUE.with(|c| c.get()).is_some()
+    }
+
+    pub(super) fn check(model: &Model, keys: Option<&[(u32, u32, u32)]>) {
+        let (Some(x), Some(keys)) = (VALUE.with(|c| c.get()), keys) else {
+            return;
+        };
+        for (s, r, c) in keys {
+            let v = model.get_cell_value_by_index(*s, *r as i32 + 1, *c as i32 + 1);
+            if matches!(v, Ok(CellValue::Number(n)) if n == x) {
+                panic!("test-only panic");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The number the test-only panic is armed with.
+    const PANICS: f64 = 271828.5;
+
+    #[test]
+    fn a_test_only_panic_reaches_the_quarantine() {
+        test_panic::arm(Some(PANICS));
+        let m = SheetModel::build(vec![(
+            "t1".into(),
+            "Sheet1".into(),
+            grid(&[(0, 0, "=271828.5"), (0, 1, "=2+3"), (0, 2, "=B1*2")]),
+        )])
+        .expect("the open does not fail");
+        test_panic::arm(None);
+        assert_eq!(
+            value(&m, "t1", 0, 0),
+            Cell::E {
+                v: "#NUM!".into(),
+                m: Some(CALCULATION_FAILED.into())
+            }
+        );
+        assert_eq!(value(&m, "t1", 0, 1), Cell::N { v: "5".into() });
+        assert_eq!(value(&m, "t1", 0, 2), Cell::N { v: "10".into() });
+    }
+
+    /// 1,500 panicking cells among 3,000 good formulas: one build and one edit each run at most
+    /// [`QUARANTINE_BUDGET`] extra evaluations (QA measured 6,385 evaluations and 28 s for the
+    /// build before). A cell not proven fine when the budget runs out is an error, never a
+    /// number.
+    #[test]
+    fn many_panicking_cells_cost_a_fixed_budget_and_never_show_a_number() {
+        let mut cells: Vec<(u32, u32, String)> = Vec::new();
+        for r in 0..3000u32 {
+            cells.push((r, 0, format!("{}", r * 3)));
+            cells.push((r, 1, format!("=A{}*2+1", r + 1)));
+        }
+        for r in 0..1500u32 {
+            cells.push((r * 2, 2, "=271828.5".into()));
+            cells.push((r * 2, 3, format!("=C{}+1", r * 2 + 1)));
+        }
+        let refs: Vec<(u32, u32, &str)> =
+            cells.iter().map(|(r, c, i)| (*r, *c, i.as_str())).collect();
+        test_panic::arm(Some(PANICS));
+        let mut m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), grid(&refs))])
+            .expect("the open does not fail");
+        let built = m.evaluations;
+        assert!(
+            built <= QUARANTINE_BUDGET + 1,
+            "{built} evaluations for the build"
+        );
+        let check = |m: &SheetModel, a1: u32| {
+            let mut unproven = 0;
+            for r in 0..3000u32 {
+                let a = if r == 0 { a1 } else { r * 3 };
+                assert_eq!(
+                    value(m, "t1", r, 0),
+                    Cell::N { v: a.to_string() },
+                    "A{}",
+                    r + 1
+                );
+                match value(m, "t1", r, 1) {
+                    Cell::N { v } => assert_eq!(v, (a * 2 + 1).to_string(), "B{}", r + 1),
+                    Cell::E { m: Some(_), .. } => unproven += 1,
+                    other => panic!("B{}: {other:?}", r + 1),
+                }
+                if r % 2 == 0 {
+                    for c in [2, 3] {
+                        assert!(matches!(value(m, "t1", r, c), Cell::E { .. }), "{r},{c}");
+                    }
+                }
+            }
+            unproven
+        };
+        let unproven = check(&m, 0);
+        eprintln!("build: {built} evaluations, {unproven} good formulas left unproven");
+        // One edit: the same budget.
+        let g = m.grids_mut().remove("t1").unwrap();
+        g.cells.get_mut(&(0, 0)).unwrap().input = "7".into();
+        let touched = BTreeMap::from([("t1".to_string(), BTreeSet::from([(0, 0)]))]);
+        m.sync(&touched).expect("sync does not fail");
+        let edit = m.evaluations - built;
+        test_panic::arm(None);
+        assert!(
+            edit <= QUARANTINE_BUDGET + 1,
+            "{edit} evaluations for the edit"
+        );
+        let unproven = check(&m, 7);
+        eprintln!("edit: {edit} evaluations, {unproven} good formulas left unproven");
+    }
 
     fn grid(cells: &[(u32, u32, &str)]) -> Grid {
         let mut g = Grid::default();

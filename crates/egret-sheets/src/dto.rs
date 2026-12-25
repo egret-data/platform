@@ -771,6 +771,10 @@ pub enum FunctionCategory {
     Lookup,
     Aggregate,
     Info,
+    Statistical,
+    Financial,
+    Engineering,
+    Database,
 }
 
 /// Where a function may be used: compiled to SQL on a data tab or evaluated on a sheet tab.

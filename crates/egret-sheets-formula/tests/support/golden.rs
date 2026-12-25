@@ -274,6 +274,35 @@ pub fn row_cases() -> Golden<RowCase> {
     parse_rows("cases.tsv", ROW_COLUMNS).unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// Per-batch sheet-path row-case files (`g6_<name>.src.tsv` and its generated `g6_<name>.tsv`,
+/// G6 T3), by name, without the extension.
+pub fn batch_names() -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(golden_dir())
+        .expect("read the golden dir")
+        .filter_map(|e| {
+            let name = e.ok()?.file_name().into_string().ok()?;
+            name.strip_prefix("g6_")?.strip_suffix(".src.tsv")?;
+            Some(name.trim_end_matches(".src.tsv").to_string())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The generated row cases of one batch (`<name>.tsv`).
+pub fn batch_cases(name: &str) -> Golden<RowCase> {
+    parse_rows(&format!("{name}.tsv"), ROW_COLUMNS).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Every LibreOffice row case: `cases.tsv`, then each batch file in name order.
+pub fn all_row_cases() -> Vec<RowCase> {
+    let mut all = row_cases().cases;
+    for b in batch_names() {
+        all.extend(batch_cases(&b).cases);
+    }
+    all
+}
+
 pub fn hand_cases() -> Golden<RowCase> {
     parse_rows("hand.tsv", HAND_COLUMNS).unwrap_or_else(|e| panic!("{e}"))
 }

@@ -500,7 +500,10 @@ async fn functions_lists_the_registry() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let items = v["items"].as_array().unwrap();
     assert_eq!(items.len(), egret_sheets_formula::registry::all().len());
-    assert_eq!(items.len(), 64);
+    // G6 T1: 64 on both paths plus 74 cells-only; T3a adds 37, T3d 37, T3c 33 and T3b 85 cells-only.
+    assert_eq!(items.len(), 330);
+    let median = items.iter().find(|i| i["name"] == "MEDIAN").unwrap();
+    assert_eq!(median["paths"], serde_json::json!(["sheet"]));
     let sumifs = items.iter().find(|i| i["name"] == "SUMIFS").unwrap();
     assert_eq!(sumifs["category"], "aggregate");
     assert!(sumifs["syntax"].as_str().unwrap().starts_with("SUMIFS("));

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use egret_sheets_formula::errors::{decode, ErrorCode, Reason};
+use egret_sheets_formula::registry::{self, Path};
 use ironcalc_base::cell::CellValue;
 use ironcalc_base::types::CellType;
 
@@ -43,6 +44,19 @@ pub const LIFT_OUT_OF_TIME_SENTENCE: &str =
 /// Value of a result cell whose answer is not known yet; never shown to the viewer.
 const PENDING: &str = "#CALC!";
 const CIRCULAR_SENTENCE: &str = "This formula refers to itself";
+
+/// A function published for cells only (G6): it never reaches SQL, so a data-tab column cannot be its
+/// argument.
+fn is_cells_only(name: &str) -> bool {
+    registry::is_published(name, Path::Sheet) && !registry::is_published(name, Path::Data)
+}
+
+/// What a cell shows when a cells-only function reads a data-tab column directly.
+pub fn cells_only_sentence(name: &str) -> String {
+    format!(
+        "{name} cannot read a table column. Extract the table to cells first, or use SUM, AVERAGE, MIN, MAX or COUNT"
+    )
+}
 
 /// Functions whose data-tab column arguments are lifted.
 const LIFTED: &[&str] = &[
@@ -605,6 +619,19 @@ impl Drafter<'_> {
                     j += 1;
                 }
                 let name: String = ch[i..j].iter().collect();
+                if ch.get(j) == Some(&'(') && is_cells_only(&name) {
+                    if let Some(close) = matching_paren(&ch, j) {
+                        if self.reads_a_tab_directly(&ch, j, close) {
+                            let upper =
+                                registry::lookup(&name).map_or(name.clone(), |d| d.name.into());
+                            let e = self.error(ErrorCode::Value, cells_only_sentence(&upper));
+                            vis.push_str(&e);
+                            chk.push('0');
+                            i = close + 1;
+                            continue;
+                        }
+                    }
+                }
                 if ch.get(j) == Some(&'(') && LIFTED.contains(&name.to_uppercase().as_str()) {
                     if let Some(close) = matching_paren(&ch, j) {
                         let whole: String = ch[i..=close].iter().collect();
@@ -641,6 +668,36 @@ impl Drafter<'_> {
             i += 1;
         }
         (vis, chk)
+    }
+
+    /// Whether a data-tab table reference is a direct argument of the call `ch[open..=close]` (not
+    /// nested in another call, which may lift it).
+    fn reads_a_tab_directly(&self, ch: &[char], open: usize, close: usize) -> bool {
+        let mut depth = 0usize;
+        let mut k = open + 1;
+        while k < close {
+            let c = ch[k];
+            if c == '"' {
+                k = string_end(ch, k);
+                continue;
+            }
+            if depth == 0 && (c == '\'' || is_ident_start(c)) {
+                if let Some(r) = table_ref_at(ch, k) {
+                    if self.env.find(&r.name).is_some() {
+                        return true;
+                    }
+                    k = r.end;
+                    continue;
+                }
+            }
+            match c {
+                '(' | '{' => depth += 1,
+                ')' | '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            k += 1;
+        }
+        false
     }
 
     /// One lifted call: its marker, or an error literal.

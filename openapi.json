@@ -107453,7 +107453,11 @@
           "date",
           "lookup",
           "aggregate",
-          "info"
+          "info",
+          "statistical",
+          "financial",
+          "engineering",
+          "database"
         ]
       },
       "FunctionDoc": {

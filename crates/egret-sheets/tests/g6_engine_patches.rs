@@ -1,0 +1,449 @@
+//! G6 engine patches (third_party/ironcalc_base, EGRET_PATCHES.md), checked through the sheet
+//! model the way a workbook runs, not only in the formula crate.
+//!
+//! - num-text: a number turned into text (&, CONCAT, LEN, LEFT, TEXTJOIN ...) has at most 15
+//!   significant digits, Excel's text form (Apache POI's NumberToTextConverter table; Microsoft KB
+//!   269370 for the 15 digits). IronCalc 0.9.1 wrote Rust's shortest form: 0.30000000000000004.
+
+use egret_sheets::sheet::content::{Grid, GridCell, StyleAttrs};
+use egret_sheets::sheet::model::SheetModel;
+use egret_sheets::{Cell, CellRange};
+
+/// One sheet: `inputs` in column B (row 0 down), `formulas` in column A from row 10.
+fn model(inputs: &[&str], formulas: &[&str]) -> SheetModel {
+    let mut g = Grid::default();
+    for (i, v) in inputs.iter().enumerate() {
+        g.cells.insert(
+            (i as u32, 1),
+            GridCell {
+                input: (*v).to_string(),
+                style: StyleAttrs::default(),
+            },
+        );
+    }
+    for (i, f) in formulas.iter().enumerate() {
+        g.cells.insert(
+            (10 + i as u32, 0),
+            GridCell {
+                input: (*f).to_string(),
+                style: StyleAttrs::default(),
+            },
+        );
+    }
+    SheetModel::build(vec![("t1".into(), "Sheet1".into(), g)]).expect("the open does not fail")
+}
+
+fn value(m: &SheetModel, r: u32) -> Cell {
+    m.read(
+        "t1",
+        CellRange {
+            r0: r,
+            c0: 0,
+            r1: r,
+            c1: 0,
+        },
+    )
+    .unwrap()
+    .pop()
+    .map(|x| x.v)
+    .unwrap_or(Cell::Null)
+}
+
+fn s(v: &str) -> Cell {
+    Cell::S { v: v.into() }
+}
+
+fn n(v: &str) -> Cell {
+    Cell::N { v: v.into() }
+}
+
+/// Runs each `(formula, expected)` in one workbook and compares every result.
+fn expect(inputs: &[&str], cases: &[(&str, Cell)]) {
+    let formulas: Vec<&str> = cases.iter().map(|(f, _)| *f).collect();
+    let m = model(inputs, &formulas);
+    for (i, (f, want)) in cases.iter().enumerate() {
+        assert_eq!(&value(&m, 10 + i as u32), want, "{f}");
+    }
+}
+
+#[test]
+fn numbers_become_text_with_fifteen_significant_digits() {
+    // B1 = 0.1+0.2, B2 = 1/3, B3 = 10.5, B4 = 2^53, B5 = 1E20, B6 = 2/3*1E-7
+    let inputs = ["=0.1+0.2", "=1/3", "10.5", "=2^53", "=1E20", "=2/3*1E-7"];
+    expect(
+        &inputs,
+        &[
+            ("=\"\"&B1", s("0.3")),
+            ("=CONCAT(B1)", s("0.3")),
+            ("=CONCATENATE(B1,\"|\",B2)", s("0.3|0.333333333333333")),
+            ("=LEN(B1)", n("3")),
+            ("=LEN(B2)", n("17")),
+            ("=LEFT(B2,5)", s("0.333")),
+            ("=RIGHT(B1,1)", s("3")),
+            ("=MID(B2,3,3)", s("333")),
+            ("=SUBSTITUTE(B1,\".\",\",\")", s("0,3")),
+            ("=TEXTJOIN(\"-\",TRUE,B1,B2)", s("0.3-0.333333333333333")),
+            ("=TEXTJOIN(\"-\",TRUE,B1:B2)", s("0.3-0.333333333333333")),
+            ("=\"Total \"&B3*1.1", s("Total 11.55")),
+            ("=\"Avg \"&B2*5", s("Avg 1.66666666666667")),
+            ("=\"\"&B4", s("9007199254740990")),
+            ("=\"\"&(0-B4)", s("-9007199254740990")),
+            ("=\"\"&B5", s("1E+20")),
+            ("=LEN(B5)", n("5")),
+            ("=\"\"&B6", s("6.66666666666667E-08")),
+            ("=\"\"&1E15", s("1000000000000000")),
+            ("=\"\"&1E-10", s("0.0000000001")),
+            ("=\"\"&(0*-1)", s("0")),
+            ("=\"\"&123456789012345", s("123456789012345")),
+            ("=UNICODE(0.1+0.2)", n("48")),
+        ],
+    );
+}
+
+#[test]
+fn text_that_is_not_a_number_and_exact_numbers_keep_their_form() {
+    expect(
+        &["abc", "42", "-7.25"],
+        &[
+            ("=\"x\"&B1", s("xabc")),
+            ("=\"\"&B2", s("42")),
+            ("=\"\"&B3", s("-7.25")),
+            ("=LEN(B3)", n("5")),
+            ("=CONCAT(TRUE,1)", s("TRUE1")),
+        ],
+    );
+}
+
+#[test]
+fn text_rounds_halves_away_from_zero() {
+    // B1 = -2.5, B2 = 1.005 (binary 1.00499...), B3 = -1234.5
+    expect(
+        &["-2.5", "1.005", "-1234.5"],
+        &[
+            ("=TEXT(2.5,\"0\")", s("3")),
+            ("=TEXT(B1,\"0\")", s("-3")),
+            ("=TEXT(-0.5,\"0\")", s("-1")),
+            ("=TEXT(-1,\"0\")", s("-1")),
+            ("=TEXT(-1.5,\"0\")", s("-2")),
+            ("=TEXT(-0.4,\"0\")", s("0")),
+            ("=TEXT(-2.25,\"0.0\")", s("-2.3")),
+            ("=TEXT(2.25,\"0.0\")", s("2.3")),
+            ("=TEXT(-0.125,\"0.00\")", s("-0.13")),
+            ("=TEXT(B2,\"0.00\")", s("1.01")),
+            ("=TEXT(-B2,\"0.00\")", s("-1.01")),
+            ("=TEXT(B3,\"#,##0\")", s("-1,235")),
+            ("=TEXT(-1234567.5,\"#,##0\")", s("-1,234,568")),
+            ("=TEXT(-1234.25,\"#,##0.0\")", s("-1,234.3")),
+            ("=\"Due \"&TEXT(B1,\"0\")", s("Due -3")),
+            // Unaffected: exact values, scientific and two-section formats.
+            ("=TEXT(1234.567,\"#,##0.00\")", s("1,234.57")),
+            ("=TEXT(12345,\"0.00E+00\")", s("1.23E+04")),
+            ("=TEXT(-2.5,\"0;(0)\")", s("(3)")),
+        ],
+    );
+}
+
+/// What a cell shows for each input with its own number format (`f` is absent when it equals the value).
+fn shown(cells: &[(&str, &str)]) -> Vec<String> {
+    let mut g = Grid::default();
+    for (r, (input, fmt)) in cells.iter().enumerate() {
+        g.cells.insert(
+            (r as u32, 0),
+            GridCell {
+                input: (*input).to_string(),
+                style: StyleAttrs {
+                    num_fmt: Some((*fmt).to_string()),
+                    ..StyleAttrs::default()
+                },
+            },
+        );
+    }
+    let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), g)]).expect("open");
+    let all = CellRange {
+        r0: 0,
+        c0: 0,
+        r1: cells.len() as u32 - 1,
+        c1: 0,
+    };
+    m.read("t1", all)
+        .unwrap()
+        .into_iter()
+        .map(|c| match (c.f, c.v) {
+            (Some(f), _) => f,
+            (None, Cell::N { v }) => v,
+            (None, v) => panic!("not a number: {v:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_fraction_that_rounds_up_to_one_carries_into_the_whole_number() {
+    // Formats that keep 15 digits or more, so the 15-digit rounding leaves the value alone.
+    let cases = [
+        ("969896594.9999999", "0.000000", "969896595.000000"),
+        ("-969896594.9999999", "0.000000", "-969896595.000000"),
+        ("1999999.9999999998", "#,##0.00000000", "2,000,000.00000000"),
+        ("1.9999999999999998", "0.00000000000000", "2.00000000000000"),
+        (
+            "0.9999999999999999",
+            "0.000000000000000",
+            "1.000000000000000",
+        ),
+        // One digit short of a carry: nothing moves.
+        ("969896594.9999994", "0.000000", "969896594.999999"),
+        ("961.257", "0.000000000000", "961.257000000000"),
+    ];
+    let inputs: Vec<_> = cases.iter().map(|(v, f, _)| (*v, *f)).collect();
+    let want: Vec<_> = cases.iter().map(|(_, _, w)| (*w).to_string()).collect();
+    assert_eq!(shown(&inputs), want);
+    expect(
+        &["969896594.9999999"],
+        &[("=TEXT(B1,\"0.000000\")", s("969896595.000000"))],
+    );
+}
+
+#[test]
+fn a_number_in_text_format_is_shown_as_typed() {
+    assert_eq!(
+        shown(&[
+            ("1234.56", "@"),
+            ("-0.5", "@"),
+            ("42", "@"),
+            ("0", "@"),
+            ("=1/3", "@"),
+        ]),
+        ["1234.56", "-0.5", "42", "0", "0.333333333333333"]
+    );
+    expect(
+        &["1234.56"],
+        &[
+            ("=TEXT(B1,\"@\")", s("1234.56")),
+            ("=TEXT(1/3,\"@\")", s("0.333333333333333")),
+            ("=TEXT(\"abc\",\"@\")", s("abc")),
+        ],
+    );
+}
+
+#[test]
+fn a_cell_number_format_rounds_halves_the_same_way() {
+    let mut g = Grid::default();
+    for (r, (input, fmt)) in [
+        ("-2.5", "0"),
+        ("2.5", "0"),
+        ("-0.125", "0.00"),
+        ("-1234.5", "#,##0"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        g.cells.insert(
+            (r as u32, 0),
+            GridCell {
+                input: (*input).to_string(),
+                style: StyleAttrs {
+                    num_fmt: Some((*fmt).to_string()),
+                    ..StyleAttrs::default()
+                },
+            },
+        );
+    }
+    let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), g)]).expect("open");
+    let shown: Vec<Option<String>> = m
+        .read(
+            "t1",
+            CellRange {
+                r0: 0,
+                c0: 0,
+                r1: 3,
+                c1: 0,
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .map(|c| c.f)
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            Some("-3".to_string()),
+            Some("3".to_string()),
+            Some("-0.13".to_string()),
+            Some("-1,235".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn textjoin_ignore_empty_skips_empty_text_and_blank_cells() {
+    // B1 = "a", B2 = ="" (empty text), B3 blank (row 2 has no cell), B4 = "b"
+    let mut inputs = vec!["a", "=\"\""];
+    inputs.push("=B99"); // B3 = a reference to a blank cell: the number 0, kept
+    inputs.push("b");
+    expect(
+        &inputs,
+        &[
+            ("=TEXTJOIN(\"-\",TRUE,\"\",\"\")", s("")),
+            ("=TEXTJOIN(\"-\",TRUE,\"\",\"a\",\"\")", s("a")),
+            ("=TEXTJOIN(\"-\",TRUE,B1,B2,B4)", s("a-b")),
+            ("=TEXTJOIN(\"-\",TRUE,B1:B2,B4)", s("a-b")),
+            ("=TEXTJOIN(\"-\",TRUE,B2,C1)", s("")),
+            ("=TEXTJOIN(\"-\",TRUE,B1,C1,\"\",B4)", s("a-b")),
+            ("=TEXTJOIN(\"-\",TRUE,B1:B4)", s("a-0-b")),
+            // FALSE keeps every empty value.
+            ("=TEXTJOIN(\"-\",FALSE,\"\",\"\")", s("-")),
+            ("=TEXTJOIN(\"-\",FALSE,B1,B2,B4)", s("a--b")),
+            ("=TEXTJOIN(\"-\",FALSE,B1,C1,B4)", s("a--b")),
+        ],
+    );
+}
+
+#[test]
+fn factdouble_of_any_negative_number_is_num() {
+    let num_error = Cell::E {
+        v: "#NUM!".into(),
+        m: None,
+    };
+    expect(
+        &["-1"],
+        &[
+            ("=FACTDOUBLE(-1)", num_error.clone()),
+            ("=FACTDOUBLE(-0.5)", num_error.clone()),
+            ("=FACTDOUBLE(-3)", num_error.clone()),
+            ("=FACTDOUBLE(B1)", num_error),
+            // Zero and positive numbers are unchanged.
+            ("=FACTDOUBLE(0)", n("1")),
+            ("=FACTDOUBLE(0.9)", n("1")),
+            ("=FACTDOUBLE(6)", n("48")),
+            ("=FACTDOUBLE(7)", n("105")),
+        ],
+    );
+}
+
+/// IronCalc has no fraction formats: `# ?/?` showed 0.5 as `  /1` where Excel shows ` 1/2`
+/// (fraction-format patch). A cell's own fraction format falls back to the plain number; dates
+/// with slashes keep their format.
+#[test]
+fn a_cell_fraction_format_shows_the_plain_number() {
+    let mut g = Grid::default();
+    for (r, (input, fmt)) in [
+        ("0.5", "# ?/?"),
+        ("1.25", "# ??/??"),
+        ("0.75", "?/4"),
+        ("-2.5", "0 0/8;-0 0/8"),
+        ("45000", "dd/mm/yyyy"),
+        ("0.5", "0.00"),
+        ("2", "0 (/)"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        g.cells.insert(
+            (r as u32, 0),
+            GridCell {
+                input: (*input).to_string(),
+                style: StyleAttrs {
+                    num_fmt: Some((*fmt).to_string()),
+                    ..StyleAttrs::default()
+                },
+            },
+        );
+    }
+    let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), g)]).expect("open");
+    let shown: Vec<(Cell, Option<String>)> = m
+        .read(
+            "t1",
+            CellRange {
+                r0: 0,
+                c0: 0,
+                r1: 6,
+                c1: 0,
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.v, c.f))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            (n("0.5"), None),
+            (n("1.25"), None),
+            (n("0.75"), None),
+            (n("-2.5"), None),
+            (n("45000"), Some("15/03/2023".to_string())),
+            (n("0.5"), Some("0.50".to_string())),
+            (n("2"), Some("2 (/)".to_string())),
+        ]
+    );
+}
+
+/// TEXT with a fraction format read from a cell is #VALUE! (a typed one is refused before
+/// evaluation, g6_engine_guards.rs); other formats from cells still work.
+#[test]
+fn text_with_a_fraction_format_from_a_cell_is_value() {
+    let inputs = ["0.5", "# ?/?", "dd/mm/yyyy", "0.0 \"kg\"", "?/4"];
+    let formulas = [
+        "=TEXT(B1,B2)",
+        "=TEXT(B1,B5)",
+        "=TEXT(45000,B3)",
+        "=TEXT(B1,B4)",
+    ];
+    let m = model(&inputs, &formulas);
+    for r in [10, 11] {
+        assert!(
+            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#VALUE!"),
+            "row {r}: {:?}",
+            value(&m, r)
+        );
+    }
+    assert_eq!(value(&m, 12), s("15/03/2023"));
+    assert_eq!(value(&m, 13), s("0.5 kg"));
+}
+
+/// gamma-inv-relative: a huge shape is #NUM! at once. The search costs about sqrt(shape) steps per
+/// incomplete-gamma call, so GAMMA.INV(0.5,1E308,0.5) never finished (fuzz seeds 1 and 2).
+#[test]
+fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
+    let started = std::time::Instant::now();
+    let m = model(
+        &[],
+        &[
+            "=GAMMA.INV(0.5,1E308,0.5)",
+            "=GAMMAINV(0.5,1E9,1)",
+            "=CHISQ.INV(0.5,1E12)",
+            "=CHISQ.INV.RT(0.5,1E12)",
+            "=CHIINV(0.5,1E12)",
+            "=ISNUMBER(GAMMA.INV(0.5,1E8,1))",
+            // The ends need no search: Excel's CHISQ.INV(0,df) is 0 for any allowed df.
+            "=CHISQ.INV(0,1E10)",
+            "=CHISQ.INV.RT(1,1E10)",
+            "=GAMMA.INV(0,1E9,1)",
+            "=GAMMA.INV(1,1E9,1)",
+            // Just past the cap.
+            "=GAMMA.INV(0.5,100000001,1)",
+        ],
+    );
+    for r in 10..15 {
+        assert!(
+            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#NUM!"),
+            "row {r}: {:?}",
+            value(&m, r)
+        );
+    }
+    assert_eq!(value(&m, 15), Cell::B { v: true });
+    for r in 16..19 {
+        assert_eq!(value(&m, r), Cell::N { v: "0".into() }, "row {r}");
+    }
+    for r in 19..21 {
+        assert!(
+            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#NUM!"),
+            "row {r}: {:?}",
+            value(&m, r)
+        );
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+}

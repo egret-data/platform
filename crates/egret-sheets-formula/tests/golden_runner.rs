@@ -51,6 +51,12 @@ fn headers_pin_the_dockerfile_libreoffice() {
         assert_eq!(h.format, golden::FORMAT_LINE, "{file}: format line");
     }
     assert_eq!(row.oracle, want, "cases.tsv oracle line");
+    for b in golden::batch_names() {
+        let h = golden::batch_cases(&b).header;
+        assert_eq!(h.format, golden::FORMAT_LINE, "{b}.tsv: format line");
+        assert_eq!(h.oracle, want, "{b}.tsv oracle line");
+        assert_eq!(h.columns, row.columns, "{b}.tsv columns");
+    }
     assert_eq!(tab.oracle, want, "tab_cases.tsv oracle line");
     assert!(
         hand.oracle.starts_with("hand #hand"),
@@ -71,17 +77,16 @@ fn src_rows(name: &str, cols: usize) -> Vec<Vec<String>> {
         .collect()
 }
 
-#[test]
-fn goldens_match_their_sources() {
-    let src = src_rows("cases.src.tsv", 5);
-    let gold = golden::row_cases().cases;
+/// A generated row-case file holds exactly its source's cases, in order.
+fn rows_match_source(src_name: &str, gold_name: &str, gold: &[golden::RowCase]) {
+    let src = src_rows(src_name, 5);
     let src_ids: Vec<&str> = src.iter().map(|r| r[0].as_str()).collect();
     let gold_ids: Vec<&str> = gold.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(
         gold_ids, src_ids,
-        "cases.tsv ids differ from cases.src.tsv; run `just sheets-golden`"
+        "{gold_name} ids differ from {src_name}; run `just sheets-golden`"
     );
-    for (s, g) in src.iter().zip(&gold) {
+    for (s, g) in src.iter().zip(gold) {
         let inputs: Value = serde_json::from_str(&s[4]).unwrap();
         assert_eq!(
             (s[1].as_str(), s[2].as_str(), s[3].as_str(), &inputs),
@@ -91,14 +96,31 @@ fn goldens_match_their_sources() {
                 g.formula.as_str(),
                 &Value::Object(g.inputs.clone())
             ),
-            "{}: cases.tsv is stale against cases.src.tsv; run `just sheets-golden`",
+            "{}: {gold_name} is stale against {src_name}; run `just sheets-golden`",
             g.id
         );
         for k in g.inputs.keys() {
             assert!(
-                BASE_COLUMNS.iter().any(|(n, _)| n == k),
+                BASE_COLUMNS.iter().any(|(n, _)| n == k)
+                    || (k == CELLS_KEY && gold_name.starts_with("g6_")),
                 "{}: unknown input column {k}",
                 g.id
+            );
+        }
+    }
+}
+
+#[test]
+fn goldens_match_their_sources() {
+    rows_match_source("cases.src.tsv", "cases.tsv", &golden::row_cases().cases);
+    for b in golden::batch_names() {
+        let gold = golden::batch_cases(&b).cases;
+        rows_match_source(&format!("{b}.src.tsv"), &format!("{b}.tsv"), &gold);
+        for c in &gold {
+            assert_eq!(
+                c.paths_raw, "S",
+                "{b}.tsv: {} must be a sheet-path case",
+                c.id
             );
         }
     }
@@ -200,7 +222,7 @@ fn check_cell(id: &str, c: &Cell) -> Result<(), String> {
 fn expected_cells_are_well_formed() {
     let mut bad = Vec::new();
     let mut ids = HashSet::new();
-    let row = golden::row_cases().cases;
+    let row = golden::all_row_cases();
     let hand = golden::hand_cases().cases;
     for c in row.iter().chain(&hand) {
         assert!(ids.insert(c.id.clone()), "duplicate id {}", c.id);
@@ -270,6 +292,9 @@ fn spec_edge_cases_are_pinned() {
 
 // ---------------------------------------------------------------- IronCalc cross-check
 
+/// The input key of a batch case's extra cells (see tools/sheets-golden/make_cases.py).
+const CELLS_KEY: &str = "cells";
+
 fn col_letter(i: usize) -> char {
     (b'A' + i as u8) as char
 }
@@ -298,6 +323,22 @@ fn ironcalc_eval(c: &RowCase) -> Result<Cell, String> {
             }
         };
         m.set_user_input(0, 2, i as i32 + 1, text)?;
+    }
+    // Batch cases may fill cells beside the row (`"cells":{"K1":"Name"}`), e.g. a database and its criteria.
+    if let Some(cells) = c.inputs.get(CELLS_KEY).and_then(Value::as_object) {
+        for (r, v) in cells {
+            let (col, row) = r.split_at(1);
+            let col = i32::from(col.as_bytes()[0] - b'A') + 1;
+            let row: i32 = row.parse().map_err(|_| format!("bad cell {r}"))?;
+            let text = match v {
+                Value::Null => continue,
+                Value::String(s) => format!("'{s}"),
+                Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => return Err(format!("cell {r}={v} must be a scalar")),
+            };
+            m.set_user_input(0, row, col, text)?;
+        }
     }
     m.set_user_input(0, 2, 9, c.a1.clone())?;
     m.evaluate();
@@ -330,6 +371,20 @@ fn key(c: &Cell) -> String {
     }
 }
 
+/// IronCalc agrees with the golden only on the same `%.15g` text: no tolerance, so a difference
+/// as small as float noise is listed in `ironcalc_diffs.tsv` and stays visible (plan G6 T3).
+fn agrees(ironcalc: &str, golden: &str) -> bool {
+    ironcalc == golden
+}
+
+#[test]
+fn agreement_has_no_tolerance() {
+    assert!(agrees("0.5", "0.5"));
+    assert!(!agrees("0.555", "0.556"));
+    assert!(!agrees("0.0977093920133816", "0.0977093920133815"));
+    assert!(!agrees("1", "1.0000000001"));
+}
+
 #[test]
 fn row_goldens_agree_with_ironcalc_or_are_listed() {
     // id -> (ironcalc, libreoffice)
@@ -351,14 +406,20 @@ fn row_goldens_agree_with_ironcalc_or_are_listed() {
     let mut unlisted = Vec::new();
     let mut stale = Vec::new();
     let mut seen = HashSet::new();
-    for c in golden::row_cases().cases {
+    // Sheet-path hand cases (Microsoft's documented value) are held to the same check: IronCalc is the
+    // sheet engine, so a hand case it disagrees with is listed like any other difference.
+    let hand = golden::hand_cases()
+        .cases
+        .into_iter()
+        .filter(|c| c.paths.sheet);
+    for c in golden::all_row_cases().into_iter().chain(hand) {
         let lo = key(&c.expected);
         let ic = match ironcalc_eval(&c) {
             Ok(cell) => key(&cell),
             Err(e) => format!("(ironcalc: {e})"),
         };
         match listed.get(&c.id) {
-            None if ic != lo => unlisted.push(format!("{}\t{ic}\t{lo}", c.id)),
+            None if !agrees(&ic, &lo) => unlisted.push(format!("{}\t{ic}\t{lo}", c.id)),
             None => {}
             Some((li, ll)) => {
                 seen.insert(c.id.clone());

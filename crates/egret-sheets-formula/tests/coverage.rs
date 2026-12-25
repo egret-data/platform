@@ -1,10 +1,11 @@
 //! Golden coverage (spec S2-14): every published function has at least 8 golden cases on every path
-//! the registry gives it. Cases come from cases.tsv, tab_cases.tsv and hand.tsv; a case whose `fn` is
+//! the registry gives it. Cases come from cases.tsv, the batch files (g6_*.tsv), tab_cases.tsv and
+//! hand.tsv; a case whose `fn` is
 //! `INDEX,MATCH` counts for both functions.
 
 mod support;
 
-use egret_sheets_formula::registry::{self, Path};
+use egret_sheets_formula::registry::{self, Path, RefusedReason};
 use std::collections::BTreeMap;
 use support::golden::{self, Paths};
 
@@ -26,8 +27,7 @@ fn counts() -> BTreeMap<(String, &'static str), usize> {
             }
         }
     };
-    for c in golden::row_cases()
-        .cases
+    for c in golden::all_row_cases()
         .iter()
         .chain(&golden::hand_cases().cases)
     {
@@ -80,6 +80,11 @@ fn every_registry_function_has_eight_cases_per_path() {
 #[test]
 fn goldens_only_name_registry_functions_and_paths() {
     for ((f, p), _) in counts() {
+        // A function refused as Differs after its rows were written keeps them: they hold the cases
+        // that refused it, and the IronCalc check still runs them (G6 QA round: PRICE, YIELD, COUP*).
+        if registry::refused_reason(&f) == Some(RefusedReason::Differs) {
+            continue;
+        }
         let doc =
             registry::lookup(&f).unwrap_or_else(|| panic!("golden fn {f} is not in the registry"));
         assert!(
@@ -98,7 +103,7 @@ fn goldens_only_name_registry_functions_and_paths() {
 #[test]
 fn every_registry_function_has_a_blank_and_an_error_case() {
     // A blank input (an empty base cell or a blank-row fixture) and an error input (`/0`) or result per function.
-    let row = golden::row_cases().cases;
+    let row = golden::all_row_cases();
     let tab = golden::tab_cases().cases;
     let mut missing = Vec::new();
     for doc in registry::all() {

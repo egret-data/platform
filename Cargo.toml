@@ -283,6 +283,9 @@ redis = { version = "1", default-features = false, features = ["script", "tokio-
 # (`authentication_openid_connect_client`). See third_party/mysql_async.
 [patch.crates-io]
 mysql_async = { path = "third_party/mysql_async" }
+# Vendored ironcalc_base 0.9.1, the Sheets cell engine: patched so number-to-text and a few
+# text functions give Excel's value. See third_party/ironcalc_base/EGRET_PATCHES.md.
+ironcalc_base = { path = "third_party/ironcalc_base" }
 
 [profile.dev]
 opt-level = 0
@@ -296,6 +299,17 @@ debug = "line-tables-only"
 # touching one lib file went from 134s to the figure in the commit message, with the
 # `sys` half of the cost being dsymutil's file churn.
 split-debuginfo = "unpacked"
+
+# IronCalc 0.9.1 does unchecked i32 arithmetic on values from cells, e.g. a D* field near
+# i32::MAX in `database.rs` (`db_left.column + index - 1`). Without overflow checks a release
+# build wraps and returns a wrong number (DSUM 0) with no error; with them it panics like the
+# debug build and the sheet model's quarantine answers `#NUM!` with a sentence. Pinned by
+# `crates/egret-sheets/tests/g6_dstar_field.rs`.
+[profile.release.package.ironcalc_base]
+overflow-checks = true
+
+[profile.dev.package.ironcalc_base]
+overflow-checks = true
 
 # W9a Task 8 fix round 1: `ion-rs` unoptimised parses about 9 s per MiB (release:
 # 0.46 s), so a dev server or a test previewing a few MiB of Ion would take

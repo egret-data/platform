@@ -12,10 +12,12 @@ Regenerate with `just sheets-golden` (see `tools/sheets-golden/README.md`).
 | `cases.tsv` | LibreOffice | Row cases with results |
 | `tab_cases.tsv` | LibreOffice | Tab cases with one result per base row |
 | `hand.tsv` | hand (`#hand`) | Cases where LibreOffice differs from Excel, expected value from Microsoft's function page |
+| `g6_<batch>.src.tsv` | source | G6 T3 batch row cases (`g6_common`, …), same columns as `cases.src.tsv`, sheet path (`S`) only |
+| `g6_<batch>.tsv`, `.xlsx` | LibreOffice | One generated pair per batch; `ONLY=g6_common tools/sheets-golden/recalc.sh` regenerates one |
 | `cases.xlsx` | generated | The workbook LibreOffice recalculated; open it in Excel to spot-check |
 | `ironcalc_diffs.tsv` | IronCalc 0.9.1 | Row cases where IronCalc disagrees with the golden (B6 burns this down) |
 
-A formula has one oracle: a formula in `hand.tsv` is never also in `cases.tsv`.
+A formula has one oracle: a formula in `hand.tsv` is never also in `cases.tsv` or a batch. Ids are unique across all files.
 
 ## Header
 
@@ -40,7 +42,7 @@ Fields are tab-separated; JSON fields are compact with sorted keys.
 | `paths` | `D` data tab (Trino), `S` sheet tab (IronCalc), `DS` both |
 | `formula` | The formula as a user types it, with structured references (`[@Qty]`, `Sales[Qty]`, `T[Key]`) |
 | `a1` | The same formula in A1 form as evaluated in `cases.xlsx` (row cases: always row 2) |
-| `inputs` (row) | `{"Qty":5,"Day":"2024-02-29",…}`: base columns of the current row; a missing column is a blank cell |
+| `inputs` (row) | `{"Qty":5,"Day":"2024-02-29",…}`: base columns of the current row; a missing column is a blank cell. Batch cases may add `"cells":{"K1":"Name","K2":5}` (K1:Z99) for a block with a header row, such as a `D*` database and criteria; such a case gets its own sheet named after its id |
 | `tables` (tab) | `{"base":{"name":"Sales","cols":[[name,type]…],"rows":[[…]…]},"lookups":[{"name","cols","rows"}…]}` |
 | `expected` | One cell (row, hand) or an array with one cell per base row, in base row order (tab) |
 | `source`, `note` | `hand.tsv` only: Microsoft URL, the quoted rule and what LibreOffice returns |
