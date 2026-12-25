@@ -1,7 +1,7 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { CommentThreadView, linkParts, placeText, type ThreadActions } from "../CommentThreadView";
+import { canShowThread, CommentThreadView, linkParts, placeText, type ThreadActions } from "../CommentThreadView";
 import { comment, place, thread } from "./fixtures";
 
 function actions(): ThreadActions {
@@ -85,7 +85,7 @@ describe("CommentThreadView: buttons follow can.* only", () => {
     const a = actions();
     const t = thread();
     render(<CommentThreadView thread={t} tabName={tabName} actions={a} />);
-    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Resolve thread at / }));
     expect(a.resolve).toHaveBeenCalledWith(t.id, true);
     await userEvent.click(screen.getByRole("button", { name: "Delete comment by Lan" }));
     expect(a.remove).not.toHaveBeenCalled();
@@ -98,7 +98,7 @@ describe("CommentThreadView: buttons follow can.* only", () => {
     const t = thread({ resolved: { by: { id: "u", name: "Minh" }, at: "2026-12-25T10:00:00Z" } });
     render(<CommentThreadView thread={t} tabName={tabName} actions={a} />);
     expect(screen.getByText(/Resolved by Minh/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Reopen thread at / }));
     expect(a.resolve).toHaveBeenCalledWith(t.id, false);
   });
 
@@ -108,7 +108,7 @@ describe("CommentThreadView: buttons follow can.* only", () => {
     render(<CommentThreadView thread={thread()} tabName={tabName} actions={a} />);
     const reply = screen.getByRole("textbox", { name: "Reply" });
     await userEvent.type(reply, "me too");
-    await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Reply to thread at / }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This thread is full.");
     expect(reply).toHaveValue("me too");
   });
@@ -134,10 +134,25 @@ describe("CommentThreadView: reply box", () => {
     render(<CommentThreadView thread={thread()} tabName={tabName} actions={a} />);
     const box = screen.getByRole("textbox", { name: "Reply" });
     await userEvent.type(box, "first");
-    await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Reply to thread at / }));
     await userEvent.type(box, " second");
     await act(async () => answer(null));
     expect(a.reply).toHaveBeenCalledWith(expect.anything(), "first");
     expect(screen.getByRole("textbox", { name: "Reply" })).toHaveValue("first second");
+  });
+});
+
+describe("CommentThreadView: names and Show", () => {
+  it("Resolve and Reply say which thread they act on", () => {
+    render(<CommentThreadView thread={thread({ id: "t1" })} tabName={tabName} actions={actions()} />);
+    expect(screen.getByRole("button", { name: /^Resolve thread at / })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Reply to thread at / })).toBeInTheDocument();
+  });
+
+  it("Show only goes to a tab that is still in the workbook", () => {
+    const p = place({ r: 1, c: 1, tab: "s1" });
+    expect(canShowThread(p, key => key === "s1")).toBe(true);
+    expect(canShowThread(p, () => false)).toBe(false);
+    expect(canShowThread(place({ r: 1, c: 1, detached: "line_deleted" }), () => true)).toBe(false);
   });
 });

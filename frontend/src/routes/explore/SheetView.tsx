@@ -1,3 +1,4 @@
+import { canShowThread } from "@/components/sheets/collab/comments/CommentThreadView";
 import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, MessageSquare, Sheet } from "lucide-react";
@@ -1109,7 +1110,7 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
   };
   const showThread = (t: CommentThread) => {
     const p = t.anchor;
-    if (p.r === null || p.detached !== null) return;
+    if (!canShowThread(p, key => tabByKey(value.doc, key) !== undefined) || p.r === null) return;
     const r = p.r;
     const c = p.c ?? 0;
     setPendingJump(j => ({ key: p.tab, seq: (j?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c }));

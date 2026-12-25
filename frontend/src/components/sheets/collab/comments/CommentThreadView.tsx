@@ -90,7 +90,12 @@ export function CommentText({ body }: { body: string }) {
   );
 }
 
-function TextForm({ label, initial, submitLabel, onSubmit, onCancel }: { label: string; initial: string; submitLabel: string; onSubmit: (text: string) => Promise<string | null>; onCancel?: () => void }) {
+/** True when "Show" can take the reader to the thread's place: it is attached, and its tab is still in the workbook. */
+export function canShowThread(anchor: Pick<CommentThread["anchor"], "r" | "tab" | "detached">, hasTab: (key: string) => boolean): boolean {
+  return anchor.r !== null && anchor.detached === null && hasTab(anchor.tab);
+}
+
+function TextForm({ label, initial, submitLabel, buttonName, onSubmit, onCancel }: { label: string; initial: string; submitLabel: string; buttonName?: string; onSubmit: (text: string) => Promise<string | null>; onCancel?: () => void }) {
   const [text, setText] = useState(initial);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -141,7 +146,7 @@ function TextForm({ label, initial, submitLabel, onSubmit, onCancel }: { label: 
             Cancel
           </Button>
         )}
-        <Button type="submit" size="sm" variant="outline" disabled={pending || text.trim() === ""}>
+        <Button type="submit" size="sm" variant="outline" aria-label={buttonName} disabled={pending || text.trim() === ""}>
           {submitLabel}
         </Button>
       </div>
@@ -249,6 +254,7 @@ export function CommentThreadView({ thread, tabName, actions }: { thread: Commen
             size="sm"
             variant="ghost"
             className="h-6 px-2 text-xs"
+            aria-label={`${thread.resolved === null ? "Resolve" : "Reopen"} thread at ${where}`}
             onClick={async () => setError(await actions.resolve(thread.id, thread.resolved === null))}
           >
             {thread.resolved === null ? "Resolve" : "Reopen"}
@@ -266,7 +272,7 @@ export function CommentThreadView({ thread, tabName, actions }: { thread: Commen
           <CommentItem key={c.id} thread={thread.id} comment={c} actions={actions} />
         ))}
       </ul>
-      {thread.can.reply && <TextForm label="Reply" initial="" submitLabel="Reply" onSubmit={text => actions.reply(thread.id, text)} />}
+      {thread.can.reply && <TextForm label="Reply" initial="" submitLabel="Reply" buttonName={`Reply to thread at ${where}`} onSubmit={text => actions.reply(thread.id, text)} />}
     </article>
   );
 }
