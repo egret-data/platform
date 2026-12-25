@@ -535,6 +535,37 @@ fn format_parts_are_read_from_the_file_under_their_limits() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A part under another spelling is the same part to calamine (`part_key`: case, `\` for `/`), so
+/// the formats reader finds it too, and holds it to the same limit.
+#[test]
+fn format_parts_are_found_the_way_calamine_finds_them() {
+    let dir = std::env::temp_dir().join(format!("g7b-fmtkey-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, styles_name: &str, styles: &[u8]| {
+        let path = dir.join(name);
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        z.start_file(styles_name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(styles).unwrap();
+        z.finish().unwrap();
+        path
+    };
+    for spelling in ["XL/STYLES.XML", "xl\\styles.xml"] {
+        let found = write("found.xlsx", spelling, &fixture("styles.xml"));
+        let parts = read_format_parts(&found, &limits()).unwrap();
+        assert_eq!(parts.styles, fixture("styles.xml"), "{spelling}");
+        let big = write("big.xlsx", spelling, &vec![b' '; 16 * 1024 * 1024 + 1]);
+        assert!(
+            matches!(
+                read_format_parts(&big, &limits()),
+                Err(ImportError::Format(_))
+            ),
+            "{spelling}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // --- Hostile files --------------------------------------------------------------------------
 
 fn merges(refs: &[String]) -> Vec<u8> {
