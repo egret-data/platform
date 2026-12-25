@@ -52,6 +52,7 @@ CREATE TABLE sheets.comment_mentions (
     read_at    timestamptz,
     mail_state text NOT NULL DEFAULT 'due' CHECK (mail_state IN ('due','sent','skipped','failed')),
     mail_tries smallint NOT NULL DEFAULT 0,
+    mail_sent_at timestamptz,            -- when the mail left; one mail per person and thread in 10 min
     PRIMARY KEY (comment_id, user_id)
 );
 CREATE INDEX ON sheets.comment_mentions (user_id, created_at DESC) WHERE read_at IS NULL;

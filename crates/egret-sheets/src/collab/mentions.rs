@@ -545,7 +545,7 @@ pub const MAIL_HOLD_SECS: i64 = 60;
 pub const MAIL_BACKOFF_SECS: i64 = 120;
 /// A mail that failed this many times is `failed` and never tried again.
 pub const MAIL_MAX_TRIES: i16 = 3;
-/// One mail per person and thread in this window (seconds, between the mentions' own times).
+/// One mail per person and thread in this window (seconds since the last one left).
 pub const MAIL_THREAD_WINDOW_SECS: i64 = 600;
 
 /// The state of a mention's mail (`comment_mentions.mail_state`).
@@ -635,7 +635,8 @@ pub async fn due_mails(
     .await
 }
 
-/// Settles one mention's mail: its state and the number of tries made.
+/// Settles one mention's mail: its state, the number of tries made and, once `sent`, the time (the
+/// clock's, not the transaction's: the send ran inside it).
 pub async fn mark_mail(
     conn: &mut PgConnection,
     comment: Uuid,
@@ -644,7 +645,8 @@ pub async fn mark_mail(
     tries: i16,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE sheets.comment_mentions SET mail_state = $3, mail_tries = $4 \
+        "UPDATE sheets.comment_mentions SET mail_state = $3, mail_tries = $4, \
+                mail_sent_at = CASE WHEN $3 = 'sent' THEN clock_timestamp() END \
           WHERE comment_id = $1 AND user_id = $2",
     )
     .bind(comment)
@@ -671,21 +673,19 @@ pub async fn lock_person_thread(
     Ok(())
 }
 
-/// Whether another mention of `user` in `thread` was mailed within [`MAIL_THREAD_WINDOW_SECS`] of
-/// this one (measured between the mentions' own times, which the sending delay keeps equal).
+/// Whether the person was mailed about another mention in this thread in the last
+/// [`MAIL_THREAD_WINDOW_SECS`]: the time since that mail left, whenever the mentions were written.
 pub async fn mailed_lately(conn: &mut PgConnection, mail: &DueMail) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM sheets.comment_mentions o \
                           JOIN sheets.comments oc ON oc.id = o.comment_id \
                          WHERE oc.thread_id = $1 AND o.user_id = $2 AND o.mail_state = 'sent' \
                            AND o.comment_id <> $3 \
-                           AND o.created_at > $4 - $5::float8 * interval '1 second' \
-                           AND o.created_at < $4 + $5::float8 * interval '1 second')",
+                           AND o.mail_sent_at > clock_timestamp() - $4::float8 * interval '1 second')",
     )
     .bind(mail.thread_id)
     .bind(mail.user_id)
     .bind(mail.comment_id)
-    .bind(mail.created_at)
     .bind(MAIL_THREAD_WINDOW_SECS as f64)
     .fetch_one(&mut *conn)
     .await

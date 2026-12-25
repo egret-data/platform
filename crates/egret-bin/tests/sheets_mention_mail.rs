@@ -606,14 +606,79 @@ async fn one_mail_per_person_and_thread_in_ten_minutes() {
     assert_eq!(t, "sent");
 }
 
+/// Moves the time the mail of `comment` left `secs` into the past.
+async fn sent_ago(w: &World, comment: Uuid, secs: i64) {
+    let done = sqlx::query(
+        "UPDATE sheets.comment_mentions \
+            SET mail_sent_at = clock_timestamp() - $2::float8 * interval '1 second' \
+          WHERE comment_id = $1 AND mail_sent_at IS NOT NULL",
+    )
+    .bind(comment)
+    .bind(secs as f64)
+    .execute(&w.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(done.rows_affected(), 1, "a sent mail has its time");
+}
+
+/// The window counts from the time the last mail left, not from when the mentions were written.
 #[tokio::test]
-async fn a_mention_more_than_ten_minutes_after_the_last_mail_is_mailed_again() {
+async fn a_mention_is_mailed_again_only_ten_minutes_after_the_last_mail_left() {
     let w = world().await;
-    let first = w.mention(900).await; // 15 min ago
-    let second = w.mention(120).await; // 13 min after the first
+    let first = w.mention(3600).await;
     w.mailer.run_once().await;
     assert_eq!(w.state(first).await.0, "sent");
-    assert_eq!(w.state(second).await.0, "sent");
+    sent_ago(&w, first, 590).await;
+    let inside = w.mention(120).await; // 58 min after the first was written
+    w.mailer.run_once().await;
+    assert_eq!(w.state(inside).await.0, "skipped");
+    sent_ago(&w, first, 601).await;
+    let outside = w.mention(120).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.state(outside).await.0, "sent");
+    assert_eq!(w.fake.sent().len(), 2);
+}
+
+/// The server was down for a while: mentions written 11 minutes apart meet in one round.
+#[tokio::test]
+async fn mentions_written_eleven_minutes_apart_and_sent_in_one_late_round_give_one_mail() {
+    let w = world().await;
+    let first = w.mention(900).await;
+    let second = w.mention(240).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.fake.sent().len(), 1);
+    assert_eq!(w.state(first).await.0, "sent");
+    assert_eq!(w.state(second).await.0, "skipped");
+}
+
+/// Only a mail that left has a time: a failed try and a skipped mention have none.
+#[tokio::test]
+async fn only_a_sent_mail_has_a_sent_time() {
+    let w = world().await;
+    let c = w.mention(300).await;
+    let sent_at = |c: Uuid| {
+        let pool = w.db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+                "SELECT mail_sent_at FROM sheets.comment_mentions WHERE comment_id = $1",
+            )
+            .bind(c)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    *w.fake.fail.lock().unwrap() = true;
+    w.mailer.run_once().await;
+    assert_eq!(w.state(c).await, ("due".into(), 1));
+    assert!(sent_at(c).await.is_none());
+    *w.fake.fail.lock().unwrap() = false;
+    let second = w.mention(120).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.state(c).await.0, "sent");
+    assert!(sent_at(c).await.is_some());
+    assert_eq!(w.state(second).await.0, "skipped");
+    assert!(sent_at(second).await.is_none());
 }
 
 // ── failures: 3 tries, then failed ───────────────────────────────────────────────────────────
