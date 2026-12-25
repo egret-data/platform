@@ -159,6 +159,8 @@ pub(crate) fn build_state(
         can: EditCan {
             edit: can_edit,
             take_over,
+            // Off for everyone until B6 (comments that follow their cells) is in: a comment
+            // that does not follow its cell must not reach users. The one place to flip.
             comment: false,
         },
         rev: facts.counters.rev,
