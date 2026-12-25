@@ -41,6 +41,8 @@ export function makeCtx(over: Partial<ShellContext> = {}): ShellContext {
     togglePanel: vi.fn(),
     gridlines: true,
     setGridlines: vi.fn(),
+    zoom: 100,
+    setZoom: vi.fn(),
     insert: { pivot: { why: null, sourceKey: "t1" }, chart: { why: null, source: { tab: "t1" } } },
     tabLimitWhy: null,
     insertPivot: vi.fn(),

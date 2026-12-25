@@ -23,9 +23,14 @@ import {
   Undo2,
   ChevronDown,
   type LucideIcon,
+  ZoomIn,
 } from "lucide-react";
+import type { CSSProperties } from "react";
 import type { CellRange, ExportFormat, ExportScope } from "@/api/generated/model";
 import { SHORTCUT_FORMATS } from "../grid/sheet/formats";
+import { fontStack } from "../grid/sheet/cellPaint";
+import { ZOOM_LEVELS } from "./zoom";
+import { isMacPlatform, shortcutText } from "./keymap";
 import type { InsertChoices } from "../chrome/InsertMenu";
 import type { SheetGridApi } from "./gridApi";
 import type { MergeMode } from "../grid/sheet/types";
@@ -60,6 +65,9 @@ export interface ShellContext {
   panel: PanelKind | null;
   togglePanel: (kind: PanelKind) => void;
   gridlines: boolean;
+  /** The viewer's zoom in percent (View > Zoom): theirs alone, kept in this browser, never written to the workbook. */
+  zoom: number;
+  setZoom: (percent: number) => void;
   setGridlines: (on: boolean) => void;
   insert: InsertChoices;
   /** Why no tab can be added right now (the tab limit), or null. */
@@ -97,20 +105,21 @@ export interface ShellContext {
 export interface ToolbarSpec {
   icon: LucideIcon;
   /** Buttons of one group sit together; groups are separated by a divider. */
-  group: "history" | "numfmt" | "font" | "text" | "align" | "cells" | "insert" | "data";
+  group: "history" | "zoom" | "numfmt" | "font" | "size" | "text" | "cells" | "align" | "insert" | "data";
   /** The button's name when it differs from the menu label. */
   label?: string;
+  /** Text drawn before the icon (the decimals buttons read `.0` and `.00`). */
+  text?: string;
   pressed?: (ctx: ShellContext) => boolean;
   /** Not a button of its own: the action lives in the dropdown button of this name. */
-  overflow?: "More number formats" | "Align" | "Font" | "Font size" | "Vertical align" | "Wrap" | "Merge";
+  overflow?: "Zoom" | "More number formats" | "Align" | "Font" | "Font size" | "Vertical align" | "Wrap" | "Merge";
 }
 
 export interface ShellAction {
   id: string;
   menu: MenuName;
   label: string;
-  /** Shown as a hint; bound only when `bind` is set. */
-  shortcut?: string;
+  /** Run by its keymap chord (keymap.ts, same id). Every action with a chord shows it in the menu either way. */
   bind?: boolean;
   /** Off for a viewer. */
   write?: boolean;
@@ -121,8 +130,6 @@ export interface ShellAction {
   /** A checkable menu item (Gridlines, Bold…). */
   checked?: (ctx: ShellContext) => boolean;
   toolbar?: ToolbarSpec;
-  /** Keyboard match for a bound shortcut: KeyboardEvent.code with Ctrl or Cmd. */
-  code?: string;
   separatorBefore?: boolean;
   /** Left out of the menu entirely (a missing permission), rather than shown off. */
   hidden?: (ctx: ShellContext) => boolean;
@@ -130,6 +137,8 @@ export interface ShellAction {
   sub?: string;
   /** A colour item: the menu shows a palette that sets this style field (Text colour, Fill colour). */
   colorKey?: "color" | "fill";
+  /** The label's own style: a font item is drawn in its font. */
+  labelStyle?: CSSProperties;
   /** What a double click on the toolbar button does (Paint format stays armed). */
   runSticky?: (ctx: ShellContext) => void;
 }
@@ -186,6 +195,12 @@ export function stepDecimals(code: string | null, delta: 1 | -1): string {
 }
 
 export const FONT_SIZES = [6, 7, 8, 9, 10, 11, 12, 14, 18, 24, 36] as const;
+/** The size a cell without one is drawn in (the server's default, `dto.rs`), in points. */
+export const DEFAULT_FONT_SIZE = 10;
+export const MIN_FONT_SIZE = 6;
+export const MAX_FONT_SIZE = 72;
+/** What the font box shows for a cell without a font: the grid draws it in the app's own font. */
+export const DEFAULT_FONT_LABEL = "Default";
 export const FONTS = ["Arial", "Calibri", "Courier New", "Georgia", "Roboto Mono", "Times New Roman", "Verdana"] as const;
 
 const SELECT_NUMBER = (id: string) => NUMBER_FORMATS.find(f => f.id === id)!;
@@ -235,16 +250,14 @@ function mergeAction(id: string, label: string, mode: MergeMode): ShellAction {
 export function buildActions(): ShellAction[] {
   const numberAction = (id: string, toolbar?: ToolbarSpec): ShellAction => {
     const f = SELECT_NUMBER(id);
-    return formatAction(`format.num.${id}`, f.label, () => ({ num_fmt: f.code }), { sub: "Number", ...(toolbar === undefined ? {} : { toolbar }) });
+    return formatAction(`format.num.${id}`, f.label, () => ({ num_fmt: f.code }), { sub: "Number", bind: shortcutText(`format.num.${id}`, false) !== undefined, ...(toolbar === undefined ? {} : { toolbar }) });
   };
   const alignAction = (h: "left" | "center" | "right", icon: LucideIcon): ShellAction =>
     formatAction(`format.align.${h}`, `Align ${h}`, () => ({ h }), { sub: "Alignment", toolbar: { icon, group: "align", overflow: "Align" } });
-  const toggle = (key: "b" | "i" | "u", id: string, label: string, icon: LucideIcon, code: string, shortcut: string): ShellAction =>
+  const toggle = (key: "b" | "i" | "u", id: string, label: string, icon: LucideIcon): ShellAction =>
     formatAction(id, label, ctx => ({ [key]: ctx.sheetGrid?.style[key] === true ? null : true }), {
       sub: "Text",
-      shortcut,
       bind: true,
-      code,
       checked: ctx => ctx.sheetGrid?.style[key] === true,
       toolbar: { icon, group: "text", pressed: ctx => ctx.sheetGrid?.style[key] === true },
       ...(key === "b" ? { separatorBefore: true } : {}),
@@ -271,21 +284,20 @@ export function buildActions(): ShellAction[] {
       run: ctx => ctx.moveToTrash(),
     },
     // Edit
-    { id: "edit.undo", menu: "Edit", label: "Undo", shortcut: "Ctrl+Z", write: true, enabled: ctx => ctx.canUndo, why: () => "Nothing to undo", run: ctx => ctx.undo(), toolbar: { icon: Undo2, group: "history" } },
-    { id: "edit.redo", menu: "Edit", label: "Redo", shortcut: "Ctrl+Y", write: true, enabled: ctx => ctx.canRedo, why: () => "Nothing to redo", run: ctx => ctx.redo(), toolbar: { icon: Redo2, group: "history" } },
-    { id: "edit.cut", menu: "Edit", label: "Cut", shortcut: "Ctrl+X", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.exec("cut"), separatorBefore: true },
-    { id: "edit.copy", menu: "Edit", label: "Copy", shortcut: "Ctrl+C", enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.exec("copy") },
+    { id: "edit.undo", menu: "Edit", label: "Undo", write: true, enabled: ctx => ctx.canUndo, why: () => "Nothing to undo", run: ctx => ctx.undo(), toolbar: { icon: Undo2, group: "history" } },
+    { id: "edit.redo", menu: "Edit", label: "Redo", write: true, enabled: ctx => ctx.canRedo, why: () => "Nothing to redo", run: ctx => ctx.redo(), toolbar: { icon: Redo2, group: "history" } },
+    { id: "edit.cut", menu: "Edit", label: "Cut", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.exec("cut"), separatorBefore: true },
+    { id: "edit.copy", menu: "Edit", label: "Copy", enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.exec("copy") },
     {
       id: "edit.paste",
       menu: "Edit",
       label: "Paste",
-      shortcut: "Ctrl+V",
       write: true,
       enabled: () => false,
-      why: () => "Press Ctrl+V: a browser menu cannot read the clipboard",
+      why: () => `Press ${shortcutText("edit.paste", isMacPlatform()) ?? "Ctrl+V"}: a browser menu cannot read the clipboard`,
       run: () => undefined,
     },
-    { id: "edit.delete", menu: "Edit", label: "Delete values", shortcut: "Delete", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("contents") },
+    { id: "edit.delete", menu: "Edit", label: "Delete values", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("contents") },
     { id: "edit.gotorow", menu: "Edit", label: "Go to row…", enabled: ctx => ctx.canGoToRow, why: () => NEEDS_DATA_WHY, run: ctx => ctx.goToRow(), separatorBefore: true },
     // View
     { id: "view.gridlines", menu: "View", label: "Gridlines", enabled: always, run: ctx => ctx.setGridlines(!ctx.gridlines), checked: ctx => ctx.gridlines },
@@ -298,6 +310,7 @@ export function buildActions(): ShellAction[] {
       run: ctx => (ctx.tab === "pivot" || ctx.tab === "chart") && ctx.togglePanel(ctx.tab),
       checked: ctx => ctx.panel === "pivot" || ctx.panel === "chart",
     },
+    ...ZOOM_LEVELS.map(z => ({ id: `view.zoom.${z}`, menu: "View" as const, label: `${z}%`, sub: "Zoom", separatorBefore: z === ZOOM_LEVELS[0], enabled: always, run: (ctx: ShellContext) => ctx.setZoom(z), checked: (ctx: ShellContext) => ctx.zoom === z, toolbar: { icon: ZoomIn, group: "zoom" as const, overflow: "Zoom" as const } })),
     { id: "view.connections", menu: "View", label: "Data connections panel", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
     // Insert
     { id: "insert.table", menu: "Insert", label: "Data table…", write: true, enabled: ctx => ctx.tabLimitWhy === null, why: ctx => ctx.tabLimitWhy ?? "", run: ctx => ctx.insertDataTab() },
@@ -331,8 +344,8 @@ export function buildActions(): ShellAction[] {
     numberAction("date", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
     numberAction("time", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
     numberAction("scientific", { icon: ChevronDown, group: "numfmt", overflow: "More number formats" }),
-    formatAction("format.num.dec-less", "Decrease decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, -1) }), { sub: "Number", toolbar: { icon: MoveLeft, group: "numfmt" } }),
-    formatAction("format.num.dec-more", "Increase decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, 1) }), { sub: "Number", toolbar: { icon: MoveRight, group: "numfmt" } }),
+    formatAction("format.num.dec-less", "Decrease decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, -1) }), { sub: "Number", toolbar: { icon: MoveLeft, group: "numfmt", text: ".0" } }),
+    formatAction("format.num.dec-more", "Increase decimal places", ctx => ({ num_fmt: stepDecimals(ctx.sheetGrid?.style.num_fmt ?? null, 1) }), { sub: "Number", toolbar: { icon: MoveRight, group: "numfmt", text: ".00" } }),
     {
       id: "format.num.custom",
       menu: "Format",
@@ -344,9 +357,9 @@ export function buildActions(): ShellAction[] {
       run: ctx => ctx.customFormat(),
       toolbar: { icon: ChevronDown, group: "numfmt", overflow: "More number formats" },
     },
-    toggle("b", "format.bold", "Bold", Bold, "KeyB", "Ctrl+B"),
-    toggle("i", "format.italic", "Italic", Italic, "KeyI", "Ctrl+I"),
-    toggle("u", "format.underline", "Underline", Underline, "KeyU", "Ctrl+U"),
+    toggle("b", "format.bold", "Bold", Bold),
+    toggle("i", "format.italic", "Italic", Italic),
+    toggle("u", "format.underline", "Underline", Underline),
     formatAction("format.strike", "Strikethrough", ctx => ({ strike: ctx.sheetGrid?.style.strike === true ? null : true }), {
       sub: "Text",
       checked: ctx => ctx.sheetGrid?.style.strike === true,
@@ -355,11 +368,12 @@ export function buildActions(): ShellAction[] {
     alignAction("left", AlignLeft),
     alignAction("center", AlignCenter),
     alignAction("right", AlignRight),
+    formatAction("format.font.default", DEFAULT_FONT_LABEL, () => ({ font: null }), { sub: "Text/Font", checked: ctx => (ctx.sheetGrid?.style.font ?? null) === null, toolbar: { icon: Type, group: "font", overflow: "Font" } }),
     ...FONTS.map(name =>
-      formatAction(`format.font.${name}`, name, () => ({ font: name }), { sub: "Text/Font", checked: ctx => ctx.sheetGrid?.style.font === name, toolbar: { icon: Type, group: "font", overflow: "Font" } }),
+      formatAction(`format.font.${name}`, name, () => ({ font: name }), { sub: "Text/Font", checked: ctx => ctx.sheetGrid?.style.font === name, labelStyle: { fontFamily: fontStack(name) ?? undefined }, toolbar: { icon: Type, group: "font", overflow: "Font" } }),
     ),
     ...FONT_SIZES.map(size =>
-      formatAction(`format.size.${size}`, String(size), () => ({ size }), { sub: "Text/Font size", checked: ctx => ctx.sheetGrid?.style.size === size, toolbar: { icon: ALargeSmall, group: "font", overflow: "Font size" } }),
+      formatAction(`format.size.${size}`, String(size), () => ({ size }), { sub: "Text/Font size", checked: ctx => (ctx.sheetGrid?.style.size ?? DEFAULT_FONT_SIZE) === size, toolbar: { icon: ALargeSmall, group: "size", overflow: "Font size" } }),
     ),
     ...(["top", "middle", "bottom"] as const).map(v =>
       formatAction(`format.valign.${v}`, `${v[0]!.toUpperCase()}${v.slice(1)}`, () => ({ v }), { sub: "Alignment/Vertical align", checked: ctx => (ctx.sheetGrid?.style.v ?? null) === v, toolbar: { icon: AlignVerticalJustifyCenter, group: "align", overflow: "Vertical align" } }),
@@ -410,7 +424,7 @@ export function buildActions(): ShellAction[] {
       runSticky: ctx => ctx.sheetGrid?.armPaint(true),
       toolbar: { icon: PaintRoller, group: "history", pressed: ctx => ctx.sheetGrid !== null && ctx.sheetGrid.paint !== "off" },
     },
-    { id: "format.clear", menu: "Format", label: "Clear formatting", shortcut: "Ctrl+\\", bind: true, code: "Backslash", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("formats"), separatorBefore: true },
+    { id: "format.clear", menu: "Format", label: "Clear formatting", bind: true, write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("formats"), separatorBefore: true },
     // Data
     {
       id: "data.refresh",
@@ -423,7 +437,7 @@ export function buildActions(): ShellAction[] {
     },
     { id: "data.columns", menu: "Data", label: "Columns…", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
     // Help
-    { id: "help.shortcuts", menu: "Help", label: "Keyboard shortcuts", enabled: always, run: ctx => ctx.openShortcuts() },
+    { id: "help.shortcuts", menu: "Help", label: "Keyboard shortcuts", bind: true, enabled: always, run: ctx => ctx.openShortcuts() },
     { id: "help.docs", menu: "Help", label: "Egret Sheets docs", enabled: always, run: ctx => ctx.openDocs() },
   ];
 }

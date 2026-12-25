@@ -78,8 +78,18 @@ const ROWS: { id: string; scope: KeyScope; win: Press[]; mac: Press[] }[] = [
     win: [{ key: `Arrow${dir}`, code: `Arrow${dir}`, ctrl: true }],
     mac: [{ key: `Arrow${dir}`, code: `Arrow${dir}`, meta: true }],
   })),
-  { id: "tabs.next", scope: "tabs", win: [{ key: "ArrowDown", code: "ArrowDown", alt: true }], mac: [{ key: "ArrowDown", code: "ArrowDown", alt: true }] },
-  { id: "tabs.prev", scope: "tabs", win: [{ key: "ArrowUp", code: "ArrowUp", alt: true }], mac: [{ key: "ArrowUp", code: "ArrowUp", alt: true }] },
+  {
+    id: "tabs.next",
+    scope: "tabs",
+    win: [{ key: "ArrowDown", code: "ArrowDown", alt: true }, { key: "PageDown", code: "PageDown", ctrl: true, shift: true }],
+    mac: [{ key: "ArrowDown", code: "ArrowDown", alt: true }, { key: "PageDown", code: "PageDown", ctrl: true, shift: true }],
+  },
+  {
+    id: "tabs.prev",
+    scope: "tabs",
+    win: [{ key: "ArrowUp", code: "ArrowUp", alt: true }, { key: "PageUp", code: "PageUp", ctrl: true, shift: true }],
+    mac: [{ key: "ArrowUp", code: "ArrowUp", alt: true }, { key: "PageUp", code: "PageUp", ctrl: true, shift: true }],
+  },
   ...(
     [
       ["file", "F"],
@@ -112,6 +122,7 @@ const ROWS: { id: string; scope: KeyScope; win: Press[]; mac: Press[] }[] = [
     win: [{ key: "F2", code: "F2" }, { key: "Enter", code: "Enter" }],
     mac: [{ key: "F2", code: "F2" }, { key: "Enter", code: "Enter" }],
   },
+  { id: "edit.delete", scope: "grid", win: [{ key: "Delete", code: "Delete" }], mac: [{ key: "Delete", code: "Delete" }] },
   {
     id: "comment.add",
     scope: "grid",
@@ -213,9 +224,11 @@ describe("reserved and unsafe keys", () => {
     }
   });
 
-  it("Ctrl+PageDown and Ctrl+PageUp are left to the browser", () => {
+  it("Ctrl+PageDown and Ctrl+PageUp are left to the browser; only the Shift variants (as in Google Sheets) switch sheets", () => {
     expect(match(press({ key: "PageDown", code: "PageDown", ctrl: true }), "tabs", false)).toBeNull();
-    expect(match(press({ key: "PageUp", code: "PageUp", ctrl: true, shift: true }), "tabs", false)).toBeNull();
+    expect(match(press({ key: "PageUp", code: "PageUp", ctrl: true }), "tabs", false)).toBeNull();
+    expect(match(press({ key: "PageUp", code: "PageUp", meta: true, shift: true }), "tabs", true)).toBeNull();
+    expect(match(press({ key: "PageUp", code: "PageUp", ctrl: true, shift: true }), "tabs", false)).toBe("tabs.prev");
   });
 
   it("plain Alt+F is not a menu key (the browser's own menu)", () => {

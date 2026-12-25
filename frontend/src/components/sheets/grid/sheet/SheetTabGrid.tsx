@@ -7,12 +7,16 @@ import { FormulaEditor, type CommitMove } from "../../formula/FormulaEditor";
 import type { EditorRef } from "../../formula/refColors";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
 import { readSheetTokens } from "../theme/cssTokens";
-import { columnLetter, measureSheetText, sheetTheme, SHEET_ROW_HEIGHT, type SheetThemeMode } from "../theme/sheetTheme";
+import { columnLetter, measureSheetText, measureSheetTextToFit, sheetTheme, SHEET_ROW_HEIGHT, zoomedSize, zoomTheme, type SheetThemeMode } from "../theme/sheetTheme";
+import { useFontRevision } from "../theme/textCanvas";
+import { MAX_DRAG_WIDTH, MIN_DRAG_WIDTH, useColumnDrag } from "../columnDrag";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
 import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintOverlay, textPlan, type Painted } from "./cellPaint";
-import { formatShortcut } from "./formats";
 import { HeaderMenu } from "./HeaderMenus";
 import type { SheetGridApi } from "../../shell/gridApi";
+import { dataEdge } from "./dataEdge";
+import { browserKey, isMacPlatform, match, type GridKeyLike } from "../../shell/keymap";
+import { overlayOpen } from "../../shell/overlay";
 import { WorkbookFormulaBar } from "../../shell/WorkbookFormulaBar";
 import { formatAddress, type Jump } from "../../shell/nameBoxParse";
 import { autofitWidths, clampSize, resizeOp } from "./headerOps";
@@ -55,6 +59,8 @@ export interface SheetTabGridProps {
   jumpRequest?: { seq: number; r0: number; c0: number; r1: number; c1: number } | null;
   /** Tests and screenshots: start with this cell selected (jsdom cannot click the canvas). */
   initialCell?: { row: number; col: number };
+  /** The viewer's zoom (1 is 100 %): every size the grid is handed is scaled; sizes saved by a resize are at 100 %. */
+  zoom?: number;
 }
 
 interface Editing {
@@ -65,6 +71,15 @@ interface Editing {
 }
 
 type MenuState = { axis: "row" | "col"; from: number; to: number; x: number; y: number } | null;
+
+/** The header menu for column or row `index`, spanning the selection when the index sits inside it. */
+function headerMenuAt(selection: GridSelection, axis: "row" | "col", index: number, x: number, y: number): NonNullable<MenuState> {
+  const cur = selection.current;
+  const inSel = axis === "col" ? cur !== undefined && index >= cur.range.x && index < cur.range.x + cur.range.width : cur !== undefined && index >= cur.range.y && index < cur.range.y + cur.range.height;
+  const from = inSel && cur !== undefined ? (axis === "col" ? cur.range.x : cur.range.y) : index;
+  const to = inSel && cur !== undefined ? (axis === "col" ? cur.range.x + cur.range.width - 1 : cur.range.y + cur.range.height - 1) : index;
+  return { axis, from, to, x, y };
+}
 
 const ARROWS: Record<string, readonly [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
 
@@ -87,7 +102,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1 }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -107,14 +122,18 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const [anchorBounds, setAnchorBounds] = useState<Rectangle | null>(null);
   const edit = useRef<EditState>(createEditState({ rows: source.rowCount(), cols: source.colCount() }));
   const [resizing, setResizing] = useState<Record<string, number>>({});
-  const dragging = useRef(false);
+  const columnDrag = useColumnDrag();
   const [loadError, setLoadError] = useState<unknown>(null);
   const [topRow, setTopRow] = useState(0);
   const lastRegion = useRef<{ y: number; height: number } | null>(null);
+  const fontRevision = useFontRevision();
   const theme = useMemo(() => {
-    const base = sheetTheme(mode, readSheetTokens());
+    const base = zoomTheme(sheetTheme(mode, readSheetTokens()), zoom);
     return gridlines ? base : { ...base, borderColor: "transparent", horizontalBorderColor: "transparent" };
-  }, [mode, gridlines]);
+    // A new theme object repaints the grid: a font that arrived is not something the theme can show.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, gridlines, zoom, fontRevision]);
+  const headerHeight = Math.round(HEADER_HEIGHT * zoom);
 
   useEffect(() => source.subscribe(() => tick(n => n + 1)), [source]);
   useEffect(() => {
@@ -144,12 +163,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         id = requestAnimationFrame(place);
       } else {
         // The grid could not place the cell (hidden or off-screen): still show the editor, so typed keys are not lost.
-        setAnchorBounds({ x: 0, y: HEADER_HEIGHT, width: 160, height: SHEET_ROW_HEIGHT });
+        setAnchorBounds({ x: 0, y: headerHeight, width: 160 * zoom, height: SHEET_ROW_HEIGHT * zoom });
       }
     };
     id = requestAnimationFrame(place);
     return () => cancelAnimationFrame(id);
-  }, [editing, size]);
+  }, [editing, size, headerHeight, zoom]);
 
   // The grid hands focus back to its canvas a moment after a click (and after a commit). If that lands after a key has opened the
   // editor, typing would go to the canvas. While the editor is open, a focus move into the grid that no pointer press caused goes
@@ -189,10 +208,11 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   }, [editorOpen]);
 
   const columns = useMemo<GridColumn[]>(
-    () => source.columns.map((c, i) => ({ id: c.id, title: columnLetter(i), width: resizing[String(i)] ?? c.width, hasMenu: true })),
+    // `resizing` holds sizes at 100 %, like the source.
+    () => source.columns.map((c, i) => ({ id: c.id, title: columnLetter(i), width: zoomedSize(resizing[String(i)] ?? c.width, zoom), hasMenu: true })),
     // `tick` re-renders after a merge; the source object is the same, so the columns are read again each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [source, resizing, source.columns],
+    [source, resizing, source.columns, zoom],
   );
 
   const ensureRegion = useCallback(
@@ -210,8 +230,8 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     [source],
   );
 
-  const paintGrid = useMemo(() => gridOf(source), [source]);
-  const measure = useMemo(() => canvasMeasure({ baseFontPx: 13, fontFamily: theme.fontFamily, fallback: measureSheetText }), [theme.fontFamily]);
+  const paintGrid = useMemo(() => gridOf(source, zoom), [source, zoom]);
+  const measure = useMemo(() => canvasMeasure({ baseFontPx: 13, zoom, fontFamily: theme.fontFamily, fallback: measureSheetText }), [theme.fontFamily, zoom]);
 
   const getCellContent = useCallback(
     ([col, row]: Item): GridCell => {
@@ -230,10 +250,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         allowOverlay: false,
         readonly: true,
         contentAlign: style.h ?? (numeric ? "right" : error ? "center" : "left"),
-        themeOverride: cellTheme(style, theme, error),
+        themeOverride: cellTheme(style, theme, error, zoom),
       };
     },
-    [source, theme, paintGrid, measure],
+    [source, theme, paintGrid, measure, zoom],
   );
 
   // What the cells of one pass drew; `afterGrid` paints their borders, merges and planned text once the lines are down.
@@ -246,7 +266,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       drawContent();
       if (!source.style(row, col).u || cell.kind !== GridCellKind.Text) return;
       const align = cell.contentAlign === "right" || cell.contentAlign === "center" ? cell.contentAlign : "left";
-      drawUnderline(ctx, rect, cell.displayData, align, args.theme.textDark);
+      drawUnderline(ctx, rect, cell.displayData, align, args.theme.textDark, zoom);
     };
     draw.afterGrid = ctx => {
       const cells = painted.current;
@@ -259,10 +279,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       paintOverlay(ctx, paintGrid, cells, measure, { bg: theme.bgCell, text: theme.textDark, tint, baseFontPx: 13, fontFamily: theme.fontFamily });
     };
     return draw;
-  }, [source, theme, paintGrid, measure]);
+  }, [source, theme, paintGrid, measure, zoom]);
 
   let frozenRowsHeight = 0;
-  for (let r = 0; r < source.frozen.rows; r++) frozenRowsHeight += source.rowHeight(r) ?? SHEET_ROW_HEIGHT;
+  for (let r = 0; r < source.frozen.rows; r++) frozenRowsHeight += zoomedSize(source.size("row", r), zoom);
   const errorCell = source.peek(activeRow, activeCol);
   const errorLine = errorCell?.t === "e" && source.errorMessage(activeRow, activeCol) !== null ? `${errorCell.v} ${source.errorMessage(activeRow, activeCol)}` : null;
 
@@ -442,20 +462,22 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   }, [canWrite, source]);
 
   const onKeyDown = useCallback(
-    (event: { key: string; code?: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; cancel: () => void; preventDefault: () => void }) => {
+    (event: GridKeyLike & { cancel: () => void; preventDefault: () => void }) => {
       if (editing !== null) return;
-      if (clip.onKey(event) || fill.onKey(event)) {
+      const id = match(browserKey(event), "grid", isMacPlatform());
+      if (id !== null && overlayOpen()) return;
+      if (clip.onKey(event, id) || fill.onKey(id)) {
         event.cancel();
         return;
       }
       const range = rangeOf(selection, activeCell);
       const mod = event.ctrlKey || event.metaKey;
-      if (mod && !event.shiftKey && event.key.toLowerCase() === "z") {
+      if (id === "edit.undo") {
         event.cancel();
         void ops.undo();
         return;
       }
-      if (mod && (event.key.toLowerCase() === "y" || (event.shiftKey && event.key.toLowerCase() === "z"))) {
+      if (id === "edit.redo") {
         event.cancel();
         void ops.redo();
         return;
@@ -466,55 +488,73 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         return;
       }
       const arrow = ARROWS[event.key];
+      // Ctrl/Cmd+arrow (with or without Shift) is the keymap's grid.edge-*: the edge of the data, not of the sheet.
+      const edgeId = arrow === undefined ? null : match(new KeyboardEvent("keydown", { key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey }), "grid", isMacPlatform());
+      if (arrow !== undefined && edgeId?.startsWith("grid.edge-") === true) {
+        event.cancel();
+        event.preventDefault();
+        const dir = { dRow: arrow[0], dCol: arrow[1] };
+        if (!event.shiftKey) {
+          const to = dataEdge(source.edgeGrid(), activeCell, dir);
+          moveTo(to.row, to.col);
+          return;
+        }
+        // Shift moves the selection's far side from its anchor, along the anchor's row or column.
+        const anchor = activeCell;
+        const far = { row: arrow[0] === 0 ? anchor.row : range.r0 < anchor.row ? range.r0 : range.r1, col: arrow[1] === 0 ? anchor.col : range.c0 < anchor.col ? range.c0 : range.c1 };
+        const to = dataEdge(source.edgeGrid(), far, dir);
+        const r0 = arrow[0] === 0 ? range.r0 : Math.min(anchor.row, to.row);
+        const r1 = arrow[0] === 0 ? range.r1 : Math.max(anchor.row, to.row);
+        const c0 = arrow[1] === 0 ? range.c0 : Math.min(anchor.col, to.col);
+        const c1 = arrow[1] === 0 ? range.c1 : Math.max(anchor.col, to.col);
+        gridRef.current?.scrollTo(to.col, to.row);
+        setSel({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [anchor.col, anchor.row], range: { x: c0, y: r0, width: c1 - c0 + 1, height: r1 - r0 + 1 }, rangeStack: [] } });
+        return;
+      }
       if (arrow !== undefined && !mod && !event.shiftKey && !event.altKey && source.merges().length > 0) {
         event.cancel();
         const to = step(source.mergeLookup(), activeCell, arrow[0], arrow[1], { rows: source.rowCount(), cols: source.colCount() });
         moveTo(to.row, to.col);
         return;
       }
-      if (canWrite) {
-        const op = formatShortcut(event, range, source.style(activeCell.row, activeCell.col));
-        if (op !== null) {
-          event.cancel();
-          send([op]);
-          return;
-        }
+      if (id === "grid.context-menu") {
+        // Shift+F10 or the Menu key: the menu a right click on the active cell opens, under that cell.
+        event.cancel();
+        event.preventDefault();
+        const box = gridRef.current?.getBounds(activeCell.col, activeCell.row);
+        if (box !== undefined) setMenu(headerMenuAt(selection, "col", activeCell.col, box.x, box.y + box.height));
+        return;
       }
       if (!canWrite || mod || event.altKey) return;
       const base = setSelection(syncCell(edit.current, activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col)), range);
       const printable = event.key.length === 1;
-      if (printable || event.key === "Backspace" || event.key === "F2") {
+      if (printable || event.key === "Backspace" || (id === "grid.edit-cell" && event.key === "F2")) {
         event.cancel();
         // The editor takes focus before the browser inserts the key: stop the insert, the key is already the editor's start value.
         event.preventDefault();
         const next = reduceEditKey(base, { key: event.key });
         edit.current = next;
         startEditing(activeCell.row, activeCell.col, next.mode === "enter" ? event.key : next.buffer, next.mode === "enter" ? "enter" : "edit");
-      } else if (event.key === "Delete") {
+      } else if (id === "edit.delete") {
         event.cancel();
         applyIntent(reduceEditKey(base, { key: "Delete" }));
-      } else if (event.key === "Enter") {
+      } else if (id === "grid.edit-cell") {
         event.cancel();
+        // The editor has focus before the browser acts on the key: unstopped, Enter would put a newline in it.
+        event.preventDefault();
         startEditing(activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col), "edit");
       }
     },
-    [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, painter, selection, send, source, startEditing],
+    [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, painter, selection, setSel, source, startEditing],
   );
 
+  const openMenu = (axis: "row" | "col", index: number, x: number, y: number) => setMenu(headerMenuAt(selection, axis, index, x, y));
   const marqueeBox = clip.region(theme.accentLight ?? theme.accentColor);
   const regions = useMemo(() => {
     const list = editing === null ? [] : refRegions(refs, { tab, dark: mode === "dark", rows: source.rowCount(), cols: source.colCount() });
     const all = marqueeBox === undefined ? list : [...list, marqueeBox];
     return all.length === 0 ? undefined : all;
   }, [editing, refs, tab, mode, source, marqueeBox]);
-
-  const openMenu = (axis: "row" | "col", index: number, x: number, y: number) => {
-    const cur = selection.current;
-    const inSel = axis === "col" ? cur !== undefined && index >= cur.range.x && index < cur.range.x + cur.range.width : cur !== undefined && index >= cur.range.y && index < cur.range.y + cur.range.height;
-    const from = inSel && cur !== undefined ? (axis === "col" ? cur.range.x : cur.range.y) : index;
-    const to = inSel && cur !== undefined ? (axis === "col" ? cur.range.x + cur.range.width - 1 : cur.range.y + cur.range.height - 1) : index;
-    setMenu({ axis, from, to, x, y });
-  };
 
   return (
     <div className="flex h-full min-h-[240px] w-full flex-col">
@@ -561,9 +601,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           rows={source.rowCount()}
           getCellContent={getCellContent}
           theme={theme}
-          rowHeight={r => source.rowHeight(r) ?? SHEET_ROW_HEIGHT}
-          headerHeight={HEADER_HEIGHT}
-          rowMarkers={{ kind: "number", width: 46, headerDisabled: false }}
+          rowHeight={r => zoomedSize(source.size("row", r), zoom)}
+          headerHeight={headerHeight}
+          rowMarkers={{ kind: "number", width: Math.round(46 * zoom), headerDisabled: false }}
           freezeColumns={source.frozen.columns}
           smoothScrollX
           smoothScrollY
@@ -582,16 +622,18 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           }}
           onVisibleRegionChanged={range => ensureRegion(range.y, range.height)}
           drawCell={drawCell}
-          onColumnResizeStart={() => {
-            dragging.current = true;
+          // The grid reports widths on screen, and its limits are on screen too; widths are kept and saved at 100 %.
+          minColumnWidth={MIN_DRAG_WIDTH * zoom}
+          maxColumnWidth={MAX_DRAG_WIDTH * zoom}
+          onColumnResizeStart={(_c, width, index) => columnDrag.start(index, width)}
+          onColumnResize={(_c, width, index) => {
+            const what = columnDrag.move(index, width);
+            if (what === "drag") setResizing(r => ({ ...r, [String(index)]: clampSize("col", width / zoom) }));
+            else if (what === "fit") send([resizeOp("col", autofitWidths(source, [index], measureSheetTextToFit))]);
           }}
-          onColumnResize={(_c, width, index) => setResizing(r => ({ ...r, [String(index)]: clampSize("col", width) }))}
           onColumnResizeEnd={(_c, width, index) => {
-            const fit = !dragging.current;
-            dragging.current = false;
             setResizing({});
-            const px = fit ? autofitWidths(source, [index], measureSheetText)[String(index)]! : clampSize("col", width);
-            send([resizeOp("col", { [String(index)]: px })]);
+            if (columnDrag.end() === "save") send([resizeOp("col", { [String(index)]: clampSize("col", width / zoom) })]);
           }}
           onHeaderMenuClick={(col, bounds) => openMenu("col", col, bounds.x, bounds.y + bounds.height)}
           onHeaderContextMenu={(col, event) => {
@@ -622,7 +664,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         </div>
       )}
       {source.frozen.rows > 0 && topRow === 0 && (
-        <div data-name="frozen-rows-divider" aria-hidden className="pointer-events-none absolute inset-x-0 z-10 h-[2px] bg-border" style={{ top: HEADER_HEIGHT + frozenRowsHeight - 1 }} />
+        <div data-name="frozen-rows-divider" aria-hidden className="pointer-events-none absolute inset-x-0 z-10 h-[2px] bg-border" style={{ top: headerHeight + frozenRowsHeight - 1 }} />
       )}
       {errorLine !== null && (
         <div role="status" data-name="cell-error" className="absolute bottom-1 left-1 z-10 rounded border bg-background px-2 py-0.5 text-xs text-destructive shadow">
@@ -634,8 +676,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         <div
           data-name="cell-editor"
           className="absolute z-20"
-          style={{ left: anchorBounds?.x ?? 0, top: anchorBounds?.y ?? HEADER_HEIGHT, minWidth: Math.max(anchorBounds?.width ?? 0, 160), opacity: anchorBounds === null ? 0 : 1 }}
+          style={{ left: anchorBounds?.x ?? 0, top: anchorBounds?.y ?? headerHeight, opacity: anchorBounds === null ? 0 : 1 }}
         >
+          {/* The editor's text is set in rem; at a zoom the whole box is scaled to the cell, from its top-left corner. */}
+          <div data-name="cell-editor-zoom" style={{ minWidth: Math.max((anchorBounds?.width ?? 0) / zoom, 160), transform: zoom === 1 ? undefined : `scale(${zoom})`, transformOrigin: zoom === 1 ? undefined : "top left" }}>
           <FormulaEditor
             initialValue={editing.value}
             startMode={editing.mode}
@@ -661,6 +705,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
             }}
             onRefsChange={setRefs}
           />
+          </div>
         </div>
       )}
       {clip.notice !== null && (

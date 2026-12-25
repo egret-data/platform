@@ -1,19 +1,29 @@
-import { isTextEntry } from "../tabKeys";
-import { availability, buildActions, type ShellAction, type ShellContext } from "./menuModel";
+import { isMacPlatform, KEYMAP, match, shortcutTexts } from "./keymap";
+import { availability, type ShellAction, type ShellContext } from "./menuModel";
+import { overlayOpen } from "./overlay";
 
-/** The rows of the Keyboard shortcuts dialog: one per action that shows a shortcut. */
-export const SHORTCUT_TABLE: { id: string; label: string; keys: string }[] = buildActions()
-  .filter(a => a.shortcut !== undefined)
-  .map(a => ({ id: a.id, label: a.label, keys: a.shortcut! }));
+/**
+ * Keys in the map that do nothing in this build, so neither the shortcuts dialog nor a menu may show them:
+ * comments arrive with S5.
+ */
+export const NOT_BOUND: ReadonlySet<string> = new Set(["comment.add"]);
+
+/** The rows of the Keyboard shortcuts dialog: every chord of the keymap that does something, in the map's order. */
+export function shortcutRows(mac: boolean): { id: string; label: string; keys: string[] }[] {
+  return KEYMAP.filter(b => !NOT_BOUND.has(b.id)).map(b => ({ id: b.id, label: b.label, keys: shortcutTexts(b.id, mac) }));
+}
 
 /**
  * Runs the bound action a key press asks for, when it may: not while a text field, text area or editable element
- * has the key, not when something already handled it, and not for a viewer. Returns whether it ran.
+ * has the key (the keymap's `match` refuses those, an input method's composition and AltGr), not when something
+ * already handled it, not while a dialog, menu or popover is open, and not when the action is off (a viewer's Ctrl+B
+ * changes nothing). Returns whether it ran.
  */
-export function runShortcut(event: KeyboardEvent, actions: readonly ShellAction[], ctx: ShellContext): boolean {
-  if (event.defaultPrevented || isTextEntry(event.target)) return false;
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return false;
-  const action = actions.find(a => a.bind === true && a.code === event.code);
+export function runShortcut(event: KeyboardEvent, actions: readonly ShellAction[], ctx: ShellContext, mac = isMacPlatform()): boolean {
+  if (event.defaultPrevented) return false;
+  const id = match(event, "shell", mac) ?? match(event, "grid", mac);
+  if (id === null || overlayOpen()) return false;
+  const action = actions.find(a => a.bind === true && a.id === id);
   if (action === undefined || availability(action, ctx) !== null) return false;
   event.preventDefault();
   action.run(ctx);

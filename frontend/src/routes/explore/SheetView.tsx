@@ -14,7 +14,9 @@ import { CustomFormatDialog, MergeConfirmDialog, ShortcutsDialog } from "@/compo
 import type { SheetGridApi } from "@/components/sheets/shell/gridApi";
 import type { MergeMode } from "@/components/sheets/grid/sheet/types";
 import { buildActions, type ShellContext } from "@/components/sheets/shell/menuModel";
+import { readZoom, writeZoom } from "@/components/sheets/shell/zoom";
 import { runShortcut } from "@/components/sheets/shell/shortcuts";
+import { stepRegion } from "@/components/sheets/shell/regions";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
 import { insertChoices } from "@/components/sheets/chrome/InsertMenu";
 import { selectionFromGrid } from "@/components/sheets/chrome/selection";
@@ -702,12 +704,12 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const writable = canWrite && status !== "readonly";
   const maxTabs = useSheetsMaxTabs(ws);
 
-  // Ctrl+PgDn/PgUp and Alt+Down/Up in a grid switch tabs, as they do on the strip; a cell or formula editor keeps
+  // Alt+Down/Up and Ctrl+Shift+PgDn/PgUp in a grid switch tabs, as they do on the strip; a cell or formula editor keeps
   // its keys. Focus moves to the new tab's grid so the next press works too.
   const focusGridFor = useRef<string | null>(null);
   const onGridAreaKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || isTextEntry(event.target)) return;
-    const step = tabStep(event);
+    const step = tabStep(event.nativeEvent);
     if (step === 0) return;
     event.preventDefault();
     event.stopPropagation();
@@ -742,6 +744,12 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const setGridlines = useCallback((on: boolean) => {
     setGridlinesState(on);
     localStorage.setItem(GRIDLINES_KEY, on ? "on" : "off");
+  }, []);
+  // Zoom is the viewer's own (a viewer can zoom too): kept in this browser, never sent to the workbook.
+  const [zoom, setZoomState] = useState(() => readZoom());
+  const setZoom = useCallback((percent: number) => {
+    setZoomState(percent);
+    writeZoom(percent);
   }, []);
   const [customOpen, setCustomOpen] = useState(false);
   const [pendingMerge, setPendingMerge] = useState<MergeMode | null>(null);
@@ -837,6 +845,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     togglePanel,
     gridlines,
     setGridlines,
+    zoom,
+    setZoom,
     insert: choices,
     tabLimitWhy,
     insertPivot: () => choices.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, choices.pivot.sourceKey!) })),
@@ -869,12 +879,23 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     importFile: () => importInput.current?.click(),
   };
   // Bound shortcuts (Ctrl+B …) run from anywhere on the screen, never while a field or the cell editor has the key.
+  // Alt+Shift+letter, which opens a menu, is the menu bar's own listener.
   const shellRef = useRef(shell);
   useEffect(() => {
     shellRef.current = shell;
   });
   useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent) => void runShortcut(event, shellActions, shellRef.current);
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      // F6 and Shift+F6 move between the menu bar, toolbar, name box, grid, side panel and sheet tabs.
+      const focusGrid = () => {
+        const grid = shellRef.current.sheetGrid ?? gridHandle.current;
+        if (grid === null || grid === undefined) return false;
+        grid.focus();
+        return true;
+      };
+      if (stepRegion(event, { focusGrid })) return;
+      runShortcut(event, shellActions, shellRef.current);
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [shellActions]);
@@ -1020,6 +1041,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               onStats={onSheetStats}
               onApi={setSheetGrid}
               gridlines={gridlines}
+              zoom={zoom / 100}
               tabNames={tabsNow.map(t => t.name)}
               onJumpTab={jumpToTab}
               jumpRequest={pendingJump !== null && pendingJump.key === activeKey ? pendingJump : null}
@@ -1077,6 +1099,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               <div className="min-h-0 flex-1">
                 <SheetGrid
                   gridlines={gridlines}
+                  zoom={zoom / 100}
                   handleRef={gridHandle}
                   source={source}
                   columns={visible}

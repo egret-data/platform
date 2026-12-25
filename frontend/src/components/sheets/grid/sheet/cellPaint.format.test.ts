@@ -380,14 +380,12 @@ describe("font whitelist", () => {
   it("canvas.font is never set from a font outside the list, when measuring", async () => {
     const set: string[] = [];
     const fake = {
-      getContext: () => ({
-        set font(v: string) {
-          set.push(v);
-        },
-        measureText: (t: string) => ({ width: t.length }),
-      }),
+      set font(v: string) {
+        set.push(v);
+      },
+      measureText: (t: string) => ({ width: t.length }),
     };
-    vi.spyOn(document, "createElement").mockReturnValue(fake as unknown as HTMLElement);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(fake as unknown as null);
     const mod = await import("./cellPaint");
     const m = mod.canvasMeasure({ baseFontPx: 13, fontFamily: "Inter", fallback: t => t.length });
     m("abc", { ...PLAIN, font: EVIL });

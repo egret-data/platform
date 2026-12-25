@@ -1,3 +1,5 @@
+import { onFontsLoaded, textCanvas } from "../theme/textCanvas";
+import { zoomedSize } from "../theme/sheetTheme";
 import type { BorderSide, CellRange, CellStyle } from "./types";
 
 /** The font a styled cell is drawn in, or null when the style adds nothing to the base font. */
@@ -15,14 +17,16 @@ export function drawUnderline(
   text: string,
   align: "left" | "center" | "right",
   color: string,
+  zoom = 1,
 ): void {
   if (text === "") return;
-  const width = Math.min(ctx.measureText(text).width, Math.max(0, rect.width - 2 * PAD));
-  const x = align === "left" ? rect.x + PAD : align === "right" ? rect.x + rect.width - PAD - width : rect.x + (rect.width - width) / 2;
-  const y = Math.round(rect.y + rect.height / 2 + 7) + 0.5;
+  const pad = PAD * zoom;
+  const width = Math.min(ctx.measureText(text).width, Math.max(0, rect.width - 2 * pad));
+  const x = align === "left" ? rect.x + pad : align === "right" ? rect.x + rect.width - pad - width : rect.x + (rect.width - width) / 2;
+  const y = Math.round(rect.y + rect.height / 2 + 7 * zoom) + 0.5;
   ctx.save();
   ctx.strokeStyle = color;
-  ctx.lineWidth = 1;
+  ctx.lineWidth = lineAt(1, zoom);
   ctx.beginPath();
   ctx.moveTo(x, y);
   ctx.lineTo(x + width, y);
@@ -56,7 +60,7 @@ export interface PaintCtx {
   clip(): void;
   fillRect(x: number, y: number, w: number, h: number): void;
   fillText(text: string, x: number, y: number): void;
-  measureText(text: string): { width: number };
+  measureText(text: string): { width: number; actualBoundingBoxAscent?: number; actualBoundingBoxDescent?: number };
   moveTo(x: number, y: number): void;
   lineTo(x: number, y: number): void;
   stroke(): void;
@@ -74,6 +78,8 @@ export interface PaintGrid {
   width(col: number): number;
   height(row: number): number;
   mergeAt(row: number, col: number): CellRange | undefined;
+  /** The viewer's zoom (1 is 100 %): `width` and `height` are already zoomed, and padding, lines and fonts are scaled to match. */
+  zoom?: number;
 }
 
 export interface Rect {
@@ -98,7 +104,12 @@ export interface OverlayOptions {
   tint?: (merge: CellRange) => string | undefined;
   baseFontPx?: number;
   fontFamily?: string;
+  /** The viewer's zoom: fonts are drawn this many times larger. */
+  zoom?: number;
 }
+
+/** A line `px` wide at 100 %, at a zoom: whole pixels, never under one. */
+const lineAt = (px: number, zoom: number) => Math.max(1, Math.round(px * zoom));
 
 /** The width of `text` in the font of `style`. */
 export type Measure = (text: string, style: CellStyle) => number;
@@ -116,7 +127,7 @@ const FONT_STACKS: Record<string, string> = {
 /** Points (the size a person picks) to canvas pixels. */
 export const pointsToPx = (pt: number): number => Math.round((pt * 96) / 72);
 
-/** The CSS font stack of a style's font family, or null for Inter (the grid's own font). */
+/** The CSS font stack of a style's font family, or null for the grid's own font (the theme's, which is the app's). */
 export function fontStack(font: string | null | undefined): string | null {
   // Own keys only: `__proto__` and `constructor` are on the object too, and must not pass as a font.
   return font != null && Object.hasOwn(FONT_STACKS, font) ? FONT_STACKS[font]! : null;
@@ -173,7 +184,7 @@ function inkOf(style: CellStyle, opts: OverlayOptions): string {
 const WIDTHS = { thin: 1, medium: 2, thick: 3, dashed: 1, dotted: 1, double: 3 } as const;
 
 /** The theme keys one cell's style changes: fill, text colour, font size, family, bold and italic. */
-export function cellTheme(style: CellStyle, base: { baseFontStyle: string; fontFamily: string; textDark?: string }, error: boolean): Record<string, string> {
+export function cellTheme(style: CellStyle, base: { baseFontStyle: string; fontFamily: string; textDark?: string }, error: boolean, zoom = 1): Record<string, string> {
   const out: Record<string, string> = {};
   if (style.fill != null) out.bgCell = style.fill;
   if (style.color != null) out.textDark = style.color;
@@ -182,7 +193,8 @@ export function cellTheme(style: CellStyle, base: { baseFontStyle: string; fontF
     const ink = textOnFill(style.fill, base.textDark);
     if (ink !== null) out.textDark = ink;
   }
-  const size = style.size == null ? base.baseFontStyle : `${pointsToPx(style.size)}px`;
+  // The base style is already zoomed (`zoomTheme`); a cell's own size is scaled here.
+  const size = style.size == null ? base.baseFontStyle : `${pointsToPx(style.size) * zoom}px`;
   const font = cellFontStyle(style, size) ?? (style.size == null ? null : size);
   if (font !== null) out.baseFontStyle = font;
   const stack = fontStack(style.font);
@@ -191,7 +203,7 @@ export function cellTheme(style: CellStyle, base: { baseFontStyle: string; fontF
 }
 
 function fontPx(style: CellStyle, opts: OverlayOptions): number {
-  return style.size == null ? (opts.baseFontPx ?? 13) : pointsToPx(style.size);
+  return (style.size == null ? (opts.baseFontPx ?? 13) : pointsToPx(style.size)) * (opts.zoom ?? 1);
 }
 
 function fontOf(style: CellStyle, opts: OverlayOptions): string {
@@ -199,7 +211,17 @@ function fontOf(style: CellStyle, opts: OverlayOptions): string {
   return `${style.i ? "italic " : ""}${style.b ? "bold " : ""}${fontPx(style, opts)}px ${family}`;
 }
 
-const lineHeight = (px: number) => Math.round(px * 1.25);
+/** A line's height at a zoom: rounded at 100 % and then scaled, so text keeps its place in the row at every zoom. */
+const lineHeight = (px: number, zoom: number) => Math.round((px / zoom) * 1.25) * zoom;
+
+/**
+ * How far below a line's middle to draw so that its capitals and digits are centred on it: the canvas "middle" baseline
+ * is the middle of the em box, which sits lower than theirs. Glide shifts its own text (the row numbers) the same way.
+ */
+function middleShift(ctx: PaintCtx): number {
+  const m = ctx.measureText("H");
+  return ((m.actualBoundingBoxAscent ?? 0) - (m.actualBoundingBoxDescent ?? 0)) / 2;
+}
 
 /** The edge between a cell and its neighbour on one side: the top or left cell's side wins, the other's is the fallback. */
 function resolveEdge(grid: PaintGrid, row: number, col: number, side: "top" | "right" | "bottom" | "left"): BorderSide | null {
@@ -216,15 +238,16 @@ function resolveEdge(grid: PaintGrid, row: number, col: number, side: "top" | "r
   }
 }
 
-function strokeEdge(ctx: PaintCtx, side: BorderSide, x1: number, y1: number, x2: number, y2: number, vertical: boolean): void {
-  const width = WIDTHS[side.style];
-  const lines = side.style === "double" ? [-1, 1] : [0];
+function strokeEdge(ctx: PaintCtx, side: BorderSide, x1: number, y1: number, x2: number, y2: number, vertical: boolean, zoom: number): void {
+  const width = lineAt(WIDTHS[side.style], zoom);
+  const one = lineAt(1, zoom);
+  const lines = side.style === "double" ? [-one, one] : [0];
   ctx.strokeStyle = side.color;
-  ctx.lineWidth = side.style === "double" ? 1 : width;
-  ctx.setLineDash(side.style === "dashed" ? [4, 3] : side.style === "dotted" ? [1, 2] : []);
+  ctx.lineWidth = side.style === "double" ? one : width;
+  ctx.setLineDash(side.style === "dashed" ? [4 * one, 3 * one] : side.style === "dotted" ? [one, 2 * one] : []);
   for (const shift of lines) {
     // A 1 px or 3 px line sits on the middle of a pixel, a 2 px line on the pixel boundary.
-    const nudge = (width % 2 === 1 || side.style === "double" ? 0.5 : 0) + shift;
+    const nudge = ((side.style === "double" ? one : width) % 2 === 1 ? 0.5 : 0) + shift;
     ctx.beginPath();
     if (vertical) {
       ctx.moveTo(x1 + nudge, y1);
@@ -283,7 +306,7 @@ export function textPlan(grid: PaintGrid, row: number, col: number, measure: Mea
   const isText = grid.isText(row, col);
   const align = style.h ?? (isText ? "left" : "right");
   const v = style.v ?? null; // unset is bottom, as in Excel and Google Sheets (Glide's own paint would centre it)
-  const avail = grid.width(col) - 2 * PAD;
+  const avail = grid.width(col) - 2 * PAD * (grid.zoom ?? 1);
   const width = (t: string) => measure(t, style);
   if (wrap === "wrap") return { lines: wrapLines(text, avail, width), from: col, to: col, align, v: v ?? "bottom" };
   const one = text.replace(/\n/g, " ");
@@ -309,8 +332,8 @@ export function textPlan(grid: PaintGrid, row: number, col: number, measure: Mea
 }
 
 function paintLines(ctx: PaintCtx, lines: string[], area: Rect, style: CellStyle, align: TextPlan["align"], v: TextPlan["v"], opts: OverlayOptions, clip: Rect): void {
-  const px = fontPx(style, opts);
-  const lh = lineHeight(px);
+  const z = opts.zoom ?? 1;
+  const lh = lineHeight(fontPx(style, opts), z);
   const color = inkOf(style, opts);
   ctx.save();
   ctx.beginPath();
@@ -321,21 +344,22 @@ function paintLines(ctx: PaintCtx, lines: string[], area: Rect, style: CellStyle
   ctx.textAlign = align;
   ctx.textBaseline = "middle";
   const block = lines.length * lh;
-  const top = v === "top" ? area.y + 3 : v === "middle" ? area.y + (area.height - block) / 2 : area.y + area.height - 3 - block;
-  const x = align === "left" ? area.x + PAD : align === "right" ? area.x + area.width - PAD : area.x + area.width / 2;
+  const shift = middleShift(ctx);
+  const top = v === "top" ? area.y + 3 * z : v === "middle" ? area.y + (area.height - block) / 2 : area.y + area.height - 3 * z - block;
+  const x = align === "left" ? area.x + PAD * z : align === "right" ? area.x + area.width - PAD * z : area.x + area.width / 2;
   lines.forEach((line, i) => {
     const cy = top + i * lh + lh / 2;
-    ctx.fillText(line, x, cy);
-    if (style.strike || style.u) paintDecorations(ctx, line, x, cy, align, style, color);
+    ctx.fillText(line, x, cy + shift);
+    if (style.strike || style.u) paintDecorations(ctx, line, x, cy, align, style, color, z);
   });
   ctx.restore();
 }
 
-function paintDecorations(ctx: PaintCtx, line: string, x: number, cy: number, align: TextPlan["align"], style: CellStyle, color: string): void {
+function paintDecorations(ctx: PaintCtx, line: string, x: number, cy: number, align: TextPlan["align"], style: CellStyle, color: string, zoom: number): void {
   const width = ctx.measureText(line).width;
   const left = align === "left" ? x : align === "right" ? x - width : x - width / 2;
   ctx.strokeStyle = color;
-  ctx.lineWidth = 1;
+  ctx.lineWidth = lineAt(1, zoom);
   ctx.setLineDash([]);
   const draw = (y: number) => {
     ctx.beginPath();
@@ -344,7 +368,7 @@ function paintDecorations(ctx: PaintCtx, line: string, x: number, cy: number, al
     ctx.stroke();
   };
   if (style.strike) draw(Math.round(cy) + 0.5);
-  if (style.u) draw(Math.round(cy + 7) + 0.5);
+  if (style.u) draw(Math.round(cy + 7 * zoom) + 0.5);
 }
 
 const sum = (from: number, to: number, size: (i: number) => number) => {
@@ -371,17 +395,19 @@ function paintEdges(ctx: PaintCtx, grid: PaintGrid, { row, col, rect }: Painted)
   const left = inside(row, col - 1) ? null : resolveEdge(grid, row, col, "left");
   const top = inside(row - 1, col) ? null : resolveEdge(grid, row, col, "top");
   const { x, y, width, height } = rect;
-  if (right !== null) strokeEdge(ctx, right, x + width, y, x + width, y + height, true);
-  if (bottom !== null) strokeEdge(ctx, bottom, x, y + height, x + width, y + height, false);
-  if (left !== null) strokeEdge(ctx, left, x, y, x, y + height, true);
-  if (top !== null) strokeEdge(ctx, top, x, y, x + width, y, false);
+  const z = grid.zoom ?? 1;
+  if (right !== null) strokeEdge(ctx, right, x + width, y, x + width, y + height, true, z);
+  if (bottom !== null) strokeEdge(ctx, bottom, x, y + height, x + width, y + height, false, z);
+  if (left !== null) strokeEdge(ctx, left, x, y, x, y + height, true, z);
+  if (top !== null) strokeEdge(ctx, top, x, y, x + width, y, false, z);
 }
 
 /**
  * Everything a cell's box cannot hold, painted after the grid lines: merged areas, text with a plan (wrap, vertical
  * alignment, overflow), strike and underline of planned text, and borders. `cells` are the cells the grid just drew.
  */
-export function paintOverlay(ctx: PaintCtx, grid: PaintGrid, cells: readonly Painted[], measure: Measure, opts: OverlayOptions = {}): void {
+export function paintOverlay(ctx: PaintCtx, grid: PaintGrid, cells: readonly Painted[], measure: Measure, given: OverlayOptions = {}): void {
+  const opts = grid.zoom === undefined ? given : { ...given, zoom: grid.zoom };
   const merges = new Map<string, { merge: CellRange; first: Painted; clip: Rect }>();
   ctx.save();
   for (const cell of cells) {
@@ -441,7 +467,7 @@ function paintMerge(ctx: PaintCtx, grid: PaintGrid, merge: CellRange, first: Pai
   if (text === "") return;
   const isText = grid.isText(merge.r0, merge.c0);
   const align = style.h ?? (isText ? "left" : "right");
-  const avail = area.width - 2 * PAD;
+  const avail = area.width - 2 * PAD * (grid.zoom ?? 1);
   const lines = style.wrap === "wrap" ? wrapLines(text, avail, t => measure(t, style)) : [text.replace(/\n/g, " ")];
   paintLines(ctx, lines, area, style, align, style.v ?? "bottom", opts, { x: Math.max(clip.x, area.x + 1), y: Math.max(clip.y, area.y + 1), width: Math.min(clip.width, area.width), height: Math.min(clip.height, area.height) });
 }
@@ -455,8 +481,9 @@ export function gridOf(source: {
   peek(row: number, col: number): { t: string } | undefined;
   size(axis: "row" | "col", index: number): number;
   mergeAt(row: number, col: number): CellRange | undefined;
-}): PaintGrid {
+}, zoom = 1): PaintGrid {
   return {
+    zoom,
     get rows() {
       return source.rowCount();
     },
@@ -466,13 +493,11 @@ export function gridOf(source: {
     style: (r, c) => source.style(r, c),
     display: (r, c) => source.display(r, c),
     isText: (r, c) => source.peek(r, c)?.t === "s",
-    width: c => source.size("col", c),
-    height: r => source.size("row", r),
+    width: c => zoomedSize(source.size("col", c), zoom),
+    height: r => zoomedSize(source.size("row", r), zoom),
     mergeAt: (r, c) => source.mergeAt(r, c),
   };
 }
-
-let shared: CanvasRenderingContext2D | null | undefined;
 
 /** Most widths one measure holds: a viewport of wrapped text is some thousands, so this is many screens and a bounded few MB. */
 const MEASURE_CACHE_LIMIT = 20000;
@@ -481,7 +506,7 @@ const NO_FONTS = {};
 const caches = new WeakMap<object, Map<string, number>>();
 
 /**
- * One width cache per font source with one `loadingdone` listener, however many measures are made: a measure is made per
+ * One width cache per font source with one listener for loaded fonts, however many measures are made: a measure is made per
  * grid mount, and a listener per measure would stay on `document.fonts` (holding its widths) after the tab is closed.
  * The key carries the font, so measures of different fonts share the map without mixing.
  */
@@ -492,7 +517,7 @@ function widthCache(fonts: EventTarget | undefined): Map<string, number> {
     const made = new Map<string, number>();
     cache = made;
     caches.set(owner, made);
-    fonts?.addEventListener("loadingdone", () => made.clear());
+    if (fonts !== undefined) onFontsLoaded(fonts, () => made.clear());
   }
   return cache;
 }
@@ -504,19 +529,21 @@ function widthCache(fonts: EventTarget | undefined): Map<string, number> {
  */
 export function canvasMeasure(opts: {
   baseFontPx: number;
+  /** The viewer's zoom: widths are of text this many times larger. */
+  zoom?: number;
   fontFamily: string;
   fallback: (text: string) => number;
   /** A canvas to measure on, for a test. */
   ctx?: CanvasRenderingContext2D;
   limit?: number;
-  /** Where `loadingdone` comes from: `document.fonts` unless a test passes its own. */
+  /** Whose loads are listened to: `document.fonts` unless a test passes its own. */
   fonts?: EventTarget;
 }): Measure {
   const limit = opts.limit ?? MEASURE_CACHE_LIMIT;
   const fonts = opts.fonts ?? (typeof document === "undefined" ? undefined : (document.fonts as EventTarget | undefined));
   const cache = widthCache(fonts);
   return (text, style) => {
-    const ctx = opts.ctx ?? canvas();
+    const ctx = opts.ctx ?? textCanvas();
     if (ctx === null) return (opts.fallback(text) * fontPx(style, opts)) / opts.baseFontPx;
     const font = fontOf(style, opts);
     const key = `${font}\n${text}`;
@@ -528,9 +555,4 @@ export function canvasMeasure(opts: {
     cache.set(key, width);
     return width;
   };
-}
-
-function canvas(): CanvasRenderingContext2D | null {
-  if (shared === undefined) shared = typeof document === "undefined" ? null : (document.createElement("canvas").getContext("2d") ?? null);
-  return shared;
 }

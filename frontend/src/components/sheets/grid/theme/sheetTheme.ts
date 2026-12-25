@@ -1,5 +1,8 @@
 import { getDefaultTheme, type Theme } from "@glide-grid";
 import type { ColumnType } from "../source/FakeWindowSource.js";
+import { ZOOM_LEVELS } from "../../shell/zoom";
+import { gridFontFamily } from "./gridFont";
+import { textCanvas } from "./textCanvas";
 
 export type SheetThemeMode = "light" | "dark";
 
@@ -8,9 +11,8 @@ export const SHEET_COLUMN_WIDTH = 100;
 export const SHEET_HEADER_HEIGHT = 44;
 export const SHEET_FONT_SIZE = "13px";
 export const SHEET_CELL_HORIZONTAL_PADDING = 8;
-export const SHEET_MIN_TIMESTAMP_WIDTH = 150;
-export const SHEET_FONT_FAMILY =
-  'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+/** Holds "2026-12-22 07:45:00" and the padding at every zoom. */
+export const SHEET_MIN_TIMESTAMP_WIDTH = 170;
 export const SHEET_ACCENT_COLOR = "#1a73e8";
 export const SHEET_DARK_ACCENT_COLOR = "#8ab4f8";
 
@@ -62,7 +64,6 @@ const LIGHT_PALETTE: Partial<Theme> = {
   headerFontStyle: "600 13px",
   baseFontStyle: SHEET_FONT_SIZE,
   markerFontStyle: "12px",
-  fontFamily: SHEET_FONT_FAMILY,
   editorFontSize: SHEET_FONT_SIZE,
   lineHeight: 1.25,
   checkboxMaxSize: 16,
@@ -99,7 +100,6 @@ const DARK_PALETTE: Partial<Theme> = {
   headerFontStyle: "600 13px",
   baseFontStyle: SHEET_FONT_SIZE,
   markerFontStyle: "12px",
-  fontFamily: SHEET_FONT_FAMILY,
   editorFontSize: SHEET_FONT_SIZE,
   lineHeight: 1.25,
   checkboxMaxSize: 16,
@@ -115,7 +115,7 @@ export interface SheetTokens {
 }
 
 export function sheetTheme(mode: SheetThemeMode, tokens?: SheetTokens | null): Theme {
-  const base = { ...getDefaultTheme(), ...(mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE) };
+  const base = { ...getDefaultTheme(), ...(mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE), fontFamily: gridFontFamily() };
   if (tokens === undefined || tokens === null) return base;
   return {
     ...base,
@@ -161,28 +161,60 @@ export function fitTextWithTailEllipsis(
   return `${text.slice(0, lo).trimEnd()}${ellipsis}`;
 }
 
-let measureContext: CanvasRenderingContext2D | null | undefined;
-
-function defaultTextMeasure(text: string): number {
-  let context = measureContext;
-  if (context === undefined) {
-    context = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
-    if (context !== null) context.font = `${SHEET_FONT_SIZE} ${SHEET_FONT_FAMILY}`;
-    measureContext = context;
-  }
+/**
+ * Width of a cell's text at a viewer's zoom (1 is 100 %), brought back to 100 %. Browsers round glyph widths at small
+ * sizes, so text at 200 % can be some 7 % wider than twice its width at 100 %: measure in the size it is painted in.
+ */
+export function measureSheetText(text: string, zoom = 1): number {
+  const context = textCanvas();
   if (context === null) return text.length * 7;
-  return context.measureText(text).width;
+  // Set on each call: the font the grid paints in can change with the theme, and the two must be the same.
+  context.font = `${scalePx(SHEET_FONT_SIZE, zoom)} ${gridFontFamily()}`;
+  return context.measureText(text).width / zoom;
 }
 
-export function measureSheetText(text: string): number {
-  return defaultTextMeasure(text);
+/** The width that holds a cell's text at every zoom, for fitting a column: its one width serves them all. */
+export function measureSheetTextToFit(text: string): number {
+  return Math.max(...ZOOM_LEVELS.map(percent => measureSheetText(text, percent / 100)));
 }
 
 export function fitCellText(
   text: string,
   columnWidth: number,
-  measure: (text: string) => number = defaultTextMeasure
+  measure: (text: string) => number = measureSheetText
 ): string {
   const maxWidth = Math.max(0, columnWidth - SHEET_CELL_HORIZONTAL_PADDING * 2);
   return fitTextWithTailEllipsis(text, maxWidth, measure);
+}
+
+/**
+ * A row's or column's size on screen at a zoom, in whole pixels as the grid lays it out. Everything placed over the grid
+ * (merged areas, the frozen line) adds these up: sums of unrounded sizes drift from the rows, a pixel every few rows.
+ */
+export function zoomedSize(px: number, zoom: number): number {
+  return Math.round(px * zoom);
+}
+
+/** `px` sizes in a CSS font or size string, times `zoom` ("600 13px" at 2 is "600 26px"). */
+export function scalePx(value: string, zoom: number): string {
+  return value.replace(/(\d+(?:\.\d+)?)px/g, (_m, n: string) => `${Math.round(Number(n) * zoom * 10) / 10}px`);
+}
+
+/**
+ * The theme at a viewer's zoom: the fonts, padding and icon sizes the grid draws with, scaled. Row heights, column
+ * widths, the header and the gutter are scaled where they are handed to the grid.
+ */
+export function zoomTheme(theme: Theme, zoom: number): Theme {
+  if (zoom === 1) return theme;
+  return {
+    ...theme,
+    headerFontStyle: scalePx(theme.headerFontStyle, zoom),
+    baseFontStyle: scalePx(theme.baseFontStyle, zoom),
+    markerFontStyle: scalePx(theme.markerFontStyle, zoom),
+    editorFontSize: scalePx(theme.editorFontSize, zoom),
+    cellHorizontalPadding: Math.round(theme.cellHorizontalPadding * zoom),
+    cellVerticalPadding: Math.round(theme.cellVerticalPadding * zoom),
+    headerIconSize: Math.round(theme.headerIconSize * zoom),
+    checkboxMaxSize: Math.round(theme.checkboxMaxSize * zoom),
+  };
 }

@@ -259,7 +259,7 @@ test.describe("G7a formatting visuals (mock)", () => {
     await expect.poll(() => server.sheetOps.slice(before).filter(o => JSON.stringify(o.body).includes('"merge"')).length).toBe(1);
   });
 
-  test("390 px toolbar is one row that scrolls sideways", async ({ page }) => {
+  test("390 px toolbar is one row, with the rest under More", async ({ page }) => {
     await openBudget(page, seed(), "light", 390, 844);
     mkdirSync(SHOTS, { recursive: true });
     await select(page, "B3");
@@ -269,8 +269,9 @@ test.describe("G7a formatting visuals (mock)", () => {
       return { rows: new Set(tops).size, scroll: el.scrollWidth, client: el.clientWidth };
     });
     expect(metrics.rows, "one row").toBe(1);
-    expect(metrics.scroll, "wider than the screen").toBeGreaterThan(metrics.client);
-    await bar.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+    expect(metrics.scroll, "nothing to scroll to").toBe(metrics.client);
+    await bar.getByRole("button", { name: "More", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Borders" })).toBeVisible();
     await page.waitForTimeout(300);
     await page.screenshot({ path: `${SHOTS}/sheets-format-toolbar-390.png` });
   });

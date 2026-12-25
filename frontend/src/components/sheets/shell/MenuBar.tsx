@@ -1,9 +1,11 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ActionItem, actsOnGrid } from "./ActionItem";
 import { ColorPicker } from "./format/ColorPicker";
+import { ariaKeys, isMacPlatform, match } from "./keymap";
 import { availability, isHidden, MENU_ORDER, type MenuName, type ShellAction, type ShellContext } from "./menuModel";
+import { overlayOpen } from "./overlay";
 
 type Entry = { kind: "item"; action: ShellAction } | { kind: "color"; action: ShellAction } | { kind: "sub"; name: string; entries: Entry[] };
 
@@ -36,6 +38,8 @@ interface MenuBarProps {
 /**
  * File Edit View Insert Format Data Help. One tab stop (roving tabindex): Left/Right move between the menus,
  * Down/Enter/Space open one, Left/Right inside an open menu open its neighbour, Esc closes and returns focus.
+ * Alt+Shift+letter (Mac Ctrl+Option+letter) opens a menu from anywhere but a text field, a dialog or another menu; Esc then gives focus back to
+ * where the key was pressed, the same grid cell. Typing a letter in an open menu moves to the matching item.
  */
 export function MenuBar({ actions, ctx }: MenuBarProps) {
   const [open, setOpen] = useState<MenuName | null>(null);
@@ -43,6 +47,37 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
   const triggers = useRef(new Map<MenuName, HTMLButtonElement>());
   // Set while one menu closes because its neighbour opens, and after a grid action: focus must not go back to the trigger.
   const keepFocus = useRef<"neighbour" | "grid" | null>(null);
+  // Where focus was when a menu chord opened the bar, until the bar closes; Esc gives focus back there.
+  const returnTo = useRef<HTMLElement | null>(null);
+  const escaped = useRef(false);
+
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const id = match(event, "shell", isMacPlatform());
+      const name = id?.startsWith("menu.") ? MENU_ORDER.find(n => `menu.${n.toLowerCase()}` === id) : undefined;
+      if (name === undefined || overlayOpen()) return;
+      event.preventDefault();
+      const from = document.activeElement;
+      if (from instanceof HTMLElement && from !== document.body && !from.closest('[role="menubar"], [role="menu"]')) returnTo.current = from;
+      setRover(name);
+      setOpen(name);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Radix closes a menu on Escape from its own document listener, before React sees the key: the window's capture
+  // phase runs first, so it notes the Escape, from a submenu too, before the close asks where focus goes.
+  const isOpen = open !== null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") escaped.current = true;
+    };
+    window.addEventListener("keydown", onEscape, true);
+    return () => window.removeEventListener("keydown", onEscape, true);
+  }, [isOpen]);
 
   const go = (from: MenuName, step: number) => MENU_ORDER[(MENU_ORDER.indexOf(from) + step + MENU_ORDER.length) % MENU_ORDER.length]!;
 
@@ -50,6 +85,8 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
     const target = event.target as Element;
     const inMenu = target.closest('[role="menu"]') !== null;
     if (inMenu) {
+      // A submenu trigger took ArrowRight to open its submenu (and a submenu ArrowLeft to close itself).
+      if (event.defaultPrevented) return;
       if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && open !== null) {
         event.preventDefault();
         const next = go(open, event.key === "ArrowRight" ? 1 : -1);
@@ -80,7 +117,13 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
         const why = availability(entry.action, ctx);
         return (
           <DropdownMenuSub key={entry.action.id}>
-            <DropdownMenuSubTrigger disabled={why !== null} aria-labelledby={`${entry.action.id}-label`} aria-describedby={why !== null && why !== "" ? `${entry.action.id}-why` : undefined} className="items-start">
+            <DropdownMenuSubTrigger
+              // Off but still reachable, so its reason is read: no `disabled`, which would take it out of the arrow order.
+              aria-disabled={why !== null ? true : undefined}
+              onPointerMove={event => why !== null && event.preventDefault()}
+              onClick={event => why !== null && event.preventDefault()}
+              onKeyDown={event => why !== null && ["Enter", " ", "ArrowRight"].includes(event.key) && event.preventDefault()}
+              aria-labelledby={`${entry.action.id}-label`} aria-describedby={why !== null && why !== "" ? `${entry.action.id}-why` : undefined} className="items-start aria-disabled:opacity-50">
               <span className="flex min-w-0 flex-col">
                 <span id={`${entry.action.id}-label`}>{entry.action.label}</span>
                 {why !== null && why !== "" && (
@@ -126,6 +169,7 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
           open={open === name}
           onOpenChange={next => {
             if (next) {
+              escaped.current = false;
               setRover(name);
               setOpen(name);
             } else setOpen(current => (current === name ? null : current));
@@ -136,6 +180,7 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
               type="button"
               role="menuitem"
               aria-haspopup="menu"
+              aria-keyshortcuts={ariaKeys(`menu.${name.toLowerCase()}`, isMacPlatform())}
               tabIndex={rover === name ? 0 : -1}
               ref={el => {
                 if (el === null) triggers.current.delete(name);
@@ -153,8 +198,20 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
             onCloseAutoFocus={event => {
               const keep = keepFocus.current;
               keepFocus.current = null;
-              if (keep === "neighbour") event.preventDefault();
-              else if (keep === "grid" && ctx.sheetGrid !== null) {
+              const back = returnTo.current;
+              const esc = escaped.current;
+              escaped.current = false;
+              if (keep === "neighbour") {
+                event.preventDefault();
+                return;
+              }
+              returnTo.current = null;
+              if (esc && back !== null && back.isConnected) {
+                event.preventDefault();
+                // The grid's own focus keeps its active cell; any other control is focused again as it was.
+                if (ctx.sheetGrid !== null && back.closest('[data-name="sheet-tab-grid"]') !== null) ctx.sheetGrid.focus();
+                else back.focus();
+              } else if (keep === "grid" && ctx.sheetGrid !== null) {
                 event.preventDefault();
                 ctx.sheetGrid.focus();
               }

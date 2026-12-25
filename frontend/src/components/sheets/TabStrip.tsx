@@ -157,7 +157,7 @@ export function TabStrip({
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, key: string) => {
     const at = tabs.findIndex(t => t.key === key);
     // Next/previous tab: switches and keeps focus on the strip; stops at either end, as spreadsheets do.
-    const step = tabStep(event);
+    const step = tabStep(event.nativeEvent);
     if (step !== 0) {
       event.preventDefault();
       const next = tabs[at + step];

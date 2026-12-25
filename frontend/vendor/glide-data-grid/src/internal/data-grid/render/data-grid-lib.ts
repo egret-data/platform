@@ -309,12 +309,20 @@ let metricsSize = 0;
 let metricsCache: Record<string, TextMetrics | undefined> = {};
 const isSSR = typeof window === "undefined";
 
-async function clearCacheOnLoad() {
-    if (isSSR || document?.fonts?.ready === undefined) return;
-    await document.fonts.ready;
+function clearMetrics() {
     metricsSize = 0;
     metricsCache = {};
+    biasCache.length = 0;
     clearCache();
+}
+
+async function clearCacheOnLoad() {
+    if (isSSR || document?.fonts?.ready === undefined) return;
+    // A subset file can load long after the first `ready` (its first character scrolls into view).
+    // Safari has no `loadingdone`; `ready` is a new promise for each load.
+    document.fonts.addEventListener?.("loading", () => void document.fonts.ready.then(clearMetrics));
+    await document.fonts.ready;
+    clearMetrics();
 }
 
 void clearCacheOnLoad();

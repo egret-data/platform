@@ -83,8 +83,10 @@ export const KEYMAP: readonly KeyBinding[] = [
   { id: "edit.fill-right", scope: "grid", label: "Fill right", ...both([modKey("r")]) },
   // macOS Ctrl+arrow switches desktops, so the Mac edge is Cmd+arrow (mod).
   ...EDGES.map(([dir, key]): KeyBinding => ({ id: `grid.edge-${dir}`, scope: "grid", label: `Go to the data's ${dir} edge`, ...both([{ key, mod: true }]) })),
-  { id: "tabs.next", scope: "tabs", label: "Next sheet", ...both([{ key: "ArrowDown", alt: true }]) },
-  { id: "tabs.prev", scope: "tabs", label: "Previous sheet", ...both([{ key: "ArrowUp", alt: true }]) },
+  // Ctrl+Shift+PageDown and PageUp, as in Google Sheets, stay for the browsers that pass them on (plain Ctrl+PageDown
+  // is the browser's own tab switch and is not taken).
+  { id: "tabs.next", scope: "tabs", label: "Next sheet", ...both([{ key: "ArrowDown", alt: true }, { key: "PageDown", ctrl: true, shift: true }]) },
+  { id: "tabs.prev", scope: "tabs", label: "Previous sheet", ...both([{ key: "ArrowUp", alt: true }, { key: "PageUp", ctrl: true, shift: true }]) },
   // Windows Alt+Shift+letter; Mac Ctrl+Option+letter, read from `code` because Option changes the character.
   ...MENUS.map(([menu, letter]): KeyBinding => ({
     id: `menu.${menu}`,
@@ -101,10 +103,11 @@ export const KEYMAP: readonly KeyBinding[] = [
     mac: [{ key: "F10", shift: true }],
   },
   { id: "help.shortcuts", scope: "shell", label: "Keyboard shortcuts", ...both([{ code: "Slash", mod: true }]) },
-  // F6 from the formula bar (leaving the editor for the next region) belongs to G6 T9; this table only names the key.
+  // F6 cycles the regions (shell/regions.ts); inside the cell editor or the formula bar it is held so no text is lost.
   { id: "shell.region-next", scope: "shell", label: "Next region", ...both([{ key: "F6" }]) },
   { id: "shell.region-prev", scope: "shell", label: "Previous region", ...both([{ key: "F6", shift: true }]) },
   { id: "grid.edit-cell", scope: "grid", label: "Edit the cell", ...both([{ key: "F2" }, { key: "Enter" }]) },
+  { id: "edit.delete", scope: "grid", label: "Delete values", ...both([{ key: "Delete" }]) },
   // Windows and Linux Ctrl+Alt+M (allowed past the AltGr guard only as the plain letter); Mac Cmd+Option+M, read from
   // `code` because Option+M types "µ".
   {
@@ -115,6 +118,34 @@ export const KEYMAP: readonly KeyBinding[] = [
     mac: [{ code: "KeyM", mod: true, alt: true }],
   },
 ];
+
+/** True on macOS and iOS, where `mod` is Cmd. Read at each call, so a test can switch platform. */
+export function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const data = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
+  return /^(mac|iphone|ipad|ipod)/i.test(data?.platform ?? navigator.platform ?? "");
+}
+
+/** The fields of a Glide grid key event this file reads. */
+export interface GridKeyLike {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  rawEvent?: { nativeEvent: KeyboardEvent };
+}
+
+/**
+ * A Glide key event's browser event, which carries `code`, the composition state and AltGr. The grid API's emit()
+ * calls the handler with no browser event: a stand-in is built from its fields.
+ */
+export function browserKey(event: GridKeyLike): KeyboardEvent {
+  return (
+    event.rawEvent?.nativeEvent ??
+    new KeyboardEvent("keydown", { key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey })
+  );
+}
 
 /** Actions whose key press must reach the browser unprevented, so it still fires `copy`, `cut` and `paste`. */
 export const NATIVE: ReadonlySet<string> = new Set(["edit.copy", "edit.cut", "edit.paste", "edit.paste-values"]);
@@ -164,7 +195,19 @@ export function match(event: KeyboardEvent, scope: KeyScope, mac: boolean): stri
   return null;
 }
 
-const KEY_NAMES: Record<string, string> = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", ContextMenu: "Menu", Backslash: "\\", Slash: "/" };
+/**
+ * True when a key press is one of the chords of action `id`, wherever focus is: unlike `match`, a text field may have
+ * the key. Still never while an input method composes or for AltGr. F6 uses it to leave (or hold) an editor.
+ */
+export function pressed(event: KeyboardEvent, id: string, mac: boolean): boolean {
+  if (event.isComposing || event.keyCode === 229 || altGraphNamed(event)) return false;
+  const binding = BY_ID.get(id);
+  if (binding === undefined) return false;
+  const windowsCtrlAlt = !mac && event.ctrlKey && event.altKey;
+  return (mac ? binding.mac : binding.win).some(c => chordMatches(event, c, mac) && (!windowsCtrlAlt || ctrlAltAllowed(event, c)));
+}
+
+const KEY_NAMES: Record<string, string> = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", ContextMenu: "Menu", Backslash: "\\", Slash: "/", PageDown: "PgDn", PageUp: "PgUp" };
 const ARIA_NAMES: Record<string, string> = { Backslash: "\\", Slash: "/" };
 
 function keyName(chord: Chord, names: Record<string, string>): string {
@@ -206,6 +249,13 @@ export function shortcutText(id: string, mac: boolean): string | undefined {
   const chord = binding === undefined ? undefined : (mac ? binding.mac : binding.win)[0];
   if (chord === undefined) return undefined;
   return mac ? macText(chord) : winText(chord);
+}
+
+/** Every chord of an action as people read it, the first one first ("Ctrl+Y", "Ctrl+Shift+Z"). */
+export function shortcutTexts(id: string, mac: boolean): string[] {
+  const binding = BY_ID.get(id);
+  if (binding === undefined) return [];
+  return (mac ? binding.mac : binding.win).map(c => (mac ? macText(c) : winText(c)));
 }
 
 /** Every chord of an action as an `aria-keyshortcuts` value: "Control+B", "Control+Y Control+Shift+Z". */

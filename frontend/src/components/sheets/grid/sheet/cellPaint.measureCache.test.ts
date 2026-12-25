@@ -59,11 +59,12 @@ describe("canvasMeasure cache", () => {
     expect(ctx.calls).toBe(2);
   });
 
-  it("adds one fonts listener however many measures are made (a tab opened again must not leak one)", () => {
+  it("listens to the fonts once however many measures are made (a tab opened again must not leak one)", () => {
     const ctx = fakeCanvas();
     const target = new CountingTarget();
     for (let mount = 0; mount < 30; mount++) canvasMeasure(opts(ctx, { fonts: target, fontFamily: mount % 2 ? "Inter" : "Mono" }));
-    expect(target.added).toBe(1);
+    // Its two events: `loadingdone`, and `loading` for Safari.
+    expect(target.added).toBe(2);
   });
 
   it("a width kept by one measure serves the next one for the same font", () => {

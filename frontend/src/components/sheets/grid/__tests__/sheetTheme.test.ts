@@ -11,6 +11,7 @@ import {
   SHEET_ROW_HEIGHT,
   sheetTheme,
 } from "../theme/sheetTheme.js";
+import { gridFontFamily } from "../theme/gridFont";
 
 function relativeLuminance(hex: string): number {
   const value = hex.trim().replace(/^#/, "");
@@ -50,13 +51,13 @@ describe("sheet geometry and name box", () => {
 });
 
 describe("sheet theme", () => {
-  it("uses a 13 px system font and distinct light/dark palettes with one accent colour each", () => {
+  it("uses 13 px in the app's font and distinct light/dark palettes with one accent colour each", () => {
     const light = sheetTheme("light");
     const dark = sheetTheme("dark");
     for (const theme of [light, dark]) {
       expect(theme.baseFontStyle).toBe("13px");
       expect(theme.editorFontSize).toBe("13px");
-      expect(theme.fontFamily.toLowerCase()).toContain("system-ui");
+      expect(theme.fontFamily).toBe(gridFontFamily());
       expect(theme.accentColor).toMatch(/^#[0-9a-f]{6}$/i);
       expect(theme.borderColor).toBeTruthy();
       expect(theme.bgHeader).toBeTruthy();
@@ -85,9 +86,9 @@ describe("cell text fitting", () => {
   });
 
   it("honours source widths and enforces a minimum width for timestamp columns", () => {
-    expect(SHEET_MIN_TIMESTAMP_WIDTH).toBe(150);
-    expect(effectiveColumnWidth(110, "ts")).toBe(150);
-    expect(effectiveColumnWidth(160, "ts")).toBe(160);
+    expect(SHEET_MIN_TIMESTAMP_WIDTH).toBe(170);
+    expect(effectiveColumnWidth(110, "ts")).toBe(170);
+    expect(effectiveColumnWidth(180, "ts")).toBe(180);
     expect(effectiveColumnWidth(100, "d")).toBe(100);
     expect(effectiveColumnWidth(80, "n")).toBe(80);
     expect(effectiveColumnWidth(0, "s")).toBe(SHEET_COLUMN_WIDTH);
