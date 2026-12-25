@@ -90,6 +90,22 @@ pub trait Pdp: Send + Sync {
     ) -> crate::Result<Decision> {
         self.authorize(subject, action, resource).await
     }
+
+    /// [`Pdp::probe`] for many subjects on one action and resource, answers in the order of
+    /// `subjects`. An implementation may load what the decisions share once; the default asks
+    /// one by one. Any error fails the whole call: the caller treats a failed probe as a refusal.
+    async fn probe_many(
+        &self,
+        subjects: &[Subject],
+        action: &str,
+        resource: &Resource,
+    ) -> crate::Result<Vec<Decision>> {
+        let mut out = Vec::with_capacity(subjects.len());
+        for subject in subjects {
+            out.push(self.probe(subject, action, resource).await?);
+        }
+        Ok(out)
+    }
 }
 
 /// A request context that resolves to a PDP subject + the resource scope of the

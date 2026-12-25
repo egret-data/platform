@@ -154,6 +154,87 @@ impl AccessGrantStore {
             )
             .collect())
     }
+
+    /// [`AccessGrantStore::grants_for`] for many users in one query: the grants of each user
+    /// (directly or via a group), in the order of `user_ids`. Same scopes, same expiry rule,
+    /// same fail-safe to the legacy table as `grants_for`.
+    pub async fn grants_for_many(
+        &self,
+        source: GrantSource,
+        user_ids: &[uuid::Uuid],
+        ws: Option<WorkspaceId>,
+        object_scope_ids: &[uuid::Uuid],
+    ) -> Result<Vec<Vec<Grant>>> {
+        type ManyRow = (
+            uuid::Uuid,
+            uuid::Uuid,
+            String,
+            Option<uuid::Uuid>,
+            Option<String>,
+            String,
+        );
+        const LEGACY_SQL: &str =
+            "SELECT u.id, ag.role_id, ag.scope_type, ag.scope_id, ag.object_type, ag.effect \
+             FROM unnest($1::uuid[]) AS u(id) \
+             JOIN access_grants ag \
+               ON ( (ag.principal_type = 'user'  AND ag.principal_id = u.id) \
+                 OR (ag.principal_type = 'group' AND ag.principal_id IN \
+                       (SELECT group_id FROM user_groups WHERE user_id = u.id)) ) \
+            WHERE ( ag.scope_type = 'platform' \
+                 OR (ag.scope_type = 'workspace' AND ag.scope_id = $2) \
+                 OR (ag.scope_type = 'object' AND ag.scope_id = ANY($3)) ) \
+              AND (ag.expires_at IS NULL OR ag.expires_at > now())";
+        const UNIFIED_SQL: &str =
+            "SELECT u.id, ag.role_id, ag.scope_type, ag.scope_id, ag.object_type, ag.effect \
+             FROM unnest($1::uuid[]) AS u(id) \
+             JOIN perm.cedar_grants ag \
+               ON ( (ag.principal_type = 'user'  AND ag.principal_id = u.id) \
+                 OR (ag.principal_type = 'group' AND ag.principal_id IN \
+                       (SELECT group_id FROM user_groups WHERE user_id = u.id)) ) \
+            WHERE ( ag.scope_type = 'platform' \
+                 OR (ag.scope_type = 'workspace' AND ag.scope_id = $2) \
+                 OR (ag.scope_type = 'object' AND ag.scope_id = ANY($3)) ) \
+              AND (ag.expires_at IS NULL OR ag.expires_at > now())";
+        let sql = match source {
+            GrantSource::Legacy | GrantSource::Shadow => LEGACY_SQL,
+            GrantSource::Unified => UNIFIED_SQL,
+        };
+        let first = sqlx::query_as(sql)
+            .bind(user_ids)
+            .bind(ws.map(|w| w.0))
+            .bind(object_scope_ids)
+            .fetch_all(&self.db.pool)
+            .await;
+        let rows: Vec<ManyRow> = match (source, first) {
+            (_, Ok(r)) => r,
+            (GrantSource::Legacy | GrantSource::Shadow, Err(e)) => return Err(db_err(e)),
+            (GrantSource::Unified, Err(e)) => {
+                tracing::error!(error = %e, "unified grant read failed; fail-safe to access_grants");
+                sqlx::query_as(LEGACY_SQL)
+                    .bind(user_ids)
+                    .bind(ws.map(|w| w.0))
+                    .bind(object_scope_ids)
+                    .fetch_all(&self.db.pool)
+                    .await
+                    .map_err(db_err)?
+            }
+        };
+        let mut by_user: std::collections::HashMap<uuid::Uuid, Vec<Grant>> =
+            std::collections::HashMap::new();
+        for (user, role_id, scope_type, scope_id, object_type, effect) in rows {
+            by_user.entry(user).or_default().push(Grant {
+                role_id,
+                scope_type,
+                scope_id,
+                object_type,
+                effect,
+            });
+        }
+        Ok(user_ids
+            .iter()
+            .map(|u| by_user.get(u).cloned().unwrap_or_default())
+            .collect())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]

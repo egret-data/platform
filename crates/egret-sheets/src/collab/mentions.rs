@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, TimeZone, Utc};
-use egret_core::authz::{AuthTarget, ObjectRef, Resource};
+use egret_core::authz::{AuthTarget, ObjectRef, Resource, Subject};
 use egret_core::http::ApiError;
 use egret_core::ids::WorkspaceId;
 use egret_core::{Error, WorkspaceContext};
@@ -33,10 +33,12 @@ use crate::store;
 
 /// People shown under `@`.
 const CANDIDATES: usize = 10;
-/// Members looked at per round and in all while filling the list; an admin with thousands of
-/// members never makes one keystroke cost thousands of policy questions.
+/// Members looked at per round and in all while filling the list. A round costs three
+/// statements (the members, their grants, the workbook's tags) however many it holds, so the
+/// bound only keeps an admin with tens of thousands of members from making one key press decide
+/// tens of thousands of policies.
 const SCAN_BATCH: i64 = 100;
-const SCAN_MAX: i64 = 300;
+const SCAN_MAX: i64 = 1_000;
 /// What of `q` is used.
 const MAX_QUERY_CHARS: usize = 64;
 /// Mentions per page, and rows looked at while filling a page.
@@ -188,6 +190,7 @@ struct MemberRow {
     id: Uuid,
     name: String,
     local: String,
+    groups: Vec<Uuid>,
 }
 
 pub(crate) async fn candidates(
@@ -208,13 +211,23 @@ pub(crate) async fn candidates(
             .chars()
             .take(MAX_QUERY_CHARS)
             .collect();
+    let me = ctx.principal.user_id.0;
+    let object = ObjectRef {
+        kind: "sheet".into(),
+        id: wb.id,
+        folder_id: wb.folder_id,
+        workspace_id: ctx.workspace_id,
+    };
     let mut found: Vec<MemberRow> = Vec::new();
     let mut offset = 0;
     while found.len() < CANDIDATES && offset < SCAN_MAX {
         // Active members: a live allow grant of a role in this workspace, given to them or to a
         // group of theirs. `strpos` takes `%` and `_` literally.
         let batch: Vec<MemberRow> = sqlx::query_as(concat!(
-            "SELECT s.id, s.name, s.local FROM ( \
+            "SELECT s.id, s.name, s.local, \
+                    COALESCE((SELECT array_agg(g.group_id) FROM user_groups g WHERE g.user_id = s.id), \
+                              '{}') AS groups \
+               FROM ( \
                SELECT u.id, \
                       COALESCE(NULLIF(btrim(u.name), ''), split_part(u.email::text, '@', 1)) AS name, \
                       split_part(u.email::text, '@', 1) AS local \
@@ -239,13 +252,38 @@ pub(crate) async fn candidates(
         .await
         .map_err(db)?;
         let last = (batch.len() as i64) < SCAN_BATCH;
+        // The caller is always listed; everyone else only if the policy lets them read the
+        // workbook, asked for the whole round at once with the unaudited probe. A failed probe
+        // is a refusal for the round, never access.
+        let others: Vec<&MemberRow> = batch.iter().filter(|r| r.id != me).collect();
+        let subjects: Vec<Subject> = others
+            .iter()
+            .map(|r| Subject {
+                user_id: egret_core::ids::UserId(r.id),
+                group_ids: r
+                    .groups
+                    .iter()
+                    .map(|g| egret_core::ids::GroupId(*g))
+                    .collect(),
+                impersonator: None,
+            })
+            .collect();
+        let verdicts = st
+            .pdp
+            .probe_many(&subjects, PERM_READ, &Resource::Object(object.clone()))
+            .await
+            .unwrap_or_default();
+        let readers: HashSet<Uuid> = others
+            .iter()
+            .zip(&verdicts)
+            .filter(|(_, d)| d.allow)
+            .map(|(r, _)| r.id)
+            .collect();
         for row in batch {
             if found.len() == CANDIDATES {
                 break;
             }
-            if row.id == ctx.principal.user_id.0
-                || can_read_as(st, ctx.workspace_id.0, row.id, wb.id).await
-            {
+            if row.id == me || readers.contains(&row.id) {
                 found.push(row);
             }
         }

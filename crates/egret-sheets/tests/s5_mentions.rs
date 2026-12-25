@@ -1041,3 +1041,100 @@ async fn a_person_who_left_the_workspace_shows_as_a_former_user() {
         "Former user"
     );
 }
+
+/// Statements this test database has run so far (every autocommit statement is a transaction).
+async fn statements(f: &Fixture) -> i64 {
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(&f.db.pool)
+        .await
+        .ok();
+    sqlx::query_scalar(
+        "SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()",
+    )
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap()
+}
+
+/// With many members who cannot read, the people who can are still found, the answer is not
+/// cut short, and the cost does not grow with the number of members looked at.
+#[tokio::test]
+async fn qa_readers_are_found_behind_many_non_readers() {
+    let mut f = fixture().await;
+    let wb = sheet_workbook(&f).await;
+    for i in 0..320 {
+        let (u, _) = member(&f, &format!("A{i:04}"), "ws_viewer").await;
+        sqlx::query(
+            "INSERT INTO access_grants \
+               (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect) \
+             SELECT 'user', $1, r.id, 'object', 'sheet', $2, 'deny' FROM roles r \
+              WHERE r.scope = 'workspace' AND r.name = 'ws_viewer'",
+        )
+        .bind(u)
+        .bind(wb)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    }
+    rebuild(&mut f).await;
+    let before = statements(&f).await;
+    let (s, v) = candidates(&f, wb, &f.editor_tok, "").await;
+    let spent = statements(&f).await - before;
+    eprintln!("candidates cost {spent} statements");
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let found = people(&v);
+    assert!(found.contains(&f.owner), "owner reads the workbook: {v}");
+    assert!(found.contains(&f.editor), "the caller is listed: {v}");
+    assert!(
+        found.len() <= 4,
+        "nobody of the 320 who cannot read is shown: {v}"
+    );
+    assert!(spent < 60, "one key press cost {spent} statements");
+}
+
+/// The bulk question gives the answer the single one gives, for readers, a denied member, a
+/// group member and someone with no grant at all.
+#[tokio::test]
+async fn probe_many_answers_like_probe() {
+    use egret_core::authz::{ObjectRef, Resource, Subject};
+    let mut f = fixture().await;
+    let wb = sheet_workbook(&f).await;
+    let (denied, _) = member(&f, "Denied", "ws_viewer").await;
+    let (reader, _) = member(&f, "Reader", "ws_viewer").await;
+    deny_read(&mut f, wb, denied).await;
+    let nobody: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (provider, email, name) VALUES ('local', $1, 'N') RETURNING id",
+    )
+    .bind(format!("n_{}@egret.local", Uuid::new_v4().simple()))
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let ws = workspace_id(&f).await;
+    let object = Resource::Object(ObjectRef {
+        kind: "sheet".into(),
+        id: wb,
+        folder_id: None,
+        workspace_id: egret_core::ids::WorkspaceId(ws),
+    });
+    let ids = [f.owner, denied, reader, nobody, f.editor, f.viewer];
+    let subjects: Vec<Subject> = ids
+        .iter()
+        .map(|u| Subject {
+            user_id: egret_core::ids::UserId(*u),
+            group_ids: vec![],
+            impersonator: None,
+        })
+        .collect();
+    let many = f
+        .state
+        .pdp
+        .probe_many(&subjects, "sheet:read", &object)
+        .await
+        .unwrap();
+    for (s, d) in subjects.iter().zip(&many) {
+        let one = f.state.pdp.probe(s, "sheet:read", &object).await.unwrap();
+        assert_eq!(d.allow, one.allow, "{}", s.user_id.0);
+    }
+    let allowed: Vec<bool> = many.iter().map(|d| d.allow).collect();
+    assert_eq!(allowed, [true, false, true, false, true, true]);
+}

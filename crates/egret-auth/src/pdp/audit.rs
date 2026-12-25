@@ -47,4 +47,14 @@ impl Pdp for AuditingPdp {
     ) -> egret_core::Result<Decision> {
         self.inner.probe(subject, action, resource).await
     }
+
+    /// Observation only: a probe is not audited (see [`Pdp::probe`]).
+    async fn probe_many(
+        &self,
+        subjects: &[Subject],
+        action: &str,
+        resource: &Resource,
+    ) -> egret_core::Result<Vec<Decision>> {
+        self.inner.probe_many(subjects, action, resource).await
+    }
 }
