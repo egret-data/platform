@@ -791,3 +791,13 @@ g6_qa_ztest_01	#NUM!	#VALUE!
 g6_qa_ztest_02	#NUM!	#VALUE!
 g6_qa_ztest_03	0.158655253945057	0.158655253931457
 g6_qa_ztest_04	#NUM!	#VALUE!
+# g6_qa, coupon dates: IronCalc steps back from maturity one coupon at a time and keeps a day clamped by February,
+# so a 2026-08-30 maturity gives 2020-08-28 (LibreOffice and Microsoft's schedule: 2020-08-30). PRICE with one coupon
+# left (price_04/05) and YIELD's 15th digit differ too. All six functions are refused by the registry; listed here
+# because this file compares raw IronCalc.
+g6_qa_coup_06	44071	44073
+g6_qa_coup_08	4	2
+g6_qa_price_02	0.0800097333707172	0.0800097333707174
+g6_qa_price_03	95.0297299299959	95.0263960497027
+g6_qa_price_04	99.5476104720819	99.5508466574467
+g6_qa_price_05	99.5483576642336	99.5516595323571

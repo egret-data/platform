@@ -5,7 +5,7 @@
 
 mod support;
 
-use egret_sheets_formula::registry::{self, Path};
+use egret_sheets_formula::registry::{self, Path, RefusedReason};
 use std::collections::BTreeMap;
 use support::golden::{self, Paths};
 
@@ -80,6 +80,11 @@ fn every_registry_function_has_eight_cases_per_path() {
 #[test]
 fn goldens_only_name_registry_functions_and_paths() {
     for ((f, p), _) in counts() {
+        // A function refused as Differs after its rows were written keeps them: they hold the cases
+        // that refused it, and the IronCalc check still runs them (G6 QA round: PRICE, YIELD, COUP*).
+        if registry::refused_reason(&f) == Some(RefusedReason::Differs) {
+            continue;
+        }
         let doc =
             registry::lookup(&f).unwrap_or_else(|| panic!("golden fn {f} is not in the registry"));
         assert!(

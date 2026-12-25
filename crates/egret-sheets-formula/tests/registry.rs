@@ -440,15 +440,12 @@ fn the_engineering_functions_are_published_in_cells_only_and_the_rest_refused() 
     }
 }
 
-/// G6 T3c: the finance functions whose golden cases pass; of the other 22 of the 55, 20 are refused and 2 pending.
+/// G6 T3c: the finance functions whose golden cases pass; of the other 28 of the 55, 26 are refused (six since the
+/// G6 QA round: PRICE, YIELD and four coupon functions) and 2 pending.
 const FINANCIAL: &[&str] = &[
     "AMORDEGRC",
     "AMORLINC",
-    "COUPDAYBS",
-    "COUPDAYS",
-    "COUPNCD",
     "COUPNUM",
-    "COUPPCD",
     "DB",
     "DDB",
     "DISC",
@@ -467,7 +464,6 @@ const FINANCIAL: &[&str] = &[
     "PDURATION",
     "PMT",
     "PPMT",
-    "PRICE",
     "PRICEDISC",
     "PRICEMAT",
     "PV",
@@ -479,7 +475,6 @@ const FINANCIAL: &[&str] = &[
     "VDB",
     "XIRR",
     "XNPV",
-    "YIELD",
     "YIELDDISC",
     "YIELDMAT",
 ];
@@ -489,6 +484,12 @@ const FINANCIAL_REFUSED: &[&str] = &[
     "ACCRINT",
     "ACCRINTM",
     "COUPDAYSNC",
+    "COUPDAYBS",
+    "COUPDAYS",
+    "COUPNCD",
+    "COUPPCD",
+    "PRICE",
+    "YIELD",
     "CUMIPMT",
     "CUMPRINC",
     "DURATION",
@@ -680,7 +681,7 @@ fn counts_per_group_are_the_plans() {
         .iter()
         .filter(|n| registry::is_published(n, Path::Sheet))
         .count();
-    assert_eq!(published, 336);
+    assert_eq!(published, 330);
     assert_eq!(registry::pending().count(), 7);
     let reasons = |r: RefusedReason| registry::refused().filter(|(_, w)| *w == r).count();
     assert_eq!(reasons(RefusedReason::Spill), 28);
@@ -688,9 +689,9 @@ fn counts_per_group_are_the_plans() {
     assert_eq!(reasons(RefusedReason::Volatile), 3);
     assert_eq!(reasons(RefusedReason::Reference), 8);
     assert_eq!(reasons(RefusedReason::NotImplemented), 4);
-    assert_eq!(reasons(RefusedReason::Differs), 102);
+    assert_eq!(reasons(RefusedReason::Differs), 108);
     assert_eq!(reasons(RefusedReason::Network), 6);
-    assert_eq!(registry::refused().count(), 160);
+    assert_eq!(registry::refused().count(), 166);
 }
 
 #[test]

@@ -297,6 +297,17 @@ pub static REFUSED: &[(&str, RefusedReason)] = &[
     ("ACCRINT", RefusedReason::Differs), // ACCRINT(2023-11-30,2024-2-29,2024-8-31,0.05,1000,4,0): 37.5, 37.6388888888889
     ("ACCRINTM", RefusedReason::Differs), // ACCRINTM(2024-1-31,2024-2-29,0.1,1000,0): 8.05555555555556, 7.77777777777778
     ("COUPDAYSNC", RefusedReason::Differs), // COUPDAYSNC(2024-3-15,2024-8-31,4,4): 75, 74
+    // G6 QA round: IronCalc walks the coupon dates back from maturity one step at a time, so a maturity on
+    // the 29th or 30th drifts to the 28th after a February (COUPPCD(2020-9-1,2026-8-30,2,0): 2020-8-28,
+    // 2020-8-30). PRICE and YIELD also differ for a February-end coupon in basis 0 and for one coupon left,
+    // where Microsoft's pages do not settle the day count (PRICE(44074,46081,0.0575,0.08,100,1,0):
+    // 90.2424499146314; LibreOffice agrees, 30/360 counted the other way gives 90.2385141395347).
+    ("COUPDAYBS", RefusedReason::Differs), // COUPDAYBS(2020-9-1,2026-8-30,2,1): 4, 2
+    ("COUPDAYS", RefusedReason::Differs),  // same coupon period as COUPDAYBS
+    ("COUPNCD", RefusedReason::Differs),   // same coupon walk as COUPPCD
+    ("COUPPCD", RefusedReason::Differs),   // COUPPCD(2020-9-1,2026-8-30,2,0): 44071, 44073
+    ("PRICE", RefusedReason::Differs), // PRICE(2024-3-15,2024-8-31,0.05,0.06,100,2,1): 99.5476104720819, 99.5508466574467
+    ("YIELD", RefusedReason::Differs), // YIELD(44074,46081,0.0575,90.23851413953469,100,1,0): 0.0800097333707172, 0.0800097333707174
     ("CUMIPMT", RefusedReason::Differs), // CUMIPMT(0.09/12,360,125000,1.5,12.5,0): -10277.8428811283, -11215.3428811283
     ("CUMPRINC", RefusedReason::Differs), // CUMPRINC(0.09/12,360,125000,1.5,12.5,0): -785.718101862426, -853.996373043423
     ("DURATION", RefusedReason::Differs), // DURATION(2008-1-1,2016-1-1,0.08,0.09,2,2): 5.99377495554519, 6.11044162221185
