@@ -12,6 +12,10 @@
 //!   trashed workbook and a workspace without a mail server are `skipped` and never mailed
 //!   later, even if the cause ends. A lookup that *fails* is neither access nor refusal: the
 //!   mention stays `due`, costs no try, and is looked at again next round.
+//! * A mention on a row of a connected table is mailed only to a person who sees that row now,
+//!   asked of the engine as that person. A row they do not see is `skipped`. An engine that does
+//!   not answer counts as a failed try, so a table that stays broken ends as `failed`, with no
+//!   mail, and never holds up the others for ever.
 //! * One mail per person and thread in 10 minutes, counted from the time the last one left, also
 //!   when an edit took the person out of the comment and put them back; the others are `skipped`.
 //! * A failed send is tried 3 times, then `failed`. A send that takes longer than [`SEND_LIMIT`]
@@ -31,6 +35,7 @@ use egret_sheets::collab::mentions::{
     self, due_mails, lock_person_thread, mailed_lately, mark_mail, prune_mentions, DueMail,
     MailState, ReadAccess, MAIL_MAX_TRIES,
 };
+use egret_sheets::collab::row_threads::row_access;
 use egret_sheets::SheetsApiState;
 use sqlx::PgConnection;
 use tokio_util::sync::CancellationToken;
@@ -238,6 +243,24 @@ impl MentionMailer {
             Err(_) => return Defer,
         }
         let tries = mail.tries + 1;
+        let failed = if tries >= MAIL_MAX_TRIES {
+            MailState::Failed
+        } else {
+            MailState::Due
+        };
+        // Last, because it may ask an engine: does the person see the row it is on?
+        let sees = row_access(
+            &self.st,
+            mail.workspace_id,
+            mail.user_id,
+            mail.workbook_id,
+            mail.thread_id,
+        );
+        match tokio::time::timeout(self.send_limit, sees).await {
+            Ok(ReadAccess::Yes) => {}
+            Ok(ReadAccess::No) => return skip,
+            Ok(ReadAccess::Unknown) | Err(_) => return Settle(failed, tries),
+        }
         // `Err(true)`: the transport's own limit ended the send, which is the same silent server.
         let send = async {
             let password = self
@@ -257,11 +280,6 @@ impl MentionMailer {
                 .send_email(&config, password, &email_message(&to, &subject, body))
                 .await
                 .map_err(|e| matches!(e, EmailError::Timeout))
-        };
-        let failed = if tries >= MAIL_MAX_TRIES {
-            MailState::Failed
-        } else {
-            MailState::Due
         };
         // Dropping the send at the limit closes its connection.
         match tokio::time::timeout(self.send_limit, send).await {

@@ -421,6 +421,159 @@ async fn the_mail_goes_to_the_mentioned_person_and_holds_no_comment_text() {
     assert_eq!(w.state(c).await, ("sent".into(), 1));
 }
 
+// ── on a row of a connected table (B8) ───────────────────────────────────────────────────────
+
+/// Answers every row lookup with `rows` matches for the person who asks; `None` fails.
+struct Rows {
+    seen: Mutex<Vec<(Uuid, Option<u64>)>>,
+    asked: Mutex<Vec<Uuid>>,
+}
+
+#[async_trait::async_trait]
+impl egret_query_api::QueryExecPort for Rows {
+    async fn describe_as(
+        &self,
+        _ws: Uuid,
+        _database: Uuid,
+        _who: UserId,
+        _sql: &str,
+    ) -> egret_core::Result<Vec<egret_core::ColumnMeta>> {
+        Ok(vec![egret_core::ColumnMeta {
+            name: "id".into(),
+            ty: "bigint".into(),
+        }])
+    }
+
+    async fn execute_as(
+        &self,
+        _ws: Uuid,
+        _database: Uuid,
+        _who: UserId,
+        _sql: &str,
+        _limits: egret_query_api::Limits,
+    ) -> egret_core::Result<egret_core::TabularResult> {
+        Err(egret_core::Error::NotFound("history".into()))
+    }
+
+    async fn execute_as_with_params(
+        &self,
+        _ws: Uuid,
+        _database: Uuid,
+        who: UserId,
+        _sql: &str,
+        _params: &[egret_query_api::Param],
+        _limits: egret_query_api::Limits,
+    ) -> egret_core::Result<egret_core::TabularResult> {
+        self.asked.lock().unwrap().push(who.0);
+        let seen = self.seen.lock().unwrap();
+        match seen.iter().find(|(p, _)| *p == who.0).map(|(_, n)| *n) {
+            Some(Some(n)) if n > 0 => Ok(egret_core::TabularResult {
+                rows: vec![vec![serde_json::json!(0), serde_json::json!(n)]],
+                row_count: 1,
+                ..Default::default()
+            }),
+            Some(None) => Err(egret_core::Error::Internal(anyhow::anyhow!("no {CANARY}"))),
+            _ => Ok(egret_core::TabularResult::default()),
+        }
+    }
+}
+
+/// `w` with a connected table, a mailer whose engine is the returned one, and `n` threads on its
+/// row 7.
+async fn with_rows(w: &World, n: usize) -> (MentionMailer, Arc<Rows>, Vec<Uuid>) {
+    let database: Uuid = sqlx::query_scalar(
+        "INSERT INTO query.databases (workspace_id, name, engine, host, port) \
+         VALUES ($1, 'db', 'trino', 'localhost', 8080) RETURNING id",
+    )
+    .bind(w.ws)
+    .fetch_one(&w.db.pool)
+    .await
+    .unwrap();
+    let source = serde_json::json!({ "type": "table", "database_id": database,
+        "catalog": "iceberg", "schema": "sales", "table": "orders" });
+    let tab = serde_json::json!({ "key": "t1", "name": "T", "kind": "data", "source": source,
+        "columns": [], "order": [], "frozen": { "columns": 0 }, "sort": [], "filters": [] });
+    sqlx::query(
+        "UPDATE sheets.workbook_versions SET doc = jsonb_insert(doc, '{tabs,0}', $2) \
+          WHERE workbook_id = $1",
+    )
+    .bind(w.wb)
+    .bind(tab)
+    .execute(&w.db.pool)
+    .await
+    .unwrap();
+    let source: egret_sheets::dto::TabSource = serde_json::from_value(source).unwrap();
+    let key = serde_json::json!({ "columns": ["id"], "values": ["7"], "types": ["int"],
+        "column": null, "source": egret_sheets::collab::places::source_ref(&source) });
+    let mut threads = Vec::new();
+    for _ in 0..n {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO sheets.comment_threads (id, workbook_id, kind, tab, row_key, created_by) \
+             VALUES (gen_random_uuid(), $1, 'table_row', 't1', $2, $3) RETURNING id",
+        )
+        .bind(w.wb)
+        .bind(&key)
+        .bind(w.author)
+        .fetch_one(&w.db.pool)
+        .await
+        .unwrap();
+        threads.push(id);
+    }
+    let engine = Arc::new(Rows {
+        seen: Mutex::default(),
+        asked: Mutex::default(),
+    });
+    let mailer = MentionMailer {
+        st: SheetsApiState {
+            exec: engine.clone(),
+            ..w.mailer.st.clone()
+        },
+        smtp: w.mailer.smtp.clone(),
+        transport: w.mailer.transport.clone(),
+        base_url: w.mailer.base_url.clone(),
+        send_limit: SEND_LIMIT,
+    };
+    (mailer, engine, threads)
+}
+
+#[tokio::test]
+async fn a_row_mention_is_mailed_only_to_a_person_who_sees_the_row() {
+    let w = world().await;
+    let (mailer, engine, threads) = with_rows(&w, 2).await;
+    // The author sees the row, the mentioned person does not.
+    *engine.seen.lock().unwrap() = vec![(w.author, Some(1)), (w.reader, Some(0))];
+    let hidden = w.mention_in(threads[0], w.reader, 61).await;
+    mailer.run_once().await;
+    assert_eq!(w.state(hidden).await.0, "skipped");
+    assert_eq!(w.fake.attempts(), 0);
+    assert_eq!(
+        *engine.asked.lock().unwrap(),
+        vec![w.reader],
+        "asked as them"
+    );
+    *engine.seen.lock().unwrap() = vec![(w.reader, Some(1))];
+    let shown = w.mention_in(threads[1], w.reader, 61).await;
+    mailer.run_once().await;
+    assert_eq!(w.state(shown).await.0, "sent");
+    let sent = w.fake.sent();
+    assert_eq!(sent.len(), 1, "the skipped one stays skipped");
+    assert!(!format!("{sent:?}").contains(CANARY));
+}
+
+#[tokio::test]
+async fn a_row_that_cannot_be_asked_about_sends_nothing_and_ends_as_failed() {
+    let w = world().await;
+    let (mailer, engine, threads) = with_rows(&w, 1).await;
+    *engine.seen.lock().unwrap() = vec![(w.reader, None)];
+    let c = w.mention_in(threads[0], w.reader, 61).await;
+    for (state, tries) in [("due", 1), ("due", 2), ("failed", 3)] {
+        mailer.run_once().await;
+        assert_eq!(w.state(c).await, (state.into(), tries));
+        w.age(c, 600).await;
+    }
+    assert_eq!(w.fake.attempts(), 0);
+}
+
 // ── skipped ──────────────────────────────────────────────────────────────────────────────────
 
 async fn skipped_after(w: &World, c: Uuid) {
