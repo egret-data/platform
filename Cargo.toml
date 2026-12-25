@@ -283,6 +283,9 @@ redis = { version = "1", default-features = false, features = ["script", "tokio-
 # (`authentication_openid_connect_client`). See third_party/mysql_async.
 [patch.crates-io]
 mysql_async = { path = "third_party/mysql_async" }
+# Vendored ironcalc_base 0.9.1, the Sheets cell engine: patched so number-to-text and a few
+# text functions give Excel's value. See third_party/ironcalc_base/EGRET_PATCHES.md.
+ironcalc_base = { path = "third_party/ironcalc_base" }
 
 [profile.dev]
 opt-level = 0
