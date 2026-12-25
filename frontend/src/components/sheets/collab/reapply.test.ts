@@ -15,6 +15,13 @@ describe("canReapply", () => {
     expect(canReapply(u(10), { layout_rev: 11 })).toBe(false);
   });
 
+  it("reapply is refused after a tab or column rename (the server moves layout_rev on every rename)", () => {
+    // A rename changes what "Plan!B7" or a column header means, so the server bumps layout_rev (S5 B-side).
+    // canReapply does not look at names: the moved revision alone refuses the replay.
+    const keptBeforeRename = u(41);
+    expect(canReapply(keptBeforeRename, { layout_rev: 42 })).toBe(false);
+  });
+
   it("refuses values that are not revisions", () => {
     expect(canReapply(u(Number.NaN), { layout_rev: 1 })).toBe(false);
     expect(canReapply(u(5), { layout_rev: Number.NaN })).toBe(false);
