@@ -507,6 +507,7 @@ const ROWS_NOTE: &str =
 const COLUMNS_NOTE: &str =
     "COLUMNS takes a range, a cell or an array; a typed value is not supported yet";
 const XLOOKUP_NOTE: &str = "XLOOKUP looks up one value in a range such as A1:A5 and returns from a range; a typed array such as {1,2,3} or a typed value in place of a range is not supported yet";
+const MINA_MAXA_NOTE: &str = "MINA and MAXA here take ranges such as A1:A5, numbers and typed values; a single cell such as A1 is not supported yet";
 const TEXT_FRACTION_NOTE: &str =
     "TEXT does not support fraction formats such as \"# ?/?\" yet; use a decimal format such as \"0.00\"";
 
@@ -526,6 +527,10 @@ const TEXT_FRACTION_NOTE: &str =
 /// - XLOOKUP reads only ranges: a typed array or value as the lookup or return array answers #N/A
 ///   or #VALUE!, and an array lookup value answers #N/A (Excel returns the matches). A function
 ///   argument is left alone (INDEX, OFFSET and the like return references).
+/// - MINA and MAXA with a single cell such as `A1` as an argument: IronCalc skips TRUE and text in
+///   it, where Microsoft's MAXA page counts TRUE as 1 and text as 0 (`=MAXA(A1,A2)` with A1 TRUE
+///   and A2 0.5 answered 0.5). Ranges, including `A1:A1`, typed values and functions such as INDEX
+///   are read like Excel and left alone.
 /// - TEXT with a typed fraction format (`# ?/?`, `0/4`): IronCalc has no fraction formats
 ///   (Excel answers ` 1/2` for 0.5). A format read from a cell cannot be seen here; IronCalc
 ///   answers #VALUE! for it (EGRET_PATCHES.md fraction-format).
@@ -621,6 +626,11 @@ pub fn argument_shape(
             let array_value = matches!(args.first(), Some(Node::ArrayKind(_)));
             (array_value || typed(args.get(1)) || typed(args.get(2))).then_some(XLOOKUP_NOTE)
         }
+        // Refused here rather than changed in third_party (that fix is not approved yet).
+        "MINA" | "MAXA" => args
+            .iter()
+            .any(|a| matches!(a, Node::ReferenceKind { .. }))
+            .then_some(MINA_MAXA_NOTE),
         "TEXT" => match args.get(1) {
             // IronCalc's lexer keeps a typed `""` doubled inside the string node.
             Some(Node::StringKind(format)) => {
