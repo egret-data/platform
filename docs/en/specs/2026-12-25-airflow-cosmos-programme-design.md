@@ -1,12 +1,11 @@
 # Airflow + dbt + Cosmos as Egret's pipeline engine: programme design
 
-Status: draft for the owner's approval. Date: 2026-12-25. Code read at `333b2387b` (origin/main).
-Supersedes `2026-09-01-workflow-programme-design.md` once approved.
+Status: approved by the owner on 2026-12-25, with the defaults of section 18. Date: 2026-12-25. Code read at `333b2387b` (origin/main).
+Supersedes `2026-09-01-workflow-programme-design.md`.
 
 This is a programme spec. It fixes the architecture, the order of work and what each slice must prove.
 It is not an implementation plan; the slices in section 13 that need their own spec, API contract and
-plan are named there. No implementation starts before Egret Sheets is finished and this document is
-approved.
+plan are named there. No implementation starts before Egret Sheets is finished.
 
 **How to read the evidence marks**
 
@@ -820,9 +819,9 @@ Egret import in a DAG.
 
 ---
 
-## 15. Roadmap lines that need editing
+## 15. Roadmap lines edited
 
-In `docs/en/plans/2026-12-11-product-roadmap.md`. Listed only; the roadmap was not changed.
+In `docs/en/plans/2026-12-11-product-roadmap.md`. Edited on 2026-12-25; the programme is phase R6 there.
 
 1. **R1.5 row** "Migrate from Airflow + Cosmos": the whole row. The direction is reversed: Airflow and
    Cosmos are the engine. Its exit bar, "runs nightly with Airflow off", becomes "nightly on the managed
@@ -899,9 +898,9 @@ on that date.
 
 ---
 
-## 18. Open product questions
+## 18. Product decisions
 
-Work can continue with the defaults.
+The owner approved every default below on 2026-12-25.
 
 1. **When is an issue done: at merge or in production?** Default: at merge, as on GitHub, with the
    delivery stage shown next to it.
