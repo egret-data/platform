@@ -42,7 +42,7 @@ const EXPECTED: Record<string, string> = {
   "grid.edge-up#0": "prevented; cell A1",
   "edit.delete#0": `ops [{"op":"clear","range":{"r0":0,"c0":0,"r1":1,"c1":1},"what":"contents"}]`,
   "grid.edit-cell#0": "prevented; editor",
-  "grid.edit-cell#1": "editor",
+  "grid.edit-cell#1": "prevented; editor",
   "help.shortcuts#0": "prevented; dialog Keyboard shortcuts",
   "menu.data#0": "prevented; menu Data",
   "menu.edit#0": "prevented; menu Edit",

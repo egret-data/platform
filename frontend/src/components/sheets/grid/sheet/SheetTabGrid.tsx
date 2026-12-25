@@ -537,6 +537,8 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         applyIntent(reduceEditKey(base, { key: "Delete" }));
       } else if (id === "grid.edit-cell") {
         event.cancel();
+        // The editor has focus before the browser acts on the key: unstopped, Enter would put a newline in it.
+        event.preventDefault();
         startEditing(activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col), "edit");
       }
     },
