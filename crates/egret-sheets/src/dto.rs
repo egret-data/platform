@@ -215,8 +215,10 @@ pub struct Workbook {
     #[serde(default)]
     #[schema(required = true)]
     pub refresh_status: Option<RefreshStatus>,
-    /// S5 §5: the last `rev` that moved rows or columns, changed the ordered tab keys or restored
-    /// a version. Ops made at a `rev` below it may not be reapplied by position.
+    /// S5 §5: the last `rev` that moved rows or columns, changed the ordered tab keys, changed a
+    /// name a formula can refer to (a tab name, a data tab's calculated column id or name, a
+    /// data column label) or restored a version. Ops made at a `rev` below it may not be
+    /// reapplied.
     #[serde(default)]
     pub layout_rev: i64,
     /// S5 §5: the last `rev` made by a document PUT or a version restore (not cell ops).

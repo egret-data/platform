@@ -336,18 +336,13 @@ async fn layout_rev_and_doc_rev_move_by_write_kind() {
         }
     }
 
-    // PUT: doc_rev always; layout_rev when the ordered tab keys change.
+    // PUT: doc_rev always; layout_rev when the ordered tab keys or a name change.
     let (cur, _) = get_wb(&f, wb, &f.owner_tok).await;
     let mut doc = cur["doc"].clone();
-    let (_, _, layout0, _) = revs(&f, wb).await;
     doc["tabs"][0]["name"] = json!("Renamed");
     put_doc(&f, wb, doc.clone()).await;
     let (rev, _, layout, docr) = revs(&f, wb).await;
-    assert_eq!(
-        (docr, layout),
-        (rev, layout0),
-        "a rename moves doc_rev only"
-    );
+    assert_eq!((docr, layout), (rev, rev), "a tab rename moves layout_rev");
 
     doc["tabs"]
         .as_array_mut()
@@ -704,5 +699,110 @@ fn every_sheets_write_route_is_guarded_or_listed_with_a_reason() {
     );
     for (_, _, why) in NOT_GUARDED {
         assert!(!why.is_empty());
+    }
+}
+
+fn data_tab(key: &str, name: &str) -> Value {
+    json!({ "key": key, "name": name, "kind": "data",
+            "source": { "type": "sql", "database_id": "00000000-0000-0000-0000-000000000001",
+                        "sql": "SELECT 1 AS a" },
+            "calculated": [{ "id": "c_1", "name": "Total", "formula": "=[a]*2" }],
+            "columns": [{ "id": "a", "label": "Amount", "hidden": false, "width": 100,
+                          "format": { "kind": "general" } }],
+            "order": [], "frozen": { "columns": 0 }, "sort": [], "filters": [] })
+}
+
+/// A change to a document, for [`put_moves_layout`].
+type Edit = Box<dyn FnOnce(&mut Value)>;
+
+/// A PUT of `edit(doc)`; whether it moved `layout_rev` (it always moves `doc_rev`).
+async fn put_moves_layout(f: &Fixture, wb: Uuid, edit: impl FnOnce(&mut Value)) -> bool {
+    let (cur, _) = get_wb(f, wb, &f.owner_tok).await;
+    let mut doc = cur["doc"].clone();
+    edit(&mut doc);
+    let (_, _, layout0, _) = revs(f, wb).await;
+    put_doc(f, wb, doc).await;
+    let (rev, _, layout, docr) = revs(f, wb).await;
+    assert_eq!(docr, rev, "a PUT always moves doc_rev");
+    assert!(
+        layout == rev || layout == layout0,
+        "layout_rev is old or new"
+    );
+    layout == rev
+}
+
+/// S5 F3a: an unsent formula such as `=Orders!A1` must not be replayed after a rename, so any
+/// name a formula can refer to (tab name, data column name or key) moves `layout_rev`.
+#[tokio::test]
+async fn renames_move_layout_rev_and_format_changes_do_not() {
+    let f = fixture().await;
+    let wb = workbook(&f).await;
+    let two = |d: &mut Value| {
+        d["tabs"] = json!([
+            sheet_tab("s1", "Sheet 1"),
+            sheet_tab("s2", "Orders"),
+            data_tab("d1", "Data")
+        ]);
+    };
+    assert!(put_moves_layout(&f, wb, two).await, "new tabs");
+
+    let table: [(&str, Edit, bool); 9] = [
+        (
+            "tab rename",
+            Box::new(|d| d["tabs"][1]["name"] = json!("Sales")),
+            true,
+        ),
+        (
+            "data tab rename",
+            Box::new(|d| d["tabs"][2]["name"] = json!("Data 2")),
+            true,
+        ),
+        (
+            "swap two names in one PUT",
+            Box::new(|d| {
+                let a = d["tabs"][0]["name"].clone();
+                d["tabs"][0]["name"] = d["tabs"][1]["name"].clone();
+                d["tabs"][1]["name"] = a;
+            }),
+            true,
+        ),
+        (
+            "calculated column rename",
+            Box::new(|d| d["tabs"][2]["calculated"][0]["name"] = json!("Sum")),
+            true,
+        ),
+        (
+            "calculated column key",
+            Box::new(|d| d["tabs"][2]["calculated"][0]["id"] = json!("c_9")),
+            true,
+        ),
+        (
+            "column label",
+            Box::new(|d| d["tabs"][2]["columns"][0]["label"] = json!("Amt")),
+            true,
+        ),
+        (
+            "width, format, freeze and active tab",
+            Box::new(|d| {
+                d["tabs"][2]["columns"][0]["width"] = json!(180);
+                d["tabs"][2]["columns"][0]["format"] = json!({ "kind": "text" });
+                d["tabs"][2]["frozen"] = json!({ "columns": 1 });
+                d["active_tab"] = json!("s2");
+            }),
+            false,
+        ),
+        (
+            "a new unlabelled column entry (a first resize)",
+            Box::new(|d| {
+                d["tabs"][2]["columns"].as_array_mut().unwrap().push(json!({
+                    "id": "b", "label": null, "hidden": false, "width": 90,
+                    "format": { "kind": "general" } }));
+            }),
+            false,
+        ),
+        ("the same names sent again", Box::new(|_| {}), false),
+    ];
+    for (name, edit, moves) in table {
+        assert_eq!(put_moves_layout(&f, wb, edit).await, moves, "{name}");
     }
 }

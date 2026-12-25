@@ -760,6 +760,44 @@ async fn contents_by_hash<'e>(
         .collect()
 }
 
+/// Whether a PUT of `doc` over `previous` moves `layout_rev`: the ordered tab keys changed, or
+/// a name a formula can refer to changed (S5 F3a).
+///
+/// This widens spec §5.3, which moved `layout_rev` for row and column moves only: an unsent
+/// formula such as `=Orders!A1` replayed after a rename would point at another tab, because
+/// [`rename_in_formulas`] rewrites stored content only. So a tab name (any kind), a data tab's
+/// calculated column id or name, and a data column's label move it too, and the client's
+/// `canReapply` refuses the replay. Compared per key, so swapping two names in one PUT counts.
+/// A pure format or value change (widths, formats, freezes, sort, filters, the active tab, a
+/// first resize that adds an unlabelled column entry) leaves it alone.
+fn moves_layout(previous: &WorkbookDoc, doc: &WorkbookDoc) -> bool {
+    use std::collections::BTreeSet;
+    type Pairs<'a> = BTreeSet<(&'a str, &'a str)>;
+    type Names<'a> = Vec<(&'a str, &'a str, Pairs<'a>, Pairs<'a>)>;
+    fn names(d: &WorkbookDoc) -> Names<'_> {
+        d.tabs
+            .iter()
+            .map(|t| {
+                let data = t.kind == TabKind::Data;
+                let calc = t
+                    .calculated
+                    .iter()
+                    .filter(|_| data)
+                    .map(|c| (c.id.as_str(), c.name.as_str()))
+                    .collect();
+                let labels = t
+                    .columns
+                    .iter()
+                    .filter(|_| data)
+                    .filter_map(|c| Some((c.id.as_str(), c.label.as_deref()?)))
+                    .collect();
+                (t.key.as_str(), t.name.as_str(), calc, labels)
+            })
+            .collect()
+    }
+    names(previous) != names(doc)
+}
+
 /// What a save writes besides the document.
 enum Save<'a> {
     /// A client PUT: content refs are settled against the stored document.
@@ -927,9 +965,10 @@ async fn save_doc(
                     return Ok(UpdateOutcome::Invalid(e));
                 }
             }
-            // A PUT that changes the ordered list of tab keys moves the layout.
-            let keys = |d: &WorkbookDoc| d.tabs.iter().map(|t| t.key.clone()).collect::<Vec<_>>();
-            (true, previous.as_ref().map(keys) != Some(keys(&doc)))
+            (
+                true,
+                previous.as_ref().is_none_or(|p| moves_layout(p, &doc)),
+            )
         }
         Save::Ops(contents, layout) => {
             for c in contents {
