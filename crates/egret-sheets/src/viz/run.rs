@@ -62,13 +62,16 @@ use egret_core::http::ApiError;
 
 /// 4 concurrent viz runs per viewer (spec §6.2).
 pub const MAX_CONCURRENT_RUNS: usize = 4;
+/// Of those, the most a viewer's dashboard tiles hold at once: the last one is kept for the
+/// viewer's own editor run, so a dashboard full of tiles never turns it into a 429.
+pub const MAX_TILE_RUNS: usize = MAX_CONCURRENT_RUNS - 1;
 /// Engine timeout (S1 `TAB_QUERY_TIMEOUT`).
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 /// `sheets.viz_max_rows` default and ceiling (spec §7.4).
 pub const DEFAULT_MAX_ROWS: i64 = 10_000;
 /// A dashboard tile's whole time, slot wait and engine run together: a dashboard runs its
-/// tiles at once, so past the 4 slots they queue instead of failing, and the answer still
-/// comes before a common 60 s proxy limit.
+/// tiles at once, so past their 3 slots ([`MAX_TILE_RUNS`]) they queue instead of failing,
+/// and the answer still comes before a common 60 s proxy limit.
 pub const TILE_BUDGET: Duration = Duration::from_secs(55);
 
 tokio::task_local! {
@@ -95,7 +98,9 @@ pub struct VizService {
     pub index: Arc<RunIndex>,
     pub timeout: Duration,
     pub max_concurrent: usize,
-    running: Arc<Mutex<HashMap<Uuid, usize>>>,
+    /// Of [`Self::max_concurrent`], the most a viewer's tiles (runs with a [`DEADLINE`]) hold.
+    pub max_tiles: usize,
+    running: Arc<Mutex<HashMap<Uuid, Held>>>,
     freed: Arc<tokio::sync::Notify>,
     /// Runs waiting for a slot right now.
     waiting: Arc<std::sync::atomic::AtomicUsize>,
@@ -107,19 +112,30 @@ impl Default for VizService {
     }
 }
 
+/// The run slots one viewer holds: all of them, and how many of those are tiles'.
+#[derive(Default)]
+struct Held {
+    all: usize,
+    tiles: usize,
+}
+
 /// One of a viewer's run slots; released on drop (also when the request is cancelled).
 pub struct RunSlot {
-    running: Arc<Mutex<HashMap<Uuid, usize>>>,
+    running: Arc<Mutex<HashMap<Uuid, Held>>>,
     freed: Arc<tokio::sync::Notify>,
     viewer: Uuid,
+    tile: bool,
 }
 
 impl Drop for RunSlot {
     fn drop(&mut self) {
         let mut g = self.running.lock().unwrap();
-        if let Some(n) = g.get_mut(&self.viewer) {
-            *n -= 1;
-            if *n == 0 {
+        if let Some(h) = g.get_mut(&self.viewer) {
+            h.all -= 1;
+            if self.tile {
+                h.tiles -= 1;
+            }
+            if h.all == 0 {
                 g.remove(&self.viewer);
             }
         }
@@ -151,6 +167,7 @@ impl VizService {
             index: Arc::default(),
             timeout: RUN_TIMEOUT,
             max_concurrent: MAX_CONCURRENT_RUNS,
+            max_tiles: MAX_TILE_RUNS,
             running: Arc::default(),
             freed: Arc::default(),
             waiting: Arc::default(),
@@ -164,16 +181,33 @@ impl VizService {
 
     /// A slot for `viewer`, or `None` when they already hold the maximum.
     pub fn try_slot(&self, viewer: Uuid) -> Option<RunSlot> {
+        self.take(viewer, false)
+    }
+
+    /// A tile's slot for `viewer`: `None` also when their tiles already hold
+    /// [`Self::max_tiles`], so one slot stays for their editor.
+    pub fn try_tile_slot(&self, viewer: Uuid) -> Option<RunSlot> {
+        self.take(viewer, true)
+    }
+
+    fn take(&self, viewer: Uuid, tile: bool) -> Option<RunSlot> {
         let mut g = self.running.lock().unwrap();
-        let n = g.entry(viewer).or_insert(0);
-        if *n >= self.max_concurrent {
+        let h = g.entry(viewer).or_default();
+        if h.all >= self.max_concurrent || (tile && h.tiles >= self.max_tiles) {
+            if h.all == 0 {
+                g.remove(&viewer);
+            }
             return None;
         }
-        *n += 1;
+        h.all += 1;
+        if tile {
+            h.tiles += 1;
+        }
         Some(RunSlot {
             running: self.running.clone(),
             freed: self.freed.clone(),
             viewer,
+            tile,
         })
     }
 
@@ -182,16 +216,17 @@ impl VizService {
         self.waiting.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// A slot for `viewer`, waiting until this task's [`DEADLINE`] for one to free up; `None`
-    /// when none did.
+    /// A slot for `viewer`. A run with this task's [`DEADLINE`] (a tile) takes a tile's slot
+    /// and waits until then for one to free up; any other run takes one try. `None` when none
+    /// was had.
     pub async fn slot(&self, viewer: Uuid) -> Option<RunSlot> {
-        let deadline = DEADLINE
-            .try_with(|d| *d)
-            .unwrap_or_else(|_| tokio::time::Instant::now());
+        let Ok(deadline) = DEADLINE.try_with(|d| *d) else {
+            return self.try_slot(viewer);
+        };
         loop {
             // Registered before the check, so a slot freed in between still wakes it.
             let freed = self.freed.notified();
-            if let Some(slot) = self.try_slot(viewer) {
+            if let Some(slot) = self.try_tile_slot(viewer) {
                 return Some(slot);
             }
             if tokio::time::Instant::now() >= deadline {

@@ -960,12 +960,25 @@ async fn a_viewer_without_read_on_the_workbook_gets_params_but_no_names() {
     assert!(err_of(&v).contains("wb "), "{v}");
 }
 
+/// Waits until `n` runs are held at the shut engine gate.
+async fn until_in_flight(f: &Fixture, n: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while f.engine.in_flight.load(Ordering::SeqCst) < n {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{n} runs never reached the engine"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test]
 async fn six_tiles_of_one_viewer_wait_for_a_run_slot_instead_of_failing() {
-    // A dashboard shows many tiles at once; past the 4 run slots they queue (spec §6.2's limit
-    // still holds: never more than 4 at the engine for one viewer). No timing is assumed: the
-    // engine holds every run until 4 are in, so nothing is cached yet and the other two must
-    // queue for a slot; only then are the runs let go.
+    // A dashboard shows many tiles at once; past the tiles' 3 run slots they queue (spec §6.2's
+    // limit still holds: never more than 4 at the engine for one viewer, and the 4th is kept for
+    // the viewer's own editor). No timing is assumed: the engine holds every run until 3 are in,
+    // so nothing is cached yet and the other three must queue for a slot; only then are the runs
+    // let go.
     let f = fixture().await;
     let wb = f.standard().await;
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -974,16 +987,9 @@ async fn six_tiles_of_one_viewer_wait_for_a_run_slot_instead_of_failing() {
         (0..6).map(|i| f.tile(wb, if i % 2 == 0 { "t3" } else { "t4" }, &f.a_tok)),
     );
     let release = async {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        while f.engine.in_flight.load(Ordering::SeqCst) < 4 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "4 runs never reached the engine"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        // Give the other two time to reach the full slots (only matters for catching a
-        // regression: without the wait they fail right here, while the gate is shut).
+        until_in_flight(&f, 3).await;
+        // Give the other three time to reach the full slots (only matters for catching a
+        // regression: a 4th tile at the engine is seen by max_in_flight).
         tokio::time::sleep(Duration::from_millis(200)).await;
         gate.add_permits(64);
     };
@@ -991,7 +997,84 @@ async fn six_tiles_of_one_viewer_wait_for_a_run_slot_instead_of_failing() {
     for (s, v) in &out {
         assert_eq!(*s, StatusCode::OK, "{v}");
     }
+    assert_eq!(f.engine.max_in_flight.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_route_run_gets_the_slot_six_tiles_leave_free() {
+    // 3 tiles at the engine and 3 waiting: the viewer's editor run still gets the 4th slot at
+    // once, instead of the 429 of spec §6.2.
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.engine.gate.lock().unwrap() = Some(gate.clone());
+    let tiles = futures_util::future::join_all((0..6).map(|_| f.tile(wb, "t3", &f.a_tok)));
+    let viz = f.viz.clone();
+    let route = async {
+        until_in_flight(&f, 3).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while viz.waiting() < 3 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "3 tiles never waited"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let run = f.run_saved(wb, "t4", &f.a_tok, &sess);
+        let open = async {
+            until_in_flight(&f, 4).await;
+            gate.add_permits(64);
+        };
+        tokio::join!(run, open).0
+    };
+    let (out, (s, v)) = tokio::join!(tiles, route);
+    assert_eq!(s, StatusCode::OK, "the route run: {v}");
+    for (s, v) in &out {
+        assert_eq!(*s, StatusCode::OK, "{v}");
+    }
     assert_eq!(f.engine.max_in_flight.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn a_finished_tile_gives_its_tile_slot_back_while_the_editor_runs() {
+    // The editor holds a slot through the tiles' runs, so the viewer's count never empties: each
+    // finished tile must still hand its tile slot back.
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let editor = f.viz.try_slot(f.a).expect("slot");
+    for tab in ["t3", "t4", "t3", "t4"] {
+        let (s, v) = f.tile(wb, tab, &f.a_tok).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let tiles: Vec<_> = (0..4).filter_map(|_| f.viz.try_tile_slot(f.a)).collect();
+    assert_eq!(tiles.len(), 3, "a finished tile kept its tile slot");
+    drop(editor);
+}
+
+#[tokio::test]
+async fn four_route_runs_still_refuse_a_fifth() {
+    // The editor's own runs keep all 4 slots and the single try: a 5th is a 429 at once.
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sess = f.session(wb, "t1", &f.a_tok).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.engine.gate.lock().unwrap() = Some(gate.clone());
+    let four = futures_util::future::join_all(
+        (0..4).map(|i| f.run_saved(wb, if i % 2 == 0 { "t3" } else { "t4" }, &f.a_tok, &sess)),
+    );
+    let fifth = async {
+        until_in_flight(&f, 4).await;
+        let out = f.run_saved(wb, "t4", &f.a_tok, &sess).await;
+        gate.add_permits(64);
+        out
+    };
+    let (out, (s, v)) = tokio::join!(four, fifth);
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["code"], "too_many_runs", "{v}");
+    for (s, v) in &out {
+        assert_eq!(*s, StatusCode::OK, "{v}");
+    }
 }
 
 #[tokio::test]
