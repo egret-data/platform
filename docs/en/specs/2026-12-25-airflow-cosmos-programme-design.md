@@ -218,7 +218,11 @@ dbt packages. Its checksum is stored with the release.
 | Contains the compiled manifest | Yes | Only if Egret commits build output to the customer's repository |
 | Git credential inside Airflow | None | A connection every task can read |
 | Git host down | Runs continue | New workers cannot fetch |
+| Egret down | Running tasks continue; a new worker pod cannot download its bundle and relies on Airflow's retry | New workers still fetch from Git |
 | Code we own | A small class on a documented interface | None |
+
+**Consequence:** with one pod per task, every new pod downloads its bundle, so Egret is a run-time
+dependency of the instance. K-3 measures this. If it hurts, archives are served from the object store.
 
 `GitDagBundle` stays the fallback if [K-3] fails. In that case Egret owns one deploy branch per
 environment. Pinning a SHA is not an option there: changing it needs a DAG processor restart [D].
@@ -297,7 +301,9 @@ the metadata database and nothing else internal.
 Each instance has its own namespace, so the scheduler's right to create pods stops there. Egret's Helm
 role is namespaced today [C, `rbac.yaml`]; whether the chart grants namespace creation or the operator
 creates namespaces beforehand is decided in slice A3. Default: the operator lists them, so Egret needs
-no cluster-wide right.
+no cluster-wide right. This also limits how the broker checks a pod's token: `TokenReview` is a
+cluster-wide right, so the first choice is to check the signature against the cluster's published keys.
+That does not notice a deleted pod before its token expires; K-4 tests both ways. [K-4]
 
 **Compose (evaluation only).** One instance, one workspace, LocalExecutor. Task code shares the
 scheduler container and can read its secrets [D], so production and non-production are *not* separated.
@@ -338,11 +344,14 @@ in the path and 175 under dbt [C, `openapi.json`].
 - **Sheets refresh.** S4 plans a hidden managed flow behind `SheetRefreshFlowPort` [C,
   `egret-analytics-api/src/sheet_refresh.rs`]. After this programme a small scheduler in
   `egret-automation`, which already has its own ticker and due-claim logic [C, `runner.rs`,
-  `scheduler.rs`], implements that port. `SheetRefreshPort`, which does the refresh as the owner, does
-  not change. The managed-flow part was not on `main` at the commit read, so A1 starts from whatever
+  `scheduler.rs`], implements that port. `SheetRefreshPort`, which does the refresh as the owner, gets
+  two additions: the caller passes the attempt number, and the result says what to do next. Without them
+  the five-minute wait before a retry would block a scheduler slot (A1 plan, D5). The managed-flow part was not on `main` at the commit read, so A1 starts from whatever
   Sheets finally merges. Sheets does **not** move to Airflow: it would tie a spreadsheet to a data-engineering
   service that a workspace may never start. The S4 exit test that names the workflow scheduler must be
   moved to the new one.
+  A1 also repairs a gap in S4: the chart leaves the workflow worker and scheduler off [C,
+  `values.yaml`], so a Helm installation saves a schedule that never runs. `egret-automation` is on by default.
 - **Alerts and reports.** Already on `egret-automation`; no dependency on the engine [C]. Only the dbt
   alert's data source changes.
 - **Data Apps.** Independent of the engine; mentions are comments [C].
@@ -569,7 +578,8 @@ Fields: title, description, status, assignees, labels, priority, due date, paren
 design, linked change requests.
 
 **Status:** `backlog → ready → in_progress → in_review → done`, or `cancelled`. People set it; linking a
-change request moves an item forward to `in_progress` or `in_review` but never backward.
+change request moves an item forward to `in_progress` or `in_review` but never backward, and merging the
+last closing change moves it to `done`. Details: the A10 spec.
 
 **Delivery stage** is separate and never typed by a person. It is derived from linked change requests,
 releases and deployments: *not started, in development, in review, merged, in staging, in production*,
@@ -578,12 +588,14 @@ plus *last run failed*. So an item can be done as work and still show that it is
 **Links**
 
 - An issue has many change requests and the reverse. "Start work" on an issue creates the branch and
-  fills the change request with `Closes #N`.
+  fills the change request with `Closes EG-N`. The GitHub form `Closes #N` is added only by A12, when a
+  GitHub issue exists; before that the number could close an unrelated issue.
 - A design can belong to an epic or issue. Designs keep their review rules; an approved design is not
   an approved deployment.
 - Closing keywords work in GitHub only when the pull request targets the default branch [D]. For other
   targets Egret keeps its own link and does not promise closing.
-- A deployment lists the issues it delivers, from the change requests between two releases.
+- A deployment lists the issues it delivers. The stored changelog is not reliable enough for this (it is
+  capped at 50 commits), so A10 stores what each release contains.
 - A failed run can create an issue with the run, task and release attached. One open issue per DAG and
   environment: repeated failures add a comment.
 
@@ -668,7 +680,8 @@ An instance consists of API server, scheduler, DAG processor, triggerer and task
 is always separate from the scheduler, so the scheduler never runs author code [D]. Egret creates and
 updates the instance through a provisioner that follows the pattern already used for engines [C,
 `egret-provisioner`]. The official Airflow chart is the reference for the manifests; Egret does not run
-Helm from its backend.
+Helm from its backend. The chart in the 3.4.1 source tree (2.0.0) names Airflow 3.3.2 as its version [D],
+so image and settings are taken from 3.4.1, not from the chart's defaults.
 
 **Metadata database.** One database and role per instance. PostgreSQL 14 to 18 are tested upstream [D].
 Default: the PostgreSQL server Egret uses. Production guidance: a separate server, because author code
