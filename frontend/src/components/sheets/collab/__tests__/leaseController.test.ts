@@ -356,6 +356,9 @@ describe("LeaseController: handing control over", () => {
     client.renew.mockRejectedValueOnce(new ApiError(409, "lost", "edit_lost", { details: { state: heldByLan() } }));
     await vi.advanceTimersByTimeAsync(15_000);
     expect(lease.getSnapshot().status).toBe("lost");
+    // The hand-over notice is about control still being held; it must not hide the lost message or outlive the lease.
+    expect(lease.getSnapshot().notice).toBe(TEXT.lost);
+    expect(lease.lost()).toBe(true);
   });
 
   it("after a failed hand-over Done editing works again, and a later live state of the same hand-over does not loop the saves", async () => {

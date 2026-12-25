@@ -10,6 +10,8 @@ export interface LeaseGate {
   ensure: () => Promise<boolean>;
   /** Refused right now, known without a request: someone else holds control, or control was just lost. */
   blocked: () => boolean;
+  /** This tab held control and lost it (the server said so); what it typed since is kept, not retried. */
+  lost?: () => boolean;
   /** The sentence for a refusal (spec §9.4), or null. */
   refusal: () => string | null;
   /**

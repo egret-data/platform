@@ -622,6 +622,17 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const tabKeysNow = options.tabKeys?.() ?? [];
   const tabNamesKey = tabNamesNow.join("\u0000") + "\u0001" + tabKeysNow.join("\u0000");
   const holds = gate.blocked();
+  const controlLost = gate.lost?.() === true;
+  // Control was lost after a write failed without an answer (offline): what that write held is listed, like after an `edit_lost` answer.
+  useEffect(() => {
+    const p = problemRef.current;
+    if (!controlLost || p === null || p.kind !== "error" || p.unsent.length === 0) return;
+    const { user, workbookId, tab, tabNames, tabKeys } = optionsRef.current;
+    const stored = user == null ? null : loadUnsent(user, workbookId);
+    problemRef.current = null;
+    setProblem(null);
+    setKept(stored ?? { baseRev: baseRef.current, ops: p.unsent.flat().map((op): CellOp => (op.tab == null ? { ...op, tab } : op)), tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }) });
+  }, [controlLost, problem, setKept]);
   const { source: sourceNow, tab: tabNow } = options;
   const keptView = useMemo((): KeptView | null => {
     if (kept === null) return null;

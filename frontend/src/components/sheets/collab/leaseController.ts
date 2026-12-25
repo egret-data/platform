@@ -154,6 +154,8 @@ export class LeaseController implements LeaseGate {
     return s === "other" || s === "other_tab";
   };
 
+  lost = (): boolean => !this.off() && this.leaseId === null && this.lostNotice !== null;
+
   private who(): string | null {
     return this.view?.holder?.user.name ?? this.view?.handover?.to.name ?? null;
   }
@@ -362,6 +364,9 @@ export class LeaseController implements LeaseGate {
     this.stopTimers();
     this.leaseId = null;
     this.handingOut = false;
+    // A hand-over notice says control is still held: it is not true now, and it must not hide the lost message.
+    this.notice = null;
+    this.handOverStalled = false;
     this.lostNotice = TEXT.lost;
     this.lostPending = state === null;
     if (state !== null) this.view = state;

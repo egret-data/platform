@@ -96,6 +96,29 @@ describe("useSheetOps with the edit lease", () => {
     expect(onReload).not.toHaveBeenCalled();
   });
 
+  it("a network error leaves a banner; when control is lost after it, the typed values move to the unsent list", async () => {
+    const { hook, lease } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "a"), set(1, 0, "b")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(new TypeError("Failed to fetch")));
+    expect(hook.result.current.problem?.unsent).toHaveLength(1);
+    expect(hook.result.current.kept).toBeNull();
+    act(() => lease.refused("edit_lost", { details: { state: heldByLan } }));
+    hook.rerender();
+    await waitFor(() => expect(hook.result.current.kept?.rows.map(r => r.text)).toEqual(["a", "b"]));
+    expect(hook.result.current.problem).toBeNull();
+  });
+
+  it("a refused start keeps its banner: the list is for control that was lost", async () => {
+    const start = vi.fn(async () => Promise.reject(new ApiError(409, "Lan is editing this workbook.", "edit_locked", { details: { state: heldByLan } })));
+    const { hook } = setup({ start });
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(hook.result.current.problem).not.toBeNull());
+    hook.rerender();
+    expect(hook.result.current.problem).not.toBeNull();
+    expect(hook.result.current.kept).toBeNull();
+  });
+
   it("a version_conflict keeps meaning conflict", async () => {
     const { hook } = setup();
     act(() => void hook.result.current.submit([set(0, 0, "a")]));
