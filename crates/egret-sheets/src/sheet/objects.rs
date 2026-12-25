@@ -478,8 +478,10 @@ fn check_object_viz(doc: &WorkbookDoc) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// The cells each connected object on tab `tab` covers, as (object name, range). G7a reads it so
-/// a merge cannot cut across one. Still empty here; the G2 join wires it to the sheet's objects.
-pub fn footprints(_tab: &str) -> Vec<(String, CellRange)> {
-    Vec::new()
+/// The cells each connected object of `list` (one sheet's objects) covers, as (object name,
+/// range). A merge may not cut across one (G7a); charts float and cover none.
+pub fn footprints(list: &[SheetObject]) -> Vec<(String, CellRange)> {
+    list.iter()
+        .filter_map(|o| Some((o.name().to_string(), footprint(o, (MAX_ROWS, MAX_COLS))?)))
+        .collect()
 }

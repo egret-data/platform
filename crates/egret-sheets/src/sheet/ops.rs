@@ -584,8 +584,8 @@ pub struct Env<'a> {
     /// makes a tab's last used row reach it, or adds a cell past it, is refused; existing
     /// cells of a tab already past a lowered limit can still be edited, moved or cleared.
     pub max_rows: u32,
-    /// Tab key → the connected objects on it as (name, footprint); a merge may not cut across
-    /// one. See [`crate::sheet::objects::footprints`].
+    /// Tab key → more footprints (name, range) a merge may not cut across, besides the sheet's
+    /// own objects, which [`apply_in`] reads live from its `objects`. The route passes none.
     pub footprints: &'a BTreeMap<String, Vec<(String, CellRange)>>,
 }
 
@@ -676,6 +676,15 @@ pub fn apply_in(
                 one_tab(index, op, &key, grid, env, touched)?
             }
         };
+        if let CellOp::Merge { range, mode, .. } = op {
+            // The sheet's objects as they stand at this op, the ones this request placed too.
+            let list = objects.get(&key).map_or(&[][..], Vec::as_slice);
+            merge_vs_objects(
+                index,
+                &merges::areas(range, *mode),
+                &objects::footprints(list),
+            )?;
+        }
         check_rows(index, grids, &rows_before, env.max_rows)?;
         check_cells_vs_objects(index, grids, objects, &applied.touched)?;
         applied.tabs.insert(key);
@@ -689,6 +698,29 @@ pub fn apply_in(
         .map(|(k, _)| k.clone())
         .collect();
     Ok(applied)
+}
+
+/// `409 object_overlap` when one of the `new` merged areas shares a cell with a table or pivot
+/// footprint of `objects` (name, range).
+fn merge_vs_objects(
+    index: usize,
+    new: &[CellRange],
+    objects: &[(String, CellRange)],
+) -> Result<(), OpFailure> {
+    match objects
+        .iter()
+        .find(|(_, at)| new.iter().any(|a| merges::intersects(a, at)))
+    {
+        Some((name, at)) => Err(OpFailure::ObjectOverlap {
+            index,
+            object: name.clone(),
+            reason: format!(
+                "Merged cells can't cut across {name} ({}). Move it or pick other cells.",
+                merges::a1(at)
+            ),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Cells of `grid` inside `range` that hold input.
@@ -1372,19 +1404,7 @@ fn one_tab(
                 });
             }
             let objects = env.footprints.get(&key).map_or(&[][..], Vec::as_slice);
-            if let Some((name, at)) = objects
-                .iter()
-                .find(|(_, at)| new.iter().any(|a| merges::intersects(a, at)))
-            {
-                return Err(OpFailure::ObjectOverlap {
-                    index,
-                    object: name.clone(),
-                    reason: format!(
-                        "Merged cells can't cut across {name} ({}). Move it or pick other cells.",
-                        merges::a1(at)
-                    ),
-                });
-            }
+            merge_vs_objects(index, &new, objects)?;
             let (replaced, kept): (Vec<CellRange>, Vec<CellRange>) = grid
                 .merges
                 .iter()

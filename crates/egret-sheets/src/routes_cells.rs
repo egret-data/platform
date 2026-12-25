@@ -40,7 +40,6 @@ use crate::sheet::cache::CacheKey;
 use crate::sheet::content::{self, Grid};
 use crate::sheet::gate::{EvalGate, GateError};
 use crate::sheet::model::{SheetModel, SNAPSHOT_MAX_CELLS};
-use crate::sheet::objects;
 use crate::sheet::ops::{self, OpFailure};
 use crate::sheet::RELOAD_OVER;
 use crate::store::{self, NewContent, UpdateOutcome};
@@ -506,13 +505,8 @@ pub(crate) async fn apply_ops(
         .iter()
         .map(|t| (t.key.clone(), t.name.clone()))
         .collect();
-    let footprints: BTreeMap<String, Vec<(String, CellRange)>> = wb
-        .doc
-        .tabs
-        .iter()
-        .filter(|t| t.kind != TabKind::Data)
-        .map(|t| (t.key.clone(), objects::footprints(&t.key)))
-        .collect();
+    // The merge check reads the objects live from `object_map` (G2 join).
+    let footprints: BTreeMap<String, Vec<(String, CellRange)>> = BTreeMap::new();
     let op_list = req.ops.clone();
     let path_key = tab.clone();
     let mut object_map: ops::ObjectMap = wb
