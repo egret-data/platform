@@ -217,6 +217,8 @@ export class LeaseController implements LeaseGate {
 
   private setView(state: EditState) {
     this.view = state;
+    // Any state of the server answers what a loss without one left open.
+    this.lostPending = false;
     if (this.waker !== null && (state.handover?.this_client !== true || state.handover.ready)) this.waker();
     if (state.handover === null || state.handover === undefined) this.handOverStalled = false;
     if (this.askId !== null && !state.requests.some(r => r.id === this.askId)) this.askId = null;
@@ -276,7 +278,7 @@ export class LeaseController implements LeaseGate {
    * stream's `hello` can carry an earlier snapshot). Read the state once per 5 s before refusing; the server decides.
    */
   private async recheck(): Promise<boolean> {
-    if (this.viewStatus() !== "other" || this.leaseId !== null || Date.now() - this.checkedAt < RECHECK_MS) return false;
+    if ((!this.lostPending && this.viewStatus() !== "other") || this.leaseId !== null || Date.now() - this.checkedAt < RECHECK_MS) return false;
     this.checkedAt = Date.now();
     try {
       const state = await this.deps.client.get();
@@ -430,10 +432,8 @@ export class LeaseController implements LeaseGate {
     this.emit();
     if (state === null) {
       void this.deps.client.get().then(
-        fresh => {
-          this.lostPending = false;
-          this.setView(fresh);
-        },
+        fresh => this.setView(fresh),
+        // Not known yet: the next live state or the next write's own read says.
         () => undefined,
       );
     }

@@ -761,3 +761,29 @@ describe("LeaseController: the re-read stops when nobody is looking (spec §6)",
     expect(Math.max(...at)).toBeLessThanOrEqual(4_500);
   });
 });
+
+describe("LeaseController: control lost with no state in the answer", () => {
+  const lostWithout = async (get: LeaseClient["get"]) => {
+    const made = make({ client: fakeClient({ get: vi.fn(get), renew: vi.fn(async () => Promise.reject(new ApiError(409, "lost", "edit_lost"))) }) });
+    await made.lease.ensure();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(made.lease.blocked()).toBe(true);
+    return made;
+  };
+
+  it("the read after it fails: a live state that says free lets the person type again", async () => {
+    const { lease } = await lostWithout(async () => Promise.reject(new Error("offline")));
+    lease.setLive(editState());
+    expect(lease.blocked()).toBe(false);
+    expect(lease.getSnapshot().canEdit).toBe(true);
+  });
+
+  it("the read after it fails and there is no live view: the next write asks the server instead of being refused for good", async () => {
+    let online = false;
+    const { lease, client } = await lostWithout(async () => (online ? editState() : Promise.reject(new Error("offline"))));
+    online = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await lease.ensure()).toBe(true);
+    expect(client.start).toHaveBeenCalledTimes(2);
+  });
+});
