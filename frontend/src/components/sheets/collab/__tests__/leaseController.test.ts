@@ -538,3 +538,17 @@ describe("LeaseController: leaving and idling", () => {
     expect(client.release).not.toHaveBeenCalled();
   });
 });
+
+describe("LeaseController: events that are older than this tab's own release", () => {
+  const heldByMe = () => editState({ status: "held", holder: { user: me, you: true, this_client: true }, remaining_ms: 40_000 });
+  it("a late stream event that still shows this tab as holder does not lock the tab out after Done editing", async () => {
+    const { lease } = make();
+    await lease.ensure();
+    await lease.done();
+    expect(lease.blocked()).toBe(false);
+    lease.setLive(heldByMe());
+    expect(lease.blocked()).toBe(false);
+    expect(lease.getSnapshot().status).toBe("free");
+    expect(await lease.ensure()).toBe(true);
+  });
+});
