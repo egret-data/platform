@@ -3162,25 +3162,25 @@ async fn open_data(
 }
 
 /// The columns and pin state of table object `tab` (a table read as a data tab) as this viewer
-/// sees them: the same describe, mask and calculated-column steps as `open` of a data tab.
-/// `None` when the viewer cannot resolve or describe the source.
-pub(crate) async fn table_columns(
-    st: &SheetsApiState,
-    ctx: &WorkspaceContext,
-    wb: &Workbook,
-    tab: &SheetTab,
-) -> Option<(Vec<crate::dto::ColumnMeta>, bool)> {
-    table_columns_checked(st, ctx, wb, tab).await.ok()
-}
-
-/// [`table_columns`] that says why it has none (G3 C8): the caller may not read the source, or
-/// the source could not be read now.
+/// sees them: the same describe, mask and calculated-column steps as `open` of a data tab, with
+/// the reason (G3 C8) when it has none: the caller may not read the source, or the source could
+/// not be read now. Reads at the workbook's refresh point `at` when it has one
+/// (the same choice `open` of a data tab makes); the third value is the point's time when this
+/// table was read there, `None` when it was read live.
 pub(crate) async fn table_columns_checked(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
     tab: &SheetTab,
-) -> Result<(Vec<crate::dto::ColumnMeta>, bool), crate::dto::ObjectHeaderError> {
+    at: &refresh::point::OpenAt,
+) -> Result<
+    (
+        Vec<crate::dto::ColumnMeta>,
+        bool,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ),
+    crate::dto::ObjectHeaderError,
+> {
     use crate::dto::ObjectHeaderError as E;
     let spec = data_source(tab).map_err(|_| E::SourceError)?;
     let src = source::resolve(&st.db, &*st.pdp, ctx, spec)
@@ -3189,14 +3189,30 @@ pub(crate) async fn table_columns_checked(
             SourceError::Forbidden { .. } => E::SourceForbidden,
             _ => E::SourceError,
         })?;
-    let mut pins = BTreeMap::new();
-    if let Ok(Some((key, snap))) = current_snapshot(st, ctx, &src).await {
-        pins.insert(key, snap);
-    }
-    let columns = describe(st, ctx, &src, &pins).await.map_err(|e| match e {
+    let latest = current_snapshot(st, ctx, &src).await.ok().flatten();
+    let chosen = refresh::point::choose_primary(at, latest.clone());
+    let mut point_at = chosen
+        .at_point
+        .then(|| at.point.as_ref().map(|p| p.at))
+        .flatten();
+    let mut pins = chosen.pins;
+    let map_err = |e: ApiError<SheetsHttpError>| match e {
         ApiError::Domain(SheetsHttpError::SourceForbidden { .. }) => E::SourceForbidden,
         _ => E::SourceError,
-    })?;
+    };
+    let columns = match describe(st, ctx, &src, &pins).await {
+        Ok(c) => c,
+        // The engine no longer keeps the point's snapshot: read the latest, as `open` does.
+        Err(e) if point_at.is_some() => match latest {
+            Some((key, snap)) => {
+                point_at = None;
+                pins = BTreeMap::from([(key, snap)]);
+                describe(st, ctx, &src, &pins).await.map_err(map_err)?
+            }
+            None => return Err(map_err(e)),
+        },
+        Err(e) => return Err(map_err(e)),
+    };
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
     let lookups = calc_lookups(st, ctx, &wb.doc, tab, true, LookupPins::Live).await;
@@ -3209,7 +3225,11 @@ pub(crate) async fn table_columns_checked(
         chrono::Utc::now(),
         crate::doc::MAX_CALC_COLUMNS,
     );
-    Ok((plan.open_columns(tab, &masked, &lookups), !pins.is_empty()))
+    Ok((
+        plan.open_columns(tab, &masked, &lookups),
+        !pins.is_empty(),
+        point_at,
+    ))
 }
 
 /// The stale references of data tab `tab` for this viewer and their `stale_refs` warning

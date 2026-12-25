@@ -354,8 +354,26 @@ async fn object_headers(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<crate::dto::ObjectHeader> {
     use crate::dto::{ObjectHeader, SheetObject};
-    let mut out = Vec::with_capacity(tab.objects.len());
-    for obj in &tab.objects {
+    /// How many sources are described at once.
+    const DESCRIBE_AT_ONCE: usize = 4;
+    if tab.objects.is_empty() {
+        return Vec::new();
+    }
+    // The point every table of this workbook is read at, as `open` of a data tab reads it. A
+    // policy that cannot be read leaves the tables live.
+    let at = match crate::refresh::point::open_at(st, wb.id, false).await {
+        Ok(at) => at,
+        Err(_) => crate::refresh::point::OpenAt {
+            mode: RefreshMode::OnOpen,
+            point: None,
+        },
+    };
+    let at = &at;
+    // `join_all` answers in the order of `tab.objects`; the semaphore lets four describes run at
+    // once. Dropping the future (the client left) drops every describe still waiting.
+    let gate = tokio::sync::Semaphore::new(DESCRIBE_AT_ONCE);
+    let gate = &gate;
+    futures_util::future::join_all(tab.objects.iter().map(|obj| async move {
         let footprint = crate::sheet::objects::footprint(
             obj,
             (
@@ -371,16 +389,17 @@ async fn object_headers(
         let (mut columns, mut data_as_of, mut pinned, mut error) = (Vec::new(), None, false, None);
         if let Some(src) = crate::doc::resolve_source(&wb.doc, obj.id()) {
             let as_tab = src.to_data_tab();
-            match crate::routes_workbook::table_columns_checked(st, ctx, wb, &as_tab).await {
-                Ok((cols, pins)) => {
+            let _permit = gate.acquire().await.ok();
+            match crate::routes_workbook::table_columns_checked(st, ctx, wb, &as_tab, at).await {
+                Ok((cols, pins, point_at)) => {
                     columns = cols;
                     pinned = pins;
-                    data_as_of = Some(now);
+                    data_as_of = Some(point_at.unwrap_or(now));
                 }
                 Err(e) => error = Some(e),
             }
         }
-        out.push(ObjectHeader {
+        ObjectHeader {
             id: obj.id().to_string(),
             kind: kind.to_string(),
             name: obj.name().to_string(),
@@ -390,9 +409,9 @@ async fn object_headers(
             data_as_of,
             pinned,
             error,
-        });
-    }
-    out
+        }
+    }))
+    .await
 }
 
 /// G3 A6 and C1, before anything is applied: a table over a source new to the document needs a
