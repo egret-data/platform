@@ -151,6 +151,17 @@ describe("MenuBar", () => {
     expect(ctx.setGridlines).toHaveBeenCalledWith(false);
   });
 
+  it("View > Zoom lists the levels, checks the viewer's, and a viewer can pick one", async () => {
+    const { ctx, u } = setup({ writable: false, zoom: 90 });
+    await u.click(within(bar()).getByRole("menuitem", { name: "View" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Zoom" }));
+    const levels = await screen.findAllByRole("menuitemcheckbox", { name: /%$/ });
+    expect(levels.map(l => l.textContent)).toEqual(["50%", "75%", "90%", "100%", "125%", "150%", "200%"]);
+    expect(screen.getByRole("menuitemcheckbox", { name: "90%" })).toHaveAttribute("aria-checked", "true");
+    await pick("200%", "menuitemcheckbox");
+    expect(ctx.setZoom).toHaveBeenCalledWith(200);
+  });
+
   it("Bold in the Format menu is checked from the active cell and sends the toggle", async () => {
     const { ctx, u } = setup();
     await openFormat(u, "Text");

@@ -7,7 +7,7 @@ import { FormulaEditor, type CommitMove } from "../../formula/FormulaEditor";
 import type { EditorRef } from "../../formula/refColors";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
 import { readSheetTokens } from "../theme/cssTokens";
-import { columnLetter, measureSheetText, sheetTheme, SHEET_ROW_HEIGHT, type SheetThemeMode } from "../theme/sheetTheme";
+import { columnLetter, measureSheetText, sheetTheme, SHEET_ROW_HEIGHT, zoomTheme, type SheetThemeMode } from "../theme/sheetTheme";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
 import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintOverlay, textPlan, type Painted } from "./cellPaint";
 import { HeaderMenu } from "./HeaderMenus";
@@ -56,6 +56,8 @@ export interface SheetTabGridProps {
   jumpRequest?: { seq: number; r0: number; c0: number; r1: number; c1: number } | null;
   /** Tests and screenshots: start with this cell selected (jsdom cannot click the canvas). */
   initialCell?: { row: number; col: number };
+  /** The viewer's zoom (1 is 100 %): every size the grid is handed is scaled; sizes saved by a resize are at 100 %. */
+  zoom?: number;
 }
 
 interface Editing {
@@ -97,7 +99,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1 }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -122,9 +124,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const [topRow, setTopRow] = useState(0);
   const lastRegion = useRef<{ y: number; height: number } | null>(null);
   const theme = useMemo(() => {
-    const base = sheetTheme(mode, readSheetTokens());
+    const base = zoomTheme(sheetTheme(mode, readSheetTokens()), zoom);
     return gridlines ? base : { ...base, borderColor: "transparent", horizontalBorderColor: "transparent" };
-  }, [mode, gridlines]);
+  }, [mode, gridlines, zoom]);
+  const headerHeight = Math.round(HEADER_HEIGHT * zoom);
 
   useEffect(() => source.subscribe(() => tick(n => n + 1)), [source]);
   useEffect(() => {
@@ -154,12 +157,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         id = requestAnimationFrame(place);
       } else {
         // The grid could not place the cell (hidden or off-screen): still show the editor, so typed keys are not lost.
-        setAnchorBounds({ x: 0, y: HEADER_HEIGHT, width: 160, height: SHEET_ROW_HEIGHT });
+        setAnchorBounds({ x: 0, y: headerHeight, width: 160 * zoom, height: SHEET_ROW_HEIGHT * zoom });
       }
     };
     id = requestAnimationFrame(place);
     return () => cancelAnimationFrame(id);
-  }, [editing, size]);
+  }, [editing, size, headerHeight, zoom]);
 
   // The grid hands focus back to its canvas a moment after a click (and after a commit). If that lands after a key has opened the
   // editor, typing would go to the canvas. While the editor is open, a focus move into the grid that no pointer press caused goes
@@ -199,10 +202,11 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   }, [editorOpen]);
 
   const columns = useMemo<GridColumn[]>(
-    () => source.columns.map((c, i) => ({ id: c.id, title: columnLetter(i), width: resizing[String(i)] ?? c.width, hasMenu: true })),
+    // `resizing` holds sizes at 100 %, like the source.
+    () => source.columns.map((c, i) => ({ id: c.id, title: columnLetter(i), width: Math.round((resizing[String(i)] ?? c.width) * zoom), hasMenu: true })),
     // `tick` re-renders after a merge; the source object is the same, so the columns are read again each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [source, resizing, source.columns],
+    [source, resizing, source.columns, zoom],
   );
 
   const ensureRegion = useCallback(
@@ -220,8 +224,8 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     [source],
   );
 
-  const paintGrid = useMemo(() => gridOf(source), [source]);
-  const measure = useMemo(() => canvasMeasure({ baseFontPx: 13, fontFamily: theme.fontFamily, fallback: measureSheetText }), [theme.fontFamily]);
+  const paintGrid = useMemo(() => gridOf(source, zoom), [source, zoom]);
+  const measure = useMemo(() => canvasMeasure({ baseFontPx: 13, zoom, fontFamily: theme.fontFamily, fallback: measureSheetText }), [theme.fontFamily, zoom]);
 
   const getCellContent = useCallback(
     ([col, row]: Item): GridCell => {
@@ -240,10 +244,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         allowOverlay: false,
         readonly: true,
         contentAlign: style.h ?? (numeric ? "right" : error ? "center" : "left"),
-        themeOverride: cellTheme(style, theme, error),
+        themeOverride: cellTheme(style, theme, error, zoom),
       };
     },
-    [source, theme, paintGrid, measure],
+    [source, theme, paintGrid, measure, zoom],
   );
 
   // What the cells of one pass drew; `afterGrid` paints their borders, merges and planned text once the lines are down.
@@ -256,7 +260,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       drawContent();
       if (!source.style(row, col).u || cell.kind !== GridCellKind.Text) return;
       const align = cell.contentAlign === "right" || cell.contentAlign === "center" ? cell.contentAlign : "left";
-      drawUnderline(ctx, rect, cell.displayData, align, args.theme.textDark);
+      drawUnderline(ctx, rect, cell.displayData, align, args.theme.textDark, zoom);
     };
     draw.afterGrid = ctx => {
       const cells = painted.current;
@@ -269,10 +273,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       paintOverlay(ctx, paintGrid, cells, measure, { bg: theme.bgCell, text: theme.textDark, tint, baseFontPx: 13, fontFamily: theme.fontFamily });
     };
     return draw;
-  }, [source, theme, paintGrid, measure]);
+  }, [source, theme, paintGrid, measure, zoom]);
 
   let frozenRowsHeight = 0;
-  for (let r = 0; r < source.frozen.rows; r++) frozenRowsHeight += source.rowHeight(r) ?? SHEET_ROW_HEIGHT;
+  for (let r = 0; r < source.frozen.rows; r++) frozenRowsHeight += (source.rowHeight(r) ?? SHEET_ROW_HEIGHT) * zoom;
   const errorCell = source.peek(activeRow, activeCol);
   const errorLine = errorCell?.t === "e" && source.errorMessage(activeRow, activeCol) !== null ? `${errorCell.v} ${source.errorMessage(activeRow, activeCol)}` : null;
 
@@ -588,9 +592,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           rows={source.rowCount()}
           getCellContent={getCellContent}
           theme={theme}
-          rowHeight={r => source.rowHeight(r) ?? SHEET_ROW_HEIGHT}
-          headerHeight={HEADER_HEIGHT}
-          rowMarkers={{ kind: "number", width: 46, headerDisabled: false }}
+          rowHeight={r => Math.round((source.rowHeight(r) ?? SHEET_ROW_HEIGHT) * zoom)}
+          headerHeight={headerHeight}
+          rowMarkers={{ kind: "number", width: Math.round(46 * zoom), headerDisabled: false }}
           freezeColumns={source.frozen.columns}
           smoothScrollX
           smoothScrollY
@@ -612,12 +616,13 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           onColumnResizeStart={() => {
             dragging.current = true;
           }}
-          onColumnResize={(_c, width, index) => setResizing(r => ({ ...r, [String(index)]: clampSize("col", width) }))}
+          // The grid reports widths on screen; they are kept and saved at 100 %.
+          onColumnResize={(_c, width, index) => setResizing(r => ({ ...r, [String(index)]: clampSize("col", width / zoom) }))}
           onColumnResizeEnd={(_c, width, index) => {
             const fit = !dragging.current;
             dragging.current = false;
             setResizing({});
-            const px = fit ? autofitWidths(source, [index], measureSheetText)[String(index)]! : clampSize("col", width);
+            const px = fit ? autofitWidths(source, [index], measureSheetText)[String(index)]! : clampSize("col", width / zoom);
             send([resizeOp("col", { [String(index)]: px })]);
           }}
           onHeaderMenuClick={(col, bounds) => openMenu("col", col, bounds.x, bounds.y + bounds.height)}
@@ -649,7 +654,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         </div>
       )}
       {source.frozen.rows > 0 && topRow === 0 && (
-        <div data-name="frozen-rows-divider" aria-hidden className="pointer-events-none absolute inset-x-0 z-10 h-[2px] bg-border" style={{ top: HEADER_HEIGHT + frozenRowsHeight - 1 }} />
+        <div data-name="frozen-rows-divider" aria-hidden className="pointer-events-none absolute inset-x-0 z-10 h-[2px] bg-border" style={{ top: headerHeight + frozenRowsHeight - 1 }} />
       )}
       {errorLine !== null && (
         <div role="status" data-name="cell-error" className="absolute bottom-1 left-1 z-10 rounded border bg-background px-2 py-0.5 text-xs text-destructive shadow">
@@ -661,8 +666,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         <div
           data-name="cell-editor"
           className="absolute z-20"
-          style={{ left: anchorBounds?.x ?? 0, top: anchorBounds?.y ?? HEADER_HEIGHT, minWidth: Math.max(anchorBounds?.width ?? 0, 160), opacity: anchorBounds === null ? 0 : 1 }}
+          style={{ left: anchorBounds?.x ?? 0, top: anchorBounds?.y ?? headerHeight, opacity: anchorBounds === null ? 0 : 1 }}
         >
+          {/* The editor's text is set in rem; at a zoom the whole box is scaled to the cell, from its top-left corner. */}
+          <div data-name="cell-editor-zoom" style={{ minWidth: Math.max((anchorBounds?.width ?? 0) / zoom, 160), transform: zoom === 1 ? undefined : `scale(${zoom})`, transformOrigin: zoom === 1 ? undefined : "top left" }}>
           <FormulaEditor
             initialValue={editing.value}
             startMode={editing.mode}
@@ -688,6 +695,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
             }}
             onRefsChange={setRefs}
           />
+          </div>
         </div>
       )}
       {clip.notice !== null && (

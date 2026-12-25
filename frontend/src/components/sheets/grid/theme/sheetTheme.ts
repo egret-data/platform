@@ -186,3 +186,27 @@ export function fitCellText(
   const maxWidth = Math.max(0, columnWidth - SHEET_CELL_HORIZONTAL_PADDING * 2);
   return fitTextWithTailEllipsis(text, maxWidth, measure);
 }
+
+/** `px` sizes in a CSS font or size string, times `zoom` ("600 13px" at 2 is "600 26px"). */
+export function scalePx(value: string, zoom: number): string {
+  return value.replace(/(\d+(?:\.\d+)?)px/g, (_m, n: string) => `${Math.round(Number(n) * zoom * 10) / 10}px`);
+}
+
+/**
+ * The theme at a viewer's zoom: the fonts, padding and icon sizes the grid draws with, scaled. Row heights, column
+ * widths, the header and the gutter are scaled where they are handed to the grid.
+ */
+export function zoomTheme(theme: Theme, zoom: number): Theme {
+  if (zoom === 1) return theme;
+  return {
+    ...theme,
+    headerFontStyle: scalePx(theme.headerFontStyle, zoom),
+    baseFontStyle: scalePx(theme.baseFontStyle, zoom),
+    markerFontStyle: scalePx(theme.markerFontStyle, zoom),
+    editorFontSize: scalePx(theme.editorFontSize, zoom),
+    cellHorizontalPadding: Math.round(theme.cellHorizontalPadding * zoom),
+    cellVerticalPadding: Math.round(theme.cellVerticalPadding * zoom),
+    headerIconSize: Math.round(theme.headerIconSize * zoom),
+    checkboxMaxSize: Math.round(theme.checkboxMaxSize * zoom),
+  };
+}

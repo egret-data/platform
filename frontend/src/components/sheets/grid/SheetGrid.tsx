@@ -36,6 +36,7 @@ import {
   SHEET_HEADER_HEIGHT,
   SHEET_ROW_HEIGHT,
   sheetTheme,
+  zoomTheme,
   type SheetThemeMode,
 } from "./theme/sheetTheme";
 
@@ -54,6 +55,8 @@ const KEYBINDINGS = { copy: false } as const;
 export interface SheetGridProps {
   /** False hides the grid lines (View > Gridlines). */
   gridlines?: boolean;
+  /** The viewer's zoom (1 is 100 %): the grid is handed every size scaled; a resized width is reported at 100 %. */
+  zoom?: number;
   source: CellSource;
   /** Visible columns, in display order. */
   columns: readonly ViewColumn[];
@@ -127,6 +130,7 @@ function isAbort(error: unknown): boolean {
 export function SheetGrid({
   source,
   gridlines,
+  zoom = 1,
   columns,
   frozen,
   sort,
@@ -277,10 +281,12 @@ export function SheetGrid({
 
   const tokens = useSheetTokens(mode);
   const theme = useMemo(() => {
-    const base = sheetTheme(mode, tokens);
+    const base = zoomTheme(sheetTheme(mode, tokens), zoom);
     return gridlines === false ? { ...base, borderColor: "transparent", horizontalBorderColor: "transparent" } : base;
-  }, [mode, tokens, gridlines]);
-  const rowMarkers = useMemo(() => rowGutterOptions(theme), [theme]);
+  }, [mode, tokens, gridlines, zoom]);
+  const rowMarkers = useMemo(() => ({ ...rowGutterOptions(theme), width: Math.round(ROW_GUTTER_WIDTH * zoom) }), [theme, zoom]);
+  const rowHeight = Math.round(SHEET_ROW_HEIGHT * zoom);
+  const headerHeight = Math.round(SHEET_HEADER_HEIGHT * zoom);
 
   useLayoutEffect(() => {
     const el = frameRef.current;
@@ -341,8 +347,8 @@ export function SheetGrid({
     const y = Math.max(0, jump.row - Math.floor(height / 2));
     visibleRef.current = { y, height };
     request(y, height);
-    const body = Math.max(SHEET_ROW_HEIGHT, size.height - SHEET_HEADER_HEIGHT);
-    virtualScrollRef.current?.scrollToVirtualPx(jump.row * SHEET_ROW_HEIGHT + SHEET_ROW_HEIGHT / 2 - body / 2);
+    const body = Math.max(rowHeight, size.height - headerHeight);
+    virtualScrollRef.current?.scrollToVirtualPx(jump.row * rowHeight + rowHeight / 2 - body / 2);
     gridRef.current?.scrollTo(jump.col, 0, "horizontal");
     // `seq` is the trigger; `request` changing (a new session) must not replay an old jump.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -443,10 +449,11 @@ export function SheetGrid({
       shown.map(c => ({
         id: c.id,
         title: columnTitle(c),
-        width: resizing[c.id] ?? c.width,
+        // Widths (and `resizing`) are at 100 %.
+        width: Math.round((resizing[c.id] ?? c.width) * zoom),
         hasMenu: true,
       })),
-    [shown, resizing],
+    [shown, resizing, zoom],
   );
 
   const getCellContent = useCallback(
@@ -470,7 +477,7 @@ export function SheetGrid({
   );
 
   const drawHeader = useCallback<NonNullable<React.ComponentProps<typeof DataEditor>["drawHeader"]>>(
-    ({ ctx, column, columnIndex, rect, theme: t, isSelected, hasSelectedCell, isHovered }, drawContent) => {
+    ({ ctx, column, columnIndex, rect: onScreen, theme: t, isSelected, hasSelectedCell, isHovered }, drawContent) => {
       const id = column.id;
       const dataIndex = columns.findIndex(c => c.id === id);
       if (dataIndex < 0 || columnIndex < 0) {
@@ -481,6 +488,10 @@ export function SheetGrid({
       const active = isSelected || hasSelectedCell;
       const dir = sortByColumn.get(view.id);
       ctx.save();
+      // The header is laid out at 100 % below; at a zoom the canvas is scaled around it, so every offset and font scales.
+      ctx.translate(onScreen.x, onScreen.y);
+      ctx.scale(zoom, zoom);
+      const rect = { x: 0, y: 0, width: onScreen.width / zoom, height: onScreen.height / zoom };
       ctx.beginPath();
       ctx.rect(rect.x, rect.y, rect.width, rect.height);
       ctx.clip();
@@ -534,7 +545,7 @@ export function SheetGrid({
       }
       ctx.restore();
     },
-    [columns, filtered, sortByColumn],
+    [columns, filtered, sortByColumn, zoom],
   );
 
   // A click on the canvas frame or its blank area leaves focus on `body` in some browsers; hand it to the grid.
@@ -570,8 +581,8 @@ export function SheetGrid({
           rows={rows}
           getCellContent={getCellContent}
           theme={theme}
-          rowHeight={SHEET_ROW_HEIGHT}
-          headerHeight={SHEET_HEADER_HEIGHT}
+          rowHeight={rowHeight}
+          headerHeight={headerHeight}
           rowMarkers={rowMarkers}
           freezeColumns={frozen}
           smoothScrollX
@@ -581,7 +592,7 @@ export function SheetGrid({
           // empty column. Cover it plain, as Google Sheets does: header surface on the header row only, cell surface below.
           rightElement={
             <div aria-hidden data-name="grid-edge" style={{ height: "100%", background: theme.bgCell }}>
-              <div style={{ height: SHEET_HEADER_HEIGHT, background: theme.bgHeader }} />
+              <div style={{ height: headerHeight, background: theme.bgHeader }} />
             </div>
           }
           rightElementProps={{ fill: true }}
@@ -620,7 +631,7 @@ export function SheetGrid({
             draggingRef.current = true;
           }}
           onColumnResize={(column, width) => {
-            if (column.id !== undefined) setResizing(r => ({ ...r, [column.id!]: width }));
+            if (column.id !== undefined) setResizing(r => ({ ...r, [column.id!]: width / zoom }));
           }}
           onColumnResizeEnd={(column, width) => {
             if (column.id === undefined) return;
@@ -632,7 +643,7 @@ export function SheetGrid({
               const { [column.id!]: _gone, ...rest } = r;
               return rest;
             });
-            onColumnWidth(column.id, Math.round(fitWidth ?? width));
+            onColumnWidth(column.id, Math.round(fitWidth ?? width / zoom));
           }}
           onColumnMoved={(from, to) => {
             const column = columns[from];
@@ -680,7 +691,7 @@ export function SheetGrid({
           className="pointer-events-none absolute top-0 bottom-0"
           style={{
             // A solid line centred on the boundary, as Google Sheets draws it; a shadow read as a rendering glitch.
-            left: ROW_GUTTER_WIDTH + shown.slice(0, frozen).reduce((sum, c) => sum + (resizing[c.id] ?? c.width), 0) - 1,
+            left: rowMarkers.width + shown.slice(0, frozen).reduce((sum, c) => sum + Math.round((resizing[c.id] ?? c.width) * zoom), 0) - 1,
             width: 3,
             background: "color-mix(in srgb, var(--foreground) 28%, var(--background))",
           }}

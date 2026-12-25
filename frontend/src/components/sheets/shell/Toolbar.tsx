@@ -11,12 +11,12 @@ import { ActionDropdown, FontBox, SizeBox, TOOLBAR_BUTTON } from "./ToolbarFont"
 type Group = ToolbarSpec["group"];
 type Overflow = NonNullable<ToolbarSpec["overflow"]>;
 
-/** Left to right, as Google Sheets lays them out: history | number formats | font | size | text | cells | align | insert | refresh. */
-const GROUPS: Group[] = ["history", "numfmt", "font", "size", "text", "cells", "align", "insert", "data"];
+/** Left to right, as Google Sheets lays them out: history | zoom | number formats | font | size | text | cells | align | insert | refresh. */
+const GROUPS: Group[] = ["history", "zoom", "numfmt", "font", "size", "text", "cells", "align", "insert", "data"];
 const OVERFLOW_ICON: Partial<Record<Overflow, LucideIcon>> = { Align: AlignLeft, "Vertical align": AlignVerticalJustifyCenter, Wrap: WrapText, Merge: Merge };
 
 /** Widths used before a group has been measured (and in tests, where nothing has a size). */
-const EST = { button: 30, text: 44, dropdown: 40, font: 108, size: 96, separator: 9, more: 34 };
+const EST = { button: 30, text: 44, dropdown: 40, zoom: 56, font: 108, size: 96, separator: 9, more: 34 };
 
 interface ToolbarProps {
   actions: readonly ShellAction[];
@@ -51,7 +51,7 @@ export function Toolbar({ actions, ctx }: ToolbarProps) {
   const estimate = (group: Group, first: boolean) => {
     let w = first ? 0 : EST.separator;
     for (const a of own(group)) w += a.toolbar!.text !== undefined ? EST.text : EST.button;
-    for (const d of dropdowns(group)) w += d.name === "Font" ? EST.font : d.name === "Font size" ? EST.size : EST.dropdown;
+    for (const d of dropdowns(group)) w += d.name === "Font" ? EST.font : d.name === "Font size" ? EST.size : d.name === "Zoom" ? EST.zoom : EST.dropdown;
     if (group === "text") w += EST.button;
     if (group === "cells") w += 2 * EST.button;
     return w;
@@ -136,6 +136,7 @@ export function Toolbar({ actions, ctx }: ToolbarProps) {
       {dropdowns(group).map(m => {
         if (m.name === "Font") return <FontBox key={m.name} ctx={ctx} list={m.list} />;
         if (m.name === "Font size") return <SizeBox key={m.name} ctx={ctx} />;
+        if (m.name === "Zoom") return <ActionDropdown key={m.name} label="Zoom" ctx={ctx} list={m.list} always className="w-14 justify-between" trigger={<span className="text-xs tabular-nums">{ctx.zoom}%</span>} />;
         if (m.name === "More number formats") return <ActionDropdown key={m.name} label={m.name} ctx={ctx} list={m.list} trigger={<span className="text-xs font-medium">123</span>} />;
         const Icon = OVERFLOW_ICON[m.name] ?? AlignLeft;
         return <ActionDropdown key={m.name} label={m.name} ctx={ctx} list={m.list} trigger={<Icon aria-hidden className="h-4 w-4" />} />;

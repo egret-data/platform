@@ -23,11 +23,13 @@ import {
   Undo2,
   ChevronDown,
   type LucideIcon,
+  ZoomIn,
 } from "lucide-react";
 import type { CSSProperties } from "react";
 import type { CellRange, ExportFormat, ExportScope } from "@/api/generated/model";
 import { SHORTCUT_FORMATS } from "../grid/sheet/formats";
 import { fontStack } from "../grid/sheet/cellPaint";
+import { ZOOM_LEVELS } from "./zoom";
 import { isMacPlatform, shortcutText } from "./keymap";
 import type { InsertChoices } from "../chrome/InsertMenu";
 import type { SheetGridApi } from "./gridApi";
@@ -63,6 +65,9 @@ export interface ShellContext {
   panel: PanelKind | null;
   togglePanel: (kind: PanelKind) => void;
   gridlines: boolean;
+  /** The viewer's zoom in percent (View > Zoom): theirs alone, kept in this browser, never written to the workbook. */
+  zoom: number;
+  setZoom: (percent: number) => void;
   setGridlines: (on: boolean) => void;
   insert: InsertChoices;
   /** Why no tab can be added right now (the tab limit), or null. */
@@ -100,14 +105,14 @@ export interface ShellContext {
 export interface ToolbarSpec {
   icon: LucideIcon;
   /** Buttons of one group sit together; groups are separated by a divider. */
-  group: "history" | "numfmt" | "font" | "size" | "text" | "cells" | "align" | "insert" | "data";
+  group: "history" | "zoom" | "numfmt" | "font" | "size" | "text" | "cells" | "align" | "insert" | "data";
   /** The button's name when it differs from the menu label. */
   label?: string;
   /** Text drawn before the icon (the decimals buttons read `.0` and `.00`). */
   text?: string;
   pressed?: (ctx: ShellContext) => boolean;
   /** Not a button of its own: the action lives in the dropdown button of this name. */
-  overflow?: "More number formats" | "Align" | "Font" | "Font size" | "Vertical align" | "Wrap" | "Merge";
+  overflow?: "Zoom" | "More number formats" | "Align" | "Font" | "Font size" | "Vertical align" | "Wrap" | "Merge";
 }
 
 export interface ShellAction {
@@ -305,6 +310,7 @@ export function buildActions(): ShellAction[] {
       run: ctx => (ctx.tab === "pivot" || ctx.tab === "chart") && ctx.togglePanel(ctx.tab),
       checked: ctx => ctx.panel === "pivot" || ctx.panel === "chart",
     },
+    ...ZOOM_LEVELS.map(z => ({ id: `view.zoom.${z}`, menu: "View" as const, label: `${z}%`, sub: "Zoom", separatorBefore: z === ZOOM_LEVELS[0], enabled: always, run: (ctx: ShellContext) => ctx.setZoom(z), checked: (ctx: ShellContext) => ctx.zoom === z, toolbar: { icon: ZoomIn, group: "zoom" as const, overflow: "Zoom" as const } })),
     { id: "view.connections", menu: "View", label: "Data connections panel", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
     // Insert
     { id: "insert.table", menu: "Insert", label: "Data table…", write: true, enabled: ctx => ctx.tabLimitWhy === null, why: ctx => ctx.tabLimitWhy ?? "", run: ctx => ctx.insertDataTab() },

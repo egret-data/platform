@@ -42,6 +42,8 @@ export interface SheetTabPaneProps {
   onStats?: (stats: SelectionStats | null) => void;
   onApi?: (api: SheetGridApi | null) => void;
   gridlines?: boolean;
+  /** The viewer's zoom (1 is 100 %). */
+  zoom?: number;
   tabNames?: string[];
   onJumpTab?: (jump: Jump) => void;
   jumpRequest?: { seq: number; r0: number; c0: number; r1: number; c1: number } | null;
@@ -95,7 +97,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, gridlines, tabNames, onJumpTab, jumpRequest, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, gridlines, zoom, tabNames, onJumpTab, jumpRequest, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
@@ -121,5 +123,5 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canUndo, canRedo, undo, redo, idle, recordDocStep, onOps]);
   useEffect(() => () => onOps?.(null), [onOps]);
-  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gridlines={gridlines} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} />;
+  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} />;
 }

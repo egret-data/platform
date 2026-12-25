@@ -14,6 +14,7 @@ import { CustomFormatDialog, MergeConfirmDialog, ShortcutsDialog } from "@/compo
 import type { SheetGridApi } from "@/components/sheets/shell/gridApi";
 import type { MergeMode } from "@/components/sheets/grid/sheet/types";
 import { buildActions, type ShellContext } from "@/components/sheets/shell/menuModel";
+import { readZoom, writeZoom } from "@/components/sheets/shell/zoom";
 import { runShortcut } from "@/components/sheets/shell/shortcuts";
 import { stepRegion } from "@/components/sheets/shell/regions";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
@@ -744,6 +745,12 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     setGridlinesState(on);
     localStorage.setItem(GRIDLINES_KEY, on ? "on" : "off");
   }, []);
+  // Zoom is the viewer's own (a viewer can zoom too): kept in this browser, never sent to the workbook.
+  const [zoom, setZoomState] = useState(() => readZoom());
+  const setZoom = useCallback((percent: number) => {
+    setZoomState(percent);
+    writeZoom(percent);
+  }, []);
   const [customOpen, setCustomOpen] = useState(false);
   const [pendingMerge, setPendingMerge] = useState<MergeMode | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -838,6 +845,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     togglePanel,
     gridlines,
     setGridlines,
+    zoom,
+    setZoom,
     insert: choices,
     tabLimitWhy,
     insertPivot: () => choices.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, choices.pivot.sourceKey!) })),
@@ -1032,6 +1041,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               onStats={onSheetStats}
               onApi={setSheetGrid}
               gridlines={gridlines}
+              zoom={zoom / 100}
               tabNames={tabsNow.map(t => t.name)}
               onJumpTab={jumpToTab}
               jumpRequest={pendingJump !== null && pendingJump.key === activeKey ? pendingJump : null}
@@ -1089,6 +1099,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               <div className="min-h-0 flex-1">
                 <SheetGrid
                   gridlines={gridlines}
+                  zoom={zoom / 100}
                   handleRef={gridHandle}
                   source={source}
                   columns={visible}

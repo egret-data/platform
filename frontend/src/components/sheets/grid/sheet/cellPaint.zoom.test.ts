@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+import { canvasMeasure, cellTheme, gridOf, paintOverlay, type PaintCtx, type PaintGrid } from "./cellPaint";
+import type { CellRange, CellStyle } from "./types";
+
+const PLAIN: CellStyle = { id: 0, num_fmt: null, b: false, i: false, u: false, h: null };
+
+interface Spec {
+  text?: string;
+  num?: boolean;
+  style?: Partial<CellStyle>;
+}
+
+/** A 10 × 6 grid of 80 px wide, 21 px high cells; `specs` is keyed "row:col". */
+function grid(specs: Record<string, Spec> = {}, merges: CellRange[] = []): PaintGrid {
+  const at = (r: number, c: number) => specs[`${r}:${c}`];
+  return {
+    rows: 10,
+    cols: 6,
+    style: (r, c) => ({ ...PLAIN, ...at(r, c)?.style }),
+    display: (r, c) => at(r, c)?.text ?? "",
+    isText: (r, c) => at(r, c)?.text !== undefined && at(r, c)?.num !== true,
+    width: () => 80,
+    height: () => 21,
+    mergeAt: (r, c) => merges.find(m => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1),
+  };
+}
+
+/** A canvas that writes every call it gets into `log`; 7 px per character. */
+function recorder() {
+  const log: string[] = [];
+  const fonts: string[] = [];
+  const ctx = {
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    set font(value: string) {
+      fonts.push(value);
+    },
+    get font() {
+      return fonts.at(-1) ?? "";
+    },
+    textAlign: "left",
+    textBaseline: "middle",
+    save: () => log.push("save"),
+    restore: () => log.push("restore"),
+    beginPath: () => undefined,
+    rect: (x: number, y: number, w: number, h: number) => log.push(`rect:${x},${y},${w},${h}`),
+    clip: () => log.push("clip"),
+    fillRect: (x: number, y: number, w: number, h: number) => log.push(`fill:${ctx.fillStyle}:${x},${y},${w},${h}`),
+    fillText: (t: string, x: number, y: number) => log.push(`text:${t}@${x},${y}:${ctx.textAlign}`),
+    measureText: (t: string) => ({ width: t.length * 7 }),
+    moveTo: (x: number, y: number) => log.push(`move:${x},${y}`),
+    lineTo: (x: number, y: number) => log.push(`line:${x},${y}`),
+    stroke: () => log.push(`stroke:${ctx.strokeStyle}:${ctx.lineWidth}`),
+    setLineDash: (d: number[]) => log.push(`dash:${d.join(",")}`),
+  };
+  return { ctx: ctx as unknown as PaintCtx, log, fonts };
+}
+
+const strokes = (log: string[]) => log.filter(l => l.startsWith("stroke:"));
+const measure = (t: string) => t.length * 7;
+
+// Zoom (per viewer) scales what the sheet tab paints: the grid hands the painter zoomed sizes (`gridOf(source, zoom)`),
+// and the painter scales its own fonts, padding and line widths to match. Proven here on merges, borders and text.
+
+const zoomed = (g: PaintGrid, z: number): PaintGrid => ({ ...g, width: c => g.width(c) * z, height: r => g.height(r) * z, zoom: z });
+const rectAt = (row: number, col: number, z: number) => ({ row, col, rect: { x: col * 80 * z, y: row * 21 * z, width: 80 * z, height: 21 * z } });
+
+describe("sheet paint at a zoom", () => {
+  it("a merged area covers twice the pixels at 200 %, and its text is drawn twice as large", () => {
+    const merge = { r0: 0, c0: 0, r1: 1, c1: 1 };
+    const g = zoomed(grid({ "0:0": { text: "Hi", style: { size: 10 } } }, [merge]), 2);
+    const { ctx, log, fonts } = recorder();
+    paintOverlay(ctx, g, [rectAt(0, 0, 2), rectAt(0, 1, 2), rectAt(1, 0, 2), rectAt(1, 1, 2)], measure, { bg: "#fff", baseFontPx: 13 });
+    expect(log).toContain("fill:#fff:1,1,319,83");
+    expect(fonts.at(-1)).toMatch(/^26px /);
+    // The left padding is 8 px at 100 %, so 16 at 200 %.
+    expect(log.find(l => l.startsWith("text:Hi@"))).toMatch(/^text:Hi@16,/);
+  });
+
+  it("a thin border is 2 px and a thick one 6 px at 200 %; at 50 % neither goes under 1 px", () => {
+    const g = grid({ "0:0": { style: { borders: { top: null, left: null, right: { style: "thin", color: "#000" }, bottom: { style: "thick", color: "#111" } } } } });
+    const big = recorder();
+    paintOverlay(big.ctx, zoomed(g, 2), [rectAt(0, 0, 2)], measure);
+    expect(strokes(big.log)).toEqual(["stroke:#000:2", "stroke:#111:6"]);
+    const small = recorder();
+    paintOverlay(small.ctx, zoomed(g, 0.5), [rectAt(0, 0, 0.5)], measure);
+    expect(strokes(small.log)).toEqual(["stroke:#000:1", "stroke:#111:2"]);
+  });
+
+  it("the default text and a sized cell's font scale with the zoom; 100 % paints as before", () => {
+    const theme = { baseFontStyle: "26px", fontFamily: "x" };
+    expect(cellTheme({ ...PLAIN, size: 12 }, theme, false, 2).baseFontStyle).toBe("32px");
+    expect(cellTheme({ ...PLAIN, size: 12 }, theme, false).baseFontStyle).toBe("16px");
+    const m = canvasMeasure({ baseFontPx: 13, zoom: 2, fontFamily: "x", fallback: t => t.length * 7, ctx: undefined, fonts: new EventTarget() });
+    // Without a canvas the measure scales the fallback by the font: twice the size, twice the width.
+    expect(m("ab", PLAIN)).toBe(28);
+  });
+
+  it("gridOf hands the painter sizes times the zoom", () => {
+    const source = { rowCount: () => 5, colCount: () => 5, style: () => PLAIN, display: () => "", peek: () => undefined, size: (axis: "row" | "col") => (axis === "row" ? 21 : 120), mergeAt: () => undefined };
+    const g = gridOf(source, 1.5);
+    expect(g.width(0)).toBe(180);
+    expect(g.height(0)).toBe(31.5);
+    expect(g.zoom).toBe(1.5);
+    expect(gridOf(source).width(0)).toBe(120);
+  });
+});

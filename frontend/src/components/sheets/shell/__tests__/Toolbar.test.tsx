@@ -299,11 +299,12 @@ describe("Toolbar: one row at every width", () => {
   });
 
   it("keeps room for More: a group that fits only without it goes into More too", () => {
-    // Unmeasured widths (jsdom): history 90, number formats 197, font 117, More 34. 410 holds the three, but not with More.
-    width = 410;
+    // Unmeasured widths (jsdom): history 90, zoom 65, number formats 197, More 34. 360 holds the three, but not with More.
+    width = 360;
     setup();
     expect(within(bar()).getByRole("button", { name: "More" })).toBeInTheDocument();
-    expect(within(bar()).queryByRole("button", { name: "Font" })).not.toBeInTheDocument();
+    expect(within(bar()).getByRole("button", { name: "Zoom" })).toBeInTheDocument();
+    expect(within(bar()).queryByRole("button", { name: "More number formats" })).not.toBeInTheDocument();
   });
 
   it("narrow: the roving arrows reach every visible control and More", async () => {
@@ -312,5 +313,26 @@ describe("Toolbar: one row at every width", () => {
     within(bar()).getByRole("button", { name: "Undo" }).focus();
     await u.keyboard("{End}");
     expect(document.activeElement).toBe(within(bar()).getByRole("button", { name: "More" }));
+  });
+});
+
+describe("Toolbar: zoom", () => {
+  it("shows the viewer's zoom and picking a level sets it", async () => {
+    const { u, ctx } = setup({ zoom: 125 });
+    const zoom = within(bar()).getByRole("button", { name: "Zoom" });
+    expect(zoom).toHaveTextContent("125%");
+    await u.click(zoom);
+    expect(screen.getByRole("menuitemcheckbox", { name: "125%" })).toHaveAttribute("aria-checked", "true");
+    await u.click(screen.getByRole("menuitemcheckbox", { name: "150%" }));
+    expect(ctx.setZoom).toHaveBeenCalledWith(150);
+  });
+
+  it("a viewer, and a data tab, can zoom", async () => {
+    const { u, ctx } = setup({ writable: false, tab: "data", sheetGrid: null });
+    const zoom = within(bar()).getByRole("button", { name: "Zoom" });
+    expect(zoom).not.toHaveAttribute("aria-disabled");
+    await u.click(zoom);
+    await u.click(screen.getByRole("menuitemcheckbox", { name: "50%" }));
+    expect(ctx.setZoom).toHaveBeenCalledWith(50);
   });
 });

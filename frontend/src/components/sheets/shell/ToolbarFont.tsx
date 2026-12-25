@@ -13,8 +13,9 @@ export const TOOLBAR_BUTTON =
  * A toolbar dropdown of shell actions. It stays shut while formatting is off, and after an action that
  * changes the grid it gives the grid back its focus, so typing goes to the cell again (as the menu bar does).
  */
-export function ActionDropdown({ label, ctx, list, trigger, className, contentClassName }: { label: string; ctx: ShellContext; list: readonly ShellAction[]; trigger: React.ReactNode; className?: string; contentClassName?: string }) {
-  const why = formatAvailability(ctx);
+export function ActionDropdown({ label, ctx, list, trigger, className, contentClassName, always = false }: { label: string; ctx: ShellContext; list: readonly ShellAction[]; trigger: React.ReactNode; className?: string; contentClassName?: string; always?: boolean }) {
+  // A formatting dropdown is off where formatting is; one that is not formatting (Zoom) is never off.
+  const why = always ? null : formatAvailability(ctx);
   const [open, setOpen] = useState(false);
   const toGrid = useRef(false);
   return (
