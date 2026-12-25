@@ -654,6 +654,35 @@ async fn two_senders_send_each_mail_once() {
     }
 }
 
+/// `SKIP LOCKED`: a sender that meets a row another sender is mid-send on moves on at once; it
+/// does not queue behind the other's slow mail server.
+#[tokio::test]
+async fn a_sender_does_not_wait_for_a_row_another_sender_is_sending() {
+    let mut w = world().await;
+    w.fake.delay = Duration::from_millis(1500);
+    let slow = Arc::new(w.fake.clone());
+    let make = |w: &World| {
+        Arc::new(MentionMailer {
+            st: w.mailer.st.clone(),
+            smtp: SmtpConfigRepo::new(w.db.clone(), egret_secrets::SecretStore::new(w.db.clone(), None)),
+            transport: slow.clone(),
+            base_url: "https://egret.example".into(),
+        })
+    };
+    let (a, b) = (make(&w), make(&w));
+    let c = w.mention(120).await;
+    let first = tokio::spawn(async move { a.run_once().await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let started = std::time::Instant::now();
+    let rb = b.run_once().await;
+    assert!(started.elapsed() < Duration::from_millis(700), "queued behind the other sender");
+    assert_eq!(rb.sent, 0);
+    let ra = first.await.unwrap();
+    assert_eq!(ra.sent, 1);
+    assert_eq!(w.fake.sent().len(), 1);
+    assert_eq!(w.state(c).await, ("sent".into(), 1));
+}
+
 // ── a crash between sending and marking ──────────────────────────────────────────────────────
 
 #[tokio::test]
