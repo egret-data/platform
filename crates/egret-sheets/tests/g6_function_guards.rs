@@ -154,6 +154,36 @@ fn costly_date_loops_are_refused_before_evaluation() {
     assert_eq!(value(&m, "t1", 4, 1), too_costly("COMBINA"));
 }
 
+/// 200 copies of each full-span date loop (2,958,465 days, 35 to 40 ms each in a release build)
+/// would hold the worker for about 30 s. The cost guard lets only what fits in
+/// [`MAX_LOOP_STEPS`] run, so the whole sheet opens within the plan's 2 s ceiling (release).
+#[test]
+fn a_sheet_of_full_span_date_loops_stays_within_the_run_budget() {
+    let forms = [
+        "=NETWORKDAYS(1,2958465)",
+        "=NETWORKDAYS.INTL(1,2958465,1)",
+        "=WORKDAY(1,1E9)",
+        "=WORKDAY.INTL(1,1E9,1)",
+    ];
+    let mut list = Vec::new();
+    for (c, f) in forms.iter().enumerate() {
+        list.extend((0..200).map(|r| (r, c as u32, f.to_string())));
+    }
+    let start = Instant::now();
+    let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), grid(&list))]).unwrap();
+    let took = start.elapsed();
+    let ran = (0..200u32)
+        .flat_map(|r| (0..4u32).map(move |c| (r, c)))
+        .filter(|&(r, c)| !refused(&m, "t1", r, c))
+        .count();
+    eprintln!("800 full-span date loops: {ran} ran, opened in {took:?}");
+    assert!(ran >= 1, "at least one fits");
+    assert!(ran < 800, "the guard refused some");
+    if !cfg!(debug_assertions) {
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+}
+
 #[test]
 fn the_cost_is_summed_over_the_whole_workbook() {
     // 20 copies of a million steps per tab fit on one tab; 60 across three tabs do not. The
