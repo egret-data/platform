@@ -101,13 +101,59 @@ describe("mergeDoc, tabs", () => {
     expect(conflicts).toEqual([]);
   });
 
-  it("tab added by both with the same key and different fields: theirs is kept, one conflict", () => {
-    const mine = doc([...base.tabs!, tab("n", { name: "Mine", kind: "pivot" })]);
-    const theirs = doc([...base.tabs!, tab("n", { name: "Theirs" })]);
+  it("tab added by both under one key and one name, different content: mine survives under a new key and a free name", () => {
+    const mine = doc([...base.tabs!, tab("t4", { name: "Sheet4", content: "sha256:mine" })], { active_tab: "t4" });
+    const theirs = doc([...base.tabs!, tab("t4", { name: "Sheet4", content: "sha256:theirs" })]);
     const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
-    expect(keys(out)).toEqual(["a", "b", "c", "n"]);
-    expect(byKey(out, "n")).toMatchObject({ name: "Theirs", kind: "sheet" });
-    expect(conflicts).toEqual([{ tab: "n", field: "added" }]);
+    expect(byKey(out, "t4")).toMatchObject({ name: "Sheet4", content: "sha256:theirs" });
+    const kept = out.tabs!.find(t => t.content === "sha256:mine")!;
+    expect(kept.key).not.toBe("t4");
+    expect(kept.name).toBe("Sheet4 (2)");
+    expect(new Set(keys(out)).size).toBe(5);
+    expect(out.active_tab).toBe(kept.key);
+    expect(conflicts).toContainEqual({ tab: kept.key, field: "added" });
+    expect(conflicts).toContainEqual({ tab: kept.key, field: "name" });
+  });
+
+  it("tab added by both under one key and different names: both survive with their names", () => {
+    const mine = doc([...base.tabs!, tab("t4", { name: "Mine", content: "sha256:mine" })]);
+    const theirs = doc([...base.tabs!, tab("t4", { name: "Theirs" })]);
+    const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
+    expect(byKey(out, "t4")!.name).toBe("Theirs");
+    const kept = out.tabs!.find(t => t.name === "Mine")!;
+    expect(kept).toMatchObject({ kind: "sheet", content: "sha256:mine" });
+    expect(kept.key).not.toBe("t4");
+    expect(conflicts).toEqual([{ tab: kept.key, field: "added" }]);
+  });
+
+  it("my pivot on my new tab follows it to the new key; objects naming other tabs stay as they are", () => {
+    const mineData = tab("t4", { name: "Mine", kind: "data", content: "sha256:mine" });
+    const pivot = tab("t5", { name: "Pivot", kind: "pivot", viz: { source: { tab: "t4" }, viz_type: "pivot", params: {} } });
+    const chart = tab("t6", { name: "Chart", kind: "chart", viz: { source: { pivot: "t5" }, viz_type: "bar", params: {} } });
+    const onBase = tab("t7", { name: "Range", kind: "chart", viz: { source: { range: { tab: "a", range: { r0: 0, c0: 0, r1: 1, c1: 1 } } }, viz_type: "bar", params: {} } });
+    const mine = doc([...base.tabs!, mineData, pivot, chart, onBase]);
+    const theirs = doc([...base.tabs!, tab("t4", { name: "Theirs" }), tab("t5", { name: "Other", content: "sha256:o" })]);
+    const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
+    expect(out.tabs!.map(t => t.name).sort()).toEqual(["Chart", "Mine", "Other", "Pivot", "Range", "Tab a", "Tab b", "Tab c", "Theirs"]);
+    const name = (n: string) => out.tabs!.find(t => t.name === n)!;
+    expect(new Set(keys(out)).size).toBe(9);
+    expect(name("Pivot").viz!.source).toEqual({ tab: name("Mine").key });
+    expect(name("Chart").viz!.source).toEqual({ pivot: name("Pivot").key });
+    expect(name("Range").viz!.source).toMatchObject({ range: { tab: "a" } });
+    expect(byKey(out, "t4")!.name).toBe("Theirs");
+    expect(byKey(out, "t5")!.name).toBe("Other");
+    expect(conflicts.filter(c => c.field === "added")).toHaveLength(2);
+  });
+
+  it("a pivot I changed to read my new tab is remapped", () => {
+    const p = tab("p", { name: "Pivot", kind: "pivot", viz: { source: { tab: "a" }, viz_type: "pivot", params: {} } });
+    const b2 = doc([...base.tabs!, p]);
+    const mine = doc([...b2.tabs!.slice(0, 3), { ...p, viz: { source: { tab: "t5" }, viz_type: "pivot", params: {} } }, tab("t5", { name: "Mine", content: "sha256:m" })]);
+    const theirs = doc([...b2.tabs!, tab("t5", { name: "Theirs" })]);
+    const { doc: out } = mergeDoc(b2, mine, theirs);
+    const kept = out.tabs!.find(t => t.name === "Mine")!;
+    expect(kept.key).not.toBe("t5");
+    expect(byKey(out, "p")!.viz!.source).toEqual({ tab: kept.key });
   });
 
   it("tab deleted by them and changed by me stays deleted and is listed", () => {
@@ -172,12 +218,15 @@ describe("mergeDoc, tabs", () => {
     expect(two.conflicts).toEqual([]);
   });
 
-  it("tab added by both with the same key and only different content: theirs is kept and listed", () => {
+  it("tab added by both with the same key and only different content: both are kept, mine under a new key", () => {
     const mine = doc([...base.tabs!, tab("n", { content: "sha256:mine" })]);
     const theirs = doc([...base.tabs!, tab("n", { content: "sha256:theirs" })]);
     const { doc: out, conflicts } = mergeDoc(base, mine, theirs);
     expect(byKey(out, "n")!.content).toBe("sha256:theirs");
-    expect(conflicts).toEqual([{ tab: "n", field: "added" }]);
+    const kept = out.tabs!.find(t => t.content === "sha256:mine")!;
+    expect(kept.key).not.toBe("n");
+    expect(kept.name).toBe("Tab n (2)");
+    expect(conflicts).toContainEqual({ tab: kept.key, field: "added" });
   });
 
   it("tab deleted by both is gone", () => {

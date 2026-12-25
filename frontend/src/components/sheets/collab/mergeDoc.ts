@@ -130,6 +130,51 @@ function freeNames(tabs: SheetTab[], theirs: ReadonlyMap<string, SheetTab>, conf
   });
 }
 
+/** A key none of the documents uses, `t<n>` like `newTabKey`. */
+function freeKey(used: ReadonlySet<string>): string {
+  for (let n = used.size + 1; ; n++) if (!used.has(`t${n}`)) return `t${n}`;
+}
+
+/** The key `from` in the sources of a tab's chart or pivot, changed to `to`; the tab itself when it names no such key. */
+function followKey(tab: SheetTab, from: string, to: string): SheetTab {
+  const source = tab.viz?.source;
+  if (tab.viz === undefined || tab.viz === null || source === undefined) return tab;
+  let next = source;
+  if ("tab" in source && source.tab === from) next = { tab: to };
+  else if ("pivot" in source && source.pivot === from) next = { pivot: to };
+  else if ("range" in source && source.range.tab === from) next = { range: { ...source.range, tab: to } };
+  return next === source ? tab : { ...tab, viz: { ...tab.viz, source: next } };
+}
+
+/**
+ * `newTabKey` is `t<n>`, so two people who each add a tab usually pick one key. A tab of mine that is not in the base and
+ * has the key of a different tab of theirs is given a free key here, before anything is merged, and everything of mine that
+ * names it (charts and pivots reading it, the active tab) follows. `moved` lists the new keys. Nothing of mine is dropped.
+ */
+function rekeyClashes(base: WorkbookDoc, mine: WorkbookDoc, theirs: WorkbookDoc): { doc: WorkbookDoc; moved: string[] } {
+  const inBase = new Set((base.tabs ?? []).map(t => t.key));
+  const theirTabs = indexByKey(theirs.tabs ?? []);
+  const clashing = (mine.tabs ?? []).filter(t => {
+    const tt = theirTabs.get(t.key);
+    return !inBase.has(t.key) && tt !== undefined && !same(t, tt);
+  });
+  if (clashing.length === 0) return { doc: mine, moved: [] };
+  const used = new Set([...inBase, ...theirTabs.keys(), ...(mine.tabs ?? []).map(t => t.key)]);
+  const renamed = new Map<string, string>();
+  for (const t of clashing) {
+    const key = freeKey(used);
+    used.add(key);
+    renamed.set(t.key, key);
+  }
+  let tabs = mine.tabs ?? [];
+  tabs = tabs.map(t => {
+    let out = t;
+    for (const [from, to] of renamed) out = followKey(out, from, to);
+    return renamed.has(t.key) ? { ...out, key: renamed.get(t.key)! } : out;
+  });
+  return { doc: { ...mine, tabs, active_tab: renamed.get(mine.active_tab) ?? mine.active_tab }, moved: [...renamed.values()] };
+}
+
 /**
  * Merges my kept change (`mine`, made from `base`) into the server's document (`theirs`), per tab and per field.
  * A field only I changed takes mine; a field both changed differently keeps theirs and is listed. A name of mine that
@@ -137,8 +182,9 @@ function freeNames(tabs: SheetTab[], theirs: ReadonlyMap<string, SheetTab>, conf
  * the schema and any field this client does not know are always theirs. The inputs are not changed, and the result
  * shares no object with them.
  */
-export function mergeDoc(base: WorkbookDoc, mine: WorkbookDoc, theirs: WorkbookDoc): { doc: WorkbookDoc; conflicts: DocConflict[] } {
+export function mergeDoc(base: WorkbookDoc, mine0: WorkbookDoc, theirs: WorkbookDoc): { doc: WorkbookDoc; conflicts: DocConflict[] } {
   const conflicts: DocConflict[] = [];
+  const { doc: mine, moved } = rekeyClashes(base, mine0, theirs);
   const baseTabs = base.tabs ?? [];
   const mineTabs = mine.tabs ?? [];
   const theirTabs = theirs.tabs ?? [];
@@ -164,9 +210,8 @@ export function mergeDoc(base: WorkbookDoc, mine: WorkbookDoc, theirs: WorkbookD
         conflicts.push({ tab: key, field: "deleted" });
       }
     } else if (mt !== undefined && tt !== undefined) {
+      // The same tab added by both (same fields, same cells): one tab. A different one never gets here: it was given a new key.
       merged.set(key, copy(tt));
-      // Different cells under one key are a different tab too: theirs is kept, mine is listed.
-      if (!same(mt, tt)) conflicts.push({ tab: key, field: "added" });
     } else if (tt !== undefined) merged.set(key, copy(tt));
     else if (mt !== undefined) merged.set(key, copy(mt));
   }
@@ -179,6 +224,7 @@ export function mergeDoc(base: WorkbookDoc, mine: WorkbookDoc, theirs: WorkbookD
     }
   }
 
+  for (const key of moved) conflicts.push({ tab: key, field: "added" });
   const tabs = freeNames(arrange(baseTabs, mineTabs, theirTabs, merged, conflicts), t, conflicts);
 
   // Document fields: theirs for all but the tab list and the active tab, so a newer schema's fields survive.
