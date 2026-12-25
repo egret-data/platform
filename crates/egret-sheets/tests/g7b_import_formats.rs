@@ -426,6 +426,12 @@ fn merge_keeps_only_its_top_left_value() {
         assert_eq!(input(&g, 2, 1), "3");
         assert!(style(&g, 0, 1).b, "the hidden cell keeps its own style");
     }
+    // A name typed for the column under the title has no cell to show it.
+    let (g, _, _) = import_with(&file, |c| {
+        c.header = true;
+        c.columns[1].name = "Renamed".into();
+    });
+    assert_eq!(input(&g, 0, 1), "");
 }
 
 /// A report: a title over the numbers, so every column holds text and numbers and is read as

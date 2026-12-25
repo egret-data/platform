@@ -385,13 +385,20 @@ fn a_number_a_date_and_a_formula_result_lead_a_merge() {
     put(&mut g, 4, 0, "9", StyleAttrs::default());
     // The last row of a tall merge has a neighbour written after it.
     put(&mut g, 6, 0, "8", fmt("0"));
-    g.merges = vec![area(0, 0, 1, 1), area(2, 0, 2, 3), area(4, 1, 6, 2)];
+    put(&mut g, 8, 0, "5", fmt("0"));
+    g.merges = vec![
+        area(0, 0, 1, 1),
+        area(2, 0, 2, 3),
+        area(4, 1, 6, 2),
+        area(8, 0, 8, 1),
+    ];
     let bytes = export(&g);
     assert_eq!(at(&bytes, 0, 0), Data::Float(1234.5));
     assert!(matches!(at(&bytes, 2, 0), Data::DateTime(d) if d.as_f64() == 45350.0));
     assert_eq!(at(&bytes, 4, 1), Data::Float(42.0));
     assert_eq!(at(&bytes, 4, 0), Data::Float(9.0));
     assert_eq!(at(&bytes, 6, 0), Data::Float(8.0));
+    assert_eq!(at(&bytes, 8, 0), Data::Float(5.0), "on the last row too");
     assert_comes_back(&g, "merge anchors");
 }
 
