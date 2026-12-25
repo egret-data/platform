@@ -1327,7 +1327,7 @@ pub(crate) async fn get_workbook(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
-        (status = 409, description = "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `object_overlap`: a new or moved table or pivot would cover filled cells of its sheet; `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`, `details.kind: filled`, `limit`, `would`); over a lowered `sheets.max_cells`, a save that does not add filled cells (a rename) still passes", body = ErrorBody),
         (status = 428, description = "If-Match is missing", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1397,6 +1397,9 @@ pub(crate) async fn update_workbook(
             Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
         store::UpdateOutcome::Invalid(e) => Err(domain(SheetsHttpError::Validation(e))),
+        store::UpdateOutcome::ObjectOverlap { message } => {
+            Err(domain(SheetsHttpError::PlacementOverlap { message }))
+        }
     }
 }
 

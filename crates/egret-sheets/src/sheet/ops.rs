@@ -692,17 +692,79 @@ pub fn apply_in(
 }
 
 /// Cells of `grid` inside `range` that hold input.
-fn filled_in(grid: &Grid, range: &CellRange) -> bool {
+pub(crate) fn filled_in(grid: &Grid, range: &CellRange) -> bool {
     grid.cells
         .range((range.r0, 0)..=(range.r1, u32::MAX))
         .any(|(&(_, c), cell)| c >= range.c0 && c <= range.c1 && !cell.input.is_empty())
 }
 
-fn filled_message(range: &CellRange) -> String {
+pub(crate) fn filled_message(range: &CellRange) -> String {
     format!(
         "That would cover filled cells in {}. Clear them or pick another place.",
         objects::a1_range(range)
     )
+}
+
+/// Refuse `object` when its footprint passes the sheet's edge (`MAX_ROWS` × `MAX_COLS`) or the
+/// workspace's `max_rows`: C7, one rule for insert, move, resize and update. A `fill_sheet`
+/// table covers the sheet by definition. Anchors near `u32::MAX` are refused, never wrapped.
+pub fn check_bounds(index: usize, object: &SheetObject, max_rows: u32) -> Result<(), OpFailure> {
+    check_bounds_from(index, object, None, max_rows)
+}
+
+/// [`check_bounds`] for an object that already stands as `before`: one already past a lowered
+/// row limit may still be moved up or shrunk (its last row does not go further down); the
+/// sheet's own edge is never relaxed.
+fn check_bounds_from(
+    index: usize,
+    object: &SheetObject,
+    before: Option<&SheetObject>,
+    max_rows: u32,
+) -> Result<(), OpFailure> {
+    let fill = matches!(
+        object,
+        SheetObject::Table {
+            fill_sheet: true,
+            ..
+        }
+    );
+    if fill {
+        return Ok(());
+    }
+    let Some(fp) = objects::footprint(object, (MAX_ROWS, MAX_COLS)) else {
+        return Ok(());
+    };
+    let anchor = object_anchor(object);
+    if anchor.r >= MAX_ROWS || anchor.c >= MAX_COLS || fp.r1 >= MAX_ROWS || fp.c1 >= MAX_COLS {
+        return Err(invalid(
+            index,
+            format!("That is outside the sheet ({MAX_ROWS} rows × {MAX_COLS} columns)"),
+        ));
+    }
+    if fp.r1 >= max_rows {
+        let stays = before
+            .filter(|b| {
+                !matches!(
+                    b,
+                    SheetObject::Table {
+                        fill_sheet: true,
+                        ..
+                    }
+                )
+            })
+            .and_then(|b| objects::footprint(b, (MAX_ROWS, MAX_COLS)))
+            .is_some_and(|old| old.r1 >= max_rows && fp.r1 <= old.r1);
+        if !stays {
+            return Err(invalid(
+                index,
+                format!(
+                    "Row {} is past this workspace's limit of {max_rows} rows per sheet tab",
+                    fp.r1 + 1
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn object_host<'o>(
@@ -817,6 +879,16 @@ fn object_op(
             if objects.values().flatten().any(|o| o.id() == id) || grids.contains_key(&id) {
                 return Err(invalid(index, format!("The id `{id}` is already in use")));
             }
+            let in_doc: usize = objects.values().map(Vec::len).sum();
+            if in_doc >= objects::MAX_OBJECTS_PER_DOC {
+                return Err(invalid(
+                    index,
+                    format!(
+                        "A document holds at most {} objects",
+                        objects::MAX_OBJECTS_PER_DOC
+                    ),
+                ));
+            }
             let list = object_host(index, objects, &host)?;
             if list.len() >= objects::MAX_OBJECTS_PER_SHEET {
                 return Err(invalid(
@@ -827,25 +899,7 @@ fn object_op(
                     ),
                 ));
             }
-            if let Some(fp) = objects::footprint(object, (MAX_ROWS, MAX_COLS)) {
-                if !matches!(
-                    object,
-                    SheetObject::Table {
-                        fill_sheet: true,
-                        ..
-                    }
-                ) && fp.r1 >= env.max_rows
-                {
-                    return Err(invalid(
-                        index,
-                        format!(
-                            "Row {} is past this workspace's limit of {} rows per sheet tab",
-                            fp.r1 + 1,
-                            env.max_rows
-                        ),
-                    ));
-                }
-            }
+            check_bounds(index, object, env.max_rows)?;
             check_place(index, object, list, grid_mut(grids, &host), None)?;
             let list = object_host(index, objects, &host)?;
             list.push(object.clone());
@@ -894,8 +948,21 @@ fn object_op(
                 return Err(invalid(index, format!("No object `{id}` on this sheet")));
             };
             let mut moved = list[pos].clone();
+            let before = moved.clone();
             let old = object_anchor(&moved);
             set_anchor(&mut moved, *anchor);
+            check_bounds_from(index, &moved, Some(&before), env.max_rows)?;
+            if target != host
+                && object_host(index, objects, &target)?.len() >= objects::MAX_OBJECTS_PER_SHEET
+            {
+                return Err(invalid(
+                    index,
+                    format!(
+                        "A sheet holds at most {} objects",
+                        objects::MAX_OBJECTS_PER_SHEET
+                    ),
+                ));
+            }
             let others: Vec<SheetObject> = {
                 let tl = object_host(index, objects, &target)?;
                 tl.iter()
@@ -958,6 +1025,7 @@ fn object_op(
                 }
             };
             let list = object_host(index, objects, &host)?.clone();
+            check_bounds_from(index, &next, Some(&list[pos]), env.max_rows)?;
             check_place(index, &next, &list, grid_mut(grids, &host), Some(id))?;
             object_host(index, objects, &host)?[pos] = next;
             mark(applied, &host);
@@ -977,6 +1045,7 @@ fn object_op(
                 return Err(invalid(index, "Use object_move to change an anchor"));
             }
             let snapshot = list.clone();
+            check_bounds_from(index, object, Some(&previous), env.max_rows)?;
             check_place(index, object, &snapshot, grid_mut(grids, &host), Some(&id))?;
             object_host(index, objects, &host)?[pos] = object.clone();
             mark(applied, &host);

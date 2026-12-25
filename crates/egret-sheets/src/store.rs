@@ -43,6 +43,10 @@ pub enum UpdateOutcome {
     /// A field of the saved document is over a workspace limit (a new sheet tab copying stored
     /// content past `sheets.max_sheet_rows`: `tabs[i].content`).
     Invalid(ValidationError),
+    /// A new or moved table or pivot would cover filled cells (409 `object_overlap`).
+    ObjectOverlap {
+        message: String,
+    },
 }
 
 /// One sheet-tab content to store with a save (content-addressed per workbook).
@@ -746,6 +750,87 @@ async fn tab_rows_breach(
     }))
 }
 
+/// The limits a PUT shares with the object ops (G3 B4), for each table or pivot that is new or
+/// whose footprint changed since `previous`: its last row stays within `max_rows` (one already
+/// past a lowered limit may only move up or shrink), and it covers no filled cell of its sheet.
+/// Objects left where they were are not re-checked, so an older document keeps saving.
+async fn objects_breach(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &WorkbookDoc,
+    previous: &WorkbookDoc,
+    max_rows: u32,
+) -> Result<Option<UpdateOutcome>> {
+    use crate::dto::SheetObject;
+    use crate::sheet::objects::footprint;
+    use crate::sheet::{content::MAX_COLS, content::MAX_ROWS};
+    let limits = (MAX_ROWS, MAX_COLS);
+    let was = |id: &str| {
+        previous
+            .tabs
+            .iter()
+            .flat_map(|t| &t.objects)
+            .find(|o| o.id() == id)
+            .and_then(|o| footprint(o, limits))
+    };
+    for (i, tab) in doc.tabs.iter().enumerate() {
+        let mut grid: Option<Grid> = None;
+        for (j, obj) in tab.objects.iter().enumerate() {
+            if matches!(obj, SheetObject::Chart { .. }) {
+                continue;
+            }
+            let Some(fp) = footprint(obj, limits) else {
+                continue;
+            };
+            let old = was(obj.id());
+            if old == Some(fp) {
+                continue;
+            }
+            let fill = matches!(
+                obj,
+                SheetObject::Table {
+                    fill_sheet: true,
+                    ..
+                }
+            );
+            if !fill && fp.r1 >= max_rows {
+                let stays = old.is_some_and(|o| o.r1 >= max_rows && fp.r1 <= o.r1);
+                if !stays {
+                    return Ok(Some(UpdateOutcome::Invalid(ValidationError::new(
+                        format!("tabs[{i}].objects[{j}].size"),
+                        format!(
+                            "row {} is past this workspace's limit of {max_rows} rows per sheet tab",
+                            fp.r1 + 1
+                        ),
+                    ))));
+                }
+            }
+            if grid.is_none() {
+                let hash = tab.content.as_deref().and_then(content::parse_ref);
+                let stored = match hash {
+                    Some(h) => contents_by_hash(&mut *conn, workbook_id, &[h]).await?,
+                    None => Vec::new(),
+                };
+                grid = Some(match stored.into_iter().next() {
+                    Some((_, c)) => Grid::from_content(&c).map_err(|e| {
+                        Error::Internal(anyhow::anyhow!("stored sheet content: {e}"))
+                    })?,
+                    None => Grid::default(),
+                });
+            }
+            if grid
+                .as_ref()
+                .is_some_and(|g| crate::sheet::ops::filled_in(g, &fp))
+            {
+                return Ok(Some(UpdateOutcome::ObjectOverlap {
+                    message: crate::sheet::ops::filled_message(&fp),
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// How long an import commit pins its content: it is stored before the client's PUT adds the
 /// tab, and a save in between must not prune it.
 const IMPORT_PIN: &str = "10 minutes";
@@ -1022,6 +1107,13 @@ async fn save_doc_flagged(
                         limit: max_filled_cells,
                         would,
                     });
+                }
+            }
+            if let Some(previous) = &previous {
+                if let Some(out) =
+                    objects_breach(&mut tx, id, &doc, previous, max_sheet_rows).await?
+                {
+                    return Ok(out);
                 }
             }
             // A sheet tab that keeps its stored content may stay past a lowered row limit; a

@@ -460,3 +460,21 @@ pub fn schema_2_sheet_doc() -> Value {
     json!({ "schema": 2, "active_tab": "s1",
             "tabs": [{ "key": "s1", "name": "Sheet 1", "kind": "sheet", "objects": [] }] })
 }
+
+/// Workspace settings changed through the admin route (`max_sheet_rows`, `max_calc_columns`…).
+pub async fn set_limits(f: &Fixture, body: Value) {
+    let admin = seed_user(&f.db).await;
+    add_member(&f.db, f.ws, admin, "ws_admin").await;
+    let tok = token_for(&f.st.sessions, admin).await;
+    let (s, _, b) = send(
+        &f.app,
+        "PUT",
+        &format!("/v1/ws/{}/sheets/settings", f.slug),
+        Some(&tok),
+        &[],
+        Some(body),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "settings: {b}");
+    drain_audit(f).await;
+}

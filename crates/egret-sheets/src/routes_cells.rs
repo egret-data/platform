@@ -658,6 +658,9 @@ pub(crate) async fn apply_ops(
         };
         crate::doc::validate_with(&doc, &relaxed)
             .map_err(|e| domain(SheetsHttpError::Validation(e)))?;
+        // The calculated-column cap, as a PUT applies it (a lowered cap blocks only additions).
+        crate::doc::check_calc_columns(&doc, Some(&wb.doc), ws_settings.max_calc_columns)
+            .map_err(|e| domain(SheetsHttpError::Validation(e)))?;
     }
     let new: Vec<NewContent> = contents.into_iter().map(|(_, c)| c).collect();
     let (saved, rewrote) = store::update_contents(
@@ -689,6 +692,9 @@ pub(crate) async fn apply_ops(
             return Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
         UpdateOutcome::Invalid(e) => return Err(domain(SheetsHttpError::Validation(e))),
+        UpdateOutcome::ObjectOverlap { message } => {
+            return Err(domain(SheetsHttpError::PlacementOverlap { message }))
+        }
     };
     // A rename rewrote formulas the model still holds in their old form: it must not be reused.
     if !rewrote {
