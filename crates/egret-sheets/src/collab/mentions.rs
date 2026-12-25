@@ -589,11 +589,13 @@ pub struct DueMail {
 
 /// Up to `limit` mentions whose mail is `due` and whose hold ended, oldest first, strictly after
 /// `after` (`(created_at, comment, user)` of the last one looked at, so a mention left for later
-/// is not met again in the same round). The rows are locked `FOR UPDATE SKIP LOCKED` in `conn`'s
-/// transaction: two senders never take the same one, and a lock holder that dies releases it.
+/// is not met again in the same round), leaving out the workspaces in `without`. The rows are
+/// locked `FOR UPDATE SKIP LOCKED` in `conn`'s transaction: two senders never take the same one,
+/// and a lock holder that dies releases it.
 pub async fn due_mails(
     conn: &mut PgConnection,
     after: Option<(DateTime<Utc>, Uuid, Uuid)>,
+    without: &[Uuid],
     limit: i64,
 ) -> Result<Vec<DueMail>, sqlx::Error> {
     let (at, comment, user) = match after {
@@ -617,6 +619,7 @@ pub async fn due_mails(
             AND m.created_at + $4::float8 * interval '1 second' \
                 + m.mail_tries::float8 * $5::float8 * interval '1 second' <= clock_timestamp() \
             AND ($1::timestamptz IS NULL OR (m.created_at, m.comment_id, m.user_id) > ($1, $2, $3)) \
+            AND w.workspace_id <> ALL($7) \
           ORDER BY m.created_at, m.comment_id, m.user_id \
           LIMIT $6 \
             FOR UPDATE OF m SKIP LOCKED",
@@ -627,6 +630,7 @@ pub async fn due_mails(
     .bind(MAIL_HOLD_SECS as f64)
     .bind(MAIL_BACKOFF_SECS as f64)
     .bind(limit)
+    .bind(without)
     .fetch_all(&mut *conn)
     .await
 }

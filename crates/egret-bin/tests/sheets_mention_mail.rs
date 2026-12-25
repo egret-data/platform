@@ -1,19 +1,23 @@
 //! S5 B7b: the mention mail. A fake transport records what would be sent; the policy is a fake
-//! that answers per person. Tests move timestamps with SQL and never sleep.
+//! that answers per person. Tests move timestamps with SQL. The time limit is tested over the real
+//! SMTP client against a local server that stalls, with a short limit.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egret_automation::deliver::email::{EmailError, EmailMessage};
 use egret_automation::deliver::smtp_config::{SmtpConfig, SmtpConfigRepo};
-use egret_bin::dbt_notify::StepTransport;
-use egret_bin::sheets_mention_mail::{message, MentionMailer};
+use egret_bin::dbt_notify::{RealTransport, StepTransport};
+use egret_bin::sheets_mention_mail::{message, MentionMailer, Round, SEND_LIMIT};
 use egret_core::authz::{Decision, Pdp, Resource, Subject};
 use egret_core::ids::{UserId, WorkspaceId};
 use egret_metastore::Db;
 use egret_sheets::dto::{SheetTab, WorkbookDoc};
 use egret_sheets::SheetsApiState;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
 const CANARY: &str = "CANARY_7f3a";
@@ -253,6 +257,7 @@ async fn world_named(name: &str, smtp: bool) -> World {
         smtp: SmtpConfigRepo::new(db.clone(), secrets),
         transport: Arc::new(fake.clone()),
         base_url: "https://egret.example".into(),
+        send_limit: SEND_LIMIT,
     });
     World {
         db,
@@ -666,6 +671,7 @@ async fn two_senders_send_each_mail_once() {
             ),
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
+            send_limit: SEND_LIMIT,
         })
     };
     let (a, b) = (make(&w), make(&w));
@@ -703,6 +709,7 @@ async fn a_sender_does_not_wait_for_a_row_another_sender_is_sending() {
             ),
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
+            send_limit: SEND_LIMIT,
         })
     };
     let (a, b) = (make(&w), make(&w));
@@ -738,6 +745,7 @@ async fn two_senders_on_one_person_and_thread_send_one_mail() {
             ),
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
+            send_limit: SEND_LIMIT,
         })
     };
     let (a, b) = (make(&w), make(&w));
@@ -749,6 +757,272 @@ async fn two_senders_on_one_person_and_thread_send_one_mail() {
     let mut states = vec![w.state(c1).await.0, w.state(c2).await.0];
     states.sort();
     assert_eq!(states, vec!["sent".to_string(), "skipped".to_string()]);
+}
+
+// ── a mail server that never finishes ────────────────────────────────────────────────────────
+
+/// How the fake mail server answers a connection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Smtp {
+    /// Accepts and says nothing.
+    Silent,
+    /// Sends its greeting a byte at a time and never ends it.
+    Drip,
+    /// Takes the mail.
+    Healthy,
+}
+
+/// A mail server on a local port. Counts the connections and the mails it took.
+struct SmtpServer {
+    port: u16,
+    mode: Arc<Mutex<Smtp>>,
+    connections: Arc<AtomicUsize>,
+    mails: Arc<AtomicUsize>,
+}
+
+impl SmtpServer {
+    async fn start(mode: Smtp) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = Self {
+            port: listener.local_addr().unwrap().port(),
+            mode: Arc::new(Mutex::new(mode)),
+            connections: Arc::default(),
+            mails: Arc::default(),
+        };
+        let (mode, connections, mails) = (
+            server.mode.clone(),
+            server.connections.clone(),
+            server.mails.clone(),
+        );
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                connections.fetch_add(1, Ordering::SeqCst);
+                let mode = *mode.lock().unwrap();
+                tokio::spawn(answer(socket, mode, mails.clone()));
+            }
+        });
+        server
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
+    fn mails(&self) -> usize {
+        self.mails.load(Ordering::SeqCst)
+    }
+
+    /// Makes this the mail server of `ws`.
+    async fn serve(&self, w: &World) {
+        sqlx::query(
+            "UPDATE automation.smtp_config SET host = '127.0.0.1', port = $2 WHERE workspace_id = $1",
+        )
+        .bind(w.ws)
+        .bind(i32::from(self.port))
+        .execute(&w.db.pool)
+        .await
+        .unwrap();
+    }
+}
+
+async fn answer(socket: TcpStream, mode: Smtp, mails: Arc<AtomicUsize>) {
+    let (read, mut write) = socket.into_split();
+    match mode {
+        Smtp::Silent => {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+        Smtp::Drip => {
+            for byte in b"220-wait\r\n".iter().cycle() {
+                if write.write_all(&[*byte]).await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        Smtp::Healthy => {
+            write.write_all(b"220 ready\r\n").await.unwrap();
+            let mut lines = BufReader::new(read).lines();
+            let mut in_mail = false;
+            while let Ok(Some(line)) = lines.next_line().await {
+                let reply: &[u8] = if in_mail {
+                    if line != "." {
+                        continue;
+                    }
+                    in_mail = false;
+                    mails.fetch_add(1, Ordering::SeqCst);
+                    b"250 taken\r\n"
+                } else if line == "DATA" {
+                    in_mail = true;
+                    b"354 go on\r\n"
+                } else {
+                    b"250 ok\r\n"
+                };
+                if write.write_all(reply).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// A sender over the real SMTP client, with `limit` per send.
+fn real_sender(w: &World, limit: Duration) -> MentionMailer {
+    MentionMailer {
+        st: w.mailer.st.clone(),
+        smtp: SmtpConfigRepo::new(
+            w.db.clone(),
+            egret_secrets::SecretStore::new(w.db.clone(), None),
+        ),
+        transport: Arc::new(RealTransport),
+        base_url: "https://egret.example".into(),
+        send_limit: limit,
+    }
+}
+
+/// One round, which must end: a sender without a limit fails here instead of hanging the suite.
+async fn round_ends(m: &MentionMailer) -> Round {
+    tokio::time::timeout(Duration::from_secs(20), m.run_once())
+        .await
+        .expect("the round never ended")
+}
+
+/// Neither the mention's row nor its person-and-thread lock is held by anybody.
+async fn nothing_is_locked(w: &World, comment: Uuid) {
+    let mut tx = w.db.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM sheets.comment_mentions WHERE comment_id = $1 FOR UPDATE NOWAIT")
+        .bind(comment)
+        .execute(&mut *tx)
+        .await
+        .expect("the row is still locked");
+    let locks: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
+          WHERE l.locktype = 'advisory' AND d.datname = current_database()",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(locks, 0, "an advisory lock is left");
+}
+
+#[test]
+fn a_send_may_take_thirty_seconds() {
+    assert_eq!(SEND_LIMIT, Duration::from_secs(30));
+}
+
+async fn times_out(mode: Smtp) {
+    let w = world().await;
+    let server = SmtpServer::start(mode).await;
+    server.serve(&w).await;
+    let c = w.mention(120).await;
+    let sender = real_sender(&w, Duration::from_millis(400));
+    for tries in 1..=3i16 {
+        let round = round_ends(&sender).await;
+        assert_eq!(server.connections(), tries as usize, "{round:?}");
+        assert_eq!(round.sent, 0);
+        nothing_is_locked(&w, c).await;
+        let state = if tries < 3 { "due" } else { "failed" };
+        assert_eq!(w.state(c).await, (state.into(), tries));
+        w.age(c, 600).await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_goes_silent_is_a_failed_try_and_frees_the_locks() {
+    times_out(Smtp::Silent).await;
+}
+
+#[tokio::test]
+async fn a_server_that_drips_bytes_is_a_failed_try_and_frees_the_locks() {
+    times_out(Smtp::Drip).await;
+}
+
+/// One stalled server costs one limit per round, not one per mail, and takes no place in the
+/// round from another workspace, however many mails wait behind it.
+#[tokio::test]
+async fn a_stalled_server_leaves_its_other_mails_due_and_the_other_workspaces_get_theirs() {
+    let w = world().await;
+    let stalled = SmtpServer::start(Smtp::Silent).await;
+    stalled.serve(&w).await;
+    let first = w.mention(3600).await;
+    let mut waiting = Vec::new();
+    for _ in 0..55 {
+        let t = thread(&w.db, w.wb, w.author).await;
+        waiting.push(w.mention_in(t, w.reader, 1800).await);
+    }
+    let other = world().await;
+    let healthy = SmtpServer::start(Smtp::Healthy).await;
+    healthy.serve(&other).await;
+    let theirs = other.mention(120).await;
+
+    let sender = real_sender(&w, Duration::from_millis(400));
+    let round = round_ends(&sender).await;
+    assert_eq!((round.sent, round.retry), (1, 1), "{round:?}");
+    assert_eq!(stalled.connections(), 1, "one try per round");
+    assert_eq!(w.state(first).await, ("due".into(), 1));
+    for c in &waiting {
+        assert_eq!(w.state(*c).await, ("due".into(), 0), "no try is counted");
+    }
+    assert_eq!(other.state(theirs).await, ("sent".into(), 1));
+    assert_eq!(healthy.mails(), 1);
+
+    // The server is back: the next round mails the ones left due.
+    *stalled.mode.lock().unwrap() = Smtp::Healthy;
+    let round = round_ends(&real_sender(&w, SEND_LIMIT)).await;
+    assert_eq!(round.sent, 50, "a full round: {round:?}");
+}
+
+/// A server that refuses at once costs nothing, so the other mails still get their try.
+#[tokio::test]
+async fn a_server_that_refuses_at_once_does_not_hold_back_the_other_mails() {
+    let w = world().await;
+    *w.fake.fail.lock().unwrap() = true;
+    let c = w.mention(120).await;
+    let t = thread(&w.db, w.wb, w.author).await;
+    let other = w.mention_in(t, w.reader, 120).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.state(c).await, ("due".into(), 1));
+    assert_eq!(w.state(other).await, ("due".into(), 1));
+}
+
+#[tokio::test]
+async fn a_mail_that_ends_just_inside_the_limit_is_sent_once() {
+    let mut w = world().await;
+    w.fake.delay = Duration::from_millis(900);
+    let sender = MentionMailer {
+        transport: Arc::new(w.fake.clone()),
+        ..real_sender(&w, Duration::from_millis(1000))
+    };
+    let c = w.mention(120).await;
+    let round = round_ends(&sender).await;
+    assert_eq!(round.sent, 1);
+    assert_eq!(w.state(c).await, ("sent".into(), 1));
+    round_ends(&sender).await;
+    assert_eq!(w.fake.attempts(), 1);
+    assert_eq!(w.fake.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn two_senders_send_one_mail_after_a_timeout() {
+    let w = world().await;
+    let server = SmtpServer::start(Smtp::Silent).await;
+    server.serve(&w).await;
+    let c = w.mention(120).await;
+    let limit = Duration::from_millis(400);
+    let (a, b) = (real_sender(&w, limit), real_sender(&w, limit));
+    tokio::join!(round_ends(&a), round_ends(&b));
+    assert_eq!(
+        w.state(c).await,
+        ("due".into(), 1),
+        "one try, by one of them"
+    );
+    assert_eq!(server.connections(), 1);
+    *server.mode.lock().unwrap() = Smtp::Healthy;
+    w.age(c, 600).await;
+    let (a, b) = (real_sender(&w, SEND_LIMIT), real_sender(&w, SEND_LIMIT));
+    let (ra, rb) = tokio::join!(round_ends(&a), round_ends(&b));
+    assert_eq!(ra.sent + rb.sent, 1, "{ra:?} {rb:?}");
+    assert_eq!(server.mails(), 1);
+    assert_eq!(w.state(c).await, ("sent".into(), 2));
 }
 
 // ── a crash between sending and marking ──────────────────────────────────────────────────────

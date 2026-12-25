@@ -12,12 +12,16 @@
 //!   trashed workbook and a workspace without a mail server are `skipped` and never mailed
 //!   later, even if the cause ends. A lookup that *fails* is neither access nor refusal: the
 //!   mention stays `due`, costs no try, and is looked at again next round.
-//! * One mail per person and thread in 10 minutes; the others are `skipped`.
-//! * A failed send is tried 3 times, then `failed`.
+//! * One mail per person and thread in 10 minutes, counted from the time the last one left; the
+//!   others are `skipped`.
+//! * A failed send is tried 3 times, then `failed`. A send that takes longer than [`SEND_LIMIT`]
+//!   is a failed one, and the workspace's other mails stay `due`, with no try counted, until the
+//!   next round: a mail server that hangs costs a round one limit, not one per mail.
 //! * Every mention is handled in its own transaction holding the row `FOR UPDATE SKIP LOCKED`,
 //!   so two servers send it once. The mail is sent while the lock is held and the mark commits
-//!   after: a crash in between rolls the mark back and the next round mails it again. **The
-//!   failure mode is "twice", never "not at all".**
+//!   after: a crash in between rolls the mark back and the next round mails it again, and so does
+//!   a server that took the mail but did not answer in time. **The failure mode is "twice", never
+//!   "not at all".**
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,6 +41,10 @@ use crate::dbt_notify::{email_message, StepTransport};
 pub const EVERY: Duration = Duration::from_secs(60);
 /// Mentions handled per round, so a long backlog does not hold a round for ever.
 const BATCH: usize = 50;
+/// The longest one send may take, from the password lookup to the server's last answer. The mail
+/// library limits only the connect, so without this a server that goes silent, or drips bytes,
+/// holds the row lock, the person's lock and the transaction for ever.
+pub const SEND_LIMIT: Duration = Duration::from_secs(30);
 /// The longest a name is shown.
 const NAME_CHARS: usize = 80;
 
@@ -60,6 +68,8 @@ pub struct MentionMailer {
     pub transport: Arc<dyn StepTransport>,
     /// Where a person's browser reaches Egret, no trailing slash.
     pub base_url: String,
+    /// [`SEND_LIMIT`]; shorter in tests.
+    pub send_limit: Duration,
 }
 
 /// A name for one line of a mail: no control, format or bidi characters (so no line break, no
@@ -117,6 +127,9 @@ pub fn message(author: &str, workbook: &str, link: &str) -> (String, String) {
 enum Verdict {
     /// Write this state and number of tries.
     Settle(MailState, i16),
+    /// The same, and the workspace's mail server did not answer in time: no more of its mails in
+    /// this round.
+    Stalled(MailState, i16),
     /// Leave the mention as it is.
     Defer,
 }
@@ -130,12 +143,13 @@ impl MentionMailer {
             Err(_) => tracing::warn!(kind = "prune_failed", "sheets mention mail"),
         }
         let mut after = None;
+        let mut stalled = Vec::new();
         for _ in 0..BATCH {
             let Ok(mut tx) = self.st.db.pool.begin().await else {
                 tracing::warn!(kind = "no_connection", "sheets mention mail");
                 break;
             };
-            let Ok(mut rows) = due_mails(&mut tx, after, 1).await else {
+            let Ok(mut rows) = due_mails(&mut tx, after, &stalled, 1).await else {
                 tracing::warn!(kind = "lookup_failed", "sheets mention mail");
                 break;
             };
@@ -146,7 +160,15 @@ impl MentionMailer {
                     round.deferred += 1;
                     // Dropping the transaction rolls it back and frees the lock.
                 }
-                Verdict::Settle(state, tries) => {
+                verdict @ (Verdict::Settle(state, tries) | Verdict::Stalled(state, tries)) => {
+                    if matches!(verdict, Verdict::Stalled(..)) {
+                        tracing::warn!(
+                            kind = "send_timed_out",
+                            workspace = %mail.workspace_id,
+                            "sheets mention mail"
+                        );
+                        stalled.push(mail.workspace_id);
+                    }
                     let marked =
                         mark_mail(&mut tx, mail.comment_id, mail.user_id, state, tries).await;
                     if marked.is_err() || tx.commit().await.is_err() {
@@ -176,7 +198,7 @@ impl MentionMailer {
     }
 
     async fn decide(&self, tx: &mut PgConnection, mail: &DueMail) -> Verdict {
-        use Verdict::{Defer, Settle};
+        use Verdict::{Defer, Settle, Stalled};
         let skip = Settle(MailState::Skipped, mail.tries);
         if mail.read || mail.comment_gone || mail.trashed {
             return skip;
@@ -217,7 +239,7 @@ impl MentionMailer {
             Err(_) => return Defer,
         }
         let tries = mail.tries + 1;
-        let sent = async {
+        let send = async {
             let password = self.smtp.resolve_password(&config).await.ok()?;
             let link = format!(
                 "{}/explore/{}/sheets/{}",
@@ -231,12 +253,17 @@ impl MentionMailer {
                 .send_email(&config, password, &email_message(&to, &subject, body))
                 .await
                 .ok()
-        }
-        .await;
-        match sent {
-            Some(()) => Settle(MailState::Sent, tries),
-            None if tries >= MAIL_MAX_TRIES => Settle(MailState::Failed, tries),
-            None => Settle(MailState::Due, tries),
+        };
+        let failed = if tries >= MAIL_MAX_TRIES {
+            MailState::Failed
+        } else {
+            MailState::Due
+        };
+        // Dropping the send at the limit closes its connection.
+        match tokio::time::timeout(self.send_limit, send).await {
+            Ok(Some(())) => Settle(MailState::Sent, tries),
+            Ok(None) => Settle(failed, tries),
+            Err(_) => Stalled(failed, tries),
         }
     }
 }
