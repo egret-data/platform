@@ -136,17 +136,14 @@ impl Layout {
     }
 
     /// The most a part may unpack to; `None`: only counted against the file's budget. `key` is
-    /// a [`part_key`].
+    /// a [`part_key`]. `_rels/.rels` is not here: [`Layout::scan`] reads it, under
+    /// [`MAX_SMALL_PART`], before there is a layout.
     pub(super) fn limit(&self, key: &[u8]) -> Option<u64> {
         if key == self.styles {
             Some(MAX_STYLES_PART)
         } else if key == self.shared_strings {
             Some(MAX_SHARED_STRINGS_PART)
-        } else if key == self.workbook
-            || key == self.workbook_rels
-            || key == self.theme
-            || key == PACKAGE_RELS
-        {
+        } else if key == self.workbook || key == self.workbook_rels || key == self.theme {
             Some(MAX_SMALL_PART)
         } else {
             None
@@ -275,6 +272,7 @@ pub(super) fn part_key(raw: &[u8]) -> Vec<u8> {
 }
 
 /// [`Layout::limit`] for the common layout, the workbook at `xl/workbook.xml`.
+#[cfg(test)]
 pub(super) fn part_limit(key: &[u8]) -> Option<u64> {
     Layout::new("xl/", "workbook.xml", usize::MAX).limit(key)
 }

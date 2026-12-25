@@ -509,6 +509,7 @@ fn format_parts_are_read_from_the_file_under_their_limits() {
         let path = dir.join(name);
         let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         let opt = zip::write::SimpleFileOptions::default();
+        put_layout(&mut z, "xl/workbook.xml");
         z.start_file("xl/styles.xml", opt).unwrap();
         z.write_all(&fixture("styles.xml")).unwrap();
         z.start_file("xl/theme/theme1.xml", opt).unwrap();
@@ -544,6 +545,7 @@ fn format_parts_are_found_the_way_calamine_finds_them() {
     let write = |name: &str, styles_name: &str, styles: &[u8]| {
         let path = dir.join(name);
         let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        put_layout(&mut z, "xl/workbook.xml");
         z.start_file(styles_name, zip::write::SimpleFileOptions::default())
             .unwrap();
         z.write_all(styles).unwrap();
@@ -564,6 +566,220 @@ fn format_parts_are_found_the_way_calamine_finds_them() {
         );
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `_rels/.rels` naming the workbook at `workbook`, and that workbook part.
+fn put_layout<W: Write + std::io::Seek>(z: &mut zip::ZipWriter<W>, workbook: &str) {
+    let opt = zip::write::SimpleFileOptions::default();
+    z.start_file("_rels/.rels", opt).unwrap();
+    z.write_all(format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="/{workbook}"/></Relationships>"#).as_bytes()).unwrap();
+    z.start_file(workbook, opt).unwrap();
+    z.write_all(b"<workbook/>").unwrap();
+}
+
+/// An xlsx with the layout above (workbook at `workbook`) and `parts`, each `(name, body, pad)`:
+/// the body followed by `pad` spaces.
+fn format_zip(tag: &str, workbook: &str, parts: &[(&str, &[u8], usize)]) -> std::path::PathBuf {
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opt = zip::write::SimpleFileOptions::default();
+    put_layout(&mut z, workbook);
+    for (name, body, pad) in parts {
+        z.start_file(*name, opt).unwrap();
+        z.write_all(body).unwrap();
+        let chunk = vec![b' '; 1 << 20];
+        let mut left = *pad;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            z.write_all(&chunk[..n]).unwrap();
+            left -= n;
+        }
+    }
+    let p = std::env::temp_dir().join(format!("g7b-fz-{}-{tag}.xlsx", std::process::id()));
+    std::fs::write(&p, z.finish().unwrap().into_inner()).unwrap();
+    p
+}
+
+fn read_parts_of(
+    p: std::path::PathBuf,
+) -> Result<egret_sheets::import::xlsx_formats::OwnedFormatParts, ImportError> {
+    let r = read_format_parts(&p, &limits());
+    let _ = std::fs::remove_file(&p);
+    r
+}
+
+/// QA probe (S4): calamine's part lookup keeps the LAST entry with a key; the formats reader
+/// took the first.
+#[test]
+fn two_case_variants_calamine_keeps_the_last_so_the_big_one_must_be_refused() {
+    let zip2 = |first: (&str, usize), second: (&str, usize)| {
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        for (n, pad) in [first, second] {
+            w.start_file(n, o).unwrap();
+            w.write_all(b"<styleSheet>").unwrap();
+            let chunk = vec![b' '; 1 << 20];
+            let mut left = pad;
+            while left > 0 {
+                let k = left.min(chunk.len());
+                w.write_all(&chunk[..k]).unwrap();
+                left -= k;
+            }
+            w.write_all(b"</styleSheet>").unwrap();
+        }
+        let p = std::env::temp_dir().join(format!(
+            "qa-fmt-{}-{}.xlsx",
+            std::process::id(),
+            first.0.len() + second.0.len()
+        ));
+        std::fs::write(&p, w.finish().unwrap().into_inner()).unwrap();
+        p
+    };
+    let p = zip2(("xl/styles.xml", 10), ("XL/Styles.xml", 17 << 20));
+    let r = read_format_parts(&p, &Limits::new(100, 200_000));
+    let _ = std::fs::remove_file(&p);
+    assert!(
+        r.is_err(),
+        "the part calamine would read (the last, 17 MiB) was not capped; got styles len {:?}",
+        r.map(|o| o.parts().styles.len())
+    );
+}
+
+/// The same, in an otherwise valid file, so only the duplicate can be the reason; small parts
+/// too, and any part, not only the two read here.
+#[test]
+fn two_entries_calamine_sees_as_one_part_are_refused() {
+    for (a, b) in [
+        ("xl/styles.xml", "XL/Styles.xml"),
+        ("xl/theme/theme1.xml", "xl\\theme\\theme1.xml"),
+        ("xl/media/a.png", "XL/MEDIA/A.PNG"),
+    ] {
+        let r = read_parts_of(format_zip(
+            "dup",
+            "xl/workbook.xml",
+            &[(a, b"<x/>", 0), (b, b"<y/>", 0)],
+        ));
+        assert!(matches!(r, Err(ImportError::Format(_))), "{a} {b}");
+    }
+    let ok = read_parts_of(format_zip(
+        "nodup",
+        "xl/workbook.xml",
+        &[
+            ("xl/styles.xml", b"<x/>", 0),
+            ("xl/media/a.png", b"<y/>", 0),
+        ],
+    ));
+    assert_eq!(ok.unwrap().styles, b"<x/>");
+}
+
+/// Both parts are counted against one budget, `max_uncompressed`, not one each.
+#[test]
+fn format_parts_share_one_budget() {
+    let lim = Limits::new(1, 200_000);
+    assert_eq!(lim.max_uncompressed, 10 << 20);
+    let read = |styles: usize, theme: usize| {
+        let p = format_zip(
+            "budget",
+            "xl/workbook.xml",
+            &[
+                ("xl/styles.xml", b" ", styles),
+                ("xl/theme/theme1.xml", b" ", theme),
+            ],
+        );
+        let r = read_format_parts(&p, &lim);
+        let _ = std::fs::remove_file(&p);
+        r
+    };
+    assert!(read(6 << 20, 3 << 20).is_ok());
+    assert!(matches!(
+        read(8 << 20, 3 << 20),
+        Err(ImportError::Format(_))
+    ));
+}
+
+/// Set the encrypted flag of the entry `name` in its local header and the central directory.
+fn mark_encrypted(zip: &mut [u8], name: &str) {
+    let n = name.as_bytes();
+    let mut marked = 0;
+    for i in 0..zip.len().saturating_sub(46 + n.len()) {
+        let (flags, name_at) = match &zip[i..i + 4] {
+            b"PK\x03\x04" => (i + 6, i + 30),
+            b"PK\x01\x02" => (i + 8, i + 46),
+            _ => continue,
+        };
+        if &zip[name_at..name_at + n.len()] == n {
+            zip[flags] |= 1;
+            marked += 1;
+        }
+    }
+    assert_eq!(marked, 2, "{name}");
+}
+
+/// An encrypted entry is refused before any part is read, even one this reader never opens:
+/// the file is one `read_xlsx` refuses (Y3).
+#[test]
+fn an_encrypted_entry_anywhere_is_refused() {
+    for name in ["xl/media/a.png", "xl/styles.xml"] {
+        let p = format_zip(
+            "enc",
+            "xl/workbook.xml",
+            &[("xl/styles.xml", b"<x/>", 0), ("xl/media/a.png", b"png", 0)],
+        );
+        let mut b = std::fs::read(&p).unwrap();
+        mark_encrypted(&mut b, name);
+        std::fs::write(&p, b).unwrap();
+        let r = read_parts_of(p);
+        assert!(matches!(r, Err(ImportError::Format(_))), "{name}: {r:?}");
+    }
+}
+
+/// At most 10 000 entries (Y4): the cap is on the count, whatever the entries hold.
+#[test]
+fn more_than_ten_thousand_entries_are_refused() {
+    let names: Vec<String> = (0..10_000 - 2)
+        .map(|i| format!("xl/media/{i}.bin"))
+        .collect();
+    let mut parts: Vec<(&str, &[u8], usize)> =
+        names.iter().map(|n| (n.as_str(), &b""[..], 0)).collect();
+    // The layout adds 2 entries: 10 000 in all.
+    assert!(read_parts_of(format_zip("n10000", "xl/workbook.xml", &parts)).is_ok());
+    parts.push(("xl/media/one-more.bin", b"", 0));
+    let r = read_parts_of(format_zip("n10001", "xl/workbook.xml", &parts));
+    assert!(matches!(r, Err(ImportError::Format(_))), "{r:?}");
+}
+
+/// The parts are read from the folder `_rels/.rels` names, as calamine reads them, under the
+/// same limits.
+#[test]
+fn format_parts_follow_a_moved_workbook_folder() {
+    let ok = read_parts_of(format_zip(
+        "moved",
+        "zz/book.xml",
+        &[
+            ("xl/styles.xml", b"<decoy/>", 0),
+            ("ZZ/Styles.xml", b"<ss/>", 0),
+            ("zz/theme/theme1.xml", b"<th/>", 0),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(
+        (ok.styles.as_slice(), ok.theme.as_deref()),
+        (&b"<ss/>"[..], Some(&b"<th/>"[..]))
+    );
+    for (name, pad) in [
+        ("zz/styles.xml", 16 << 20),
+        ("zz/theme/theme1.xml", 4 << 20),
+    ] {
+        let r = read_parts_of(format_zip("moved-big", "zz/book.xml", &[(name, b" ", pad)]));
+        assert!(matches!(r, Err(ImportError::Format(_))), "{name}");
+    }
+    // Without a package relationship there is no workbook to read formats for.
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    z.start_file("xl/styles.xml", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    z.write_all(b"<ss/>").unwrap();
+    let p = std::env::temp_dir().join(format!("g7b-fz-{}-norels.xlsx", std::process::id()));
+    std::fs::write(&p, z.finish().unwrap().into_inner()).unwrap();
+    assert!(matches!(read_parts_of(p), Err(ImportError::Format(_))));
 }
 
 // --- Hostile files --------------------------------------------------------------------------

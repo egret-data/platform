@@ -23,7 +23,7 @@ use std::rc::Rc;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::XmlVersion;
 
-use super::xlsx::{inflate, part_key, part_limit, INFLATE_BUF, MAX_ZIP_ENTRIES};
+use super::xlsx::{inflate, part_key, Layout, INFLATE_BUF};
 use super::{ImportError, Limits};
 
 /// Cell formats, fonts, fills, borders and rule formats a file may hold (Excel's own limit).
@@ -309,41 +309,39 @@ impl From<ImportError> for Halt {
 
 type Step<T> = Result<T, Halt>;
 
-/// Read `xl/styles.xml` and `xl/theme/theme1.xml` from an xlsx, each held to its
-/// [`part_limit`] (the declared size is not trusted). A missing styles part reads as empty.
+/// Read the styles and theme parts of an xlsx from the folder `_rels/.rels` names (`xl/` for
+/// every common producer), after the same [`Layout::scan`] the import guard makes: no more than
+/// [`MAX_ZIP_ENTRIES`](super::xlsx::MAX_ZIP_ENTRIES) entries, none encrypted, no two calamine
+/// sees as one part. Each part is held to its [`Layout::limit`] and both to one budget of
+/// `max_uncompressed` (the declared size is not trusted); a part that does not open is refused.
+/// A missing styles part reads as empty.
 pub fn read_format_parts(path: &Path, limits: &Limits) -> Result<OwnedFormatParts, ImportError> {
     let file = File::open(path).map_err(|_| ImportError::format())?;
     let mut zip = zip::ZipArchive::new(BufReader::new(file)).map_err(|_| ImportError::format())?;
-    if zip.len() > MAX_ZIP_ENTRIES {
-        return Err(ImportError::format());
-    }
-    let mut out = OwnedFormatParts::default();
+    let mut budget = limits.max_uncompressed;
     let mut buf = vec![0u8; INFLATE_BUF];
-    for name in ["xl/styles.xml", "xl/theme/theme1.xml"] {
+    let layout = Layout::scan(&mut zip, limits, &mut budget, &mut buf)?;
+    let mut out = OwnedFormatParts::default();
+    for (want, is_styles) in [(layout.styles(), true), (layout.theme(), false)] {
         limits.check_deadline()?;
-        // Found the way calamine finds a part (`part_key`), so a case variant is held to the same
-        // limit instead of being skipped here and read there.
-        let want = part_key(name.as_bytes());
+        // Found the way calamine finds a part (`part_key`); the scan left at most one per key.
         let Some(index) = zip.file_names_raw().position(|n| part_key(n) == want) else {
             continue;
         };
-        let Ok(mut entry) = zip.by_index(index) else {
-            continue;
-        };
-        if entry.encrypted() {
-            return Err(ImportError::format());
-        }
-        let (_, kept) = inflate(
+        let mut entry = zip.by_index(index).map_err(|_| ImportError::format())?;
+        let (total, kept) = inflate(
             &mut entry,
             &mut buf,
-            limits.max_uncompressed,
-            part_limit(&want),
+            budget,
+            layout.limit(want),
             true,
             limits,
         )?;
-        match name {
-            "xl/styles.xml" => out.styles = kept,
-            _ => out.theme = Some(kept),
+        budget -= total;
+        if is_styles {
+            out.styles = kept;
+        } else {
+            out.theme = Some(kept);
         }
     }
     Ok(out)
