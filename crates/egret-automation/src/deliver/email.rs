@@ -4,11 +4,19 @@
 //! that produced it as a CSV attachment. An alert people cannot read on a phone
 //! at 3am is an alert they will turn off.
 
+use std::time::Duration;
+
 use lettre::message::{header::ContentType, Attachment as LettreAttachment, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
 use super::smtp_config::{SmtpConfig, TlsMode};
+
+/// The longest one [`send`] may take, from the connect to the server's last answer.
+///
+/// `lettre` limits only the connect: a server that accepts and then goes silent, or answers a
+/// byte at a time, would hold its caller for ever. One total limit here covers every caller.
+pub const SEND_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum EmailError {
@@ -18,6 +26,9 @@ pub enum EmailError {
     Address(String),
     #[error("smtp transport: {0}")]
     Transport(String),
+    /// [`SEND_LIMIT`] passed. The text reaches the run log: it names no host and no account.
+    #[error("the mail server did not accept the message within {} seconds", SEND_LIMIT.as_secs())]
+    Timeout,
     #[error("could not build the message: {0}")]
     Build(String),
 }
@@ -199,7 +210,11 @@ pub fn build(config: &SmtpConfig, msg: &EmailMessage<'_>) -> Result<Message, Ema
         .map_err(|e| EmailError::Build(e.to_string()))
 }
 
-/// Build and send.
+/// Build and send, within [`SEND_LIMIT`].
+///
+/// Dropping the send at the limit closes its connection. A server that had already taken the
+/// whole message but not answered yet may still deliver it: that one case can mail twice, if the
+/// caller tries again.
 pub async fn send(
     config: &SmtpConfig,
     password: Option<String>,
@@ -210,9 +225,9 @@ pub async fn send(
     }
     let mailer = transport(config, password)?;
     let message = build(config, msg)?;
-    mailer
-        .send(message)
+    tokio::time::timeout(SEND_LIMIT, mailer.send(message))
         .await
+        .map_err(|_| EmailError::Timeout)?
         .map(|_| ())
         .map_err(|e| EmailError::Transport(e.to_string()))
 }
@@ -626,6 +641,55 @@ mod tests {
     fn csv_of_no_rows_is_still_a_valid_header_only_file() {
         let csv = rows_to_csv(&["a".into()], &serde_json::json!([]));
         assert_eq!(csv, "\"a\"\n");
+    }
+
+    /// The limit covers the whole send, not each read: a server that drips bytes never lets one
+    /// read wait long, and must still be cut at 30 s, not before.
+    #[tokio::test]
+    async fn a_server_that_drips_its_answer_is_cut_at_thirty_seconds_in_total() {
+        use futures_util::FutureExt as _;
+        use tokio::io::AsyncWriteExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut c = config("none", false);
+        c.host = "127.0.0.1".into();
+        c.port = listener.local_addr().unwrap().port().into();
+        let sending = tokio::spawn(async move {
+            let msg = EmailMessage {
+                to: &["x@example.com".to_string()],
+                subject: "s",
+                body: "b".into(),
+                html: None,
+                attachments: Vec::new(),
+            };
+            send(&c, None, &msg).await
+        });
+        let (mut server, _) = listener.accept().await.unwrap();
+
+        // The clock is stopped only for each jump: stopped for longer, it would run ahead to the
+        // limit by itself whenever the runtime waits for the socket.
+        let skip = |secs| async move {
+            tokio::time::pause();
+            let _ = tokio::time::advance(Duration::from_secs(secs)).now_or_never();
+            tokio::time::resume();
+            tokio::task::yield_now().await;
+        };
+        for _ in 0..4 {
+            server.write_all(b"2").await.unwrap();
+            skip(5).await;
+        }
+        assert!(!sending.is_finished(), "20 s is inside the limit");
+        server.write_all(b"2").await.unwrap();
+        skip(10).await;
+        let e = tokio::time::timeout(Duration::from_secs(20), sending)
+            .await
+            .expect("the send ends at the limit")
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(e, EmailError::Timeout), "{e:?}");
+        assert_eq!(
+            e.to_string(),
+            "the mail server did not accept the message within 30 seconds"
+        );
     }
 
     #[tokio::test]

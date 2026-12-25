@@ -6,7 +6,8 @@
 //! scheduler that never ran at all. A schedule left claimed (`working`) with no
 //! release is worse still: it is invisible until its timeout expires.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egret_analytics_api::engine_token::EngineTokenMinter;
@@ -14,13 +15,14 @@ use egret_auth::users::UserRepo;
 use egret_metastore::Db;
 use egret_query::DatabaseRepo;
 use futures_util::StreamExt as _;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::dataapi_metric;
 use crate::deliver::destination::{Resolver, SsrfPolicy};
-use crate::deliver::email::{self, Attachment, EmailMessage};
+use crate::deliver::email::{self, Attachment, EmailError, EmailMessage};
 use crate::deliver::slack;
-use crate::deliver::smtp_config::SmtpConfigRepo;
+use crate::deliver::smtp_config::{SmtpConfig, SmtpConfigRepo};
 use crate::deliver::webhook::{self, WebhookPayload};
 use crate::evaluator::{evaluate, owner_identity, EvalError, Evaluation, QueryRunner};
 use crate::format::{format_rows, NumberStyle};
@@ -46,6 +48,46 @@ const BATCH: i64 = 20;
 /// behind the renderer or flooding the engines while still letting a quick
 /// alert finish next to a slow report.
 const TICK_CONCURRENCY: usize = 4;
+
+/// How many mails of ONE workspace a tick sends at once. The same number as
+/// [`TICK_CONCURRENCY`], so a relay that limits connections sees no more of them than before
+/// mails stopped counting against the tick's own slots.
+const MAILS_PER_WORKSPACE: usize = 4;
+
+/// What the run log says of a mail that was still waiting when its workspace's relay timed out.
+const MAIL_NOT_TRIED: &str = "not tried, because the mail server stopped answering earlier in \
+     this round";
+
+/// One claimed schedule's place in the tick that runs it.
+///
+/// The slot bounds queries and renders. A mail needs neither, only somebody else's server, so
+/// [`AutomationRunner::send_mail`] gives the slot back first: a silent relay then holds up its
+/// own workspace's mails and nobody else's alerts.
+struct Round {
+    slot: Mutex<Option<OwnedSemaphorePermit>>,
+    lanes: Arc<MailLanes>,
+}
+
+/// One semaphore per workspace, closed for the rest of the tick when its relay times out: the
+/// tick waits for a silent relay once, not once per [`MAILS_PER_WORKSPACE`] mails.
+#[derive(Default)]
+struct MailLanes(Mutex<HashMap<uuid::Uuid, Arc<Semaphore>>>);
+
+impl MailLanes {
+    fn of(&self, workspace: uuid::Uuid) -> Arc<Semaphore> {
+        self.0
+            .lock()
+            .expect("mail lanes")
+            .entry(workspace)
+            .or_insert_with(|| Arc::new(Semaphore::new(MAILS_PER_WORKSPACE)))
+            .clone()
+    }
+}
+
+tokio::task_local! {
+    /// Set while a tick runs a schedule; not set for "Run now", which holds no slot.
+    static ROUND: Round;
+}
 
 /// How long a render token lives (design §5: "about a minute"). Long enough
 /// for the renderer to receive the request and the print page to fetch the
@@ -141,9 +183,22 @@ impl AutomationRunner {
         let n = due.len();
         // One schedule's failure must not abandon the rest of the batch, and
         // `run_one` already records its own outcome — so the batch runs as
-        // independent futures, at most `TICK_CONCURRENCY` at a time.
+        // independent futures, at most `TICK_CONCURRENCY` at a time, not counting the ones
+        // that only wait for a mail server (see `Round`).
+        let slots = Arc::new(Semaphore::new(TICK_CONCURRENCY));
+        let lanes = Arc::new(MailLanes::default());
         futures_util::stream::iter(due)
-            .for_each_concurrent(TICK_CONCURRENCY, |s| self.run_one(s))
+            .for_each_concurrent(None, |s| {
+                let (slots, lanes) = (slots.clone(), lanes.clone());
+                async move {
+                    let slot = slots.acquire_owned().await.expect("never closed");
+                    let round = Round {
+                        slot: Mutex::new(Some(slot)),
+                        lanes,
+                    };
+                    ROUND.scope(round, self.run_one(s)).await
+                }
+            })
             .await;
         if let Err(e) = prune_runs(&self.db).await {
             tracing::warn!(error = %e, "automation: pruning run log failed");
@@ -1058,6 +1113,32 @@ impl AutomationRunner {
         delivery
     }
 
+    /// Every mail of a schedule goes out here: `email::send`, outside the tick's slots.
+    async fn send_mail(
+        &self,
+        workspace: uuid::Uuid,
+        config: &SmtpConfig,
+        password: Option<String>,
+        msg: &EmailMessage<'_>,
+    ) -> Result<(), String> {
+        let lane = ROUND
+            .try_with(|r| {
+                r.slot.lock().expect("tick slot").take();
+                r.lanes.of(workspace)
+            })
+            .ok();
+        let _turn = match &lane {
+            Some(lane) => Some(lane.acquire().await.map_err(|_| MAIL_NOT_TRIED)?),
+            None => None,
+        };
+        let sent = email::send(config, password, msg).await;
+        // Closed before `_turn` is given back, so no waiting mail can slip in between.
+        if let (Err(EmailError::Timeout), Some(lane)) = (&sent, &lane) {
+            lane.close();
+        }
+        sent.map_err(|e| e.to_string())
+    }
+
     /// One mail to all of this report's email recipients, carrying whatever
     /// `content` built (an attachment for `png`/`pdf`/`csv`, inline text for
     /// `text`).
@@ -1079,7 +1160,8 @@ impl AutomationRunner {
             .await
             .map_err(|e| e.to_string())?;
 
-        email::send(
+        self.send_mail(
+            s.workspace_id,
             &config,
             password,
             &EmailMessage {
@@ -1101,7 +1183,6 @@ impl AutomationRunner {
             },
         )
         .await
-        .map_err(|e| e.to_string())
     }
 
     /// Send to every recipient — webhooks, Slack, and email where the
@@ -1476,7 +1557,8 @@ impl AutomationRunner {
             Err(reason) => note = Some(reason),
         }
 
-        email::send(
+        self.send_mail(
+            s.workspace_id,
             &config,
             password,
             &EmailMessage {
@@ -1494,8 +1576,7 @@ impl AutomationRunner {
                 attachments,
             },
         )
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
         Ok(note)
     }
 }
