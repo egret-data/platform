@@ -46,6 +46,8 @@ pub struct StreamTimes {
     pub recheck: Duration,
     /// A stream lives at most this long, then `bye`.
     pub max_life: Duration,
+    /// How long a new stream waits for the hub's first read of the workbook.
+    pub ready: Duration,
 }
 
 impl Default for StreamTimes {
@@ -54,6 +56,7 @@ impl Default for StreamTimes {
             keep_alive: Duration::from_secs(15),
             recheck: Duration::from_secs(30),
             max_life: Duration::from_secs(30 * 60),
+            ready: Duration::from_secs(10),
         }
     }
 }

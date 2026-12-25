@@ -1163,3 +1163,41 @@ async fn a_saved_comment_is_heard_by_a_second_viewer_and_not_by_a_stranger() {
         viewer.until("comments").await;
     }
 }
+
+// ── B4 follow-ups: the first read has a time limit ─────────────────────────────
+
+/// The hub cannot read (its only connection is taken): the stream answers `503
+/// stream_not_ready` after `ready` and gives its place back, instead of waiting for ever.
+#[tokio::test]
+async fn a_stream_whose_first_read_never_comes_answers_503_and_frees_its_place() {
+    let slot: Arc<std::sync::Mutex<Option<sqlx::PgPool>>> = Arc::default();
+    let put = slot.clone();
+    let f = fixture_with(move |st| {
+        let opts = (*st.db.pool.connect_options()).clone();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy_with(opts);
+        *put.lock().unwrap() = Some(pool.clone());
+        st.hub = LiveHub::new(egret_metastore::Db { pool }, 100, CancellationToken::new())
+            .with_times(StreamTimes {
+                ready: Duration::from_millis(300),
+                ..StreamTimes::default()
+            });
+    })
+    .await;
+    let wb = sheet_workbook(&f).await;
+    let pool = slot.lock().unwrap().clone().unwrap();
+    let _held = pool.acquire().await.unwrap();
+    let t = std::time::Instant::now();
+    let s = open(&f, wb, &f.viewer_tok, Uuid::new_v4()).await;
+    assert_eq!(s.status, StatusCode::SERVICE_UNAVAILABLE, "{}", s.json);
+    assert_eq!(s.json["code"], "stream_not_ready", "{}", s.json);
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    assert_eq!(f.state.hub.streams(wb), 0, "the place is free");
+    // Ten failed opens in a row do not use up the viewer's ten places.
+    for _ in 0..11 {
+        let s = open(&f, wb, &f.viewer_tok, Uuid::new_v4()).await;
+        assert_eq!(s.status, StatusCode::SERVICE_UNAVAILABLE, "{}", s.json);
+    }
+    assert_eq!(f.state.hub.watched(), 0);
+}

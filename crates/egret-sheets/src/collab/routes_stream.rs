@@ -61,7 +61,7 @@ pub const RETRY_MS: u64 = 1_000;
         (status = 429, description = "`too_many_streams`: this server serves its `max_streams`; poll instead", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); `stream_not_ready`: the server could not start the stream in time, poll instead", body = ErrorBody),
     ),
 )]
 pub(crate) async fn open_stream(
@@ -83,10 +83,13 @@ pub(crate) async fn open_stream(
         .await
         .map_err(|TooManyStreams| domain(SheetsHttpError::TooManyStreams))?;
     let times = st.hub.times();
-    let first = watch
-        .ready()
-        .await
-        .ok_or_else(|| Error::Internal(anyhow::anyhow!("sheets hub stopped")))?;
+    // A hub that cannot read (the database is slow or gone) must not hold the request, and the
+    // place, for ever: on a timeout `watch` drops here and frees its place.
+    let first = match tokio::time::timeout(times.ready, watch.ready()).await {
+        Ok(Some(first)) => first,
+        Ok(None) => return Err(Error::Internal(anyhow::anyhow!("sheets hub stopped")).into()),
+        Err(_) => return Err(domain(SheetsHttpError::StreamNotReady)),
+    };
     let mut live = Live {
         st,
         token,

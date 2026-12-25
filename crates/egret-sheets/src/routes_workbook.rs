@@ -268,6 +268,8 @@ pub enum SheetsHttpError {
     RequestClosed,
     /// 429 `too_many_streams`: this replica serves its `max_streams`; the client polls.
     TooManyStreams,
+    /// 503 `stream_not_ready`: the hub's first read of the workbook did not come in time.
+    StreamNotReady,
     /// 409 `place_moved`: lines moved since the client's `rev`; carries `layout_rev`.
     PlaceMoved { layout_rev: i64 },
     /// 404 `comment_gone`: deleted, or on a row the caller cannot see.
@@ -584,6 +586,12 @@ impl IntoResponse for SheetsHttpError {
                 StatusCode::TOO_MANY_REQUESTS,
                 "too_many_streams",
                 "Too many live connections; refreshing by polling.".into(),
+                None,
+            ),
+            Self::StreamNotReady => s5_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "stream_not_ready",
+                "The live connection could not start in time; refreshing by polling.".into(),
                 None,
             ),
             Self::PlaceMoved { layout_rev } => s5_error(
