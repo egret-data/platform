@@ -926,3 +926,9 @@ The owner approved every default below on 2026-12-25.
    separate image if it is refused.
 5. **Should planning (A10) start in parallel with the engine work?** Default: yes, after A1, if a team
    member is free; otherwise after A6.
+
+**Decided with the A10 spec, also on 2026-12-25:**
+
+6. Item keys are `EG-<number>` in every workspace.
+7. View-only members do not read plans by default. An administrator can give a role that right.
+8. An issue with open tasks stays open when its last closing change is merged. This narrows decision 1.
