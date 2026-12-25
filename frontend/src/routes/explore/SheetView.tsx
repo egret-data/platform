@@ -1137,24 +1137,31 @@ function Workbench({
     sidePanel.open({ kind: "comments" });
     setCommentFocus(n => n + 1);
   };
-  const showThread = (t: CommentThread) => {
-    const p = t.anchor;
-    if (!canShowThread(p, key => tabByKey(value.doc, key) !== undefined) || p.r === null) return;
-    const r = p.r;
-    const c = p.c ?? 0;
-    setPendingJump(j => ({ key: p.tab, seq: (j?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c }));
-    if (p.tab !== activeKey) edit(x => ({ ...x, doc: { ...x.doc, active_tab: p.tab } }));
-  };
+  // Stable across renders, so the `?comment=` effect below and the comments pane do not see a new function each time.
+  const docNow = useRef(value.doc);
+  docNow.current = value.doc;
+  const showThread = useCallback(
+    (t: CommentThread) => {
+      const p = t.anchor;
+      if (!canShowThread(p, key => tabByKey(docNow.current, key) !== undefined) || p.r === null) return;
+      const r = p.r;
+      const c = p.c ?? 0;
+      setPendingJump(j => ({ key: p.tab, seq: (j?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c }));
+      if (p.tab !== activeKey) edit(x => ({ ...x, doc: { ...x.doc, active_tab: p.tab } }));
+    },
+    [activeKey, edit],
+  );
   // The `?comment=` thread, once the comments are there: open the pane, go to its tab and cell, show it (spec §10).
   const [reveal, setReveal] = useState<CommentThread | null>(null);
   const linkedDone = useRef(false);
+  const openPanel = sidePanel.open;
   useEffect(() => {
     if (linkedDone.current || linkedThread === null || !comments.visible) return;
     linkedDone.current = true;
-    sidePanel.open({ kind: "comments" });
+    openPanel({ kind: "comments" });
     showThread(linkedThread);
     setReveal(linkedThread);
-  }, [linkedThread, comments.visible, sidePanel, showThread]);
+  }, [linkedThread, comments.visible, openPanel, showThread]);
   const [shareOpen, setShareOpen] = useState(false);
   // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as Trash (owner or sheet:manage).
   const onShare = canTrash ? () => setShareOpen(true) : undefined;

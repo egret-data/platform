@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -149,6 +149,23 @@ describe("workbook screen: ?comment= link (S5 §7.4, §10)", () => {
     expect(within(article).getByText("Linked comment text")).toBeInTheDocument();
     expect(panel === null || panel.contains(article)).toBe(true);
     expect(screen.getByRole("button", { name: /^Open/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("the link goes to the thread's cell once; later renders do not move the selection back", async () => {
+    const t = linkedThread();
+    server.thread = { status: 200, body: t };
+    server.open = [t];
+    renderScreen();
+    const box = (await screen.findByRole("textbox", { name: "Name box" })) as HTMLInputElement;
+    await waitFor(() => expect(box.value).toBe("B2"));
+    // Go somewhere else by the name box; the screen renders again many times on the way.
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "D5" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(box.value).toBe("D5"));
+    await new Promise(r => setTimeout(r, 50));
+    expect(box.value).toBe("D5");
+    expect(screen.getByRole("article", { name: /B2/ })).toBeInTheDocument();
   });
 
   it("a resolved thread opens with the Resolved filter", async () => {
