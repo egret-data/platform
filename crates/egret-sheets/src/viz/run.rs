@@ -504,11 +504,11 @@ pub(crate) async fn run_loaded(
     let mut data_as_of = as_of;
     let mut at_open = false;
     if session.is_none() {
-        let at = crate::refresh::point::open_at(st, wb.id, false).await?;
-        if at.held(&src).is_some() {
-            let read =
-                crate::refresh::point::read_tab(st, ctx, &doc, &source_tab, &src, &at).await?;
-            data_as_of = read.primary.point_at(&at).unwrap_or(as_of);
+        let read =
+            crate::refresh::point::read_without_session(st, ctx, wb.id, &doc, &source_tab, &src)
+                .await?;
+        if let Some((read, point_at)) = read {
+            data_as_of = point_at.unwrap_or(as_of);
             pins = read.pins;
             at_open = true;
         }

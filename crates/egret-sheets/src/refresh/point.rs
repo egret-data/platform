@@ -331,6 +331,25 @@ pub(crate) async fn read_tab(
     })
 }
 
+/// [`read_tab`] of a read that carries no session, and the time of the data it reads. `None`
+/// when the workbook has no point for the tab's source: the read is then live, as before.
+pub(crate) async fn read_without_session(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    workbook: Uuid,
+    doc: &crate::dto::WorkbookDoc,
+    tab: &SheetTab,
+    src: &ResolvedSource,
+) -> SheetsResult<Option<(TabRead, Option<DateTime<Utc>>)>> {
+    let at = open_at(st, workbook, false).await?;
+    if at.held(src).is_none() {
+        return Ok(None);
+    }
+    let read = read_tab(st, ctx, doc, tab, src, &at).await?;
+    let point_at = read.primary.point_at(&at);
+    Ok(Some((read, point_at)))
+}
+
 /// The lookup tables' snapshots: the point's where it has them (the source was read at the
 /// point), else the latest; `Some(warning)` when a lookup the point does not know had to be
 /// read at the latest.

@@ -226,6 +226,8 @@ impl T {
         again["name"] = json!("Again");
         let mut customers = f.tab("t3", "customers");
         customers["name"] = json!("Customers");
+        customers["calculated"] = json!([{ "id": "c_look", "name": "Look",
+            "formula": "=XLOOKUP([@name], Orders[name], Orders[amount])" }]);
         let on = |key: &str, name: &str, kind: &str, ty: &str, source: Value| {
             let mut t = empty(key, name, kind);
             t["viz"] = viz(ty, source);
@@ -846,4 +848,75 @@ async fn the_expired_warning_never_names_a_source_the_reader_may_not_read() {
     let (s, v) = t.f.open(t.wb, "t1", &t.f.viewer_tok).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     assert!(!v.to_string().contains("no longer kept"), "{v}");
+}
+
+impl T {
+    /// Every statement that read `orders` during `path` on `tab` without a session: the
+    /// snapshots it named, and the reply.
+    async fn sessionless(&self, tab: &str, path: &str, body: Value) -> (Vec<Option<i64>>, Value) {
+        self.e.log.lock().unwrap().clear();
+        let (s, v) = self
+            .f
+            .call(
+                "POST",
+                &format!("/{}/tabs/{tab}/{path}", self.wb),
+                &self.f.owner_tok,
+                Some(body),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{path}: {v}");
+        let log = self.e.log.lock().unwrap();
+        // The last statement is the read itself; the ones before it look for the columns.
+        let read = log
+            .iter()
+            .rev()
+            .take(1)
+            .map(|(_, s)| pinned_ids(std::slice::from_ref(s)).first().copied())
+            .collect();
+        (read, v)
+    }
+}
+
+/// The API without a session reads what the app shows: the point, then the latest once the
+/// engine no longer keeps the point, and the live table when the workbook has no point.
+#[tokio::test]
+async fn data_tab_reads_without_a_session_read_the_point() {
+    let t = T::new().await;
+    let first = json!({ "offset": 0, "limit": 10 });
+    let sum = json!({ "column": "amount", "rows": "all" });
+    // `t2` has no calculated column: its first window is one plain statement.
+    let (at, _) = t.sessionless("t2", "window", first.clone()).await;
+    assert_eq!(at, vec![None], "no point: live");
+
+    t.f.set_manual(t.wb).await;
+    let point_at = t.f.open(t.wb, "t1", &t.f.owner_tok).await.1["point_at"].clone();
+    assert!(point_at.is_string());
+    t.live(2);
+    for (expired, snap) in [(false, 1), (true, 2)] {
+        if expired {
+            t.e.expired.lock().unwrap().insert(1);
+        }
+        let (at, v) = t.sessionless("t2", "window", first.clone()).await;
+        assert_eq!(at, vec![Some(snap)], "window, expired {expired}");
+        assert_eq!(v["data_as_of"] == point_at, !expired, "{v}");
+        let (at, _) = t.sessionless("t1", "count", json!({})).await;
+        assert_eq!(at, vec![Some(snap)], "count, expired {expired}");
+        let (_, v) = t.sessionless("t1", "summary", sum.clone()).await;
+        assert_eq!(v["sum"], json!(format!("{snap}0.00")), "{v}");
+        t.e.log.lock().unwrap().clear();
+        t.export("t1", &t.f.owner_tok, None).await;
+        let log = t.e.log.lock().unwrap().clone();
+        let read = pinned_ids(&[log.last().unwrap().1.clone()]);
+        assert_eq!(read, vec![snap], "export, expired {expired}: {log:?}");
+    }
+    // A looked-up table is read at the point too, not at its latest data.
+    t.e.expired.lock().unwrap().clear();
+    t.e.log.lock().unwrap().clear();
+    t.export("t3", &t.f.owner_tok, None).await;
+    let log = t.e.log.lock().unwrap().clone();
+    assert_eq!(
+        pinned_ids(&[log.last().unwrap().1.clone()]),
+        vec![1, 1],
+        "{log:?}"
+    );
 }

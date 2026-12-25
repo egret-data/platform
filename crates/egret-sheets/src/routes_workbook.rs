@@ -1953,7 +1953,7 @@ pub(crate) async fn read_window(
     // The workspace's `window_max_rows`, capped at the API maximum (plan B4).
     req.validate_with(limits.window_max_rows)?;
     let wb = readable_workbook(&st, &ctx, id).await?;
-    let (doc, pins, data_as_of) = match &req.session {
+    let (doc, mut pins, as_of) = match &req.session {
         Some(token) => {
             let claims = st
                 .signer
@@ -1987,7 +1987,23 @@ pub(crate) async fn read_window(
     let src = source::resolve(&st.db, &*st.pdp, &ctx, data_source(tab)?)
         .await
         .map_err(source_error)?;
-    let columns = describe(&st, &ctx, &src, &pins).await?;
+    // Without a session the read is what an open would show: the refresh point, when there is one.
+    let mut data_as_of = as_of;
+    let mut pinned = req.session.is_some();
+    let mut columns = None;
+    if !pinned {
+        let read = refresh::point::read_without_session(&st, &ctx, wb.id, &doc, tab, &src).await?;
+        if let Some((read, point_at)) = read {
+            data_as_of = point_at.unwrap_or(as_of);
+            pins = read.pins;
+            columns = Some(read.columns);
+            pinned = true;
+        }
+    }
+    let columns = match columns {
+        Some(c) => c,
+        None => describe(&st, &ctx, &src, &pins).await?,
+    };
     if req.offset >= FIRST_SCREEN_ROWS
         || !tab.sort.is_empty()
         || !tab.filters.is_empty()
@@ -1995,7 +2011,7 @@ pub(crate) async fn read_window(
     {
         // Past the first screen, sorted/filtered, or with calculated columns (their values
         // and bound formula parameters): bounded seek over the viewer's boundary index.
-        let lookup_pins = if req.session.is_some() {
+        let lookup_pins = if pinned {
             LookupPins::Session(&pins)
         } else {
             LookupPins::Current
@@ -2007,7 +2023,7 @@ pub(crate) async fn read_window(
             &pins,
             &columns,
             &lookups,
-            calc::now_for(req.session.as_ref().map(|_| data_as_of), data_as_of),
+            calc::now_for(req.session.as_ref().map(|_| as_of), as_of),
             limits.max_calc_columns,
         );
         return deep_window(
@@ -2441,7 +2457,7 @@ pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(
     serde_json::from_value(raw).map_err(|e| ValidationError::new("body", e.to_string()).into())
 }
 
-/// Resolve the session (or, without one, the live current version) into the
+/// Resolve the session (or, without one, the current version at its refresh point) into the
 /// tab's pinned source, column types, sort keys and bound filters.
 pub(crate) async fn tab_context(
     st: &SheetsApiState,
@@ -2453,7 +2469,7 @@ pub(crate) async fn tab_context(
 ) -> SheetsResult<TabContext> {
     let wb = readable_workbook(st, ctx, id).await?;
     let viewer = ctx.principal.user_id.0;
-    let (doc, pins, as_of) = match session {
+    let (doc, mut pins, as_of) = match session {
         Some(token) => {
             let claims = st
                 .signer
@@ -2481,16 +2497,19 @@ pub(crate) async fn tab_context(
     if src.engine != Engine::Trino {
         return Err(domain(SheetsHttpError::UnsupportedEngine));
     }
-    let columns = st
-        .exec
-        .describe_as(
-            ctx.workspace_id.0,
-            src.database_id,
-            ctx.principal.user_id,
-            &src.describe_sql(&pins),
-        )
-        .await
-        .map_err(|e| scrubbed_engine_error(e, &src))?;
+    // Without a session the read is what an open would show, as on `/window`.
+    let at_point = match session {
+        Some(_) => None,
+        None => refresh::point::read_without_session(st, ctx, wb.id, &doc, &tab, &src).await?,
+    };
+    let pinned = session.is_some() || at_point.is_some();
+    let columns = match at_point {
+        Some((read, _)) => {
+            pins = read.pins;
+            read.columns
+        }
+        None => describe(st, ctx, &src, &pins).await?,
+    };
     let source_sql = src.from_clause(&pins);
     // The same tie-breaker the window uses, so one index serves every route.
     let declared: Vec<String> = st
@@ -2506,7 +2525,7 @@ pub(crate) async fn tab_context(
         .await
         .into_iter()
         .collect();
-    let lookup_pins = if session.is_some() {
+    let lookup_pins = if pinned {
         LookupPins::Session(&pins)
     } else {
         LookupPins::Current
