@@ -1249,7 +1249,7 @@ function Workbench({
           {errorText(trash.error, "Failed to move the workbook to Trash.")}
         </p>
       )}
-      <EditControlBar lease={lease} />
+      <EditControlBar lease={lease} canWrite={canWrite} />
       <EditRequestBanner requests={lease.requests} answer={lease.answer} />
       <MergeNotice lines={editor.mergeNotice} dismiss={editor.dismissMergeNotice} />
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}

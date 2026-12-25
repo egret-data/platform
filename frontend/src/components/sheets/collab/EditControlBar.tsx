@@ -9,10 +9,13 @@ type BarLease = Pick<EditLease, "status" | "who" | "handingTo" | "syncing" | "as
  * The bar under the title (spec §10): who is editing and what this person can do about it. Free, and a server without
  * the lease routes, show nothing. A reader sees who is editing and no button.
  */
-export function EditControlBar({ lease }: { lease: BarLease }) {
+export function EditControlBar({ lease, canWrite }: { lease: BarLease; canWrite?: boolean }) {
   const [confirming, setConfirming] = useState(false);
   const { status, who, state } = lease;
   const can = state?.can;
+  // `can.edit` from the server means "may type right now" (false while someone else holds control), so it cannot say who may
+  // ask or move here. The workbook's own write permission does; without it (an old caller) fall back to the state.
+  const mayWrite = canWrite ?? can?.edit === true;
   const text =
     status === "holder"
       ? lease.syncing
@@ -35,7 +38,7 @@ export function EditControlBar({ lease }: { lease: BarLease }) {
           Done editing
         </Button>
       )}
-      {status === "other_tab" && can?.edit === true && (
+      {status === "other_tab" && mayWrite && (
         <Button type="button" size="sm" variant="outline" onClick={() => void lease.moveHere()}>
           Edit here
         </Button>
@@ -45,7 +48,7 @@ export function EditControlBar({ lease }: { lease: BarLease }) {
           Take over
         </Button>
       )}
-      {status === "other" && can?.take_over !== true && can?.edit === true && !lease.asked && (
+      {status === "other" && can?.take_over !== true && mayWrite && !lease.asked && (
         <Button type="button" size="sm" variant="outline" onClick={() => void lease.ask()}>
           Ask to edit
         </Button>

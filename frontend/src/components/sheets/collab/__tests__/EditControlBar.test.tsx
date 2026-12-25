@@ -62,6 +62,26 @@ describe("EditControlBar, one case per role", () => {
     expect(buttons()).toEqual([]);
   });
 
+  // The real server answers `can.edit` as "may type right now": false while someone else holds control. The bar asks the
+  // workbook's own write permission instead (`canWrite`), so an editor can still ask and a reader still cannot.
+  it("an editor is offered Ask to edit while the server says can.edit false (someone else holds control)", () => {
+    const state = editState({ status: "held", holder: { user: lan, you: false, this_client: false }, can: { edit: false, take_over: false, comment: false } });
+    render(<EditControlBar lease={lease({ status: "other", who: "Lan", state })} canWrite />);
+    expect(buttons()).toEqual(["Ask to edit"]);
+  });
+
+  it("a reader by permission gets no Ask to edit, whatever the state says", () => {
+    const state = editState({ status: "held", holder: { user: lan, you: false, this_client: false }, can: { edit: true, take_over: false, comment: false } });
+    render(<EditControlBar lease={lease({ status: "other", who: "Lan", state })} canWrite={false} />);
+    expect(buttons()).toEqual([]);
+  });
+
+  it("Edit here is offered in a second tab while the server says can.edit false", () => {
+    const state = editState({ status: "held", holder: { user: { id: "u1", name: "Me" }, you: true, this_client: false }, can: { edit: false, take_over: false, comment: false } });
+    render(<EditControlBar lease={lease({ status: "other_tab", state })} canWrite />);
+    expect(buttons()).toEqual(["Edit here"]);
+  });
+
   it("an editor who cannot take over can ask; asking turns into waiting with Cancel", async () => {
     const state = editState({ status: "held", holder: { user: lan, you: false, this_client: false } });
     const l = lease({ status: "other", who: "Lan", state });
