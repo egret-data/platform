@@ -79,6 +79,7 @@ import {
 } from "@/components/sheets/doc/docOps";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
+import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { EditControlBar } from "@/components/sheets/collab/EditControlBar";
@@ -173,12 +174,35 @@ function BackLink({ ws }: { ws: string }) {
   );
 }
 
-/** The workbook screen: loads the workbook, then hands it to the editor. */
+/** The workbook screen: loads the workbook, then hands it to the editor; the live view's "revoked" and "trashed" end it for good. */
 export default function SheetView() {
   const { workspace: ws = "", id = "" } = useParams();
+  const [closed, setClosed] = useState<{ ws: string; id: string; why: "revoked" | "trashed" } | null>(null);
+  const onClosed = useCallback((why: "revoked" | "trashed") => setClosed({ ws, id, why }), [ws, id]);
+  if (closed !== null && closed.ws === ws && closed.id === id) return <WorkbookClosed ws={ws} id={id} why={closed.why} />;
+  return <WorkbookLoader ws={ws} id={id} onClosed={onClosed} />;
+}
+
+/**
+ * Access taken away or the workbook trashed (the live view heard it): a full message. The loader and the workbook are gone
+ * from the tree first (nothing watches their queries any more), and then everything of the workbook is dropped from the cache.
+ */
+function WorkbookClosed({ ws, id, why }: { ws: string; id: string; why: "revoked" | "trashed" }) {
+  const queryClient = useQueryClient();
+  useEffect(() => forgetWorkbook(queryClient, ws, id), [queryClient, ws, id]);
+  return (
+    <PageContainer>
+      <BackLink ws={ws} />
+      <p role="alert" className="rounded-md border px-3 py-2 text-sm text-muted-foreground" data-name="workbook-closed">
+        {why === "revoked" ? "You no longer have access to this workbook." : "This workbook was moved to Trash."}
+      </p>
+    </PageContainer>
+  );
+}
+
+function WorkbookLoader({ ws, id, onClosed }: { ws: string; id: string; onClosed: (why: "revoked" | "trashed") => void }) {
   const query = useSheetsGetWorkbook(ws, id, { query: { retry: false, refetchOnWindowFocus: false } });
   const workbook = query.data && "name" in (query.data.data as object) ? (query.data.data as Workbook) : null;
-  const [closed, setClosed] = useState<"revoked" | "trashed" | null>(null);
 
   if (query.isError) {
     return (
@@ -205,18 +229,7 @@ export default function SheetView() {
       </PageContainer>
     );
   }
-  // Access taken away or the workbook trashed (the live view heard it): a full message, and the cells are dropped with the screen.
-  if (closed !== null) {
-    return (
-      <PageContainer>
-        <BackLink ws={ws} />
-        <p role="alert" className="rounded-md border px-3 py-2 text-sm text-muted-foreground" data-name="workbook-closed">
-          {closed === "revoked" ? "You no longer have access to this workbook." : "This workbook was moved to Trash."}
-        </p>
-      </PageContainer>
-    );
-  }
-  return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} onClosed={setClosed} />;
+  return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} onClosed={onClosed} />;
 }
 
 interface OpenNoticesState {
@@ -292,6 +305,10 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
   const onSource = useCallback((source: SheetCellSource | null) => {
     sheetSource.current = source;
   }, []);
+  const cellDraft = useRef(false);
+  const onEditing = useCallback((editing: boolean) => {
+    cellDraft.current = editing;
+  }, []);
   const reloadAllRef = useRef(() => {});
   const editorStatusRef = useRef<SaveStatus>("saved");
   const liveShown = useRef({ rev: 0, tabKind: "data" as "sheet" | "data" | "other" });
@@ -302,12 +319,18 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
     if (ops !== null && (ops.pending > 0 || ops.problem !== null)) return "busy";
     const newStyle = await source.refreshVisible();
     // A look the open session has not got can only come with a re-open.
-    if (newStyle) reloadAllRef.current();
+    if (newStyle) {
+      // The re-open would drop a cell the reader is typing in: wait for the commit, then it opens.
+      if (cellDraft.current) return "busy";
+      reloadAllRef.current();
+    }
     return "done";
   }, []);
   const onReopenLive = useCallback(async (): Promise<"done" | "busy"> => {
     const ops = sheetOps.current;
     const own = editorStatusRef.current;
+    // A cell the reader is typing in lives only in the grid: a re-open would drop it, so wait until it is committed or cancelled.
+    if (cellDraft.current) return "busy";
     if ((ops !== null && (ops.pending > 0 || ops.problem !== null)) || own === "dirty" || own === "saving" || own === "offline" || own === "conflict" || own === "too_large") return "busy";
     reloadAllRef.current();
     return "done";
@@ -422,7 +445,9 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
     liveShown.current = { rev: editor.currentRev() ?? 0, tabKind: sheetTab ? "sheet" : vizTab ? "other" : "data" };
   });
   const getShown = useCallback(() => liveShown.current, []);
-  const live = useWorkbookLive(ws, id, clientId, { getShown, onCells: onCellsLive, onReopen: onReopenLive });
+  // A 401 on the stream or a poll: the same path a 401 anywhere takes; `me` answers null and the route guard goes to the sign-in page.
+  const onUnauthorized = useCallback(() => void queryClient.invalidateQueries({ queryKey: ["me"] }), [queryClient]);
+  const live = useWorkbookLive(ws, id, clientId, { getShown, onCells: onCellsLive, onReopen: onReopenLive, onUnauthorized });
   // This tab's side of the edit lease. `flushAll` is what a hand-over runs first: commit the open cell editor, send the queued
   // ops, save the document (spec §4.4). `syncTo` brings a new holder up to the revision its grant carries before it types.
   const sheetGridRef = useRef<SheetGridApi | null>(null);
@@ -1204,6 +1229,7 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
               onOps={onOps}
               onRange={onSheetRange}
               onSource={onSource}
+              onEditing={onEditing}
               initialCell={placeByTab[activeKey]}
               onStats={onSheetStats}
               onApi={setSheetGrid}

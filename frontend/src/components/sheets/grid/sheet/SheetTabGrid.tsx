@@ -52,6 +52,8 @@ export interface SheetTabGridProps {
   onApi?: (api: SheetGridApi | null) => void;
   /** The edit lease (spec §4): the first edit asks it for control; while someone else has it a commit keeps the text in the editor. */
   gate?: LeaseGate;
+  /** True while a cell editor is open (a draft that is not committed yet); false when it closes or the grid unmounts. */
+  onEditing?: (editing: boolean) => void;
   /** False hides the grid lines (View > Gridlines). */
   gridlines?: boolean;
   /** Every tab's name, for the name box's list and `Sheet2!C3`. */
@@ -105,7 +107,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1 }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1 }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -121,6 +123,11 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const setSel = useCallback((next: GridSelection) => setSelRaw(normaliseSelection(source.mergeLookup(), next)), [source]);
   const [editing, setEditing] = useState<Editing | null>(initialEdit ?? null);
   const [refs, setRefs] = useState<EditorRef[]>([]);
+  const editingNow = editing !== null;
+  useEffect(() => {
+    onEditing?.(editingNow);
+    return () => onEditing?.(false);
+  }, [editingNow, onEditing]);
   const [menu, setMenu] = useState<MenuState>(null);
   const [anchorBounds, setAnchorBounds] = useState<Rectangle | null>(null);
   const edit = useRef<EditState>(createEditState({ rows: source.rowCount(), cols: source.colCount() }));

@@ -48,6 +48,8 @@ export interface SheetTabPaneProps {
   gate?: LeaseGate;
   /** The open tab's cell source, so the live view can re-read the rows on screen; null when the tab closes. */
   onSource?: (source: SheetCellSource | null) => void;
+  /** True while a cell draft is open in the grid: a re-open would drop it, so the live view waits. */
+  onEditing?: (editing: boolean) => void;
   /** The cell to select when the tab opens: a re-open after another editor's layout change keeps the reader's place. */
   initialCell?: { row: number; col: number };
   gridlines?: boolean;
@@ -107,7 +109,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, gate, initialCell, gridlines, zoom, tabNames, onJumpTab, jumpRequest, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, initialCell, gridlines, zoom, tabNames, onJumpTab, jumpRequest, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
@@ -137,5 +139,5 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     onSource?.(source);
     return () => onSource?.(null);
   }, [source, onSource]);
-  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} />;
+  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} />;
 }

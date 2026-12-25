@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,11 +20,11 @@ let server: FakeSheetsServer;
 let liveInstalled: Live | null = null;
 
 /** The signed-in user the screen sees; the fake workbook is created by "u1". */
-function renderScreen(userId = "u1") {
+function renderScreen(userId = "u1", client: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   if (liveInstalled === null) server.installFetch(vi.stubGlobal);
   return render(
     <AuthContext.Provider value={{ me: { user_id: userId, email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <ThemeProvider defaultTheme="light">
         <TooltipProvider>
           <MemoryRouter initialEntries={[`/explore/${WS}/sheets/${WORKBOOK}`]}>
@@ -194,5 +194,66 @@ describe("workbook screen: live view (S5 F1)", () => {
     await wait(10 * 60 * 1000);
     expect(live.streams).toBe(streams);
     expect(live.edits).toBe(0);
+  });
+});
+
+describe("workbook screen: live view fixes (S5 F1 review)", () => {
+  it("a re-open caused by another editor's layout change keeps a cell draft the reader is typing", async () => {
+    withPlanTab();
+    const live = install("open");
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(live.streams).toBe(1));
+    const canvas = await waitFor(() => {
+      const el = grid();
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    live.push("hello", editState({ rev: server.rev }));
+    await wait(100);
+    // The reader starts typing in a cell: the editor holds "draft" and nothing is committed.
+    fireEvent.keyDown(canvas, { key: "d", keyCode: 68 });
+    const box = (await screen.findByRole("textbox", { name: "Formula" })) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "draft" } });
+    expect(box.value).toBe("draft");
+    // Another editor changed the layout: this asks for a re-open of the workbook.
+    server.rev += 1;
+    live.push("rev", { rev: server.rev, version: 3, layout_rev: 9, doc_rev: 9, refresh_min_ms: 1000 });
+    await wait(5000);
+    const after = screen.queryByRole("textbox", { name: "Formula" }) as HTMLTextAreaElement | null;
+    expect(after).not.toBeNull();
+    expect(after!.value).toBe("draft");
+  });
+
+  it("revoked removes every cached query of that workbook, and the screen does not read it again", async () => {
+    withPlanTab();
+    const live = install("open");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen("u1", client);
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(live.streams).toBe(1));
+    // Something else of this workbook in the cache (the dashboards list, a viz session, the workspace settings).
+    client.setQueryData([`/api/v1/ws/${WS}/sheets/${WORKBOOK}/dashboards`], { items: [] });
+    client.setQueryData(["sheetsVizSource", WS, WORKBOOK, "p1"], { session: "s" });
+    client.setQueryData(["sheetsRunViz", WS, WORKBOOK, "p1", "s", null], { rows: [] });
+    client.setQueryData(["sheetsWorkbookDashboards", WS, WORKBOOK], { items: [] });
+    client.setQueryData(["sheetsVizSource", WS, "other-wb", "p1"], { session: "keep" });
+    expect(client.getQueryCache().findAll().length).toBeGreaterThan(4);
+    const fetched: string[] = [];
+    const reads = () => fetched.filter(u => u === WB_URL).length;
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+      fetched.push(String(input).split("?")[0]!);
+      return (inner as unknown as (i: string, n?: RequestInit) => Promise<Response>)(input, init);
+    });
+    live.push("revoked", {});
+    expect(await screen.findByText("You no longer have access to this workbook.")).toBeInTheDocument();
+    const keys = client.getQueryCache().findAll().map(q => JSON.stringify(q.queryKey));
+    expect(keys.filter(k => k.includes(WORKBOOK))).toEqual([]);
+    expect(keys.some(k => k.includes("other-wb"))).toBe(true);
+    await wait(60_000);
+    expect(reads()).toBe(0);
+    expect(screen.getByText("You no longer have access to this workbook.")).toBeInTheDocument();
+    expect(screen.queryByText("Revenue 2026")).toBeNull();
   });
 });
