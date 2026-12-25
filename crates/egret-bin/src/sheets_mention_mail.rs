@@ -71,7 +71,11 @@ fn clean(name: &str, fallback: &str) -> String {
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .filter(|c| !c.is_control() && !is_invisible(*c))
         .collect();
-    let folded = kept.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let folded = kept
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     let cut: String = folded.chars().take(NAME_CHARS).collect();
     if cut.is_empty() {
         fallback.to_string()
@@ -143,7 +147,8 @@ impl MentionMailer {
                     // Dropping the transaction rolls it back and frees the lock.
                 }
                 Verdict::Settle(state, tries) => {
-                    let marked = mark_mail(&mut tx, mail.comment_id, mail.user_id, state, tries).await;
+                    let marked =
+                        mark_mail(&mut tx, mail.comment_id, mail.user_id, state, tries).await;
                     if marked.is_err() || tx.commit().await.is_err() {
                         tracing::warn!(kind = "mark_failed", "sheets mention mail");
                         break;
@@ -200,7 +205,10 @@ impl MentionMailer {
         };
         let Some(to) = to else { return skip };
         // The other senders of this person and thread wait here, then see this one's `sent`.
-        if lock_person_thread(tx, mail.thread_id, mail.user_id).await.is_err() {
+        if lock_person_thread(tx, mail.thread_id, mail.user_id)
+            .await
+            .is_err()
+        {
             return Defer;
         }
         match mailed_lately(tx, mail).await {

@@ -669,10 +669,7 @@ pub async fn lock_person_thread(
 
 /// Whether another mention of `user` in `thread` was mailed within [`MAIL_THREAD_WINDOW_SECS`] of
 /// this one (measured between the mentions' own times, which the sending delay keeps equal).
-pub async fn mailed_lately(
-    conn: &mut PgConnection,
-    mail: &DueMail,
-) -> Result<bool, sqlx::Error> {
+pub async fn mailed_lately(conn: &mut PgConnection, mail: &DueMail) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM sheets.comment_mentions o \
                           JOIN sheets.comments oc ON oc.id = o.comment_id \

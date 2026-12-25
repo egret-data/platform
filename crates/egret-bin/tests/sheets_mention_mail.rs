@@ -12,7 +12,7 @@ use egret_bin::sheets_mention_mail::{message, MentionMailer};
 use egret_core::authz::{Decision, Pdp, Resource, Subject};
 use egret_core::ids::{UserId, WorkspaceId};
 use egret_metastore::Db;
-use egret_sheets::dto::{SheetTab, TabKind, WorkbookDoc};
+use egret_sheets::dto::{SheetTab, WorkbookDoc};
 use egret_sheets::SheetsApiState;
 use uuid::Uuid;
 
@@ -22,7 +22,11 @@ const CANARY: &str = "CANARY_7f3a";
 
 #[test]
 fn the_message_names_the_author_and_the_workbook_and_links_it() {
-    let (subject, body) = message("Linh", "Q4 plan", "https://egret.example/explore/acme/sheets/1");
+    let (subject, body) = message(
+        "Linh",
+        "Q4 plan",
+        "https://egret.example/explore/acme/sheets/1",
+    );
     assert_eq!(subject, "Linh mentioned you in \"Q4 plan\"");
     assert_eq!(
         body,
@@ -335,7 +339,11 @@ impl World {
     }
 
     async fn exec(&self, sql: &'static str) {
-        sqlx::query(sql).bind(self.wb).execute(&self.db.pool).await.unwrap();
+        sqlx::query(sql)
+            .bind(self.wb)
+            .execute(&self.db.pool)
+            .await
+            .unwrap();
     }
 }
 
@@ -380,7 +388,10 @@ async fn the_mail_goes_to_the_mentioned_person_and_holds_no_comment_text() {
         w.slug, w.wb
     )));
     assert!(!subject.contains(CANARY) && !body.contains(CANARY));
-    assert!(!body.contains(&w.reader.to_string()), "no @[id] mark in the mail");
+    assert!(
+        !body.contains(&w.reader.to_string()),
+        "no @[id] mark in the mail"
+    );
     assert_eq!(w.state(c).await, ("sent".into(), 1));
 }
 
@@ -420,7 +431,8 @@ async fn deleted_comments_are_skipped() {
 async fn trashed_workbooks_are_skipped() {
     let w = world().await;
     let c = w.mention(120).await;
-    w.exec("UPDATE sheets.workbooks SET deleted_at = now() WHERE id = $1").await;
+    w.exec("UPDATE sheets.workbooks SET deleted_at = now() WHERE id = $1")
+        .await;
     skipped_after(&w, c).await;
 }
 
@@ -506,7 +518,11 @@ async fn a_database_error_in_the_access_lookup_is_deferred_too() {
     w.policy.broken.lock().unwrap().insert(w.reader);
     w.mailer.run_once().await;
     w.mailer.run_once().await;
-    assert_eq!(w.state(c).await, ("due".into(), 0), "still due after two rounds");
+    assert_eq!(
+        w.state(c).await,
+        ("due".into(), 0),
+        "still due after two rounds"
+    );
 }
 
 // ── the access is the sending-time one ───────────────────────────────────────────────────────
@@ -522,11 +538,12 @@ async fn access_regained_after_the_skip_does_not_mail_the_old_mention_but_the_ne
     w.mailer.run_once().await;
     assert!(w.fake.sent().is_empty(), "the old mention stays skipped");
     // It is still in the person's list (the row is there), and a new mention is mailed.
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sheets.comment_mentions WHERE comment_id = $1")
-        .bind(old)
-        .fetch_one(&w.db.pool)
-        .await
-        .unwrap();
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sheets.comment_mentions WHERE comment_id = $1")
+            .bind(old)
+            .fetch_one(&w.db.pool)
+            .await
+            .unwrap();
     assert_eq!(n, 1);
     let other = thread(&w.db, w.wb, w.author).await;
     let fresh = w.mention_in(other, w.reader, 120).await;
@@ -573,8 +590,14 @@ async fn one_mail_per_person_and_thread_in_ten_minutes() {
     let theirs = w.mention_in(w.thread, third_person, 120).await;
     w.mailer.run_once().await;
     assert_eq!(w.state(elsewhere).await.0, "sent");
-    let t: String = sqlx::query_scalar("SELECT mail_state FROM sheets.comment_mentions WHERE comment_id = $1 AND user_id = $2")
-        .bind(theirs).bind(third_person).fetch_one(&w.db.pool).await.unwrap();
+    let t: String = sqlx::query_scalar(
+        "SELECT mail_state FROM sheets.comment_mentions WHERE comment_id = $1 AND user_id = $2",
+    )
+    .bind(theirs)
+    .bind(third_person)
+    .fetch_one(&w.db.pool)
+    .await
+    .unwrap();
     assert_eq!(t, "sent");
 }
 
@@ -619,7 +642,11 @@ async fn a_failed_try_waits_before_the_next() {
     *w.fake.fail.lock().unwrap() = true;
     w.mailer.run_once().await;
     w.mailer.run_once().await;
-    assert_eq!(w.fake.attempts(), 1, "the second round is inside the back-off");
+    assert_eq!(
+        w.fake.attempts(),
+        1,
+        "the second round is inside the back-off"
+    );
     assert_eq!(w.state(c).await, ("due".into(), 1));
 }
 
@@ -633,7 +660,10 @@ async fn two_senders_send_each_mail_once() {
     let make = |w: &World| {
         Arc::new(MentionMailer {
             st: w.mailer.st.clone(),
-            smtp: SmtpConfigRepo::new(w.db.clone(), egret_secrets::SecretStore::new(w.db.clone(), None)),
+            smtp: SmtpConfigRepo::new(
+                w.db.clone(),
+                egret_secrets::SecretStore::new(w.db.clone(), None),
+            ),
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
         })
@@ -648,7 +678,10 @@ async fn two_senders_send_each_mail_once() {
     let (ra, rb) = tokio::join!(a.run_once(), b.run_once());
     assert_eq!(ra.sent + rb.sent, 10, "{ra:?} {rb:?}");
     assert_eq!(w.fake.sent().len(), 10);
-    assert!(ra.sent > 0 && rb.sent > 0, "both senders worked: {ra:?} {rb:?}");
+    assert!(
+        ra.sent > 0 && rb.sent > 0,
+        "both senders worked: {ra:?} {rb:?}"
+    );
     for id in ids {
         assert_eq!(w.state(id).await, ("sent".into(), 1));
     }
@@ -664,7 +697,10 @@ async fn a_sender_does_not_wait_for_a_row_another_sender_is_sending() {
     let make = |w: &World| {
         Arc::new(MentionMailer {
             st: w.mailer.st.clone(),
-            smtp: SmtpConfigRepo::new(w.db.clone(), egret_secrets::SecretStore::new(w.db.clone(), None)),
+            smtp: SmtpConfigRepo::new(
+                w.db.clone(),
+                egret_secrets::SecretStore::new(w.db.clone(), None),
+            ),
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
         })
@@ -675,7 +711,10 @@ async fn a_sender_does_not_wait_for_a_row_another_sender_is_sending() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let started = std::time::Instant::now();
     let rb = b.run_once().await;
-    assert!(started.elapsed() < Duration::from_millis(700), "queued behind the other sender");
+    assert!(
+        started.elapsed() < Duration::from_millis(700),
+        "queued behind the other sender"
+    );
     assert_eq!(rb.sent, 0);
     let ra = first.await.unwrap();
     assert_eq!(ra.sent, 1);
@@ -693,7 +732,10 @@ async fn two_senders_on_one_person_and_thread_send_one_mail() {
     let make = |w: &World| {
         Arc::new(MentionMailer {
             st: w.mailer.st.clone(),
-            smtp: SmtpConfigRepo::new(w.db.clone(), egret_secrets::SecretStore::new(w.db.clone(), None)),
+            smtp: SmtpConfigRepo::new(
+                w.db.clone(),
+                egret_secrets::SecretStore::new(w.db.clone(), None),
+            ),
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
         })
@@ -720,7 +762,11 @@ async fn a_crash_between_the_send_and_the_mark_sends_twice_never_zero_times() {
     let crashed = tokio::spawn(async move { m.run_once().await }).await;
     assert!(crashed.is_err(), "the sender died after the mail left");
     assert_eq!(w.fake.sent().len(), 1);
-    assert_eq!(w.state(c).await, ("due".into(), 0), "the mark never committed");
+    assert_eq!(
+        w.state(c).await,
+        ("due".into(), 0),
+        "the mark never committed"
+    );
     // The next sender mails it again: at least once, so twice here.
     *w.fake.panic_after_send.lock().unwrap() = false;
     w.mailer.run_once().await;
@@ -743,11 +789,12 @@ async fn every_round_prunes_old_mentions() {
         .unwrap();
     let round = w.mailer.run_once().await;
     assert!(round.pruned >= 1);
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sheets.comment_mentions WHERE comment_id = $1")
-        .bind(old)
-        .fetch_one(&w.db.pool)
-        .await
-        .unwrap();
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sheets.comment_mentions WHERE comment_id = $1")
+            .bind(old)
+            .fetch_one(&w.db.pool)
+            .await
+            .unwrap();
     assert_eq!(n, 0);
     assert!(w.fake.sent().is_empty());
 }
@@ -756,7 +803,11 @@ async fn every_round_prunes_old_mentions() {
 
 #[tokio::test]
 async fn a_workbook_named_with_line_breaks_html_and_bidi_is_mailed_as_one_line() {
-    let w = world_named("Plan\r\nBcc: evil@example.com\u{202E}<script>x</script>", true).await;
+    let w = world_named(
+        "Plan\r\nBcc: evil@example.com\u{202E}<script>x</script>",
+        true,
+    )
+    .await;
     w.mention(120).await;
     w.mailer.run_once().await;
     let sent = w.fake.sent();
@@ -776,5 +827,8 @@ async fn the_logs_of_a_round_hold_no_text() {
     *w.fake.fail.lock().unwrap() = true;
     let round = w.mailer.run_once().await;
     let shown = format!("{round:?}");
-    assert!(!shown.contains(CANARY) && !shown.contains("egret.local"), "{shown}");
+    assert!(
+        !shown.contains(CANARY) && !shown.contains("egret.local"),
+        "{shown}"
+    );
 }
