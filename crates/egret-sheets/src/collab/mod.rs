@@ -5,6 +5,7 @@
 //! answers `501 not_implemented`. Lease logic stays in `lease.rs` and `routes_edit.rs` (§12).
 
 pub mod dto;
+pub mod hub;
 pub mod lease;
 pub mod routes_comments;
 pub mod routes_edit;

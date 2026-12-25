@@ -7,6 +7,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
+use chrono::{DateTime, Utc};
 use egret_core::http::{ApiError, ErrorBody};
 use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::WsContext;
@@ -17,6 +18,7 @@ use crate::collab::dto::{
     EditAnswer, EditCan, EditClient, EditGrant, EditHandover, EditHold, EditHolder, EditQuery,
     EditRequest, EditState, EditStatus, Person,
 };
+use crate::collab::hub::DocCounters;
 use crate::collab::lease::{
     self, AnswerOutcome, AskOutcome, HandoverOutcome, LeaseRequest, LeaseRow, LeaseUser,
     StartOutcome, WriteGuard,
@@ -76,16 +78,37 @@ fn person(u: &LeaseUser) -> Person {
     }
 }
 
-/// The lease as `ctx` sees it from `client` (§9.2). `write`: the caller has `sheet:write`.
-pub(crate) async fn edit_state(
-    st: &SheetsApiState,
-    ctx: &WorkspaceContext,
-    wb: &Workbook,
-    row: &LeaseRow,
+/// What one receiver may do, as far as the `EditState` shows it. Asked once per request, or
+/// once per stream check (§6.3); never shared between receivers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EditRights {
+    /// `sheet:write` on the workbook.
+    pub write: bool,
+    /// Owner of the workbook or `sheet:manage` on it.
+    pub owner_or_manage: bool,
+}
+
+/// The parts of an `EditState` that do not depend on the receiver.
+pub(crate) struct EditFacts<'a> {
+    pub row: &'a LeaseRow,
+    pub counters: DocCounters,
+    pub refresh_point_at: Option<DateTime<Utc>>,
+    pub refresh_min_ms: u64,
+}
+
+fn holder_is_other(row: &LeaseRow, me: Uuid) -> bool {
+    row.live && row.holder.as_ref().is_some_and(|h| h.user != me)
+}
+
+/// The lease as user `me` sees it from `client` (§9.2). Pure: no database, no permission call.
+pub(crate) fn build_state(
+    me: Uuid,
     client: Option<Uuid>,
-    write: bool,
-) -> SheetsResult<EditState> {
-    let me = ctx.principal.user_id.0;
+    rights: EditRights,
+    facts: &EditFacts<'_>,
+) -> EditState {
+    let row = facts.row;
+    let write = rights.write;
     let holder = row
         .holder
         .as_ref()
@@ -112,8 +135,7 @@ pub(crate) async fn edit_state(
     let mine = holder.as_ref().is_some_and(|h| h.this_client);
     let receiver = handover.as_ref().is_some_and(|h| h.this_client && h.ready);
     let can_edit = write && (status == EditStatus::Free || mine || receiver);
-    let held_by_other = holder.as_ref().is_some_and(|h| !h.you);
-    let take_over = write && held_by_other && owner_or_manage(st, ctx, wb).await?;
+    let take_over = write && holder_is_other(row, me) && rights.owner_or_manage;
     // §4.4: the holder sees every ask, an asker only their own; nobody else sees any.
     let you_hold = holder.as_ref().is_some_and(|h| h.you);
     let requests: Vec<EditRequest> = row
@@ -127,10 +149,7 @@ pub(crate) async fn edit_state(
     } else {
         None
     };
-    let refresh_point_at = store::policy_get(&st.db.pool, wb.id)
-        .await?
-        .and_then(|p| p.point_at);
-    Ok(EditState {
+    EditState {
         status,
         holder,
         remaining_ms,
@@ -142,13 +161,56 @@ pub(crate) async fn edit_state(
             take_over,
             comment: false,
         },
+        rev: facts.counters.rev,
+        version: facts.counters.version,
+        layout_rev: facts.counters.layout_rev,
+        doc_rev: facts.counters.doc_rev,
+        refresh_point_at: facts.refresh_point_at,
+        refresh_min_ms: facts.refresh_min_ms,
+    }
+}
+
+/// The document counters of `wb`.
+pub(crate) fn counters_of(wb: &Workbook) -> DocCounters {
+    DocCounters {
         rev: wb.rev,
         version: wb.version,
         layout_rev: wb.layout_rev,
         doc_rev: wb.doc_rev,
+    }
+}
+
+/// The lease as `ctx` sees it from `client` (§9.2). `write`: the caller has `sheet:write`.
+/// Asks owner/manage only when it matters (someone else holds the lease).
+pub(crate) async fn edit_state(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    row: &LeaseRow,
+    client: Option<Uuid>,
+    write: bool,
+) -> SheetsResult<EditState> {
+    let me = ctx.principal.user_id.0;
+    let owner_or_manage =
+        write && holder_is_other(row, me) && owner_or_manage(st, ctx, wb).await?;
+    let refresh_point_at = store::policy_get(&st.db.pool, wb.id)
+        .await?
+        .and_then(|p| p.point_at);
+    let facts = EditFacts {
+        row,
+        counters: counters_of(wb),
         refresh_point_at,
-        refresh_min_ms: lease::REFRESH_MIN_MS,
-    })
+        refresh_min_ms: st.hub.refresh_min_ms(wb.id),
+    };
+    Ok(build_state(
+        me,
+        client,
+        EditRights {
+            write,
+            owner_or_manage,
+        },
+        &facts,
+    ))
 }
 
 /// `409 edit_locked` for a refused start or write.
@@ -191,7 +253,7 @@ pub(crate) async fn lease_refused(
 
 /// The workbook of an edit route and whether the caller may write it: `404` for another
 /// workspace, a trashed workbook, or one the caller cannot read (§9, §11.2).
-async fn edit_target(
+pub(crate) async fn edit_target(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     id: Uuid,

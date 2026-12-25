@@ -270,6 +270,7 @@ async fn fixture() -> Fixture {
         signer: egret_sheets::session::SessionSigner::new(SECRET),
         windows: egret_sheets::deep::WindowService::default(),
         sheets: Default::default(),
+        hub: Default::default(),
     };
     Fixture {
         db: db.clone(),

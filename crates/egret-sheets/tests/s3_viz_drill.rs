@@ -977,6 +977,7 @@ mod route {
             exec: engine.clone(),
             signer: signer.clone(),
             windows: Default::default(),
+            hub: Default::default(),
             sheets: Default::default(),
         };
         Fixture {

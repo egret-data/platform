@@ -611,6 +611,11 @@ pub async fn run_point(
         &status_json,
     )
     .await?;
+    if stored && point.is_some() {
+        // Data tabs that follow the point re-open (S5 §6.2).
+        crate::collab::hub::notify(&mut tx, workbook, crate::collab::hub::LiveKind::Refresh)
+            .await?;
+    }
     tx.commit().await.map_err(internal)?;
     if !stored {
         // The workbook went back to `on_open` while this ran: nothing was stored, so nothing

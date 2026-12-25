@@ -1305,6 +1305,8 @@ pub async fn set_trashed(db: &Db, ws: WorkspaceId, id: Uuid, trashed: bool) -> R
     .map_err(row_err)?;
     if trashed && res.rows_affected() > 0 {
         lease::end(&mut tx, id).await?;
+        // Streams of this workbook say `trashed` and end (S5 §9.3).
+        crate::collab::hub::notify(&mut tx, id, crate::collab::hub::LiveKind::Trashed).await?;
     }
     tx.commit().await.map_err(row_err)?;
     Ok(res.rows_affected() > 0)

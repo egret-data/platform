@@ -285,6 +285,11 @@ pub async fn fixture_with(configure: impl FnOnce(&mut SheetsApiState)) -> Fixtur
         signer: SessionSigner::new(b"s4-refresh-test-secret"),
         windows: Default::default(),
         sheets: Default::default(),
+        hub: egret_sheets::collab::hub::LiveHub::new(
+            db.clone(),
+            1000,
+            tokio_util::sync::CancellationToken::new(),
+        ),
     };
     configure(&mut st);
     Fixture {

@@ -17,6 +17,7 @@ use egret_metastore::Db;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::collab::hub::{notify, LiveKind};
 use crate::collab::dto::HandoverReason;
 
 /// The tab renews this often.
@@ -34,8 +35,6 @@ pub const ASK_SECS: f64 = 60.0;
 pub const IDLE_ASK_SECS: f64 = 300.0;
 /// At most this many open asks per workbook (§4.4), one per person.
 pub const MAX_ASKS: i64 = 10;
-/// The shortest time between two refresh points a reader is told about (`refresh_min_ms`).
-pub const REFRESH_MIN_MS: u64 = 1_000;
 
 /// Shown for a holder whose account is gone (§9.2 `Person`).
 pub const FORMER_USER: &str = "Former user";
@@ -312,6 +311,8 @@ pub async fn accept(
     .execute(&mut *tx)
     .await
     .map_err(row_err)?;
+    // Readers hear of the write when this transaction commits (§6.3).
+    notify(tx, wb, LiveKind::Rev).await?;
     renew_held(tx, wb, g, check).await
 }
 
@@ -427,6 +428,7 @@ pub async fn start(
                 // already in progress (a take over, say) is left alone.
                 if !own_tab && !reserved && idle_ask(&mut tx, wb, user).await? {
                     begin_handover(&mut tx, wb, (user, client), HandoverReason::Request).await?;
+                    notify(&mut tx, wb, LiveKind::Lease).await?;
                     tx.commit().await.map_err(row_err)?;
                 }
                 return Ok(StartOutcome::Locked { own_tab });
@@ -458,6 +460,7 @@ pub async fn start(
         .execute(&mut *tx)
         .await
         .map_err(row_err)?;
+        notify(&mut tx, wb, LiveKind::Lease).await?;
         tx.commit().await.map_err(row_err)?;
         return Ok(StartOutcome::Granted {
             lease_id,
@@ -492,6 +495,7 @@ pub async fn start(
         .execute(&mut *tx)
         .await
         .map_err(row_err)?;
+    notify(&mut tx, wb, LiveKind::Lease).await?;
     tx.commit().await.map_err(row_err)?;
     Ok(StartOutcome::Granted {
         lease_id,
@@ -668,6 +672,7 @@ pub async fn take_over(
     }
     let from_user = row.holder_user.filter(|_| row.live);
     begin_handover(&mut tx, wb, (user, client), HandoverReason::TakeOver).await?;
+    notify(&mut tx, wb, LiveKind::Lease).await?;
     tx.commit().await.map_err(row_err)?;
     Ok(HandoverOutcome::Begun { from_user, version })
 }
@@ -705,6 +710,7 @@ pub async fn move_here(
         return Ok(HandoverOutcome::Free);
     }
     begin_handover(&mut tx, wb, (user, client), HandoverReason::OwnTab).await?;
+    notify(&mut tx, wb, LiveKind::Lease).await?;
     tx.commit().await.map_err(row_err)?;
     Ok(HandoverOutcome::Begun {
         from_user: None,
@@ -779,22 +785,29 @@ pub async fn ask(
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| Error::Internal(anyhow::anyhow!("the new ask is not open")))?;
+    notify(&mut tx, wb, LiveKind::Lease).await?;
     tx.commit().await.map_err(row_err)?;
     Ok(AskOutcome::Open(req))
 }
 
 /// Withdraw the caller's own ask. `false`: no such ask of theirs.
 pub async fn withdraw(db: &Db, wb: Uuid, user: UserId, request: Uuid) -> Result<bool> {
+    let mut tx = db.pool.begin().await.map_err(row_err)?;
     let res = sqlx::query(
         "DELETE FROM sheets.edit_requests WHERE id = $1 AND workbook_id = $2 AND user_id = $3",
     )
     .bind(request)
     .bind(wb)
     .bind(user.0)
-    .execute(&db.pool)
+    .execute(&mut *tx)
     .await
     .map_err(row_err)?;
-    Ok(res.rows_affected() > 0)
+    let gone = res.rows_affected() > 0;
+    if gone {
+        notify(&mut tx, wb, LiveKind::Lease).await?;
+    }
+    tx.commit().await.map_err(row_err)?;
+    Ok(gone)
 }
 
 /// The answer of [`answer`].
@@ -855,6 +868,7 @@ pub async fn answer(
         let to = (UserId(req.user.user), req.user.client);
         begin_handover(&mut tx, wb, to, HandoverReason::Request).await?;
     }
+    notify(&mut tx, wb, LiveKind::Lease).await?;
     tx.commit().await.map_err(row_err)?;
     Ok(AnswerOutcome::Done)
 }
@@ -949,14 +963,18 @@ pub async fn release(db: &Db, wb: Uuid, user: UserId, client: Uuid, lease: Uuid)
     .await
     .map_err(row_err)?;
     revoke_in(&mut tx, wb, user, client, lease).await?;
+    notify(&mut tx, wb, LiveKind::Lease).await?;
     tx.commit().await.map_err(row_err)?;
     Ok(())
 }
 
 /// End this tab's lease, hand-over or not (its holder lost `sheet:write`).
 pub async fn revoke(db: &Db, wb: Uuid, user: UserId, client: Uuid, lease: Uuid) -> Result<()> {
-    let mut conn = db.pool.acquire().await.map_err(row_err)?;
-    revoke_in(&mut conn, wb, user, client, lease).await
+    let mut tx = db.pool.begin().await.map_err(row_err)?;
+    revoke_in(&mut tx, wb, user, client, lease).await?;
+    notify(&mut tx, wb, LiveKind::Lease).await?;
+    tx.commit().await.map_err(row_err)?;
+    Ok(())
 }
 
 async fn revoke_in(

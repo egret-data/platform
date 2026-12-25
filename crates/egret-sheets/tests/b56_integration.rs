@@ -582,6 +582,7 @@ async fn fixture_full(builds: Builds, key_ttl: Option<Duration>) -> Fixture {
         signer: SessionSigner::new(b"b56-int-secret"),
         windows,
         sheets: Default::default(),
+        hub: Default::default(),
     };
     Fixture {
         owner_tok: token_for(&sessions, owner).await,

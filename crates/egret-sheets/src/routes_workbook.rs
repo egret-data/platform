@@ -57,6 +57,8 @@ pub struct SheetsApiState {
     pub windows: crate::deep::WindowService,
     /// Sheet-tab models (per-viewer cache) and the cell limits.
     pub sheets: crate::sheet::SheetService,
+    /// S5 live hub of this replica: one listener, the stream places and their limits.
+    pub hub: crate::collab::hub::LiveHub,
 }
 
 impl Default for SheetsApiState {
@@ -78,6 +80,11 @@ impl Default for SheetsApiState {
             signer: SessionSigner::from_key(rand_key()),
             windows: crate::deep::WindowService::default(),
             sheets: crate::sheet::SheetService::default(),
+            hub: crate::collab::hub::LiveHub::new(
+                db.clone(),
+                0,
+                tokio_util::sync::CancellationToken::new(),
+            ),
             db,
         }
     }

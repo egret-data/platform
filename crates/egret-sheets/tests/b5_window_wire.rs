@@ -683,6 +683,7 @@ async fn fixture_with(builds: Builds) -> Fixture {
         signer: SessionSigner::new(b"b5-wire-secret"),
         windows,
         sheets: Default::default(),
+        hub: Default::default(),
     };
     Fixture {
         owner_tok: token_for(&sessions, owner).await,

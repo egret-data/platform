@@ -3994,6 +3994,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ),
         // Sheet-tab model cache (per viewer, byte-capped by `sheets.model_cache_mb`) and the
         // default cell limits (the workspace's `sheets.*` settings override them per request).
+        // S5 live hub: one LISTEN connection outside the pool, at most `sheets.max_streams`
+        // streams (0 turns them off); the shutdown signal ends every stream with `bye`.
+        hub: egret_sheets::collab::hub::LiveHub::new(
+            db.clone(),
+            config.sheets.max_streams,
+            reaper_cancel.child_token(),
+        ),
         sheets: {
             let mut svc = egret_sheets::sheet::SheetService::with_cache_bytes(
                 config.sheets.model_cache_bytes(),

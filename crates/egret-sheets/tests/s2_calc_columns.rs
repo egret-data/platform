@@ -276,6 +276,7 @@ async fn fixture() -> Fixture {
         signer: egret_sheets::session::SessionSigner::new(b"calc-test-secret"),
         windows: egret_sheets::deep::WindowService::default(),
         sheets: Default::default(),
+        hub: Default::default(),
     };
     Fixture {
         owner_tok: token_for(&sessions, owner).await,

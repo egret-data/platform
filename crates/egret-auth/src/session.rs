@@ -71,6 +71,18 @@ impl SessionService {
     /// Validate a raw token. Returns the `Principal` and slides the idle window, or
     /// `Ok(None)` if missing/expired. Platform roles are loaded for the principal.
     pub async fn validate(&self, token: &str) -> Result<Option<Principal>> {
+        self.resolve(token, true).await
+    }
+
+    /// `validate` without sliding: the same answer (expiry, user status, impersonation), but
+    /// the session row's idle window and `last_seen_at` stay as they are. For checks a person
+    /// did not ask for, such as a live stream's permission re-check (Sheets S5 §6.3), which
+    /// must not keep an idle session alive.
+    pub async fn peek(&self, token: &str) -> Result<Option<Principal>> {
+        self.resolve(token, false).await
+    }
+
+    async fn resolve(&self, token: &str, slide: bool) -> Result<Option<Principal>> {
         let token_hash = hash_token(token);
         let now = Utc::now();
 
@@ -91,16 +103,19 @@ impl SessionService {
         }
 
         // Slide the idle window.
-        let new_idle = now + self.idle_ttl;
-        sqlx::query(
-            "UPDATE sessions SET idle_expires_at = $1, last_seen_at = $2 WHERE token_hash = $3",
-        )
-        .bind(new_idle)
-        .bind(now)
-        .bind(&token_hash)
-        .execute(&self.db.pool)
-        .await
-        .map_err(db_err)?;
+        if slide {
+            let new_idle = now + self.idle_ttl;
+            sqlx::query(
+                "UPDATE sessions SET idle_expires_at = $1, last_seen_at = $2 \
+                  WHERE token_hash = $3",
+            )
+            .bind(new_idle)
+            .bind(now)
+            .bind(&token_hash)
+            .execute(&self.db.pool)
+            .await
+            .map_err(db_err)?;
+        }
 
         // Impersonation overlay: if this admin session is currently impersonating,
         // resolve to the TARGET's principal and carry the admin as `impersonator`.
