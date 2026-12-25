@@ -281,10 +281,7 @@ async fn a_sheet_without_objects_asks_the_engine_nothing() {
     assert_eq!(gate.describes.load(Ordering::SeqCst), 0);
 }
 
-/// RED, reported to the Lead (G3 B8): the table is read at the refresh point (summary 10.00) but
-/// the host formula reads live (20), because `lift_engine::lift_pins` pins the latest snapshot.
-/// The fix is in the lift, outside B8's files.
-#[ignore = "G3 B8 finding: a host formula reads live data, not the refresh point"]
+/// The host formula and the table it reads show the same data: both at the refresh point.
 #[tokio::test]
 async fn sheet_formula_and_table_read_the_same_point() {
     let (f, gate) = fixture_gate().await;
