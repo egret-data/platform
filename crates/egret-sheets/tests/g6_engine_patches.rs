@@ -318,3 +318,47 @@ fn text_with_a_fraction_format_from_a_cell_is_value() {
     assert_eq!(value(&m, 12), s("15/03/2023"));
     assert_eq!(value(&m, 13), s("0.5 kg"));
 }
+
+/// gamma-inv-relative: a huge shape is #NUM! at once. The search costs about sqrt(shape) steps per
+/// incomplete-gamma call, so GAMMA.INV(0.5,1E308,0.5) never finished (fuzz seeds 1 and 2).
+#[test]
+fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
+    let started = std::time::Instant::now();
+    let m = model(
+        &[],
+        &[
+            "=GAMMA.INV(0.5,1E308,0.5)",
+            "=GAMMAINV(0.5,1E9,1)",
+            "=CHISQ.INV(0.5,1E12)",
+            "=CHISQ.INV.RT(0.5,1E12)",
+            "=CHIINV(0.5,1E12)",
+            "=ISNUMBER(GAMMA.INV(0.5,1E8,1))",
+            // The ends need no search: Excel's CHISQ.INV(0,df) is 0 for any allowed df.
+            "=CHISQ.INV(0,1E10)",
+            "=CHISQ.INV.RT(1,1E10)",
+            "=GAMMA.INV(0,1E9,1)",
+            "=GAMMA.INV(1,1E9,1)",
+        ],
+    );
+    for r in 10..15 {
+        assert!(
+            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#NUM!"),
+            "row {r}: {:?}",
+            value(&m, r)
+        );
+    }
+    assert_eq!(value(&m, 15), Cell::B { v: true });
+    for r in 16..19 {
+        assert_eq!(value(&m, r), Cell::N { v: "0".into() }, "row {r}");
+    }
+    assert!(
+        matches!(value(&m, 19), Cell::E { ref v, .. } if v == "#NUM!"),
+        "{:?}",
+        value(&m, 19)
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+}

@@ -191,8 +191,11 @@ impl<'a> Model<'a> {
 /// root within a factor of two and bisects to a relative width of a few ulps, always on the smaller
 /// of P and Q. None (shown as #NUM!) when the root is out of range or the result
 /// does not reproduce `p` to 1e-6, rather than an inaccurate number.
+/// The largest shape [`gamma_inverse`] solves for (CHISQ.INV: degrees of freedom up to 2E8).
+const GAMMA_INVERSE_MAX_SHAPE: f64 = 1e8;
+
 pub(crate) fn gamma_inverse(shape: f64, p: f64, upper: bool) -> Option<f64> {
-    if !(shape > 0.0 && shape.is_finite()) || !(0.0..=1.0).contains(&p) {
+    if !(shape > 0.0) || !(0.0..=1.0).contains(&p) {
         return None;
     }
     // Solve on the smaller tail: 1 - p is exact for p >= 0.5, and the small tail keeps its digits
@@ -212,6 +215,12 @@ pub(crate) fn gamma_inverse(shape: f64, p: f64, upper: bool) -> Option<f64> {
         return Some(0.0);
     }
     if p == at_inf {
+        return None;
+    }
+    // EGRET PATCH (gamma-inv-relative): statrs' incomplete gamma costs about sqrt(shape) steps
+    // near the root (a shape of 1E308 never finished), so past the two ends above a shape over
+    // 1E8 (about 10 ms for the whole search) is #NUM!.
+    if shape > GAMMA_INVERSE_MAX_SHAPE {
         return None;
     }
     let mut lo = shape.max(1.0);
