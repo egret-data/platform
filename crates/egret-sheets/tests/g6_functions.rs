@@ -163,7 +163,7 @@ fn cells_only_functions_evaluate_over_cells() {
 #[test]
 fn functions_endpoint_marks_sheet_only() {
     let items = function_list().items;
-    assert_eq!(items.len(), 169);
+    assert_eq!(items.len(), 175);
     let get = |n: &str| items.iter().find(|f| f.name == n).unwrap();
     assert_eq!(get("MEDIAN").paths, vec![FormulaPath::Sheet]);
     assert_eq!(get("MEDIAN").category, FunctionCategory::Aggregate);
@@ -176,8 +176,8 @@ fn functions_endpoint_marks_sheet_only() {
         .iter()
         .filter(|f| f.paths == vec![FormulaPath::Sheet])
         .count();
-    // 74 from G6 T1 plus 31 from T3a.
-    assert_eq!(sheet_only, 105);
+    // 74 from G6 T1 plus 37 from T3a.
+    assert_eq!(sheet_only, 111);
     assert_eq!(get("XMATCH").paths, vec![FormulaPath::Sheet]);
     assert_eq!(get("XMATCH").category, FunctionCategory::Lookup);
     assert!(items.iter().all(|f| f.name != "STDEV.S"

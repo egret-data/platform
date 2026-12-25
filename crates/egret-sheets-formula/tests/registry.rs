@@ -284,7 +284,7 @@ fn the_safe_functions_are_published_in_cells_only() {
     assert_eq!(sheet.len(), SAFE.len() + COMMON.len(), "{sheet:?}");
 }
 
-/// G6 T3a: the common functions whose golden cases pass; the other 26 of the 57 are refused or pending.
+/// G6 T3a: the common functions whose golden cases pass; the other 20 of the 57 are refused or pending.
 const COMMON: &[&str] = &[
     "CEILING",
     "CEILING.MATH",
@@ -317,16 +317,22 @@ const COMMON: &[&str] = &[
     "DATEVALUE",
     "TIMEVALUE",
     "DAYS360",
+    "ISOWEEKNUM",
+    "YEARFRAC",
+    "NETWORKDAYS",
+    "NETWORKDAYS.INTL",
+    "WORKDAY",
+    "WORKDAY.INTL",
 ];
 
 #[test]
 fn the_common_functions_are_published_in_cells_only_and_the_rest_refused_or_pending() {
-    assert_eq!(COMMON.len(), 31);
+    assert_eq!(COMMON.len(), 37);
     for name in COMMON {
         let doc = registry::lookup(name).unwrap_or_else(|| panic!("{name} missing"));
         assert_eq!(doc.paths, &[Path::Sheet], "{name}");
     }
-    for name in ["HLOOKUP", "TEXTAFTER", "WORKDAY", "YEARFRAC", "SUMX2MY2"] {
+    for name in ["HLOOKUP", "TEXTAFTER", "WEEKNUM", "SUMX2MY2"] {
         assert_eq!(
             registry::refused_reason(name),
             Some(RefusedReason::Differs),
@@ -383,7 +389,7 @@ fn counts_per_group_are_the_plans() {
         .iter()
         .filter(|n| registry::is_published(n, Path::Sheet))
         .count();
-    assert_eq!(published, 169);
+    assert_eq!(published, 175);
     assert_eq!(registry::pending().count(), 242);
     let reasons = |r: RefusedReason| registry::refused().filter(|(_, w)| *w == r).count();
     assert_eq!(reasons(RefusedReason::Spill), 28);
@@ -391,9 +397,9 @@ fn counts_per_group_are_the_plans() {
     assert_eq!(reasons(RefusedReason::Volatile), 3);
     assert_eq!(reasons(RefusedReason::Reference), 8);
     assert_eq!(reasons(RefusedReason::NotImplemented), 4);
-    assert_eq!(reasons(RefusedReason::Differs), 34);
+    assert_eq!(reasons(RefusedReason::Differs), 28);
     assert_eq!(reasons(RefusedReason::Network), 6);
-    assert_eq!(registry::refused().count(), 92);
+    assert_eq!(registry::refused().count(), 86);
 }
 
 #[test]

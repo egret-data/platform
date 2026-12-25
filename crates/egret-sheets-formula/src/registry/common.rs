@@ -1,5 +1,5 @@
 //! G6 T3a: lookup, date and text. Functions move from [`PENDING`] to [`FUNCTIONS`] only when their golden cases
-//! pass (plan G6 T3); one that fails is refused as `Differs` instead (22 of the 57, listed in `REFUSED`).
+//! pass (plan G6 T3); one that fails is refused as `Differs` instead (16 of the 57, listed in `REFUSED`).
 //! Cells only, like G6 T1: IronCalc evaluates them and a table column refuses them.
 
 use super::Category::*;
@@ -332,6 +332,79 @@ pub(super) static FUNCTIONS: &[FunctionDoc] = &[
                 "method",
                 "FALSE (default) for the US method, TRUE for the European one.",
             ),
+        ],
+    ),
+    c(
+        "ISOWEEKNUM",
+        Date,
+        "ISOWEEKNUM(date)",
+        "The ISO week number of the date; weeks start on Monday.",
+        &[req("date", "The date.")],
+    ),
+    c(
+        "YEARFRAC",
+        Date,
+        "YEARFRAC(start_date, end_date, [basis])",
+        "The fraction of a year between two dates.",
+        &[
+            req("start_date", "The first date."),
+            req("end_date", "The last date."),
+            opt(
+                "basis",
+                "0 US 30/360 (default), 1 actual/actual, 2 actual/360, 3 actual/365, 4 European 30/360.",
+            ),
+        ],
+    ),
+    c(
+        "NETWORKDAYS",
+        Date,
+        "NETWORKDAYS(start_date, end_date, [holidays])",
+        "The working days between two dates, both included, skipping weekends and holidays.",
+        &[
+            req("start_date", "The first date."),
+            req("end_date", "The last date; before the first gives a negative count."),
+            opt("holidays", "A range or array of dates to skip."),
+        ],
+    ),
+    c(
+        "NETWORKDAYS.INTL",
+        Date,
+        "NETWORKDAYS.INTL(start_date, end_date, [weekend], [holidays])",
+        "The working days between two dates, with a chosen weekend.",
+        &[
+            req("start_date", "The first date."),
+            req("end_date", "The last date; before the first gives a negative count."),
+            opt(
+                "weekend",
+                "1 to 7 or 11 to 17, or seven 0/1 characters from Monday such as \"0000011\".",
+            ),
+            opt("holidays", "A range or array of dates to skip."),
+        ],
+    ),
+    c(
+        "WORKDAY",
+        Date,
+        "WORKDAY(start_date, days, [holidays])",
+        "The date a number of working days before or after the start date.",
+        &[
+            req("start_date", "The date to count from."),
+            req("days", "Working days to move; negative counts back."),
+            opt("holidays", "A range or array of dates to skip."),
+        ],
+    ),
+    c(
+        "WORKDAY.INTL",
+        Date,
+        "WORKDAY.INTL(start_date, days, [weekend], [holidays])",
+        "The date a number of working days away, with a chosen weekend.",
+        &[
+            req("start_date", "The date to count from."),
+            req("days", "Working days to move; negative counts back."),
+            opt(
+                "weekend",
+                "1 to 7 or 11 to 17, or seven 0/1 characters from Monday such as \"0000011\".",
+            ),
+            opt("holidays", "A range or array of dates to skip."),
         ],
     ),
 ];

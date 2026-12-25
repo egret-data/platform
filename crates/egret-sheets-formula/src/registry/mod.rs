@@ -267,13 +267,7 @@ pub static REFUSED: &[(&str, RefusedReason)] = &[
     ("NUMBERVALUE", RefusedReason::Differs), // NUMBERVALUE(" 3 000 "): #VALUE!, 3000
     ("TEXTAFTER", RefusedReason::Differs), // an omitted instance_num: #VALUE!
     ("TEXTBEFORE", RefusedReason::Differs), // an omitted instance_num: #VALUE!
-    ("WEEKNUM", RefusedReason::Differs), // a blank date (serial 0): #NUM!, 0
-    ("ISOWEEKNUM", RefusedReason::Differs), // a blank date (serial 0): #NUM!, 52
-    ("YEARFRAC", RefusedReason::Differs), // a blank start date (serial 0): #NUM!, 100.0028
-    ("NETWORKDAYS", RefusedReason::Differs), // a blank start date (serial 0): #NUM!, 50
-    ("NETWORKDAYS.INTL", RefusedReason::Differs), // a blank start date (serial 0): #NUM!, 50
-    ("WORKDAY", RefusedReason::Differs), // a blank start date (serial 0): #NUM!, 2
-    ("WORKDAY.INTL", RefusedReason::Differs), // a blank start date (serial 0): #NUM!, 2
+    ("WEEKNUM", RefusedReason::Differs), // g6_weeknum_03 WEEKNUM(DATE(2024,12,30),1): 53, 1
     ("WEBSERVICE", RefusedReason::Network),
     ("FILTERXML", RefusedReason::Network),
     ("RTD", RefusedReason::Network),

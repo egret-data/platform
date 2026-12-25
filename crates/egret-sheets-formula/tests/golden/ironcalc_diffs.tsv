@@ -57,3 +57,16 @@ g6_encodeurl_05	"-_.~"	"-_%2E%7E"
 g6_encodeurl_08	""	#VALUE!
 g6_datevalue_04	40597	#VALUE!
 g6_datevalue_12	60	#VALUE!
+g6_isoweeknum_10	#NUM!	52
+g6_isoweeknum_13	#NUM!	52
+g6_yearfrac_37	#NUM!	#VALUE!
+g6_yearfrac_38	#NUM!	#VALUE!
+g6_yearfrac_40	#NUM!	100.002777777778
+g6_networkdays_13	#NUM!	50
+g6_networkdays_intl_21	#NUM!	#VALUE!
+g6_networkdays_intl_22	#NUM!	#VALUE!
+g6_networkdays_intl_33	#NUM!	50
+g6_workday_13	#NUM!	3
+g6_workday_intl_11	#NUM!	#VALUE!
+g6_workday_intl_12	#NUM!	#VALUE!
+g6_workday_intl_21	#NUM!	3
