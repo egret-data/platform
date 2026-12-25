@@ -651,11 +651,13 @@ async fn sheet_plan(
             c1: content::MAX_COLS - 1,
         },
     };
+    let pins = crate::lift_engine::read_pins(st, ctx, wb, pins).await?;
     let key = CacheKey::new(
         wb.id,
         wb.rev,
         ctx.principal.user_id.0,
         req.session.as_deref(),
+        &pins,
     );
     let tab_key = tab.key.clone();
     let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {

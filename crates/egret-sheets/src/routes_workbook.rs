@@ -2709,8 +2709,7 @@ async fn open_data(
         .map_err(source_error)?;
     // A personal Refresh reads the latest data and never the shared point (O7).
     let at = refresh::point::open_at(st, wb.id, action == audit::REFRESH).await?;
-    let latest = current_snapshot(st, ctx, &src).await?;
-    let mut chosen = refresh::point::choose_primary(&at, latest.clone());
+    let (mut chosen, latest) = refresh::point::resolve_primary(st, ctx, &src, &at).await?;
     let now = chrono::Utc::now();
     let mut point_at = chosen
         .at_point

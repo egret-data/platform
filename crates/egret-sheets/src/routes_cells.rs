@@ -181,9 +181,13 @@ fn gate_error(e: GateError) -> ApiError<SheetsHttpError> {
 }
 
 /// A session's snapshot pins and its open time (the `NOW()` of its lifts).
-pub(crate) type SessionRead = (BTreeMap<String, i64>, Option<chrono::DateTime<chrono::Utc>>);
+pub(crate) type SessionRead = (
+    Option<BTreeMap<String, i64>>,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
 
-/// The session's pins and open time; empty pins and no time without a session.
+/// The session's pins and open time, `None` for both without a session. The snapshots a read
+/// evaluates at are [`crate::lift_engine::read_pins`] of these, never these alone.
 pub(crate) fn check_session(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -203,9 +207,9 @@ pub(crate) fn check_session(
             )
             .map_err(session_error)?;
         let issued_at = claims.issued_at();
-        return Ok((claims.snaps, Some(issued_at)));
+        return Ok((Some(claims.snaps), Some(issued_at)));
     }
-    Ok((BTreeMap::new(), None))
+    Ok((None, None))
 }
 
 /// `open` of a sheet tab: a session (no pins: sheet tabs have no source) and the first
@@ -223,7 +227,9 @@ pub(crate) async fn open_sheet(
 ) -> SheetsResult<OpenTabResponse> {
     let now = chrono::Utc::now();
     let viewer = ctx.principal.user_id.0;
-    let pins = crate::lift_engine::lift_pins(st, ctx, wb).await?;
+    // A personal Refresh reads the latest data and never the shared point (O7), as on a data tab.
+    let at = crate::refresh::point::open_at(st, wb.id, action == audit::REFRESH).await?;
+    let pins = crate::lift_engine::lift_pins(st, ctx, wb, &at).await?;
     let claims = SessionClaims::new(
         wb.id,
         tab.key.clone(),
@@ -235,7 +241,7 @@ pub(crate) async fn open_sheet(
     .for_tab(tab);
     let issued_at = claims.issued_at();
     let session = st.signer.encode(&claims);
-    let key = CacheKey::new(wb.id, wb.rev, viewer, Some(&session));
+    let key = CacheKey::new(wb.id, wb.rev, viewer, Some(&session), &pins);
     let tab_key = tab.key.clone();
     let (model, snapshot) = with_model(st, ctx, wb, &key, &pins, Some(issued_at), move |m| {
         let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
@@ -356,7 +362,8 @@ pub(crate) async fn apply_ops(
     }
 
     let viewer = ctx.principal.user_id.0;
-    let key = CacheKey::new(wb.id, wb.rev, viewer, req.session.as_deref());
+    let pins = crate::lift_engine::read_pins(&st, &ctx, &wb, pins).await?;
+    let key = CacheKey::new(wb.id, wb.rev, viewer, req.session.as_deref(), &pins);
     let data_tabs: BTreeSet<String> = wb
         .doc
         .tabs
@@ -509,7 +516,7 @@ pub(crate) async fn apply_ops(
         UpdateOutcome::Invalid(e) => return Err(domain(SheetsHttpError::Validation(e))),
     };
     st.sheets.cache.put(
-        CacheKey::new(saved.id, saved.rev, viewer, req.session.as_deref()),
+        CacheKey::new(saved.id, saved.rev, viewer, req.session.as_deref(), &pins),
         model,
     );
     audit::emit(
@@ -619,11 +626,13 @@ async fn read_cells_on(
         return Err(ValidationError::new("tab", DATA_TAB).into());
     }
     check_range(&req.range)?;
+    let pins = crate::lift_engine::read_pins(st, ctx, wb, pins).await?;
     let key = CacheKey::new(
         wb.id,
         wb.rev,
         ctx.principal.user_id.0,
         req.session.as_deref(),
+        &pins,
     );
     let range = req.range;
     let tab_key = tab.to_string();

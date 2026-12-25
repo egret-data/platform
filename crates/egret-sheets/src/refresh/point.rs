@@ -148,6 +148,19 @@ pub(crate) fn choose_primary(at: &OpenAt, latest: Option<(String, i64)>) -> Prim
     out
 }
 
+/// The snapshot `ctx` reads `src` at, and the source's current one: the single resolution behind
+/// a table's open, its header and every sheet formula over it, so they all read the same data.
+/// An error is a failed read of the current snapshot.
+pub(crate) async fn resolve_primary(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+    at: &OpenAt,
+) -> SheetsResult<(Primary, Option<(String, i64)>)> {
+    let latest = current_snapshot(st, ctx, src).await?;
+    Ok((choose_primary(at, latest.clone()), latest))
+}
+
 /// The lookup tables' snapshots: the point's where it has them (the source was read at the
 /// point), else the latest; `Some(warning)` when a lookup the point does not know had to be
 /// read at the latest.

@@ -845,7 +845,8 @@ async fn run_range(
         .await
         .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
     // The same key as the S2 cell routes: per workbook revision, viewer and session.
-    let key = CacheKey::new(wb.id, wb.rev, viewer, session);
+    let pins = crate::lift_engine::read_pins(st, ctx, wb, pins).await?;
+    let key = CacheKey::new(wb.id, wb.rev, viewer, session, &pins);
     let read = src.clone();
     let (model, table) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
         let t = range_table(&m, &read);
