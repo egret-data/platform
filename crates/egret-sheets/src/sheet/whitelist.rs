@@ -486,8 +486,9 @@ const TEXT_FRACTION_NOTE: &str =
 /// - XLOOKUP reads only ranges: a typed array or value as the lookup or return array answers #N/A
 ///   or #VALUE!, and an array lookup value answers #N/A (Excel returns the matches). A function
 ///   argument is left alone (INDEX, OFFSET and the like return references).
-/// - TEXT with a typed fraction format (`# ?/?`, `0/4`) answers `  /1` for 0.5 where Excel
-///   answers ` 1/2`; a format from a cell cannot be seen here.
+/// - TEXT with a typed fraction format (`# ?/?`, `0/4`): IronCalc has no fraction formats
+///   (Excel answers ` 1/2` for 0.5). A format read from a cell cannot be seen here; IronCalc
+///   answers #VALUE! for it (EGRET_PATCHES.md fraction-format).
 ///
 /// `at` is the formula cell's (row, column) as IronCalc counts them, for relative range corners.
 pub fn argument_shape(

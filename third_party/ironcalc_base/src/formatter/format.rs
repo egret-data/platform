@@ -100,10 +100,43 @@ fn use_group_separator(use_thousands: bool, digit_index: i32, group_sizes: &str)
     false
 }
 
+// EGRET PATCH (fraction-format): IronCalc has no fraction formats; it wrote `# ?/?` as literal
+// text, so 0.5 showed as "  /1" where Excel shows " 1/2". A format with a fraction section is now
+// an error: TEXT answers #VALUE! and a cell's own format falls back to the plain number.
+/// Whether a number section is a fraction: a `/` with a digit placeholder or a digit next to it,
+/// spaces skipped. Quoted text is its own token, so `"a/b"` does not count; an escaped `\/` next
+/// to a digit does (the lexer keeps no escape mark).
+fn is_fraction_part(tokens: &[TextToken]) -> bool {
+    let solid: Vec<&TextToken> = tokens
+        .iter()
+        .filter(|t| !matches!(t, TextToken::Literal(' ')))
+        .collect();
+    let digit = |t: Option<&&TextToken>| {
+        matches!(
+            t,
+            Some(TextToken::Digit(_)) | Some(TextToken::Literal('0'..='9'))
+        )
+    };
+    solid.iter().enumerate().any(|(i, t)| {
+        matches!(t, TextToken::Literal('/'))
+            && ((i > 0 && digit(solid.get(i - 1))) || digit(solid.get(i + 1)))
+    })
+}
+
 pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Formatted {
     let mut parser = Parser::new(format);
     parser.parse();
     let parts = parser.parts;
+    if parts
+        .iter()
+        .any(|p| matches!(p, ParsePart::Number(n) if is_fraction_part(&n.tokens)))
+    {
+        return Formatted {
+            text: "#VALUE!".to_owned(),
+            color: None,
+            error: Some("Fraction formats are not supported".to_owned()),
+        };
+    }
     // There are four parts:
     // 1) Positive numbers
     // 2) Negative numbers

@@ -7,7 +7,8 @@ left_11	#VALUE!	"ea"
 right_11	#VALUE!	"st"
 mid_09	#VALUE!	"a"
 # text_15 and xlookup_01..05: refused in Sheets before evaluation (whitelist argument_shape, crates/egret-sheets/tests/g6_engine_guards.rs).
-text_15	"  /1"	" 1/2"
+# text_15: no fraction formats in IronCalc; a fraction format is #VALUE! (EGRET_PATCHES.md fraction-format).
+text_15	#VALUE!	" 1/2"
 xlookup_01	#N/A	"b"
 xlookup_02	#N/A	"b"
 xlookup_03	#N/A	"c"

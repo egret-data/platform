@@ -237,3 +237,84 @@ fn factdouble_of_any_negative_number_is_num() {
         ],
     );
 }
+
+/// IronCalc has no fraction formats: `# ?/?` showed 0.5 as `  /1` where Excel shows ` 1/2`
+/// (fraction-format patch). A cell's own fraction format falls back to the plain number; dates
+/// with slashes keep their format.
+#[test]
+fn a_cell_fraction_format_shows_the_plain_number() {
+    let mut g = Grid::default();
+    for (r, (input, fmt)) in [
+        ("0.5", "# ?/?"),
+        ("1.25", "# ??/??"),
+        ("0.75", "?/4"),
+        ("-2.5", "0 0/8;-0 0/8"),
+        ("45000", "dd/mm/yyyy"),
+        ("0.5", "0.00"),
+        ("2", "0 (/)"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        g.cells.insert(
+            (r as u32, 0),
+            GridCell {
+                input: (*input).to_string(),
+                style: StyleAttrs {
+                    num_fmt: Some((*fmt).to_string()),
+                    ..StyleAttrs::default()
+                },
+            },
+        );
+    }
+    let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), g)]).expect("open");
+    let shown: Vec<(Cell, Option<String>)> = m
+        .read(
+            "t1",
+            CellRange {
+                r0: 0,
+                c0: 0,
+                r1: 6,
+                c1: 0,
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.v, c.f))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            (n("0.5"), None),
+            (n("1.25"), None),
+            (n("0.75"), None),
+            (n("-2.5"), None),
+            (n("45000"), Some("15/03/2023".to_string())),
+            (n("0.5"), Some("0.50".to_string())),
+            (n("2"), Some("2 (/)".to_string())),
+        ]
+    );
+}
+
+/// TEXT with a fraction format read from a cell is #VALUE! (a typed one is refused before
+/// evaluation, g6_engine_guards.rs); other formats from cells still work.
+#[test]
+fn text_with_a_fraction_format_from_a_cell_is_value() {
+    let inputs = ["0.5", "# ?/?", "dd/mm/yyyy", "0.0 \"kg\"", "?/4"];
+    let formulas = [
+        "=TEXT(B1,B2)",
+        "=TEXT(B1,B5)",
+        "=TEXT(45000,B3)",
+        "=TEXT(B1,B4)",
+    ];
+    let m = model(&inputs, &formulas);
+    for r in [10, 11] {
+        assert!(
+            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#VALUE!"),
+            "row {r}: {:?}",
+            value(&m, r)
+        );
+    }
+    assert_eq!(value(&m, 12), s("15/03/2023"));
+    assert_eq!(value(&m, 13), s("0.5 kg"));
+}
