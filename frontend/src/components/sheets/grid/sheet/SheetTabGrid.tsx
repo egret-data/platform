@@ -1,5 +1,5 @@
-import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type GridCell, type GridColumn, type GridSelection, type Item, type Rectangle } from "@glide-grid";
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type GridCell, type GridSelection, type Item, type Rectangle } from "@glide-grid";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { expandSelection, mergeDropsValue, ownerOf, step, type MergeIndex } from "./merges";
 import { useSheetClipboard } from "../clipboard/useSheetClipboard";
@@ -29,9 +29,11 @@ import { isMovedOn, readErrorText } from "./readRetry";
 import { SheetOpsBanner } from "./SheetOpsBanner";
 import type { SelectionStats, SheetCellSource } from "./SheetCellSource";
 import type { CellOp, CellRange } from "./types";
+import type { HostGeometry } from "../../objects/HostObjects";
 import type { SheetOps } from "./useSheetOps";
 
 const HEADER_HEIGHT = 24;
+const MARKER_WIDTH = 46;
 
 export interface SheetTabGridProps {
   /** Workspace and workbook: the clipboard's Egret origin (F5). */
@@ -74,6 +76,8 @@ export interface SheetTabGridProps {
   onAddComment?: (place: { kind: "cell"; r: number; c: number } | { kind: "row"; r: number }) => void;
   /** Changes when the tab was opened again under this grid: the rows on screen are asked for again. */
   opened?: unknown;
+  /** What lies over the cells and scrolls with them (`HostObjects`): tables, pivots and charts. */
+  objectLayer?: (host: HostGeometry) => ReactNode;
 }
 
 interface Editing {
@@ -115,7 +119,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -228,7 +232,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     };
   }, [editorOpen]);
 
-  const columns = useMemo<GridColumn[]>(
+  const columns = useMemo(
     // `resizing` holds sizes at 100 %, like the source.
     () => source.columns.map((c, i) => ({ id: c.id, title: columnLetter(i), width: zoomedSize(resizing[String(i)] ?? c.width, zoom), hasMenu: true })),
     // `tick` re-renders after a merge; the source object is the same, so the columns are read again each render.
@@ -662,6 +666,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     return all.length === 0 ? undefined : all;
   }, [editing, refs, tab, mode, source, marqueeBox]);
 
+  const rowHeight = (r: number) => zoomedSize(source.size("row", r), zoom);
+  const markerWidth = Math.round(MARKER_WIDTH * zoom);
+
   return (
     <div className="flex h-full min-h-[240px] w-full flex-col">
     <div aria-live="polite" data-name="active-cell-live" className="sr-only">
@@ -710,9 +717,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           rows={source.rowCount()}
           getCellContent={getCellContent}
           theme={theme}
-          rowHeight={r => zoomedSize(source.size("row", r), zoom)}
+          rowHeight={rowHeight}
           headerHeight={headerHeight}
-          rowMarkers={{ kind: "number", width: Math.round(46 * zoom), headerDisabled: false }}
+          rowMarkers={{ kind: "number", width: markerWidth, headerDisabled: false }}
           freezeColumns={source.frozen.columns}
           smoothScrollX
           smoothScrollY
@@ -756,6 +763,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           }}
         />
       )}
+      {objectLayer?.({ frame: frameRef, columns, rowCount: source.rowCount(), defaultRowHeight: zoomedSize(SHEET_ROW_HEIGHT, zoom), sizedRows: source.sizedRows(), rowHeight, frozenCols: source.frozen.columns, marker: markerWidth, header: headerHeight })}
       <SheetOpsBanner ops={ops} />
       {loadError !== null && (
         <div role="alert" className="absolute inset-x-0 bottom-0 z-30 flex items-center gap-2 border-t bg-background p-2 text-sm">
