@@ -1291,14 +1291,31 @@ mod tests {
             "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
             "docProps/core.xml",
         );
+        // calamine takes the last of two; which one is read must not be a guess. Both workbooks
+        // are in the file, so only the second relationship can be the reason.
+        let other = rel(OFFICE_DOC, "zz/workbook.xml");
+        let both = |tag: &str, rels: &str| {
+            let p = zip_raw(
+                tag,
+                &[
+                    ("_rels/.rels", rels.as_bytes(), rels.len()),
+                    ("xl/workbook.xml", b"<x/>", 4),
+                    ("zz/workbook.xml", b"<x/>", 4),
+                ],
+            );
+            let r = guard_zip(&p, &Limits::new(100, 200_000));
+            let _ = std::fs::remove_file(&p);
+            r
+        };
+        assert!(both("pr-two-a", &wrap(&one)).is_ok());
+        assert!(both("pr-two-b", &wrap(&other)).is_ok());
+        assert_eq!(
+            both("pr-two", &wrap(&format!("{one}{other}"))).err(),
+            Some(ImportError::format()),
+            "two"
+        );
         for (why, rels, wb) in [
             ("none", wrap(&core), "xl/workbook.xml"),
-            // calamine takes the last of two; which one is read must not be a guess.
-            (
-                "two",
-                wrap(&format!("{one}{}", rel(OFFICE_DOC, "zz/workbook.xml"))),
-                "xl/workbook.xml",
-            ),
             (
                 "no target",
                 wrap(&format!(r#"<Relationship Id="r" Type="{OFFICE_DOC}"/>"#)),
