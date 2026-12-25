@@ -110,6 +110,9 @@ pub enum Verdict {
     RangeTooLarge,
     /// A range whose corners are computed (`A1:INDEX(...)`); its size cannot be checked.
     DynamicRange,
+    /// Its loops would pass the workbook's step budget ([`crate::sheet::cost`]); holds the
+    /// upper-case name of its most costly function.
+    TooCostly(String),
 }
 
 impl Verdict {
@@ -134,6 +137,9 @@ impl Verdict {
                 "Ranges built by a formula are not supported; use a fixed range such as A1:B10"
                     .into(),
             )),
+            Verdict::TooCostly(name) => {
+                Some(("=#NUM!", crate::sheet::cost::too_costly_sentence(name)))
+            }
         }
     }
 }
@@ -183,13 +189,19 @@ pub fn check(input: &str) -> Verdict {
 /// Check one cell input by walking the IronCalc parse tree, the same parser and retry
 /// (append `)`) the model uses, so what is checked is what would run.
 pub fn check_in(input: &str, ctx: &Context<'_>) -> Verdict {
+    check_costed(input, ctx).0
+}
+
+/// [`check_in`] plus the weighted calls of an allowed formula, read from the same parse tree
+/// (the cost guard sums them over the workbook before each evaluation).
+pub fn check_costed(input: &str, ctx: &Context<'_>) -> (Verdict, Vec<crate::sheet::cost::Call>) {
     let Some((formula, explicit)) = formula_of(input) else {
-        return Verdict::Allowed;
+        return (Verdict::Allowed, Vec::new());
     };
     if qualified_call_or_long_column(formula) {
         // IronCalc 0.9.1 panics on these (an i32 overflow in `column_to_number`) in debug
         // builds and wraps in release; refuse them before its parser sees them.
-        return Verdict::Unreadable;
+        return (Verdict::Unreadable, Vec::new());
     }
     check_parsed(formula, explicit, ctx)
 }
@@ -253,7 +265,11 @@ pub(crate) fn parse_guarded<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
 }
 
 /// Parse `formula` (without its `=`) and walk the tree.
-fn check_parsed(formula: &str, explicit: bool, ctx: &Context<'_>) -> Verdict {
+fn check_parsed(
+    formula: &str,
+    explicit: bool,
+    ctx: &Context<'_>,
+) -> (Verdict, Vec<crate::sheet::cost::Call>) {
     use ironcalc_base::expressions::parser::{new_parser_english, Node};
     use ironcalc_base::expressions::types::CellReferenceRC;
 
@@ -268,11 +284,11 @@ fn check_parsed(formula: &str, explicit: bool, ctx: &Context<'_>) -> Verdict {
         column: ctx.col as i32 + 1,
     };
     let Ok(mut node) = parse_guarded(|| parser.parse(formula, &at)) else {
-        return Verdict::Unreadable;
+        return (Verdict::Unreadable, Vec::new());
     };
     if matches!(node, Node::ParseErrorKind { .. }) {
         let Ok(retry) = parse_guarded(|| parser.parse(&format!("{formula})"), &at)) else {
-            return Verdict::Unreadable;
+            return (Verdict::Unreadable, Vec::new());
         };
         if !matches!(retry, Node::ParseErrorKind { .. }) {
             node = retry;
@@ -281,11 +297,12 @@ fn check_parsed(formula: &str, explicit: bool, ctx: &Context<'_>) -> Verdict {
     if matches!(node, Node::ParseErrorKind { .. }) {
         // `=`: IronCalc would show #ERROR!; refuse with a sentence. `+`/`-`: IronCalc reads the
         // same failure as a number or text (`-1,234`), never as a call.
-        return if explicit {
+        let verdict = if explicit {
             Verdict::Unreadable
         } else {
             Verdict::Allowed
         };
+        return (verdict, Vec::new());
     }
     let hidden_index = ctx.sheets.len().saturating_sub(1) as u32;
     let mut walk = Walk {
@@ -294,9 +311,13 @@ fn check_parsed(formula: &str, explicit: bool, ctx: &Context<'_>) -> Verdict {
         cells: 0,
     };
     match walk.node(&node) {
-        Err(v) => v,
-        Ok(()) if walk.cells > MAX_RANGE_CELLS => Verdict::RangeTooLarge,
-        Ok(()) => Verdict::Allowed,
+        Err(v) => (v, Vec::new()),
+        Ok(()) if walk.cells > MAX_RANGE_CELLS => (Verdict::RangeTooLarge, Vec::new()),
+        Ok(()) => {
+            let mut calls = Vec::new();
+            crate::sheet::cost::collect(&node, at.row, at.column, &mut calls);
+            (Verdict::Allowed, calls)
+        }
     }
 }
 
@@ -306,15 +327,7 @@ struct Walk<'a> {
     cells: u64,
 }
 
-fn bare_upper(name: &str) -> String {
-    let upper = name.to_ascii_uppercase();
-    upper
-        .strip_prefix("_XLFN._XLWS.")
-        .or_else(|| upper.strip_prefix("_XLFN."))
-        .or_else(|| upper.strip_prefix("_XLWS."))
-        .unwrap_or(&upper)
-        .to_string()
-}
+use crate::sheet::cost::bare_upper;
 
 impl Walk<'_> {
     fn abs(&self, v: i32, absolute: bool, base: i32) -> i64 {
@@ -751,7 +764,7 @@ mod tests {
         assert_eq!(parse_guarded(|| Verdict::Allowed), Ok(Verdict::Allowed));
         // Past the pre-check, the backstop still turns a parser panic into Unreadable.
         assert_eq!(
-            check_parsed("Sheet1!INDIRECT(\"A1\")", true, &one_sheet(&sheets)),
+            check_parsed("Sheet1!INDIRECT(\"A1\")", true, &one_sheet(&sheets)).0,
             Verdict::Unreadable
         );
     }

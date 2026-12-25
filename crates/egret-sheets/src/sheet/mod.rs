@@ -5,6 +5,7 @@ pub mod borders;
 pub mod cache;
 pub mod cond;
 pub mod content;
+pub mod cost;
 pub mod gate;
 pub mod lift;
 pub mod merges;
