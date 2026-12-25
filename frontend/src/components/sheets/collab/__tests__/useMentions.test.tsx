@@ -70,6 +70,16 @@ describe("useMentions", () => {
     expect(result.current.unread).toBe(0);
   });
 
+  it("with two unread, opening one leaves the other unread and the count at one", async () => {
+    const c = client({ list: vi.fn(async () => ({ mentions: [mention(), mention({ comment: "c2", thread: "t2" }), mention({ comment: "c3", thread: "t3", read: true })], next: null, unread_count: 2 })) });
+    const { result } = hook(c);
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    act(() => result.current.markRead(result.current.items[1]!));
+    expect(c.markRead).toHaveBeenCalledWith(["c2"]);
+    expect(result.current.items.map(m => m.read)).toEqual([false, true, true]);
+    expect(result.current.unread).toBe(1);
+  });
+
   it("opening a mention already read asks nothing", async () => {
     const c = client();
     const { result } = renderHook(() => useMentions(c));
