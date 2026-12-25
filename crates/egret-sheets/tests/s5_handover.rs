@@ -521,6 +521,88 @@ async fn can_start_only_after_the_ask_time_and_the_idle_time() {
     assert_eq!(d["from_user"], json!(f.editor));
 }
 
+/// An ask may start only when it is older than ASK_SECS (60) *and* the live holder was idle for
+/// IDLE_ASK_SECS (300): each limit is tried one second either side, with the other one met, in
+/// the state the asker sees and in the asker's start. A zero for either constant fails here.
+#[tokio::test]
+async fn each_limit_of_an_idle_ask_binds_alone_in_the_state_and_in_start() {
+    // (ask age, holder idle, may start)
+    let cases = [
+        (59.0, 3600.0, false), // ask too young, holder long idle
+        (61.0, 299.0, false),  // ask old enough, holder not idle enough
+        (61.0, 301.0, true),
+        (3600.0, 301.0, true),
+    ];
+    for (age, idle, may) in cases {
+        let f = fixture().await;
+        let wb = sheet_workbook(&f).await;
+        let (hc, ac) = (Uuid::new_v4(), Uuid::new_v4());
+        take(&f, wb, &f.editor_tok, hc).await;
+        ask(&f, wb, &f.owner_tok, ac).await;
+        asks_aged(&f, wb, age).await;
+        idle_for(&f, wb, idle).await;
+        let (_, v) = edit_state(&f, wb, &f.owner_tok, ac).await;
+        let listed = v["requests"].as_array().map_or(0, |a| a.len());
+        let can = v["requests"][0]["can_start"].clone();
+        let (s, st) = start(&f, wb, &f.owner_tok, ac).await;
+        assert_eq!(s, StatusCode::CONFLICT, "age {age} idle {idle}: {st}");
+        let begun = !st["details"]["state"]["handover"].is_null();
+        if may {
+            assert_eq!(
+                (listed, can),
+                (1, json!(true)),
+                "age {age} idle {idle}: {v}"
+            );
+            assert!(
+                begun,
+                "age {age} idle {idle}: start began no hand-over: {st}"
+            );
+        } else {
+            // An ask under 60 s is listed and cannot start; an ask whose holder is not idle
+            // enough is closed. Neither starts anything.
+            assert!(!begun, "age {age} idle {idle}: a hand-over began: {st}");
+            assert_ne!(can, json!(true), "age {age} idle {idle}: {v}");
+            if age < 60.0 {
+                assert_eq!(listed, 1, "a young ask stays open: {v}");
+            } else {
+                assert_eq!(listed, 0, "a closed ask is not listed: {v}");
+            }
+        }
+    }
+}
+
+/// A new ask prunes the closed ones (older than ASK_SECS and not able to start) and only those.
+#[tokio::test]
+async fn a_new_ask_prunes_only_asks_that_are_closed() {
+    // (ask age, holder idle, still stored after someone else asked)
+    let cases = [
+        (30.0, 10.0, true),   // young: kept
+        (61.0, 10.0, false),  // old, holder busy: closed, pruned
+        (61.0, 240.0, false), // old, holder idle too briefly: closed, pruned
+        (61.0, 301.0, true),  // old and may start: kept
+    ];
+    for (age, idle, kept) in cases {
+        let f = fixture().await;
+        let wb = sheet_workbook(&f).await;
+        take(&f, wb, &f.editor_tok, Uuid::new_v4()).await;
+        ask(&f, wb, &f.owner_tok, Uuid::new_v4()).await;
+        asks_aged(&f, wb, age).await;
+        idle_for(&f, wb, idle).await;
+        let (_, tok) = member(&f, "ws_editor").await;
+        let (s, v) = ask(&f, wb, &tok, Uuid::new_v4()).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sheets.edit_requests WHERE workbook_id = $1 AND user_id = $2",
+        )
+        .bind(wb)
+        .bind(f.owner)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored == 1, kept, "age {age} idle {idle}: stored {stored}");
+    }
+}
+
 #[tokio::test]
 async fn at_most_ten_asks_and_one_per_person() {
     let f = fixture().await;

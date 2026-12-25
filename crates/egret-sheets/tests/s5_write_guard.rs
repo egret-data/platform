@@ -189,6 +189,32 @@ async fn every_guarded_write_follows_the_table_of_4_5() {
     }
 }
 
+/// A reservation (a released lease or a hand-over's grace) shuts every other writer out until its
+/// deadline plus RESERVE_SECS (30 s): inside the window it is `edit_locked` and the row stays,
+/// past it the row is stale, deleted, and the write goes through. Dropping the `reserved` branch
+/// of `check_write`, or a zero reserve, fails here.
+#[tokio::test]
+async fn a_reservation_locks_writers_out_until_its_deadline_plus_the_reserve() {
+    let f = fixture().await;
+    for w in ALL {
+        // (seconds since the deadline, the reservation still holds)
+        for (ago, holds) in [(-10.0, true), (1.0, true), (29.0, true), (31.0, false)] {
+            let wb = workbook(&f).await;
+            reserve_for(&f, wb, f.owner, Uuid::new_v4(), ago).await;
+            let before = snapshot(&f, wb).await;
+            let got = write(&f, w, wb, &f.editor_tok, None, None).await;
+            if holds {
+                refused(&f, w, wb, got, "edit_locked").await;
+                assert_eq!(snapshot(&f, wb).await, before, "{w:?} {ago}: changed");
+                assert_eq!(lease_rows(&f, wb).await, 1, "{w:?} {ago}: row stays");
+            } else {
+                assert_eq!(got.0, StatusCode::OK, "{w:?} {ago}: {}", got.1);
+                assert_eq!(lease_rows(&f, wb).await, 0, "{w:?} {ago}: stale row stays");
+            }
+        }
+    }
+}
+
 /// Mutation 1: drop the guard in `restore_version`.
 #[tokio::test]
 async fn restore_without_a_lease_while_someone_holds_it_is_edit_locked() {
