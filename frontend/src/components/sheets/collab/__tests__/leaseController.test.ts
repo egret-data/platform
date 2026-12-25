@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import type { EditGrant, EditState } from "@/api/generated/model";
 import type { LeaseClient } from "../client";
-import { IDLE_RELEASE_MS, LeaseController, TEXT, type LeaseDeps } from "../leaseController";
+import { IDLE_RELEASE_MS, LeaseController, TEXT, WATCH_IDLE_MS, type LeaseDeps } from "../leaseController";
 import { editState } from "./fixtures";
 
 const me = { id: "u-me", name: "Minh" };
@@ -51,8 +51,15 @@ function make(over: { client?: ReturnType<typeof fakeClient>; deps?: Partial<Lea
   return { lease, client, deps, log };
 }
 
-beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+beforeEach(() => {
+  vi.useFakeTimers();
+  // The middle of the re-read's jitter: exactly 3 s.
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("LeaseController: a server without the lease routes (501)", () => {
   it("says yes, sends no header, blocks nothing and asks only once however often it is asked", async () => {
@@ -674,5 +681,83 @@ describe("LeaseController: someone else holds control and the lease runs out", (
     lease.dispose();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(client.get).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("LeaseController: the re-read stops when nobody is looking (spec §6)", () => {
+  const watching = (over: Partial<LeaseDeps> = {}) => {
+    const made = make({ deps: over });
+    (made.client.get as ReturnType<typeof vi.fn>).mockResolvedValue(heldByLan());
+    made.lease.setLive(heldByLan());
+    return made;
+  };
+
+  it("a hidden page reads nothing, and one shown again reads at once and goes on", async () => {
+    let hidden = false;
+    const { lease, client } = watching({ isHidden: () => hidden });
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(client.get).toHaveBeenCalledTimes(1);
+    hidden = true;
+    lease.visibilityChanged();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(client.get).toHaveBeenCalledTimes(1);
+    hidden = false;
+    lease.visibilityChanged();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(client.get).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(client.get).toHaveBeenCalledTimes(3);
+  });
+
+  it("a state heard while the page is hidden does not start it", async () => {
+    const { lease, client } = make({ deps: { isHidden: () => true } });
+    lease.setLive(heldByLan());
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.get).not.toHaveBeenCalled();
+  });
+
+  it("stops after 30 minutes without input and resumes on the next one", async () => {
+    const { lease, client } = watching();
+    await vi.advanceTimersByTimeAsync(WATCH_IDLE_MS - 60_000);
+    lease.noteSeen();
+    await vi.advanceTimersByTimeAsync(WATCH_IDLE_MS - 60_000);
+    const before = client.get.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(client.get.mock.calls.length, "a scroll counts as input").toBeGreaterThan(before);
+    await vi.advanceTimersByTimeAsync(40_000);
+    const stopped = client.get.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(client.get).toHaveBeenCalledTimes(stopped);
+    lease.setLive(heldByLan({ rev: 11 }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.get, "an event is not input").toHaveBeenCalledTimes(stopped);
+    lease.noteInput();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(client.get).toHaveBeenCalledTimes(stopped + 1);
+  });
+
+  it("scrolling is not typing: it does not keep an idle holder's control", async () => {
+    const { lease, client } = make();
+    await lease.ensure();
+    await vi.advanceTimersByTimeAsync(IDLE_RELEASE_MS - 30_000);
+    lease.noteSeen();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("a hundred viewers told at the same moment do not read at the same moment", async () => {
+    const random = vi.spyOn(Math, "random");
+    const at: number[] = [];
+    const start = Date.now();
+    for (let i = 0; i < 100; i++) {
+      random.mockReturnValue(i / 100);
+      const { lease } = make({ client: fakeClient({ get: vi.fn(async () => { at.push(Date.now() - start); return editState(); }) }) });
+      lease.setLive(heldByLan());
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(at).toHaveLength(100);
+    expect(new Set(at).size).toBeGreaterThan(90);
+    expect(Math.min(...at)).toBeGreaterThanOrEqual(1_500);
+    expect(Math.max(...at)).toBeLessThanOrEqual(4_500);
   });
 });

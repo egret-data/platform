@@ -43,6 +43,7 @@ export function useEditLease(options: UseEditLeaseOptions): EditLease {
         flushAll: async () => true,
         syncTo: async () => undefined,
         isQuiet: () => false,
+        isHidden: () => document.visibilityState === "hidden",
       }),
     [ws, id, clientId, client],
   );
@@ -55,14 +56,20 @@ export function useEditLease(options: UseEditLeaseOptions): EditLease {
     controller.activate();
     const input = () => controller.noteInput();
     const leave = () => controller.leave();
+    const seen = () => controller.noteSeen();
+    const visibility = () => controller.visibilityChanged();
     window.addEventListener("keydown", input, true);
     window.addEventListener("pointerdown", input, true);
     window.addEventListener("paste", input, true);
+    window.addEventListener("wheel", seen, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", visibility);
     window.addEventListener("pagehide", leave);
     return () => {
       window.removeEventListener("keydown", input, true);
       window.removeEventListener("pointerdown", input, true);
       window.removeEventListener("paste", input, true);
+      window.removeEventListener("wheel", seen, true);
+      document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("pagehide", leave);
       controller.dispose();
     };

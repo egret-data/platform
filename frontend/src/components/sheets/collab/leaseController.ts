@@ -50,6 +50,8 @@ export interface LeaseDeps {
   syncTo: (rev: number) => Promise<void>;
   /** Nothing unsent and no open cell editor: control may be given up for being idle. */
   isQuiet: () => boolean;
+  /** The page is hidden: the state is not re-read meanwhile. */
+  isHidden?: () => boolean;
 }
 
 export const IDLE_RELEASE_MS = 10 * 60_000;
@@ -61,8 +63,16 @@ const DEFAULT_RENEW_MS = 15_000;
 const ROUTES_MISSING_RETRY_MS = 60_000;
 
 const RECHECK_MS = 5_000;
-/** While someone else holds control the server sends no event when their lease runs out: the state is read again this often. */
+/**
+ * While someone else holds control the server sends no event when their lease runs out: the state is read again this often on
+ * average, each time after 50 % to 150 % of it, so the viewers an event reached together do not all read together.
+ */
 const WATCH_MS = 3_000;
+const watchDelay = () => WATCH_MS * (0.5 + Math.random());
+/** Back on the page: the first read comes within this. */
+const RESUME_MS = 1_000;
+/** The re-read extends the login (a stream does not), so like the poll it stops after this long without input (spec §6). */
+export const WATCH_IDLE_MS = 30 * 60_000;
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 const notBuilt = (error: unknown) => error instanceof ApiError && error.status === 501;
@@ -93,6 +103,8 @@ export class LeaseController implements LeaseGate {
   private renewTimer: ReturnType<typeof setInterval> | null = null;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   private lastInput = Date.now();
+  /** The last sign of a reader, scrolling included: only the re-read uses it, scrolling does not keep control. */
+  private lastSeen = Date.now();
   private disposed = false;
   private watchTimer: ReturnType<typeof setTimeout> | null = null;
   private checkedAt = -RECHECK_MS;
@@ -212,9 +224,14 @@ export class LeaseController implements LeaseGate {
     this.watchOther();
   }
 
+  /** Nobody looks at this page: it is hidden, or had no input for 30 minutes. */
+  private unwatched(): boolean {
+    return this.deps.isHidden?.() === true || Date.now() - this.lastSeen >= WATCH_IDLE_MS;
+  }
+
   /** Another person holds control: read the state again soon, for a lease that ran out sends nothing. */
-  private watchOther() {
-    if (this.disposed || this.off() || this.leaseId !== null || this.viewStatus() !== "other") {
+  private watchOther(delay = watchDelay()) {
+    if (this.disposed || this.off() || this.leaseId !== null || this.viewStatus() !== "other" || this.unwatched()) {
       if (this.watchTimer !== null) clearTimeout(this.watchTimer);
       this.watchTimer = null;
       return;
@@ -222,6 +239,7 @@ export class LeaseController implements LeaseGate {
     if (this.watchTimer !== null) return;
     this.watchTimer = setTimeout(() => {
       this.watchTimer = null;
+      if (this.unwatched()) return;
       this.checkedAt = Date.now();
       this.deps.client.get().then(
         state => {
@@ -229,7 +247,19 @@ export class LeaseController implements LeaseGate {
         },
         () => this.watchOther(),
       );
-    }, WATCH_MS);
+    }, delay);
+  }
+
+  /** The page was hidden or shown. */
+  visibilityChanged() {
+    this.watchOther(Math.random() * RESUME_MS);
+  }
+
+  /** The person scrolled or did anything else on the page. */
+  noteSeen() {
+    const away = this.unwatched();
+    this.lastSeen = Date.now();
+    if (away) this.watchOther(Math.random() * RESUME_MS);
   }
 
   // --- the gate the writers use -----------------------------------------------------------------------------------------
@@ -428,6 +458,7 @@ export class LeaseController implements LeaseGate {
 
   noteInput() {
     this.lastInput = Date.now();
+    this.noteSeen();
   }
 
   // --- giving control up ------------------------------------------------------------------------------------------------

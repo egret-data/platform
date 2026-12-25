@@ -40,4 +40,22 @@ describe("useEditLease", () => {
     window.dispatchEvent(new Event("pagehide"));
     expect(c.releaseOnLeave).toHaveBeenCalledWith("l1");
   });
+
+  it("the page being hidden and shown reaches the controller: no re-read while hidden, one when it is back", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      const { client: c } = mount(heldByLan, false);
+      (c.get as ReturnType<typeof vi.fn>).mockResolvedValue(heldByLan);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+      expect(c.get).not.toHaveBeenCalled();
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+      expect(c.get).toHaveBeenCalledTimes(1);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
