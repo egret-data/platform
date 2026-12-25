@@ -985,8 +985,11 @@ async fn qa_a_stored_mark_of_a_stranger_shows_no_name() {
     let (s, v) = post(&f, wb, &f.editor_tok, "plain", &[]).await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let stored = |id: Uuid| format!("hi {}", mark(id));
-    sqlx::query("UPDATE sheets.comments SET body = $1")
+    const SET_BODY: &str = "UPDATE sheets.comments SET body = $1 WHERE thread_id IN \
+                            (SELECT id FROM sheets.comment_threads WHERE workbook_id = $2)";
+    sqlx::query(SET_BODY)
         .bind(stored(stranger))
+        .bind(wb)
         .execute(&f.db.pool)
         .await
         .unwrap();
@@ -996,8 +999,9 @@ async fn qa_a_stored_mark_of_a_stranger_shows_no_name() {
         "a stranger's name reached a reader: {with_stranger}"
     );
     // The stranger looks exactly like an id nobody has: same shape, same name.
-    sqlx::query("UPDATE sheets.comments SET body = $1")
+    sqlx::query(SET_BODY)
         .bind(stored(unknown))
+        .bind(wb)
         .execute(&f.db.pool)
         .await
         .unwrap();
