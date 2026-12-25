@@ -143,10 +143,9 @@ pub(crate) async fn start_export(
                 (c, p, "sheet")
             }
             TabKind::Pivot | TabKind::Chart => {
-                let session = req
-                    .session
-                    .clone()
-                    .ok_or_else(|| invalid("session", "open the tab before exporting it"))?;
+                // The app sends no session for these tabs; the run then reads the refresh point,
+                // or the latest data in a workbook without one, as an open would.
+                let session = req.session.clone().unwrap_or_default();
                 let run = crate::viz::run::run_viz(
                     &st,
                     &ctx,
@@ -651,11 +650,13 @@ async fn sheet_plan(
             c1: content::MAX_COLS - 1,
         },
     };
+    let pins = crate::lift_engine::read_pins(st, ctx, wb, pins).await?;
     let key = CacheKey::new(
         wb.id,
         wb.rev,
         ctx.principal.user_id.0,
         req.session.as_deref(),
+        &pins,
     );
     let tab_key = tab.key.clone();
     let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {

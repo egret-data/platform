@@ -133,6 +133,16 @@ impl ResolvedSource {
             SourceBody::Subquery { .. } => None,
         }
     }
+
+    /// The key session pins and the refresh point hold this source's snapshot under.
+    pub(crate) fn pin_key(&self) -> Option<String> {
+        self.pin_target().and_then(|t| t.key())
+    }
+
+    /// Whether [`Self::from_clause`] reads a fixed snapshot with these pins.
+    pub(crate) fn is_pinned(&self, pins: &BTreeMap<String, i64>) -> bool {
+        self.engine == Engine::Trino && self.pin_key().is_some_and(|k| pins.contains_key(&k))
+    }
 }
 
 #[derive(Debug)]

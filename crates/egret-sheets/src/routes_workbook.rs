@@ -2709,50 +2709,17 @@ async fn open_data(
         .map_err(source_error)?;
     // A personal Refresh reads the latest data and never the shared point (O7).
     let at = refresh::point::open_at(st, wb.id, action == audit::REFRESH).await?;
-    let latest = current_snapshot(st, ctx, &src).await?;
-    let mut chosen = refresh::point::choose_primary(&at, latest.clone());
     let now = chrono::Utc::now();
-    let mut point_at = chosen
-        .at_point
-        .then(|| at.point.as_ref().map(|p| p.at))
-        .flatten();
-    let mut warnings = std::mem::take(&mut chosen.warnings);
-    let mut pins = chosen.pins.clone();
-    let columns = match describe(st, ctx, &src, &pins).await {
-        Ok(c) => c,
-        // The engine no longer keeps the point's snapshot: read the latest, and say so.
-        Err(_) if chosen.at_point => {
-            let (key, snap) = latest.clone().ok_or_else(|| {
-                domain(SheetsHttpError::Validation(ValidationError::new(
-                    "source",
-                    "the source cannot be read",
-                )))
-            })?;
-            warnings.push(refresh::point::expired_warning(point_at.unwrap_or(now)));
-            point_at = None;
-            chosen.at_point = false;
-            pins = BTreeMap::from([(key, snap)]);
-            describe(st, ctx, &src, &pins).await?
-        }
-        Err(e) => return Err(e),
-    };
-    let pinned = !pins.is_empty();
-    let open_pins = pins.clone();
     // The session also pins every lookup table at this open: its pages read them there.
-    if pinned {
-        let (lookups, warn) = refresh::point::choose_lookups(
-            &at,
-            chosen.at_point,
-            lookup_snapshots(st, ctx, &wb.doc, tab).await,
-            warnings
-                .iter()
-                .any(|w| w.code == TabWarningCode::PointPartial),
-        );
-        warnings.extend(warn);
-        for (key, snap) in lookups {
-            pins.entry(key).or_insert(snap);
-        }
-    }
+    let refresh::point::TabRead {
+        primary,
+        columns,
+        pins,
+        mut warnings,
+    } = refresh::point::read_tab(st, ctx, &wb.doc, tab, &src, &at).await?;
+    let point_at = primary.point_at(&at);
+    let open_pins = primary.pins;
+    let pinned = !pins.is_empty();
     let session_pins = pins.clone();
     let session = pinned.then(|| {
         st.signer.encode(

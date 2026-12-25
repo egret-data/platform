@@ -1,4 +1,4 @@
-//! Per-viewer model cache (S2 spec §4.4): keyed `(workbook, rev, viewer, session)`, LRU with a
+//! Per-viewer model cache (S2 spec §4.4): keyed `(workbook, rev, viewer, session, pins)`, LRU with a
 //! byte cap. Never shared across viewers: the viewer is part of every key.
 //!
 //! [`ModelCache::take`] removes the model so one request owns it while it evaluates (IronCalc
@@ -6,7 +6,7 @@
 //! A model out of the cache still counts toward the byte cap while a request holds it
 //! ([`ModelCache::hold`]), and saving or reading a rev drops every cached model of older revs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
@@ -27,25 +27,43 @@ pub struct CacheKey {
     pub viewer: Uuid,
     /// Hash of the session token (empty when the caller sent none).
     pub session: String,
+    /// Hash of the snapshots the model's lifts read at. A new refresh point changes neither the
+    /// rev nor the session, so without this a model of the old point would answer for it.
+    pub pins: String,
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 impl CacheKey {
-    /// The key of one viewer's model at one rev; the session token is hashed, never kept.
-    pub fn new(workbook: Uuid, rev: i64, viewer: Uuid, session: Option<&str>) -> Self {
-        use sha2::{Digest, Sha256};
+    /// The key of one viewer's model at one rev, read at `pins`; the session token is hashed,
+    /// never kept.
+    pub fn new(
+        workbook: Uuid,
+        rev: i64,
+        viewer: Uuid,
+        session: Option<&str>,
+        pins: &BTreeMap<String, i64>,
+    ) -> Self {
         let session = session
-            .map(|s| {
-                Sha256::digest(s.as_bytes())
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect()
-            })
+            .map(|s| hex_digest(s.as_bytes()))
             .unwrap_or_default();
+        let pins = if pins.is_empty() {
+            String::new()
+        } else {
+            hex_digest(format!("{pins:?}").as_bytes())
+        };
         Self {
             workbook,
             rev,
             viewer,
             session,
+            pins,
         }
     }
 }
@@ -226,6 +244,7 @@ mod tests {
             rev,
             viewer: Uuid::from_u128(viewer),
             session: "s".into(),
+            pins: String::new(),
         }
     }
 

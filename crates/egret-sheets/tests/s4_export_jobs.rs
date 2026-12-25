@@ -583,9 +583,11 @@ async fn a_pivot_exports_its_flat_result_with_totals_labelled() {
     );
     let audited = f.exports_audited().await;
     assert_eq!(audited[0]["kind"], "pivot");
-    // Without a session there is nothing to run.
-    let r = f.start(wb, "p1", &f.a_tok, csv()).await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    // The app sends no session for a pivot or chart tab: the same file, not a 400.
+    let id = f.start_ok(wb, "p1", &f.a_tok, csv()).await;
+    let done = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(f.file(wb, id, &f.a_tok).await.bytes, file.bytes);
 }
 
 // ── cancel, restart, timeout, engine errors ─────────────────────────────────
@@ -894,6 +896,14 @@ async fn a_third_start_is_429_before_any_planning_or_query() {
     f.start_ok(wb, "t1", &f.a_tok, csv()).await;
     f.start_ok(wb, "t1", &f.a_tok, csv()).await;
     let session = f.open(wb, "t1", &f.a_tok).await;
+    // Both running jobs have asked the engine before the calls are counted.
+    for _ in 0..500 {
+        if f.engine.calls().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(f.engine.calls().len(), 2);
     let (executed, streamed) = (
         f.engine.executes.lock().unwrap().len(),
         f.engine.calls().len(),

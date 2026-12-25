@@ -374,7 +374,7 @@ fn an_edit_re_asks_only_for_what_changed() {
 
 #[test]
 fn another_viewer_never_sees_a_lifted_value_of_the_first() {
-    let key = |viewer| CacheKey::new(uuid::Uuid::nil(), 1, viewer, None);
+    let key = |viewer| CacheKey::new(uuid::Uuid::nil(), 1, viewer, None, &Default::default());
     let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
     let fa = Fake::new(|_, _| LiftValue::Num(100.0));
     let fb = Fake::new(|_, _| LiftValue::Num(5.0));
@@ -623,7 +623,13 @@ fn a_model_with_lifted_values_is_not_served_past_the_ttl() {
     let f = Fake::new(|_, _| LiftValue::Num(7.0));
     let m = build(&[(0, 0, "=SUM(Sales[Revenue])")], sales(f));
     let cache = ModelCache::with_lift_ttl(usize::MAX, std::time::Duration::from_millis(80));
-    let key = CacheKey::new(uuid::Uuid::from_u128(1), 1, uuid::Uuid::from_u128(2), None);
+    let key = CacheKey::new(
+        uuid::Uuid::from_u128(1),
+        1,
+        uuid::Uuid::from_u128(2),
+        None,
+        &Default::default(),
+    );
     cache.put(key.clone(), m);
     let m = cache.take(&key).expect("fresh lifted model is served");
     cache.put(key.clone(), m);
@@ -642,7 +648,13 @@ fn a_model_without_lifted_values_is_kept_past_the_ttl() {
         env(Fake::new(|_, _| LiftValue::Empty), vec![]),
     );
     let cache = ModelCache::with_lift_ttl(usize::MAX, std::time::Duration::from_millis(30));
-    let key = CacheKey::new(uuid::Uuid::from_u128(1), 1, uuid::Uuid::from_u128(2), None);
+    let key = CacheKey::new(
+        uuid::Uuid::from_u128(1),
+        1,
+        uuid::Uuid::from_u128(2),
+        None,
+        &Default::default(),
+    );
     cache.put(key.clone(), m);
     std::thread::sleep(std::time::Duration::from_millis(90));
     assert!(cache.take(&key).is_some());

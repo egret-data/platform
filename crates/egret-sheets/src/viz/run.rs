@@ -471,7 +471,7 @@ pub(crate) async fn run_loaded(
     // The session is the source data tab's.
     let viewer = ctx.principal.user_id.0;
     let session = (!req.session.is_empty()).then_some(req.session.as_str());
-    let (doc, pins, as_of) = match session {
+    let (doc, mut pins, as_of) = match session {
         Some(token) => {
             let claims: SessionClaims = st
                 .signer
@@ -504,6 +504,20 @@ pub(crate) async fn run_loaded(
         .slot(viewer)
         .await
         .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
+    // Without a session (a dashboard tile) the run reads what an open of the data tab would: the
+    // refresh point's snapshot, or the latest when the engine no longer keeps it (S4 spec §4.4).
+    let mut data_as_of = as_of;
+    let mut at_open = false;
+    if session.is_none() {
+        let at = crate::refresh::point::open_at(st, wb.id, false).await?;
+        if at.held(&src).is_some() {
+            let read =
+                crate::refresh::point::read_tab(st, ctx, &doc, &source_tab, &src, &at).await?;
+            data_as_of = read.primary.point_at(&at).unwrap_or(as_of);
+            pins = read.pins;
+            at_open = true;
+        }
+    }
     // `sheets.viz_max_rows` (spec §7.4): every caller of the run passes it.
     let max_rows = i64::from(settings.viz_max_rows);
     let request = request_key(RequestInput {
@@ -526,7 +540,7 @@ pub(crate) async fn run_loaded(
             // that changed is not served.
             if flags_unchanged(st, ctx, &src, resolved, &entry).await {
                 if let Some(hit) = vs.cache.get(&entry.key) {
-                    return Ok(response(&hit, as_of));
+                    return Ok(response(&hit, data_as_of));
                 }
             }
         }
@@ -536,7 +550,7 @@ pub(crate) async fn run_loaded(
     let engine_columns = describe(st, ctx, &src, &pins).await?;
     let names: Vec<String> = engine_columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
-    let lookup_pins = if session.is_some() {
+    let lookup_pins = if session.is_some() || at_open {
         LookupPins::Session(&pins)
     } else {
         LookupPins::Current
@@ -611,7 +625,7 @@ pub(crate) async fn run_loaded(
     };
     if let Some(hit) = vs.cache.get(&key) {
         index(&key);
-        return Ok(response(&hit, as_of));
+        return Ok(response(&hit, data_as_of));
     }
 
     // The engine stops the query at `Limits::timeout` too; dropping the future frees the client.
@@ -698,7 +712,7 @@ pub(crate) async fn run_loaded(
         warnings,
         masked_fields,
     };
-    let out = response(&answer, as_of);
+    let out = response(&answer, data_as_of);
     vs.cache.put(key.clone(), answer);
     index(&key);
     Ok(out)
@@ -845,7 +859,8 @@ async fn run_range(
         .await
         .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
     // The same key as the S2 cell routes: per workbook revision, viewer and session.
-    let key = CacheKey::new(wb.id, wb.rev, viewer, session);
+    let pins = crate::lift_engine::read_pins(st, ctx, wb, pins).await?;
+    let key = CacheKey::new(wb.id, wb.rev, viewer, session, &pins);
     let read = src.clone();
     let (model, table) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
         let t = range_table(&m, &read);

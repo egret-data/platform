@@ -1021,9 +1021,10 @@ mod route {
             (1, 1, "999"),
         ]);
         let model = SheetModel::build(vec![("s1".into(), "Data".into(), poison)]).unwrap();
-        f.sheets
-            .cache
-            .put(CacheKey::new(id, rev, f.owner, Some(&a)), model);
+        f.sheets.cache.put(
+            CacheKey::new(id, rev, f.owner, Some(&a), &Default::default()),
+            model,
+        );
 
         let (s, b) = f.run(id, &f.editor_tok, &b_session, None).await;
         assert_eq!(s, StatusCode::OK, "{b}");
@@ -1032,10 +1033,13 @@ mod route {
             json!([["North", 30], ["South", 5]]),
             "B reads its own model"
         );
-        assert!(f
-            .sheets
-            .cache
-            .contains(&CacheKey::new(id, rev, f.editor, Some(&b_session))));
+        assert!(f.sheets.cache.contains(&CacheKey::new(
+            id,
+            rev,
+            f.editor,
+            Some(&b_session),
+            &Default::default()
+        )));
 
         let (s, b) = f.run(id, &f.owner_tok, &a, None).await;
         assert_eq!(s, StatusCode::OK, "{b}");

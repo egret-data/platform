@@ -1101,7 +1101,7 @@ async fn the_model_cache_is_keyed_by_viewer() {
     let (s, b) = open(&f, &f.editor_tok, id, "in").await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let session = b["session"].as_str().unwrap();
-    let key = |viewer| CacheKey::new(id, rev, viewer, Some(session));
+    let key = |viewer| CacheKey::new(id, rev, viewer, Some(session), &Default::default());
     assert!(
         f.sheets.cache.contains(&key(f.editor)),
         "the opener's model is cached"

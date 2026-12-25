@@ -342,6 +342,15 @@ fn table_refs(text: &str) -> Vec<TableRef> {
     out
 }
 
+/// The names formula `input` reads as data tabs (`Orders` of `Orders[Revenue]`), whether or not
+/// the workbook has them.
+pub(super) fn tables_named(input: &str) -> Vec<String> {
+    match input.strip_prefix('=') {
+        Some(body) if body.contains('[') => table_refs(body).into_iter().map(|r| r.name).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Index of the `)` matching the `(` at `open`.
 fn matching_paren(ch: &[char], open: usize) -> Option<usize> {
     let mut depth = 0usize;
@@ -990,6 +999,14 @@ impl SheetModel {
     /// When the engine values this model holds were read, or `None` when it holds none.
     pub fn lifted_since(&self) -> Option<std::time::Instant> {
         self.lift.lifted_since
+    }
+
+    /// Gives the lift queries of a cached model the time of the request that runs it now: the
+    /// model keeps the time cap of the request that built it otherwise.
+    pub fn set_lift_deadline(&mut self, deadline: std::time::Instant) {
+        if let Some(env) = &mut self.lift.env {
+            env.deadline = Some(deadline);
+        }
     }
 
     fn hidden_index(&self) -> u32 {
