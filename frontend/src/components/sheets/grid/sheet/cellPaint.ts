@@ -58,7 +58,7 @@ export interface PaintCtx {
   clip(): void;
   fillRect(x: number, y: number, w: number, h: number): void;
   fillText(text: string, x: number, y: number): void;
-  measureText(text: string): { width: number };
+  measureText(text: string): { width: number; actualBoundingBoxAscent?: number; actualBoundingBoxDescent?: number };
   moveTo(x: number, y: number): void;
   lineTo(x: number, y: number): void;
   stroke(): void;
@@ -209,7 +209,17 @@ function fontOf(style: CellStyle, opts: OverlayOptions): string {
   return `${style.i ? "italic " : ""}${style.b ? "bold " : ""}${fontPx(style, opts)}px ${family}`;
 }
 
-const lineHeight = (px: number) => Math.round(px * 1.25);
+/** A line's height at a zoom: rounded at 100 % and then scaled, so text keeps its place in the row at every zoom. */
+const lineHeight = (px: number, zoom: number) => Math.round((px / zoom) * 1.25) * zoom;
+
+/**
+ * How far below a line's middle to draw so that its capitals and digits are centred on it: the canvas "middle" baseline
+ * is the middle of the em box, which sits lower than theirs. Glide shifts its own text (the row numbers) the same way.
+ */
+function middleShift(ctx: PaintCtx): number {
+  const m = ctx.measureText("H");
+  return ((m.actualBoundingBoxAscent ?? 0) - (m.actualBoundingBoxDescent ?? 0)) / 2;
+}
 
 /** The edge between a cell and its neighbour on one side: the top or left cell's side wins, the other's is the fallback. */
 function resolveEdge(grid: PaintGrid, row: number, col: number, side: "top" | "right" | "bottom" | "left"): BorderSide | null {
@@ -320,8 +330,8 @@ export function textPlan(grid: PaintGrid, row: number, col: number, measure: Mea
 }
 
 function paintLines(ctx: PaintCtx, lines: string[], area: Rect, style: CellStyle, align: TextPlan["align"], v: TextPlan["v"], opts: OverlayOptions, clip: Rect): void {
-  const px = fontPx(style, opts);
-  const lh = lineHeight(px);
+  const z = opts.zoom ?? 1;
+  const lh = lineHeight(fontPx(style, opts), z);
   const color = inkOf(style, opts);
   ctx.save();
   ctx.beginPath();
@@ -332,12 +342,12 @@ function paintLines(ctx: PaintCtx, lines: string[], area: Rect, style: CellStyle
   ctx.textAlign = align;
   ctx.textBaseline = "middle";
   const block = lines.length * lh;
-  const z = opts.zoom ?? 1;
+  const shift = middleShift(ctx);
   const top = v === "top" ? area.y + 3 * z : v === "middle" ? area.y + (area.height - block) / 2 : area.y + area.height - 3 * z - block;
   const x = align === "left" ? area.x + PAD * z : align === "right" ? area.x + area.width - PAD * z : area.x + area.width / 2;
   lines.forEach((line, i) => {
     const cy = top + i * lh + lh / 2;
-    ctx.fillText(line, x, cy);
+    ctx.fillText(line, x, cy + shift);
     if (style.strike || style.u) paintDecorations(ctx, line, x, cy, align, style, color, z);
   });
   ctx.restore();

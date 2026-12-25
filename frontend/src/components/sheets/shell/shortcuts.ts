@@ -3,7 +3,7 @@ import { availability, type ShellAction, type ShellContext } from "./menuModel";
 
 /**
  * Keys in the map that do nothing in this build, so neither the shortcuts dialog nor a menu may show them:
- * comments arrive with S5; the menu and region keys are wired by later commits of G6.
+ * comments arrive with S5.
  */
 export const NOT_BOUND: ReadonlySet<string> = new Set(["comment.add"]);
 

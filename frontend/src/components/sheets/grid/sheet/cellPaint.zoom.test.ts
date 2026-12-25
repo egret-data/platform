@@ -105,4 +105,23 @@ describe("sheet paint at a zoom", () => {
     expect(g.zoom).toBe(1.5);
     expect(gridOf(source).width(0)).toBe(120);
   });
+
+  it("unset, middle and top text keep their place in the row at every zoom, with capitals centred on the line", () => {
+    // Capitals 0.7 em high whose middle is 0.1 em above the em box's: what "H" measures from the "middle" baseline.
+    const paintAt = (v: CellStyle["v"], z: number) => {
+      const { ctx, log, fonts } = recorder();
+      const em = () => Number(/([\d.]+)px/.exec(fonts.at(-1) ?? "")![1]);
+      ctx.measureText = t => ({ width: t.length * 7, actualBoundingBoxAscent: 0.45 * em(), actualBoundingBoxDescent: 0.25 * em() });
+      paintOverlay(ctx, zoomed(grid({ "0:0": { text: "Hi", style: { v } } }), z), [rectAt(0, 0, z)], measure, { baseFontPx: 13 });
+      const y = Number(/^text:Hi@[\d.]+,([\d.]+):/.exec(log.find(l => l.startsWith("text:Hi@"))!)![1]);
+      return y / z; // where the em box's middle is drawn, at 100 %
+    };
+    for (const z of [0.5, 0.75, 1, 1.25, 1.5, 2]) {
+      // A 21 px row, 16 px line and 3 px padding: the line's middle is at 10 (bottom), 10.5 (middle) and 11 (top); + 0.1 em.
+      expect(paintAt(null, z), `unset at ${z}`).toBeCloseTo(11.3, 5);
+      expect(paintAt("bottom", z), `bottom at ${z}`).toBeCloseTo(11.3, 5);
+      expect(paintAt("middle", z), `middle at ${z}`).toBeCloseTo(11.8, 5);
+      expect(paintAt("top", z), `top at ${z}`).toBeCloseTo(12.3, 5);
+    }
+  });
 });
