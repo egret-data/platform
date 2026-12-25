@@ -259,7 +259,11 @@ export class LeaseController implements LeaseGate {
         return true;
       }
     }
-    if (this.disposed) return false;
+    if (this.disposed) {
+      // The screen went away while the server was answering: the lease exists there and nobody will renew or release it.
+      this.deps.client.releaseOnLeave(grant.lease_id);
+      return false;
+    }
     this.leaseId = grant.lease_id;
     this.lostNotice = null;
     this.lostPending = false;

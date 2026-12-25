@@ -552,3 +552,22 @@ describe("LeaseController: events that are older than this tab's own release", (
     expect(await lease.ensure()).toBe(true);
   });
 });
+
+describe("LeaseController: leaving while start is in flight", () => {
+  const pendingStart = () => {
+    let resolve!: (g: EditGrant) => void;
+    const client = fakeClient({ start: vi.fn(() => new Promise<EditGrant>(r => (resolve = r))) });
+    return { client, grantNow: (g: EditGrant) => resolve(g) };
+  };
+  it("unmounting gives a lease that arrives afterwards back to the server", async () => {
+    const { client, grantNow } = pendingStart();
+    const { lease } = make({ client });
+    lease.activate();
+    const asked = lease.ensure();
+    lease.dispose();
+    grantNow(grant());
+    expect(await asked).toBe(false);
+    expect(client.release.mock.calls.length + client.releaseOnLeave.mock.calls.length).toBe(1);
+    expect(lease.headers({})["X-Egret-Sheet-Lease"]).toBeUndefined();
+  });
+});
