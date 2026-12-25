@@ -1812,7 +1812,8 @@ pub struct ApplyOpsResponse {
     pub rows: u32,
     #[schema(minimum = 0)]
     pub cols: u32,
-    /// More than 20,000 cells changed: re-open the tab instead of patching.
+    /// More than 20,000 cells changed, or an `object_update` renamed a table and the server
+    /// rewrote `Name[Col]` formulas on other sheets: re-open the workbook instead of patching.
     pub reload: bool,
     /// The full merge list of every tab whose merges changed; absent when none did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -63,8 +63,13 @@ pub enum Edit<'a> {
     },
     /// Unqualified refs get `tab!` (a formula moved away from `tab`).
     Qualify { tab: &'a str },
-    /// Tabs renamed `(old, new)`; all applied in one pass, so swaps work.
-    Rename(&'a [(String, String)]),
+    /// Names renamed `(old, new)`, all applied in one pass, so swaps work. `sheets` are sheet
+    /// tabs (`Name!A1`); `tables` are data tabs and table objects (`Name[Col]`). A migrated
+    /// sheet and its table share a name, so the two kinds never rewrite each other's refs.
+    Rename {
+        sheets: &'a [(String, String)],
+        tables: &'a [(String, String)],
+    },
 }
 
 fn same_tab(a: &str, b: &str) -> bool {
@@ -151,11 +156,12 @@ fn rewrite_seen(
     seen: &mut dyn FnMut(&Ref),
 ) -> Option<String> {
     let body = input.strip_prefix('=')?;
-    if let Edit::Rename(list) = edit {
+    if let Edit::Rename { sheets, tables } = edit {
         // Cheap skip: no old name appears at all.
         let low = body.to_lowercase();
-        if !list
+        if !sheets
             .iter()
+            .chain(tables.iter())
             .any(|(old, _)| low.contains(&old.to_lowercase()))
         {
             return None;
@@ -208,7 +214,7 @@ fn rewrite_seen(
             } else {
                 written.clone()
             };
-            match renamed(edit, &name) {
+            match renamed(edit, &name, true) {
                 Some(new) => {
                     out.push_str(&quote_name(new));
                     changed = true;
@@ -362,9 +368,10 @@ fn uses_cols(form: Form) -> bool {
     form != Form::Rows
 }
 
-fn renamed<'a>(edit: &Edit<'a>, name: &str) -> Option<&'a str> {
+/// The new name of sheet (`table` false) or table `name`, if this edit renames it.
+fn renamed<'a>(edit: &Edit<'a>, name: &str, table: bool) -> Option<&'a str> {
     match edit {
-        Edit::Rename(list) => list
+        Edit::Rename { sheets, tables } => (if table { *tables } else { *sheets })
             .iter()
             .find(|(old, _)| same_tab(old, name))
             .map(|(_, new)| new.as_str()),
@@ -552,8 +559,8 @@ fn transform(r: &Ref, here: &str, edit: &Edit<'_>) -> Outcome {
                 sheet: Some(Some(t.to_string())),
             };
         }
-        Edit::Rename(_) => {
-            return match r.sheet.as_deref().and_then(|s| renamed(edit, s)) {
+        Edit::Rename { .. } => {
+            return match r.sheet.as_deref().and_then(|s| renamed(edit, s, false)) {
                 Some(new) => Outcome::Changed {
                     a,
                     b,
@@ -780,12 +787,15 @@ mod tests {
 
     #[test]
     fn rename_rewrites_sheet_and_data_tab_refs_and_quotes_when_needed() {
-        let list = vec![
-            ("Inputs".to_string(), "Q1 plan".to_string()),
+        let sheets = vec![("Inputs".to_string(), "Q1 plan".to_string())];
+        let tables = vec![
             ("Orders".to_string(), "Sales".to_string()),
             ("Sales".to_string(), "Orders".to_string()),
         ];
-        let e = Edit::Rename(&list);
+        let e = Edit::Rename {
+            sheets: &sheets,
+            tables: &tables,
+        };
         let r = |f: &str| rewrite(f, "X", &e);
         assert_eq!(
             r("=Inputs!A1+'inputs'!A1:B2+\"Inputs!A1\"").unwrap(),
@@ -797,11 +807,22 @@ mod tests {
             "a swap in one pass"
         );
         assert_eq!(r("=A1+Inputs2!A1"), None);
-        let list = vec![("A".to_string(), "It's".to_string())];
         assert_eq!(
-            rewrite("=A!B1", "X", &Edit::Rename(&list)).unwrap(),
-            "='It''s'!B1"
+            r("=Orders!A1+Sales!A1"),
+            None,
+            "a table's rename leaves a sheet of that name alone"
         );
+        assert_eq!(
+            r("=Inputs[Col]"),
+            None,
+            "a sheet's rename leaves a table of that name alone"
+        );
+        let list = vec![("A".to_string(), "It's".to_string())];
+        let e = Edit::Rename {
+            sheets: &list,
+            tables: &[],
+        };
+        assert_eq!(rewrite("=A!B1", "X", &e).unwrap(), "='It''s'!B1");
     }
 
     #[test]

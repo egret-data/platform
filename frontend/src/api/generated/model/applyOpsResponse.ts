@@ -25,7 +25,10 @@ export interface ApplyOpsResponse {
   rows: number;
   /** @minimum 0 */
   cols: number;
-  /** More than 20,000 cells changed: re-open the tab instead of patching. */
+  /**
+     * More than 20,000 cells changed, or an `object_update` renamed a table and the server
+     * rewrote `Name[Col]` formulas on other sheets: re-open the workbook instead of patching.
+     */
   reload: boolean;
   /** The full merge list of every tab whose merges changed; absent when none did. */
   merges?: TabMerges[];

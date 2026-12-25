@@ -27851,7 +27851,7 @@
           "sheets"
         ],
         "summary": "Apply edit ops to a sheet tab",
-        "description": "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
+        "description": "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
         "operationId": "apply_ops",
         "parameters": [
           {
@@ -86977,7 +86977,7 @@
           },
           "reload": {
             "type": "boolean",
-            "description": "More than 20,000 cells changed: re-open the tab instead of patching."
+            "description": "More than 20,000 cells changed, or an `object_update` renamed a table and the server\nrewrote `Name[Col]` formulas on other sheets: re-open the workbook instead of patching."
           },
           "merges": {
             "type": "array",

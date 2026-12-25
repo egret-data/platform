@@ -486,22 +486,32 @@ async fn settle_sheet_refs(
     Ok(())
 }
 
-/// Tabs `doc` renames from `previous` rewrite every sheet formula that names them (S2 §6.3):
-/// changed contents are stored under their new hash and the tabs point at it.
+/// Tabs and tables `doc` renames from `previous` rewrite every sheet formula that names them
+/// (S2 §6.3, G3 C4): changed contents are stored under their new hash and the tabs point at it.
+/// A sheet tab's rename rewrites `Name!A1`; a data tab's or table object's rewrites `Name[Col]`.
+/// The one place both saves (a PUT and an ops batch) call.
 async fn rename_in_formulas(
     conn: &mut sqlx::PgConnection,
     workbook_id: Uuid,
     doc: &mut WorkbookDoc,
     previous: &WorkbookDoc,
 ) -> Result<()> {
-    let mut renames: Vec<(String, String)> = doc
-        .tabs
-        .iter()
-        .filter_map(|t| {
-            let old = previous.tabs.iter().find(|o| o.key == t.key)?;
-            (old.name != t.name).then(|| (old.name.clone(), t.name.clone()))
-        })
-        .collect();
+    let mut sheets: Vec<(String, String)> = Vec::new();
+    let mut renames: Vec<(String, String)> = Vec::new();
+    for t in &doc.tabs {
+        let Some(old) = previous.tabs.iter().find(|o| o.key == t.key) else {
+            continue;
+        };
+        if old.name == t.name {
+            continue;
+        }
+        let pair = (old.name.clone(), t.name.clone());
+        if t.kind == TabKind::Sheet {
+            sheets.push(pair);
+        } else {
+            renames.push(pair);
+        }
+    }
     // A table object is named like a data tab (`Orders[Col]`): its rename rewrites the same way.
     let tables = |d: &WorkbookDoc| -> Vec<(String, String)> {
         crate::doc::data_sources(d)
@@ -519,10 +529,13 @@ async fn rename_in_formulas(
             }
         }
     }
-    if renames.is_empty() {
+    if renames.is_empty() && sheets.is_empty() {
         return Ok(());
     }
-    let edit = shift::Edit::Rename(&renames);
+    let edit = shift::Edit::Rename {
+        sheets: &sheets,
+        tables: &renames,
+    };
     let hashes = sheet_refs(doc);
     let mut moved: Vec<([u8; 32], String)> = Vec::new();
     for (hash, stored) in contents_by_hash(&mut *conn, workbook_id, &hashes).await? {
@@ -548,6 +561,20 @@ async fn rename_in_formulas(
         }
     }
     Ok(())
+}
+
+/// Every rename `doc` makes against `previous`: calculated-column formulas, then sheet formulas.
+/// True when the document or any stored sheet content changed because of it.
+async fn apply_renames(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &mut WorkbookDoc,
+    previous: &WorkbookDoc,
+) -> Result<bool> {
+    let before = doc.clone();
+    crate::calc::rename_in_calc_formulas(doc, previous);
+    rename_in_formulas(conn, workbook_id, doc, previous).await?;
+    Ok(*doc != before)
 }
 
 /// Filled cells across the document's sheet tabs (a tab sharing content counts again).
@@ -872,7 +899,19 @@ pub async fn update_doc(
         max_filled_cells,
         max_sheet_rows,
     };
-    save_doc(db, ws, id, guard, name, doc, expected_rev, save).await
+    let mut rewrote = false;
+    save_doc_flagged(
+        db,
+        ws,
+        id,
+        guard,
+        name,
+        doc,
+        expected_rev,
+        save,
+        &mut rewrote,
+    )
+    .await
 }
 
 /// [`lease::applied`] outside a transaction: for a route that sees a stale `If-Match` before it
@@ -883,7 +922,8 @@ pub async fn write_applied(db: &Db, workbook_id: Uuid, guard: &WriteGuard) -> Re
 }
 
 /// Save a cell-ops result: `doc` already names the new contents, which are stored in the same
-/// transaction (coalescing and retention as for [`update`]).
+/// transaction (coalescing and retention as for [`update`]). The flag is true when a rename in
+/// `doc` rewrote formulas (so the caller's cached model and change list are stale).
 #[allow(clippy::too_many_arguments)]
 pub async fn update_contents(
     db: &Db,
@@ -894,13 +934,26 @@ pub async fn update_contents(
     expected_rev: i64,
     contents: &[NewContent],
     layout: bool,
-) -> Result<UpdateOutcome> {
+) -> Result<(UpdateOutcome, bool)> {
     let save = Save::Ops(contents, layout);
-    save_doc(db, ws, id, guard, None, doc, expected_rev, save).await
+    let mut rewrote = false;
+    let out = save_doc_flagged(
+        db,
+        ws,
+        id,
+        guard,
+        None,
+        doc,
+        expected_rev,
+        save,
+        &mut rewrote,
+    )
+    .await?;
+    Ok((out, rewrote))
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn save_doc(
+async fn save_doc_flagged(
     db: &Db,
     ws: WorkspaceId,
     id: Uuid,
@@ -909,6 +962,7 @@ async fn save_doc(
     doc: &WorkbookDoc,
     expected_rev: i64,
     save: Save<'_>,
+    rewrote: &mut bool,
 ) -> Result<UpdateOutcome> {
     let author = guard.user;
     let mut doc = doc.clone();
@@ -954,8 +1008,7 @@ async fn save_doc(
             let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
             settle_sheet_refs(&mut tx, id, &mut doc, previous.as_ref()).await?;
             if let Some(previous) = &previous {
-                crate::calc::rename_in_calc_formulas(&mut doc, previous);
-                rename_in_formulas(&mut tx, id, &mut doc, previous).await?;
+                *rewrote = apply_renames(&mut tx, id, &mut doc, previous).await?;
             }
             let would = sheet_cells(&mut tx, id, &doc).await?;
             if would > max_filled_cells {
@@ -994,6 +1047,11 @@ async fn save_doc(
         Save::Ops(contents, layout) => {
             for c in contents {
                 put_content(&mut tx, id, c).await?;
+            }
+            // A renamed table reaches formulas on every sheet, not only the ones this batch
+            // touched; the stored contents (just written) are rewritten in this transaction.
+            if let Some(previous) = load(&mut tx, ws, id).await?.map(|w| w.doc) {
+                *rewrote = apply_renames(&mut tx, id, &mut doc, &previous).await?;
             }
             (false, layout)
         }

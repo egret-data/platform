@@ -417,7 +417,7 @@ enum OpsOutcome {
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells",
     summary = "Apply edit ops to a sheet tab",
-    description = "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
+    description = "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -660,7 +660,7 @@ pub(crate) async fn apply_ops(
             .map_err(|e| domain(SheetsHttpError::Validation(e)))?;
     }
     let new: Vec<NewContent> = contents.into_iter().map(|(_, c)| c).collect();
-    let saved = store::update_contents(
+    let (saved, rewrote) = store::update_contents(
         &st.db,
         ctx.workspace_id,
         id,
@@ -690,10 +690,13 @@ pub(crate) async fn apply_ops(
         }
         UpdateOutcome::Invalid(e) => return Err(domain(SheetsHttpError::Validation(e))),
     };
-    st.sheets.cache.put(
-        CacheKey::new(saved.id, saved.rev, viewer, req.session.as_deref(), &pins),
-        model,
-    );
+    // A rename rewrote formulas the model still holds in their old form: it must not be reused.
+    if !rewrote {
+        st.sheets.cache.put(
+            CacheKey::new(saved.id, saved.rev, viewer, req.session.as_deref(), &pins),
+            model,
+        );
+    }
     audit::emit(&st.audit, &ctx, audit::UPDATE, saved.id, saved.version, {
         let mut detail = json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched });
         if objects_changed > 0 {
@@ -712,7 +715,7 @@ pub(crate) async fn apply_ops(
         );
     }
 
-    let reload = changed.len() > RELOAD_OVER;
+    let reload = rewrote || changed.len() > RELOAD_OVER;
     let changed = if reload {
         Vec::new()
     } else {
@@ -737,7 +740,18 @@ pub(crate) async fn apply_ops(
         objects: object_tabs
             .iter()
             .filter_map(|k| {
-                object_map.get(k).map(|list| TabObjects {
+                // After a rename the saved document holds the rewritten calculated columns.
+                let list = if rewrote {
+                    saved
+                        .doc
+                        .tabs
+                        .iter()
+                        .find(|t| &t.key == k)
+                        .map(|t| &t.objects)
+                } else {
+                    object_map.get(k)
+                };
+                list.map(|list| TabObjects {
                     tab: k.clone(),
                     objects: list.clone(),
                 })
