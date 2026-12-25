@@ -37,16 +37,15 @@ pub enum OpFailure {
     },
     /// `400 merged_cell { index, reason }`: the op cuts through or writes into a merged area.
     Merged { index: usize, reason: String },
-    /// `409 object_overlap { index, object, reason }`: a merge would cut across a connected
-    /// table or pivot.
+    /// `409 object_overlap { index, object, reason }` (C3, one shape for every cause): a merge
+    /// would cut across a table or pivot, an input or an object's footprint would sit over one,
+    /// or an object would land on filled or merged cells. `object` names the object in the way
+    /// and is `None` when cells are.
     ObjectOverlap {
         index: usize,
-        object: String,
+        object: Option<String>,
         reason: String,
     },
-    /// `409 object_overlap`: op `index` would put an input, or an object's footprint, over a
-    /// table or pivot (or an object over filled cells); `message` names what it meets.
-    Overlap { index: usize, message: String },
 }
 
 /// Objects of every sheet tab, by host tab key (G2).
@@ -721,7 +720,7 @@ fn merge_vs_objects(
     {
         Some((name, at)) => Err(OpFailure::ObjectOverlap {
             index,
-            object: name.clone(),
+            object: Some(name.clone()),
             reason: format!(
                 "Merged cells can't cut across {name} ({}). Move it or pick other cells.",
                 merges::a1(at)
@@ -736,6 +735,13 @@ pub(crate) fn filled_in(grid: &Grid, range: &CellRange) -> bool {
     grid.cells
         .range((range.r0, 0)..=(range.r1, u32::MAX))
         .any(|(&(_, c), cell)| c >= range.c0 && c <= range.c1 && !cell.input.is_empty())
+}
+
+pub(crate) fn merged_message(range: &CellRange) -> String {
+    format!(
+        "That would cover merged cells in {}. Unmerge them or pick another place.",
+        objects::a1_range(range)
+    )
 }
 
 pub(crate) fn filled_message(range: &CellRange) -> String {
@@ -831,15 +837,24 @@ fn check_place(
     };
     if let Some(other) = objects::first_overlap(list, &fp, skip_id) {
         let other_fp = objects::footprint(other, (MAX_ROWS, MAX_COLS)).unwrap_or(fp);
-        return Err(OpFailure::Overlap {
+        return Err(OpFailure::ObjectOverlap {
             index,
-            message: objects::overlap_message(other, &other_fp),
+            object: Some(other.name().to_string()),
+            reason: objects::overlap_message(other, &other_fp),
         });
     }
     if filled_in(grid, &fp) {
-        return Err(OpFailure::Overlap {
+        return Err(OpFailure::ObjectOverlap {
             index,
-            message: filled_message(&fp),
+            object: None,
+            reason: filled_message(&fp),
+        });
+    }
+    if let Some(m) = grid.merges.iter().find(|m| merges::intersects(m, &fp)) {
+        return Err(OpFailure::ObjectOverlap {
+            index,
+            object: None,
+            reason: merged_message(m),
         });
     }
     Ok(())
@@ -869,9 +884,10 @@ fn check_cells_vs_objects(
                     && grid.cells.get(&(r, c)).is_some_and(|x| !x.input.is_empty())
             });
             if hit {
-                return Err(OpFailure::Overlap {
+                return Err(OpFailure::ObjectOverlap {
                     index,
-                    message: objects::overlap_message(obj, &fp),
+                    object: Some(obj.name().to_string()),
+                    reason: objects::overlap_message(obj, &fp),
                 });
             }
         }
@@ -1572,11 +1588,13 @@ fn shift_objects(
     let Some(list) = objects.get_mut(key) else {
         return Ok(Vec::new());
     };
-    let changes =
-        objects::shift_anchors(list, axis, at, count, insert).map_err(|c| OpFailure::Overlap {
+    let changes = objects::shift_anchors(list, axis, at, count, insert).map_err(|c| {
+        OpFailure::ObjectOverlap {
             index,
-            message: c.message,
-        })?;
+            object: Some(c.object),
+            reason: c.message,
+        }
+    })?;
     if !changes.is_empty() {
         applied.object_tabs.insert(key.to_string());
         applied.objects_changed += changes.len();

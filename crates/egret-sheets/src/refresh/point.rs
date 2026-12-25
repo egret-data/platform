@@ -18,8 +18,8 @@ use uuid::Uuid;
 
 use super::policy::load_policy;
 use crate::dto::{
-    RefreshMode, RefreshState, RefreshStatus, RefreshTabStatus, RefreshVia, SheetTab, TabKind,
-    TabWarning, TabWarningCode, Workbook,
+    RefreshMode, RefreshState, RefreshStatus, RefreshTabStatus, RefreshVia, SheetTab, TabWarning,
+    TabWarningCode, Workbook,
 };
 use crate::routes_workbook::{
     calc_lookups, calc_plan, current_snapshot, data_source, describe, lookup_snapshots, LookupPins,

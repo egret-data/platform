@@ -202,19 +202,19 @@ pub enum SheetsHttpError {
     },
     /// 400 `merged_cell`: op `index` cuts through or writes into a merged area (G7a).
     MergedCell { index: usize, reason: String },
-    /// 409 `object_overlap`: a merge (op `index`) would cut across connected object `object`.
+    /// 409 `object_overlap` (C3, one shape for every cause): op or object `index` would put a
+    /// table or pivot over another object (`object` names it), over filled or merged cells
+    /// (`object` is null), or cut across one with a merge or a line insert. The message is the
+    /// reason.
     ObjectOverlap {
         index: usize,
-        object: String,
+        object: Option<String>,
         reason: String,
     },
     /// 409 `doc_schema`: an object op on a schema-1 document, or a save that would change a
     /// document's schema, reached a server that keeps documents at schema 1
     /// (`sheets.doc_schema = 1`, G2).
     DocSchema,
-    /// 409 `object_overlap`: the change would put a table or pivot over another one or over
-    /// filled cells, or an input over one (G2); nothing is stored.
-    PlacementOverlap { message: String },
     /// 413 `sheet_too_large`: the workbook would hold more filled cells than `limit`.
     SheetTooLarge { limit: u64, would: u64 },
     /// 413 `sheet_too_large`: one request touches more cells than `limit`.
@@ -734,7 +734,7 @@ impl IntoResponse for SheetsHttpError {
             } => (
                 StatusCode::CONFLICT,
                 Json(ErrorBody {
-                    error: format!("op {index}: {reason}"),
+                    error: reason.clone(),
                     code: Some("object_overlap".into()),
                     details: Some(
                         serde_json::json!({ "index": index, "object": object, "reason": reason }),
@@ -747,15 +747,6 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: "Objects are not enabled on this server yet".into(),
                     code: Some("doc_schema".into()),
-                    details: None,
-                }),
-            )
-                .into_response(),
-            Self::PlacementOverlap { message } => (
-                StatusCode::CONFLICT,
-                Json(ErrorBody {
-                    error: message,
-                    code: Some("object_overlap".into()),
                     details: None,
                 }),
             )
@@ -1327,7 +1318,7 @@ pub(crate) async fn get_workbook(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
-        (status = 409, description = "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `object_overlap`: a new or moved table or pivot would cover filled cells of its sheet; `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`, `details.kind: filled`, `limit`, `would`); over a lowered `sheets.max_cells`, a save that does not add filled cells (a rename) still passes", body = ErrorBody),
         (status = 428, description = "If-Match is missing", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1397,8 +1388,12 @@ pub(crate) async fn update_workbook(
             Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
         store::UpdateOutcome::Invalid(e) => Err(domain(SheetsHttpError::Validation(e))),
-        store::UpdateOutcome::ObjectOverlap { message } => {
-            Err(domain(SheetsHttpError::PlacementOverlap { message }))
+        store::UpdateOutcome::ObjectOverlap { index, message } => {
+            Err(domain(SheetsHttpError::ObjectOverlap {
+                index,
+                object: None,
+                reason: message,
+            }))
         }
     }
 }

@@ -141,6 +141,8 @@ pub struct AnchorChange {
 /// Why an insert or delete cannot move the objects of a sheet: the message of the 409.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
+    /// The name of the object in the way.
+    pub object: String,
     pub message: String,
 }
 
@@ -215,6 +217,7 @@ pub fn shift_anchors(
             if insert {
                 if fill || (f0 < at && at <= f1) {
                     return Err(Conflict {
+                        object: o.name().to_string(),
                         message: format!(
                             "That would split the {} \"{}\" ({}). Move the {} or pick another place.",
                             o.kind_word(),
@@ -227,6 +230,7 @@ pub fn shift_anchors(
                 if at <= f0 {
                     if u64::from(f1) + u64::from(count) >= u64::from(max) {
                         return Err(Conflict {
+                            object: o.name().to_string(),
                             message: format!(
                                 "That would push the {} \"{}\" past the last {word} of the sheet.",
                                 o.kind_word(),
@@ -241,6 +245,7 @@ pub fn shift_anchors(
             } else {
                 if fill || (at <= f1 && f0 < end) {
                     return Err(Conflict {
+                        object: o.name().to_string(),
                         message: format!(
                             "That would cut the {} \"{}\" ({}). Move the {} or pick another place.",
                             o.kind_word(),

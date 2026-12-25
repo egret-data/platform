@@ -46,6 +46,8 @@ pub enum UpdateOutcome {
     Invalid(ValidationError),
     /// A new or moved table or pivot would cover filled cells (409 `object_overlap`).
     ObjectOverlap {
+        /// The object's place in its sheet's `objects`.
+        index: usize,
         message: String,
     },
 }
@@ -826,6 +828,7 @@ async fn objects_breach(
                 .is_some_and(|g| crate::sheet::ops::filled_in(g, &fp))
             {
                 return Ok(Some(UpdateOutcome::ObjectOverlap {
+                    index: j,
                     message: crate::sheet::ops::filled_message(&fp),
                 }));
             }
@@ -908,14 +911,15 @@ async fn contents_by_hash<'e>(
 /// first resize that adds an unlabelled column entry) leaves it alone.
 ///
 /// Schema 2 (G2 join): a sheet tab's ordered object keys, and a table object's name,
-/// calculated columns and column labels, count the same way: `Orders[Amount]` is a formula
+/// calculated columns, column labels, size, `fill_sheet`, column order and hidden columns
+/// (G3 A5: its footprint and what it shows), count the same way: `Orders[Amount]` is a formula
 /// name like a data tab's. Pivot and chart names are not, and their other settings are plain
 /// updates.
 fn moves_layout(previous: &WorkbookDoc, doc: &WorkbookDoc) -> bool {
     use std::collections::BTreeSet;
     type Pairs<'a> = BTreeSet<(&'a str, &'a str)>;
-    /// (key, name, calculated (id, name), column (id, label)).
-    type Named<'a> = (&'a str, &'a str, Pairs<'a>, Pairs<'a>);
+    /// (key, name, calculated (id, name), column (id, label), shape).
+    type Named<'a> = (&'a str, &'a str, Pairs<'a>, Pairs<'a>, String);
     fn named<'a>(
         key: &'a str,
         name: &'a str,
@@ -930,7 +934,7 @@ fn moves_layout(previous: &WorkbookDoc, doc: &WorkbookDoc) -> bool {
             .iter()
             .filter_map(|c| Some((c.id.as_str(), c.label.as_deref()?)))
             .collect();
-        (key, name, calc, labels)
+        (key, name, calc, labels, String::new())
     }
     fn names(d: &WorkbookDoc) -> Vec<(Named<'_>, Vec<Named<'_>>)> {
         d.tabs
@@ -949,8 +953,25 @@ fn moves_layout(previous: &WorkbookDoc, doc: &WorkbookDoc) -> bool {
                             name,
                             calculated,
                             columns,
+                            size,
+                            fill_sheet,
+                            order,
                             ..
-                        } => named(id, name, calculated, columns),
+                        } => {
+                            let mut n = named(id, name, calculated, columns);
+                            // The footprint and the columns it shows (A5): an unsent op that
+                            // assumed the old ones must not be replayed.
+                            let hidden: Vec<&str> = columns
+                                .iter()
+                                .filter(|c| c.hidden)
+                                .map(|c| c.id.as_str())
+                                .collect();
+                            n.4 = format!(
+                                "{}x{}|{fill_sheet}|{order:?}|{hidden:?}",
+                                size.rows, size.cols
+                            );
+                            n
+                        }
                         other => named(other.id(), "", &[], &[]),
                     })
                     .collect();

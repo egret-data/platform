@@ -251,6 +251,8 @@ async fn object_ops_move_layout_rev_and_plain_updates_do_not() {
     let wb = with_table(&f).await;
     let mut frozen = table(&f, "t2", "Sales", 20, 4, "Amount");
     frozen["frozen"] = json!({ "columns": 1 });
+    // The size the resize above left: a changed size moves layout_rev (G3 A5).
+    frozen["size"] = json!({ "rows": 3, "cols": 2 });
     let table_ops = [
         (
             "object_insert",

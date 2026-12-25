@@ -90,7 +90,7 @@ impl World {
 #[track_caller]
 fn overlap(r: Result<egret_sheets::sheet::ops::Applied, OpFailure>) -> String {
     match r {
-        Err(OpFailure::Overlap { message, .. }) => message,
+        Err(OpFailure::ObjectOverlap { reason, .. }) => reason,
         other => panic!("expected an overlap, got {other:?}"),
     }
 }

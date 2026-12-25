@@ -434,7 +434,7 @@ enum OpsOutcome {
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`, or the change would put a table or pivot over another one or over filled cells, or insert or delete lines through one (the message names the object, e.g. `That would overlap the table \"Orders\" (A1:F17). Move the table or pick another place.`; nothing is stored); `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
@@ -621,7 +621,6 @@ pub(crate) async fn apply_ops(
                 object,
                 reason,
             },
-            OpFailure::Overlap { message, .. } => SheetsHttpError::PlacementOverlap { message },
         }));
     };
     if filled > max_filled_cells {
@@ -691,8 +690,12 @@ pub(crate) async fn apply_ops(
             return Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
         UpdateOutcome::Invalid(e) => return Err(domain(SheetsHttpError::Validation(e))),
-        UpdateOutcome::ObjectOverlap { message } => {
-            return Err(domain(SheetsHttpError::PlacementOverlap { message }))
+        UpdateOutcome::ObjectOverlap { index, message } => {
+            return Err(domain(SheetsHttpError::ObjectOverlap {
+                index,
+                object: None,
+                reason: message,
+            }))
         }
     };
     // A rename rewrote formulas the model still holds in their old form: it must not be reused.

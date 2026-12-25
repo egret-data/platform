@@ -114,7 +114,7 @@ fn world_with_table_at(r: u32, c: u32) -> World {
 #[track_caller]
 fn conflict(r: Result<egret_sheets::sheet::ops::Applied, OpFailure>) -> String {
     match r {
-        Err(OpFailure::Overlap { message, .. }) => message,
+        Err(OpFailure::ObjectOverlap { reason, .. }) => reason,
         other => panic!("expected a conflict, got {other:?}"),
     }
 }

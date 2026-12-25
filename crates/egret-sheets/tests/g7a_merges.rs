@@ -237,7 +237,7 @@ fn merge_over_a_connected_object_footprint_is_409_naming_it() {
             reason,
         } => {
             assert_eq!(index, 0);
-            assert_eq!(object, "Orders");
+            assert_eq!(object.as_deref(), Some("Orders"));
             assert!(reason.contains("Orders"), "{reason}");
         }
         other => panic!("{other:?}"),
