@@ -474,12 +474,44 @@ export function gridOf(source: {
 
 let shared: CanvasRenderingContext2D | null | undefined;
 
-/** Measures text on one shared canvas in the style's font; without a canvas (a test) it scales the default measure by size. */
-export function canvasMeasure(opts: { baseFontPx: number; fontFamily: string; fallback: (text: string) => number }): Measure {
+/** Most widths one measure holds: a viewport of wrapped text is some thousands, so this is many screens and a bounded few MB. */
+const MEASURE_CACHE_LIMIT = 20000;
+
+/**
+ * Measures text on one shared canvas in the style's font; without a canvas (a test) it scales the default measure by size.
+ * A width depends only on text and font, and wrapping asks for the same text again every frame, so widths are kept per
+ * font (bounded, and forgotten when fonts finish loading, as a width measured in the fallback font is wrong after).
+ */
+export function canvasMeasure(opts: {
+  baseFontPx: number;
+  fontFamily: string;
+  fallback: (text: string) => number;
+  /** A canvas to measure on, for a test. */
+  ctx?: CanvasRenderingContext2D;
+  limit?: number;
+  /** Where `loadingdone` comes from: `document.fonts` unless a test passes its own. */
+  fonts?: EventTarget;
+}): Measure {
+  const limit = opts.limit ?? MEASURE_CACHE_LIMIT;
+  const cache = new Map<string, number>();
+  const fonts = opts.fonts ?? (typeof document === "undefined" ? undefined : (document.fonts as EventTarget | undefined));
+  fonts?.addEventListener("loadingdone", () => cache.clear());
   return (text, style) => {
-    if (shared === undefined) shared = typeof document === "undefined" ? null : (document.createElement("canvas").getContext("2d") ?? null);
-    if (shared === null) return (opts.fallback(text) * fontPx(style, opts)) / opts.baseFontPx;
-    shared.font = fontOf(style, opts);
-    return shared.measureText(text).width;
+    const ctx = opts.ctx ?? canvas();
+    if (ctx === null) return (opts.fallback(text) * fontPx(style, opts)) / opts.baseFontPx;
+    const font = fontOf(style, opts);
+    const key = `${font}\n${text}`;
+    const hit = cache.get(key);
+    if (hit !== undefined) return hit;
+    ctx.font = font;
+    const width = ctx.measureText(text).width;
+    if (cache.size >= limit) cache.clear();
+    cache.set(key, width);
+    return width;
   };
+}
+
+function canvas(): CanvasRenderingContext2D | null {
+  if (shared === undefined) shared = typeof document === "undefined" ? null : (document.createElement("canvas").getContext("2d") ?? null);
+  return shared;
 }
