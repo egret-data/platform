@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { resolveFontFamily } from "@/components/chart/echarts/palette";
 import {
   cellName,
   columnLetter,
@@ -12,6 +11,7 @@ import {
   SHEET_ROW_HEIGHT,
   sheetTheme,
 } from "../theme/sheetTheme.js";
+import { gridFontFamily } from "../theme/gridFont";
 
 function relativeLuminance(hex: string): number {
   const value = hex.trim().replace(/^#/, "");
@@ -57,7 +57,7 @@ describe("sheet theme", () => {
     for (const theme of [light, dark]) {
       expect(theme.baseFontStyle).toBe("13px");
       expect(theme.editorFontSize).toBe("13px");
-      expect(theme.fontFamily).toBe(resolveFontFamily());
+      expect(theme.fontFamily).toBe(gridFontFamily());
       expect(theme.accentColor).toMatch(/^#[0-9a-f]{6}$/i);
       expect(theme.borderColor).toBeTruthy();
       expect(theme.bgHeader).toBeTruthy();

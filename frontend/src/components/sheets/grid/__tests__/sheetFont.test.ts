@@ -60,6 +60,19 @@ describe("the grid's font is the app's", () => {
     expect(toGridCell({ t: "n", v: "1234567890" }, column, 2)).toMatchObject({ displayData: expect.stringContaining("…") });
   });
 
+  it("takes digits from the tabular face while the app's font is Inter, with the app's whole stack behind it", async () => {
+    const { gridFontFamily } = await import("../theme/gridFont");
+    for (const inter of ['Inter, "Segoe UI", sans-serif', '"Inter", "Segoe UI", sans-serif', "Inter"]) {
+      app.font = inter;
+      expect(gridFontFamily()).toBe(`"Inter Tabular Digits", ${inter}`);
+    }
+    // Another font, also one that only starts like it or has Inter further down, is used as it is.
+    for (const other of ['"Inter Tight", sans-serif', "Interstate, sans-serif", "Lato, Inter, sans-serif"]) {
+      app.font = other;
+      expect(gridFontFamily()).toBe(other);
+    }
+  });
+
   it("follows the app's font when a theme changes it", async () => {
     const { sheetTheme, measureSheetText } = await import("../theme/sheetTheme");
     const { measureHeaderText } = await import("../autoFit");

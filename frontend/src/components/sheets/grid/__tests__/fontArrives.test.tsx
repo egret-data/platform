@@ -25,6 +25,7 @@ vi.mock("@glide-grid", async importOriginal => ({
 
 import { SheetGrid } from "../SheetGrid";
 import { SheetTabGrid } from "../sheet/SheetTabGrid";
+import { onFontsLoaded } from "../theme/textCanvas";
 
 /** Pixels per character: the fallback font's until the app's font is there. */
 let perChar = 7;
@@ -74,6 +75,26 @@ describe("the app's font arrives after the first paint", () => {
     expect(width("paid")).toBe(4 * 9 + 64);
     expect(width("status")).toBe(120);
     expect(captured.props!.theme).not.toBe(before);
+  });
+
+  it("Safari, which fires no loadingdone: the end of each load is seen through `ready`, until stopped", async () => {
+    const target = Object.assign(new EventTarget(), { ready: Promise.resolve(), status: "loading" });
+    const loaded = vi.fn();
+    const stop = onFontsLoaded(target, loaded);
+    // A load already under way, then a later one.
+    await vi.waitFor(() => expect(loaded).toHaveBeenCalledTimes(1));
+    let finish = () => {};
+    target.ready = new Promise<void>(r => (finish = r));
+    target.dispatchEvent(new Event("loading"));
+    await Promise.resolve();
+    expect(loaded).toHaveBeenCalledTimes(1);
+    finish();
+    await vi.waitFor(() => expect(loaded).toHaveBeenCalledTimes(2));
+    target.dispatchEvent(new Event("loading"));
+    stop();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(loaded).toHaveBeenCalledTimes(2);
   });
 
   it("a sheet tab repaints, and stops listening when it is closed", () => {

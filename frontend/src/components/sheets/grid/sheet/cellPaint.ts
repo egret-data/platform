@@ -1,4 +1,4 @@
-import { textCanvas } from "../theme/textCanvas";
+import { onFontsLoaded, textCanvas } from "../theme/textCanvas";
 import type { BorderSide, CellRange, CellStyle } from "./types";
 
 /** The font a styled cell is drawn in, or null when the style adds nothing to the base font. */
@@ -505,7 +505,7 @@ const NO_FONTS = {};
 const caches = new WeakMap<object, Map<string, number>>();
 
 /**
- * One width cache per font source with one `loadingdone` listener, however many measures are made: a measure is made per
+ * One width cache per font source with one listener for loaded fonts, however many measures are made: a measure is made per
  * grid mount, and a listener per measure would stay on `document.fonts` (holding its widths) after the tab is closed.
  * The key carries the font, so measures of different fonts share the map without mixing.
  */
@@ -516,7 +516,7 @@ function widthCache(fonts: EventTarget | undefined): Map<string, number> {
     const made = new Map<string, number>();
     cache = made;
     caches.set(owner, made);
-    fonts?.addEventListener("loadingdone", () => made.clear());
+    if (fonts !== undefined) onFontsLoaded(fonts, () => made.clear());
   }
   return cache;
 }
@@ -535,7 +535,7 @@ export function canvasMeasure(opts: {
   /** A canvas to measure on, for a test. */
   ctx?: CanvasRenderingContext2D;
   limit?: number;
-  /** Where `loadingdone` comes from: `document.fonts` unless a test passes its own. */
+  /** Whose loads are listened to: `document.fonts` unless a test passes its own. */
   fonts?: EventTarget;
 }): Measure {
   const limit = opts.limit ?? MEASURE_CACHE_LIMIT;

@@ -367,12 +367,3 @@ code {
 .progress-indeterminate {
   animation: progress-indeterminate 1.4s ease-in-out infinite;
 }
-
-/* The Sheets grid lines digits up in a column: Inter's 1 is narrower than its 8. A canvas takes numeric variants from its
-   element's CSS only, and only in the document: the grids' own canvases, and those hung off <html>, which are Glide's
-   two buffers and the one text is measured on (textCanvas.ts). Painted and measured text must agree. */
-html > canvas,
-[data-name="sheet-grid"] canvas,
-[data-name="sheet-tab-grid"] canvas {
-  font-variant-numeric: tabular-nums;
-}

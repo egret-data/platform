@@ -319,7 +319,8 @@ function clearMetrics() {
 async function clearCacheOnLoad() {
     if (isSSR || document?.fonts?.ready === undefined) return;
     // A subset file can load long after the first `ready` (its first character scrolls into view).
-    document.fonts.addEventListener?.("loadingdone", clearMetrics);
+    // Safari has no `loadingdone`; `ready` is a new promise for each load.
+    document.fonts.addEventListener?.("loading", () => void document.fonts.ready.then(clearMetrics));
     await document.fonts.ready;
     clearMetrics();
 }

@@ -54,26 +54,35 @@ async function openSheet(page: Page, theme: "light" | "dark" = "light", query = 
 
 /** The page's own Inter faces that are loaded, by the start of their unicode range. */
 const loadedInter = (page: Page) =>
-  page.evaluate(() => [...document.fonts].filter(f => /^"?Inter"?$/.test(f.family) && f.status === "loaded").map(f => f.unicodeRange.split(",")[0]!.trim()));
+  page.evaluate(() => [...document.fonts].filter(f => /^"?Inter"?$/.test(f.family) && f.status === "loaded").map(f => f.unicodeRange.split(",")[0]!.trim().toUpperCase()));
 
 /** The bitmap of the grid's canvas. */
 const pixels = (page: Page, grid: string) => page.evaluate(g => document.querySelector<HTMLCanvasElement>(`[data-name="${g}"] canvas`)!.toDataURL(), grid);
 
-/** Widths of same-length numbers on every canvas the grid paints on, buffers and measuring canvas included. */
-const digitWidths = (page: Page, grid: string) =>
-  page.evaluate(g => {
-    const all = [...document.querySelectorAll<HTMLCanvasElement>(`html > canvas, [data-name="${g}"] canvas`)];
-    return all.map(c => {
-      const ctx = c.getContext("2d")!;
-      ctx.save();
-      const widths = ["13px Inter", "26px Inter", "600 13px Inter"].map(font => {
-        ctx.font = font;
-        return ["1111111111", "8888888888", "0123456789"].map(t => Math.round(ctx.measureText(t).width * 10) / 10);
-      });
-      ctx.restore();
-      return widths;
-    });
-  }, grid);
+interface Recorded {
+  text: string;
+  font: string;
+  width: number;
+}
+
+/** Before the page's own code: every text painted on a canvas and every text measured, with the font and the width. */
+const recordText = (page: Page) =>
+  page.addInitScript(() => {
+    const w = window as unknown as { painted: Recorded[]; measured: Recorded[] };
+    w.painted = [];
+    w.measured = [];
+    const { fillText, measureText } = CanvasRenderingContext2D.prototype;
+    CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
+      w.painted.push({ text, font: this.font, width: measureText.call(this, text).width });
+      return fillText.call(this, text, ...rest);
+    };
+    CanvasRenderingContext2D.prototype.measureText = function (text) {
+      const m = measureText.call(this, text);
+      w.measured.push({ text, font: this.font, width: m.width });
+      return m;
+    };
+  });
+const recorded = (page: Page) => page.evaluate(() => { const { painted, measured } = window as unknown as { painted: Recorded[]; measured: Recorded[] }; return { painted, measured }; });
 
 test.describe("the app's font in the Sheets grid (mock)", () => {
   test.skip(!ENABLED, "set EGRET_E2E_SHEETS_FONT_MOCK=1");
@@ -89,21 +98,65 @@ test.describe("the app's font in the Sheets grid (mock)", () => {
     });
     await openData(page);
     await expect.poll(() => loadedInter(page)).toEqual(expect.arrayContaining(["U+0-FF", "U+102-103"]));
+    await expect.poll(() => page.evaluate(() => [...document.fonts].some(f => /Inter Tabular Digits/.test(f.family) && f.status === "loaded"))).toBe(true);
     expect(files.filter(f => LATIN.test(f.url)).map(f => f.status)).toContain(200);
     expect(files.filter(f => VIETNAMESE.test(f.url)).map(f => f.status)).toContain(200);
     expect(outside).toEqual([]);
   });
 
+  // No `page.route` here: it turns the browser's cache off, which a second face over the same file relies on in Firefox.
+  test("two faces read the Latin file, and it is downloaded once", async ({ page }) => {
+    await page.goto("/login");
+    const width = (text: string) =>
+      page.evaluate(t => {
+        const ctx = document.createElement("canvas").getContext("2d")!;
+        ctx.font = '13px "Inter Tabular Digits", Inter';
+        return ctx.measureText(t).width;
+      }, text);
+    await width("1a");
+    const faces = () => page.evaluate(() => [...document.fonts].filter(f => f.status === "loaded" && f.unicodeRange.toUpperCase().match(/^U\+(0-FF|30-39)/)).length);
+    await expect.poll(faces).toBe(2);
+    expect(await width("1111111111")).toBeCloseTo(await width("8888888888"), 1);
+    // Bytes that crossed the network: a copy from the cache transfers none, and one the server only confirms (304) a few hundred.
+    const downloads = await page.evaluate(() => (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).filter(e => e.name.includes("inter-latin-wght-normal") && e.transferSize > 10_000).length);
+    expect(downloads).toBe(1);
+  });
+
   for (const [name, grid, open] of [["data tab", "sheet-grid", openData], ["sheet tab", "sheet-tab-grid", openSheet]] as const) {
-    test(`${name}: digits have one width on every canvas that paints or measures`, async ({ page, browserName }) => {
-      test.skip(browserName === "firefox", "Firefox gives a canvas no font-variant-numeric");
+    test(`${name}: digits have one width, text keeps its spacing, and painted is measured`, async ({ page }) => {
+      await recordText(page);
       await open(page);
       await expect.poll(async () => (await loadedInter(page)).length).toBeGreaterThan(0);
-      const canvases = await digitWidths(page, grid);
-      // The canvas text is measured on takes the CSS only in the document, next to Glide's buffers.
-      await expect(page.locator('html > canvas[data-name="sheet-text-measure"]')).toHaveCount(1);
-      expect(canvases.length).toBeGreaterThan(3);
-      for (const byFont of canvases) for (const [ones, eights, mixed] of byFont) expect([eights, mixed]).toEqual([ones, ones]);
+      await page.waitForTimeout(800);
+      const { painted, measured } = await recorded(page);
+      // The font a number cell was painted in, and a row number's, as the canvas has them.
+      const number = painted.findLast(t => /^[\d.]{4,}$/.test(t.text))!;
+      expect(number.font).toMatch(/^13px "?Inter Tabular Digits"?, "?Inter"?,/);
+      const widths = await page.evaluate(({ g, font }) => {
+        const own = document.querySelector<HTMLCanvasElement>(`[data-name="${g}"] canvas`)!.getContext("2d")!;
+        const loose = document.createElement("canvas").getContext("2d")!;
+        return [own, loose].flatMap(ctx => ["13px", "26px", "600 13px"].map(size => {
+          ctx.save();
+          ctx.font = font.replace(/^13px/, size);
+          const w = (t: string) => Math.round(ctx.measureText(t).width * 100) / 100;
+          const digits = ["1111111111", "8888888888", "0123456789"].map(w);
+          const hyphen = w("-");
+          ctx.font = `${size} Inter`;
+          const plain = w("-");
+          ctx.restore();
+          return { digits, hyphen, plain };
+        }));
+      }, { g: grid, font: number.font });
+      for (const { digits, hyphen, plain } of widths) {
+        expect(digits[1]).toBeCloseTo(digits[0]!, 1);
+        expect(digits[2]).toBeCloseTo(digits[0]!, 1);
+        expect(hyphen).toBe(plain);
+      }
+      // The last width of each text in each font: earlier ones may be the fallback font's, before the file arrived.
+      const last = new Map(measured.map(t => [`${t.font}|${t.text}`, t.width]));
+      const both = [...new Map(painted.map(t => [`${t.font}|${t.text}`, t.width]))].filter(([k]) => last.has(k));
+      expect(both.length).toBeGreaterThan(5);
+      for (const [key, width] of both) expect(last.get(key), key).toBeCloseTo(width, 1);
     });
 
     test(`${name}: painted before the font arrived, the grid ends up as one painted after`, async ({ page, context }) => {
@@ -132,24 +185,16 @@ test.describe("the app's font in the Sheets grid (mock)", () => {
   test("data tab: a fitted column holds its long numbers and times at every zoom", async ({ page }) => {
     await page.setViewportSize({ width: 2400, height: 900 });
     // What the grid paints: a value cut to its column ends in "…".
-    await page.addInitScript(() => {
-      const w = window as unknown as { painted: string[] };
-      w.painted = [];
-      const real = CanvasRenderingContext2D.prototype.fillText;
-      CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
-        w.painted.push(text);
-        return real.call(this, text, ...rest);
-      };
-    });
+    await recordText(page);
     await openData(page);
     await expect.poll(async () => (await loadedInter(page)).length).toBeGreaterThan(0);
     await page.waitForTimeout(500);
     for (const zoom of ["50%", "75%", "90%", "100%", "125%", "150%", "200%"]) {
       await page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "Zoom" }).click();
-      await page.evaluate(() => ((window as unknown as { painted: string[] }).painted = []));
+      await page.evaluate(() => ((window as unknown as { painted: Recorded[] }).painted = []));
       await page.getByRole("menuitemcheckbox", { name: zoom, exact: true }).click();
       await page.waitForTimeout(500);
-      const cells = await page.evaluate(() => (window as unknown as { painted: string[] }).painted);
+      const cells = (await recorded(page)).painted.map(t => t.text);
       expect(cells, zoom).toContain("2026-12-22 07:45:00");
       expect(cells.filter(c => c.includes("…")), zoom).toEqual([]);
     }

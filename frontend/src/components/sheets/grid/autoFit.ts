@@ -1,6 +1,6 @@
 import type { ColumnType } from "@/api/generated/model";
-import { resolveFontFamily } from "@/components/chart/echarts/palette";
 import { SHEET_CELL_HORIZONTAL_PADDING } from "./theme/sheetTheme";
+import { gridFontFamily } from "./theme/gridFont";
 import { textCanvas } from "./theme/textCanvas";
 
 /** Narrowest and widest a fitted column gets: a header must stay readable, a long comment must not take the screen. */
@@ -39,6 +39,6 @@ export function measureHeaderText(text: string): number {
   const context = textCanvas();
   if (context === null) return text.length * 7.5;
   // The header's own font, in the family the grid paints in.
-  context.font = `600 13px ${resolveFontFamily()}`;
+  context.font = `600 13px ${gridFontFamily()}`;
   return context.measureText(text).width;
 }

@@ -28,5 +28,7 @@ export default defineConfig({
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
     // Opt-in (`EGRET_E2E_FIREFOX=1 npx playwright test --project=firefox`): key handling differs between engines.
     ...(process.env.EGRET_E2E_FIREFOX === "1" ? [{ name: "firefox", use: { ...devices["Desktop Firefox"] } }] : []),
+    // Opt-in (`EGRET_E2E_WEBKIT=1`): canvas text and fonts differ too.
+    ...(process.env.EGRET_E2E_WEBKIT === "1" ? [{ name: "webkit", use: { ...devices["Desktop Safari"] } }] : []),
   ],
 });

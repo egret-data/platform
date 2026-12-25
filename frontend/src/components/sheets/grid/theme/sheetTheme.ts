@@ -1,7 +1,7 @@
 import { getDefaultTheme, type Theme } from "@glide-grid";
-import { resolveFontFamily } from "@/components/chart/echarts/palette";
 import type { ColumnType } from "../source/FakeWindowSource.js";
 import { ZOOM_LEVELS } from "../../shell/zoom";
+import { gridFontFamily } from "./gridFont";
 import { textCanvas } from "./textCanvas";
 
 export type SheetThemeMode = "light" | "dark";
@@ -115,8 +115,7 @@ export interface SheetTokens {
 }
 
 export function sheetTheme(mode: SheetThemeMode, tokens?: SheetTokens | null): Theme {
-  // The app's own font (`--font-sans`), resolved as the charts do: a canvas cannot read a CSS variable.
-  const base = { ...getDefaultTheme(), ...(mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE), fontFamily: resolveFontFamily() };
+  const base = { ...getDefaultTheme(), ...(mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE), fontFamily: gridFontFamily() };
   if (tokens === undefined || tokens === null) return base;
   return {
     ...base,
@@ -170,7 +169,7 @@ export function measureSheetText(text: string, zoom = 1): number {
   const context = textCanvas();
   if (context === null) return text.length * 7;
   // Set on each call: the font the grid paints in can change with the theme, and the two must be the same.
-  context.font = `${scalePx(SHEET_FONT_SIZE, zoom)} ${resolveFontFamily()}`;
+  context.font = `${scalePx(SHEET_FONT_SIZE, zoom)} ${gridFontFamily()}`;
   return context.measureText(text).width / zoom;
 }
 
