@@ -549,7 +549,14 @@ const FUZZ_ARGS: [&str; 12] = [
 /// such as -1E308). Both are spec §8 functions; the model's quarantine sets their cell aside
 /// (`a_panicking_function_only_breaks_its_own_cell`). Any other panicking function fails the
 /// fuzz and moves to the refused list.
-const QUARANTINED_PANICS: [&str; 2] = ["DATE", "EDATE"];
+///
+/// The twelve D* functions panic on a field past i32 (database.rs adds 1 to it): the G6 join
+/// builds ironcalc_base with overflow checks in every profile, so the wrap that returned a wrong
+/// 0 in release now panics and the quarantine answers #NUM! (`tests/g6_dstar_field.rs`).
+const QUARANTINED_PANICS: [&str; 14] = [
+    "DATE", "EDATE", "DAVERAGE", "DCOUNT", "DCOUNTA", "DGET", "DMAX", "DMIN", "DPRODUCT", "DSTDEV",
+    "DSTDEVP", "DSUM", "DVAR", "DVARP",
+];
 
 /// The longest one fuzz call may take (the fastest of 3 runs, so a stalled run is not counted).
 const FUZZ_CALL_LIMIT: Duration = Duration::from_millis(100);
