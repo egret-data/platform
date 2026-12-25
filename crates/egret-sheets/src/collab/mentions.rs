@@ -9,7 +9,8 @@
 //! The list and the unread count hold only workbooks the caller can still read now; a trashed or
 //! unreadable workbook leaves both. Neither holds any comment text.
 //!
-//! Mail is B7b: it reads `comment_mentions` rows in state `due`, and calls [`prune_mentions`].
+//! Mail is B7b (`egret-bin/src/sheets_mention_mail.rs`): it reads `comment_mentions` rows in state
+//! `due` through [`due_mails`], settles each with [`mark_mail`], and calls [`prune_mentions`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -83,18 +84,41 @@ pub(crate) fn marked(body: &str) -> Vec<Uuid> {
 // Can this person read this workbook
 // ---------------------------------------------------------------------------------------------
 
+/// What a read-access lookup found. `Unknown` is a lookup that failed: not a refusal and not
+/// access, so a caller that must not lose work (the mention mail) tries again later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadAccess {
+    Yes,
+    No,
+    Unknown,
+}
+
 /// True only when `user` is an active member of `workspace` and the policy lets them read the
 /// live workbook `workbook`. False on **every** error: a failed lookup is a refusal, never access.
 /// Uses the policy's unaudited `probe`, so asking about someone else writes no denied decision.
 pub async fn can_read_as(st: &SheetsApiState, workspace: Uuid, user: Uuid, workbook: Uuid) -> bool {
-    let Ok(ctx) = for_user(&st.db, workspace, user).await else {
-        return false;
+    read_access(st, workspace, user, workbook).await == ReadAccess::Yes
+}
+
+/// [`can_read_as`] that tells a refusal from a lookup that failed (a database or policy error).
+pub async fn read_access(
+    st: &SheetsApiState,
+    workspace: Uuid,
+    user: Uuid,
+    workbook: Uuid,
+) -> ReadAccess {
+    let ctx = match for_user(&st.db, workspace, user).await {
+        Ok(ctx) => ctx,
+        Err(egret_workspace::context::ContextError::Lookup(_)) => return ReadAccess::Unknown,
+        Err(_) => return ReadAccess::No,
     };
-    let Ok(Some(wb)) = store::get(&st.db, WorkspaceId(workspace), workbook).await else {
-        return false;
+    let wb = match store::get(&st.db, WorkspaceId(workspace), workbook).await {
+        Ok(Some(wb)) => wb,
+        Ok(None) => return ReadAccess::No,
+        Err(_) => return ReadAccess::Unknown,
     };
     if wb.deleted_at.is_some() {
-        return false;
+        return ReadAccess::No;
     }
     let object = ObjectRef {
         kind: "sheet".into(),
@@ -102,7 +126,19 @@ pub async fn can_read_as(st: &SheetsApiState, workspace: Uuid, user: Uuid, workb
         folder_id: wb.folder_id,
         workspace_id: ctx.workspace_id,
     };
-    can_read_object(st, &ctx, object).await
+    match st
+        .pdp
+        .probe(
+            &ctx.principal.subject(),
+            PERM_READ,
+            &Resource::Object(object),
+        )
+        .await
+    {
+        Ok(decision) if decision.allow => ReadAccess::Yes,
+        Ok(_) => ReadAccess::No,
+        Err(_) => ReadAccess::Unknown,
+    }
 }
 
 async fn can_read_object(st: &SheetsApiState, ctx: &WorkspaceContext, object: ObjectRef) -> bool {
@@ -497,6 +533,161 @@ pub(crate) async fn mark_read(
     .await
     .map_err(db)?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mail (B7b)
+// ---------------------------------------------------------------------------------------------
+
+/// A mention is mailed no sooner than this after it was written (seconds): a comment edited or a
+/// mention removed within it never sends. Each failed try adds [`MAIL_BACKOFF_SECS`].
+pub const MAIL_HOLD_SECS: i64 = 60;
+pub const MAIL_BACKOFF_SECS: i64 = 120;
+/// A mail that failed this many times is `failed` and never tried again.
+pub const MAIL_MAX_TRIES: i16 = 3;
+/// One mail per person and thread in this window (seconds, between the mentions' own times).
+pub const MAIL_THREAD_WINDOW_SECS: i64 = 600;
+
+/// The state of a mention's mail (`comment_mentions.mail_state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailState {
+    Due,
+    Sent,
+    Skipped,
+    Failed,
+}
+
+impl MailState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Due => "due",
+            Self::Sent => "sent",
+            Self::Skipped => "skipped",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// What the sender needs to decide on a due mention and write its mail. No comment text.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct DueMail {
+    pub comment_id: Uuid,
+    pub user_id: Uuid,
+    pub thread_id: Uuid,
+    pub workbook_id: Uuid,
+    pub workspace_id: Uuid,
+    pub workspace_slug: String,
+    pub workbook_name: String,
+    /// The comment's author ("Former user" when the account is gone).
+    pub author_name: String,
+    pub created_at: DateTime<Utc>,
+    pub tries: i16,
+    pub read: bool,
+    pub comment_gone: bool,
+    pub trashed: bool,
+}
+
+/// Up to `limit` mentions whose mail is `due` and whose hold ended, oldest first, strictly after
+/// `after` (`(created_at, comment, user)` of the last one looked at, so a mention left for later
+/// is not met again in the same round). The rows are locked `FOR UPDATE SKIP LOCKED` in `conn`'s
+/// transaction: two senders never take the same one, and a lock holder that dies releases it.
+pub async fn due_mails(
+    conn: &mut PgConnection,
+    after: Option<(DateTime<Utc>, Uuid, Uuid)>,
+    limit: i64,
+) -> Result<Vec<DueMail>, sqlx::Error> {
+    let (at, comment, user) = match after {
+        Some((at, c, u)) => (Some(at), c, u),
+        None => (None, Uuid::nil(), Uuid::nil()),
+    };
+    sqlx::query_as(
+        "SELECT m.comment_id, m.user_id, c.thread_id, t.workbook_id, w.workspace_id, \
+                ws.slug AS workspace_slug, w.name AS workbook_name, \
+                COALESCE(NULLIF(btrim(a.name), ''), split_part(a.email::text, '@', 1), \
+                         'Former user') AS author_name, \
+                m.created_at, m.mail_tries AS tries, m.read_at IS NOT NULL AS read, \
+                c.deleted_at IS NOT NULL AS comment_gone, w.deleted_at IS NOT NULL AS trashed \
+           FROM sheets.comment_mentions m \
+           JOIN sheets.comments c ON c.id = m.comment_id \
+           JOIN sheets.comment_threads t ON t.id = c.thread_id \
+           JOIN sheets.workbooks w ON w.id = t.workbook_id \
+           JOIN workspaces ws ON ws.id = w.workspace_id \
+           LEFT JOIN users a ON a.id = c.author \
+          WHERE m.mail_state = 'due' \
+            AND m.created_at + $4::float8 * interval '1 second' \
+                + m.mail_tries::float8 * $5::float8 * interval '1 second' <= clock_timestamp() \
+            AND ($1::timestamptz IS NULL OR (m.created_at, m.comment_id, m.user_id) > ($1, $2, $3)) \
+          ORDER BY m.created_at, m.comment_id, m.user_id \
+          LIMIT $6 \
+            FOR UPDATE OF m SKIP LOCKED",
+    )
+    .bind(at)
+    .bind(comment)
+    .bind(user)
+    .bind(MAIL_HOLD_SECS as f64)
+    .bind(MAIL_BACKOFF_SECS as f64)
+    .bind(limit)
+    .fetch_all(&mut *conn)
+    .await
+}
+
+/// Settles one mention's mail: its state and the number of tries made.
+pub async fn mark_mail(
+    conn: &mut PgConnection,
+    comment: Uuid,
+    user: Uuid,
+    state: MailState,
+    tries: i16,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE sheets.comment_mentions SET mail_state = $3, mail_tries = $4 \
+          WHERE comment_id = $1 AND user_id = $2",
+    )
+    .bind(comment)
+    .bind(user)
+    .bind(state.as_str())
+    .bind(tries)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Serialises the senders on one person and thread until `conn`'s transaction ends, so
+/// [`mailed_lately`] sees the other sender's `sent`.
+pub async fn lock_person_thread(
+    conn: &mut PgConnection,
+    thread: Uuid,
+    user: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text || $2::text, 0))")
+        .bind(thread)
+        .bind(user)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Whether another mention of `user` in `thread` was mailed within [`MAIL_THREAD_WINDOW_SECS`] of
+/// this one (measured between the mentions' own times, which the sending delay keeps equal).
+pub async fn mailed_lately(
+    conn: &mut PgConnection,
+    mail: &DueMail,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sheets.comment_mentions o \
+                          JOIN sheets.comments oc ON oc.id = o.comment_id \
+                         WHERE oc.thread_id = $1 AND o.user_id = $2 AND o.mail_state = 'sent' \
+                           AND o.comment_id <> $3 \
+                           AND o.created_at > $4 - $5::float8 * interval '1 second' \
+                           AND o.created_at < $4 + $5::float8 * interval '1 second')",
+    )
+    .bind(mail.thread_id)
+    .bind(mail.user_id)
+    .bind(mail.comment_id)
+    .bind(mail.created_at)
+    .bind(MAIL_THREAD_WINDOW_SECS as f64)
+    .fetch_one(&mut *conn)
+    .await
 }
 
 // ---------------------------------------------------------------------------------------------
