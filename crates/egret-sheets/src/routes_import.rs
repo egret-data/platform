@@ -328,7 +328,7 @@ fn csv_opts(encoding: Option<&str>, delimiter: Option<&str>) -> ImportRes<CsvOpt
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/imports",
     summary = "Upload a file to import",
-    description = "Needs write on the workbook and `sheet:write`. The file is recognised by its content, not its name. Values only: formulas arrive as their last values and text starting with `=` stays text. Nothing is added to the workbook until the commit.",
+    description = "Needs write on the workbook and `sheet:write`. The file is recognised by its content, not its name. Formulas arrive as their last values and text starting with `=` stays text. An XLSX file keeps its formats unless the commit says otherwise; `warnings` names what does not come across. Nothing is added to the workbook until the commit.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -372,7 +372,10 @@ pub(crate) async fn upload_import(
     let parsed = parse(
         svc,
         &spool.path,
-        ReadOpts::default(),
+        ReadOpts {
+            keep_formats: true,
+            ..ReadOpts::default()
+        },
         preview_limits(&limits, &st),
     )
     .await??;
@@ -448,6 +451,7 @@ pub(crate) async fn get_import(
     let opts = ReadOpts {
         sheet: query.sheet.clone(),
         csv,
+        keep_formats: true,
     };
     let parsed = parse(
         &st.sheets.imports,
@@ -541,14 +545,19 @@ pub(crate) async fn commit_import(
     let opts = ReadOpts {
         sheet: req.sheet.clone(),
         csv,
+        keep_formats: req.keep_formats,
     };
     let full = Limits::new(u64::from(limits.import_max_mb), max_cells);
     let parsed = parse(svc, &spool.path, opts, full)
         .await?
         .map_err(|e| reread_err(e, "sheet"))?;
     drop(spool);
-    let (content, warnings) = crate::import::convert(&parsed.sheet, &imp::commit_of(&req))
-        .map_err(|e| reread_err(e, "columns"))?;
+    let (content, warnings) = crate::import::convert_with_formats(
+        &parsed.sheet,
+        &imp::commit_of(&req),
+        parsed.formats.as_ref(),
+    )
+    .map_err(|e| reread_err(e, "columns"))?;
     let cells = Grid::from_content(&content)
         .map_err(|e| Error::Internal(anyhow::anyhow!("imported sheet content: {e}")))?
         .filled();

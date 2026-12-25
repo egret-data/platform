@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
+use super::xlsx_formats::RawFormats;
 use super::{
     DateOrder, ImportColumn, ImportColumnType as T, ImportCommit, ImportError, ImportWarning,
     ImportWarningCode, RawCell, RawSheet, SheetContent, DETECT_SAMPLE,
@@ -602,6 +603,15 @@ pub fn convert(
     sheet: &RawSheet,
     commit: &ImportCommit,
 ) -> Result<(SheetContent, Vec<ImportWarning>), ImportError> {
+    convert_with_formats(sheet, commit, None)
+}
+
+/// [`convert`], then the file's formats on top (G7b B6).
+pub fn convert_with_formats(
+    sheet: &RawSheet,
+    commit: &ImportCommit,
+    formats: Option<&RawFormats>,
+) -> Result<(SheetContent, Vec<ImportWarning>), ImportError> {
     let width = sheet.width();
     if commit.columns.is_empty() {
         return Err(refuse("Choose at least one column to import."));
@@ -695,6 +705,9 @@ pub fn convert(
             column: Some(col),
             count: Some(n),
         });
+    }
+    if let Some(f) = formats {
+        warnings.extend(super::formats::apply(&mut grid, f, sheet, commit));
     }
     Ok((grid.to_content(), warnings))
 }

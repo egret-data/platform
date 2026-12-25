@@ -1,4 +1,5 @@
-//! XLSX reading (spec §5.2, §5.3): values only, zip-bomb guard, streamed cells.
+//! XLSX reading (spec §5.2, §5.3): values, and formats when asked (G7b), zip-bomb guard, streamed
+//! cells.
 //!
 //! Order of work, so nothing large is built before it is known to fit:
 //! 1. size cap and content sniff (a CFB `.xls` or encrypted file never reaches the zip reader);
@@ -20,6 +21,7 @@ use calamine::{DataRef, Reader, SheetType, SheetVisible, Xlsx};
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use quick_xml::events::{BytesStart, Event};
 
+use super::xlsx_formats::{read_format_parts, read_formats, RawFormats};
 use super::{
     sniff, text_cell, Builder, Format, ImportError, ImportSheetInfo, ImportWarning,
     ImportWarningCode, Limits, RawCell, RawSheet,
@@ -45,11 +47,32 @@ fn fmt<E>(_: E) -> ImportError {
     ImportError::format()
 }
 
+/// Values only.
 pub fn read_xlsx(
     path: &Path,
     sheet: Option<&str>,
     limits: &Limits,
 ) -> Result<(Vec<ImportSheetInfo>, RawSheet), ImportError> {
+    read_checked(path, sheet, limits, false).map(|(infos, sheet, _)| (infos, sheet))
+}
+
+/// [`read_xlsx`] with the sheet's formats (G7b B6): the warnings are the notices of an import that
+/// keeps them. `None`: the formats could not be read, and the sheet is exactly what [`read_xlsx`]
+/// gives plus a `styles_unreadable` notice.
+pub fn read_xlsx_with_formats(
+    path: &Path,
+    sheet: Option<&str>,
+    limits: &Limits,
+) -> Result<(Vec<ImportSheetInfo>, RawSheet, Option<RawFormats>), ImportError> {
+    read_checked(path, sheet, limits, true)
+}
+
+fn read_checked(
+    path: &Path,
+    sheet: Option<&str>,
+    limits: &Limits,
+    keep_formats: bool,
+) -> Result<(Vec<ImportSheetInfo>, RawSheet, Option<RawFormats>), ImportError> {
     let len = std::fs::metadata(path).map_err(fmt)?.len();
     if len > limits.max_bytes {
         return Err(ImportError::TooLarge {
@@ -64,7 +87,9 @@ pub fn read_xlsx(
     }
     let parts = guard_zip(path, limits)?;
     limits.check_deadline()?;
-    match catch_unwind(AssertUnwindSafe(|| read_inner(path, sheet, limits, &parts))) {
+    match catch_unwind(AssertUnwindSafe(|| {
+        read_inner(path, sheet, limits, &parts, keep_formats)
+    })) {
         Ok(r) => r,
         Err(_) => Err(ImportError::format()),
     }
@@ -363,7 +388,8 @@ fn read_inner(
     sheet: Option<&str>,
     limits: &Limits,
     parts: &Parts,
-) -> Result<(Vec<ImportSheetInfo>, RawSheet), ImportError> {
+    keep_formats: bool,
+) -> Result<(Vec<ImportSheetInfo>, RawSheet, Option<RawFormats>), ImportError> {
     let file = File::open(path).map_err(fmt)?;
     let mut wb: Xlsx<BufReader<File>> = Xlsx::new(BufReader::new(file)).map_err(fmt)?;
     let is_1904 = wb.has_1904_epoch();
@@ -383,13 +409,10 @@ fn read_inner(
 
     // Percent formats are not exposed by calamine: read them from the styles and the sheet XML.
     let percent_xfs = percent_styles(&parts.styles);
-    let percent_cells = if percent_xfs.is_empty() {
-        HashMap::new()
-    } else {
-        match sheet_path(&parts.workbook, &parts.rels, &parts.dir, &chosen.name) {
-            Some(p) => percent_cells(path, &p, &percent_xfs, limits)?,
-            None => HashMap::new(),
-        }
+    let part = sheet_path(&parts.workbook, &parts.rels, &parts.dir, &chosen.name);
+    let percent_cells = match &part {
+        Some(p) if !percent_xfs.is_empty() => percent_cells(path, p, &percent_xfs, limits)?,
+        _ => HashMap::new(),
     };
 
     let mut warnings = Vec::new();
@@ -451,8 +474,37 @@ fn read_inner(
         }
     }
 
-    // Merged cells: the top-left value only.
-    if let Ok(regions) = wb.merge_cells_by_sheet_name(&chosen.name) {
+    let formats = if keep_formats {
+        let used = (clip(b.total_rows), clip(b.width));
+        let read = match &part {
+            Some(p) => sheet_formats(path, p, used, limits)?,
+            None => None,
+        };
+        match &read {
+            Some(f) => {
+                warnings.extend(super::formats::notices(f));
+                // Only the merges kept hide cells; under a dropped one every value stays.
+                for &(r0, c0, r1, c1) in &f.merges {
+                    for (r, c) in (r0..=r1).flat_map(|r| (c0..=c1).map(move |c| (r, c))) {
+                        if (r, c) != (r0, c0) {
+                            b.clear(r, c);
+                        }
+                    }
+                }
+            }
+            None => warnings.push(super::formats::unreadable_notice()),
+        }
+        read
+    } else {
+        None
+    };
+    // Values only: merged cells are split, each keeping the top-left value.
+    let split = if formats.is_none() {
+        wb.merge_cells_by_sheet_name(&chosen.name).ok()
+    } else {
+        None
+    };
+    if let Some(regions) = split {
         if !regions.is_empty() {
             let rows = u32::try_from(b.stored_rows()).unwrap_or(u32::MAX);
             let mut work: u64 = 0;
@@ -517,7 +569,30 @@ fn read_inner(
             hidden: m.visible != SheetVisible::Visible,
         });
     }
-    Ok((infos, raw))
+    Ok((infos, raw, formats))
+}
+
+fn clip(n: u64) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// The formats of the sheet part `sheet`; `None` when they cannot be read safely.
+fn sheet_formats(
+    path: &Path,
+    sheet: &str,
+    used: (u32, u32),
+    limits: &Limits,
+) -> Result<Option<RawFormats>, ImportError> {
+    let parts = read_format_parts(path, limits)?;
+    let file = File::open(path).map_err(fmt)?;
+    let mut zip = zip::ZipArchive::new(BufReader::new(file)).map_err(fmt)?;
+    let want = part_key(sheet.as_bytes());
+    let Some(index) = zip.file_names_raw().position(|n| part_key(n) == want) else {
+        return Ok(None);
+    };
+    let entry = zip.by_index(index).map_err(fmt)?;
+    let read = read_formats(&parts.parts(), BufReader::new(entry), used, limits)?;
+    Ok((!read.losses.unreadable).then_some(read))
 }
 
 /// An Excel serial date as a cell. 1900 system: serial 60 is the 1900-02-29 that never existed

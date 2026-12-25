@@ -9,9 +9,11 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use super::detect::preview_cell;
+use super::xlsx_formats::RawFormats;
 use super::{
-    detect, read_csv, read_xlsx, sniff, CsvOpts, DateOrder, Format, ImportColumnType, ImportError,
-    ImportSheetInfo, ImportWarning, ImportWarningCode, Limits, RawCell, RawSheet,
+    detect, read_csv, read_xlsx, read_xlsx_with_formats, sniff, CsvOpts, DateOrder, Format,
+    ImportColumnType, ImportError, ImportSheetInfo, ImportWarning, ImportWarningCode, Limits,
+    RawCell, RawSheet,
 };
 use crate::dto;
 
@@ -28,6 +30,8 @@ pub struct ReadOpts {
     /// XLSX worksheet; `None` = the first visible one.
     pub sheet: Option<String>,
     pub csv: CsvOpts,
+    /// XLSX: read the formats too.
+    pub keep_formats: bool,
 }
 
 /// An upload as read.
@@ -37,6 +41,8 @@ pub struct Parsed {
     /// Worksheets of an XLSX file; empty for CSV/TSV.
     pub sheets: Vec<ImportSheetInfo>,
     pub sheet: RawSheet,
+    /// XLSX read with [`ReadOpts::keep_formats`], when its formats are readable.
+    pub formats: Option<RawFormats>,
 }
 
 /// Read the file at `path`, recognised by its content (the file name is never looked at).
@@ -56,11 +62,18 @@ pub fn read(path: &Path, opts: &ReadOpts, limits: &Limits) -> Result<Parsed, Imp
     };
     match sniff(&head[..n])? {
         Format::Xlsx => {
-            let (sheets, sheet) = read_xlsx(path, opts.sheet.as_deref(), limits)?;
+            let name = opts.sheet.as_deref();
+            let (sheets, sheet, formats) = if opts.keep_formats {
+                read_xlsx_with_formats(path, name, limits)?
+            } else {
+                let (sheets, sheet) = read_xlsx(path, name, limits)?;
+                (sheets, sheet, None)
+            };
             Ok(Parsed {
                 format: Format::Xlsx,
                 sheets,
                 sheet,
+                formats,
             })
         }
         Format::Csv | Format::Tsv => {
@@ -69,6 +82,7 @@ pub fn read(path: &Path, opts: &ReadOpts, limits: &Limits) -> Result<Parsed, Imp
                 format: sheet.format,
                 sheets: Vec::new(),
                 sheet,
+                formats: None,
             })
         }
     }
@@ -248,7 +262,10 @@ pub fn preview(
         rows,
         total_rows: sheet.total_rows.saturating_sub(skip as u64),
         cells: sheet.cells,
-        formats: None,
+        formats: parsed.formats.as_ref().map(|f| dto::ImportFormats {
+            styled_cells: f.cells.len() as u64,
+            merges: f.merges.len() as u64,
+        }),
         warnings: warnings_dto(&sheet.warnings),
         expires_at,
     }

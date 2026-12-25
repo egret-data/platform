@@ -221,8 +221,8 @@ fn number_formats_built_in_custom_and_too_long() {
     let f = base();
     assert_eq!(
         at(&f, 1, 7).unwrap().num_fmt.as_deref(),
-        Some("mm-dd-yy"),
-        "a date under built-in id 14"
+        Some("yyyy-mm-dd"),
+        "built-in id 14 is the reader's own short date"
     );
     assert_eq!(at(&f, 1, 8).unwrap().num_fmt.as_deref(), Some("0.000"));
     assert_eq!(at(&f, 1, 9), None, "101 characters: dropped");
@@ -418,7 +418,7 @@ fn other_rule_kinds_are_dropped_and_counted() {
     assert_eq!(
         f.losses.rules,
         want.into_iter().collect(),
-        "extLst rules are not read"
+        "a data bar in extLst repeats one of the main list"
     );
 }
 

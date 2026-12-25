@@ -1,7 +1,7 @@
 //! XLSX formats (G7b plan B5): cell styles, merges, sizes, hidden lines, frozen panes and
 //! conditional rules, read from `xl/styles.xml`, `xl/theme/theme1.xml` and one worksheet.
 //!
-//! A pure module: bytes in, [`RawFormats`] out. Import does not call it yet (B6 does).
+//! A pure module: bytes in, [`RawFormats`] out. [`super::formats`] puts them on a tab.
 //!
 //! The file is hostile:
 //! - counts are checked before anything is stored, and `count` attributes are never read;
@@ -1211,7 +1211,9 @@ fn builtin_num_fmt(id: u32) -> Option<&'static str> {
         11 => "0.00E+00",
         12 => "# ?/?",
         13 => "# ??/??",
-        14 => "mm-dd-yy",
+        // 14 and 22 are "the short date of whoever reads it" in Excel. `mm-dd-yy`, their code in
+        // the standard, would show 3 April as 04-03-24: Egret's unambiguous dates instead.
+        14 => "yyyy-mm-dd",
         15 => "d-mmm-yy",
         16 => "d-mmm",
         17 => "mmm-yy",
@@ -1219,7 +1221,7 @@ fn builtin_num_fmt(id: u32) -> Option<&'static str> {
         19 => "h:mm:ss AM/PM",
         20 => "h:mm",
         21 => "h:mm:ss",
-        22 => "m/d/yy h:mm",
+        22 => "yyyy-mm-dd hh:mm",
         37 => "#,##0 ;(#,##0)",
         38 => "#,##0 ;[Red](#,##0)",
         39 => "#,##0.00;(#,##0.00)",
@@ -1597,6 +1599,15 @@ impl<'s> SheetReader<'s> {
             return;
         }
         if self.ext > 0 {
+            // Rules Excel keeps only in the extension list are left out and counted. A data bar
+            // there is the second half of one in the main list, counted already.
+            if name == "cfRule" {
+                match attr(e, "type").as_deref() {
+                    Some("dataBar") => {}
+                    Some("iconSet") => self.drop_rule(RuleKind::IconSet),
+                    _ => self.drop_rule(RuleKind::Other),
+                }
+            }
             return;
         }
         match name.as_str() {

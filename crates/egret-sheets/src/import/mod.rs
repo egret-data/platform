@@ -7,7 +7,7 @@
 //! - XLSX parts are inflated under a byte budget before calamine sees them (zip-bomb guard);
 //! - cells are streamed and counted against [`Limits`] **before** rows are built, so a tiny file
 //!   that declares a huge sheet never allocates it;
-//! - values only, never formulas (O6): a formula cell gives its cached value, and any text
+//! - values and, for XLSX, formats ([`xlsx_formats`], [`formats`]), never formulas (O6): a formula cell gives its cached value, and any text
 //!   starting with `=` is stored as a text input (`'=…`), never as a formula (S4-14);
 //! - nothing here panics on any input (proptest in `tests/s4_import_parse.rs`); calamine calls are
 //!   additionally wrapped in `catch_unwind`.
@@ -15,6 +15,7 @@
 pub mod commit;
 pub mod csv;
 pub mod detect;
+pub mod formats;
 pub mod store;
 pub mod xlsx;
 pub mod xlsx_formats;
@@ -25,8 +26,8 @@ use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
 pub use self::csv::{read_csv, CsvOpts};
-pub use self::detect::{convert, detect, Detected};
-pub use self::xlsx::read_xlsx;
+pub use self::detect::{convert, convert_with_formats, detect, Detected};
+pub use self::xlsx::{read_xlsx, read_xlsx_with_formats};
 pub use crate::sheet::content::SheetContent;
 
 /// The sentence for every unreadable or refused file (spec §6.3 `import_format`).
