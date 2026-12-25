@@ -159,7 +159,7 @@ test.describe("Tab strip for two kinds, mock API", () => {
     const sheetGrid = page.locator('[data-name="sheet-tab-grid"] canvas[tabindex="0"]');
     await expect(sheetGrid).toBeFocused();
     // At the last tab the next-tab key does nothing.
-    await page.keyboard.press("Control+PageDown");
+    await page.keyboard.press("Control+Shift+PageDown");
     await expect(page.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
 
     // In the cell editor Alt+Down is the editor's, not a tab switch.
@@ -168,7 +168,7 @@ test.describe("Tab strip for two kinds, mock API", () => {
     await page.keyboard.type("=1", { delay: 80 });
     await page.waitForTimeout(150);
     await page.keyboard.press("Alt+ArrowDown");
-    await page.keyboard.press("Control+PageUp");
+    await page.keyboard.press("Control+Shift+PageUp");
     await expect(page.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Escape");
     await expect(sheetGrid).toBeFocused();
@@ -177,7 +177,7 @@ test.describe("Tab strip for two kinds, mock API", () => {
     await expect(page.getByRole("tab", { name: "Customers" })).toHaveAttribute("aria-selected", "true");
     // The data tab's grid comes back once its rows are read; focus lands on it then.
     await expect(page.locator('[data-name="sheet-grid"] canvas[tabindex="0"]')).toBeFocused();
-    await page.keyboard.press("Control+PageUp");
+    await page.keyboard.press("Control+Shift+PageUp");
     await expect(page.getByRole("tab", { name: "Orders" })).toHaveAttribute("aria-selected", "true");
   });
 

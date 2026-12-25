@@ -441,11 +441,13 @@ describe("TabStrip", () => {
     expect(screen.getByRole("tab", { name: "Orders" })).toHaveAttribute("draggable", "false");
   });
 
-  it("Ctrl+PgDn/PgUp and Alt+Down/Up switch tabs and keep focus on the strip", async () => {
+  it("Ctrl+Shift+PgDn/PgUp and Alt+Down/Up switch tabs and keep focus on the strip; plain Ctrl+PgDn/PgUp are the browser's", async () => {
     const three = [...tabs, { key: "t3", name: "Plan", kind: "sheet" as const }];
     const { u, onSelect } = setup({ tabs: three, activeKey: "t1" });
     screen.getByRole("tab", { name: "Orders" }).focus();
     await u.keyboard("{Control>}{PageDown}{/Control}");
+    expect(onSelect).not.toHaveBeenCalled();
+    await u.keyboard("{Control>}{Shift>}{PageDown}{/Shift}{/Control}");
     expect(onSelect).toHaveBeenLastCalledWith("t2");
     expect(screen.getByRole("tab", { name: "Customers" })).toHaveFocus();
     await u.keyboard("{Alt>}{ArrowDown}{/Alt}");
@@ -455,11 +457,10 @@ describe("TabStrip", () => {
     expect(onSelect).toHaveBeenLastCalledWith("t2");
     expect(screen.getByRole("tab", { name: "Customers" })).toHaveFocus();
     await u.keyboard("{Control>}{PageUp}{/Control}");
+    expect(onSelect).toHaveBeenLastCalledWith("t2");
+    await u.keyboard("{Control>}{Shift>}{PageUp}{/Shift}{/Control}");
     expect(onSelect).toHaveBeenLastCalledWith("t1");
     expect(screen.getByRole("tab", { name: "Orders" })).toHaveFocus();
-    // Chrome keeps Ctrl+PgDn for its own tabs; Ctrl+Shift+PgDn is the way there, as in Google Sheets.
-    await u.keyboard("{Control>}{Shift>}{PageDown}{/Shift}{/Control}");
-    expect(onSelect).toHaveBeenLastCalledWith("t2");
   });
 
   it("the tab shortcuts stop at the first and the last tab", async () => {

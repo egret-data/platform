@@ -101,6 +101,17 @@ describe("where a shortcut must do nothing", () => {
     expect(await pressAndRecord({ key: "m", mod: true, alt: true }, false, "comment.add", { init: { key: "µ" } })).toBe("nothing");
   });
 
+  it.each([
+    ["PageDown", "tabs.next"],
+    ["PageUp", "tabs.prev"],
+  ] as const)("plain Ctrl+%s on the grid is left to the browser", async (key, id) => {
+    expect(await pressAndRecord({ key, ctrl: true }, false, id)).toBe("nothing");
+  });
+
+  it("Alt+Down inside the cell editor does not switch tabs", async () => {
+    expect(await pressAndRecord({ key: "ArrowDown", alt: true }, false, "tabs.next", { target: "editor" })).not.toMatch(/tab /);
+  });
+
   it("AltGr named by the browser with B is not Ctrl+B", async () => {
     expect(await pressAndRecord({ key: "b", mod: true, alt: true }, false, "format.bold", { altGraph: true })).toBe("nothing");
   });

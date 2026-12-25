@@ -1340,10 +1340,10 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     const typing = document.querySelector("[data-name='sheet-formula-bar'] [contenteditable], [data-name='sheet-formula-bar'] textarea, [data-name='sheet-formula-bar'] input") as HTMLElement;
     expect(typing).not.toBeNull();
     typing.focus();
-    fireEvent.keyDown(typing, { key: "PageUp", ctrlKey: true });
+    fireEvent.keyDown(typing, { key: "PageUp", ctrlKey: true, shiftKey: true });
     expect(added).toHaveAttribute("aria-selected", "true");
     const canvas = document.querySelector("[data-name='workbook-grid-area'] canvas[data-testid='data-grid-canvas']") as HTMLElement;
-    fireEvent.keyDown(canvas, { key: "PageUp", ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: "PageUp", ctrlKey: true, shiftKey: true });
     expect(added).toHaveAttribute("aria-selected", "false");
   });
 
