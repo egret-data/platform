@@ -19,6 +19,8 @@ export interface UseWorkbookLiveOptions {
   onReopen: () => Promise<RefreshResult>;
   /** The server answered 401: the person is signed out. The screen takes the app's signed-out path (the `me` query). */
   onUnauthorized?: () => void;
+  /** A comment changed somewhere (the empty `comments` event, spec §9.3): the comments are read again. */
+  onComments?: () => void;
   /** Tests pass a fake; the screen uses the app's `apiFetch`. */
   fetcher?: (path: string, init?: RequestInit) => Promise<Response>;
 }
@@ -84,6 +86,7 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
         setState(s => (s === null ? s : { ...s, ...event.data }));
         minMs = event.data.refresh_min_ms || minMs;
       } else if (event.event === "refresh") setState(s => (s === null ? s : { ...s, refresh_point_at: event.data.refresh_point_at }));
+      else if (event.event === "comments") optionsRef.current.onComments?.();
       else if (event.event === "trashed" || event.event === "revoked") {
         control.dispose();
         setClosed(event.event);

@@ -3,7 +3,6 @@ import { availability, isHidden, stepDecimals, buildActions, MENU_ORDER, IMPORT_
 import { makeCtx, makeGrid } from "./ctx";
 import { actionKeys } from "../ActionItem";
 import { KEYMAP, shortcutText } from "../keymap";
-import { NOT_BOUND } from "../shortcuts";
 
 const actions = buildActions();
 const byId = (id: string) => actions.find(a => a.id === id)!;
@@ -31,11 +30,6 @@ describe("menuModel", () => {
       const chords = KEYMAP.flatMap(b => (mac ? b.mac : b.win).map(c => `${b.scope}:${JSON.stringify(c)}`));
       expect(new Set(chords).size).toBe(chords.length);
     }
-  });
-
-  it("a key that does nothing in this build is not shown in any menu", () => {
-    for (const id of NOT_BOUND) expect(actions.find(a => a.id === id)).toBeUndefined();
-    expect(actionKeys({ ...byId("edit.copy"), id: "comment.add" }, false)).toBeUndefined();
   });
 
   it("the paste item names the paste keys of the platform", () => {

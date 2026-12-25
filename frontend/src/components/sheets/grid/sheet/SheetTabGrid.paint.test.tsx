@@ -77,6 +77,25 @@ describe("SheetTabGrid: drawCell", () => {
     expect(plain.draw).toHaveBeenCalledTimes(1);
     expect(plain.ctx.stroke).not.toHaveBeenCalled();
   });
+
+  it("the row header (column -1) gets the row's comment marker and nothing else; a cell gets its own", () => {
+    const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+    const style = vi.spyOn(source, "style");
+    const marks = { has: (r: number, c: number) => r === 0 && c === 1, hasRow: (r: number) => r === 3, count: 2 };
+    render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={{ problem: null, unsavedCopy: null, pending: 0, canUndo: false, canRedo: false } as unknown as SheetOps} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} commentMarks={marks} />);
+    const fill = vi.fn();
+    const ctx = { measureText: () => ({ width: 30 }), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), closePath: vi.fn(), fill, stroke: vi.fn(), save: vi.fn(), restore: vi.fn(), strokeStyle: "", lineWidth: 0, fillStyle: "" };
+    const draw = vi.fn();
+    style.mockClear();
+    captured.drawCell!({ row: 3, col: -1, ctx, rect: { x: 0, y: 0, width: 46, height: 21 }, theme: { textDark: "#111" }, cell: { kind: "marker" } }, draw);
+    expect(draw).toHaveBeenCalledTimes(1);
+    expect(fill).toHaveBeenCalledTimes(1);
+    expect(style).not.toHaveBeenCalled();
+    captured.drawCell!({ row: 2, col: -1, ctx, rect: { x: 0, y: 0, width: 46, height: 21 }, theme: { textDark: "#111" }, cell: { kind: "marker" } }, draw);
+    expect(fill).toHaveBeenCalledTimes(1);
+    captured.drawCell!({ row: 0, col: 1, ctx, rect: { x: 0, y: 0, width: 100, height: 21 }, theme: { textDark: "#111" }, cell: { kind: GridCellKind.Text, displayData: "plain", contentAlign: "left" } }, draw);
+    expect(fill).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("SheetTabGrid: merged cells are drawn once, by the overlay", () => {

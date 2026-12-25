@@ -2,11 +2,9 @@ import { useId } from "react";
 import { DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { ariaKeys, isMacPlatform, shortcutText } from "./keymap";
 import { availability, type ShellAction, type ShellContext } from "./menuModel";
-import { NOT_BOUND } from "./shortcuts";
 
-/** The keys an action's menu item shows, from the keymap; none for a key that does nothing in this build. */
+/** The keys an action's menu item shows, from the keymap. */
 export function actionKeys(action: ShellAction, mac = isMacPlatform()): { text: string; aria: string } | undefined {
-  if (NOT_BOUND.has(action.id)) return undefined;
   const text = shortcutText(action.id, mac);
   return text === undefined ? undefined : { text, aria: ariaKeys(action.id, mac)! };
 }

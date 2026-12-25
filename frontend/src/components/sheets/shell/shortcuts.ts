@@ -2,15 +2,9 @@ import { isMacPlatform, KEYMAP, match, shortcutTexts } from "./keymap";
 import { availability, type ShellAction, type ShellContext } from "./menuModel";
 import { overlayOpen } from "./overlay";
 
-/**
- * Keys in the map that do nothing in this build, so neither the shortcuts dialog nor a menu may show them:
- * comments arrive with S5.
- */
-export const NOT_BOUND: ReadonlySet<string> = new Set(["comment.add"]);
-
-/** The rows of the Keyboard shortcuts dialog: every chord of the keymap that does something, in the map's order. */
+/** The rows of the Keyboard shortcuts dialog: every chord of the keymap, in the map's order. */
 export function shortcutRows(mac: boolean): { id: string; label: string; keys: string[] }[] {
-  return KEYMAP.filter(b => !NOT_BOUND.has(b.id)).map(b => ({ id: b.id, label: b.label, keys: shortcutTexts(b.id, mac) }));
+  return KEYMAP.map(b => ({ id: b.id, label: b.label, keys: shortcutTexts(b.id, mac) }));
 }
 
 /**
@@ -27,5 +21,16 @@ export function runShortcut(event: KeyboardEvent, actions: readonly ShellAction[
   if (action === undefined || availability(action, ctx) !== null) return false;
   event.preventDefault();
   action.run(ctx);
+  return true;
+}
+
+/**
+ * "Add comment" (the keymap's `comment.add`) is not a menu action: the screen runs it while this person can comment.
+ * It has the same guards as `runShortcut`. Returns whether it ran.
+ */
+export function runCommentShortcut(event: KeyboardEvent, run: () => void, mac = isMacPlatform()): boolean {
+  if (event.defaultPrevented || match(event, "grid", mac) !== "comment.add" || overlayOpen()) return false;
+  event.preventDefault();
+  run();
   return true;
 }

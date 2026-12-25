@@ -52,4 +52,17 @@ describe("HeaderMenu", () => {
     expect(screen.getByText(/View only/)).toBeVisible();
     expect(screen.queryByRole("menuitem", { name: /Insert/ })).toBeNull();
   });
+
+  it("Add comment shows only when commenting is possible, also for a viewer, and closes the menu first", async () => {
+    const onAddComment = vi.fn();
+    const { onClose, menu, u } = await setup({ axis: "row", from: 4, to: 4, canWrite: false, onAddComment });
+    await u.click(within(menu).getByRole("menuitem", { name: "Add comment" }));
+    expect(onClose).toHaveBeenCalled();
+    expect(onAddComment).toHaveBeenCalledTimes(1);
+  });
+
+  it("no Add comment without a handler", async () => {
+    const { menu } = await setup();
+    expect(within(menu).queryByRole("menuitem", { name: "Add comment" })).toBeNull();
+  });
 });

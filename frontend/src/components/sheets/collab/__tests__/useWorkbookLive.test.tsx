@@ -191,4 +191,16 @@ describe("useWorkbookLive", () => {
     await tick(60_000);
     expect(server.log).toEqual([]);
   });
+
+  it("a comments event asks the comments to reload and reads no cells", async () => {
+    const onComments = vi.fn();
+    const { server, onCells } = mount({ onComments });
+    await tick(0);
+    act(() => server.send(frame("hello", editState({ rev: 10 }))));
+    await tick(0);
+    act(() => server.send(frame("comments", { rev: 10 })));
+    await tick(0);
+    expect(onComments).toHaveBeenCalledTimes(1);
+    expect(onCells).not.toHaveBeenCalled();
+  });
 });

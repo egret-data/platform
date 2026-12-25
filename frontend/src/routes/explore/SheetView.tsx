@@ -1,11 +1,11 @@
 import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Sheet } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { ArrowLeft, MessageSquare, Sheet } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { CellRange, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabWarning, Workbook } from "@/api/generated/model";
+import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabWarning, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { MenuBar } from "@/components/sheets/shell/MenuBar";
@@ -15,7 +15,7 @@ import type { SheetGridApi } from "@/components/sheets/shell/gridApi";
 import type { MergeMode } from "@/components/sheets/grid/sheet/types";
 import { buildActions, type ShellContext } from "@/components/sheets/shell/menuModel";
 import { readZoom, writeZoom } from "@/components/sheets/shell/zoom";
-import { runShortcut } from "@/components/sheets/shell/shortcuts";
+import { runCommentShortcut, runShortcut } from "@/components/sheets/shell/shortcuts";
 import { stepRegion } from "@/components/sheets/shell/regions";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
 import { insertChoices } from "@/components/sheets/chrome/InsertMenu";
@@ -82,6 +82,10 @@ import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useW
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
+import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
+import { commentMarks, NO_MARKS } from "@/components/sheets/collab/comments/commentMarkers";
+import type { CommentTarget } from "@/components/sheets/collab/comments/CommentsPanel";
+import { columnLetter } from "@/components/sheets/grid/theme/sheetTheme";
 import { EditControlBar } from "@/components/sheets/collab/EditControlBar";
 import { EditRequestBanner } from "@/components/sheets/collab/EditRequestBanner";
 import { MergeNotice } from "@/components/sheets/collab/MergeNotice";
@@ -101,6 +105,9 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { errorText } from "@/lib/errorText";
 import { cn } from "@/lib/utils";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
+
+// The comments pane loads on demand (spec §10): nobody who never opens it downloads it.
+const CommentsPanel = lazy(() => import("@/components/sheets/collab/comments/CommentsPanel"));
 
 const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
   too_large: WORKBOOK_TOO_LARGE_TEXT,
@@ -449,7 +456,18 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
   const getShown = useCallback(() => liveShown.current, []);
   // A 401 on the stream or a poll: the same path a 401 anywhere takes; `me` answers null and the route guard goes to the sign-in page.
   const onUnauthorized = useCallback(() => void queryClient.invalidateQueries({ queryKey: ["me"] }), [queryClient]);
-  const live = useWorkbookLive(ws, id, clientId, { getShown, onCells: onCellsLive, onReopen: onReopenLive, onUnauthorized });
+  // Comments (S5 F4): the stream's empty `comments` event and a layout move read the threads again.
+  const commentsRefresh = useRef<() => void>(() => undefined);
+  const onCommentsLive = useCallback(() => commentsRefresh.current(), []);
+  const live = useWorkbookLive(ws, id, clientId, { getShown, onCells: onCellsLive, onReopen: onReopenLive, onUnauthorized, onComments: onCommentsLive });
+  const commentsClient = useMemo(() => (ws === "" || id === "" ? null : createCommentsClient(ws, id)), [ws, id]);
+  // Read defensively: a proxy or an older server can answer the edit state with a body of another shape.
+  const liveCan = (live.state as { can?: { comment?: unknown } } | null)?.can;
+  const liveLayoutRev = (live.state as { layout_rev?: unknown } | null)?.layout_rev;
+  const comments = useComments({ client: commentsClient, canComment: liveCan?.comment === true, layoutRev: typeof liveLayoutRev === "number" ? liveLayoutRev : undefined, rev: () => editor.currentRev() ?? 0 });
+  useEffect(() => {
+    commentsRefresh.current = comments.refresh;
+  });
   // This tab's side of the edit lease. `flushAll` is what a hand-over runs first: commit the open cell editor, send the queued
   // ops, save the document (spec §4.4). `syncTo` brings a new holder up to the revision its grant carries before it types.
   const sheetGridRef = useRef<SheetGridApi | null>(null);
@@ -1070,6 +1088,39 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
     canImport,
     importFile: () => importInput.current?.click(),
   };
+  // Comments: a new comment goes on the selected cell, or on the cell or row a menu's "Add comment" named until the
+  // selection moves. The box keeps its text whatever the target becomes (spec §7.1: pick the cell again).
+  type CommentPlace = { kind: "cell"; r: number; c: number } | { kind: "row"; r: number };
+  const [commentPin, setCommentPin] = useState<{ place: CommentPlace; range: CellRange | null } | null>(null);
+  const [commentFocus, setCommentFocus] = useState(0);
+  const canAddComment = comments.visible && comments.canComment && sheetTab;
+  const pinned = commentPin !== null && commentPin.range === sheetRange ? commentPin.place : null;
+  const commentPlace: CommentPlace | null = !sheetTab ? null : (pinned ?? (sheetRange === null ? null : { kind: "cell", r: sheetRange.r0, c: sheetRange.c0 }));
+  const commentTarget: CommentTarget | null =
+    commentPlace === null
+      ? null
+      : commentPlace.kind === "row"
+        ? { anchor: { kind: "row", tab: activeKey, r: commentPlace.r }, label: `Row ${commentPlace.r + 1}` }
+        : { anchor: { kind: "cell", tab: activeKey, r: commentPlace.r, c: commentPlace.c }, label: `${columnLetter(commentPlace.c)}${commentPlace.r + 1}` };
+  const openCommentBox = (place?: CommentPlace) => {
+    setCommentPin(place === undefined ? null : { place, range: sheetRange });
+    sidePanel.open({ kind: "comments" });
+    setCommentFocus(n => n + 1);
+  };
+  const showThread = (t: CommentThread) => {
+    const p = t.anchor;
+    if (p.r === null || p.detached !== null) return;
+    const r = p.r;
+    const c = p.c ?? 0;
+    setPendingJump(j => ({ key: p.tab, seq: (j?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c }));
+    if (p.tab !== activeKey) edit(x => ({ ...x, doc: { ...x.doc, active_tab: p.tab } }));
+  };
+  const tabMarks = useMemo(() => (comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [comments.visible, comments.open, sheetTab, activeKey]);
+  const openCommentRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    openCommentRef.current = canAddComment ? () => openCommentBox() : null;
+  });
+
   // Bound shortcuts (Ctrl+B …) run from anywhere on the screen, never while a field or the cell editor has the key.
   // Alt+Shift+letter, which opens a menu, is the menu bar's own listener.
   const shellRef = useRef(shell);
@@ -1086,6 +1137,8 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
         return true;
       };
       if (stepRegion(event, { focusGrid })) return;
+      const openComment = openCommentRef.current;
+      if (openComment !== null && runCommentShortcut(event, openComment)) return;
       runShortcut(event, shellActions, shellRef.current);
     };
     window.addEventListener("keydown", onKey);
@@ -1122,6 +1175,22 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 border-b pb-1" data-name="shell-bars">
         <MenuBar actions={shellActions} ctx={shell} />
         <Toolbar actions={shellActions} ctx={shell} />
+        {comments.visible && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={cn("ml-auto h-7 gap-1 px-2", sidePanel.panel?.kind === "comments" && "bg-muted")}
+            aria-pressed={sidePanel.panel?.kind === "comments"}
+            aria-label={comments.openCount === 1 ? "Comments, 1 open" : `Comments, ${comments.openCount} open`}
+            data-name="comments-toggle"
+            onClick={() => togglePanel("comments")}
+          >
+            <MessageSquare aria-hidden className="h-4 w-4" />
+            Comments
+            {comments.openCount > 0 && <span className="rounded-full bg-primary px-1.5 text-xs leading-4 text-primary-foreground">{comments.openCount}</span>}
+          </Button>
+        )}
       </div>
       {trash.isError && (
         <p role="alert" className="mt-2 text-sm text-destructive">
@@ -1249,6 +1318,8 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
               tabKeys={tabsNow.map(t => t.key)}
               onJumpTab={jumpToTab}
               jumpRequest={pendingJump !== null && pendingJump.key === activeKey ? pendingJump : null}
+              commentMarks={tabMarks}
+              onAddComment={canAddComment ? openCommentBox : undefined}
             />
           ) : forbidden !== null ? (
             <div className="p-4">
@@ -1404,6 +1475,11 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
             />
           )}
           {vizPanelOpen && <div ref={setEditorHost} data-name="viz-editor-host" />}
+          {sidePanel.panel?.kind === "comments" && comments.visible && (
+            <Suspense fallback={<p className="p-3 text-sm text-muted-foreground">Loading comments…</p>}>
+              <CommentsPanel comments={comments} target={commentTarget} tabName={key => tabByKey(value.doc, key)?.name} onShow={showThread} focusKey={commentFocus} />
+            </Suspense>
+          )}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>
       </div>

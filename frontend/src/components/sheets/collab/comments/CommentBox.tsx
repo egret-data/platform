@@ -1,0 +1,89 @@
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { Button } from "@/components/ui/button";
+import { MAX_COMMENT } from "./useComments";
+
+export interface CommentBoxProps {
+  /** The place the comment goes ("B12", "Row 4"); null when nothing that takes a comment is selected. */
+  target: string | null;
+  /** The text is the caller's: it outlives an error, a new selection and a remount. */
+  value: string;
+  onChange: (text: string) => void;
+  /** Sends the text; answers null when saved, else the sentence to show. */
+  onSubmit: (text: string) => Promise<string | null>;
+  onCancel?: () => void;
+  /** Each new number puts the focus in the box (Ctrl+Alt+M, Add comment); 0 or absent leaves it alone. */
+  focusKey?: number;
+}
+
+const WARN_AT = 100;
+
+/**
+ * The box for a new comment. The text is plain and is cleared only after the server said yes: an error, a selection change
+ * or `place_moved` keeps every character. Ctrl+Enter (Cmd+Enter) sends; Enter is a new line.
+ */
+export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusKey = 0 }: CommentBoxProps) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const noteId = useId();
+  const errorId = useId();
+  const left = MAX_COMMENT - value.length;
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (focusKey > 0) box.current?.focus();
+  }, [focusKey]);
+
+  const submit = async () => {
+    if (pending || target === null || value.trim() === "") return;
+    setPending(true);
+    setError(null);
+    const answer = await onSubmit(value);
+    setPending(false);
+    if (answer === null) onChange("");
+    else setError(answer);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      void submit();
+    } else if (event.key === "Escape") onCancel?.();
+  };
+
+  return (
+    <form
+      data-name="comment-box"
+      className="flex flex-col gap-1.5 border-b p-3"
+      onSubmit={event => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <textarea
+        aria-label={target === null ? "Comment" : `Comment on ${target}`}
+        aria-describedby={error === null ? noteId : `${errorId} ${noteId}`}
+        className="min-h-20 w-full resize-y rounded-md border bg-background px-2 py-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        placeholder={target === null ? undefined : "Add a comment"}
+        value={value}
+        maxLength={MAX_COMMENT}
+        ref={box}
+        onChange={event => onChange(event.target.value)}
+        onKeyDown={onKeyDown}
+      />
+      {target === null && <p className="text-xs text-muted-foreground">Select a cell on a sheet tab to comment on it.</p>}
+      {error !== null && (
+        <p id={errorId} role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      <p id={noteId} className="text-xs text-muted-foreground">
+        Everyone who can open this workbook can read this
+      </p>
+      <div className="flex items-center gap-2">
+        {left <= WARN_AT && <span className="text-xs text-muted-foreground" aria-live="polite">{`${left} ${left === 1 ? "character" : "characters"} left`}</span>}
+        <Button type="submit" size="sm" className="ml-auto" disabled={pending || target === null || value.trim() === ""}>
+          Comment
+        </Button>
+      </div>
+    </form>
+  );
+}

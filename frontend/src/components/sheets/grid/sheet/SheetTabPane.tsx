@@ -10,7 +10,7 @@ import { createReadCells } from "./readCells";
 import { isMovedOn, retryMovedOn, SHEET_MOVED_ON_TEXT } from "./readRetry";
 import type { SheetGridApi } from "../../shell/gridApi";
 import { SheetCellSource, type SelectionStats } from "./SheetCellSource";
-import { SheetTabGrid } from "./SheetTabGrid";
+import { SheetTabGrid, type SheetTabGridProps } from "./SheetTabGrid";
 import type { Jump } from "../../shell/nameBoxParse";
 import type { LeaseGate } from "../../collab/gate";
 import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
@@ -63,6 +63,9 @@ export interface SheetTabPaneProps {
   tabKeys?: string[];
   onJumpTab?: (jump: Jump) => void;
   jumpRequest?: { seq: number; r0: number; c0: number; r1: number; c1: number } | null;
+  /** Comment markers and "Add comment" (S5 F4), handed to the grid. */
+  commentMarks?: SheetTabGridProps["commentMarks"];
+  onAddComment?: SheetTabGridProps["onAddComment"];
 }
 
 interface Opened {
@@ -114,7 +117,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, tabNames, tabKeys, onJumpTab, jumpRequest, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
@@ -146,5 +149,5 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     onSource?.(source);
     return () => onSource?.(null);
   }, [source, onSource]);
-  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} />;
+  return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} />;
 }

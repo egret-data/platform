@@ -16,13 +16,15 @@ interface HeaderMenuProps {
   /** Remembers a hidden line's size so Show restores it. */
   sizes?: SizeBook;
   onOps: (ops: CellOp[]) => void;
+  /** "Add comment" on the cell or row the menu was opened on (S5 F4); absent when this person cannot comment. */
+  onAddComment?: () => void;
   onClose: () => void;
 }
 
 const name = (axis: Axis, i: number) => (axis === "col" ? columnLetter(i) : String(i + 1));
 
 /** The menu a row or column header opens: insert, delete, hide, freeze. Resizing is the drag and double-click on the header edge. */
-export function HeaderMenu({ axis, from, to, anchor, frozen, canWrite, sizes, onOps, onClose }: HeaderMenuProps) {
+export function HeaderMenu({ axis, from, to, anchor, frozen, canWrite, sizes, onOps, onAddComment, onClose }: HeaderMenuProps) {
   const [open, setOpen] = useState(true);
   const count = to - from + 1;
   const noun = axis === "col" ? "column" : "row";
@@ -48,6 +50,20 @@ export function HeaderMenu({ axis, from, to, anchor, frozen, canWrite, sizes, on
         <span aria-hidden style={{ position: "fixed", left: anchor.x, top: anchor.y, width: 1, height: 1, pointerEvents: "none" }} />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" sideOffset={2} aria-label={title} aria-labelledby={undefined} className="w-60" data-name="header-menu" onCloseAutoFocus={e => e.preventDefault()}>
+        {onAddComment !== undefined && (
+          <>
+            <DropdownMenuItem
+              onSelect={() => {
+                setOpen(false);
+                onClose();
+                onAddComment();
+              }}
+            >
+              Add comment
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         {canWrite ? (
           <>
             <DropdownMenuItem onSelect={run("insert_before")}>{`Insert ${count} ${plural} ${before}`}</DropdownMenuItem>

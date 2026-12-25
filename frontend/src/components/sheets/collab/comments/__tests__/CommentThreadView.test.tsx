@@ -1,0 +1,127 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { CommentThreadView, linkParts, placeText, type ThreadActions } from "../CommentThreadView";
+import { comment, place, thread } from "./fixtures";
+
+function actions(): ThreadActions {
+  return { reply: vi.fn(async () => null), resolve: vi.fn(async () => null), edit: vi.fn(async () => null), remove: vi.fn(async () => null), show: vi.fn() };
+}
+const tabName = (key: string) => (key === "s1" ? "Sales" : undefined);
+
+describe("CommentThreadView: text stays text", () => {
+  it("an <img onerror> is shown as its characters, never as an element", () => {
+    const { container } = render(<CommentThreadView thread={thread({ comments: [comment({ body: '<img src=x onerror="alert(1)">' })] })} tabName={tabName} actions={actions()} />);
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByText('<img src=x onerror="alert(1)">')).toBeInTheDocument();
+  });
+
+  it("a javascript: link is not a link; an https one opens in a new tab without the opener", () => {
+    render(<CommentThreadView thread={thread({ comments: [comment({ body: "see javascript:alert(1) and https://egret.example/a?b=1." })] })} tabName={tabName} actions={actions()} />);
+    const links = screen.getAllByRole("link");
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", "https://egret.example/a?b=1");
+    expect(links[0]).toHaveAttribute("target", "_blank");
+    expect(links[0]).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.getByText(/javascript:alert\(1\)/)).toBeInTheDocument();
+  });
+
+  it("a very long word wraps inside the pane", () => {
+    const word = "x".repeat(600);
+    render(<CommentThreadView thread={thread({ comments: [comment({ body: word })] })} tabName={tabName} actions={actions()} />);
+    expect(screen.getByText(word).className).toMatch(/break-words/);
+    expect(screen.getByText(word).className).toMatch(/whitespace-pre-wrap/);
+  });
+
+  it("linkParts keeps http and https only, and leaves the trailing stop out of the link", () => {
+    expect(linkParts("a http://x.y/b), c")).toEqual([{ text: "a " }, { text: "http://x.y/b", href: "http://x.y/b" }, { text: "), c" }]);
+    expect(linkParts("ftp://x.y data:text/html,hi JAVASCRIPT:void(0)")).toEqual([{ text: "ftp://x.y data:text/html,hi JAVASCRIPT:void(0)" }]);
+    expect(linkParts("HTTPS://X.Y")).toEqual([{ text: "HTTPS://X.Y", href: "HTTPS://X.Y" }]);
+  });
+});
+
+describe("CommentThreadView: people and places", () => {
+  it("shows the tombstone and the former user", () => {
+    render(
+      <CommentThreadView
+        thread={thread({ comments: [comment({ deleted: true, body: "", can: { edit: false, delete: false } }), comment({ author: { id: "gone", name: "Former user" }, body: "still here" })] })}
+        tabName={tabName}
+        actions={actions()}
+      />,
+    );
+    expect(screen.getByText("Comment deleted")).toBeInTheDocument();
+    expect(screen.getByText("Former user")).toBeInTheDocument();
+  });
+
+  it.each([
+    [place({ r: 11, c: 1 }), "Sales!B12"],
+    [place({ kind: "row", r: 3, c: null }), "Sales, row 4"],
+    [place({ r: 11, c: 1, detached: "line_deleted" }), "Cell deleted (was B12)"],
+    [place({ kind: "row", r: 3, c: null, detached: "line_deleted" }), "Row deleted (was row 4)"],
+    [place({ r: 11, c: 1, detached: "overwritten" }), "Cell overwritten (was B12)"],
+    [place({ r: 11, c: 1, detached: "tab_deleted", tab: "gone" }), "Tab deleted (was B12)"],
+    [place({ r: 11, c: 1, detached: "restored" }), "Not in this version (was B12)"],
+  ])("names the place %#", (p, text) => {
+    expect(placeText(p, tabName)).toBe(text);
+  });
+
+  it("an attached thread's place is a button that shows the cell", async () => {
+    const a = actions();
+    const t = thread();
+    render(<CommentThreadView thread={t} tabName={tabName} actions={a} />);
+    await userEvent.click(screen.getByRole("button", { name: "Show Sales!B12" }));
+    expect(a.show).toHaveBeenCalledWith(t);
+  });
+});
+
+describe("CommentThreadView: buttons follow can.* only", () => {
+  it("no reply, resolve, edit or delete when the server says no", () => {
+    render(<CommentThreadView thread={thread({ can: { reply: false, resolve: false }, comments: [comment({ can: { edit: false, delete: false } })] })} tabName={tabName} actions={actions()} />);
+    expect(screen.queryByRole("button", { name: /reply|resolve|edit|delete/i })).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("each allowed button is there and runs", async () => {
+    const a = actions();
+    const t = thread();
+    render(<CommentThreadView thread={t} tabName={tabName} actions={a} />);
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    expect(a.resolve).toHaveBeenCalledWith(t.id, true);
+    await userEvent.click(screen.getByRole("button", { name: "Delete comment by Lan" }));
+    expect(a.remove).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(a.remove).toHaveBeenCalledWith(t.id, t.comments[0]!.id);
+  });
+
+  it("a resolved thread offers Reopen and says who resolved it", async () => {
+    const a = actions();
+    const t = thread({ resolved: { by: { id: "u", name: "Minh" }, at: "2026-12-25T10:00:00Z" } });
+    render(<CommentThreadView thread={t} tabName={tabName} actions={a} />);
+    expect(screen.getByText(/Resolved by Minh/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    expect(a.resolve).toHaveBeenCalledWith(t.id, false);
+  });
+
+  it("a reply that fails keeps its text and shows the sentence", async () => {
+    const a = actions();
+    a.reply = vi.fn(async () => "This thread is full.");
+    render(<CommentThreadView thread={thread()} tabName={tabName} actions={a} />);
+    const reply = screen.getByRole("textbox", { name: "Reply" });
+    await userEvent.type(reply, "me too");
+    await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This thread is full.");
+    expect(reply).toHaveValue("me too");
+  });
+
+  it("editing puts the text in a box and saves the change", async () => {
+    const a = actions();
+    const t = thread({ comments: [comment({ body: "old" })] });
+    render(<CommentThreadView thread={t} tabName={tabName} actions={a} />);
+    await userEvent.click(screen.getByRole("button", { name: "Edit comment by Lan" }));
+    const box = screen.getByRole("textbox", { name: "Edit comment" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "new");
+    await userEvent.click(within(screen.getByRole("group", { name: "Edit comment" })).getByRole("button", { name: "Save" }));
+    expect(a.edit).toHaveBeenCalledWith(t.id, t.comments[0]!.id, "new");
+  });
+});

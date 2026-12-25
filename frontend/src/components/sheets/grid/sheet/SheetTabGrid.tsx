@@ -11,9 +11,10 @@ import { columnLetter, measureSheetText, measureSheetTextToFit, sheetTheme, SHEE
 import { useFontRevision } from "../theme/textCanvas";
 import { MAX_DRAG_WIDTH, MIN_DRAG_WIDTH, useColumnDrag } from "../columnDrag";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
-import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintOverlay, textPlan, type Painted } from "./cellPaint";
+import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintCommentMark, paintOverlay, textPlan, type Painted } from "./cellPaint";
 import { HeaderMenu } from "./HeaderMenus";
 import type { LeaseGate } from "../../collab/gate";
+import { NO_MARKS, type CommentMarks } from "../../collab/comments/commentMarkers";
 import type { SheetGridApi } from "../../shell/gridApi";
 import { dataEdge } from "./dataEdge";
 import { browserKey, isMacPlatform, match, type GridKeyLike } from "../../shell/keymap";
@@ -66,6 +67,10 @@ export interface SheetTabGridProps {
   initialCell?: { row: number; col: number };
   /** The viewer's zoom (1 is 100 %): every size the grid is handed is scaled; sizes saved by a resize are at 100 %. */
   zoom?: number;
+  /** Where this tab's open comments sit (S5 F4): a marker in the cell corner or the row header. */
+  commentMarks?: CommentMarks;
+  /** "Add comment" in the cell and row menus; absent when this person cannot comment (or the server has no comments). */
+  onAddComment?: (place: { kind: "cell"; r: number; c: number } | { kind: "row"; r: number }) => void;
 }
 
 interface Editing {
@@ -75,7 +80,7 @@ interface Editing {
   mode: "enter" | "edit";
 }
 
-type MenuState = { axis: "row" | "col"; from: number; to: number; x: number; y: number } | null;
+type MenuState = { axis: "row" | "col"; from: number; to: number; x: number; y: number; comment?: { kind: "cell"; r: number; c: number } | { kind: "row"; r: number } } | null;
 
 /** The header menu for column or row `index`, spanning the selection when the index sits inside it. */
 function headerMenuAt(selection: GridSelection, axis: "row" | "col", index: number, x: number, y: number): NonNullable<MenuState> {
@@ -107,7 +112,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1 }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -271,9 +276,16 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const drawCell = useMemo(() => {
     const draw: NonNullable<ComponentProps<typeof DataEditor>["drawCell"]> = (args, drawContent) => {
       const { col, row, cell, rect, ctx } = args;
+      // The row header (column -1) carries only the row's comment marker.
+      if (col < 0) {
+        drawContent();
+        paintCommentMark(ctx, rect, row, col, commentMarks);
+        return;
+      }
       if (cell.kind === GridCellKind.Text) painted.current.push({ row, col, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } });
       if (source.mergeAt(row, col) !== undefined) return;
       drawContent();
+      paintCommentMark(ctx, rect, row, col, commentMarks);
       if (!source.style(row, col).u || cell.kind !== GridCellKind.Text) return;
       const align = cell.contentAlign === "right" || cell.contentAlign === "center" ? cell.contentAlign : "left";
       drawUnderline(ctx, rect, cell.displayData, align, args.theme.textDark, zoom);
@@ -287,9 +299,17 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         return sel.r0 <= m.r1 && sel.r1 >= m.r0 && sel.c0 <= m.c1 && sel.c1 >= m.c0 ? (theme.accentLight ?? undefined) : undefined;
       };
       paintOverlay(ctx, paintGrid, cells, measure, { bg: theme.bgCell, text: theme.textDark, tint, baseFontPx: 13, fontFamily: theme.fontFamily });
+      // A merged area is filled by the overlay, so its comment marker (the anchor cell's) goes on top of that fill, in the area's own corner.
+      for (const { row, col, rect } of cells) {
+        const merge = source.mergeAt(row, col);
+        if (merge === undefined || merge.r0 !== row || merge.c0 !== col || !commentMarks.has(row, col)) continue;
+        let width = 0;
+        for (let c = merge.c0; c <= merge.c1; c++) width += paintGrid.width(c);
+        paintCommentMark(ctx, { x: rect.x, y: rect.y, width, height: rect.height }, row, col, commentMarks);
+      }
     };
     return draw;
-  }, [source, theme, paintGrid, measure, zoom]);
+  }, [source, theme, paintGrid, measure, zoom, commentMarks]);
 
   let frozenRowsHeight = 0;
   for (let r = 0; r < source.frozen.rows; r++) frozenRowsHeight += zoomedSize(source.size("row", r), zoom);
@@ -322,7 +342,8 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   useEffect(() => () => onStats?.(null), [onStats]);
   // A screen reader hears where the cursor went ("B5, 1200"), once the cursor has rested 150 ms. Not role="status": the
   // cell-error note owns that role on this screen.
-  const spoken = `${shownAddress}, ${source.display(activeRow, activeCol)}`;
+  const noted = commentMarks.has(activeRow, activeCol) ? ", has a comment" : commentMarks.hasRow(activeRow) ? ", row has a comment" : "";
+  const spoken = `${shownAddress}, ${source.display(activeRow, activeCol)}${noted}`;
   const [announced, setAnnounced] = useState("");
   useEffect(() => {
     const timer = window.setTimeout(() => setAnnounced(spoken), 150);
@@ -550,7 +571,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         event.cancel();
         event.preventDefault();
         const box = gridRef.current?.getBounds(activeCell.col, activeCell.row);
-        if (box !== undefined) setMenu(headerMenuAt(selection, "col", activeCell.col, box.x, box.y + box.height));
+        if (box !== undefined) setMenu({ ...headerMenuAt(selection, "col", activeCell.col, box.x, box.y + box.height), comment: { kind: "cell", r: activeCell.row, c: activeCell.col } });
         return;
       }
       if (!canWrite || mod || event.altKey) return;
@@ -576,7 +597,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, painter, selection, setSel, source, startEditing],
   );
 
-  const openMenu = (axis: "row" | "col", index: number, x: number, y: number) => setMenu(headerMenuAt(selection, axis, index, x, y));
+  const openMenu = (axis: "row" | "col", index: number, x: number, y: number, comment?: NonNullable<MenuState>["comment"]) => setMenu({ ...headerMenuAt(selection, axis, index, x, y), comment });
   const marqueeBox = clip.region(theme.accentLight ?? theme.accentColor);
   const regions = useMemo(() => {
     const list = editing === null ? [] : refRegions(refs, { tab, dark: mode === "dark", rows: source.rowCount(), cols: source.colCount() });
@@ -671,7 +692,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           onCellContextMenu={([col, row], event) => {
             event.preventDefault();
             const target = contextTarget([col, row]);
-            openMenu(target.axis, target.index, event.bounds.x, event.bounds.y + event.bounds.height);
+            openMenu(target.axis, target.index, event.bounds.x, event.bounds.y + event.bounds.height, col < 0 ? { kind: "row", r: row } : { kind: "cell", r: row, c: col });
           }}
         />
       )}
@@ -775,6 +796,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           canWrite={canWrite}
           sizes={source}
           onOps={send}
+          onAddComment={onAddComment !== undefined && menu.comment !== undefined ? () => onAddComment(menu.comment!) : undefined}
           onClose={() => setMenu(null)}
         />
       )}
