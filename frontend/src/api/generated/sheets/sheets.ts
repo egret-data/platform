@@ -289,6 +289,11 @@ export type sheetsCreateWorkbookResponse404 = {
   status: 404
 }
 
+export type sheetsCreateWorkbookResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type sheetsCreateWorkbookResponse500 = {
   data: ErrorBody
   status: 500
@@ -302,7 +307,7 @@ export type sheetsCreateWorkbookResponse503 = {
 export type sheetsCreateWorkbookResponseSuccess = (sheetsCreateWorkbookResponse201) & {
   headers: Headers;
 };
-export type sheetsCreateWorkbookResponseError = (sheetsCreateWorkbookResponse400 | sheetsCreateWorkbookResponse401 | sheetsCreateWorkbookResponse403 | sheetsCreateWorkbookResponse404 | sheetsCreateWorkbookResponse500 | sheetsCreateWorkbookResponse503) & {
+export type sheetsCreateWorkbookResponseError = (sheetsCreateWorkbookResponse400 | sheetsCreateWorkbookResponse401 | sheetsCreateWorkbookResponse403 | sheetsCreateWorkbookResponse404 | sheetsCreateWorkbookResponse409 | sheetsCreateWorkbookResponse500 | sheetsCreateWorkbookResponse503) & {
   headers: Headers;
 };
 

@@ -208,7 +208,8 @@ pub enum SheetsHttpError {
         object: String,
         reason: String,
     },
-    /// 409 `doc_schema`: an object op reached a server that keeps documents at schema 1
+    /// 409 `doc_schema`: an object op on a schema-1 document, or a save that would change a
+    /// document's schema, reached a server that keeps documents at schema 1
     /// (`sheets.doc_schema = 1`, G2).
     DocSchema,
     /// 409 `object_overlap`: the change would put a table or pivot over another one or over
@@ -1003,6 +1004,28 @@ pub(crate) fn at_schema(st: &SheetsApiState, doc: &mut crate::WorkbookDoc) {
     }
 }
 
+/// Whether object ops (tables, pivots and charts as objects) may touch `doc`: a document that is
+/// already schema 2 keeps them whatever the switch says, so going back to `sheets.doc_schema = 1`
+/// never freezes tables that exist; a schema-1 document gets them only at switch 2.
+pub(crate) fn objects_allowed(st: &SheetsApiState, doc: &crate::WorkbookDoc) -> bool {
+    doc.schema == 2 || st.sheets.objects_enabled()
+}
+
+/// A save may not change a document's schema while the switch is at 1: a schema-2 body over a
+/// schema-1 document would start the objects the switch holds back, and a schema-1 body over a
+/// schema-2 document would silently drop its objects. `stored` is `None` on create. At switch 2
+/// both sides are upgraded before they get here, so nothing is refused.
+fn check_schema_kept(
+    st: &SheetsApiState,
+    stored: Option<&crate::WorkbookDoc>,
+    incoming: &crate::WorkbookDoc,
+) -> SheetsResult<()> {
+    if st.sheets.objects_enabled() || incoming.schema == stored.map_or(1, |d| d.schema) {
+        return Ok(());
+    }
+    Err(domain(SheetsHttpError::DocSchema))
+}
+
 impl SheetsApiState {
     /// A stored version in the schema the rollout switch asks for (a schema-1 version is
     /// upgraded at switch 2; a stored schema-2 version stays readable at switch 1).
@@ -1202,6 +1225,7 @@ pub(crate) async fn list_workbooks(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing sheet:write", body = ErrorBody),
         (status = 404, description = "Folder not in this workspace", body = ErrorBody),
+        (status = 409, description = "`doc_schema`: a schema-2 document while the server keeps documents at schema 1", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
@@ -1218,6 +1242,7 @@ pub(crate) async fn create_workbook(
     let folder_id = parse_folder_id(&raw)?;
     let mut doc = parse_doc(&raw, &limits.doc_limits())?;
     at_schema(&st, &mut doc);
+    check_schema_kept(&st, None, &doc)?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, None).await?;
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
@@ -1302,7 +1327,7 @@ pub(crate) async fn get_workbook(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
-        (status = 409, description = "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`, `details.kind: filled`, `limit`, `would`); over a lowered `sheets.max_cells`, a save that does not add filled cells (a rename) still passes", body = ErrorBody),
         (status = 428, description = "If-Match is missing", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1331,6 +1356,7 @@ pub(crate) async fn update_workbook(
     };
     let mut doc = parse_doc(&raw, &relaxed)?;
     at_schema(&st, &mut doc);
+    check_schema_kept(&st, Some(&stored.doc), &doc)?;
     doc::check_calc_columns(&doc, Some(&stored.doc), limits.max_calc_columns)?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
     let outcome = store::update_doc(

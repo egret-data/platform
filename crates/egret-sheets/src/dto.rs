@@ -1651,8 +1651,8 @@ pub enum CellOp {
         range: CellRange,
     },
     /// Add a table, pivot or chart (G2). The inverse is `object_delete`. 409 `object_overlap`
-    /// when its footprint meets another footprint or a filled cell, `doc_schema` while the
-    /// server keeps documents at schema 1.
+    /// when its footprint meets another footprint or a filled cell, `doc_schema` on a schema-1
+    /// document while the server keeps documents at schema 1.
     ObjectInsert {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
