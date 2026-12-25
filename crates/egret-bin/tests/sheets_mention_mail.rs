@@ -683,6 +683,32 @@ async fn a_sender_does_not_wait_for_a_row_another_sender_is_sending() {
     assert_eq!(w.state(c).await, ("sent".into(), 1));
 }
 
+/// Two senders hold two mentions of the same person in the same thread at once: the per-person
+/// lock makes the second see the first's `sent`, so the person gets one mail, not two.
+#[tokio::test]
+async fn two_senders_on_one_person_and_thread_send_one_mail() {
+    let mut w = world().await;
+    w.fake.delay = Duration::from_millis(400);
+    let slow = Arc::new(w.fake.clone());
+    let make = |w: &World| {
+        Arc::new(MentionMailer {
+            st: w.mailer.st.clone(),
+            smtp: SmtpConfigRepo::new(w.db.clone(), egret_secrets::SecretStore::new(w.db.clone(), None)),
+            transport: slow.clone(),
+            base_url: "https://egret.example".into(),
+        })
+    };
+    let (a, b) = (make(&w), make(&w));
+    let t = thread(&w.db, w.wb, w.author).await;
+    let c1 = w.mention_in(t, w.reader, 130).await;
+    let c2 = w.mention_in(t, w.reader, 120).await;
+    let (ra, rb) = tokio::join!(a.run_once(), b.run_once());
+    assert_eq!(w.fake.sent().len(), 1, "{ra:?} {rb:?}");
+    let mut states = vec![w.state(c1).await.0, w.state(c2).await.0];
+    states.sort();
+    assert_eq!(states, vec!["sent".to_string(), "skipped".to_string()]);
+}
+
 // ── a crash between sending and marking ──────────────────────────────────────────────────────
 
 #[tokio::test]
