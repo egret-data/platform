@@ -244,7 +244,7 @@ describe("Toolbar: font and size", () => {
     expect(fill.style.backgroundColor).toBe("rgb(255, 0, 0)");
   });
 
-  it("in the size box the left and right arrows move the caret, not the focus; the arrows still reach it from the buttons", async () => {
+  it("in the size box the arrows, Home and End move the caret, and an arrow at that end of the text moves to the next control", async () => {
     const { u } = setup();
     const items = Array.from(bar().querySelectorAll<HTMLElement>("[data-toolbar-item]"));
     const at = items.indexOf(sizeBox());
@@ -256,6 +256,12 @@ describe("Toolbar: font and size", () => {
     expect(document.activeElement).toBe(sizeBox());
     await u.keyboard("{End}");
     expect(document.activeElement).toBe(sizeBox());
+    await u.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(items[at + 1]);
+    await u.keyboard("{ArrowLeft}{Home}");
+    expect(document.activeElement).toBe(sizeBox());
+    await u.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(items[at - 1]);
   });
 
   it("Escape on a toolbar button gives the focus back to the grid", async () => {

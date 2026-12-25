@@ -108,8 +108,13 @@ export function Toolbar({ actions, ctx }: ToolbarProps) {
       ctx.sheetGrid.focus();
       return;
     }
-    // In the size box the arrows, Home and End move the caret.
-    if (target.tagName === "INPUT" && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    // In the size box Home, End and the arrows move the caret; an arrow at that end of the text moves on to the next control.
+    if (target instanceof HTMLInputElement) {
+      if (event.key === "Home" || event.key === "End") return;
+      const { selectionStart: from, selectionEnd: to, value } = target;
+      const atEnd = from === to && from === (event.key === "ArrowLeft" ? 0 : value.length);
+      if (!atEnd) return;
+    }
     const list = items();
     const at = list.indexOf(target);
     if (at === -1) return;

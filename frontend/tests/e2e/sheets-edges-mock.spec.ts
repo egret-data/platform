@@ -237,4 +237,24 @@ test.describe("keys and presses in a real browser (mock)", () => {
     await plus.click();
     await expect.poll(() => inGrid(page)).toBe(true);
   });
+
+  test("size box: the arrows leave it at either end of the text", async ({ page }) => {
+    await openSheet(page);
+    await goTo(page, "B2");
+    const size = page.getByRole("combobox", { name: "Font size" });
+    await page.getByRole("button", { name: "Decrease font size" }).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(size).toBeFocused();
+    // The text is selected on arrival: the first arrow puts the caret at its end, the next moves on.
+    await page.keyboard.press("ArrowRight");
+    await expect(size).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByRole("button", { name: "Increase font size" })).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(size).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(size).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.getByRole("button", { name: "Decrease font size" })).toBeFocused();
+  });
 });
