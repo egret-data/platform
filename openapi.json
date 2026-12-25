@@ -22537,6 +22537,16 @@
               }
             }
           },
+          "409": {
+            "description": "`doc_schema`: a schema-2 document while the server keeps documents at schema 1",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -23337,7 +23347,7 @@
             }
           },
           "409": {
-            "description": "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `object_overlap`: a new or moved table or pivot would cover filled cells of its sheet; `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27988,7 +27998,7 @@
             }
           },
           "409": {
-            "description": "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`, or the change would put a table or pivot over another one or over filled cells, or insert or delete lines through one (the message names the object, e.g. `That would overlap the table \"Orders\" (A1:F17). Move the table or pick another place.`; nothing is stored); `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -30033,7 +30043,7 @@
             }
           },
           "403": {
-            "description": "No write access to this workbook",
+            "description": "No write access to this workbook, or `forbidden`: the version holds a SQL source the current document does not, and you lack `query:run`",
             "content": {
               "application/json": {
                 "schema": {
@@ -30053,7 +30063,7 @@
             }
           },
           "409": {
-            "description": "S5: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `version_conflict` when `If-Match` is stale (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)",
+            "description": "S5: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `version_conflict` when `If-Match` is stale, or when the workbook was saved while the restore was checked (nothing was restored, read it again and retry) (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)",
             "content": {
               "application/json": {
                 "schema": {
@@ -86464,6 +86474,26 @@
           }
         }
       },
+      "Anchor": {
+        "type": "object",
+        "description": "Zero-based cell a sheet object is anchored at (its top-left corner).",
+        "required": [
+          "r",
+          "c"
+        ],
+        "properties": {
+          "r": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "c": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "AppCapabilities": {
         "type": "object",
         "description": "What the caller may do in this workspace that no single app can answer for.\n\nThe per-row `can_write` / `can_manage` say what the caller may do TO an app.\nCreating one -- and creating, renaming or deleting an app folder, which\negret-bi's folder routes gate on the same action -- is a workspace question:\nan empty list has no row to read it from, and a collaborator holding a write\nshare on one app has a writable row and still may not create.",
@@ -86985,6 +87015,13 @@
               "$ref": "#/components/schemas/TabMerges"
             },
             "description": "The full merge list of every tab whose merges changed; absent when none did."
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TabObjects"
+            },
+            "description": "The full object list of every sheet whose objects changed (G2); absent when none did."
           }
         }
       },
@@ -89466,6 +89503,161 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Add a table, pivot or chart (G2). The inverse is `object_delete`. 409 `object_overlap`\nwhen its footprint meets another footprint or a filled cell, `doc_schema` on a schema-1\ndocument while the server keeps documents at schema 1.",
+            "required": [
+              "object",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "object": {
+                "$ref": "#/components/schemas/SheetObject"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_insert"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it\nis now. The inverse is `object_move` back.",
+            "required": [
+              "id",
+              "anchor",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "anchor": {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              "to_tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_move"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Resize a table (`size`) or a chart (`px`); the other is ignored. The inverse is\n`object_resize` to the previous size.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "size": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TableSize"
+                  }
+                ]
+              },
+              "px": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChartPx"
+                  }
+                ]
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_resize"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Replace an object's definition (table settings, viz); same id, type and anchor. The\ninverse is `object_update` with the previous definition.",
+            "required": [
+              "object",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "object": {
+                "$ref": "#/components/schemas/SheetObject"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_update"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Remove an object. Its cells were never stored, so nothing else changes. The inverse is\n`object_insert` with the full object.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_delete"
+                ]
+              }
+            }
           }
         ],
         "description": "One edit of a sheet tab (spec §6.3). Every op may name another `tab`; the default is the\npath's tab.",
@@ -89865,6 +90057,28 @@
           },
           "bookmarked": {
             "type": "boolean"
+          }
+        }
+      },
+      "ChartPx": {
+        "type": "object",
+        "description": "Pixel size of a floating chart. Validated by the server: width 120–4000, height 80–4000.",
+        "required": [
+          "w",
+          "h"
+        ],
+        "properties": {
+          "w": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 4000,
+            "minimum": 120
+          },
+          "h": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 4000,
+            "minimum": 80
           }
         }
       },
@@ -115409,6 +115623,65 @@
           }
         }
       },
+      "ObjectHeader": {
+        "type": "object",
+        "description": "One object of a sheet as `open` returns it: no definition, only what the grid needs to\ndraw it. Table headers carry the viewer's columns (masks applied); windows load lazily.",
+        "required": [
+          "id",
+          "type",
+          "name",
+          "anchor",
+          "footprint",
+          "columns",
+          "data_as_of",
+          "pinned"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "`table`, `pivot` or `chart`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "anchor": {
+            "$ref": "#/components/schemas/Anchor"
+          },
+          "footprint": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellRange",
+                "description": "Cells the object occupies; `null` for a chart."
+              }
+            ]
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SheetColumnMeta"
+            },
+            "description": "A table's columns for this viewer; `[]` for other objects or when describing failed."
+          },
+          "data_as_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the table's data was read; `null` for other objects."
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "Whether the table's Iceberg tables are pinned to the session's snapshot ids."
+          }
+        }
+      },
       "ObjectLineage": {
         "type": "object",
         "required": [
@@ -115630,6 +115903,13 @@
             ],
             "format": "date-time",
             "description": "When the refresh point this read is pinned to was taken; `null` when the tab read\nthe latest data. Always sent."
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObjectHeader"
+            },
+            "description": "The objects of a sheet tab (G2); absent when there are none or on other tabs."
           }
         }
       },
@@ -116050,6 +116330,26 @@
           "serviceAccount": {
             "type": "boolean",
             "description": "Whether the row is a Data API service account (users only; false\notherwise). Engines enforce grants on it like on any user."
+          }
+        }
+      },
+      "PivotExtent": {
+        "type": "object",
+        "description": "Cells a pivot's output covers. Written by G4 only; absent until then.",
+        "required": [
+          "rows",
+          "cols"
+        ],
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cols": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -121424,6 +121724,164 @@
           }
         }
       },
+      "SheetObject": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A connected table: rows from `source`, read-only in the grid.",
+            "required": [
+              "id",
+              "name",
+              "anchor",
+              "size",
+              "source",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string",
+                "description": "Unique among sheet names and table names (case-folded); `Name[Col]` in formulas."
+              },
+              "anchor": {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              "size": {
+                "$ref": "#/components/schemas/TableSize"
+              },
+              "fill_sheet": {
+                "type": "boolean",
+                "description": "The table fills the whole sheet; nothing else except charts may be on that sheet."
+              },
+              "source": {
+                "$ref": "#/components/schemas/TabSource"
+              },
+              "columns": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TabColumn"
+                }
+              },
+              "order": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "sort": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SortSpec"
+                }
+              },
+              "filters": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/FilterSpec"
+                }
+              },
+              "calculated": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CalcColumn"
+                }
+              },
+              "frozen": {
+                "$ref": "#/components/schemas/FrozenConfig"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "table"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A pivot over a table (or another pivot), its output shown from the anchor.",
+            "required": [
+              "id",
+              "name",
+              "anchor",
+              "viz",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "anchor": {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              "viz": {
+                "$ref": "#/components/schemas/SheetViz"
+              },
+              "extent": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PivotExtent",
+                    "description": "Output extent; written by G4 only."
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "pivot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A floating chart; never blocks cells.",
+            "required": [
+              "id",
+              "name",
+              "anchor",
+              "px",
+              "viz",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "anchor": {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              "px": {
+                "$ref": "#/components/schemas/ChartPx"
+              },
+              "viz": {
+                "$ref": "#/components/schemas/SheetViz"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "chart"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "An object on a sheet. Object ids and tab keys share one namespace per document\n(`[a-z0-9]{1,16}`); a migrated tab's key becomes its object id. Table and pivot objects\noccupy a footprint of cells that no input may overlap; a chart floats.",
+        "discriminator": {
+          "propertyName": "type"
+        }
+      },
       "SheetSchedule": {
         "type": "object",
         "description": "One scheduled workbook in the admin list (`GET …/sheets/schedules`).",
@@ -121649,6 +122107,13 @@
                 "description": "What a pivot or chart tab shows (S3 spec §5); never on data or sheet tabs. Absent,\nnot `null`, when unset, so S1/S2 documents re-serialise byte-identical."
               }
             ]
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SheetObject"
+            },
+            "description": "Tables, pivots and charts anchored on this sheet (G2, document schema 2); absent, not\n`[]`, when there are none, so schema-1 documents re-serialise byte-identical."
           }
         }
       },
@@ -123572,6 +124037,25 @@
           }
         }
       },
+      "TabObjects": {
+        "type": "object",
+        "description": "The full object list of one sheet whose objects an op request changed.",
+        "required": [
+          "tab",
+          "objects"
+        ],
+        "properties": {
+          "tab": {
+            "type": "string"
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SheetObject"
+            }
+          }
+        }
+      },
       "TabSource": {
         "oneOf": [
           {
@@ -123692,6 +124176,28 @@
           "stale_refs",
           "live_source"
         ]
+      },
+      "TableSize": {
+        "type": "object",
+        "description": "Data rows and columns a connected table shows (excluding its caption and header lines).\nValidated by the server, not the wire type: rows 1–500, columns 1–500.",
+        "required": [
+          "rows",
+          "cols"
+        ],
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 500,
+            "minimum": 1
+          },
+          "cols": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 500,
+            "minimum": 1
+          }
+        }
       },
       "TableState": {
         "type": "string",

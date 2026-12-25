@@ -9,6 +9,7 @@ import type { CellOp } from './cellOp';
 import type { CellStyle } from './cellStyle';
 import type { SheetCell } from './sheetCell';
 import type { TabMerges } from './tabMerges';
+import type { TabObjects } from './tabObjects';
 
 export interface ApplyOpsResponse {
   /** New workbook rev (the next `If-Match`). */
@@ -32,4 +33,6 @@ export interface ApplyOpsResponse {
   reload: boolean;
   /** The full merge list of every tab whose merges changed; absent when none did. */
   merges?: TabMerges[];
+  /** The full object list of every sheet whose objects changed (G2); absent when none did. */
+  objects?: TabObjects[];
 }
