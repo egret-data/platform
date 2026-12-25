@@ -1,10 +1,10 @@
 # Slice A10: epics, issues and tasks in Egret
 
-- Status: draft for the owner's review
+- Status: approved by the owner on 2026-12-25 (Q1, Q2 and Q4 answered; Q3, Q5 and Q6 keep their defaults)
 - Date: 2026-12-25
 - Parent: [Airflow and Cosmos programme](2026-12-25-airflow-cosmos-programme-design.md), sections 2, 7, 9 and 13
 - Code read at: `333b2387b` (`origin/main`)
-- Not started: implementation begins after Egret Sheets is finished. A plan with test-first steps follows approval.
+- Not started: implementation begins after Egret Sheets is finished. The plan with test-first steps is written before that.
 
 **Evidence marks.** [C] read in Egret code. [S5] taken from the Sheets S5 draft, not merged. [P] approved in the
 programme spec. [A] assumption, to be checked at the task named. Everything unmarked is a decision made here.
@@ -726,16 +726,19 @@ Before each assignment: `df -h /`. Below 200 GB free, clean first.
 5. **"Last run failed"** (9.1) stays off until A5.
 6. **An epic has no single stage.** It shows the number of issues in each stage.
 
-## 19. Questions for the owner
+## 19. Product decisions
 
-| # | Question | Default |
+The owner agreed to Q1, Q2 and Q4 on 2026-12-25. Q3, Q5 and Q6 were not put to the owner one by one: they
+keep their defaults and can still change before the task that builds them.
+
+| # | Question | Decision |
 |---|---|---|
-| Q1 | Is `EG-12` the right key? It appears in branches and pull requests, so changing it later is costly | Yes, the same prefix in every workspace, so nothing to set up |
-| Q2 | Should workspace viewers read plans? Today they cannot open the Pipelines area at all | No change now. An administrator can give a role `dbt:read` and `dbt:plan:read` |
-| Q3 | May every editor change every item, not only their own? | Yes. History shows who changed what |
-| Q4 | Should an issue with open tasks stay open when its change is merged? | Yes, with a clear message |
-| Q5 | When a finished item's change is reverted, should it reopen? | No. It is marked "Reverted" and a person decides |
-| Q6 | Mail without the item's title? | Yes, only the key and a link, as in the Sheets draft |
+| Q1 (agreed) | Is `EG-12` the right key? It appears in branches and pull requests, so changing it later is costly | Yes, the same prefix in every workspace, so nothing to set up |
+| Q2 (agreed) | Should workspace viewers read plans? Today they cannot open the Pipelines area at all | No change now. An administrator can give a role `dbt:read` and `dbt:plan:read` |
+| Q3 (default) | May every editor change every item, not only their own? | Yes. History shows who changed what |
+| Q4 (agreed) | Should an issue with open tasks stay open when its change is merged? | Yes, with a clear message |
+| Q5 (default) | When a finished item's change is reverted, should it reopen? | No. It is marked "Reverted" and a person decides |
+| Q6 (default) | Mail without the item's title? | Yes, only the key and a link, as in the Sheets draft |
 
 ## 20. What was checked
 
