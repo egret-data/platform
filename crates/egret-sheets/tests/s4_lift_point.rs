@@ -775,11 +775,14 @@ async fn charts_and_pivots_without_a_session_read_the_point() {
             let v = t.viz_run(tab).await;
             assert_eq!(v["rows"], rows, "run {tab}, expired {expired}");
             assert_eq!(v["data_as_of"] == point_at, !expired, "{v}");
-            let csv = t.export(tab, &t.f.owner_tok, Some("")).await;
-            assert!(
-                csv.contains(if expired { "all,20" } else { "all,10" }),
-                "export {tab}, expired {expired}: {csv}"
-            );
+            // The app exports a pivot or chart tab with `"session": null`.
+            for session in [Some(""), None] {
+                let csv = t.export(tab, &t.f.owner_tok, session).await;
+                assert!(
+                    csv.contains(if expired { "all,20" } else { "all,10" }),
+                    "export {tab}, session {session:?}, expired {expired}: {csv}"
+                );
+            }
         }
     }
 }

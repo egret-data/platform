@@ -583,9 +583,11 @@ async fn a_pivot_exports_its_flat_result_with_totals_labelled() {
     );
     let audited = f.exports_audited().await;
     assert_eq!(audited[0]["kind"], "pivot");
-    // Without a session there is nothing to run.
-    let r = f.start(wb, "p1", &f.a_tok, csv()).await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    // The app sends no session for a pivot or chart tab: the same file, not a 400.
+    let id = f.start_ok(wb, "p1", &f.a_tok, csv()).await;
+    let done = f.wait(wb, id, &f.a_tok).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(f.file(wb, id, &f.a_tok).await.bytes, file.bytes);
 }
 
 // ── cancel, restart, timeout, engine errors ─────────────────────────────────
