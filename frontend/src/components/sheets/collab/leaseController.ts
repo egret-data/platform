@@ -244,9 +244,7 @@ export class LeaseController implements LeaseGate {
       if (this.unwatched()) return;
       this.checkedAt = Date.now();
       this.deps.client.get().then(
-        state => {
-          if (!this.disposed) this.setView(state);
-        },
+        state => this.setLive(state),
         () => this.watchOther(),
       );
     }, delay);

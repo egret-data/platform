@@ -787,3 +787,17 @@ describe("LeaseController: control lost with no state in the answer", () => {
     expect(client.start).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("LeaseController: what the re-read says counts like an event", () => {
+  it("an ask nobody answered starts when only the re-read says it may", async () => {
+    const mine = (can_start: boolean) => heldByLan({ requests: [{ id: "req-1", user: me, expires_in_ms: 60_000, can_start }] });
+    const client = fakeClient({ get: vi.fn(async () => mine(true)) });
+    const { lease } = make({ client });
+    lease.setLive(mine(false));
+    await lease.ask();
+    expect(client.start).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(client.start).toHaveBeenCalledTimes(1);
+    expect(lease.getSnapshot().status).toBe("holder");
+  });
+});
