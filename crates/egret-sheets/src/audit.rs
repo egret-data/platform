@@ -40,6 +40,14 @@ pub const EDIT_START: &str = "sheet.edit_start";
 /// A take over of the edit lease (§4.4); `from_user` is the holder it comes from.
 pub const EDIT_TAKE_OVER: &str = "sheet.edit_take_over";
 
+/// Comment events (S5 spec §11.3). `detail` holds `thread`, `comment`, `kind`, a count of
+/// `mentions` and, for a delete, `own`: never the text, a cell address or a mentioned person.
+pub const COMMENT_CREATE: &str = "sheet.comment_create";
+pub const COMMENT_UPDATE: &str = "sheet.comment_update";
+pub const COMMENT_DELETE: &str = "sheet.comment_delete";
+pub const COMMENT_RESOLVE: &str = "sheet.comment_resolve";
+pub const COMMENT_REOPEN: &str = "sheet.comment_reopen";
+
 /// Emit one sheets mutation event. `extra` may add keys (never overriding `version`).
 pub fn emit(
     sink: &AuditSink,

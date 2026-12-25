@@ -1,11 +1,11 @@
 //! S5 comment, row key and mention routes (spec 2026-12-25-r5-sheets-s5-collaboration-design.md
 //! §7, §9.1).
 //!
-//! B1 froze the contract: every handler answers `501 not_implemented`. B5 builds comments,
-//! B7a mentions, B8 row keys and row threads.
+//! B5 built the comment routes (list, create, read, reply, edit, delete, resolve); the rest answer
+//! `501 not_implemented`: B7a builds mentions, B8 row keys and row threads.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use egret_core::http::ErrorBody;
@@ -13,12 +13,13 @@ use egret_workspace::context::WsContext;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::collab::comments;
 use crate::collab::dto::{
     Comment, CommentPage, CommentText, CommentThread, CommentsQuery, CreateThread,
     MarkMentionsRead, MentionCandidates, MentionCandidatesQuery, MentionPage, MentionsQuery,
     RowCommentsQuery, RowKey, ThreadResolved,
 };
-use crate::routes_workbook::{domain, parse_body, SheetsHttpError, SheetsResult};
+use crate::routes_workbook::{domain, parse_body, SheetsApiState, SheetsHttpError, SheetsResult};
 
 #[utoipa::path(
     get,
@@ -37,16 +38,16 @@ use crate::routes_workbook::{domain, parse_body, SheetsHttpError, SheetsResult};
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn list_comments(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
-    Query(_query): Query<CommentsQuery>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+    Query(query): Query<CommentsQuery>,
 ) -> SheetsResult<Json<CommentPage>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    Ok(Json(comments::list(&st, &ctx, id, query).await?))
 }
 
 #[utoipa::path(
@@ -69,17 +70,18 @@ pub(crate) async fn list_comments(
         (status = 409, description = "`place_moved` (`details.layout_rev`): the sheet changed while you were writing; `comment_limit` (`details.limit`); `row_key_missing`: choose the row key of this table first", body = ErrorBody),
         (status = 429, description = "`comment_rate`: too many comments in a short time", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn create_comment_thread(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<(StatusCode, Json<CommentThread>)> {
-    let _req: CreateThread = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let req: CreateThread = parse_body(body)?;
+    let (status, thread) = comments::create(&st, &ctx, id, req).await?;
+    Ok((status, Json(thread)))
 }
 
 #[utoipa::path(
@@ -98,15 +100,15 @@ pub(crate) async fn create_comment_thread(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 404, description = "`comment_gone`: deleted, or you cannot see its row; no such workbook", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn get_comment_thread(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id, _sub)): Path<(String, Uuid, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, thread)): Path<(String, Uuid, Uuid)>,
 ) -> SheetsResult<Json<CommentThread>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    Ok(Json(comments::get(&st, &ctx, id, thread).await?))
 }
 
 #[utoipa::path(
@@ -130,17 +132,18 @@ pub(crate) async fn get_comment_thread(
         (status = 409, description = "`comment_limit` (`details.limit`): this thread is full", body = ErrorBody),
         (status = 429, description = "`comment_rate`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn reply_comment(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id, _sub)): Path<(String, Uuid, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, thread)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<(StatusCode, Json<Comment>)> {
-    let _req: CommentText = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let req: CommentText = parse_body(body)?;
+    let (status, comment) = comments::reply(&st, &ctx, id, thread, req).await?;
+    Ok((status, Json(comment)))
 }
 
 #[utoipa::path(
@@ -163,17 +166,19 @@ pub(crate) async fn reply_comment(
         (status = 403, description = "Not the author", body = ErrorBody),
         (status = 404, description = "`comment_gone`; no such workbook", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn edit_comment(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id, _thread, _comment)): Path<(String, Uuid, Uuid, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, thread, comment)): Path<(String, Uuid, Uuid, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Json<Comment>> {
-    let _req: CommentText = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let req: CommentText = parse_body(body)?;
+    Ok(Json(
+        comments::edit(&st, &ctx, id, thread, comment, req).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -194,15 +199,15 @@ pub(crate) async fn edit_comment(
         (status = 403, description = "Not the author, owner or a manager", body = ErrorBody),
         (status = 404, description = "`comment_gone`; no such workbook", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn delete_comment(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id, _thread, _comment)): Path<(String, Uuid, Uuid, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, thread, comment)): Path<(String, Uuid, Uuid, Uuid)>,
 ) -> SheetsResult<StatusCode> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    comments::delete(&st, &ctx, id, thread, comment).await
 }
 
 #[utoipa::path(
@@ -224,17 +229,19 @@ pub(crate) async fn delete_comment(
         (status = 403, description = "`comment_forbidden`", body = ErrorBody),
         (status = 404, description = "`comment_gone`; no such workbook", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn resolve_comment_thread(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id, _sub)): Path<(String, Uuid, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, thread)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Json<CommentThread>> {
-    let _req: ThreadResolved = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let req: ThreadResolved = parse_body(body)?;
+    Ok(Json(
+        comments::set_resolved(&st, &ctx, id, thread, req.resolved).await?,
+    ))
 }
 
 #[utoipa::path(

@@ -1,7 +1,8 @@
 //! S5 B1: with a session, every route of §9.1 not built yet reaches its own
 //! `501 not_implemented` stub (spec 2026-12-25-r5-sheets-s5-collaboration-design.md); B2 built
 //! the edit state, start, renew and release (`tests/s5_lease.rs`); B3 take over, move here
-//! and requests (`tests/s5_handover.rs`); B4 the stream (`tests/s5_stream.rs`). DB-gated.
+//! and requests (`tests/s5_handover.rs`); B4 the stream (`tests/s5_stream.rs`); B5 the comment
+//! routes (`tests/s5_comments.rs`). DB-gated.
 //!
 //! A stub that answers 501 proves the request was routed to it: `GET /sheets/mentions`
 //! caught by `/sheets/{id}` would fail the UUID path, and `GET …/comments/rows` caught by
@@ -29,29 +30,9 @@ fn create_thread() -> Value {
     json!({ "rev": 1, "anchor": { "kind": "cell", "tab": "t2", "r": 0, "c": 0 }, "body": "x", "mentions": [] })
 }
 
-fn text() -> Value {
-    json!({ "body": "x", "mentions": [] })
-}
-
 fn routes(wb: Uuid) -> Vec<(&'static str, String, Option<Value>)> {
     let b = format!("/{wb}");
     vec![
-        ("GET", format!("{b}/comments"), None),
-        (
-            "GET",
-            format!("{b}/comments?status=all&tab=t2&cursor=x"),
-            None,
-        ),
-        ("POST", format!("{b}/comments"), Some(create_thread())),
-        ("GET", format!("{b}/comments/{C}"), None),
-        ("POST", format!("{b}/comments/{C}/replies"), Some(text())),
-        ("PUT", format!("{b}/comments/{C}/replies/{T}"), Some(text())),
-        ("DELETE", format!("{b}/comments/{C}/replies/{T}"), None),
-        (
-            "PUT",
-            format!("{b}/comments/{C}/resolved"),
-            Some(json!({ "resolved": true })),
-        ),
         (
             "GET",
             format!("{b}/comments/rows?object=iceberg.sales.orders&session=s"),

@@ -651,6 +651,13 @@ pub static PERMISSIONS: &[Permission] = &[
         "Export sheet data",
         Scope::Workspace
     ),
+    // S5: comment on a sheet. Typed, not an object grant: it never implies read.
+    perm!(
+        "sheet:comment",
+        "Sheets",
+        "Comment on sheets",
+        Scope::Workspace
+    ),
     perm!(
         "saved_query:read",
         "SQL Lab",
@@ -875,7 +882,13 @@ mod tests {
     }
     #[test]
     fn sheet_permissions_are_workspace_scoped() {
-        for k in ["sheet:read", "sheet:write", "sheet:manage", "sheet:export"] {
+        for k in [
+            "sheet:read",
+            "sheet:write",
+            "sheet:manage",
+            "sheet:export",
+            "sheet:comment",
+        ] {
             assert!(is_known(k), "{k} must be in the catalog");
             assert!(
                 PERMISSIONS

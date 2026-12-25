@@ -1777,11 +1777,15 @@ fn s5_routes_are_documented_with_schemas_codes_and_501() {
             }
         }
         let responses = op["responses"].to_string();
-        for code in codes
-            .iter()
-            .copied()
-            .chain(["not_implemented", "sheets_not_enabled"])
-        {
+        // `not_implemented` is only promised while the route is still a stub
+        // (it documents a 501); an implemented route drops that response.
+        let stub = op["responses"].get("501").is_some();
+        let always = if stub {
+            vec!["not_implemented", "sheets_not_enabled"]
+        } else {
+            vec!["sheets_not_enabled"]
+        };
+        for code in codes.iter().copied().chain(always) {
             if !responses.contains(&format!("`{code}`")) {
                 problems.push(format!("{method} {path}: no response names `{code}`"));
             }
