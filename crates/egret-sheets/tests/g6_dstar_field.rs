@@ -1,13 +1,13 @@
 //! G6 join, part 2: a huge D* field index never gives a number.
 //!
-//! IronCalc 0.9.1 (`database.rs`, `resolve_db_field_column`) floors the field to an `i32` and
-//! adds the database's first column: `db_left.column + index - 1`. A field near `i32::MAX` on a
-//! database that does not start in column A overflows. A debug build panics (the quarantine
-//! turns the cell into `#NUM!`); a release build without overflow checks wrapped to a negative
-//! column, passed the range check and returned a number (DSUM 0, DCOUNT 0). The workspace now
-//! builds `ironcalc_base` with overflow checks in every profile, so the release build panics
-//! like the debug one and the quarantine answers `#NUM!` with a sentence, whatever the field
-//! comes from: a literal, a cell (typed, imported or computed) or a nested formula.
+//! IronCalc 0.9.1 (`database.rs`, `resolve_db_field_column`) floored the field to an `i32` and
+//! added the database's first column: `db_left.column + index - 1`. A field near `i32::MAX` on a
+//! database that does not start in column A overflowed: a panic with overflow checks (the
+//! quarantine answered `#NUM!`), a wrapped column without them (DSUM 0). EGRET PATCH
+//! (dstar-field) compares with the database width in f64, so the field is IronCalc's own `#VALUE!` "Field index out of
+//! range" with no panic, whatever the field comes from: a literal, a cell (typed, imported or
+//! computed) or a nested formula. The workspace still builds `ironcalc_base` with overflow
+//! checks in every profile, so any other overflow panics into the quarantine, never wraps.
 //!
 //! Run this file with `--release` too: the debug run passed before the fix.
 
@@ -118,8 +118,6 @@ fn a_huge_field_is_an_error_on_every_path() {
         "=DSUM(B1:C4,2^31,E1:E2)",
         // Nested inside another formula.
         "=1+DSUM(B1:C4,2147483647,E1:E2)",
-        // IFERROR does not see it: the quarantine sets the whole cell aside (Excel: 7).
-        "=IFERROR(DCOUNT(B1:C4,J1,E1:E2),7)",
         // Valid i32, past the database: IronCalc's own range check.
         "=DSUM(B1:C4,16385,E1:E2)",
     ];
@@ -128,6 +126,30 @@ fn a_huge_field_is_an_error_on_every_path() {
         let v = value(&m, 20 + i as u32, 0);
         assert!(is_error(&v), "{f}: {v:?}");
     }
+}
+
+/// EGRET PATCH (dstar-field): the field is compared with the database width in f64, so a huge one is IronCalc's own
+/// "Field index out of range" `#VALUE!` (Excel's error for a bad field) without a panic: one
+/// evaluation, no cell set aside, and IFERROR sees the error as in Excel.
+#[test]
+fn a_huge_field_is_value_without_a_panic() {
+    let huge = [
+        "=DSUM(B1:C4,2147483647,E1:E2)",
+        "=DCOUNT(B1:C4,J1,E1:E2)",
+        "=DMAX(B1:C4,2^31,H1:H2)",
+        "=DVARP(B1:C4,1E300,E1:E2)",
+        "=DSUM(B1:C4,-2147483648,E1:E2)",
+    ];
+    let m = model(&huge);
+    assert_eq!(m.evaluations(), 1, "no evaluation panicked");
+    for (i, f) in huge.iter().enumerate() {
+        match value(&m, 20 + i as u32, 0) {
+            Cell::E { v, .. } => assert_eq!(v, "#VALUE!", "{f}"),
+            v => panic!("{f}: {v:?}"),
+        }
+    }
+    let m = model(&["=IFERROR(DCOUNT(B1:C4,J1,E1:E2),7)"]);
+    assert_eq!(value(&m, 20, 0), Cell::N { v: "7".into() });
 }
 
 #[test]
