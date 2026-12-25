@@ -181,7 +181,7 @@ describe("workbook screen: edit lease (S5 F2)", () => {
     expect(await screen.findByText("Lan is editing")).toBeInTheDocument();
     expect(server.puts).toHaveLength(0);
     expect(name).toHaveValue("Mine");
-    expect(screen.getByRole("status")).toHaveTextContent("Not saved: someone else is editing");
+    expect(screen.getByRole("status")).toHaveTextContent("Someone else is editing, so this change was not saved.");
     expect(screen.getByRole("button", { name: "Ask to edit" })).toBeInTheDocument();
     await wait(60_000);
     expect(lease.starts()).toHaveLength(1);

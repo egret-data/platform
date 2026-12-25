@@ -123,11 +123,11 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const setSel = useCallback((next: GridSelection) => setSelRaw(normaliseSelection(source.mergeLookup(), next)), [source]);
   const [editing, setEditing] = useState<Editing | null>(initialEdit ?? null);
   const [refs, setRefs] = useState<EditorRef[]>([]);
-  const editingNow = editing !== null;
+  const draftOpen = editing !== null;
   useEffect(() => {
-    onEditing?.(editingNow);
+    onEditing?.(draftOpen);
     return () => onEditing?.(false);
-  }, [editingNow, onEditing]);
+  }, [draftOpen, onEditing]);
   const [menu, setMenu] = useState<MenuState>(null);
   const [anchorBounds, setAnchorBounds] = useState<Rectangle | null>(null);
   const edit = useRef<EditState>(createEditState({ rows: source.rowCount(), cols: source.colCount() }));

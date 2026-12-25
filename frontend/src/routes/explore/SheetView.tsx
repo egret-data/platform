@@ -108,7 +108,7 @@ const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
   saving: "Saving…",
   offline: "Not saved: reconnecting",
   readonly: "View only",
-  locked: "Not saved: someone else is editing",
+  locked: "Someone else is editing, so this change was not saved.",
 };
 
 const GRIDLINES_KEY = "egret.sheets.gridlines";

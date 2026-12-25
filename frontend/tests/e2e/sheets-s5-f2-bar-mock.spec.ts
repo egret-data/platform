@@ -102,4 +102,27 @@ test.describe("S5 control bar, mock API", () => {
       }
     }
   }
+
+  // The sentence for a change that was refused because another person holds control (screenshots for the docs).
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1280, 390] as const) {
+      test(`editor types while Lan holds control: the status says it was not saved, ${theme}, ${width}px`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: { width, height: width === 390 ? 800 : 720 } });
+        const page = await context.newPage();
+        const server = new FakeSheetsServer();
+        await mockApi(page, server, "editor");
+        await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+        await page.goto(`/explore/${WS}/sheets/${WORKBOOK}`);
+        const name = page.getByRole("textbox", { name: "Workbook name" });
+        await expect(name).toBeVisible();
+        await name.click();
+        await name.press("End");
+        await name.pressSequentially(" 2027");
+        await expect(page.getByRole("status").filter({ hasText: "Someone else is editing, so this change was not saved." })).toBeVisible({ timeout: 20_000 });
+        await expect(name).toHaveValue(/2027$/);
+        if (SHOTS) await page.screenshot({ path: `${SHOTS}/s5-not-saved-${theme}-${width}.png` });
+        await context.close();
+      });
+    }
+  }
 });
