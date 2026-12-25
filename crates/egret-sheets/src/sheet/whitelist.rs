@@ -113,6 +113,9 @@ pub enum Verdict {
     /// Its loops would pass the workbook's step budget ([`crate::sheet::cost`]); holds the
     /// upper-case name of its most costly function.
     TooCostly(String),
+    /// Calls a published function with an argument shape IronCalc evaluates differently from
+    /// Microsoft's documented result (see [`argument_shape`]); holds the sentence for `m`.
+    ArgumentShape { note: &'static str },
 }
 
 impl Verdict {
@@ -140,6 +143,7 @@ impl Verdict {
             Verdict::TooCostly(name) => {
                 Some(("=#NUM!", crate::sheet::cost::too_costly_sentence(name)))
             }
+            Verdict::ArgumentShape { note } => Some(("=#VALUE!", (*note).to_string())),
         }
     }
 }
@@ -437,6 +441,9 @@ impl Walk<'_> {
                 if !is_supported(&name) {
                     return Err(Verdict::Unsupported(bare_upper(&name)));
                 }
+                if let Some(note) = argument_shape(&name, args, (row, col)) {
+                    return Err(Verdict::ArgumentShape { note });
+                }
                 self.all(args)
             }
             Node::NamedFunctionKind { name, .. } => Err(Verdict::Unsupported(bare_upper(name))),
@@ -445,6 +452,92 @@ impl Walk<'_> {
             }
             Node::ParseErrorKind { .. } => Err(Verdict::Unreadable),
         }
+    }
+}
+
+const NPV_NOTE: &str =
+    "NPV here takes numbers, cells and ranges; TRUE, text and functions inside NPV are not supported yet";
+const XNPV_NOTE: &str = "XNPV needs at least two cash flows in a range such as A1:A5";
+const PRICE_NOTE: &str = "PRICE supports basis 0, 1 or 4 typed into the formula; basis 2, 3 and a basis from a cell are not supported yet";
+const YIELD_NOTE: &str = "YIELD supports basis 0, 1 or 4 typed into the formula; basis 2, 3 and a basis from a cell are not supported yet";
+
+/// The sentence for a call whose argument shape IronCalc 0.9.1 evaluates differently from
+/// Microsoft's documented result; `None` when the shape is safe. Checked before evaluation, on
+/// the formula as typed, so it holds for every cell, edit and nested call (import stores values).
+///
+/// - NPV ignores a typed TRUE, text or array value, and a function's non-number result; Excel
+///   counts typed logical values and number text. A value must be a number, a cell, a range or
+///   arithmetic (which always yields a number or an error); in cells IronCalc ignores logical
+///   values and text like Excel.
+/// - XNPV answers the one value for a single cash flow; Microsoft requires a positive and a
+///   negative value. Values must be a range of at least two cells or an array of at least two.
+/// - PRICE and YIELD count basis 2 and 3 with DSC = E - A, not the documented days from
+///   settlement to the next coupon date; a basis from a cell cannot be seen here.
+/// `at` is the formula cell's (row, column) as IronCalc counts them, for relative range corners.
+pub fn argument_shape(
+    name: &str,
+    args: &[ironcalc_base::expressions::parser::Node],
+    at: (i32, i32),
+) -> Option<&'static str> {
+    use ironcalc_base::expressions::parser::Node;
+    match name {
+        "NPV" => args
+            .iter()
+            .skip(1)
+            .any(|a| {
+                !matches!(
+                    a,
+                    Node::NumberKind(_)
+                        | Node::ReferenceKind { .. }
+                        | Node::RangeKind { .. }
+                        | Node::OpRangeKind { .. }
+                        | Node::OpSumKind { .. }
+                        | Node::OpProductKind { .. }
+                        | Node::OpPowerKind { .. }
+                        | Node::UnaryKind { .. }
+                )
+            })
+            .then_some(NPV_NOTE),
+        "XNPV" => {
+            let two_or_more = match args.get(1) {
+                Some(Node::RangeKind {
+                    row1,
+                    column1,
+                    row2,
+                    column2,
+                    absolute_row1,
+                    absolute_row2,
+                    absolute_column1,
+                    absolute_column2,
+                    ..
+                }) => {
+                    let abs = |v: &i32, absolute: &bool, base: i32| {
+                        i64::from(*v) + if *absolute { 0 } else { i64::from(base) }
+                    };
+                    let rows = abs(row1, absolute_row1, at.0) != abs(row2, absolute_row2, at.0);
+                    let cols = abs(column1, absolute_column1, at.1)
+                        != abs(column2, absolute_column2, at.1);
+                    rows || cols
+                }
+                Some(Node::ArrayKind(rows)) => rows.iter().map(Vec::len).sum::<usize>() >= 2,
+                _ => false,
+            };
+            (!two_or_more).then_some(XNPV_NOTE)
+        }
+        "PRICE" | "YIELD" => {
+            let safe = match args.get(6) {
+                None => true,
+                Some(Node::NumberKind(b)) => *b == 0.0 || *b == 1.0 || *b == 4.0,
+                Some(_) => false,
+            };
+            let note = if name == "PRICE" {
+                PRICE_NOTE
+            } else {
+                YIELD_NOTE
+            };
+            (!safe).then_some(note)
+        }
+        _ => None,
     }
 }
 
@@ -475,12 +568,13 @@ mod tests {
 
     #[test]
     fn cells_only_functions_pass_the_whitelist() {
-        // G6 T1: 64 on both paths plus 74 cells-only; T3a adds 37, T3d 37, T3c 33 and T3b 85 cells-only.
+        // G6 T1: 64 on both paths plus 74 cells-only; T3a adds 37, T3d 37, T3c 33, T3b 85 and the G6 join 7
+        // finance (NPV, IRR, RATE, XNPV, XIRR, PRICE, YIELD) cells-only.
         let sheet = egret_sheets_formula::registry::all()
             .iter()
             .filter(|d| is_supported(d.name))
             .count();
-        assert_eq!(sheet, 330);
+        assert_eq!(sheet, 337);
         for name in ["MEDIAN", "median", "_xlfn.XOR", "BITLSHIFT", "PI"] {
             assert!(is_supported(name), "{name}");
         }

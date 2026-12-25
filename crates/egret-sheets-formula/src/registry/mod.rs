@@ -300,18 +300,11 @@ pub static REFUSED: &[(&str, RefusedReason)] = &[
     ("DURATION", RefusedReason::Differs), // DURATION(2008-1-1,2016-1-1,0.08,0.09,2,2): 5.99377495554519, 6.11044162221185
     ("MDURATION", RefusedReason::Differs), // MDURATION(2008-1-1,2016-1-1,0.08,0.09,2,2): 5.73566981391884, 5.84731255714053
     ("FVSCHEDULE", RefusedReason::Differs), // FVSCHEDULE(1000,{0.09;TRUE} in cells): 1090, 2180
-    ("IRR", RefusedReason::Differs), // IRR(-70000,12000,TRUE,18000,21000,26000 in cells): 0.0349768475472689, 0.0267434963676377
-    ("NPV", RefusedReason::Differs), // NPV(0.1,K1:K4) with -10000,TRUE,4200,6800 in cells: -510.894064613074, -1290.06898435899
     ("ODDLPRICE", RefusedReason::Differs), // ODDLPRICE(2008-2-7,2008-6-15,2007-10-15,0.0375,0.0405,100,2,1): 99.8791676815291, 99.8759395207386
     ("ODDLYIELD", RefusedReason::Differs), // ODDLYIELD(2008-4-20,2008-6-15,2007-12-24,0.0375,99.875,100,2,2): 0.045179885491872, 0.0450384151187782
-    ("PRICE", RefusedReason::Differs), // PRICE(2008-2-15,2017-11-15,0.0575,0.065,100,2,2): 94.6365640300251, 94.6024171768777
-    ("RATE", RefusedReason::Differs), // RATE(10,-100,1000): -3.35124988882125e-11, 6.1185791462466e-11; RATE(48,-200,8000) last digits 9e-14
     ("TBILLEQ", RefusedReason::Differs), // TBILLEQ(2024-1-31,2024-12-31,0.05): 0.0525399345404416, 0.0531372834473723
     ("TBILLPRICE", RefusedReason::Differs), // TBILLPRICE(2024-1-31,2024-12-31,0.05): 95.3472222222222, 95.4027777777778
     ("TBILLYIELD", RefusedReason::Differs), // TBILLYIELD(2024-1-31,2024-12-31,95): 0.0565593087195601, 0.0572428048974399
-    ("XIRR", RefusedReason::Differs), // XIRR(..., guess blank): 0.373362533518831, 0.373362533518832 (iterative, last digit)
-    ("XNPV", RefusedReason::Differs), // XNPV(0.09,K1,L1), one value -10000 on 2008-1-1: -10000, #VALUE!
-    ("YIELD", RefusedReason::Differs), // YIELD(2008-2-15,2016-11-15,0.0575,95.04287,100,2,2): 0.0650036803304612, 0.0649500552855422
     // G6 T3b: IronCalc 0.9.1 differs from Excel's documented result (case, IronCalc, Excel).
     ("STDEV.S", RefusedReason::Differs), // STDEV.S(1,TRUE,3): 1.4142, 1.1547 (a typed TRUE is ignored)
     ("STDEV", RefusedReason::Differs),   // STDEV(1,TRUE,3): 1.4142, 1.1547

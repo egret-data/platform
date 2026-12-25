@@ -454,21 +454,28 @@ const FINANCIAL: &[&str] = &[
     "FV",
     "INTRATE",
     "IPMT",
+    "IRR",
     "ISPMT",
     "MIRR",
     "NOMINAL",
     "NPER",
+    "NPV",
     "PDURATION",
     "PMT",
     "PPMT",
+    "PRICE",
     "PRICEDISC",
     "PRICEMAT",
     "PV",
+    "RATE",
     "RECEIVED",
     "RRI",
     "SLN",
     "SYD",
     "VDB",
+    "XIRR",
+    "XNPV",
+    "YIELD",
     "YIELDDISC",
     "YIELDMAT",
 ];
@@ -483,18 +490,11 @@ const FINANCIAL_REFUSED: &[&str] = &[
     "DURATION",
     "MDURATION",
     "FVSCHEDULE",
-    "IRR",
-    "NPV",
     "ODDLPRICE",
     "ODDLYIELD",
-    "PRICE",
-    "RATE",
     "TBILLEQ",
     "TBILLPRICE",
     "TBILLYIELD",
-    "XIRR",
-    "XNPV",
-    "YIELD",
 ];
 
 #[test]
@@ -676,7 +676,7 @@ fn counts_per_group_are_the_plans() {
         .iter()
         .filter(|n| registry::is_published(n, Path::Sheet))
         .count();
-    assert_eq!(published, 330);
+    assert_eq!(published, 337);
     assert_eq!(registry::pending().count(), 7);
     let reasons = |r: RefusedReason| registry::refused().filter(|(_, w)| *w == r).count();
     assert_eq!(reasons(RefusedReason::Spill), 28);
@@ -684,9 +684,9 @@ fn counts_per_group_are_the_plans() {
     assert_eq!(reasons(RefusedReason::Volatile), 3);
     assert_eq!(reasons(RefusedReason::Reference), 8);
     assert_eq!(reasons(RefusedReason::NotImplemented), 4);
-    assert_eq!(reasons(RefusedReason::Differs), 108);
+    assert_eq!(reasons(RefusedReason::Differs), 101);
     assert_eq!(reasons(RefusedReason::Network), 6);
-    assert_eq!(registry::refused().count(), 166);
+    assert_eq!(registry::refused().count(), 159);
 }
 
 #[test]

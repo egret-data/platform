@@ -703,3 +703,53 @@ g6_st_ztest_08	0.224845899006736	0.224845898983336
 g6_st_ztest_09	#N/A	#DIV/0!
 g6_st_ztest_10	0.145044819106442	0.14504481909433
 g6_st_ztest_11	#VALUE!	2.82546486207735e-10
+# G6 join finance (NPV, IRR, RATE, XNPV, XIRR, PRICE, YIELD), opened with argument-shape guards in the sheet whitelist.
+# LibreOffice departs from Excel: NPV and IRR count TRUE in a referenced cell (Microsoft: ignored), PRICE and YIELD
+# with one coupon left use a compound discount (Microsoft documents the simple formula IronCalc follows; hand.tsv
+# h_g6_price_02/03 and h_g6_yield_02/03 are the oracle for those cases),
+# and error kinds where Microsoft documents #NUM! (settlement >= maturity, frequency 3, pr <= 0, mismatched lengths,
+# a date before the first, no sign change). Iterative last digits stay well inside Microsoft's documented accuracy,
+# checked against a 60-digit bisection root: IRR worst 7.4e-11 relative (Microsoft: 0.00001 percent), RATE 6.0e-11
+# absolute on an exact root of 0 (Microsoft: converge within 0.0000001), XIRR 1.4e-15 (Microsoft: 0.000001 percent),
+# YIELD 1e-16 relative. IronCalc errors where LibreOffice gives a value: XNPV rate <= 0 or blank, XNPV blank value,
+# RATE with guess 0.5 that IronCalc fails to converge (#ERROR!). Refused by the whitelist before evaluation, listed
+# here because this file compares raw IronCalc: xnpv_05
+# (one cash flow), price_07/08 and yield_07/08 (basis 2 and 3).
+g6_npv_07	-510.894064613074	-1290.06898435899
+g6_irr_02	0.0866309480365314	0.0866309480365316
+g6_irr_03	-0.443506941301969	-0.443506941334741
+g6_irr_07	0.0349768475472689	0.0267434963676377
+g6_irr_09	#NUM!	#VALUE!
+g6_irr_11	0.0999999999999998	0.1
+g6_rate_01	0.00770147248823353	0.00770147248823279
+g6_rate_02	0.0924176698588024	0.0924176698587934
+g6_rate_03	#NUM!	#VALUE!
+g6_rate_06	-3.35124988882125e-11	6.1185791462466e-11
+g6_rate_07	-5.97880927887868e-11	4.17387402722136e-11
+g6_rate_08	0.0161502659979868	0.0161502659979864
+g6_rate_10	#ERROR!	0.0292285407691336
+g6_xnpv_02	#NUM!	3000
+g6_xnpv_05	-10000	#VALUE!
+g6_xnpv_07	#NUM!	#VALUE!
+g6_xnpv_08	#NUM!	2428.50792019469
+g6_xnpv_09	#NUM!	-1869.93110867108
+g6_xnpv_11	#NUM!	3000
+g6_xirr_03	0.373362533518831	0.373362533518832
+g6_xirr_06	#NUM!	#VALUE!
+g6_xirr_07	#NUM!	#VALUE!
+g6_xirr_09	#NUM!	0.846819862807605
+g6_price_07	94.6365640300251	94.6024171768777
+g6_price_08	94.6351747967845	94.643594548258
+g6_price_13	#NUM!	#VALUE!
+g6_price_14	#NUM!	#VALUE!
+g6_yield_01	0.0650000068807545	0.0650000068807552
+g6_yield_02	#NUM!	#VALUE!
+g6_yield_05	0.0650018206055471	0.0650018206055472
+g6_yield_06	0.0650000068807545	0.0650000068807552
+g6_yield_07	0.0650036803304612	0.0649500552855422
+g6_yield_08	0.0650013629283413	0.0650145923637552
+g6_yield_09	0.0650000068807545	0.0650000068807552
+g6_yield_11	0.0669689437947359	0.0669689437947361
+g6_yield_13	#NUM!	#VALUE!
+g6_yield_14	#NUM!	#VALUE!
+g6_yield_15	0.0670332333627792	0.0670332333627793
