@@ -278,20 +278,14 @@ test.describe("Sheets S5 edit lease (real server, two users)", () => {
     expect(renew.body.code).toBe("edit_lost");
   });
 
-  test("what the server does not serve yet answers 501 (and the page does not break)", async () => {
-    const { id } = await make("s5 notbuilt");
+  test("the hand-over routes are served now (B3), not 501", async () => {
+    const { id } = await make("s5 served");
     const client = crypto.randomUUID();
     const take = await lan.call("POST", `${EDIT}/${id}/edit/requests`, { client });
     const owner = await ada.call("POST", `${EDIT}/${id}/edit/take-over`, { client });
-    // This test flips when B3 lands: then the two answers are real and the fixme blocks below become tests.
-    expect([take.status, owner.status]).toEqual([501, 501]);
+    expect([take.status, owner.status], JSON.stringify([take.body, owner.body])).not.toContain(501);
+    expect([take.status, owner.status]).not.toContain(404);
   });
 
-  // Waiting for B3 (take over, move here, requests, answer) and B4 (stream). Nothing is faked here: they run on the real server once it serves them.
-  test.fixme("B3: the second user asks to edit, the holder gives control, the grace and reservation windows", () => {});
-  test.fixme("B3: the owner takes over; the old holder's save inside the grace is accepted and after it is edit_lost", () => {});
-  test.fixme("B3: move here: the same user's other tab takes the lease", () => {});
-  test.fixme("B4: the second user sees who is editing without typing (stream hello/state), and a refresh event moves their cells", () => {});
-  test.fixme("B4: the holder's saved cells appear in the reader's grid via the rev event", () => {});
-
+  // The hand-over (ask, give, take over, move here) and the stream are proved in sheets-s5-collab.spec.ts.
 });

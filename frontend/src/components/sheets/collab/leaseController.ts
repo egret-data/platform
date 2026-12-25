@@ -60,6 +60,7 @@ const DEFAULT_RENEW_MS = 15_000;
 /** A 404 or 405 on start is a proxy or a deploy that does not know the routes yet, not the server's own "not built" (501): ask again after this. */
 const ROUTES_MISSING_RETRY_MS = 60_000;
 
+const RECHECK_MS = 5_000;
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 const notBuilt = (error: unknown) => error instanceof ApiError && error.status === 501;
@@ -91,6 +92,7 @@ export class LeaseController implements LeaseGate {
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   private lastInput = Date.now();
   private disposed = false;
+  private checkedAt = -RECHECK_MS;
   /** Counts `pagehide`s and unmounts: a lease granted after one of them is given back at once. */
   private leaves = 0;
   private listeners = new Set<() => void>();
@@ -193,9 +195,28 @@ export class LeaseController implements LeaseGate {
     if (this.off() || this.disposed) return Promise.resolve(true);
     if (this.flight !== null) return this.flight;
     if (this.leaseId !== null) return Promise.resolve(true);
-    if (this.blocked()) return Promise.resolve(false);
+    if (this.blocked()) return this.recheck();
     return this.begin();
   };
+
+  /**
+   * Blocked by another person's lease: the view may be older than the server (a lease that expired sends no event, and a
+   * stream's `hello` can carry an earlier snapshot). Read the state once per 5 s before refusing; the server decides.
+   */
+  private async recheck(): Promise<boolean> {
+    if (this.viewStatus() !== "other" || this.leaseId !== null || Date.now() - this.checkedAt < RECHECK_MS) return false;
+    this.checkedAt = Date.now();
+    try {
+      const state = await this.deps.client.get();
+      if (this.disposed) return false;
+      this.setView(state);
+    } catch {
+      return false;
+    }
+    if (this.flight !== null) return this.flight;
+    if (this.leaseId !== null) return true;
+    return this.blocked() ? false : this.begin();
+  }
 
   headers = (owner: object, slot = 0): Record<string, string> => {
     if (this.off()) return {};

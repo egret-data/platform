@@ -130,7 +130,7 @@ describe("LeaseController: getting control", () => {
 
   it("a refused start says who edits, and asking again makes no second request", async () => {
     const lanHolds = heldByLan();
-    const client = fakeClient({ start: vi.fn(async () => Promise.reject(locked(lanHolds))) });
+    const client = fakeClient({ start: vi.fn(async () => Promise.reject(locked(lanHolds))), get: vi.fn(async () => lanHolds) });
     const { lease } = make({ client });
     expect(await lease.ensure()).toBe(false);
     expect(lease.getSnapshot()).toMatchObject({ status: "other", who: "Lan", blocked: true, canEdit: false });
@@ -156,12 +156,43 @@ describe("LeaseController: getting control", () => {
     expect(lease.getSnapshot().status).not.toBe("unavailable");
   });
 
-  it("a state heard from the live view that names someone else blocks without a request", async () => {
-    const { lease, client } = make();
+  it("a state heard from the live view that names someone else blocks, and the server is asked only to confirm, never to start", async () => {
+    const { lease, client } = make({ client: fakeClient({ get: vi.fn(async () => heldByLan()) }) });
     lease.setLive(heldByLan());
     expect(lease.getSnapshot()).toMatchObject({ status: "other", who: "Lan", blocked: true });
     expect(await lease.ensure()).toBe(false);
     expect(client.start).not.toHaveBeenCalled();
+  });
+});
+
+describe("LeaseController: a blocked write reads the state again before it refuses", () => {
+  it("the live view says Lan holds, the server says free: the write gets control", async () => {
+    const { lease, client } = make();
+    lease.setLive(heldByLan({ remaining_ms: 60_000 }));
+    expect(lease.getSnapshot().canEdit).toBe(false);
+    expect(await lease.ensure()).toBe(true);
+    expect(client.get).toHaveBeenCalledTimes(1);
+    expect(client.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("the server agrees with the view: refused, and the next write within 5 s does not ask again", async () => {
+    const client = fakeClient({ get: vi.fn(async () => heldByLan()) });
+    const { lease } = make({ client });
+    lease.setLive(heldByLan());
+    expect(await lease.ensure()).toBe(false);
+    expect(await lease.ensure()).toBe(false);
+    expect(client.get).toHaveBeenCalledTimes(1);
+    expect(client.start).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(await lease.ensure()).toBe(false);
+    expect(client.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("a read that fails refuses as before", async () => {
+    const client = fakeClient({ get: vi.fn(async () => Promise.reject(new ApiError(500, "x", "boom"))) });
+    const { lease } = make({ client });
+    lease.setLive(heldByLan());
+    expect(await lease.ensure()).toBe(false);
   });
 });
 
