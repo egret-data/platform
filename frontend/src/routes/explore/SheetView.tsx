@@ -464,7 +464,10 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
   const syncTo = useCallback(async (rev: number): Promise<void> => {
     const known = editorRef.current.currentRev();
     if (known !== null && rev <= known) return;
-    await editorRef.current.reload();
+    // A document change that is not saved yet (this very grant is for its save) would be moved into a hidden copy and the screen
+    // would show the old document: the save goes out as it is, and if the server is ahead the person gets the conflict banner,
+    // which keeps the change visible until they choose Reload.
+    if (editorStatusRef.current === "saved") await editorRef.current.reload();
     const source = sheetSource.current;
     // A look the open session lacks needs a re-open; it waits for the queued ops so none is lost with the old session.
     if (source !== null && (await source.refreshVisible())) void (sheetOps.current?.idle() ?? Promise.resolve()).then(() => reloadAllRef.current());
@@ -1018,6 +1021,7 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
   const shell: ShellContext = {
     // The toolbars and menus are off while someone else has control; typing in the grid is not (it waits in the editor).
     writable: writable && !lease.blocked,
+    writeOffWhy: writable && lease.blocked ? lease.gate.refusal() : null,
     canCreate: canWrite,
     canTrash,
     trashing: trash.isPending,

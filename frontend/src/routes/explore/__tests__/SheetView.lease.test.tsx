@@ -52,7 +52,7 @@ interface Lease {
   push: (event: string, data: unknown) => void;
   starts: () => Seen[];
 }
-type Mode = "501" | "grant" | "locked";
+type Mode = "501" | "grant" | "locked" | "ahead";
 
 const ME = { id: "u1", name: "Ada" };
 const LAN = { id: "u2", name: "Lan" };
@@ -83,7 +83,7 @@ function install(mode: Mode): Lease {
       if (mode === "501") return json(501, { error: "not implemented", code: "not_implemented" });
       if (path === `${WB_URL}/edit/start`) {
         if (mode === "locked") return json(409, { error: "Lan is editing this workbook.", code: "edit_locked", state: held });
-        return json(200, { lease_id: "lease-1", renew_every_ms: 15_000, state: editState({ status: "held", holder: { user: ME, you: true, this_client: true }, rev: server.rev }) });
+        return json(200, { lease_id: "lease-1", renew_every_ms: 15_000, state: editState({ status: "held", holder: { user: ME, you: true, this_client: true }, rev: server.rev + (mode === "ahead" ? 3 : 0) }) });
       }
       if (path === `${WB_URL}/edit`) return json(200, mode === "locked" ? held : editState({ rev: server.rev }));
       return json(200, editState({ rev: server.rev }));
@@ -169,6 +169,19 @@ describe("workbook screen: edit lease (S5 F2)", () => {
     expect(screen.getByRole("button", { name: "Done editing" })).toBeInTheDocument();
   });
 
+  it("a grant that carries a newer revision does not throw away what was typed in the workbook before the grant", async () => {
+    install("ahead");
+    const u = user();
+    renderScreen();
+    const name = await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.clear(name);
+    await u.type(name, "Mine");
+    await wait(2500);
+    // The typed name is saved, or at least still there: the reload that follows a grant never moves it into a hidden copy.
+    await waitFor(() => expect(server.puts.at(-1)?.name).toBe("Mine"));
+    expect(name).toHaveValue("Mine");
+  });
+
   it("another person holds the lease: the bar names them, the save is refused with a message and the text stays", async () => {
     const lease = install("locked");
     const u = user();
@@ -183,6 +196,10 @@ describe("workbook screen: edit lease (S5 F2)", () => {
     expect(name).toHaveValue("Mine");
     expect(screen.getByRole("status")).toHaveTextContent("Someone else is editing, so this change was not saved.");
     expect(screen.getByRole("button", { name: "Ask to edit" })).toBeInTheDocument();
+    // The toolbar is off and says why in the same words as the bar, not "view only".
+    const bold = screen.getByRole("button", { name: "Bold" });
+    expect(bold).toHaveAttribute("aria-disabled", "true");
+    expect(bold).toHaveAttribute("title", "Lan is editing this workbook.");
     await wait(60_000);
     expect(lease.starts()).toHaveLength(1);
   });

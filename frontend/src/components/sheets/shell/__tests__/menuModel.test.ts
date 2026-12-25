@@ -9,6 +9,12 @@ const actions = buildActions();
 const byId = (id: string) => actions.find(a => a.id === id)!;
 
 describe("menuModel", () => {
+  it("a write action that is off because someone else has control says that, not 'view only'", () => {
+    const bold = byId("format.bold");
+    expect(availability(bold, makeCtx({ writable: false }))).toBe(READ_ONLY_WHY);
+    expect(availability(bold, makeCtx({ writable: false, writeOffWhy: "Lan is editing this workbook." }))).toBe("Lan is editing this workbook.");
+  });
+
   it("action ids are unique", () => {
     const ids = actions.map(a => a.id);
     expect(new Set(ids).size).toBe(ids.length);
