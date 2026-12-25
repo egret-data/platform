@@ -2,7 +2,7 @@ use chrono::Datelike;
 
 use crate::{
     locale::Locale,
-    number_format::{parse_finite_number, to_precision},
+    number_format::{parse_finite_number, to_excel_text, to_precision},
 };
 
 use super::{
@@ -511,6 +511,7 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
             }
             let tokens = &p.tokens;
             value = value * 100.0_f64.powi(p.percent) / (1000.0_f64.powi(p.comma));
+            let unrounded = value;
             // p.precision is the number of significant digits _after_ the decimal point
             if p.is_scientific {
                 value = to_precision(
@@ -520,6 +521,13 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
             } else {
                 // EGRET PATCH (text-round): half away from zero on the 15-digit decimal form.
                 value = round_half_away(value, p.precision);
+                // A format that keeps 15 digits or more leaves the value alone above, and its
+                // fraction can still round up to 1: carry it, or 1.9999999999999998 shows 1.00...
+                if p.precision > 0
+                    && format!("{:.1$}", value.abs().fract(), p.precision as usize).starts_with('1')
+                {
+                    value = value.signum() * (value.abs().floor() + 1.0);
+                }
             }
             let mut value_abs = value.abs();
             let mut exponent_part: Vec<char> = vec![];
@@ -588,7 +596,8 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                         text = format!("{text} ");
                     }
                     TextToken::Raw => {
-                        text = format!("{text}{value}");
+                        // EGRET PATCH (text-raw): `@` shows the number itself, not rounded to 0 decimals.
+                        text = format!("{text}{}", to_excel_text(unrounded));
                     }
                     TextToken::Period => {
                         // if !fract_part.is_empty() &&  {

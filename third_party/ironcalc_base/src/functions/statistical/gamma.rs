@@ -185,15 +185,15 @@ impl<'a> Model<'a> {
     }
 }
 
+/// The largest shape [`gamma_inverse`] solves for (CHISQ.INV: degrees of freedom up to 2E8).
+const GAMMA_INVERSE_MAX_SHAPE: f64 = 1e8;
+
 /// EGRET PATCH (gamma-inv-relative): the x >= 0 with P(shape, x) = `p` (or Q(shape, x) = `p` when
 /// `upper`), scale 1. statrs' `Gamma::inverse_cdf` stops on an absolute step, so it cannot go below about
 /// 9.3e-10 and loses digits elsewhere (CHISQ.INV(1E-20,2) gave 9.3e-10, not 2e-20). This brackets the
 /// root within a factor of two and bisects to a relative width of a few ulps, always on the smaller
 /// of P and Q. None (shown as #NUM!) when the root is out of range or the result
 /// does not reproduce `p` to 1e-6, rather than an inaccurate number.
-/// The largest shape [`gamma_inverse`] solves for (CHISQ.INV: degrees of freedom up to 2E8).
-const GAMMA_INVERSE_MAX_SHAPE: f64 = 1e8;
-
 pub(crate) fn gamma_inverse(shape: f64, p: f64, upper: bool) -> Option<f64> {
     if !(shape > 0.0) || !(0.0..=1.0).contains(&p) {
         return None;

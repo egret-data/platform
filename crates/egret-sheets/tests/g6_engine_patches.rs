@@ -143,6 +143,87 @@ fn text_rounds_halves_away_from_zero() {
     );
 }
 
+/// What a cell shows for each input with its own number format (`f` is absent when it equals the value).
+fn shown(cells: &[(&str, &str)]) -> Vec<String> {
+    let mut g = Grid::default();
+    for (r, (input, fmt)) in cells.iter().enumerate() {
+        g.cells.insert(
+            (r as u32, 0),
+            GridCell {
+                input: (*input).to_string(),
+                style: StyleAttrs {
+                    num_fmt: Some((*fmt).to_string()),
+                    ..StyleAttrs::default()
+                },
+            },
+        );
+    }
+    let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), g)]).expect("open");
+    let all = CellRange {
+        r0: 0,
+        c0: 0,
+        r1: cells.len() as u32 - 1,
+        c1: 0,
+    };
+    m.read("t1", all)
+        .unwrap()
+        .into_iter()
+        .map(|c| match (c.f, c.v) {
+            (Some(f), _) => f,
+            (None, Cell::N { v }) => v,
+            (None, v) => panic!("not a number: {v:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_fraction_that_rounds_up_to_one_carries_into_the_whole_number() {
+    // Formats that keep 15 digits or more, so the 15-digit rounding leaves the value alone.
+    let cases = [
+        ("969896594.9999999", "0.000000", "969896595.000000"),
+        ("-969896594.9999999", "0.000000", "-969896595.000000"),
+        ("1999999.9999999998", "#,##0.00000000", "2,000,000.00000000"),
+        ("1.9999999999999998", "0.00000000000000", "2.00000000000000"),
+        (
+            "0.9999999999999999",
+            "0.000000000000000",
+            "1.000000000000000",
+        ),
+        // One digit short of a carry: nothing moves.
+        ("969896594.9999994", "0.000000", "969896594.999999"),
+        ("961.257", "0.000000000000", "961.257000000000"),
+    ];
+    let inputs: Vec<_> = cases.iter().map(|(v, f, _)| (*v, *f)).collect();
+    let want: Vec<_> = cases.iter().map(|(_, _, w)| (*w).to_string()).collect();
+    assert_eq!(shown(&inputs), want);
+    expect(
+        &["969896594.9999999"],
+        &[("=TEXT(B1,\"0.000000\")", s("969896595.000000"))],
+    );
+}
+
+#[test]
+fn a_number_in_text_format_is_shown_as_typed() {
+    assert_eq!(
+        shown(&[
+            ("1234.56", "@"),
+            ("-0.5", "@"),
+            ("42", "@"),
+            ("0", "@"),
+            ("=1/3", "@"),
+        ]),
+        ["1234.56", "-0.5", "42", "0", "0.333333333333333"]
+    );
+    expect(
+        &["1234.56"],
+        &[
+            ("=TEXT(B1,\"@\")", s("1234.56")),
+            ("=TEXT(1/3,\"@\")", s("0.333333333333333")),
+            ("=TEXT(\"abc\",\"@\")", s("abc")),
+        ],
+    );
+}
+
 #[test]
 fn a_cell_number_format_rounds_halves_the_same_way() {
     let mut g = Grid::default();
@@ -338,6 +419,8 @@ fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
             "=CHISQ.INV.RT(1,1E10)",
             "=GAMMA.INV(0,1E9,1)",
             "=GAMMA.INV(1,1E9,1)",
+            // Just past the cap.
+            "=GAMMA.INV(0.5,100000001,1)",
         ],
     );
     for r in 10..15 {
@@ -351,11 +434,13 @@ fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
     for r in 16..19 {
         assert_eq!(value(&m, r), Cell::N { v: "0".into() }, "row {r}");
     }
-    assert!(
-        matches!(value(&m, 19), Cell::E { ref v, .. } if v == "#NUM!"),
-        "{:?}",
-        value(&m, 19)
-    );
+    for r in 19..21 {
+        assert!(
+            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#NUM!"),
+            "row {r}: {:?}",
+            value(&m, r)
+        );
+    }
     assert!(
         started.elapsed() < std::time::Duration::from_secs(5),
         "took {:?}",
