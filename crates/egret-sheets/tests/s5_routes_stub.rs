@@ -1,7 +1,7 @@
 //! S5 B1: with a session, every route of §9.1 not built yet reaches its own
 //! `501 not_implemented` stub (spec 2026-12-25-r5-sheets-s5-collaboration-design.md); B2 built
 //! the edit state, start, renew and release (`tests/s5_lease.rs`); B3 take over, move here
-//! and requests (`tests/s5_handover.rs`). DB-gated.
+//! and requests (`tests/s5_handover.rs`); B4 the stream (`tests/s5_stream.rs`). DB-gated.
 //!
 //! A stub that answers 501 proves the request was routed to it: `GET /sheets/mentions`
 //! caught by `/sheets/{id}` would fail the UUID path, and `GET …/comments/rows` caught by
@@ -36,7 +36,6 @@ fn text() -> Value {
 fn routes(wb: Uuid) -> Vec<(&'static str, String, Option<Value>)> {
     let b = format!("/{wb}");
     vec![
-        ("GET", format!("{b}/stream?client={T}"), None),
         ("GET", format!("{b}/comments"), None),
         (
             "GET",

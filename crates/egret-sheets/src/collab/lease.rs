@@ -17,8 +17,8 @@ use egret_metastore::Db;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::collab::hub::{notify, LiveKind};
 use crate::collab::dto::HandoverReason;
+use crate::collab::hub::{notify, LiveKind};
 
 /// The tab renews this often.
 pub const RENEW_EVERY_MS: u64 = 15_000;

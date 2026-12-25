@@ -191,8 +191,7 @@ pub(crate) async fn edit_state(
     write: bool,
 ) -> SheetsResult<EditState> {
     let me = ctx.principal.user_id.0;
-    let owner_or_manage =
-        write && holder_is_other(row, me) && owner_or_manage(st, ctx, wb).await?;
+    let owner_or_manage = write && holder_is_other(row, me) && owner_or_manage(st, ctx, wb).await?;
     let refresh_point_at = store::policy_get(&st.db.pool, wb.id)
         .await?
         .and_then(|p| p.point_at);

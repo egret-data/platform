@@ -219,8 +219,8 @@ impl LiveHub {
 
     /// The same hub with other stream times. Call before the first stream.
     pub fn with_times(self, times: StreamTimes) -> Self {
-        let inner = Arc::try_unwrap(self.inner)
-            .unwrap_or_else(|_| panic!("with_times on a shared hub"));
+        let inner =
+            Arc::try_unwrap(self.inner).unwrap_or_else(|_| panic!("with_times on a shared hub"));
         LiveHub {
             inner: Arc::new(Inner { times, ..inner }),
         }
@@ -589,7 +589,10 @@ mod tests {
     fn payload_round_trip() {
         let id = Uuid::new_v4();
         for k in LiveKind::ALL {
-            assert_eq!(parse_payload(&format!("{id}:{}", k.as_str())), Some((id, k)));
+            assert_eq!(
+                parse_payload(&format!("{id}:{}", k.as_str())),
+                Some((id, k))
+            );
         }
         assert_eq!(parse_payload("nope"), None);
         assert_eq!(parse_payload(&format!("{id}:values")), None);

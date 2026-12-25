@@ -93,7 +93,9 @@ async fn serve_with_drain_ends_within_two_seconds_with_an_open_stream() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
     let wb = serde_json::from_slice::<Value>(&bytes).unwrap()["id"]
         .as_str()
         .unwrap()

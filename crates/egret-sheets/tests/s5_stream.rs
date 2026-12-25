@@ -154,10 +154,8 @@ impl Sse {
 
     /// The stream ended (no more frames).
     async fn ended(&mut self) -> bool {
-        matches!(
-            tokio::time::timeout(WAIT, self.body.next()).await,
-            Ok(None)
-        ) && !self.buf.contains("\n\n")
+        matches!(tokio::time::timeout(WAIT, self.body.next()).await, Ok(None))
+            && !self.buf.contains("\n\n")
     }
 }
 
@@ -272,7 +270,11 @@ async fn a_notify_in_a_rolled_back_transaction_reaches_nobody() {
     send(&f, wb, LiveKind::Lease).await;
 
     let snap = snapshot_until(&mut w, |s| s.seq[LiveKind::Lease.index()] == 1).await;
-    assert_eq!(snap.seq[LiveKind::Rev.index()], 0, "the rolled-back rev was heard");
+    assert_eq!(
+        snap.seq[LiveKind::Rev.index()],
+        0,
+        "the rolled-back rev was heard"
+    );
 }
 
 #[tokio::test]
@@ -449,7 +451,10 @@ async fn refresh_min_ms_follows_the_number_of_streams() {
         assert_eq!(s, StatusCode::OK, "{v}");
         seen.push((target, v["refresh_min_ms"].as_u64().unwrap()));
     }
-    assert_eq!(seen, vec![(10, 1_000), (11, 3_000), (50, 3_000), (51, 5_000)]);
+    assert_eq!(
+        seen,
+        vec![(10, 1_000), (11, 3_000), (50, 3_000), (51, 5_000)]
+    );
 }
 
 // ── route ───────────────────────────────────────────────────────────────────
@@ -485,7 +490,11 @@ async fn hello_first_then_each_event_from_the_real_route() {
     assert_eq!(st.data["holder"]["you"], json!(false));
     let (est, _) = editor.until("state").await;
     assert_eq!(est.data["holder"]["you"], json!(true));
-    assert_eq!(est.data["holder"]["this_client"], json!(false), "another tab");
+    assert_eq!(
+        est.data["holder"]["this_client"],
+        json!(false),
+        "another tab"
+    );
 
     // rev: an accepted write.
     let before = rev_of(&f, wb).await;
@@ -544,7 +553,10 @@ async fn keep_alive_after_15_seconds_of_quiet() {
     let (mut s, _) = hello(&quiet, wb2, &quiet.viewer_tok, Uuid::new_v4()).await;
     tokio::time::pause();
     let t0 = tokio::time::Instant::now();
-    let frame = s.next_within(Duration::from_secs(20)).await.expect("a frame");
+    let frame = s
+        .next_within(Duration::from_secs(20))
+        .await
+        .expect("a frame");
     assert_eq!(frame.comment.as_deref(), Some("keep-alive"), "{frame:?}");
     let waited = t0.elapsed();
     assert!(
@@ -629,7 +641,8 @@ where
     let (r, seen) = s.until("revoked").await;
     assert_eq!(r.data, json!({}));
     assert!(
-        seen.iter().all(|f| f.comment.is_some() || f.event != "state"),
+        seen.iter()
+            .all(|f| f.comment.is_some() || f.event != "state"),
         "{seen:?}"
     );
     assert!(s.ended().await, "the stream ends after `revoked`");
@@ -735,6 +748,9 @@ async fn a_workbook_deleted_for_good_while_open_ends_the_stream() {
     let f = fixture_with(|st| st.hub = hub_with(st, 100, fast_recheck())).await;
     let wb = sheet_workbook(&f).await;
     let (mut s, _) = hello(&f, wb, &f.viewer_tok, Uuid::new_v4()).await;
+    // Let the listener's first-connect read finish, so only the check can see the row gone.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let reads = f.state.hub.reads();
     sqlx::query("DELETE FROM sheets.workbooks WHERE id = $1")
         .bind(wb)
         .execute(&f.db.pool)
@@ -743,6 +759,11 @@ async fn a_workbook_deleted_for_good_while_open_ends_the_stream() {
     let (t, seen) = s.until("trashed").await;
     assert_eq!(t.data, json!({}));
     assert!(seen.iter().all(|f| f.event != "revoked"), "{seen:?}");
+    assert_eq!(
+        f.state.hub.reads(),
+        reads,
+        "the check saw it, not a hub read"
+    );
     assert!(s.ended().await, "the stream ends after `trashed`");
     assert_eq!(f.state.hub.streams(wb), 0);
 
@@ -760,6 +781,33 @@ async fn a_workbook_deleted_for_good_while_open_ends_the_stream() {
     let (t, _) = s.until("trashed").await;
     assert_eq!(t.data, json!({}));
     assert!(s.ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_trash_is_heard_only_once_it_is_committed() {
+    // The trash commits 1.5 s after its UPDATE (a deferred trigger sleeps at COMMIT). A notify
+    // sent outside that transaction would be heard while the row still reads untrashed, and the
+    // stream would learn of it only at the next check (30 s).
+    let f = fixture().await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION pg_temp_slow_commit() RETURNS trigger LANGUAGE plpgsql AS \
+           $$BEGIN PERFORM pg_sleep(1.5); RETURN NULL; END$$; \
+         CREATE CONSTRAINT TRIGGER slow_commit AFTER UPDATE ON sheets.workbooks \
+           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW \
+           WHEN (NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL) \
+           EXECUTE FUNCTION pg_temp_slow_commit();",
+    )
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let wb = sheet_workbook(&f).await;
+    let (mut s, _) = hello(&f, wb, &f.viewer_tok, Uuid::new_v4()).await;
+    let (st, v) = f
+        .call("POST", &format!("/{wb}/trash"), &f.owner_tok, None)
+        .await;
+    assert!(st.is_success(), "trash: {st} {v}");
+    let (t, _) = s.until("trashed").await;
+    assert_eq!(t.data, json!({}));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -786,8 +834,16 @@ async fn a_slow_reader_gets_the_newest_state_and_nothing_piles_up() {
         .map(|fr| fr.data["rev"].as_i64().unwrap())
         .collect();
     // Nothing was queued per write: the stream holds only the newest state.
-    assert!(frames.len() <= 3, "{} frames queued: {frames:?}", frames.len());
-    assert_eq!(revs.last().copied(), Some(last), "the newest state: {frames:?}");
+    assert!(
+        frames.len() <= 3,
+        "{} frames queued: {frames:?}",
+        frames.len()
+    );
+    assert_eq!(
+        revs.last().copied(),
+        Some(last),
+        "the newest state: {frames:?}"
+    );
     assert_eq!(f.state.hub.streams(wb), 1, "still open");
 }
 
@@ -797,10 +853,7 @@ async fn the_check_does_not_keep_the_session_alive() {
     let wb = sheet_workbook(&f).await;
     let (_, tok) = member(&f, "ws_viewer").await;
     let (mut s, _) = hello(&f, wb, &tok, Uuid::new_v4()).await;
-    type Times = (
-        chrono::DateTime<chrono::Utc>,
-        chrono::DateTime<chrono::Utc>,
-    );
+    type Times = (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>);
     let times = || async {
         let t: Times = sqlx::query_as(
             "SELECT idle_expires_at, last_seen_at FROM sessions WHERE token_hash = $1",
@@ -902,16 +955,32 @@ async fn stream_carries_no_values() {
     viewer.until("comments").await;
     holder.until("comments").await;
     // Drain what is left of the burst.
-    while viewer.next_within(Duration::from_millis(400)).await.is_some() {}
-    while holder.next_within(Duration::from_millis(400)).await.is_some() {}
+    while viewer
+        .next_within(Duration::from_millis(400))
+        .await
+        .is_some()
+    {}
+    while holder
+        .next_within(Duration::from_millis(400))
+        .await
+        .is_some()
+    {}
     for (who, s) in [("viewer", &viewer), ("holder", &holder)] {
-        assert!(!s.raw.contains(CANARY), "{who} stream has a value: {}", s.raw);
+        assert!(
+            !s.raw.contains(CANARY),
+            "{who} stream has a value: {}",
+            s.raw
+        );
         assert!(
             !s.raw.contains(&lease.to_string()),
             "{who} stream has the lease id"
         );
         assert!(!s.raw.contains("lease_id"), "{who}: {}", s.raw);
-        assert!(s.raw.contains("event: rev"), "{who} saw the write: {}", s.raw);
+        assert!(
+            s.raw.contains("event: rev"),
+            "{who} saw the write: {}",
+            s.raw
+        );
     }
 }
 

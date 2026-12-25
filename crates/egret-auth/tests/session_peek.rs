@@ -54,7 +54,11 @@ async fn peek_answers_like_validate_and_never_moves_the_session() {
     // Valid.
     let p = svc.peek(&issued.token).await.unwrap().expect("valid");
     assert_eq!(p.user_id, uid);
-    assert_eq!(times(&db, &issued.token).await, before, "peek wrote the session row");
+    assert_eq!(
+        times(&db, &issued.token).await,
+        before,
+        "peek wrote the session row"
+    );
 
     // `validate` does slide it (the difference this test is about).
     svc.validate(&issued.token).await.unwrap().expect("valid");
@@ -71,7 +75,10 @@ async fn peek_answers_like_validate_and_never_moves_the_session() {
         .execute(&db.pool)
         .await
         .unwrap();
-    assert!(svc.peek(&issued.token).await.unwrap().is_none(), "deactivated");
+    assert!(
+        svc.peek(&issued.token).await.unwrap().is_none(),
+        "deactivated"
+    );
     assert_eq!(times(&db, &issued.token).await, slid);
 }
 
@@ -94,8 +101,15 @@ async fn peek_refuses_an_expired_or_revoked_session() {
     .await
     .unwrap();
     let before = times(&db, &idle.token).await;
-    assert!(svc.peek(&idle.token).await.unwrap().is_none(), "idle expired");
-    assert_eq!(times(&db, &idle.token).await, before, "an expired session is not revived");
+    assert!(
+        svc.peek(&idle.token).await.unwrap().is_none(),
+        "idle expired"
+    );
+    assert_eq!(
+        times(&db, &idle.token).await,
+        before,
+        "an expired session is not revived"
+    );
 
     // Absolute cap passed.
     let abs = svc.create(uid, "agent", "127.0.0.1").await.unwrap();
@@ -107,7 +121,10 @@ async fn peek_refuses_an_expired_or_revoked_session() {
     .execute(&db.pool)
     .await
     .unwrap();
-    assert!(svc.peek(&abs.token).await.unwrap().is_none(), "absolute expired");
+    assert!(
+        svc.peek(&abs.token).await.unwrap().is_none(),
+        "absolute expired"
+    );
 
     // Revoked (sign-out).
     let gone = svc.create(uid, "agent", "127.0.0.1").await.unwrap();

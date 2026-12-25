@@ -111,8 +111,11 @@ pub(crate) async fn open_stream(
         live.last_state = Some(timeless(&hello));
         live.push("hello", &hello);
     }
-    let sse = Sse::new(live.into_stream())
-        .keep_alive(KeepAlive::new().interval(times.keep_alive).text("keep-alive"));
+    let sse = Sse::new(live.into_stream()).keep_alive(
+        KeepAlive::new()
+            .interval(times.keep_alive)
+            .text("keep-alive"),
+    );
     let mut res = sse.into_response();
     let h = res.headers_mut();
     h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -223,7 +226,9 @@ impl Live {
         }
         let prev = self.last.clone();
         let heard = |k: LiveKind| snap.seq[k.index()] > prev.seq[k.index()];
-        if let Some(c) = snap.counters.filter(|c| heard(LiveKind::Rev) || prev.counters != Some(*c))
+        if let Some(c) = snap
+            .counters
+            .filter(|c| heard(LiveKind::Rev) || prev.counters != Some(*c))
         {
             let rev = StreamRev {
                 rev: c.rev,
@@ -333,7 +338,13 @@ async fn recheck(
         .get_by_id(ws)
         .await?
         .is_some_and(|w| w.status == "active");
-    if !active || st.workspaces.disabled_features(ws).await?.contains(settings::FEATURE) {
+    if !active
+        || st
+            .workspaces
+            .disabled_features(ws)
+            .await?
+            .contains(settings::FEATURE)
+    {
         return Ok(Check::Revoked);
     }
     // The same role choice as the `WsContext` extractor.
