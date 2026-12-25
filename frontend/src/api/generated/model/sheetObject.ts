@@ -15,6 +15,7 @@ import type { SheetViz } from './sheetViz';
 import type { SortSpec } from './sortSpec';
 import type { TabColumn } from './tabColumn';
 import type { TableSize } from './tableSize';
+import type { TableStyles } from './tableStyles';
 import type { TabSource } from './tabSource';
 
 /**
@@ -37,6 +38,7 @@ export type SheetObject = {
   filters?: FilterSpec[];
   calculated?: CalcColumn[];
   frozen?: FrozenConfig;
+  styles?: null | TableStyles;
   type: 'table';
 } | {
   id: string;

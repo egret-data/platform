@@ -388,6 +388,10 @@ pub enum SheetObject {
         calculated: Vec<CalcColumn>,
         #[serde(default)]
         frozen: FrozenConfig,
+        /// Looks of the header, the body, single columns and the frame (G3 C2). Fill, font,
+        /// colour and alignment only; omitted when empty.
+        #[serde(default, skip_serializing_if = "styles_absent")]
+        styles: Option<TableStyles>,
     },
     /// A pivot over a table (or another pivot), its output shown from the anchor.
     Pivot {
@@ -407,6 +411,36 @@ pub enum SheetObject {
         px: ChartPx,
         viz: SheetViz,
     },
+}
+
+/// How a connected table looks (G3 C2). The patches take fill, font, colour and alignment: the
+/// number format has one home, the column, and the frame is `outline`. `borders` and `num_fmt`
+/// in a patch are refused (`invalid_op`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct TableStyles {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<StylePatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<StylePatch>,
+    /// By source or calculated column id; an id the table does not list is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub columns: BTreeMap<String, StylePatch>,
+    /// The frame around the whole table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<BorderSide>,
+}
+
+impl TableStyles {
+    pub fn is_empty(&self) -> bool {
+        self.header.is_none()
+            && self.body.is_none()
+            && self.columns.is_empty()
+            && self.outline.is_none()
+    }
+}
+
+fn styles_absent(s: &Option<TableStyles>) -> bool {
+    s.as_ref().is_none_or(TableStyles::is_empty)
 }
 
 /// The `type` tags of [`SheetObject`].
@@ -487,6 +521,22 @@ pub struct ObjectHeader {
     #[serde(default)]
     #[schema(required = true)]
     pub pinned: bool,
+    /// Why `columns` is empty when the describe failed (G3 C8); omitted when it worked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ObjectHeaderError>,
+}
+
+/// Why a table header has no columns (G3 C8). The grid shows the sentence for the code and never
+/// an empty table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectHeaderError {
+    /// The viewer may not read the source: no column name, value or count is sent.
+    SourceForbidden,
+    /// The workbook changed while the header was read.
+    VersionConflict,
+    /// The source could not be read now (engine down, source gone, timeout).
+    SourceError,
 }
 
 /// The full object list of one sheet whose objects an op request changed.
@@ -1657,6 +1707,11 @@ pub enum CellOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
         object: SheetObject,
+        /// Tables only (G3 C1): the server describes the source as the caller and sets
+        /// `size.cols` to the number of columns it shows, at most 500, before it checks the
+        /// footprint. 403 `source_forbidden` when the caller cannot read the source.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_cols: bool,
     },
     /// Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it
     /// is now. The inverse is `object_move` back.

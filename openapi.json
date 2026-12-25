@@ -27958,7 +27958,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`",
+            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`",
             "content": {
               "application/json": {
                 "schema": {
@@ -27978,7 +27978,7 @@
             }
           },
           "403": {
-            "description": "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)",
+            "description": "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29085,7 +29085,7 @@
         },
         "responses": {
           "200": {
-            "description": "The drill-through data tab, not saved",
+            "description": "The drill-through data tab, not saved. On a schema-2 document it is a `sheet` tab holding one filled table object instead of a `data` tab",
             "content": {
               "application/json": {
                 "schema": {
@@ -89521,6 +89521,10 @@
               "object": {
                 "$ref": "#/components/schemas/SheetObject"
               },
+              "auto_cols": {
+                "type": "boolean",
+                "description": "Tables only (G3 C1): the server describes the source as the caller and sets\n`size.cols` to the number of columns it shows, at most 500, before it checks the\nfootprint. 403 `source_forbidden` when the caller cannot read the source."
+              },
               "op": {
                 "type": "string",
                 "enum": [
@@ -115738,8 +115742,28 @@
           "pinned": {
             "type": "boolean",
             "description": "Whether the table's Iceberg tables are pinned to the session's snapshot ids."
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ObjectHeaderError",
+                "description": "Why `columns` is empty when the describe failed (G3 C8); omitted when it worked."
+              }
+            ]
           }
         }
+      },
+      "ObjectHeaderError": {
+        "type": "string",
+        "description": "Why a table header has no columns (G3 C8). The grid shows the sentence for the code and never\nan empty table.",
+        "enum": [
+          "source_forbidden",
+          "version_conflict",
+          "source_error"
+        ]
       },
       "ObjectLineage": {
         "type": "object",
@@ -121850,6 +121874,17 @@
               "frozen": {
                 "$ref": "#/components/schemas/FrozenConfig"
               },
+              "styles": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TableStyles",
+                    "description": "Looks of the header, the body, single columns and the frame (G3 C2). Fill, font,\ncolour and alignment only; omitted when empty."
+                  }
+                ]
+              },
               "type": {
                 "type": "string",
                 "enum": [
@@ -124266,6 +124301,53 @@
           "dropped",
           "missing"
         ]
+      },
+      "TableStyles": {
+        "type": "object",
+        "description": "How a connected table looks (G3 C2). The patches take fill, font, colour and alignment: the\nnumber format has one home, the column, and the frame is `outline`. `borders` and `num_fmt`\nin a patch are refused (`invalid_op`).",
+        "properties": {
+          "header": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StylePatch"
+              }
+            ]
+          },
+          "body": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StylePatch"
+              }
+            ]
+          },
+          "columns": {
+            "type": "object",
+            "description": "By source or calculated column id; an id the table does not list is refused.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/StylePatch"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "outline": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BorderSide",
+                "description": "The frame around the whole table."
+              }
+            ]
+          }
+        }
       },
       "TableUsage": {
         "type": "object",

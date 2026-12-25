@@ -86,7 +86,7 @@ pub(crate) async fn run_viz(
     ),
     request_body = VizDrillRequest,
     responses(
-        (status = 200, description = "The drill-through data tab, not saved", body = VizDrillResponse),
+        (status = 200, description = "The drill-through data tab, not saved. On a schema-2 document it is a `sheet` tab holding one filled table object instead of a `data` tab", body = VizDrillResponse),
         (status = 400, description = "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to the workbook or its source (`source_forbidden`)", body = ErrorBody),

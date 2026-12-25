@@ -13,7 +13,10 @@ use chrono_tz::Tz;
 use serde_json::Value;
 
 use crate::dto::VizSource as DocVizSource;
-use crate::dto::{ColumnMeta, ColumnType, FilterOp, FilterSpec, SheetTab, TabKind, WorkbookDoc};
+use crate::dto::{
+    Anchor, ColumnMeta, ColumnType, FilterOp, FilterSpec, SheetObject, SheetTab, TabKind,
+    TableSize, WorkbookDoc,
+};
 use crate::filters;
 use crate::sheet::model::fold_tab_name;
 
@@ -210,9 +213,49 @@ pub fn drill_tab(
     } else {
         format!("{} – {}", source.name, parts.join(", "))
     };
+    let key = fresh_key(doc);
+    let name = unique_name(doc, &base);
+    if doc.schema == 2 {
+        // G3 C5: the same `SheetTab` DTO, but a sheet that holds one table filling it, so the
+        // reply can be added to a schema-2 document as it is.
+        let id = fresh_key_after(doc, &key);
+        let shown = source.columns.iter().filter(|c| !c.hidden).count();
+        return Ok(SheetTab {
+            key,
+            name: name.clone(),
+            kind: TabKind::Sheet,
+            source: None,
+            calculated: Vec::new(),
+            content: None,
+            columns: Vec::new(),
+            order: Vec::new(),
+            frozen: Default::default(),
+            sort: Vec::new(),
+            filters: Vec::new(),
+            viz: None,
+            objects: vec![SheetObject::Table {
+                id,
+                name,
+                anchor: Anchor { r: 0, c: 0 },
+                size: TableSize {
+                    rows: 15,
+                    cols: shown.max(1) as u32,
+                },
+                fill_sheet: true,
+                source: source.source.clone().ok_or(DrillError::SourceMissing)?,
+                columns: source.columns.clone(),
+                order: source.order.clone(),
+                sort: source.sort.clone(),
+                filters,
+                calculated: source.calculated.clone(),
+                frozen: source.frozen.clone(),
+                styles: None,
+            }],
+        });
+    }
     Ok(SheetTab {
-        key: fresh_key(doc),
-        name: unique_name(doc, &base),
+        key,
+        name,
         kind: TabKind::Data,
         source: source.source.clone(),
         calculated: source.calculated.clone(),
@@ -364,7 +407,14 @@ fn fit(s: &str, max: usize) -> String {
 /// `base` trimmed to 31 characters, then " (2)", " (3)"… until no tab of the doc has the name
 /// (compared as tab names are: trimmed and case-folded).
 fn unique_name(doc: &WorkbookDoc, base: &str) -> String {
-    let taken: HashSet<String> = doc.tabs.iter().map(|t| fold_tab_name(&t.name)).collect();
+    let taken: HashSet<String> = doc
+        .tabs
+        .iter()
+        .flat_map(|t| {
+            std::iter::once(t.name.as_str()).chain(t.objects.iter().map(SheetObject::name))
+        })
+        .map(fold_tab_name)
+        .collect();
     let first = fit(base, MAX_NAME_CHARS);
     if !taken.contains(&fold_tab_name(&first)) {
         return first;
@@ -383,8 +433,19 @@ fn unique_name(doc: &WorkbookDoc, base: &str) -> String {
 
 /// `d1`, `d2`… : the first key no tab of the doc has.
 fn fresh_key(doc: &WorkbookDoc) -> String {
+    fresh_key_after(doc, "")
+}
+
+/// The first `d<n>` that no tab key and no object id has, and that is not `also`.
+fn fresh_key_after(doc: &WorkbookDoc, also: &str) -> String {
     (1..)
         .map(|n| format!("d{n}"))
-        .find(|k| !doc.tabs.iter().any(|t| &t.key == k))
+        .find(|k| {
+            k != also
+                && !doc
+                    .tabs
+                    .iter()
+                    .any(|t| &t.key == k || t.objects.iter().any(|o| o.id() == k))
+        })
         .expect("a free key")
 }

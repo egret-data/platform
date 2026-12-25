@@ -803,6 +803,7 @@ pub fn upgrade(doc: WorkbookDoc) -> WorkbookDoc {
                     filters: tab.filters,
                     calculated: tab.calculated,
                     frozen: tab.frozen,
+                    styles: None,
                 }
             }
             TabKind::Pivot => SheetObject::Pivot {

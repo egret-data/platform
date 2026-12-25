@@ -301,6 +301,66 @@ pub fn validate_patch(index: usize, p: &StylePatch) -> Result<(), OpFailure> {
     Ok(())
 }
 
+/// The rules of a table's `styles` (G3 C2, A7): its patches take fill, font, colour and
+/// alignment only (`borders` and `num_fmt` are refused: the frame is `outline`, the number
+/// format lives on the column), values pass the same checks as a `format` op, and a column
+/// entry names a column the table lists. Returns the field path and a sentence.
+pub fn check_table_styles(object: &SheetObject) -> Result<(), (String, String)> {
+    let SheetObject::Table {
+        styles: Some(styles),
+        columns,
+        calculated,
+        ..
+    } = object
+    else {
+        return Ok(());
+    };
+    let one = |at: String, p: &StylePatch| -> Result<(), (String, String)> {
+        if p.borders.is_some() {
+            return Err((
+                format!("{at}.borders"),
+                "A table's frame is `outline`; borders are not part of a style patch".into(),
+            ));
+        }
+        if p.num_fmt.is_some() {
+            return Err((
+                format!("{at}.num_fmt"),
+                "A number format belongs to the column, not to a style patch".into(),
+            ));
+        }
+        match validate_patch(0, p) {
+            Ok(()) => Ok(()),
+            Err(OpFailure::Field { field, reason, .. }) => Err((
+                format!("{at}.{}", field.rsplit('.').next().unwrap_or(&field)),
+                reason,
+            )),
+            Err(_) => Ok(()),
+        }
+    };
+    if let Some(p) = &styles.header {
+        one("styles.header".into(), p)?;
+    }
+    if let Some(p) = &styles.body {
+        one("styles.body".into(), p)?;
+    }
+    for (id, p) in &styles.columns {
+        let known = columns.iter().any(|c| &c.id == id) || calculated.iter().any(|c| &c.id == id);
+        if !known {
+            return Err((
+                format!("styles.columns.{id}"),
+                format!("The table has no column `{id}`"),
+            ));
+        }
+        one(format!("styles.columns.{id}"), p)?;
+    }
+    if let Some(side) = &styles.outline {
+        if !is_hex(&side.color) {
+            return Err(("styles.outline.color".into(), BORDER_COLOR_REASON.into()));
+        }
+    }
+    Ok(())
+}
+
 /// A border side as stored: its colour lower-case.
 fn stored_side(side: &Option<BorderSide>) -> Option<BorderSide> {
     side.as_ref().map(|s| BorderSide {
@@ -932,6 +992,8 @@ fn object_op(
     let inv = match op {
         CellOp::ObjectInsert { object, .. } => {
             let id = object.id().to_string();
+            check_table_styles(object)
+                .map_err(|(field, reason)| invalid(index, format!("{field}: {reason}")))?;
             if objects.values().flatten().any(|o| o.id() == id) || grids.contains_key(&id) {
                 return Err(invalid(index, format!("The id `{id}` is already in use")));
             }
@@ -978,6 +1040,7 @@ fn object_op(
             let mut inverse = vec![CellOp::ObjectInsert {
                 tab: Some(host.clone()),
                 object,
+                auto_cols: false,
             }];
             inverse.extend(above.iter().map(|o| CellOp::ObjectDelete {
                 tab: Some(host.clone()),
@@ -986,6 +1049,7 @@ fn object_op(
             inverse.extend(above.into_iter().map(|object| CellOp::ObjectInsert {
                 tab: Some(host.clone()),
                 object,
+                auto_cols: false,
             }));
             inverse
         }
@@ -1089,6 +1153,8 @@ fn object_op(
         }
         CellOp::ObjectUpdate { object, .. } => {
             let id = object.id().to_string();
+            check_table_styles(object)
+                .map_err(|(field, reason)| invalid(index, format!("{field}: {reason}")))?;
             let list = object_host(index, objects, &host)?;
             let Some(pos) = list.iter().position(|o| o.id() == id) else {
                 return Err(invalid(index, format!("No object `{id}` on this sheet")));

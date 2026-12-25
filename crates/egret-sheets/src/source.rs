@@ -42,7 +42,7 @@ pub async fn require_sql_authoring(
 }
 
 /// Every source a document carries: its tabs' and its table objects' (schema 2).
-fn sources_of(doc: &WorkbookDoc) -> impl Iterator<Item = &TabSource> {
+pub(crate) fn sources_of(doc: &WorkbookDoc) -> impl Iterator<Item = &TabSource> {
     doc.tabs.iter().flat_map(|t| {
         t.source
             .iter()
@@ -51,6 +51,27 @@ fn sources_of(doc: &WorkbookDoc) -> impl Iterator<Item = &TabSource> {
                 _ => None,
             }))
     })
+}
+
+/// The sources of `doc`'s table objects that `before` (the stored document, `None` on create)
+/// does not carry, each once: a source new to the document (G3 A6).
+pub fn new_table_sources<'a>(
+    doc: &'a WorkbookDoc,
+    before: Option<&WorkbookDoc>,
+) -> Vec<&'a TabSource> {
+    let mut out: Vec<&TabSource> = Vec::new();
+    for src in doc.tabs.iter().flat_map(|t| {
+        t.objects.iter().filter_map(|o| match o {
+            crate::dto::SheetObject::Table { source, .. } => Some(source),
+            _ => None,
+        })
+    }) {
+        let known = before.is_some_and(|b| sources_of(b).any(|s| s == src));
+        if !known && !out.contains(&src) {
+            out.push(src);
+        }
+    }
+    out
 }
 
 /// A physical table; the session pins its Iceberg snapshot when it has a catalog.

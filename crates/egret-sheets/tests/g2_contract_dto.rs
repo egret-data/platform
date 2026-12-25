@@ -251,9 +251,11 @@ fn open_response_objects_are_skipped_when_empty_and_headers_spell_type() {
         columns: Vec::new(),
         data_as_of: None,
         pinned: false,
+        error: None,
     });
     let v = serde_json::to_value(&open).unwrap();
     let h = &v["objects"][0];
+    assert!(h.get("error").is_none(), "{v}");
     assert_eq!(h["type"], "table", "{v}");
     assert!(h.get("kind").is_none(), "{v}");
     for always in ["footprint", "data_as_of", "columns", "pinned"] {

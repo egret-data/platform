@@ -368,15 +368,16 @@ async fn object_headers(
             SheetObject::Pivot { anchor, .. } => ("pivot", *anchor),
             SheetObject::Chart { anchor, .. } => ("chart", *anchor),
         };
-        let (mut columns, mut data_as_of, mut pinned) = (Vec::new(), None, false);
+        let (mut columns, mut data_as_of, mut pinned, mut error) = (Vec::new(), None, false, None);
         if let Some(src) = crate::doc::resolve_source(&wb.doc, obj.id()) {
             let as_tab = src.to_data_tab();
-            if let Some((cols, pins)) =
-                crate::routes_workbook::table_columns(st, ctx, wb, &as_tab).await
-            {
-                columns = cols;
-                pinned = pins;
-                data_as_of = Some(now);
+            match crate::routes_workbook::table_columns_checked(st, ctx, wb, &as_tab).await {
+                Ok((cols, pins)) => {
+                    columns = cols;
+                    pinned = pins;
+                    data_as_of = Some(now);
+                }
+                Err(e) => error = Some(e),
             }
         }
         out.push(ObjectHeader {
@@ -388,9 +389,71 @@ async fn object_headers(
             columns,
             data_as_of,
             pinned,
+            error,
         });
     }
     out
+}
+
+/// G3 A6 and C1, before anything is applied: a table over a source new to the document needs a
+/// caller who can read it (403 `source_forbidden`, nothing stored), and `auto_cols` sets the
+/// table's width to the columns the caller sees, at most 500. The permission is checked before
+/// the engine is asked anything (`routes_workbook::probe_source`).
+async fn precheck_sources(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    before: &crate::dto::WorkbookDoc,
+    ops: &mut [CellOp],
+) -> SheetsResult<()> {
+    use crate::dto::SheetObject;
+    let mut known: Vec<crate::dto::TabSource> =
+        crate::source::sources_of(before).cloned().collect();
+    for (index, op) in ops.iter_mut().enumerate() {
+        let (object, auto) = match op {
+            CellOp::ObjectInsert {
+                object, auto_cols, ..
+            } => (object, *auto_cols),
+            CellOp::ObjectUpdate { object, .. } => (object, false),
+            _ => continue,
+        };
+        let SheetObject::Table {
+            source,
+            size,
+            columns,
+            calculated,
+            ..
+        } = object
+        else {
+            if auto {
+                return Err(domain(SheetsHttpError::InvalidOp {
+                    index,
+                    reason: "auto_cols applies to tables only".into(),
+                }));
+            }
+            continue;
+        };
+        let new = !known.contains(source);
+        if !new && !auto {
+            continue;
+        }
+        let described = crate::routes_workbook::probe_source(st, ctx, source, auto).await?;
+        if new {
+            known.push(source.clone());
+        }
+        if auto {
+            let cols = described.unwrap_or_default();
+            let hidden = |name: &str| columns.iter().any(|c| c.hidden && c.id == name);
+            let shown = cols.iter().filter(|c| !hidden(&c.name)).count() + calculated.len();
+            if shown == 0 {
+                return Err(domain(SheetsHttpError::InvalidOp {
+                    index,
+                    reason: "The source has no columns to show".into(),
+                }));
+            }
+            size.cols = shown.min(500) as u32;
+        }
+    }
+    Ok(())
 }
 
 /// What the blocking part of an ops request produced. Moved once, never stored.
@@ -430,9 +493,9 @@ enum OpsOutcome {
     responses(
         (status = 200, description = "New rev and version, changed cells and the inverse ops", body = ApplyOpsResponse,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
-        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
+        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
+        (status = 403, description = "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
@@ -456,7 +519,7 @@ pub(crate) async fn apply_ops(
     }
     let expected = if_match(&headers)?;
     let guard = write_guard(&ctx, &headers)?;
-    let req = ApplyOpsRequest::parse(read_json(body)?)?;
+    let mut req = ApplyOpsRequest::parse(read_json(body)?)?;
     let path_tab = find_tab(&wb.doc, &tab)?;
     let path_tab = &*path_tab;
     let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
@@ -476,6 +539,7 @@ pub(crate) async fn apply_ops(
     {
         return Err(domain(SheetsHttpError::DocSchema));
     }
+    precheck_sources(&st, &ctx, &wb.doc, &mut req.ops).await?;
     if !ws_settings.paste_allowed() {
         if let Some(index) = ops::first_data_paste(&req.ops) {
             return Err(domain(SheetsHttpError::PasteBlocked { index }));

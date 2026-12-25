@@ -408,6 +408,9 @@ pub fn validate_objects(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Valida
                         ));
                     }
                     crate::doc::validate_calc_columns(&at, columns, order, calculated)?;
+                    crate::sheet::ops::check_table_styles(obj).map_err(|(field, reason)| {
+                        ValidationError::new(format!("{at}.{field}"), reason)
+                    })?;
                 }
                 SheetObject::Chart { px, .. } => {
                     if !(120..=4000).contains(&px.w) {

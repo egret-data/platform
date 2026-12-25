@@ -1350,6 +1350,10 @@ pub(crate) async fn update_workbook(
     check_schema_kept(&st, Some(&stored.doc), &doc)?;
     doc::check_calc_columns(&doc, Some(&stored.doc), limits.max_calc_columns)?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
+    // A6: a table over a source new to the document needs a caller who can read it.
+    for spec in source::new_table_sources(&doc, Some(&stored.doc)) {
+        probe_source(&st, &ctx, spec, false).await?;
+    }
     let outcome = store::update_doc(
         &st.db,
         ctx.workspace_id,
@@ -2692,6 +2696,39 @@ pub(crate) async fn describe(
         .map_err(|e| scrubbed_engine_error(e, src))
 }
 
+/// G3 A6: the caller must be able to read a source before a document stores it. The order is the
+/// permission first (`query:run` for SQL text, the object read of a dataset or saved query),
+/// then the engine as the caller, which is where a physical table's grants are checked: a
+/// refusal is 403 `source_forbidden` and nothing is stored. With `strict` (a width is needed,
+/// `auto_cols`) any other failure is an error too; without it an unverifiable source (the
+/// database is gone, the engine is down) is left to the reads, which check the viewer every time.
+/// Returns the columns the caller sees when the describe worked.
+pub(crate) async fn probe_source(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    spec: &TabSource,
+    strict: bool,
+) -> SheetsResult<Option<Vec<egret_core::ColumnMeta>>> {
+    if matches!(spec, TabSource::Sql { .. }) {
+        require(&*st.pdp, ctx, source::QUERY_RUN).await?;
+    }
+    let src = match source::resolve(&st.db, &*st.pdp, ctx, spec).await {
+        Ok(src) => src,
+        Err(e @ SourceError::Forbidden { .. }) => return Err(source_error(e)),
+        Err(e) if strict => return Err(source_error(e)),
+        Err(_) => return Ok(None),
+    };
+    match describe(st, ctx, &src, &BTreeMap::new()).await {
+        Ok(cols) => Ok(Some(cols)),
+        Err(e)
+            if strict || matches!(e, ApiError::Domain(SheetsHttpError::SourceForbidden { .. })) =>
+        {
+            Err(e)
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 fn snapshot_id(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64(),
@@ -3133,14 +3170,33 @@ pub(crate) async fn table_columns(
     wb: &Workbook,
     tab: &SheetTab,
 ) -> Option<(Vec<crate::dto::ColumnMeta>, bool)> {
-    let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(tab).ok()?)
+    table_columns_checked(st, ctx, wb, tab).await.ok()
+}
+
+/// [`table_columns`] that says why it has none (G3 C8): the caller may not read the source, or
+/// the source could not be read now.
+pub(crate) async fn table_columns_checked(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &SheetTab,
+) -> Result<(Vec<crate::dto::ColumnMeta>, bool), crate::dto::ObjectHeaderError> {
+    use crate::dto::ObjectHeaderError as E;
+    let spec = data_source(tab).map_err(|_| E::SourceError)?;
+    let src = source::resolve(&st.db, &*st.pdp, ctx, spec)
         .await
-        .ok()?;
+        .map_err(|e| match e {
+            SourceError::Forbidden { .. } => E::SourceForbidden,
+            _ => E::SourceError,
+        })?;
     let mut pins = BTreeMap::new();
     if let Ok(Some((key, snap))) = current_snapshot(st, ctx, &src).await {
         pins.insert(key, snap);
     }
-    let columns = describe(st, ctx, &src, &pins).await.ok()?;
+    let columns = describe(st, ctx, &src, &pins).await.map_err(|e| match e {
+        ApiError::Domain(SheetsHttpError::SourceForbidden { .. }) => E::SourceForbidden,
+        _ => E::SourceError,
+    })?;
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
     let lookups = calc_lookups(st, ctx, &wb.doc, tab, true, LookupPins::Live).await;
@@ -3153,7 +3209,7 @@ pub(crate) async fn table_columns(
         chrono::Utc::now(),
         crate::doc::MAX_CALC_COLUMNS,
     );
-    Some((plan.open_columns(tab, &masked, &lookups), !pins.is_empty()))
+    Ok((plan.open_columns(tab, &masked, &lookups), !pins.is_empty()))
 }
 
 /// The stale references of data tab `tab` for this viewer and their `stale_refs` warning
