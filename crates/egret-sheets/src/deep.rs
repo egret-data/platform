@@ -184,6 +184,10 @@ pub struct WindowService {
     pub cancel_policy: CancelPolicy,
     /// How long a key probe's answer is reused.
     pub key_ttl: Duration,
+    /// The clock behind [`PolicyFingerprint::fallback`]: its 10-minute window is part of every
+    /// index key, so a build asked for again in the next window is a new build. A test that
+    /// counts builds holds it still.
+    pub policy_clock: fn() -> chrono::DateTime<chrono::Utc>,
     runs: RunMap,
     keys: KeyCache,
     probing: ProbeLocks,
@@ -198,6 +202,7 @@ impl Default for WindowService {
             build_engine: None,
             cancel_policy: CancelPolicy::default(),
             key_ttl: KEY_TTL,
+            policy_clock: chrono::Utc::now,
             runs: Arc::new(Mutex::new(HashMap::new())),
             keys: Arc::new(Mutex::new(HashMap::new())),
             probing: Arc::new(Mutex::new(HashMap::new())),
@@ -229,8 +234,13 @@ impl WindowService {
 
 /// The key-probe cache key: the viewer's view of one pinned source under the
 /// current policy bucket.
-pub fn key_cache_key(database_id: Uuid, viewer: Uuid, source_sql: &str) -> String {
-    let policy = serde_json::to_string(&PolicyFingerprint::fallback(chrono::Utc::now()))
+pub fn key_cache_key(
+    database_id: Uuid,
+    viewer: Uuid,
+    source_sql: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let policy = serde_json::to_string(&PolicyFingerprint::fallback(now))
         .expect("policy fingerprint serialises");
     format!("{database_id}\n{viewer}\n{policy}\n{source_sql}")
 }
@@ -446,7 +456,7 @@ impl WindowService {
                 sort: call.tab.sort.clone(),
                 filters: call.tab.filters.clone(),
                 viewer: call.viewer.0,
-                policy: PolicyFingerprint::fallback(chrono::Utc::now()),
+                policy: PolicyFingerprint::fallback((self.policy_clock)()),
                 snapshot_ids: call.pins.values().copied().collect(),
                 order: keys.iter().map(|k| k.column.clone()).collect(),
                 calc: call.calc.fingerprint.clone(),
@@ -597,7 +607,7 @@ impl WindowService {
         source_sql: &str,
         columns: &[EngineColumn],
     ) -> Option<String> {
-        let cache_key = key_cache_key(database_id, viewer.0, source_sql);
+        let cache_key = key_cache_key(database_id, viewer.0, source_sql, (self.policy_clock)());
         if let Some(hit) = self.cached_key(&cache_key) {
             return hit;
         }

@@ -2426,7 +2426,7 @@ pub(crate) async fn tab_context(
         &pins,
         &plan.resolved.keys,
         &calc.fingerprint,
-        chrono::Utc::now(),
+        (st.windows.policy_clock)(),
     );
     let cache_key = index_key.cache_key();
     let exec = ViewerExec {
