@@ -82,6 +82,8 @@ test.describe("keyboard access to every menu and region (mock)", () => {
     await expect(page.getByRole("menuitem", { name: "Cut" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
+    // The menu gives focus back just after it is gone; a chord in between would open a menu that this closes again.
+    await expect.poll(() => focusedRegion(page)).toBe("grid");
     await page.keyboard.press("Alt+Shift+O");
     await page.keyboard.press("n");
     await page.keyboard.press("ArrowRight");
