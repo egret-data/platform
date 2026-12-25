@@ -411,6 +411,9 @@ async fn who_may_do_what_to_comments() {
             "{n} get: {v}"
         );
         if a.read {
+            // S5 B6: the edit state says the same as the routes do.
+            let (_, st) = edit_state(&f, wb, &a.tok, Uuid::new_v4()).await;
+            assert_eq!(st["can"]["comment"], a.comment, "{n} can.comment: {st}");
             assert_eq!(v["can"]["reply"], a.comment, "{n} can.reply");
             assert_eq!(v["can"]["resolve"], a.resolve_other, "{n} can.resolve");
             let me = &v["comments"][0]["can"];
@@ -1400,26 +1403,35 @@ async fn status_and_tab_filters_and_a_reply_moves_a_thread_up() {
     assert!(s.is_client_error(), "{s} {v}");
 }
 
+/// S5 B6: `EditState.can.comment` is on for whoever may write comments (§7.3), in the state
+/// of `start` and of `GET edit`; a reader without the right still reads the threads.
 #[tokio::test]
-async fn can_comment_in_the_edit_state_is_false_for_everyone_until_b6() {
-    let f = fixture().await;
+async fn can_comment_in_the_edit_state_follows_7_3() {
+    let mut f = fixture().await;
     let wb = sheet_workbook(&f).await;
-    // A thread exists and a lease is held: neither turns the flag on.
     let _ = thread(&f, wb, &f.owner_tok, "hello").await;
     let holder = Uuid::new_v4();
     let (s, v) = start(&f, wb, &f.editor_tok, holder).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["state"]["can"]["comment"], false, "start: {v}");
-    for (who, tok) in [
-        ("owner", &f.owner_tok),
-        ("editor", &f.editor_tok),
-        ("viewer", &f.viewer_tok),
-        ("admin", &f.admin_tok),
+    assert_eq!(v["state"]["can"]["comment"], true, "start: {v}");
+    let (_, read_only) = custom_member(&mut f, &["sheet:read"]).await;
+    let (_, typed) = custom_member(&mut f, &["sheet:read", "sheet:comment"]).await;
+    for (who, tok, want) in [
+        ("owner", f.owner_tok.clone(), true),
+        ("editor", f.editor_tok.clone(), true),
+        ("viewer (ws_viewer holds sheet:comment)", f.viewer_tok.clone(), true),
+        ("admin", f.admin_tok.clone(), true),
+        ("sheet:read only", read_only.clone(), false),
+        ("sheet:read + sheet:comment", typed, true),
     ] {
-        let (s, v) = edit_state(&f, wb, tok, Uuid::new_v4()).await;
+        let (s, v) = edit_state(&f, wb, &tok, Uuid::new_v4()).await;
         assert_eq!(s, StatusCode::OK, "{who}: {v}");
-        assert_eq!(v["can"]["comment"], false, "{who}: {v}");
+        assert_eq!(v["can"]["comment"], want, "{who}: {v}");
     }
+    // Without the right the threads are still there to read.
+    let (s, v) = list(&f, wb, &read_only, "").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["threads"].as_array().map(Vec::len), Some(1), "{v}");
 }
 
 // ---------------------------------------------------------------------------------------------
