@@ -1,3 +1,4 @@
+import { UnauthorizedError } from "@/api/client";
 import type { EditState, LiveEvent, RevEvent } from "./types";
 
 export interface RawEvent {
@@ -96,6 +97,8 @@ export interface LiveConnectionOptions {
   onEvent: (event: LiveEvent) => void;
   onMode: (mode: LiveMode) => void;
   isHidden?: () => boolean;
+  /** The server says the person is signed out (a 401 on the stream or a poll): the connection is off for good; the app's normal signed-out path takes over. */
+  onUnauthorized?: () => void;
 }
 
 export interface LiveConnection {
@@ -116,6 +119,7 @@ const IDLE_MS = 30 * 60_000;
 const DEAD = new Set([403, 404, 501]);
 
 function statusOf(error: unknown): number | null {
+  if (error instanceof UnauthorizedError) return 401;
   return typeof error === "object" && error !== null && "status" in error && typeof (error as { status: unknown }).status === "number" ? (error as { status: number }).status : null;
 }
 
@@ -125,7 +129,7 @@ function statusOf(error: unknown): number | null {
  * `hello` when shown; polling also stops after 30 minutes without input (a poll extends the session, a stream does not).
  * A 403, 404 or 501 turns it off for good with no retry and nothing shown: the server of B1 only answers 501.
  */
-export function createLiveConnection({ base, client, fetcher, onEvent, onMode, isHidden = () => false }: LiveConnectionOptions): LiveConnection {
+export function createLiveConnection({ base, client, fetcher, onEvent, onMode, isHidden = () => false, onUnauthorized }: LiveConnectionOptions): LiveConnection {
   const query = `?client=${encodeURIComponent(client)}`;
   let mode: LiveMode = "off";
   let running = false;
@@ -153,6 +157,8 @@ export function createLiveConnection({ base, client, fetcher, onEvent, onMode, i
     if (attempt !== null) {
       attempt.why = "quit";
       attempt.ctl.abort();
+      // Let go of it now: a stream asked for right after (a tab hidden and shown in one breath) must not wait for this one's tail.
+      attempt = null;
     }
     helloTimer = clear(helloTimer);
   };
@@ -175,6 +181,11 @@ export function createLiveConnection({ base, client, fetcher, onEvent, onMode, i
     polling = false;
   };
 
+  const signedOut = () => {
+    goOff(true);
+    onUnauthorized?.();
+  };
+
   const poll = async (): Promise<void> => {
     pollTimer = null;
     if (!running || dead || !polling) return;
@@ -192,6 +203,7 @@ export function createLiveConnection({ base, client, fetcher, onEvent, onMode, i
     } catch (error) {
       if (!running || dead || !polling) return;
       const status = statusOf(error);
+      if (status === 401) return signedOut();
       if (status !== null && DEAD.has(status)) return goOff(true);
     }
     if (running && !dead && polling) pollTimer = setTimeout(() => void poll(), POLL_MS);
@@ -237,6 +249,7 @@ export function createLiveConnection({ base, client, fetcher, onEvent, onMode, i
       const parser = createSseParser();
       const decoder = new TextDecoder();
       const take = (chunk: string) => {
+        if (attempt !== mine) return; // this stream was closed (a hidden tab, a stop): what it still held is not heard
         for (const raw of parser.push(chunk)) {
           const event = parseLiveEvent(raw);
           if (event === null) continue;
@@ -265,11 +278,12 @@ export function createLiveConnection({ base, client, fetcher, onEvent, onMode, i
       outcome = "error";
       status = statusOf(error);
     }
-    helloTimer = clear(helloTimer);
+    if (mine.why !== "quit") helloTimer = clear(helloTimer); // a closed attempt's timer was cleared when it closed; the new attempt's is not its to clear
     if (attempt === mine) attempt = null;
     if (mine.why === "quit" || !running || dead) return;
     if (mine.why === "no_hello") return startPolling();
     if (outcome === "error") {
+      if (status === 401) return signedOut();
       if (status !== null && DEAD.has(status)) return goOff(true);
       if (status === 429) return startPolling();
       return failed();

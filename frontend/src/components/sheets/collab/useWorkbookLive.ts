@@ -18,6 +18,8 @@ export interface UseWorkbookLiveOptions {
   onCells: () => Promise<RefreshResult>;
   /** Load the workbook again and open the active tab again. */
   onReopen: () => Promise<RefreshResult>;
+  /** The server answered 401: the person is signed out. The screen takes the app's signed-out path (the `me` query). */
+  onUnauthorized?: () => void;
   /** Tests pass a fake; the screen uses the app's `apiFetch`. */
   fetcher?: (path: string, init?: RequestInit) => Promise<Response>;
 }
@@ -110,6 +112,7 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
       fetcher,
       onEvent: handle,
       onMode: setLive,
+      onUnauthorized: () => optionsRef.current.onUnauthorized?.(),
       isHidden: () => document.visibilityState === "hidden",
     });
     const onVisibility = () => connection.visibilityChanged();

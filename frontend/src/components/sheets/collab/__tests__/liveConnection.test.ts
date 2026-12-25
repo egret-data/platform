@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "@/api/client";
+import { ApiError, UnauthorizedError } from "@/api/client";
 import { createLiveConnection, type LiveMode } from "../liveStream";
 import type { LiveEvent } from "../types";
 import { editState } from "./fixtures";
@@ -57,10 +57,11 @@ function server() {
 
 function connect(over: { hidden?: () => boolean } = {}) {
   const s = server();
+  const unauthorized = vi.fn();
   const events: LiveEvent[] = [];
   const modes: LiveMode[] = [];
-  const conn = createLiveConnection({ base: "/ws/w1/sheets/b1", client: "c1", fetcher: s.fetcher, onEvent: e => events.push(e), onMode: m => modes.push(m), isHidden: over.hidden });
-  return { s, events, modes, conn };
+  const conn = createLiveConnection({ base: "/ws/w1/sheets/b1", client: "c1", fetcher: s.fetcher, onEvent: e => events.push(e), onMode: m => modes.push(m), isHidden: over.hidden, onUnauthorized: unauthorized });
+  return { s, events, modes, conn, unauthorized };
 }
 
 const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -182,6 +183,40 @@ describe("live connection: the stream", () => {
     expect(s.streamRequests()).toBe(1);
   });
 
+  it("a 401 from a poll stops the polling at once and tells the app it is signed out, once", async () => {
+    const { s, modes, conn, unauthorized } = connect();
+    s.answerStream(() => {
+      throw new TypeError("network");
+    });
+    s.answerEdit(() => {
+      throw new UnauthorizedError();
+    });
+    conn.start();
+    await tick(5100);
+    await tick(10 * 60_000);
+    expect(modes.at(-1)).toBe("off");
+    expect(s.editRequests()).toBe(1);
+    expect(unauthorized).toHaveBeenCalledTimes(1);
+    // Nothing more is asked, not even by a flip of the tab or input.
+    conn.visibilityChanged();
+    conn.input();
+    await tick(10 * 60_000);
+    expect(s.editRequests()).toBe(1);
+  });
+
+  it("a 401 on the stream itself is the signed-out path too, with no retry and no polling", async () => {
+    const { s, modes, conn, unauthorized } = connect();
+    s.answerStream(() => {
+      throw new UnauthorizedError();
+    });
+    conn.start();
+    await tick(10 * 60_000);
+    expect(modes).not.toContain("polling");
+    expect(s.streamRequests()).toBe(1);
+    expect(s.editRequests()).toBe(0);
+    expect(unauthorized).toHaveBeenCalledTimes(1);
+  });
+
   it("bye reconnects after retry_ms with no failure counted; a stream that ended after hello reconnects after a second", async () => {
     const { s, modes, conn } = connect();
     conn.start();
@@ -242,6 +277,27 @@ describe("live connection: hidden tabs and idle", () => {
     s.streams[1]!.send(hello(20));
     await tick(0);
     expect(modes.at(-1)).toBe("stream");
+  });
+
+  it("a hidden tab shown again at once (a quick flip, before the closed stream has finished) still reconnects", async () => {
+    let hidden = false;
+    const { s, modes, conn } = connect({ hidden: () => hidden });
+    conn.start();
+    await tick(0);
+    s.streams[0]!.send(hello());
+    await tick(0);
+    hidden = true;
+    conn.visibilityChanged();
+    hidden = false;
+    conn.visibilityChanged();
+    await tick(0);
+    expect(s.streamRequests()).toBe(2);
+    s.streams[1]!.send(hello(20));
+    await tick(0);
+    expect(modes.at(-1)).toBe("stream");
+    // The first, aborted stream does not count as a failure or start a third one.
+    await tick(10 * 60_000);
+    expect(s.streamRequests()).toBe(2);
   });
 
   it("polling stops while the tab is hidden and goes on when it is shown", async () => {
