@@ -157,7 +157,8 @@ impl AccessGrantStore {
 
     /// [`AccessGrantStore::grants_for`] for many users in one query: the grants of each user
     /// (directly or via a group), in the order of `user_ids`. Same scopes, same expiry rule,
-    /// same fail-safe to the legacy table as `grants_for`.
+    /// same fail-safe to the legacy table as `grants_for`. A user named twice is looked up once
+    /// and answered at each place.
     pub async fn grants_for_many(
         &self,
         source: GrantSource,
@@ -199,8 +200,12 @@ impl AccessGrantStore {
             GrantSource::Legacy | GrantSource::Shadow => LEGACY_SQL,
             GrantSource::Unified => UNIFIED_SQL,
         };
+        // Joined twice, a repeated user would get every grant twice, at each of their places.
+        let mut unique = user_ids.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
         let first = sqlx::query_as(sql)
-            .bind(user_ids)
+            .bind(&unique)
             .bind(ws.map(|w| w.0))
             .bind(object_scope_ids)
             .fetch_all(&self.db.pool)
@@ -211,7 +216,7 @@ impl AccessGrantStore {
             (GrantSource::Unified, Err(e)) => {
                 tracing::error!(error = %e, "unified grant read failed; fail-safe to access_grants");
                 sqlx::query_as(LEGACY_SQL)
-                    .bind(user_ids)
+                    .bind(&unique)
                     .bind(ws.map(|w| w.0))
                     .bind(object_scope_ids)
                     .fetch_all(&self.db.pool)
