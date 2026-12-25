@@ -49,12 +49,26 @@ function styleText(style: StylePatch): string {
   flag(style.u, "underlined");
   if (style.num_fmt !== undefined) parts.push(style.num_fmt === null ? "automatic number format" : `number format ${style.num_fmt}`);
   if (style.h !== undefined) parts.push(style.h === null ? "default alignment" : `align ${style.h}`);
+  if (style.v !== undefined) parts.push(style.v === null ? "default vertical alignment" : `align ${style.v}`);
+  if (style.wrap !== undefined) parts.push(style.wrap === null ? "default wrapping" : `${style.wrap} text`);
+  if (style.font !== undefined) parts.push(style.font === null ? "default font" : `font ${style.font}`);
+  if (style.size !== undefined) parts.push(style.size === null ? "default size" : `size ${style.size}`);
+  if (style.color !== undefined) parts.push(style.color === null ? "default text colour" : `text colour ${style.color}`);
+  if (style.fill !== undefined) parts.push(style.fill === null ? "no fill" : `fill ${style.fill}`);
+  flag(style.strike, "struck through");
+  if (style.borders !== undefined) parts.push(style.borders === null ? "default borders" : "borders");
   const text = parts.join(", ");
   return text === "" ? "Formatted" : text[0]!.toUpperCase() + text.slice(1);
 }
 
 const CLEARED = { contents: "Cleared values", formats: "Cleared formatting", all: "Cleared values and formatting" } as const;
-const COPIED = { all: "Copied from", values: "Copied values from", formulas: "Copied formulas from" } as const;
+const COPIED = { all: "Copied from", values: "Copied values from", formulas: "Copied formulas from", formats: "Copied formats from" } as const;
+
+/** What a `merge` op says, and (for the "now" column) what the sheet has to show for it to still be true. */
+export const MERGE_TEXT = { all: "Merged cells", horizontal: "Merged cells across rows", vertical: "Merged cells down columns" } as const;
+export const UNMERGE_TEXT = "Unmerged cells";
+
+const BORDER_TEXT = { all: "all borders", outer: "outer borders", inner: "inner borders", horizontal: "horizontal borders", vertical: "vertical borders", top: "top border", bottom: "bottom border", left: "left border", right: "right border", none: "no borders" } as const;
 
 /** How many rows one op gives (a `set_range` gives one per cell it has). */
 function rowCount(op: CellOp): number {
@@ -104,11 +118,17 @@ function rowsOf(op: CellOp, room: number): OpRow[] {
       const rows = Object.keys(op.rows ?? {}).length;
       return one("", `Resized ${plural(cols, "column", "columns")} and ${plural(rows, "row", "rows")}`);
     }
+    case "borders":
+      return one(rangeName(op.range), `Set ${BORDER_TEXT[op.preset]}${op.side === undefined || op.side === null ? "" : ` (${op.side.style} ${op.side.color})`}`);
+    case "merge":
+      return one(rangeName(op.range), MERGE_TEXT[op.mode]);
+    case "unmerge":
+      return one(rangeName(op.range), UNMERGE_TEXT);
     case "freeze":
       if (op.rows === 0 && op.columns === 0) return one("", "Unfroze rows and columns");
       return one("", `Froze ${plural(op.rows, "row", "rows")} and ${plural(op.columns, "column", "columns")}`);
     default:
-      // An op kind added after this client was built (G7a merges, B6 comment_attach): still one row.
+      // An op kind added after this client was built (B6 comment_attach): still one row.
       return [{ tab: (op as { tab?: string | null }).tab ?? "", cell: "", text: "Other change" }];
   }
 }

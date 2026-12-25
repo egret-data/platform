@@ -13,7 +13,7 @@ vi.mock("@/api/client", async importOriginal => ({ ...(await importOriginal<type
 
 import { useSheetOps } from "./useSheetOps";
 
-const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false });
+const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, merges: [], truncated: false });
 const set = (r: number, c: number, input: string): CellOp => ({ op: "set", r, c, input });
 const stamped = (r: number, c: number, input: string): CellOp => ({ op: "set", tab: "Sheet 1", r, c, input });
 const reply = (over: Partial<ApplyOpsResponse> = {}): Response =>
@@ -380,6 +380,64 @@ describe("ops that were in flight at the reload (QA S3)", () => {
     await waitFor(() => expect(calls).toHaveLength(1));
     first.hook.unmount();
     expect(setup({ layoutRev: 5 }).hook.result.current.kept?.canReapply).toBe(true);
+  });
+});
+
+const area = { r0: 1, c0: 1, r1: 2, c1: 2 };
+/** Every op kind of the contract, with whether Reapply is safe when the op was in flight at the reload. */
+const REPEATABLE: [string, CellOp, boolean][] = [
+  ["set", set(0, 0, "a"), true],
+  ["set_range", { op: "set_range", tab: "Sheet 1", r: 0, c: 0, inputs: [["a", "b"]] }, true],
+  ["set_all", { op: "set_all", tab: "Sheet 1", range: area, input: "x" }, true],
+  ["fill", { op: "fill", tab: "Sheet 1", src: { r0: 0, c0: 0, r1: 0, c1: 0 }, dst: { r0: 2, c0: 2, r1: 3, c1: 2 }, series: false }, true],
+  ["clear", { op: "clear", tab: "Sheet 1", range: area, what: "all" }, true],
+  ["clear formats", { op: "clear", tab: "Sheet 1", range: area, what: "formats" }, true],
+  ["format", { op: "format", tab: "Sheet 1", range: area, style: { b: true, fill: "#ffff00" } }, true],
+  ["resize", { op: "resize", tab: "Sheet 1", cols: { "0": 120 } }, true],
+  ["freeze", { op: "freeze", tab: "Sheet 1", rows: 1, columns: 0 }, true],
+  ["borders", { op: "borders", tab: "Sheet 1", range: area, preset: "outer", side: { color: "#112233", style: "thick" } }, true],
+  ["merge", { op: "merge", tab: "Sheet 1", range: area, mode: "all" }, true],
+  ["unmerge", { op: "unmerge", tab: "Sheet 1", range: area }, true],
+  ["copy", { op: "copy", tab: "Sheet 1", src: { tab: "Sheet 1", range: area }, dst: area, mode: "all" }, false],
+  ["paint format (copy formats)", { op: "copy", tab: "Sheet 1", src: { tab: "Sheet 1", range: area }, dst: { r0: 2, c0: 2, r1: 3, c1: 3 }, mode: "formats" }, false],
+  ["move", move(), false],
+  ["insert_rows", { op: "insert_rows", tab: "Sheet 1", at: 1, count: 1 }, false],
+  ["delete_rows", { op: "delete_rows", tab: "Sheet 1", at: 1, count: 1 }, false],
+  ["insert_cols", { op: "insert_cols", tab: "Sheet 1", at: 1, count: 1 }, false],
+  ["delete_cols", { op: "delete_cols", tab: "Sheet 1", at: 1, count: 1 }, false],
+];
+
+describe("op kind -> Reapply after the op was in flight at the reload", () => {
+  it.each(REPEATABLE)("%s", async (_name, op, allowed) => {
+    const first = setup();
+    act(() => void first.hook.result.current.submit([op]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    first.hook.unmount();
+    const kept = setup({ layoutRev: 5 }).hook.result.current.kept;
+    expect(kept?.canReapply).toBe(allowed);
+    expect(kept?.rows[0]?.text).not.toBe("Other change");
+    if (!allowed) expect(kept?.why).toMatch(/may already/i);
+  });
+});
+
+describe("G7a ops in the recovery list", () => {
+  it("are described in words, and the now column says what the sheet holds", () => {
+    saveUnsent("u1", "wb1", {
+      baseRev: 5,
+      ops: [
+        { op: "borders", tab: "Sheet 1", range: area, preset: "outer", side: { color: "#112233", style: "thick" } },
+        { op: "merge", tab: "Sheet 1", range: area, mode: "all" },
+        { op: "unmerge", tab: "Sheet 1", range: { r0: 5, c0: 5, r1: 6, c1: 6 } },
+        { op: "copy", tab: "Sheet 1", src: { tab: "Sheet 1", range: area }, dst: { r0: 4, c0: 0, r1: 4, c1: 0 }, mode: "formats" },
+        { op: "format", tab: "Sheet 1", range: area, style: { fill: "#ffff00", wrap: "wrap" } },
+      ],
+    });
+    const { hook, source } = setup({ layoutRev: 5 });
+    const rows = hook.result.current.kept!.rows;
+    expect(rows.map(r => r.text)).toEqual(["Set outer borders (thick #112233)", "Merged cells", "Unmerged cells", "Copied formats from B2:C3", "Wrap text, fill #ffff00"]);
+    // Nothing is merged yet, and the unmerge has nothing to take apart.
+    expect(rows.map(r => r.now)).toEqual(["", "Not merged", "Unmerged cells", "", ""]);
+    expect(source.mergeAt(1, 1)).toBeUndefined();
   });
 });
 

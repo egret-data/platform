@@ -12,7 +12,7 @@ vi.mock("@/api/client", async importOriginal => ({ ...(await importOriginal<type
 
 import { useSheetOps } from "./useSheetOps";
 
-const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false });
+const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, merges: [], truncated: false });
 const set = (r: number, c: number, input: string): CellOp => ({ op: "set", r, c, input });
 const reply = (over: Partial<ApplyOpsResponse> = {}): Response =>
   new Response(JSON.stringify({ rev: 1, version: 1, changed: [], styles: [], inverse: [], rows: 100, cols: 26, reload: false, ...over }), { status: 200, headers: { "content-type": "application/json" } });

@@ -6,7 +6,7 @@ const cell = (r: number, c: number, text: string, s = 0): SheetCell => ({ r, c, 
 const PLAIN = { id: 0, num_fmt: null, b: false, i: false, u: false, h: null };
 
 function snapshot(cells: SheetCell[]): SheetSnapshot {
-  return { rows: 100, cols: 3, cells, styles: [PLAIN], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false };
+  return { rows: 100, cols: 3, cells, styles: [PLAIN], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, merges: [], truncated: false };
 }
 
 describe("SheetCellSource.refreshVisible (live view)", () => {

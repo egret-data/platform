@@ -88,7 +88,7 @@ describe("describeOps, one row per kind", () => {
   });
 
   it("an op kind it does not know yet is one row, not an error", () => {
-    const future = { op: "merge", tab: "s1", range: R(0, 0, 1, 1) } as unknown as CellOp;
+    const future = { op: "comment_attach", tab: "s1", range: R(0, 0, 1, 1) } as unknown as CellOp;
     expect(describeOps([future])).toEqual([{ tab: "s1", cell: "", text: "Other change" }]);
   });
 

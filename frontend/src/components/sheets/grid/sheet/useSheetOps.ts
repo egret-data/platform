@@ -10,7 +10,7 @@ import { TEXT } from "../../collab/leaseController";
 import { appliedOf, leaseCode } from "../../collab/leaseErrors";
 import type { WorkbookDoc } from "@/api/generated/model";
 import { splitKeptOps, tabNamesIn } from "../../collab/keptFormulas";
-import { canReapply, describeOps, type OpRow } from "../../collab/reapply";
+import { canReapply, describeOps, MERGE_TEXT, UNMERGE_TEXT, type OpRow } from "../../collab/reapply";
 import { isSignedOut, onSignOut } from "../../collab/signOutSync";
 import { clearUnsent, clearUnsentExcept, loadUnsent, saveUnsent, splitByTab, type Unsent } from "../../collab/unsentStore";
 import type { ApplyOpsResponse, CellOp } from "./types";
@@ -168,12 +168,23 @@ function nowOf(op: CellOp, tab: string, source: SheetCellSource): string[] {
       return first(op.dst);
     case "move":
       return [source.input(op.dst.r, op.dst.c)];
+    case "merge": {
+      const at = source.mergeAt(Math.min(op.range.r0, op.range.r1), Math.min(op.range.c0, op.range.c1));
+      return [at === undefined ? "Not merged" : MERGE_TEXT[op.mode]];
+    }
+    case "unmerge":
+      return [source.mergeAt(Math.min(op.range.r0, op.range.r1), Math.min(op.range.c0, op.range.c1)) === undefined ? UNMERGE_TEXT : "Still merged"];
     default:
       return [""];
   }
 }
 
-/** Doing these twice is not the same as doing them once: a move empties its source, an insert or delete shifts rows again. */
+/**
+ * Doing these twice is not the same as doing them once: a move empties its source, an insert or delete shifts rows again,
+ * and a copy (a paint format is a copy of formats) can read cells that its first run already changed.
+ * Everything else sets an absolute state (typed text, a style patch, a border preset, a merge or unmerge of a range, a
+ * clear, a resize, a freeze), so a second run leaves the sheet as the first did.
+ */
 const NOT_REPEATABLE = new Set<string>(["move", "copy", "insert_rows", "insert_cols", "delete_rows", "delete_cols"]);
 
 /** Every change of the ops as `address<TAB>text`, with no cap. */

@@ -358,6 +358,13 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   useEffect(() => {
     sendNow.current = send;
   });
+  // Every write the toolbar, the menus and the keys can start asks this first: a reader, and someone who does not hold the edit
+  // lease, write nothing (the same rule as the shell's `writable`, read when the action runs, not when it was rendered).
+  const gateNow = useRef(gate);
+  useEffect(() => {
+    gateNow.current = gate;
+  });
+  const mayWrite = useCallback(() => canWrite && gateNow.current?.blocked() !== true, [canWrite]);
   // Paint format: armed with the range whose formats it carries; the next selection made on the grid receives them.
   const [painter, setPainter] = useState<{ src: CellRange; sticky: boolean } | null>(null);
   const selectionHasMerge = source.merges().some(m => m.r0 <= r1 && m.r1 >= r0 && m.c0 <= c1 && m.c1 >= c0);
@@ -367,6 +374,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     const onUp = (event: MouseEvent) => {
       // Only a press that ends on the grid paints: a click on the name box or a menu must not.
       if (!(event.target instanceof Node) || frameRef.current?.contains(event.target) !== true) return;
+      if (!mayWrite()) {
+        setPainter(null);
+        return;
+      }
       const dst = rangeNow.current;
       const same = dst.r0 === painter.src.r0 && dst.c0 === painter.src.c0 && dst.r1 === painter.src.r1 && dst.c1 === painter.src.c1;
       if (same) return;
@@ -375,7 +386,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     };
     window.addEventListener("mouseup", onUp);
     return () => window.removeEventListener("mouseup", onUp);
-  }, [painter, tab]);
+  }, [painter, tab, mayWrite]);
   // The menu bar and toolbar act on the selection through this; the style is the active cell's.
   const activeStyle = source.style(activeRow, activeCol);
   const styleKey = JSON.stringify(activeStyle);
@@ -384,12 +395,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       style: JSON.parse(styleKey) as SheetGridApi["style"],
       canWrite,
       format: patch => {
-        if (!canWrite) return;
+        if (!mayWrite()) return;
         sendNow.current([{ op: "format", range: rangeNow.current, style: patch }]);
         gridRef.current?.focus();
       },
       clear: what => {
-        if (!canWrite) return;
+        if (!mayWrite()) return;
         sendNow.current([{ op: "clear", range: rangeNow.current, what }]);
         gridRef.current?.focus();
       },
@@ -399,30 +410,30 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       },
       focus: () => gridRef.current?.focus(),
       borders: (preset, side) => {
-        if (!canWrite) return;
+        if (!mayWrite()) return;
         sendNow.current([{ op: "borders", range: rangeNow.current, preset, ...(side === undefined ? {} : { side }) }]);
         gridRef.current?.focus();
       },
       merge: mode => {
-        if (!canWrite) return;
+        if (!mayWrite()) return;
         sendNow.current([{ op: "merge", range: rangeNow.current, mode }]);
         gridRef.current?.focus();
       },
       unmerge: () => {
-        if (!canWrite) return;
+        if (!mayWrite()) return;
         sendNow.current([{ op: "unmerge", range: rangeNow.current }]);
         gridRef.current?.focus();
       },
       selection: { single: selectionIsSingle, merged: selectionHasMerge, hiddenValues: mode => mergeDropsValue(rangeNow.current, mode, (r, c) => source.input(r, c), r => source.peek(r, 0) !== undefined) },
       paint: painter === null ? "off" : painter.sticky ? "sticky" : "once",
       armPaint: sticky => {
-        if (canWrite) setPainter({ src: rangeNow.current, sticky });
+        if (mayWrite()) setPainter({ src: rangeNow.current, sticky });
       },
       disarmPaint: () => setPainter(null),
       commitEditor: () => commitNow.current(),
       editorOpen: () => editingNow.current !== null,
     }),
-    [styleKey, canWrite, selectionIsSingle, selectionHasMerge, painter, source],
+    [styleKey, canWrite, mayWrite, selectionIsSingle, selectionHasMerge, painter, source],
   );
   useEffect(() => {
     onApi?.(api);

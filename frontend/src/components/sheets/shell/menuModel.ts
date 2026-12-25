@@ -152,7 +152,7 @@ export function isHidden(action: ShellAction, ctx: ShellContext): boolean {
 
 /** Why a format control outside the action table (the colour pickers) is off, or null. */
 export function formatAvailability(ctx: ShellContext): string | null {
-  if (!ctx.writable) return READ_ONLY_WHY;
+  if (!ctx.writable) return ctx.writeOffWhy ?? READ_ONLY_WHY;
   return ctx.sheetGrid === null ? NEEDS_SHEET_WHY : null;
 }
 

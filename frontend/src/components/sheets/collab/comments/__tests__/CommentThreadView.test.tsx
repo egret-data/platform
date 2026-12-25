@@ -184,7 +184,7 @@ describe("CommentThreadView: mentions", () => {
     const reply = screen.getByRole("textbox", { name: "Reply" });
     await userEvent.type(reply, "cc @la");
     await userEvent.click(await screen.findByRole("option", { name: "Lan Pham" }));
-    await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Reply to thread at / }));
     expect(a.reply).toHaveBeenCalledWith(t.id, `cc @[${LAN.id}] `, [LAN.id]);
     expect(reply).toHaveValue("");
   });
@@ -201,7 +201,7 @@ describe("CommentThreadView: reply box", () => {
     await userEvent.click(screen.getByRole("button", { name: /^Reply to thread at / }));
     await userEvent.type(box, " second");
     await act(async () => answer(null));
-    expect(a.reply).toHaveBeenCalledWith(expect.anything(), "first");
+    expect(a.reply).toHaveBeenCalledWith(expect.anything(), "first", []);
     expect(screen.getByRole("textbox", { name: "Reply" })).toHaveValue("first second");
   });
 });
