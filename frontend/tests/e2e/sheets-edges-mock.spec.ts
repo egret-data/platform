@@ -117,4 +117,87 @@ test.describe("keys and presses in a real browser (mock)", () => {
     await expect(formula).toHaveValue("=[@order_id]/2");
     expect(saves).toEqual([]);
   });
+
+  /** Where the right edge of column `col` is, inside Glide's grab zone, in the header row. */
+  async function edge(page: Page, col: number, zoom: number) {
+    const box = (await page.locator('[data-name="sheet-tab-grid"]').boundingBox())!;
+    return { x: box.x + (GUTTER + WIDTHS.slice(0, col + 1).reduce((a, b) => a + b, 0)) * zoom - 2, y: box.y + (HEADER / 2) * zoom };
+  }
+  const drag = async (page: Page, at: { x: number; y: number }, dx: number) => {
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + dx / 2, at.y, { steps: 4 });
+    await page.mouse.move(at.x + dx, at.y, { steps: 4 });
+    await page.mouse.up();
+  };
+
+  for (const percent of [50, 100, 200]) {
+    test(`at ${percent} % a dragged column edge saves the width under the pointer, over Glide's own pixel limits`, async ({ page }) => {
+      const zoom = percent / 100;
+      const posted = await openSheet(page, percent);
+      // Column B from 120 to 400: at 200 % that is 800 px on screen.
+      await drag(page, await edge(page, 1, zoom), 280 * zoom);
+      await expect.poll(() => posted.length).toBe(1);
+      const saved = (posted[0] as unknown as { cols: Record<string, number> }).cols["1"]!;
+      expect(Math.abs(saved - 400)).toBeLessThanOrEqual(3 / zoom);
+      // And back to 60, which is 30 px on screen at 50 %.
+      const at = await edge(page, 1, zoom);
+      await drag(page, { x: at.x + (saved - 120) * zoom, y: at.y }, (60 - saved) * zoom);
+      await expect.poll(() => posted.length).toBe(2);
+      expect(Math.abs((posted[1] as unknown as { cols: Record<string, number> }).cols["1"]! - 60)).toBeLessThanOrEqual(3 / zoom);
+    });
+  }
+
+  test("a press on a column edge saves nothing; a double-click saves the width that fits, once", async ({ page }) => {
+    const posted = await openSheet(page);
+    const at = await edge(page, 0, 1);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+    expect(posted).toEqual([]);
+    await page.mouse.dblclick(at.x, at.y);
+    await expect.poll(() => posted.length).toBe(1);
+    await page.waitForTimeout(500);
+    expect(posted).toHaveLength(1);
+    // "TP. Hồ Chí Minh" at 13 px and the padding.
+    const width = (posted[0] as unknown as { cols: Record<string, number> }).cols["0"]!;
+    expect(width).toBeGreaterThan(105);
+    expect(width).toBeLessThan(135);
+  });
+
+  test("a data tab: a press on a column edge saves nothing; a drag and a double-click each save once", async ({ page }) => {
+    const server = new FakeSheetsServer();
+    server.workbook.doc.tabs![0]!.columns = [{ id: "order_id", width: 600 }, { id: "status", width: 200 }];
+    await openData(page, server);
+    const saved: { id: string; width?: number | null }[][] = [];
+    page.on("request", r => {
+      if (r.method() === "PUT") saved.push((r.postDataJSON() as { doc: { tabs: { columns: { id: string; width?: number }[] }[] } }).doc.tabs[0]!.columns);
+    });
+    const width = (id: string) => saved.at(-1)?.find(c => c.id === id)?.width;
+    const box = (await page.locator('[data-name="sheet-grid"]').boundingBox())!;
+    const wide = { x: box.x + 56 + 600 - 2, y: box.y + 22 };
+    const status = { x: wide.x + 200, y: wide.y };
+    // Wider than Glide's 500 px limit: a press leaves it alone.
+    for (const at of [wide, status]) {
+      await page.mouse.move(at.x, at.y);
+      await page.mouse.down();
+      await page.mouse.up();
+      await page.waitForTimeout(700);
+    }
+    await page.waitForTimeout(1500);
+    expect(saved).toEqual([]);
+    await drag(page, status, 60);
+    await expect.poll(() => width("status")).toBeGreaterThan(255);
+    expect(width("status")).toBeLessThan(263);
+    expect(width("order_id")).toBe(600);
+    // Right after it, so Glide takes the two for a double-click: the second drag's own width is the one kept.
+    await drag(page, { x: status.x + 60, y: status.y }, 40);
+    await expect.poll(() => width("status")).toBeGreaterThan(294);
+    await page.waitForTimeout(1500);
+    expect(width("status")).toBeLessThan(304);
+    await page.mouse.dblclick(status.x + 100, status.y);
+    await expect.poll(() => width("status")).toBeLessThan(140);
+    expect(width("status")).toBeGreaterThanOrEqual(80);
+  });
 });

@@ -40,6 +40,7 @@ import {
   type SheetThemeMode,
 } from "./theme/sheetTheme";
 import { useFontRevision } from "./theme/textCanvas";
+import { MAX_DRAG_WIDTH, MIN_DRAG_WIDTH, useColumnDrag } from "./columnDrag";
 
 /** A copy that did not land: over the byte cap, or anything else as "failed". */
 function copyRefusal(error: unknown): CopyOutcome {
@@ -162,7 +163,7 @@ export function SheetGrid({
   const [resizing, setResizing] = useState<Record<string, number>>({});
   // Widths fitted to the first rows for columns the document has no width for; never written to the document.
   const [fitted, setFitted] = useState<Record<string, number>>({});
-  const draggingRef = useRef(false);
+  const columnDrag = useColumnDrag();
   // The header the pointer rests on, for the masked tooltip (the canvas draws the mark, the DOM explains it).
   const [hoverHeader, setHoverHeader] = useState<{ id: string; x: number; y: number } | null>(null);
   // The error cell the pointer rests on: the server's sentence and the row, as a DOM tooltip (the canvas has none).
@@ -639,23 +640,26 @@ export function SheetGrid({
             }
             setHoverHeader({ id: column.id, x: Math.max(0, args.bounds.x - frame.left), y: args.bounds.y - frame.top + args.bounds.height + 4 });
           }}
-          onColumnResizeStart={() => {
-            draggingRef.current = true;
-          }}
-          onColumnResize={(column, width) => {
-            if (column.id !== undefined) setResizing(r => ({ ...r, [column.id!]: width / zoom }));
+          // The grid reports widths on screen, and its limits are on screen too; widths are kept and saved at 100 %.
+          minColumnWidth={MIN_DRAG_WIDTH * zoom}
+          maxColumnWidth={MAX_DRAG_WIDTH * zoom}
+          onColumnResizeStart={(_column, width, index) => columnDrag.start(index, width)}
+          onColumnResize={(column, width, index) => {
+            if (column.id === undefined) return;
+            const what = columnDrag.move(index, width);
+            if (what === "drag") setResizing(r => ({ ...r, [column.id!]: width / zoom }));
+            if (what !== "fit") return;
+            // Fit to the data, not to the grid's own measure.
+            const view = columns.find(c => c.id === column.id);
+            onColumnWidth(column.id, Math.round((view === undefined ? null : fitOf(view)) ?? width / zoom));
           }}
           onColumnResizeEnd={(column, width) => {
             if (column.id === undefined) return;
-            // A double-click on the header edge reaches here without a drag: fit to the data, not the grid's own measure.
-            const view = columns.find(c => c.id === column.id);
-            const fitWidth = !draggingRef.current && view !== undefined ? fitOf(view) : null;
-            draggingRef.current = false;
             setResizing(r => {
               const { [column.id!]: _gone, ...rest } = r;
               return rest;
             });
-            onColumnWidth(column.id, Math.round(fitWidth ?? width / zoom));
+            if (columnDrag.end() === "save") onColumnWidth(column.id, Math.round(width / zoom));
           }}
           onColumnMoved={(from, to) => {
             const column = columns[from];

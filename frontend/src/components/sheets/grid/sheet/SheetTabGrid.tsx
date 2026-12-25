@@ -9,6 +9,7 @@ import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
 import { readSheetTokens } from "../theme/cssTokens";
 import { columnLetter, measureSheetText, measureSheetTextToFit, sheetTheme, SHEET_ROW_HEIGHT, zoomTheme, type SheetThemeMode } from "../theme/sheetTheme";
 import { useFontRevision } from "../theme/textCanvas";
+import { MAX_DRAG_WIDTH, MIN_DRAG_WIDTH, useColumnDrag } from "../columnDrag";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
 import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintOverlay, textPlan, type Painted } from "./cellPaint";
 import { HeaderMenu } from "./HeaderMenus";
@@ -120,7 +121,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const [anchorBounds, setAnchorBounds] = useState<Rectangle | null>(null);
   const edit = useRef<EditState>(createEditState({ rows: source.rowCount(), cols: source.colCount() }));
   const [resizing, setResizing] = useState<Record<string, number>>({});
-  const dragging = useRef(false);
+  const columnDrag = useColumnDrag();
   const [loadError, setLoadError] = useState<unknown>(null);
   const [topRow, setTopRow] = useState(0);
   const lastRegion = useRef<{ y: number; height: number } | null>(null);
@@ -619,17 +620,18 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           }}
           onVisibleRegionChanged={range => ensureRegion(range.y, range.height)}
           drawCell={drawCell}
-          onColumnResizeStart={() => {
-            dragging.current = true;
+          // The grid reports widths on screen, and its limits are on screen too; widths are kept and saved at 100 %.
+          minColumnWidth={MIN_DRAG_WIDTH * zoom}
+          maxColumnWidth={MAX_DRAG_WIDTH * zoom}
+          onColumnResizeStart={(_c, width, index) => columnDrag.start(index, width)}
+          onColumnResize={(_c, width, index) => {
+            const what = columnDrag.move(index, width);
+            if (what === "drag") setResizing(r => ({ ...r, [String(index)]: clampSize("col", width / zoom) }));
+            else if (what === "fit") send([resizeOp("col", autofitWidths(source, [index], measureSheetTextToFit))]);
           }}
-          // The grid reports widths on screen; they are kept and saved at 100 %.
-          onColumnResize={(_c, width, index) => setResizing(r => ({ ...r, [String(index)]: clampSize("col", width / zoom) }))}
           onColumnResizeEnd={(_c, width, index) => {
-            const fit = !dragging.current;
-            dragging.current = false;
             setResizing({});
-            const px = fit ? autofitWidths(source, [index], measureSheetTextToFit)[String(index)]! : clampSize("col", width / zoom);
-            send([resizeOp("col", { [String(index)]: px })]);
+            if (columnDrag.end() === "save") send([resizeOp("col", { [String(index)]: clampSize("col", width / zoom) })]);
           }}
           onHeaderMenuClick={(col, bounds) => openMenu("col", col, bounds.x, bounds.y + bounds.height)}
           onHeaderContextMenu={(col, event) => {

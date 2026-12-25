@@ -14,9 +14,11 @@ interface Props {
   rowMarkers: { width: number };
   theme: Record<string, unknown>;
   drawHeader: (args: unknown, draw: () => void) => void;
-  onColumnResizeStart: () => void;
-  onColumnResize: (c: { id?: string }, width: number) => void;
-  onColumnResizeEnd: (c: { id?: string }, width: number) => void;
+  minColumnWidth: number;
+  maxColumnWidth: number;
+  onColumnResizeStart: (c: { id?: string }, width: number, index: number) => void;
+  onColumnResize: (c: { id?: string }, width: number, index: number) => void;
+  onColumnResizeEnd: (c: { id?: string }, width: number, index: number) => void;
 }
 const captured: { props?: Props } = {};
 
@@ -100,11 +102,20 @@ describe("SheetGrid (data tab) at a zoom", () => {
   ])("at %s × a column dragged to %s px on screen reports %s", (zoom, onScreen, saved) => {
     const { onColumnWidth } = mount(zoom);
     const column = { id: view[0]!.id };
-    act(() => captured.props!.onColumnResizeStart());
-    act(() => captured.props!.onColumnResize(column, onScreen));
+    act(() => captured.props!.onColumnResizeStart(column, 1, 0));
+    act(() => captured.props!.onColumnResize(column, onScreen, 0));
     expect(captured.props!.columns[0]!.width).toBe(onScreen);
-    act(() => captured.props!.onColumnResizeEnd(column, onScreen));
+    act(() => captured.props!.onColumnResizeEnd(column, onScreen, 0));
     expect(onColumnWidth).toHaveBeenCalledWith(view[0]!.id, saved);
+  });
+
+  it("a press that never moved saves nothing, and the drag limits scale with the zoom", () => {
+    const { onColumnWidth } = mount(2);
+    const column = { id: view[0]!.id };
+    act(() => captured.props!.onColumnResizeStart(column, 240, 0));
+    act(() => captured.props!.onColumnResizeEnd(column, 100, 0));
+    expect(onColumnWidth).not.toHaveBeenCalled();
+    expect([captured.props!.minColumnWidth, captured.props!.maxColumnWidth]).toEqual([100, 1000]);
   });
 
   it("draws the header on a canvas scaled by the zoom, at the header's own place", () => {

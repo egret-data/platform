@@ -15,7 +15,9 @@ interface Props {
   headerHeight: number;
   rowMarkers: { width: number };
   theme: Record<string, unknown>;
-  onColumnResizeStart: () => void;
+  minColumnWidth: number;
+  maxColumnWidth: number;
+  onColumnResizeStart: (c: unknown, width: number, index: number) => void;
   onColumnResize: (c: unknown, width: number, index: number) => void;
   onColumnResizeEnd: (c: unknown, width: number, index: number) => void;
 }
@@ -101,7 +103,7 @@ describe("SheetTabGrid at a zoom", () => {
     [0.5, 100, 200],
   ])("a column dragged to %s × zoom saves its size at 100 % (%s px on screen → %s)", (zoom, onScreen, saved) => {
     const { submit } = mount(zoom);
-    act(() => captured.props!.onColumnResizeStart());
+    act(() => captured.props!.onColumnResizeStart(undefined, 1, 0));
     act(() => captured.props!.onColumnResize(undefined, onScreen, 0));
     // While dragging the column shows the width under the pointer.
     expect(captured.props!.columns[0]!.width).toBe(onScreen);
