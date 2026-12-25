@@ -657,7 +657,8 @@ pub(crate) async fn apply_ops(
             .map_err(|e| domain(SheetsHttpError::Validation(e)))?;
     }
     let new: Vec<NewContent> = contents.into_iter().map(|(_, c)| c).collect();
-    let (saved, rewrote) = store::update_contents(
+    // S5 B6: the threads move in the same transaction; their undo ends the inverse.
+    let (saved, rewrote, attach) = store::update_contents_placed(
         &st.db,
         ctx.workspace_id,
         id,
@@ -666,8 +667,12 @@ pub(crate) async fn apply_ops(
         expected,
         &new,
         ops::moves_layout(&req.ops),
+        &req.ops,
+        &tab,
     )
     .await?;
+    let mut inverse = inverse;
+    inverse.extend(attach);
     let saved = match saved {
         UpdateOutcome::Updated(w) => w,
         UpdateOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),

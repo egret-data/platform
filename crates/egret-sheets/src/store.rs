@@ -8,6 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::collab::lease::{self, LeaseCheck, LeaseRow, WriteGuard};
+use crate::collab::places;
 use crate::doc;
 use crate::dto::{
     TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary,
@@ -407,10 +408,11 @@ async fn prune_versions(
     sqlx::query("DELETE FROM sheets.workbook_versions WHERE workbook_id = $1 AND version < $2")
         .bind(workbook_id)
         .bind(oldest_kept)
-        .execute(conn)
+        .execute(&mut *conn)
         .await
         .map_err(row_err)?;
-    Ok(())
+    // S5 B6: the places of pruned versions go; the oldest one still needed stays.
+    places::prune(conn, workbook_id, oldest_kept).await
 }
 
 /// The content refs of a document's sheet tabs that parse as `sha256:` refs.
@@ -1023,6 +1025,7 @@ pub async fn update_doc(
         expected_rev,
         save,
         &mut rewrote,
+        &mut places::Job::default(),
     )
     .await
 }
@@ -1048,8 +1051,34 @@ pub async fn update_contents(
     contents: &[NewContent],
     layout: bool,
 ) -> Result<(UpdateOutcome, bool)> {
+    let (out, rewrote, _) =
+        update_contents_placed(db, ws, id, guard, doc, expected_rev, contents, layout, &[], "")
+            .await?;
+    Ok((out, rewrote))
+}
+
+/// [`update_contents`] that also moves the comment threads through `ops` (default tab `tab`)
+/// in the same transaction (S5 B6), and returns the `comment_attach` ops that end the inverse.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_contents_placed(
+    db: &Db,
+    ws: WorkspaceId,
+    id: Uuid,
+    guard: &WriteGuard,
+    doc: &WorkbookDoc,
+    expected_rev: i64,
+    contents: &[NewContent],
+    layout: bool,
+    ops: &[crate::dto::CellOp],
+    tab: &str,
+) -> Result<(UpdateOutcome, bool, Vec<crate::dto::CellOp>)> {
     let save = Save::Ops(contents, layout);
     let mut rewrote = false;
+    let mut job = places::Job {
+        ops,
+        tab,
+        attach: Vec::new(),
+    };
     let out = save_doc_flagged(
         db,
         ws,
@@ -1060,9 +1089,10 @@ pub async fn update_contents(
         expected_rev,
         save,
         &mut rewrote,
+        &mut job,
     )
     .await?;
-    Ok((out, rewrote))
+    Ok((out, rewrote, job.attach))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1076,6 +1106,7 @@ async fn save_doc_flagged(
     expected_rev: i64,
     save: Save<'_>,
     rewrote: &mut bool,
+    job: &mut places::Job<'_>,
 ) -> Result<UpdateOutcome> {
     let author = guard.user;
     let mut doc = doc.clone();
@@ -1113,6 +1144,7 @@ async fn save_doc_flagged(
             applied,
         });
     }
+    let mut prev_doc = None; // S5 B6: for the places, after the version write
     let (doc_write, layout) = match save {
         Save::Put {
             max_filled_cells,
@@ -1159,6 +1191,7 @@ async fn save_doc_flagged(
                     return Ok(UpdateOutcome::Invalid(e));
                 }
             }
+            prev_doc.clone_from(&previous);
             (
                 true,
                 previous.as_ref().is_none_or(|p| moves_layout(p, &doc)),
@@ -1176,6 +1209,7 @@ async fn save_doc_flagged(
             }
             // An `object_update` that renames a table moves it like the same PUT would.
             let renamed = previous.as_ref().is_some_and(|p| moves_layout(p, &doc));
+            prev_doc = previous;
             (false, layout || renamed)
         }
     };
@@ -1272,6 +1306,7 @@ async fn save_doc_flagged(
     }
     // Both branches can orphan contents: the coalesced row's old doc, or pruned versions.
     prune_contents(&mut tx, id).await?;
+    places::on_save(&mut tx, id, prev_doc.as_ref(), &doc, job).await?;
     lease::accept(&mut tx, id, guard, check, doc_write, layout).await?;
 
     // Read the state back inside the same transaction: what we return is what we committed.
@@ -1477,6 +1512,7 @@ pub async fn restore_version(
     .execute(&mut *tx)
     .await
     .map_err(row_err)?;
+    places::on_restore(&mut tx, workbook_id, from_version, &restored, next).await?;
     prune_versions(&mut tx, workbook_id, next).await?;
     prune_contents(&mut tx, workbook_id).await?;
     lease::accept(&mut tx, workbook_id, guard, check, true, true).await?;
