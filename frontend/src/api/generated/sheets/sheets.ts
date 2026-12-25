@@ -4640,7 +4640,7 @@ export const getSheetsUploadImportUrl = (ws: string,
 }
 
 /**
- * Needs write on the workbook and `sheet:write`. The file is recognised by its content, not its name. Values only: formulas arrive as their last values and text starting with `=` stays text. Nothing is added to the workbook until the commit.
+ * Needs write on the workbook and `sheet:write`. The file is recognised by its content, not its name. Formulas arrive as their last values and text starting with `=` stays text. An XLSX file keeps its formats unless the commit says otherwise; `warnings` names what does not come across. Nothing is added to the workbook until the commit.
  * @summary Upload a file to import
  */
 export const sheetsUploadImport = async (ws: string,
@@ -6820,7 +6820,7 @@ export const getSheetsStartExportUrl = (ws: string,
 }
 
 /**
- * Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. Pivot and chart tabs export their flat result and offer no `selection`.
+ * Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. Pivot and chart tabs export their flat result and offer no `selection`.
  * @summary Export a tab as CSV or XLSX
  */
 export const sheetsStartExport = async (ws: string,
