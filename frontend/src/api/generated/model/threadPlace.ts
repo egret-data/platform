@@ -7,6 +7,7 @@
  */
 import type { CommentKind } from './commentKind';
 import type { PlaceDetached } from './placeDetached';
+import type { ThreadKey } from './threadKey';
 
 /**
  * Where a thread sits now; a detached place is the last one it had.
@@ -33,4 +34,9 @@ export interface ThreadPlace {
      */
   row: number | null;
   detached: null | PlaceDetached;
+  /**
+     * For a `table_row` thread: the row's key, to find it among the rows the receiver has
+     * loaded. Only a person who sees the row gets the thread, so these are values they see.
+     */
+  key?: ThreadKey;
 }

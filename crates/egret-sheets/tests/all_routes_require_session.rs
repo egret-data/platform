@@ -238,6 +238,10 @@ const ROUTES: &[(&str, &str)] = &[
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/mention-candidates?q=a",
     ),
     (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/mention-candidates",
+    ),
+    (
         "GET",
         "/v1/ws/ws1/sheets/mentions",
     ),
@@ -251,9 +255,9 @@ const ROUTES: &[(&str, &str)] = &[
 async fn every_sheets_route_without_a_session_returns_401() {
     assert_eq!(
         ROUTES.len(),
-        60,
+        61,
         "precondition: 18 S1 operations + 4 S2 operations + 3 S3 operations + 12 S4 operations \
-         + 23 S5 operations"
+         + 24 S5 operations"
     );
     let app = sheets_app(SheetsApiState::default());
     let mut problems = Vec::new();

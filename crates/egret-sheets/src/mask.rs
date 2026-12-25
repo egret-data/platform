@@ -42,7 +42,9 @@ pub async fn flags(
     }
 }
 
-async fn lookup(
+/// [`flags`] that tells a failed lookup from "cannot say" (`None`), for a caller that must not
+/// take the one for the other.
+pub(crate) async fn lookup(
     pool: &sqlx::PgPool,
     ctx: &WorkspaceContext,
     src: &ResolvedSource,

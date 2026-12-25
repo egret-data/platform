@@ -1,11 +1,11 @@
-//! S5 B1: with a session, every route of §9.1 not built yet reaches its own
-//! `501 not_implemented` stub (spec 2026-12-25-r5-sheets-s5-collaboration-design.md); B2 built
+//! S5 B1: with a session, every route of §9.1 answers from its own handler
+//! (spec 2026-12-25-r5-sheets-s5-collaboration-design.md); B2 built
 //! the edit state, start, renew and release (`tests/s5_lease.rs`); B3 take over, move here
 //! and requests (`tests/s5_handover.rs`); B4 the stream (`tests/s5_stream.rs`); B5 the comment
-//! routes (`tests/s5_comments.rs`); B7a the mention routes (`tests/s5_mentions.rs`). DB-gated.
+//! routes (`tests/s5_comments.rs`); B7a the mention routes (`tests/s5_mentions.rs`); B8 the row
+//! routes (`tests/s5_row_threads.rs`). DB-gated.
 //!
-//! A stub that answers 501 proves the request was routed to it: `GET /sheets/mentions`
-//! caught by `/sheets/{id}` would fail the UUID path, and `GET …/comments/rows` caught by
+//! `GET /sheets/mentions` caught by `/sheets/{id}` would fail the UUID path, and `GET …/comments/rows` caught by
 //! `…/comments/{thread}` likewise, both as `400`.
 
 mod common;
@@ -13,7 +13,6 @@ mod common;
 use axum::http::StatusCode;
 use common::*;
 use serde_json::{json, Value};
-use uuid::Uuid;
 
 const T: &str = "00000000-0000-0000-0000-000000000002";
 const C: &str = "00000000-0000-0000-0000-000000000003";
@@ -30,39 +29,45 @@ fn create_thread() -> Value {
     json!({ "rev": 1, "anchor": { "kind": "cell", "tab": "t2", "r": 0, "c": 0 }, "body": "x", "mentions": [] })
 }
 
-fn routes(wb: Uuid) -> Vec<(&'static str, String, Option<Value>)> {
+/// B8's routes left their stubs, the last ones: each answers from its own handler.
+#[tokio::test]
+async fn the_b8_row_routes_are_built() {
+    let f = fixture().await;
+    let wb = f.workbook(&[("t1", "orders")]).await;
     let b = format!("/{wb}");
-    vec![
+    // This engine answers every statement with a row, so the key looks shared
+    // and is refused, and the row list has no key to go by.
+    let key = json!({ "columns": ["name"] });
+    for (method, path, body, want) in [
         (
             "GET",
-            format!("{b}/comments/rows?object=iceberg.sales.orders&session=s"),
+            format!("{b}/tables/t1/row-key"),
             None,
-        ),
-        (
-            "GET",
-            format!("{b}/tables/iceberg.sales.orders/row-key"),
-            None,
+            StatusCode::OK,
         ),
         (
             "PUT",
-            format!("{b}/tables/iceberg.sales.orders/row-key"),
-            Some(json!({ "columns": ["order_id"] })),
+            format!("{b}/tables/t1/row-key"),
+            Some(key),
+            StatusCode::CONFLICT,
         ),
-    ]
-}
-
-#[tokio::test]
-async fn every_s5_route_reaches_its_501_stub_with_a_session() {
-    let f = fixture().await;
-    let wb = f.workbook(&[("t1", "orders")]).await;
-    let mut problems = Vec::new();
-    for (method, path, body) in routes(wb) {
+        (
+            "GET",
+            format!("{b}/comments/rows?object=t1&session="),
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "POST",
+            format!("{b}/mention-candidates"),
+            Some(json!({})),
+            StatusCode::OK,
+        ),
+    ] {
         let (status, v) = f.call(method, &path, &f.editor_tok, body).await;
-        if status != StatusCode::NOT_IMPLEMENTED || v["code"] != "not_implemented" {
-            problems.push(format!("{method} {path}: {status} {v}"));
-        }
+        assert_eq!(status, want, "{method} {path}: {v}");
+        assert_ne!(v["code"], "not_implemented", "{method} {path}: {v}");
     }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// B2's routes left their stubs: each answers from its own handler.
@@ -152,8 +157,8 @@ async fn mentions_and_comment_rows_are_not_caught_by_path_parameters() {
     let wb = f.workbook(&[("t1", "orders")]).await;
     let path = format!("/{wb}/comments/rows?object=o&session=s");
     let (status, v) = f.call("GET", &path, &f.viewer_tok, None).await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}: {v}");
-    assert_eq!(v["code"], "not_implemented", "{path}: {v}");
+    assert_eq!(status, StatusCode::CONFLICT, "{path}: {v}");
+    assert_eq!(v["code"], "row_key_missing", "{path}: {v}");
     // B7a built `/mentions`: it answers its own page, not a failed UUID path.
     let (status, v) = f.call("GET", "/mentions", &f.viewer_tok, None).await;
     assert_eq!(status, StatusCode::OK, "{v}");

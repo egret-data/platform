@@ -188,8 +188,11 @@ pub enum CommentAnchor {
         r: u32,
     },
     TableRow {
+        /// The connected table: its data tab key or object id.
         object: String,
+        /// The open table's session; empty for a table that opened without one.
         session: String,
+        /// One value per column of the table's row key, in its order.
         key: Vec<Option<String>>,
         #[schema(required = true)]
         column: Option<String>,
@@ -284,6 +287,19 @@ pub struct ThreadPlace {
     pub row: Option<u64>,
     #[schema(required = true)]
     pub detached: Option<PlaceDetached>,
+    /// For a `table_row` thread: the row's key, to find it among the rows the receiver has
+    /// loaded. Only a person who sees the row gets the thread, so these are values they see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub key: Option<ThreadKey>,
+}
+
+/// The key columns of a `table_row` thread as they were when it was made, and their values as
+/// text, in the same order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ThreadKey {
+    pub columns: Vec<String>,
+    pub values: Vec<String>,
 }
 
 /// What the receiver may do with a comment.
@@ -307,7 +323,8 @@ pub struct Comment {
     pub can: CommentCan,
 }
 
-/// A page of threads; `open_count` leaves out `table_row` threads.
+/// A page of threads. `open_count` leaves out `table_row` threads; on `…/comments/rows` it counts
+/// the open threads of that table whose row the receiver sees.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CommentPage {
     pub threads: Vec<CommentThread>,
@@ -434,10 +451,12 @@ pub struct CommentsQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct RowCommentsQuery {
-    /// The connected table.
+    /// The connected table: its data tab key or object id.
     pub object: String,
-    /// The open tab's session; rows come in its window order when known.
+    /// The open table's session; empty for a table that opened without one. It gives `row`.
     pub session: String,
+    /// `next` of the previous page.
+    pub cursor: Option<String>,
 }
 
 /// `?q=` of `GET …/{id}/mention-candidates`.
@@ -446,6 +465,20 @@ pub struct RowCommentsQuery {
 pub struct MentionCandidatesQuery {
     /// What the person typed after `@`.
     pub q: Option<String>,
+}
+
+/// `POST …/{id}/mention-candidates`: who can be mentioned on one row. Give the `anchor` of a new
+/// comment or the `thread` of a reply. A body, because key values must not be in a URL.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MentionCandidatesRequest {
+    /// What the person typed after `@`.
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub anchor: Option<CommentAnchor>,
+    #[serde(default)]
+    pub thread: Option<Uuid>,
 }
 
 /// `?unread=&cursor=` of `GET /sheets/mentions`.

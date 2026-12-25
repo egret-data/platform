@@ -47,6 +47,9 @@ pub const COMMENT_UPDATE: &str = "sheet.comment_update";
 pub const COMMENT_DELETE: &str = "sheet.comment_delete";
 pub const COMMENT_RESOLVE: &str = "sheet.comment_resolve";
 pub const COMMENT_REOPEN: &str = "sheet.comment_reopen";
+/// The row key of a connected table was chosen (S5 B8): `detail` holds `object` and the count of
+/// `columns`, never a column name or a value.
+pub const ROW_KEY: &str = "sheet.row_key";
 
 /// Emit one sheets mutation event. `extra` may add keys (never overriding `version`).
 pub fn emit(

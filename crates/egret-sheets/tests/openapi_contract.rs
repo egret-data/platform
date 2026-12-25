@@ -1696,6 +1696,7 @@ const S5_CONTRACT: &[(&str, &str, &[&str], &[&str])] = &[
             "mention_no_access",
             "row_not_found",
             "row_key_missing",
+            "row_key_not_unique",
         ],
     ),
     (
@@ -1737,8 +1738,8 @@ const S5_CONTRACT: &[(&str, &str, &[&str], &[&str])] = &[
     (
         "get",
         "/api/v1/ws/{ws}/sheets/{id}/comments/rows",
-        &["CommentPage"],
-        &["row_key_missing"],
+        &["CommentPage", "ThreadKey"],
+        &["row_key_missing", "session_forbidden"],
     ),
     (
         "get",
@@ -1759,6 +1760,16 @@ const S5_CONTRACT: &[(&str, &str, &[&str], &[&str])] = &[
         &["comment_forbidden"],
     ),
     (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/mention-candidates",
+        &[
+            "MentionCandidatesRequest",
+            "CommentAnchor",
+            "MentionCandidates",
+        ],
+        &["comment_forbidden", "row_not_found", "comment_gone"],
+    ),
+    (
         "get",
         "/api/v1/ws/{ws}/sheets/mentions",
         &["MentionPage", "Mention"],
@@ -1776,8 +1787,8 @@ const S5_CONTRACT: &[(&str, &str, &[&str], &[&str])] = &[
 fn s5_routes_are_documented_with_schemas_codes_and_501() {
     assert_eq!(
         S5_CONTRACT.len(),
-        23,
-        "precondition: §9.1 has 23 operations"
+        24,
+        "precondition: §9.1 has 23 operations, and B8 added the candidates of a row"
     );
     let doc = doc();
     let paths = doc["paths"].as_object().expect("paths object");
@@ -1842,7 +1853,7 @@ fn s5_stream_is_an_event_stream_and_query_params_are_declared() {
         (
             "get",
             format!("{BASE}/{{id}}/comments/rows"),
-            &["object", "session"][..],
+            &["object", "session", "cursor"][..],
         ),
         (
             "get",

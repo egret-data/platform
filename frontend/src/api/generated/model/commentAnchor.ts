@@ -22,8 +22,11 @@ export type CommentAnchor = {
   r: number;
   kind: 'row';
 } | {
+  /** The connected table: its data tab key or object id. */
   object: string;
+  /** The open table's session; empty for a table that opened without one. */
   session: string;
+  /** One value per column of the table's row key, in its order. */
   key: (string | null)[];
   /** @nullable */
   column: string | null;

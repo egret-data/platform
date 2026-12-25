@@ -228,7 +228,7 @@ pub(crate) fn sheets_router() -> Router<SheetsApiState> {
         )
         .route(
             "/v1/ws/{workspace}/sheets/{id}/mention-candidates",
-            get(list_mention_candidates),
+            get(list_mention_candidates).post(list_row_mention_candidates),
         )
         // `mentions` is a fixed segment next to `{id}` and `comments/rows` next to `{thread}`,
         // as `settings` is: matchit prefers a fixed segment whatever the order.
@@ -327,6 +327,7 @@ where
         get_row_key,
         put_row_key,
         list_mention_candidates,
+        list_row_mention_candidates,
         list_mentions,
         mark_mentions_read,
     ),

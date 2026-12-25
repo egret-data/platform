@@ -10,8 +10,11 @@
 //! A mention is `@[<user id>]` in the text plus the same id in `mentions` (B7a, `mentions.rs`):
 //! the two sets must match and every person must be able to read the workbook, else
 //! `400 mention_no_access` before anything is written, the same answer for a person without
-//! access as for an id nobody has. `table_row` threads arrive with B8; their routes answer `row_key_missing` (create) or
-//! `comment_gone` (by id).
+//! access as for an id nobody has.
+//!
+//! A thread on a row of a connected table (`table_row`, B8, `row_threads.rs`) exists only for a
+//! person who sees that row: every route by thread id calls [`row_threads::require_visible`]
+//! first, before a transaction is open, and `list` never holds one.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -30,12 +33,13 @@ use crate::audit;
 use crate::collab::dto::{
     Comment, CommentAnchor, CommentCan, CommentKind, CommentPage, CommentResolved, CommentStatus,
     CommentText, CommentThread, CommentsQuery, CreateThread, Person, PlaceDetached, ThreadCan,
-    ThreadPlace,
+    ThreadKey, ThreadPlace,
 };
 use crate::collab::hub::{self, LiveKind};
 use crate::collab::lease::FORMER_USER;
 use crate::collab::mentions;
 use crate::collab::places;
+use crate::collab::row_threads::{self, RowAnchor};
 use crate::dto::ValidationError;
 use crate::routes_workbook::{
     domain, object_allowed, object_ref_for, owner_or_manage, readable_workbook, SheetsApiState,
@@ -54,11 +58,11 @@ pub(crate) const PAGE: usize = 200;
 const RATE_PER_MINUTE: usize = 30;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 
-fn db(e: sqlx::Error) -> ApiError<SheetsHttpError> {
+pub(crate) fn db(e: sqlx::Error) -> ApiError<SheetsHttpError> {
     Error::Internal(e.into()).into()
 }
 
-fn invalid(field: &str, message: &str) -> ApiError<SheetsHttpError> {
+pub(crate) fn invalid(field: &str, message: &str) -> ApiError<SheetsHttpError> {
     ValidationError::new(field, message).into()
 }
 
@@ -237,6 +241,7 @@ struct ThreadRow {
     resolved_by: Option<Uuid>,
     resolved_at: Option<DateTime<Utc>>,
     last_at: DateTime<Utc>,
+    row_key: Option<Value>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -311,8 +316,9 @@ fn comment_dto(row: CommentRow, names: &HashMap<Uuid, String>, v: &Viewer) -> Co
     }
 }
 
-/// The threads `ids` of `workbook`, in the order of `ids`; ids that are gone are left out.
-async fn load_threads(
+/// The threads `ids` of `workbook`, in the order of `ids`; ids that are gone are left out. The
+/// caller has checked that the viewer may know of each one.
+pub(crate) async fn load_threads(
     conn: &mut PgConnection,
     workspace: Uuid,
     workbook: Uuid,
@@ -321,7 +327,7 @@ async fn load_threads(
 ) -> SheetsResult<Vec<CommentThread>> {
     let threads: Vec<ThreadRow> = sqlx::query_as(
         "SELECT id, kind, tab, r, c, detached, created_by, created_at, resolved_by, resolved_at, \
-                last_at \
+                last_at, row_key \
            FROM sheets.comment_threads WHERE workbook_id = $1 AND id = ANY($2)",
     )
     .bind(workbook)
@@ -365,6 +371,7 @@ async fn load_threads(
             .detached
             .as_deref()
             .and_then(|d| serde_json::from_value::<PlaceDetached>(Value::String(d.into())).ok());
+        let row: Option<RowAnchor> = t.row_key.and_then(|k| serde_json::from_value(k).ok());
         out.push(CommentThread {
             id: t.id,
             anchor: ThreadPlace {
@@ -372,9 +379,13 @@ async fn load_threads(
                 tab: t.tab,
                 r: t.r.and_then(|r| u32::try_from(r).ok()),
                 c: t.c.and_then(|c| u32::try_from(c).ok()),
-                column: None,
+                column: row.as_ref().and_then(|a| a.column.clone()),
                 row: None,
                 detached,
+                key: row.map(|a| ThreadKey {
+                    columns: a.columns,
+                    values: a.values,
+                }),
             },
             resolved: match (t.resolved_by, t.resolved_at) {
                 (Some(by), Some(at)) => Some(CommentResolved {
@@ -400,11 +411,11 @@ fn can_resolve(v: &Viewer, thread_author: Uuid) -> bool {
     v.user == thread_author || v.write || v.creator
 }
 
-fn cursor_of(t: &CommentThread) -> String {
+pub(crate) fn cursor_of(t: &CommentThread) -> String {
     format!("{}_{}", t.last_at.timestamp_micros(), t.id)
 }
 
-fn parse_cursor(raw: &str) -> SheetsResult<(DateTime<Utc>, Uuid)> {
+pub(crate) fn parse_cursor(raw: &str) -> SheetsResult<(DateTime<Utc>, Uuid)> {
     let bad = || invalid("cursor", "the cursor is not valid");
     let (micros, id) = raw.split_once('_').ok_or_else(bad)?;
     let micros: i64 = micros.parse().map_err(|_| bad())?;
@@ -471,25 +482,31 @@ pub(crate) async fn get(
 ) -> SheetsResult<CommentThread> {
     let wb = target(st, ctx, id).await?;
     let v = viewer(st, ctx, &wb).await?;
+    let on_row = row_threads::require_visible(st, ctx, &wb, thread)
+        .await?
+        .row
+        .is_some();
     let mut conn = st.db.pool.acquire().await.map_err(db)?;
-    one_thread(&mut conn, ctx.workspace_id.0, wb.id, thread, &v).await
+    one_thread(&mut conn, ctx.workspace_id.0, wb.id, thread, &v, on_row).await
 }
 
-/// A thread of `workbook` that is not a `table_row` thread (those need B8's row lookup and fail
-/// closed until then), else `comment_gone`.
+/// A thread of `workbook` that the caller was found to see, else `comment_gone`. `on_row` is what
+/// that check found: a thread on a table's row is never read as another kind.
 async fn one_thread(
     conn: &mut PgConnection,
     workspace: Uuid,
     workbook: Uuid,
     thread: Uuid,
     v: &Viewer,
+    on_row: bool,
 ) -> SheetsResult<CommentThread> {
     let listed: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM sheets.comment_threads \
-          WHERE workbook_id = $1 AND id = $2 AND kind IN ('cell', 'row')",
+          WHERE workbook_id = $1 AND id = $2 AND (kind = 'table_row') = $3",
     )
     .bind(workbook)
     .bind(thread)
+    .bind(on_row)
     .fetch_optional(&mut *conn)
     .await
     .map_err(db)?;
@@ -534,6 +551,7 @@ fn place_of(
     let (kind, tab, r, c) = match anchor {
         CommentAnchor::Cell { tab, r, c } => ("cell", tab, *r, Some(*c)),
         CommentAnchor::Row { tab, r } => ("row", tab, *r, None),
+        // `create` settles these by their key.
         CommentAnchor::TableRow { .. } => return Err(domain(SheetsHttpError::RowKeyMissing)),
     };
     let found = doc["tabs"]
@@ -567,13 +585,24 @@ pub(crate) async fn create(
     }
     check_body(&req.body)?;
     check_mentions(&req.mentions)?;
-    if matches!(req.anchor, CommentAnchor::TableRow { .. }) {
-        return Err(domain(SheetsHttpError::RowKeyMissing));
-    }
     let people = check_people(st, ctx, &wb, &req.body, &req.mentions).await?;
     if !rate_ok(v.user, wb.id) {
         return Err(domain(SheetsHttpError::CommentRate));
     }
+    // The engine is asked before the transaction: it may take seconds.
+    let on_row = match &req.anchor {
+        CommentAnchor::TableRow {
+            object,
+            session,
+            key,
+            column,
+        } => {
+            let (_, anchor) =
+                row_threads::settle(st, ctx, &wb, object, session, key, column.as_deref()).await?;
+            Some((object.clone(), anchor))
+        }
+        _ => None,
+    };
 
     let mut tx = st.db.pool.begin().await.map_err(db)?;
     // The share lock keeps a move of rows (which holds the row exclusively) from running between
@@ -598,24 +627,33 @@ pub(crate) async fn create(
     if req.rev > rev {
         return Err(invalid("rev", "this revision is newer than the workbook's"));
     }
-    if req.rev < layout_rev {
-        return Err(domain(SheetsHttpError::PlaceMoved { layout_rev }));
-    }
-    let (kind, tab, r, c) = place_of(&req.anchor, &doc.0)?;
-    // S5 B6: a merge's hidden cell goes to its top-left; a connected table's cells take
-    // `table_row` threads only.
-    let (r, c) =
-        match places::settle_anchor(&st.db, wb.id, &doc.0, &tab, r as u32, c.map(|c| c as u32))
-            .await?
-        {
-            places::Anchored::At(r, c) => (r as i32, c.map(|c| c as i32)),
-            places::Anchored::UnderTable => {
-                return Err(invalid(
-                    "anchor",
-                    "a connected table covers this place; comment on its row instead",
-                ))
+    let (kind, tab, r, c) = match &on_row {
+        // Moved lines do not matter to a row's key; the table must still be the one it was read in.
+        Some((object, anchor)) => {
+            if places::table_ref(&doc.0, object).as_ref() != Some(&anchor.source) {
+                return Err(Error::NotFound("table".into()).into());
             }
-        };
+            ("table_row", object.clone(), None, None)
+        }
+        None => {
+            if req.rev < layout_rev {
+                return Err(domain(SheetsHttpError::PlaceMoved { layout_rev }));
+            }
+            let (kind, tab, r, c) = place_of(&req.anchor, &doc.0)?;
+            // S5 B6: a merge's hidden cell goes to its top-left; a connected table's cells take
+            // `table_row` threads only.
+            let cell = c.map(|c| c as u32);
+            match places::settle_anchor(&st.db, wb.id, &doc.0, &tab, r as u32, cell).await? {
+                places::Anchored::At(r, c) => (kind, tab, Some(r as i32), c.map(|c| c as i32)),
+                places::Anchored::UnderTable => {
+                    return Err(invalid(
+                        "anchor",
+                        "a connected table covers this place; comment on its row instead",
+                    ))
+                }
+            }
+        }
+    };
 
     // One writer counts at a time, so two creates cannot both pass the limit.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -638,8 +676,9 @@ pub(crate) async fn create(
 
     let (thread, comment) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query(
-        "INSERT INTO sheets.comment_threads (id, workbook_id, kind, tab, r, c, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO sheets.comment_threads \
+           (id, workbook_id, kind, tab, r, c, created_by, row_key) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(thread)
     .bind(wb.id)
@@ -648,6 +687,7 @@ pub(crate) async fn create(
     .bind(r)
     .bind(c)
     .bind(v.user)
+    .bind(on_row.as_ref().map(|(_, a)| sqlx::types::Json(a)))
     .execute(&mut *tx)
     .await
     .map_err(db)?;
@@ -674,7 +714,15 @@ pub(crate) async fn create(
     .await
     .map_err(db)?;
     mentions::sync(&mut tx, comment, v.user, &people).await?;
-    let out = one_thread(&mut tx, ctx.workspace_id.0, wb.id, thread, &v).await?;
+    let out = one_thread(
+        &mut tx,
+        ctx.workspace_id.0,
+        wb.id,
+        thread,
+        &v,
+        on_row.is_some(),
+    )
+    .await?;
     notify_comments_changed(&mut tx, wb.id).await?;
     tx.commit().await.map_err(db)?;
 
@@ -704,13 +752,18 @@ pub(crate) async fn reply(
     }
     check_text(&req)?;
     let people = check_people(st, ctx, &wb, &req.body, &req.mentions).await?;
+    let on_row = row_threads::require_visible(st, ctx, &wb, thread)
+        .await?
+        .row
+        .is_some();
     let mut tx = st.db.pool.begin().await.map_err(db)?;
     let locked: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM sheets.comment_threads \
-          WHERE workbook_id = $1 AND id = $2 AND kind IN ('cell', 'row') FOR UPDATE",
+          WHERE workbook_id = $1 AND id = $2 AND (kind = 'table_row') = $3 FOR UPDATE",
     )
     .bind(wb.id)
     .bind(thread)
+    .bind(on_row)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
@@ -782,8 +835,12 @@ pub(crate) async fn edit(
     if !v.comment {
         return Err(domain(SheetsHttpError::CommentForbidden));
     }
+    let on_row = row_threads::require_visible(st, ctx, &wb, thread)
+        .await?
+        .row
+        .is_some();
     let mut tx = st.db.pool.begin().await.map_err(db)?;
-    let author = lock_comment(&mut tx, wb.id, thread, comment).await?;
+    let author = lock_comment(&mut tx, wb.id, thread, comment, on_row).await?;
     if author != v.user {
         return Err(Error::Forbidden.into());
     }
@@ -823,13 +880,15 @@ async fn lock_comment(
     workbook: Uuid,
     thread: Uuid,
     comment: Uuid,
+    on_row: bool,
 ) -> SheetsResult<Uuid> {
     let locked: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM sheets.comment_threads \
-          WHERE workbook_id = $1 AND id = $2 AND kind IN ('cell', 'row') FOR UPDATE",
+          WHERE workbook_id = $1 AND id = $2 AND (kind = 'table_row') = $3 FOR UPDATE",
     )
     .bind(workbook)
     .bind(thread)
+    .bind(on_row)
     .fetch_optional(&mut *conn)
     .await
     .map_err(db)?;
@@ -857,8 +916,12 @@ pub(crate) async fn delete(
 ) -> SheetsResult<StatusCode> {
     let wb = target(st, ctx, id).await?;
     let v = viewer(st, ctx, &wb).await?;
+    let on_row = row_threads::require_visible(st, ctx, &wb, thread)
+        .await?
+        .row
+        .is_some();
     let mut tx = st.db.pool.begin().await.map_err(db)?;
-    let author = lock_comment(&mut tx, wb.id, thread, comment).await?;
+    let author = lock_comment(&mut tx, wb.id, thread, comment, on_row).await?;
     let own = author == v.user;
     if !(own || v.creator || v.manage) {
         return Err(Error::Forbidden.into());
@@ -913,13 +976,18 @@ pub(crate) async fn set_resolved(
 ) -> SheetsResult<CommentThread> {
     let wb = target(st, ctx, id).await?;
     let v = viewer(st, ctx, &wb).await?;
+    let on_row = row_threads::require_visible(st, ctx, &wb, thread)
+        .await?
+        .row
+        .is_some();
     let mut tx = st.db.pool.begin().await.map_err(db)?;
     let owner: Option<Uuid> = sqlx::query_scalar(
         "SELECT created_by FROM sheets.comment_threads \
-          WHERE workbook_id = $1 AND id = $2 AND kind IN ('cell', 'row') FOR UPDATE",
+          WHERE workbook_id = $1 AND id = $2 AND (kind = 'table_row') = $3 FOR UPDATE",
     )
     .bind(wb.id)
     .bind(thread)
+    .bind(on_row)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
@@ -941,7 +1009,7 @@ pub(crate) async fn set_resolved(
     .execute(&mut *tx)
     .await
     .map_err(db)?;
-    let out = one_thread(&mut tx, ctx.workspace_id.0, wb.id, thread, &v).await?;
+    let out = one_thread(&mut tx, ctx.workspace_id.0, wb.id, thread, &v, on_row).await?;
     notify_comments_changed(&mut tx, wb.id).await?;
     tx.commit().await.map_err(db)?;
     let action = if resolved {

@@ -1,11 +1,11 @@
 //! S5 comment, row key and mention routes (spec 2026-12-25-r5-sheets-s5-collaboration-design.md
 //! §7, §9.1).
 //!
-//! B5 built the comment routes (list, create, read, reply, edit, delete, resolve); the rest answer
-//! `501 not_implemented`: B8 row keys and row threads. B7a built the mention routes.
+//! B5 built the comment routes (list, create, read, reply, edit, delete, resolve), B7a the mention
+//! routes, B8 the row keys and the threads on rows of a connected table.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use egret_core::http::ErrorBody;
@@ -15,11 +15,12 @@ use uuid::Uuid;
 
 use crate::collab::dto::{
     Comment, CommentPage, CommentText, CommentThread, CommentsQuery, CreateThread,
-    MarkMentionsRead, MentionCandidates, MentionCandidatesQuery, MentionPage, MentionsQuery,
-    RowCommentsQuery, RowKey, ThreadResolved,
+    MarkMentionsRead, MentionCandidates, MentionCandidatesQuery, MentionCandidatesRequest,
+    MentionPage, MentionsQuery, RowCommentsQuery, RowKey, ThreadResolved,
 };
-use crate::collab::{comments, mentions};
-use crate::routes_workbook::{domain, parse_body, SheetsApiState, SheetsHttpError, SheetsResult};
+use crate::collab::{comments, mentions, row_threads};
+use crate::routes_workbook::{parse_body, SheetsApiState, SheetsResult};
+use crate::settings::SheetsSettings;
 
 #[utoipa::path(
     get,
@@ -63,11 +64,12 @@ pub(crate) async fn list_comments(
     request_body = CreateThread,
     responses(
         (status = 201, description = "The new thread", body = CommentThread),
-        (status = 400, description = "`invalid_input`; `mention_no_access`: someone you mentioned cannot open this workbook", body = ErrorBody),
+        (status = 400, description = "`invalid_input`; `invalid_session`; `mention_no_access`: someone you mentioned cannot open this workbook", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "`comment_forbidden`: you cannot comment in this workbook", body = ErrorBody),
+        (status = 403, description = "`comment_forbidden`: you cannot comment in this workbook; `source_forbidden`; `session_forbidden`", body = ErrorBody),
         (status = 404, description = "`row_not_found`: this row was not found; no such workbook", body = ErrorBody),
-        (status = 409, description = "`place_moved` (`details.layout_rev`): the sheet changed while you were writing; `comment_limit` (`details.limit`); `row_key_missing`: choose the row key of this table first", body = ErrorBody),
+        (status = 409, description = "`place_moved` (`details.layout_rev`): the sheet changed while you were writing; `comment_limit` (`details.limit`); `row_key_missing`: choose the row key of this table first; `row_key_not_unique`: several rows have this key", body = ErrorBody),
+        (status = 410, description = "`session_expired`: open the table again", body = ErrorBody),
         (status = 429, description = "`comment_rate`: too many comments in a short time", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
@@ -248,7 +250,7 @@ pub(crate) async fn resolve_comment_thread(
     get,
     path = "/api/v1/ws/{ws}/sheets/{id}/comments/rows",
     summary = "Comment threads on rows of a connected table",
-    description = "Threads of one connected table, each with `row` in this session's window order if known. Rows the caller cannot see are left out. Needs read.",
+    description = "Threads of one connected table, open and resolved, newest activity first. A thread on a row the caller cannot see is left out and never counted: not in `open_count`, not by `next`. `anchor.key` finds the row among loaded rows; `anchor.row` is its place in the session's window order, null for an unsorted and unfiltered table and when it is not known. Needs read.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -257,81 +259,87 @@ pub(crate) async fn resolve_comment_thread(
     ),
     responses(
         (status = 200, description = "A page of `table_row` threads", body = CommentPage),
-        (status = 400, description = "`invalid_input`; `invalid_session`", body = ErrorBody),
+        (status = 400, description = "`invalid_input`; `invalid_session`; `unsupported_engine`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
+        (status = 403, description = "`source_forbidden`; `session_forbidden`", body = ErrorBody),
+        (status = 404, description = "No such workbook or table, or you cannot read it", body = ErrorBody),
         (status = 409, description = "`row_key_missing`: the table has no row key", body = ErrorBody),
+        (status = 410, description = "`session_expired`: open the table again", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn list_row_comments(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
-    Query(_query): Query<RowCommentsQuery>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(limits): Extension<SheetsSettings>,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+    Query(query): Query<RowCommentsQuery>,
 ) -> SheetsResult<Json<CommentPage>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    let page = row_threads::list(&st, &ctx, id, query, limits.max_calc_columns).await?;
+    Ok(Json(page))
 }
 
 #[utoipa::path(
     get,
     path = "/api/v1/ws/{ws}/sheets/{id}/tables/{object}/row-key",
     summary = "Row key of a connected table",
-    description = "`columns` empty: not chosen. Needs read.",
+    description = "The columns that name one row, for comments on rows. `columns` empty: not chosen. Needs read.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
         ("id" = Uuid, Path, description = "Workbook id"),
-        ("object" = String, Path, description = "The connected table (`catalog.schema.table`)"),
+        ("object" = String, Path, description = "The connected table: its data tab key or object id"),
     ),
     responses(
         (status = 200, description = "The row key", body = RowKey),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
+        (status = 404, description = "No such workbook or table, or you cannot read it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn get_row_key(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id, _object)): Path<(String, Uuid, String)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, object)): Path<(String, Uuid, String)>,
 ) -> SheetsResult<Json<RowKey>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    Ok(Json(row_threads::get_key(&st, &ctx, id, &object).await?))
 }
 
 #[utoipa::path(
     put,
     path = "/api/v1/ws/{ws}/sheets/{id}/tables/{object}/row-key",
     summary = "Choose the row key of a connected table",
-    description = "Needs write.",
+    description = "1 to 4 integer, text, date or uuid columns that name one row of the whole table. Comments made before keep the key they were made with. Needs write.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
         ("id" = Uuid, Path, description = "Workbook id"),
-        ("object" = String, Path, description = "The connected table (`catalog.schema.table`)"),
+        ("object" = String, Path, description = "The connected table: its data tab key or object id"),
     ),
     request_body = RowKey,
     responses(
         (status = 200, description = "The row key", body = RowKey),
-        (status = 400, description = "`invalid_input`: unknown column", body = ErrorBody),
+        (status = 400, description = "`invalid_input`: 1 to 4 columns, unknown column, a type that cannot be a key, a column you see masked; `unsupported_engine`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "No write access to this workbook", body = ErrorBody),
-        (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
+        (status = 403, description = "No write access to this workbook; `source_forbidden`", body = ErrorBody),
+        (status = 404, description = "No such workbook or table, or you cannot read it", body = ErrorBody),
         (status = 409, description = "`row_key_not_unique`: several rows have the same key", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn put_row_key(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id, _object)): Path<(String, Uuid, String)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, object)): Path<(String, Uuid, String)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Json<RowKey>> {
-    let _req: RowKey = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let req: RowKey = parse_body(body)?;
+    Ok(Json(
+        row_threads::put_key(&st, &ctx, id, &object, req).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -360,7 +368,44 @@ pub(crate) async fn list_mention_candidates(
     Path((_workspace, id)): Path<(String, Uuid)>,
     Query(query): Query<MentionCandidatesQuery>,
 ) -> SheetsResult<Json<MentionCandidates>> {
-    Ok(Json(mentions::candidates(&st, &ctx, id, query).await?))
+    let req = MentionCandidatesRequest {
+        q: query.q,
+        ..Default::default()
+    };
+    Ok(Json(mentions::candidates(&st, &ctx, id, req).await?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/mention-candidates",
+    summary = "People who can be mentioned on a row",
+    description = "As the GET, for a comment on a row of a connected table: only people who see that row. Give the `anchor` of a new comment or the `thread` of a reply; without either, or on a sheet tab, the answer is the GET's. At most 40 people are asked about per call, in name order. Reads only; a body, because key values must not be in a URL. Needs `sheet:comment`.",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+    ),
+    request_body = MentionCandidatesRequest,
+    responses(
+        (status = 200, description = "Matching people", body = MentionCandidates),
+        (status = 400, description = "`invalid_input`; `invalid_session`", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "`comment_forbidden`; `source_forbidden`; `session_forbidden`", body = ErrorBody),
+        (status = 404, description = "`row_not_found`; `comment_gone`; no such workbook", body = ErrorBody),
+        (status = 409, description = "`row_key_missing`; `row_key_not_unique`", body = ErrorBody),
+        (status = 410, description = "`session_expired`", body = ErrorBody),
+        (status = 500, description = "Internal error, or the table could not be read", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn list_row_mention_candidates(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Json<MentionCandidates>> {
+    let req: MentionCandidatesRequest = parse_body(body)?;
+    Ok(Json(mentions::candidates(&st, &ctx, id, req).await?))
 }
 
 #[utoipa::path(

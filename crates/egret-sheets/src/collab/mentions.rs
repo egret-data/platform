@@ -9,6 +9,11 @@
 //! The list and the unread count hold only workbooks the caller can still read now; a trashed or
 //! unreadable workbook leaves both. Neither holds any comment text.
 //!
+//! On a row of a connected table (B8) the people offered are those who see that row, and the list,
+//! the count and the mail leave out a mention whose row the person does not see now. A mark of
+//! somebody else who can read the workbook is still saved, without a word: refusing it would tell
+//! the author what others see (§7.4).
+//!
 //! Mail is B7b (`egret-bin/src/sheets_mention_mail.rs`): it reads `comment_mentions` rows in state
 //! `due` through [`due_mails`], settles each with [`mark_mail`], and calls [`prune_mentions`].
 
@@ -20,14 +25,16 @@ use egret_core::http::ApiError;
 use egret_core::ids::WorkspaceId;
 use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::for_user;
+use futures_util::StreamExt;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::collab::comments::{names, person, target, viewer};
 use crate::collab::dto::{
-    Mention, MentionCandidate, MentionCandidates, MentionCandidatesQuery, MentionPage,
-    MentionWorkbook, MentionsQuery,
+    CommentAnchor, Mention, MentionCandidate, MentionCandidates, MentionCandidatesRequest,
+    MentionPage, MentionWorkbook, MentionsQuery,
 };
+use crate::collab::row_threads;
 use crate::dto::ValidationError;
 use crate::routes_workbook::{domain, SheetsApiState, SheetsHttpError, SheetsResult, PERM_READ};
 use crate::store;
@@ -40,6 +47,10 @@ const CANDIDATES: usize = 10;
 /// tens of thousands of policies.
 const SCAN_BATCH: i64 = 100;
 const SCAN_MAX: i64 = 1_000;
+/// People whose view of a row is asked for one list, and how many at once: one engine statement
+/// each. In a larger workspace the person types more of the name.
+const ROW_ASK_MAX: usize = 40;
+const ROW_ASK_AT_ONCE: usize = 8;
 /// What of `q` is used.
 const MAX_QUERY_CHARS: usize = 64;
 /// Mentions per page, and rows looked at while filling a page.
@@ -233,13 +244,37 @@ pub(crate) async fn candidates(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     id: Uuid,
-    q: MentionCandidatesQuery,
+    q: MentionCandidatesRequest,
 ) -> SheetsResult<MentionCandidates> {
     let wb = target(st, ctx, id).await?;
     let v = viewer(st, ctx, &wb).await?;
     if !v.comment {
         return Err(domain(SheetsHttpError::CommentForbidden));
     }
+    // On a row of a connected table only people who see that row are offered (B8).
+    let row = match (&q.thread, &q.anchor) {
+        (Some(_), Some(_)) => {
+            return Err(invalid("thread", "give a thread or an anchor, not both"))
+        }
+        (Some(thread), None) => {
+            row_threads::require_visible(st, ctx, &wb, *thread)
+                .await?
+                .row
+        }
+        (
+            None,
+            Some(CommentAnchor::TableRow {
+                object,
+                session,
+                key,
+                column,
+            }),
+        ) => {
+            Some(row_threads::settle(st, ctx, &wb, object, session, key, column.as_deref()).await?)
+        }
+        _ => None,
+    };
+    let mut asked = 0;
     let needle: String =
         q.q.as_deref()
             .unwrap_or("")
@@ -315,15 +350,37 @@ pub(crate) async fn candidates(
             .filter(|(_, d)| d.allow)
             .map(|(r, _)| r.id)
             .collect();
-        for row in batch {
-            if found.len() == CANDIDATES {
-                break;
-            }
-            if row.id == me || readers.contains(&row.id) {
-                found.push(row);
+        let readers: Vec<MemberRow> = batch
+            .into_iter()
+            .filter(|m| m.id == me || readers.contains(&m.id))
+            .collect();
+        match &row {
+            None => found.extend(readers),
+            Some((table, anchor)) => {
+                // Asked as each person, a few at a time and in the list's order, up to a bound: a
+                // key press must not become a query per member.
+                let workspace = ctx.workspace_id.0;
+                let mut sees = futures_util::stream::iter(readers)
+                    .take(ROW_ASK_MAX - asked)
+                    .map(|m| async move {
+                        let ok = m.id == me
+                            || row_threads::person_sees(st, workspace, m.id, table, anchor).await;
+                        (m, ok)
+                    })
+                    .buffered(ROW_ASK_AT_ONCE);
+                while let Some((m, ok)) = sees.next().await {
+                    asked += 1;
+                    if ok {
+                        found.push(m);
+                    }
+                    if found.len() == CANDIDATES {
+                        break;
+                    }
+                }
             }
         }
-        if last {
+        found.truncate(CANDIDATES);
+        if last || asked >= ROW_ASK_MAX {
             break;
         }
         offset += SCAN_BATCH;
@@ -403,6 +460,8 @@ pub(crate) async fn list(
     let me = ctx.principal.user_id.0;
     let after = q.cursor.as_deref().map(parse_cursor).transpose()?;
     let unread_only = q.unread.unwrap_or(false);
+    // A mention on a table's row the caller does not see now is in neither the list nor the count.
+    let rows_seen = row_threads::visible_mentions(st, ctx).await?;
     let mut readable = Readable {
         st,
         ctx,
@@ -426,6 +485,7 @@ pub(crate) async fn list(
                 AND w.workspace_id = $2 AND w.deleted_at IS NULL \
               WHERE m.user_id = $1 \
                 AND (NOT $3 OR m.read_at IS NULL) \
+                AND (t.kind <> 'table_row' OR t.id = ANY($7)) \
                 AND ($4::timestamptz IS NULL OR m.created_at < $4 \
                      OR (m.created_at = $4 AND m.comment_id < $5)) \
               ORDER BY m.created_at DESC, m.comment_id DESC LIMIT $6",
@@ -436,6 +496,7 @@ pub(crate) async fn list(
         .bind(after.map(|a| a.0))
         .bind(after.map(|a| a.1).unwrap_or_else(Uuid::nil))
         .bind(PAGE as i64 + 1)
+        .bind(&rows_seen)
         .fetch_all(&st.db.pool)
         .await
         .map_err(db)?;
@@ -487,10 +548,12 @@ pub(crate) async fn list(
            JOIN sheets.workbooks w ON w.id = t.workbook_id \
             AND w.workspace_id = $2 AND w.deleted_at IS NULL \
           WHERE m.user_id = $1 AND m.read_at IS NULL \
+            AND (t.kind <> 'table_row' OR t.id = ANY($3)) \
           GROUP BY t.workbook_id, w.folder_id",
     )
     .bind(me)
     .bind(ctx.workspace_id.0)
+    .bind(&rows_seen)
     .fetch_all(&mut *conn)
     .await
     .map_err(db)?;

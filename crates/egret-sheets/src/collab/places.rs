@@ -216,7 +216,8 @@ struct Homes {
     tables: BTreeMap<String, String>,
 }
 
-fn source_ref(source: &impl serde::Serialize) -> String {
+/// The ref a connected table's source is known by in `detached_ref` and in a row thread's key.
+pub fn source_ref(source: &impl serde::Serialize) -> String {
     let json = serde_json::to_vec(source).unwrap_or_default();
     format!("src:{}", hex::encode(Sha256::digest(&json)))
 }
@@ -253,8 +254,10 @@ impl Homes {
             self.sheets.get(tab).map(|s| s.as_deref())
         }
     }
-    fn keys(&self) -> (Vec<&String>, Vec<&String>) {
-        (self.sheets.keys().collect(), self.tables.keys().collect())
+    /// Whether a thread can lose or find its home between `self` and `now`: a sheet tab or table
+    /// came or went, or a table has another source.
+    fn moved(&self, now: &Self) -> bool {
+        !self.sheets.keys().eq(now.sheets.keys()) || self.tables != now.tables
     }
 }
 
@@ -264,6 +267,8 @@ struct Row {
     kind: String,
     place: Place,
     detached_ref: Option<String>,
+    /// `table_row`: the ref of the source its row is in (B8).
+    source: Option<String>,
 }
 
 fn detached_str(d: Option<PlaceDetached>) -> Option<&'static str> {
@@ -293,12 +298,13 @@ type ThreadRow = (
     Option<i32>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 /// Every thread of the workbook, locked: a delete of one waits for this write.
 async fn load_rows(conn: &mut PgConnection, wb: Uuid) -> Result<Vec<Row>> {
     let rows: Vec<ThreadRow> = sqlx::query_as(
-        "SELECT id, kind, tab, r, c, detached, detached_ref FROM sheets.comment_threads \
+        "SELECT id, kind, tab, r, c, detached, detached_ref, row_key->>'source' FROM sheets.comment_threads \
           WHERE workbook_id = $1 ORDER BY id FOR UPDATE",
     )
     .bind(wb)
@@ -307,21 +313,24 @@ async fn load_rows(conn: &mut PgConnection, wb: Uuid) -> Result<Vec<Row>> {
     .map_err(db_err)?;
     Ok(rows
         .into_iter()
-        .map(|(thread, kind, tab, r, c, detached, detached_ref)| {
-            let cell = kind != "table_row";
-            Row {
-                place: Place {
-                    thread,
-                    tab,
-                    // A table-row thread has no cell to follow.
-                    r: r.filter(|_| cell).map(|r| r as u32),
-                    c: c.filter(|_| cell).map(|c| c as u32),
-                    detached: detached_of(detached.as_deref()),
-                },
-                kind,
-                detached_ref,
-            }
-        })
+        .map(
+            |(thread, kind, tab, r, c, detached, detached_ref, source)| {
+                let cell = kind != "table_row";
+                Row {
+                    place: Place {
+                        thread,
+                        tab,
+                        // A table-row thread has no cell to follow.
+                        r: r.filter(|_| cell).map(|r| r as u32),
+                        c: c.filter(|_| cell).map(|c| c as u32),
+                        detached: detached_of(detached.as_deref()),
+                    },
+                    kind,
+                    detached_ref,
+                    source,
+                }
+            },
+        )
         .collect())
 }
 
@@ -412,6 +421,9 @@ async fn write_rows(
 /// attaches them again. Keys are reused, so another ref never attaches.
 fn follow_homes(rows: &mut [Row], prev: &Homes, now: &Homes) {
     for row in rows {
+        if follow_source(row, now) {
+            continue;
+        }
         let p = &mut row.place;
         match (prev.get(&row.kind, &p.tab), now.get(&row.kind, &p.tab)) {
             (Some(had), None) if p.detached.is_none() => {
@@ -431,6 +443,30 @@ fn follow_homes(rows: &mut [Row], prev: &Homes, now: &Homes) {
     }
 }
 
+/// A row thread belongs to its table over the source it was made on, whatever was under that id
+/// in between: with another source, or none, it is detached; with its own it is attached. False
+/// for a thread that names no source, which this says nothing about.
+fn follow_source(row: &mut Row, now: &Homes) -> bool {
+    let Some(source) = &row.source else {
+        return false;
+    };
+    let p = &mut row.place;
+    if now.tables.get(&p.tab) == Some(source) {
+        p.detached = None;
+        row.detached_ref = None;
+    } else if p.detached.is_none() {
+        p.detached = Some(PlaceDetached::TabDeleted);
+        row.detached_ref = Some(source.clone());
+    }
+    true
+}
+
+/// The [`source_ref`] of table `object` in a stored document.
+pub(crate) fn table_ref(doc: &serde_json::Value, object: &str) -> Option<String> {
+    let doc: WorkbookDoc = serde_json::from_value(doc.clone()).ok()?;
+    homes(&doc).tables.remove(object)
+}
+
 /// A save, after the lease and rev checks and the version write, before `lease::accept`:
 /// shift the threads through `job.ops`, follow removed and re-added tabs and tables, and
 /// fill `job.attach`. No query unless something can move.
@@ -446,7 +482,7 @@ pub async fn on_save(
         Some(p) => (homes(p), homes(doc)),
         None => return Ok(()),
     };
-    let rehomed = before_h.keys() != now_h.keys();
+    let rehomed = before_h.moved(&now_h);
     if !moves && !rehomed {
         return Ok(());
     }
@@ -519,6 +555,7 @@ pub async fn on_restore(
         } else if p.detached.is_none() && h.get(&row.kind, &p.tab).is_none() {
             p.detached = Some(PlaceDetached::Restored);
         }
+        follow_source(row, &h);
     }
     write_rows(conn, wb, &before, &after, Some(next)).await?;
     Ok(())

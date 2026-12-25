@@ -2446,8 +2446,8 @@ pub(crate) struct TabContext {
     pub(crate) calc: calc::CalcPlan,
     pub(crate) plan: tab::TabPlan,
     exec: ViewerExec,
-    index_key: crate::index::BoundaryIndexKey,
-    cache_key: String,
+    pub(crate) index_key: crate::index::BoundaryIndexKey,
+    pub(crate) cache_key: String,
 }
 
 pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(

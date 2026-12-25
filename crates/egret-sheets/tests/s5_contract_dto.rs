@@ -223,6 +223,10 @@ fn comment_responses_round_trip() {
             }));
         }
     }
+    round_trip::<ThreadPlace>(json!({
+        "kind": "table_row", "tab": "t1", "r": null, "c": null, "column": null, "row": null,
+        "detached": null, "key": { "columns": ["id"], "values": ["7"] }
+    }));
     assert!(serde_json::from_value::<ThreadPlace>(json!({
         "kind": "cell", "tab": "t2", "r": 1, "c": 1, "column": null, "row": null, "detached": "moved"
     }))
