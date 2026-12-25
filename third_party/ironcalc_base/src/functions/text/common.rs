@@ -1104,6 +1104,11 @@ impl<'a> Model<'a> {
                 }
             };
         }
+        // EGRET PATCH (textjoin-empty): ignore_empty also skips empty text, typed "" or a cell
+        // holding "" (Excel: TEXTJOIN("-",TRUE,"","") is ""; it was "-").
+        if ignore_empty {
+            values.retain(|value| !value.is_empty());
+        }
         let result = values.join(&delimiter);
         CalcResult::String(result)
     }

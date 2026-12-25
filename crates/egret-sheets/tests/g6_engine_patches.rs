@@ -191,3 +191,27 @@ fn a_cell_number_format_rounds_halves_the_same_way() {
         ]
     );
 }
+
+#[test]
+fn textjoin_ignore_empty_skips_empty_text_and_blank_cells() {
+    // B1 = "a", B2 = ="" (empty text), B3 blank (row 2 has no cell), B4 = "b"
+    let mut inputs = vec!["a", "=\"\""];
+    inputs.push("=B99"); // B3 = a reference to a blank cell: the number 0, kept
+    inputs.push("b");
+    expect(
+        &inputs,
+        &[
+            ("=TEXTJOIN(\"-\",TRUE,\"\",\"\")", s("")),
+            ("=TEXTJOIN(\"-\",TRUE,\"\",\"a\",\"\")", s("a")),
+            ("=TEXTJOIN(\"-\",TRUE,B1,B2,B4)", s("a-b")),
+            ("=TEXTJOIN(\"-\",TRUE,B1:B2,B4)", s("a-b")),
+            ("=TEXTJOIN(\"-\",TRUE,B2,C1)", s("")),
+            ("=TEXTJOIN(\"-\",TRUE,B1,C1,\"\",B4)", s("a-b")),
+            ("=TEXTJOIN(\"-\",TRUE,B1:B4)", s("a-0-b")),
+            // FALSE keeps every empty value.
+            ("=TEXTJOIN(\"-\",FALSE,\"\",\"\")", s("-")),
+            ("=TEXTJOIN(\"-\",FALSE,B1,B2,B4)", s("a--b")),
+            ("=TEXTJOIN(\"-\",FALSE,B1,C1,B4)", s("a--b")),
+        ],
+    );
+}

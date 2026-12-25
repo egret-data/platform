@@ -6,7 +6,6 @@ ifna_08	-1	7
 left_11	#VALUE!	"ea"
 right_11	#VALUE!	"st"
 mid_09	#VALUE!	"a"
-textjoin_07	"-"	""
 text_15	"  /1"	" 1/2"
 xlookup_01	#N/A	"b"
 xlookup_02	#N/A	"b"
@@ -749,10 +748,6 @@ g6_yield_11	0.0669689437947359	0.0669689437947361
 g6_yield_13	#NUM!	#VALUE!
 g6_yield_14	#NUM!	#VALUE!
 g6_yield_15	0.0670332333627792	0.0670332333627793
-g6_tx_textjoin_01	"-"	""
-g6_tx_textjoin_02	"-a-"	"a"
-g6_tx_textjoin_05	"a--b"	"a-b"
-g6_tx_textjoin_08	"-x-"	"x"
 # g6_tx_amp_05/_13, concat_03, len_02, upper_01 stay on purpose: the patched engine writes Excel's text form (1E+20, 6.66666666666667E-08;
 # Apache POI NumberToTextConverter table, third_party/ironcalc_base EGRET_PATCHES.md), LibreOffice writes 1E+020 and 0.0000000666...
 g6_tx_amp_05	"1E+20"	"1E+020"
