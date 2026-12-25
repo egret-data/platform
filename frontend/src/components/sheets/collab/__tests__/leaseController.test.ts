@@ -570,4 +570,17 @@ describe("LeaseController: leaving while start is in flight", () => {
     expect(client.release.mock.calls.length + client.releaseOnLeave.mock.calls.length).toBe(1);
     expect(lease.headers({})["X-Egret-Sheet-Lease"]).toBeUndefined();
   });
+  it("pagehide gives a lease that arrives afterwards back and does not keep it", async () => {
+    const { client, grantNow } = pendingStart();
+    const { lease } = make({ client });
+    const asked = lease.ensure();
+    lease.leave();
+    grantNow(grant());
+    expect(await asked).toBe(false);
+    expect(client.releaseOnLeave).toHaveBeenCalledWith("lease-1");
+    expect(lease.headers({})["X-Egret-Sheet-Lease"]).toBeUndefined();
+    expect(lease.getSnapshot().status).not.toBe("holder");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.renew).not.toHaveBeenCalled();
+  });
 });

@@ -91,6 +91,8 @@ export class LeaseController implements LeaseGate {
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   private lastInput = Date.now();
   private disposed = false;
+  /** Counts `pagehide`s and unmounts: a lease granted after one of them is given back at once. */
+  private leaves = 0;
   private listeners = new Set<() => void>();
   private snap: LeaseSnapshot;
 
@@ -225,6 +227,7 @@ export class LeaseController implements LeaseGate {
 
   private async run(): Promise<boolean> {
     let grant: EditGrant | null = null;
+    const left = this.leaves;
     for (let tries = 0; grant === null; tries++) {
       try {
         grant = await this.deps.client.start();
@@ -259,8 +262,8 @@ export class LeaseController implements LeaseGate {
         return true;
       }
     }
-    if (this.disposed) {
-      // The screen went away while the server was answering: the lease exists there and nobody will renew or release it.
+    if (this.disposed || this.leaves !== left) {
+      // The page or screen went away while the server was answering: the lease exists there and nobody will renew or release it.
       this.deps.client.releaseOnLeave(grant.lease_id);
       return false;
     }
@@ -434,6 +437,7 @@ export class LeaseController implements LeaseGate {
 
   /** `pagehide`: give control up in a request that outlives the page. */
   leave = (): void => {
+    this.leaves++;
     const lease = this.leaseId;
     if (lease === null) return;
     this.deps.client.releaseOnLeave(lease);
