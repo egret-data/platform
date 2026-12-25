@@ -390,8 +390,9 @@ pub enum SheetObject {
         frozen: FrozenConfig,
         /// Looks of the header, the body, single columns and the frame (G3 C2). Fill, font,
         /// colour and alignment only; omitted when empty.
+        // Boxed: the patches are large and most tables have none.
         #[serde(default, skip_serializing_if = "styles_absent")]
-        styles: Option<TableStyles>,
+        styles: Option<Box<TableStyles>>,
     },
     /// A pivot over a table (or another pivot), its output shown from the anchor.
     Pivot {
@@ -439,8 +440,8 @@ impl TableStyles {
     }
 }
 
-fn styles_absent(s: &Option<TableStyles>) -> bool {
-    s.as_ref().is_none_or(TableStyles::is_empty)
+fn styles_absent(s: &Option<Box<TableStyles>>) -> bool {
+    s.as_ref().is_none_or(|s| s.is_empty())
 }
 
 /// The `type` tags of [`SheetObject`].

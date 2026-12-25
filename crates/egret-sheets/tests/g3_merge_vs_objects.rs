@@ -111,7 +111,7 @@ fn assert_c3(b: &Value) {
     assert_eq!(b["error"], reason, "message equals reason: {b}");
 }
 
-fn cell<'a>(sheet: &'a Value, r: u64, c: u64) -> Option<&'a Value> {
+fn cell(sheet: &Value, r: u64, c: u64) -> Option<&Value> {
     sheet["cells"]
         .as_array()?
         .iter()
@@ -179,6 +179,14 @@ async fn a_table_cannot_land_on_a_merged_range() {
         b["details"]["object"].is_null(),
         "a merge is not an object: {b}"
     );
+    // The refusal names the op that caused it, not the first one.
+    let b = w
+        .overlap(json!([
+            { "op": "set", "r": 100, "c": 0, "input": "x" },
+            { "op": "object_insert", "object": table_at("t1", "Orders", 27, 0) }
+        ]))
+        .await;
+    assert_eq!(b["details"]["index"], json!(1), "{b}");
     w.ok(json!([{ "op": "object_insert", "object": table_at("t1", "Orders", 10, 0) }]))
         .await;
     w.overlap(json!([{ "op": "object_move", "id": "t1", "anchor": { "r": 20, "c": 0 } }]))
@@ -351,7 +359,8 @@ async fn clearing_or_formatting_across_a_table_touches_only_the_cells_outside() 
 #[tokio::test]
 async fn an_object_update_that_changes_the_layout_moves_layout_rev() {
     let mut w = Wb::with_table(0, 0).await;
-    let mut cases: Vec<(&str, Box<dyn Fn(&mut Value)>, bool)> = vec![
+    type Case<'a> = (&'a str, Box<dyn Fn(&mut Value)>, bool);
+    let mut cases: Vec<Case> = vec![
         (
             "size.cols + 1",
             Box::new(|t| t["size"]["cols"] = json!(7)),
