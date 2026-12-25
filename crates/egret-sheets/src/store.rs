@@ -751,9 +751,10 @@ async fn tab_rows_breach(
 }
 
 /// The limits a PUT shares with the object ops (G3 B4), for each table or pivot that is new or
-/// whose footprint changed since `previous`: its last row stays within `max_rows` (one already
-/// past a lowered limit may only move up or shrink), and it covers no filled cell of its sheet.
-/// Objects left where they were are not re-checked, so an older document keeps saving.
+/// whose sheet or footprint changed since `previous`: its last row stays within `max_rows` (one
+/// already past a lowered limit may only move up or shrink, on whichever sheet it lands), and it
+/// covers no filled cell of its sheet. Objects left where they were are not re-checked, so an
+/// older document keeps saving.
 async fn objects_breach(
     conn: &mut sqlx::PgConnection,
     workbook_id: Uuid,
@@ -765,13 +766,12 @@ async fn objects_breach(
     use crate::sheet::objects::footprint;
     use crate::sheet::{content::MAX_COLS, content::MAX_ROWS};
     let limits = (MAX_ROWS, MAX_COLS);
+    // Where the object stood: its host tab's key and its footprint.
     let was = |id: &str| {
-        previous
-            .tabs
-            .iter()
-            .flat_map(|t| &t.objects)
-            .find(|o| o.id() == id)
-            .and_then(|o| footprint(o, limits))
+        previous.tabs.iter().find_map(|t| {
+            let o = t.objects.iter().find(|o| o.id() == id)?;
+            Some((t.key.as_str(), footprint(o, limits)?))
+        })
     };
     for (i, tab) in doc.tabs.iter().enumerate() {
         let mut grid: Option<Grid> = None;
@@ -782,10 +782,11 @@ async fn objects_breach(
             let Some(fp) = footprint(obj, limits) else {
                 continue;
             };
-            let old = was(obj.id());
-            if old == Some(fp) {
+            let was_here = was(obj.id());
+            if was_here == Some((tab.key.as_str(), fp)) {
                 continue;
             }
+            let old = was_here.map(|(_, f)| f);
             let fill = matches!(
                 obj,
                 SheetObject::Table {

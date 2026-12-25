@@ -560,3 +560,151 @@ async fn put_admits_the_last_row_and_refuses_the_next() {
     let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&rev), None, doc).await;
     assert_eq!(s, StatusCode::OK, "{b}");
 }
+
+/// A PUT body that takes object `id` off sheet `from` and puts it on sheet `to`, at `anchor`.
+fn moved_doc(doc: &Value, id: &str, from: usize, to: usize, anchor: (u32, u32)) -> Value {
+    let mut doc = doc.clone();
+    let list = doc["tabs"][from]["objects"].as_array_mut().unwrap();
+    let pos = list.iter().position(|o| o["id"] == id).unwrap();
+    let mut obj = list.remove(pos);
+    obj["anchor"] = json!({ "r": anchor.0, "c": anchor.1 });
+    if doc["tabs"][to]["objects"].is_null() {
+        doc["tabs"][to]["objects"] = json!([]);
+    }
+    doc["tabs"][to]["objects"].as_array_mut().unwrap().push(obj);
+    doc
+}
+
+#[tokio::test]
+async fn put_moving_a_table_to_another_sheet_cannot_cover_filled_cells_there() {
+    let f = fixture(2).await;
+    let (id, rev) = book(&f, 2).await;
+    let (s, b) = post_ops_on(
+        &f,
+        &f.owner_tok,
+        id,
+        "s1",
+        rev,
+        json!([insert(tbl("t1", "Orders", 0, 0, 15, 6))]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = post_ops_on(
+        &f,
+        &f.owner_tok,
+        id,
+        "s2",
+        b["rev"].as_i64().unwrap(),
+        json!([{ "op": "set", "r": 2, "c": 1, "input": "x" }]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let doc = get_workbook(&f, id).await["doc"].clone();
+    let rev = current_rev(&f, id).await.to_string();
+    // Same anchor and size, other sheet: it would cover B3 of Sheet 2.
+    let (s, _, b) = put_workbook(
+        &f,
+        &f.owner_tok,
+        id,
+        Some(&rev),
+        None,
+        moved_doc(&doc, "t1", 0, 1, (0, 0)),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "object_overlap", "{b}");
+    assert!(objects(&f, id, 1)
+        .await
+        .as_array()
+        .is_none_or(Vec::is_empty));
+    // Beside the cell it saves.
+    let (s, _, b) = put_workbook(
+        &f,
+        &f.owner_tok,
+        id,
+        Some(&rev),
+        None,
+        moved_doc(&doc, "t1", 0, 1, (0, 3)),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+/// A book whose Sheet 1 holds a table ending on row 106 (index 105), with the limit then lowered to
+/// 95: the table is already past it.
+async fn book_past_the_limit(f: &Fixture) -> (Uuid, i64) {
+    set_limits(f, json!({ "max_sheet_rows": 1000 })).await;
+    let (id, rev) = book(f, 2).await;
+    let (s, b) = post_ops_on(
+        f,
+        &f.owner_tok,
+        id,
+        "s1",
+        rev,
+        json!([insert(tbl("t1", "Orders", 90, 0, 15, 6))]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    set_limits(f, json!({ "max_sheet_rows": 95 })).await;
+    (id, b["rev"].as_i64().unwrap())
+}
+
+/// An object already past a lowered row limit, moved to another sheet: the PUT and the op answer
+/// the same — the same last row or higher passes, further down is refused.
+#[tokio::test]
+async fn an_object_past_a_lowered_limit_moves_to_another_sheet_alike_by_put_and_by_op() {
+    let f = fixture(2).await;
+    for (row, ok) in [(90_u32, true), (89, true), (91, false)] {
+        let want = if ok {
+            StatusCode::OK
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        let (id, rev) = book_past_the_limit(&f).await;
+        let (s, b) = post_ops_on(
+            &f,
+            &f.owner_tok,
+            id,
+            "s1",
+            rev,
+            json!([{ "op": "object_move", "id": "t1",
+                     "anchor": { "r": row, "c": 0 }, "to_tab": "s2" }]),
+        )
+        .await;
+        assert_eq!(s, want, "op at row {row}: {b}");
+        let (id, _) = book_past_the_limit(&f).await;
+        let start = get_workbook(&f, id).await["doc"].clone();
+        let rev = current_rev(&f, id).await.to_string();
+        let (s, _, b) = put_workbook(
+            &f,
+            &f.owner_tok,
+            id,
+            Some(&rev),
+            None,
+            moved_doc(&start, "t1", 0, 1, (row, 0)),
+        )
+        .await;
+        assert_eq!(s, want, "put at row {row}: {b}");
+    }
+}
+
+#[tokio::test]
+async fn put_moving_a_table_within_its_sheet_cannot_cover_filled_cells() {
+    let f = fixture(2).await;
+    let (id, rev) = book(&f, 1).await;
+    let (s, b) = post_ops(
+        &f,
+        &f.owner_tok,
+        id,
+        rev,
+        json!([insert(tbl("t1", "Orders", 0, 8, 15, 6)), { "op": "set", "r": 2, "c": 1, "input": "x" }]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let mut doc = get_workbook(&f, id).await["doc"].clone();
+    doc["tabs"][0]["objects"][0]["anchor"] = json!({ "r": 0, "c": 0 });
+    let rev = current_rev(&f, id).await.to_string();
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&rev), None, doc).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "object_overlap", "{b}");
+}
