@@ -268,6 +268,28 @@ pub static REFUSED: &[(&str, RefusedReason)] = &[
     ("TEXTAFTER", RefusedReason::Differs), // an omitted instance_num: #VALUE!
     ("TEXTBEFORE", RefusedReason::Differs), // an omitted instance_num: #VALUE!
     ("WEEKNUM", RefusedReason::Differs), // g6_weeknum_03 WEEKNUM(DATE(2024,12,30),1): 53, 1
+    // G6 T3d: IronCalc 0.9.1 differs from Excel (case id, IronCalc, Excel or the exact value).
+    ("BESSELI", RefusedReason::Differs), // BESSELI(30,2): 730436904437.174, 730436828561.38
+    ("BESSELK", RefusedReason::Differs), // BESSELK(1.5,1): 0.277387803632259, 0.277387803602702
+    ("ERF", RefusedReason::Differs),     // ERF(0.745): 0.707928920071303, 0.707928920095738
+    ("ERF.PRECISE", RefusedReason::Differs), // ERF.PRECISE(-0.5): -0.520499877763654, -0.520499877813047
+    ("ERFC", RefusedReason::Differs),        // ERFC(0.5): 0.479500122236346, 0.479500122186953
+    ("ERFC.PRECISE", RefusedReason::Differs), // ERFC.PRECISE(0.5): 0.479500122236346, 0.479500122186953
+    ("COMPLEX", RefusedReason::Differs), // COMPLEX(1E20,-1E-20): "100000000000000000000-1E-20i", "1E+20-1E-20i"
+    ("IMABS", RefusedReason::Differs),   // IMABS(""): 0, an error (unverified in Excel)
+    ("IMCOT", RefusedReason::Differs),   // IMCOT(0): "inf", #NUM!
+    ("IMCSC", RefusedReason::Differs),   // IMCSC(0): "NaNNaNi", #NUM!
+    ("IMCSCH", RefusedReason::Differs),  // IMCSCH(0): "NaNNaNi", #NUM!
+    ("IMEXP", RefusedReason::Differs),   // IMEXP("710"): "infNaNi", #NUM!
+    ("IMLN", RefusedReason::Differs),    // IMLN(0): "-inf", #NUM!
+    ("IMLOG10", RefusedReason::Differs), // IMLOG10(0): "-inf", #NUM!
+    ("IMLOG2", RefusedReason::Differs),  // IMLOG2(0): "-inf", #NUM!
+    ("IMPOWER", RefusedReason::Differs), // IMPOWER("i",2): "-1+0.000000000000000122464679914735i", E notation
+    ("IMPRODUCT", RefusedReason::Differs), // IMPRODUCT("i"): #ERROR!, "i"
+    ("IMSQRT", RefusedReason::Differs), // IMSQRT("-4"): "0.000000000000000122464679914735+2i", "2i" in LibreOffice
+    ("IMSUM", RefusedReason::Differs),  // IMSUM("1+i"): #ERROR!, "1+i"
+    ("CONVERT", RefusedReason::Differs), // CONVERT(68,"F","C"): 19.65, 20
+    ("DGET", RefusedReason::Differs), // DGET on a blank matched field: 0, #VALUE! in LibreOffice (Excel unverified)
     ("WEBSERVICE", RefusedReason::Network),
     ("FILTERXML", RefusedReason::Network),
     ("RTD", RefusedReason::Network),

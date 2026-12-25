@@ -281,7 +281,11 @@ fn the_safe_functions_are_published_in_cells_only() {
         .filter(|d| d.paths == [Path::Sheet])
         .map(|d| d.name)
         .collect();
-    assert_eq!(sheet.len(), SAFE.len() + COMMON.len(), "{sheet:?}");
+    assert_eq!(
+        sheet.len(),
+        SAFE.len() + COMMON.len() + ENGINEERING.len(),
+        "{sheet:?}"
+    );
 }
 
 /// G6 T3a: the common functions whose golden cases pass; the other 20 of the 57 are refused or pending.
@@ -345,6 +349,93 @@ fn the_common_functions_are_published_in_cells_only_and_the_rest_refused_or_pend
     }
 }
 
+/// G6 T3d: the engineering and database functions whose golden cases pass; the other 21 of the 59 are refused.
+const ENGINEERING: &[&str] = &[
+    "BESSELJ",
+    "BESSELY",
+    "BIN2DEC",
+    "BIN2HEX",
+    "BIN2OCT",
+    "DEC2BIN",
+    "DEC2HEX",
+    "DEC2OCT",
+    "HEX2BIN",
+    "HEX2DEC",
+    "HEX2OCT",
+    "OCT2BIN",
+    "OCT2DEC",
+    "OCT2HEX",
+    "IMAGINARY",
+    "IMARGUMENT",
+    "IMCONJUGATE",
+    "IMREAL",
+    "IMCOS",
+    "IMCOSH",
+    "IMSEC",
+    "IMSECH",
+    "IMSIN",
+    "IMSINH",
+    "IMTAN",
+    "IMDIV",
+    "IMSUB",
+    "DAVERAGE",
+    "DCOUNT",
+    "DCOUNTA",
+    "DMAX",
+    "DMIN",
+    "DPRODUCT",
+    "DSTDEV",
+    "DSTDEVP",
+    "DSUM",
+    "DVAR",
+    "DVARP",
+];
+
+/// G6 T3d: refused as `Differs`, each with its failing case in `REFUSED`.
+const ENGINEERING_REFUSED: &[&str] = &[
+    "BESSELI",
+    "BESSELK",
+    "ERF",
+    "ERF.PRECISE",
+    "ERFC",
+    "ERFC.PRECISE",
+    "COMPLEX",
+    "IMABS",
+    "IMCOT",
+    "IMCSC",
+    "IMCSCH",
+    "IMEXP",
+    "IMLN",
+    "IMLOG10",
+    "IMLOG2",
+    "IMPOWER",
+    "IMPRODUCT",
+    "IMSQRT",
+    "IMSUM",
+    "CONVERT",
+    "DGET",
+];
+
+#[test]
+fn the_engineering_functions_are_published_in_cells_only_and_the_rest_refused() {
+    assert_eq!(ENGINEERING.len() + ENGINEERING_REFUSED.len(), 59);
+    for name in ENGINEERING {
+        let doc = registry::lookup(name).unwrap_or_else(|| panic!("{name} missing"));
+        assert_eq!(doc.paths, &[Path::Sheet], "{name}");
+    }
+    for name in ENGINEERING_REFUSED {
+        assert_eq!(
+            registry::refused_reason(name),
+            Some(RefusedReason::Differs),
+            "{name}"
+        );
+    }
+    let pending: Vec<&str> = registry::pending().collect();
+    for name in ENGINEERING.iter().chain(ENGINEERING_REFUSED) {
+        assert!(!pending.contains(name), "{name} still pending");
+    }
+}
+
 #[test]
 fn every_ironcalc_function_is_classified_once() {
     let pending: Vec<&str> = registry::pending().collect();
@@ -389,17 +480,17 @@ fn counts_per_group_are_the_plans() {
         .iter()
         .filter(|n| registry::is_published(n, Path::Sheet))
         .count();
-    assert_eq!(published, 175);
-    assert_eq!(registry::pending().count(), 242);
+    assert_eq!(published, 213);
+    assert_eq!(registry::pending().count(), 183);
     let reasons = |r: RefusedReason| registry::refused().filter(|(_, w)| *w == r).count();
     assert_eq!(reasons(RefusedReason::Spill), 28);
     assert_eq!(reasons(RefusedReason::Names), 9);
     assert_eq!(reasons(RefusedReason::Volatile), 3);
     assert_eq!(reasons(RefusedReason::Reference), 8);
     assert_eq!(reasons(RefusedReason::NotImplemented), 4);
-    assert_eq!(reasons(RefusedReason::Differs), 28);
+    assert_eq!(reasons(RefusedReason::Differs), 49);
     assert_eq!(reasons(RefusedReason::Network), 6);
-    assert_eq!(registry::refused().count(), 86);
+    assert_eq!(registry::refused().count(), 107);
 }
 
 #[test]
@@ -442,7 +533,9 @@ fn is_published_reads_the_path() {
     assert!(!registry::is_published("MEDIAN", Path::Data));
     assert!(registry::is_published("SUM", Path::Sheet));
     assert!(registry::is_published("SUM", Path::Data));
-    assert!(!registry::is_published("BESSELJ", Path::Sheet), "pending");
+    assert!(registry::is_published("BESSELJ", Path::Sheet));
+    assert!(!registry::is_published("BESSELJ", Path::Data));
+    assert!(!registry::is_published("XNPV", Path::Sheet), "pending");
     assert!(!registry::is_published("RAND", Path::Sheet), "refused");
 }
 

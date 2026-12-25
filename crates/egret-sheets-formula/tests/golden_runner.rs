@@ -101,7 +101,8 @@ fn rows_match_source(src_name: &str, gold_name: &str, gold: &[golden::RowCase]) 
         );
         for k in g.inputs.keys() {
             assert!(
-                BASE_COLUMNS.iter().any(|(n, _)| n == k),
+                BASE_COLUMNS.iter().any(|(n, _)| n == k)
+                    || (k == CELLS_KEY && gold_name.starts_with("g6_")),
                 "{}: unknown input column {k}",
                 g.id
             );
@@ -291,6 +292,9 @@ fn spec_edge_cases_are_pinned() {
 
 // ---------------------------------------------------------------- IronCalc cross-check
 
+/// The input key of a batch case's extra cells (see tools/sheets-golden/make_cases.py).
+const CELLS_KEY: &str = "cells";
+
 fn col_letter(i: usize) -> char {
     (b'A' + i as u8) as char
 }
@@ -319,6 +323,22 @@ fn ironcalc_eval(c: &RowCase) -> Result<Cell, String> {
             }
         };
         m.set_user_input(0, 2, i as i32 + 1, text)?;
+    }
+    // Batch cases may fill cells beside the row (`"cells":{"K1":"Name"}`), e.g. a database and its criteria.
+    if let Some(cells) = c.inputs.get(CELLS_KEY).and_then(Value::as_object) {
+        for (r, v) in cells {
+            let (col, row) = r.split_at(1);
+            let col = i32::from(col.as_bytes()[0] - b'A') + 1;
+            let row: i32 = row.parse().map_err(|_| format!("bad cell {r}"))?;
+            let text = match v {
+                Value::Null => continue,
+                Value::String(s) => format!("'{s}"),
+                Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => return Err(format!("cell {r}={v} must be a scalar")),
+            };
+            m.set_user_input(0, row, col, text)?;
+        }
     }
     m.set_user_input(0, 2, 9, c.a1.clone())?;
     m.evaluate();

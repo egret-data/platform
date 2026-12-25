@@ -42,7 +42,7 @@ Fields are tab-separated; JSON fields are compact with sorted keys.
 | `paths` | `D` data tab (Trino), `S` sheet tab (IronCalc), `DS` both |
 | `formula` | The formula as a user types it, with structured references (`[@Qty]`, `Sales[Qty]`, `T[Key]`) |
 | `a1` | The same formula in A1 form as evaluated in `cases.xlsx` (row cases: always row 2) |
-| `inputs` (row) | `{"Qty":5,"Day":"2024-02-29",…}`: base columns of the current row; a missing column is a blank cell |
+| `inputs` (row) | `{"Qty":5,"Day":"2024-02-29",…}`: base columns of the current row; a missing column is a blank cell. Batch cases may add `"cells":{"K1":"Name","K2":5}` (K1:Z99) for a block with a header row, such as a `D*` database and criteria; such a case gets its own sheet named after its id |
 | `tables` (tab) | `{"base":{"name":"Sales","cols":[[name,type]…],"rows":[[…]…]},"lookups":[{"name","cols","rows"}…]}` |
 | `expected` | One cell (row, hand) or an array with one cell per base row, in base row order (tab) |
 | `source`, `note` | `hand.tsv` only: Microsoft URL, the quoted rule and what LibreOffice returns |

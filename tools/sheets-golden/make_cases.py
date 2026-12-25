@@ -50,6 +50,8 @@ XLFN = [
     "CEILING.MATH", "CEILING.PRECISE", "FLOOR.MATH", "FLOOR.PRECISE",
     "BASE", "DECIMAL", "ARABIC", "XMATCH", "ISFORMULA", "TEXTAFTER", "TEXTBEFORE",
     "NUMBERVALUE", "ENCODEURL", "ISOWEEKNUM",
+    # G6 T3d engineering functions added after Excel 2007
+    "ERF.PRECISE", "ERFC.PRECISE",
 ]
 XLFN_RE = re.compile(r"(?<![A-Za-z0-9_.])(" + "|".join(map(re.escape, XLFN)) + r")\(")
 
@@ -93,10 +95,33 @@ def read_rows(golden, name, seen, batch):
             raise SystemExit(f"{name}:{lineno}: batch files hold sheet-path cases only (paths S)")
         data = json.loads(inputs)
         for k in data:
-            if k not in dict(BASE_COLUMNS):
+            if k == CELLS_KEY and batch:
+                check_cells(data[k], f"{name}:{lineno}")
+            elif k not in dict(BASE_COLUMNS):
                 raise SystemExit(f"{name}:{lineno}: unknown input column {k}")
         rows.append({"id": cid, "fn": fn, "paths": paths, "formula": formula, "inputs": data})
     return rows
+
+
+# Batch cases may also fill cells beside the row (`"cells":{"K1":"Name","K2":5}`), for functions that read a
+# block with a header row such as DSUM's database and criteria. Such a case gets its own sheet, named after
+# its id, with the inputs in row 2 and the formula in I2, exactly as the IronCalc runner lays it out.
+CELLS_KEY = "cells"
+CELL_REF = re.compile(r"[K-Z][1-9][0-9]?")
+
+
+def check_cells(cells, where):
+    if not isinstance(cells, dict) or not cells:
+        raise SystemExit(f"{where}: cells must be a non-empty object")
+    for ref, v in cells.items():
+        if not CELL_REF.fullmatch(ref):
+            raise SystemExit(f"{where}: cell {ref!r} must be in K1:Z99")
+        if v is not None and not isinstance(v, (str, int, float, bool)):
+            raise SystemExit(f"{where}: cell {ref} must hold a string, number, boolean or null")
+
+
+def split_ref(ref):
+    return ord(ref[0]) - 65, int(ref[1:])
 
 
 def load_sources(golden, batch=None):
@@ -342,7 +367,8 @@ def build(golden, work, batch=None):
     # Sheet "rows": one row-case per sheet row (from row 2), inputs A..H, formula in I, id and source text after it.
     layout = {BASE_TABLE: (0, names, 1)}
     srows = [(1, header_cells(0, names + ["Out", "id", "formula"]))]
-    for i, case in enumerate(rows):
+    own = [c for c in rows if CELLS_KEY in c["inputs"]]
+    for i, case in enumerate(c for c in rows if CELLS_KEY not in c["inputs"]):
         r = i + 2
         a1 = to_a1(case["formula"], r, layout)
         case["a1"] = to_a1(case["formula"], 2, layout)
@@ -354,6 +380,19 @@ def build(golden, work, batch=None):
         srows.append((r, cells))
         cells_out.append([case["id"], ROW_SHEET, OUT_COL, r - 1])
     sheets.append((ROW_SHEET, sheet_xml(srows)))
+
+    # Batch cases with `cells`: one sheet each, inputs in row 2, formula in I2, the extra cells where they say.
+    for case in own:
+        if len(case["id"]) > 31:
+            raise SystemExit(f"case id {case['id']} longer than 31 chars (sheet name limit)")
+        case["a1"] = to_a1(case["formula"], 2, layout)
+        inputs = {k: v for k, v in case["inputs"].items() if k != CELLS_KEY}
+        crows = {2: base_cells(inputs) + [(OUT_COL, to_ooxml(case["a1"]), "formula")]}
+        for ref, v in case["inputs"][CELLS_KEY].items():
+            c, r = split_ref(ref)
+            crows.setdefault(r, []).append((c, v, "value"))
+        sheets.append((case["id"], sheet_xml([(r, sorted(crows[r], key=lambda t: t[0])) for r in sorted(crows)])))
+        cells_out.append([case["id"], case["id"], OUT_COL, 1])
 
     # One sheet per tab case, named after its id: base table at A1, formula column I, lookup tables from K.
     for case in tabs:
