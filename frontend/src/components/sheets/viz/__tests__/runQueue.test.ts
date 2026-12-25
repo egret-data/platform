@@ -253,7 +253,7 @@ describe("createRunQueue", () => {
     expect(calls.map(c => c.key)).toEqual(["b", "a"]);
   });
 
-  it("a new draft does not join a run back from its retry wait: the retry keeps its own run and callers", async () => {
+  it("a new draft joins a run back from its retry wait: the draft is what runs, and both callers get it", async () => {
     vi.useFakeTimers();
     const q = createRunQueue({ max: 1, jitter: () => 0 });
     const old = vi.fn().mockRejectedValueOnce(busy()).mockResolvedValueOnce("old rows");
@@ -264,9 +264,73 @@ describe("createRunQueue", () => {
     const draft = vi.fn(async () => "new rows");
     const pNew = q.enqueue("a", "visible", draft);
     calls[0]!.resolve(null);
-    await expect(pOld).resolves.toBe("old rows");
+    await expect(pOld).resolves.toBe("new rows");
     await expect(pNew).resolves.toBe("new rows");
-    expect(old).toHaveBeenCalledTimes(2);
+    expect(old).toHaveBeenCalledOnce();
+    expect(draft).toHaveBeenCalledOnce();
+  });
+
+  it("asking the same key while its run sleeps before a retry joins it: no second run, the newest draft runs once", async () => {
+    vi.useFakeTimers();
+    const q = createRunQueue({ max: 3, jitter: () => 0 });
+    const runs: string[] = [];
+    const old = vi.fn(async () => {
+      runs.push("old");
+      if (runs.length === 1) throw busy();
+      return "old rows";
+    });
+    const pOld = q.enqueue("a", "visible", old);
+    await flush();
+    // a sleeps 1 s after the busy answer; the same chart is asked again (a new draft) meanwhile.
+    const draft = vi.fn(async () => {
+      runs.push("new");
+      return "new rows";
+    });
+    const pNew = q.enqueue("a", "visible", draft);
+    await flush();
+    expect(runs).toEqual(["old"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(pOld).resolves.toBe("new rows");
+    await expect(pNew).resolves.toBe("new rows");
+    expect(runs).toEqual(["old", "new"]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(runs).toEqual(["old", "new"]);
+  });
+
+  it("a caller that drops out of a sleeping run it joined does not cancel the others", async () => {
+    vi.useFakeTimers();
+    const q = createRunQueue({ max: 3, jitter: () => 0 });
+    const first = new AbortController();
+    const old = vi.fn().mockRejectedValueOnce(busy());
+    const pOld = settled(q.enqueue("a", "visible", old, first.signal));
+    await flush();
+    const draft = vi.fn(async () => "new rows");
+    const pNew = q.enqueue("a", "visible", draft);
+    first.abort();
+    expect(((await pOld) as { e: Error }).e.name).toBe("AbortError");
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(pNew).resolves.toBe("new rows");
+    expect(draft).toHaveBeenCalledOnce();
+  });
+
+  it("joining a sleeping run keeps its place given back: another chart still runs during the sleep", async () => {
+    vi.useFakeTimers();
+    const q = createRunQueue({ max: 1, jitter: () => 0 });
+    const old = vi.fn().mockRejectedValueOnce(busy());
+    const pOld = q.enqueue("a", "visible", old);
+    await flush();
+    const draft = vi.fn(async () => "new rows");
+    const pNew = q.enqueue("a", "visible", draft);
+    void q.enqueue("b", "visible", job("b"));
+    await flush();
+    // The joined ask did not take the free place back: b runs at once while a sleeps.
+    expect(calls.map(c => c.key)).toEqual(["b"]);
+    expect(draft).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(draft).not.toHaveBeenCalled();
+    calls[0]!.resolve(null);
+    await expect(pOld).resolves.toBe("new rows");
+    await expect(pNew).resolves.toBe("new rows");
     expect(draft).toHaveBeenCalledOnce();
   });
 

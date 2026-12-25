@@ -22,8 +22,8 @@ export class RunQueueBusyError extends Error {
 
 export interface RunQueue {
   /**
-   * Runs `run` once a place is free. The same key asked while it waits joins the waiting run, and the newest `run`
-   * is the one called (a new draft replaces the waiting one). `signal` is the caller's own: when it aborts the caller
+   * Runs `run` once a place is free. The same key asked while it waits (also while it sleeps before a retry) joins
+   * the waiting run, and the newest `run` is the one called (a new draft replaces the waiting one). `signal` is the caller's own: when it aborts the caller
    * leaves, and the run is cancelled once nobody waits for it.
    */
   enqueue<T>(key: string, priority: RunPriority, run: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T>;
@@ -70,10 +70,13 @@ export function createRunQueue({ max = 3, jitter = Math.random }: { max?: number
   let seq = 0;
   let closed = false;
 
-  /** The job a new ask of `key` joins: one waiting for its first run, not one back from a retry wait. */
-  const waitingFor = (key: string) => waiting.find(j => j.key === key && j.retries === 0);
   /** Every job of `key` that is not running. */
   const notRunning = (key: string) => [...waiting, ...sleeping].filter(j => j.key === key);
+  /**
+   * The job a new ask of `key` joins: any not running, also one sleeping before a retry or back from one. A second
+   * job would run beside it while the server says it is busy, and the old draft would run after the new one.
+   */
+  const waitingFor = (key: string) => notRunning(key).find(j => !j.done);
 
   function finish(job: Job, outcome: { ok: true; v: unknown } | { ok: false; e: unknown }) {
     if (job.done) return;
