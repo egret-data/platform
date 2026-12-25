@@ -193,6 +193,21 @@ pub fn build_connector(spec: &ConnSpec) -> Box<dyn Connector> {
     }
 }
 
+pub(crate) use trino::stream::TrinoStream;
+
+/// Start a paged Trino read of `sql` as `spec`'s identity (S4 B7). Trino only: the
+/// caller checks `spec.engine` and reads other engines whole.
+pub(crate) async fn execute_trino_stream(
+    spec: &ConnSpec,
+    sql: &str,
+    params: &[Param],
+    limits: &Limits,
+) -> Result<TrinoStream, EngineError> {
+    trino::TrinoConnector::new(spec)
+        .execute_stream(sql, params, limits)
+        .await
+}
+
 /// The one statement shape [`run_lineage_explain`] sends, spelled once in
 /// `egret_perm_compile::lineage`, whose `explain_only` prepends it to a view's
 /// SQL and refuses a SQL that is itself an `EXPLAIN` (`EXPLAIN ANALYZE`

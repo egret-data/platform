@@ -8,7 +8,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::Json;
 use egret_analytics_api::{RefreshFlowSpec, RefreshVia};
-use egret_core::authz::require_object;
+use egret_core::authz::{require, require_object};
 use egret_core::http::ErrorBody;
 use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::WsContext;
@@ -16,10 +16,10 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::dto::{
-    RefreshMode, RefreshPolicy, RefreshPolicyUpdate, RefreshState, RefreshStatus, SheetSchedules,
-    Workbook,
+    RefreshMode, RefreshPolicy, RefreshPolicyUpdate, RefreshSchedule, RefreshState, RefreshStatus,
+    SheetSchedule, SheetSchedules, Workbook,
 };
-use crate::refresh::{point, policy};
+use crate::refresh::{point, policy, schedule};
 use crate::routes_workbook::{
     domain, object_allowed, parse_body, resolve, SheetsApiState, SheetsHttpError, SheetsResult,
     PERM_MANAGE, PERM_READ, PERM_WRITE,
@@ -53,10 +53,20 @@ async fn run_or_conflict(
     ctx: &WorkspaceContext,
     wb: &Workbook,
 ) -> SheetsResult<RefreshStatus> {
+    // No policy row = `on_open`: there is no point to move, so a run has nothing to do.
+    if policy::load_policy(&st.db.pool, wb.id).await?.is_none() {
+        return Ok(RefreshStatus {
+            state: RefreshState::Skipped,
+            at: chrono::Utc::now(),
+            via: via_for(ctx, wb),
+            tabs: Vec::new(),
+        });
+    }
     let status = point::run_point(st, ctx, wb.id, via_for(ctx, wb)).await?;
     if status.state == RefreshState::Skipped {
         return Err(domain(SheetsHttpError::RefreshRunning));
     }
+    schedule::notify_failure(st, ctx, wb, &status).await;
     Ok(status)
 }
 
@@ -64,8 +74,14 @@ async fn policy_dto(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
+    can_write: bool,
 ) -> SheetsResult<RefreshPolicy> {
-    let row = policy::load_policy(&st.db.pool, wb.id).await?;
+    let mut row = policy::load_policy(&st.db.pool, wb.id).await?;
+    if !can_write {
+        if let Some(r) = row.as_mut() {
+            r.status = r.status.take().map(policy::without_reasons);
+        }
+    }
     let is_owner = ctx.principal.user_id.0 == wb.created_by;
     let next = match (st.sheets.refresh_flow.as_ref(), &row) {
         (Some(port), Some(r)) if r.mode == RefreshMode::Scheduled && r.enabled => port
@@ -104,8 +120,9 @@ pub(crate) async fn get_refresh(
     Path((_workspace, id)): Path<(String, Uuid)>,
 ) -> SheetsResult<Json<RefreshPolicy>> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
-    require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
-    Ok(Json(policy_dto(&st, &ctx, &wb).await?))
+    require_object(&*st.pdp, &ctx, PERM_READ, obj.clone()).await?;
+    let can_write = object_allowed(&st, &ctx, PERM_WRITE, obj).await?;
+    Ok(Json(policy_dto(&st, &ctx, &wb, can_write).await?))
 }
 
 #[utoipa::path(
@@ -139,11 +156,26 @@ pub(crate) async fn put_refresh(
     let wb = writable(&st, &ctx, id).await?;
     let req: RefreshPolicyUpdate = parse_body(body)?;
     let req = policy::check_update(&req).map_err(|e| domain(SheetsHttpError::Validation(e)))?;
-    let stored = policy::load_policy(&st.db.pool, wb.id).await?;
+    // The stored policy is read under its row lock: two changes at once (the owner's schedule
+    // and an admin's pause) take turns, the second one deciding on what the first stored.
+    let mut tx = st.db.pool.begin().await.map_err(internal)?;
+    let stored = policy::load_policy_locked(&mut tx, wb.id).await?;
     let is_owner = ctx.principal.user_id.0 == wb.created_by;
     let (obj, _) = resolve(&st, &ctx, id).await?;
     let is_admin = object_allowed(&st, &ctx, PERM_MANAGE, obj).await?;
     policy::authorize_update(is_owner, is_admin, stored.as_ref(), &req).map_err(domain)?;
+    // `refresh_schedules = block`: no new schedule and no new timing, but a schedule that
+    // exists can still be paused, resumed or removed.
+    if req.mode == RefreshMode::Scheduled
+        && !crate::settings::load(&st.db, ctx.workspace_id)
+            .await?
+            .schedules_allowed()
+        && !stored
+            .as_ref()
+            .is_some_and(|p| p.mode == RefreshMode::Scheduled && p.schedule == req.schedule)
+    {
+        return Err(domain(SheetsHttpError::SchedulesBlocked));
+    }
 
     let cron = match &req.schedule {
         Some(s) => {
@@ -151,7 +183,6 @@ pub(crate) async fn put_refresh(
         }
         None => None,
     };
-    let mut tx = st.db.pool.begin().await.map_err(internal)?;
     if req.mode == RefreshMode::OnOpen {
         store::policy_delete(&mut tx, wb.id).await?;
     } else {
@@ -180,7 +211,9 @@ pub(crate) async fn put_refresh(
                     cron,
                     timezone: s.timezone.clone(),
                     enabled: req.enabled,
-                    by: ctx.principal.user_id.0,
+                    // The flow runs as the workbook's owner, whoever last changed the policy
+                    // (an admin's pause must not hand the schedule to the admin).
+                    by: wb.created_by,
                 })
                 .await
             }
@@ -208,7 +241,7 @@ pub(crate) async fn put_refresh(
         // A run already in flight (skipped) will store the point, so its outcome is not an error.
         point::run_point(&st, &ctx, wb.id, via_for(&ctx, &wb)).await?;
     }
-    Ok(Json(policy_dto(&st, &ctx, &wb).await?))
+    Ok(Json(policy_dto(&st, &ctx, &wb, true).await?))
 }
 
 #[utoipa::path(
@@ -260,8 +293,45 @@ pub(crate) async fn run_refresh(
     ),
 )]
 pub(crate) async fn list_schedules(
-    WsContext(_ctx): WsContext,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
     Path(_workspace): Path<String>,
 ) -> SheetsResult<Json<SheetSchedules>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    require(&*st.pdp, &ctx, PERM_MANAGE).await?;
+    let rows = store::scheduled_in_workspace(&st.db, ctx.workspace_id.0).await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for r in rows {
+        let schedule: RefreshSchedule = serde_json::from_value(r.schedule)
+            .map_err(|e| internal(anyhow::anyhow!("stored refresh schedule: {e}")))?;
+        // Tab reasons are for people who can write that workbook (spec §4.5); the list keeps
+        // the state and each tab's code.
+        let status = r
+            .status
+            .map(serde_json::from_value::<RefreshStatus>)
+            .transpose()
+            .map_err(|e| internal(anyhow::anyhow!("stored refresh status: {e}")))?
+            .map(policy::without_reasons);
+        let next_run_at = match st.sheets.refresh_flow.as_ref() {
+            Some(port) if r.enabled => port
+                .next_run(ctx.workspace_id.0, r.workbook_id)
+                .await
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        items.push(SheetSchedule {
+            workbook_id: r.workbook_id,
+            workbook_name: r.workbook_name,
+            owner_id: r.owner_id,
+            owner_name: r.owner_name.unwrap_or_else(|| FORMER_MEMBER.to_string()),
+            schedule,
+            enabled: r.enabled,
+            next_run_at,
+            status,
+        });
+    }
+    Ok(Json(SheetSchedules { items }))
 }
+
+/// `owner_name` of a schedule whose owner's account is gone.
+const FORMER_MEMBER: &str = "Former member";

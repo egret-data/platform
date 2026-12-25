@@ -217,6 +217,115 @@ pub async fn send(
         .map_err(|e| EmailError::Transport(e.to_string()))
 }
 
+/// The plain-text part of a notification: the trimmed opening note, the
+/// machine summary, then the trimmed closing note, skipping empty notes.
+/// Mirrors the order [`notification_html`] renders, without the image.
+pub fn notification_text(header: Option<&str>, summary: &str, footer: Option<&str>) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(h) = header.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(h);
+    }
+    parts.push(summary.trim());
+    if let Some(f) = footer.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(f);
+    }
+    let mut text = parts.join("\n\n");
+    text.push('\n');
+    text
+}
+
+/// What [`notification_html`] renders around the delivered object.
+///
+/// A struct rather than five positional arguments: `header`, `footer` and
+/// `summary` are all `Option<&str>`-ish text, and at a call site
+/// `(&s.name, s.message, s.footer, &body, cid, &url)` is six chances to swap
+/// two of them silently.
+#[derive(Default)]
+pub struct NotificationBody<'a> {
+    pub title: &'a str,
+    /// The opening note, above everything.
+    pub header: Option<&'a str>,
+    /// The closing note, below everything the run produced.
+    pub footer: Option<&'a str>,
+    /// The machine's own line — the value that fired, or what was delivered.
+    pub summary: &'a str,
+    /// `Content-ID` of an image to show between the header and the summary.
+    /// Matches an [`Attachment::inline_cid`]; without that part the client
+    /// renders a broken image, so the two are set together or not at all.
+    pub image_cid: Option<&'a str>,
+    pub url: &'a str,
+}
+
+/// Wrap a notification in the house HTML, in the order a reader needs it:
+/// the author's opening note, the picture, the machine's summary, the author's
+/// closing note, then a link back to the object.
+///
+/// The picture sits BETWEEN the two notes deliberately. "Here is why you get
+/// this" / picture / "here is what to do about it" is how the note reads; an
+/// attachment at the bottom of the mail puts the subject of both sentences
+/// after the sentences.
+///
+/// Kept deliberately small and inline-styled. Mail clients strip `<style>`
+/// blocks and support no cascade worth relying on, so anything richer would
+/// render differently in every inbox — and this is read on a phone more often
+/// than not.
+pub fn notification_html(b: &NotificationBody<'_>) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    // A user's note is escaped and line-broken, never interpolated as markup:
+    // it is authored by a workspace editor, but the recipient may be anyone
+    // with an inbox.
+    let note = |text: Option<&str>, margin: &str| {
+        text.map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(|m| {
+                format!(
+                    "<p style=\"margin:{margin};font-size:15px;line-height:1.5\">{}</p>",
+                    esc(m).replace('\n', "<br>")
+                )
+            })
+            .unwrap_or_default()
+    };
+
+    // `max-width:100%` and no height: the render is 2400px wide, and a phone
+    // that honours the attribute instead would show a slice of a chart.
+    let image = b
+        .image_cid
+        .map(|cid| {
+            format!(
+                "<img src=\"cid:{}\" alt=\"{}\" style=\"display:block;width:100%;\
+                   max-width:100%;height:auto;margin:0 0 20px;border:1px solid #dce5e6;\
+                   border-radius:4px\">",
+                esc(cid),
+                esc(b.title)
+            )
+        })
+        .unwrap_or_default();
+
+    format!(
+        "<html><body style=\"margin:0;padding:24px;background:#f6f8f8;\
+           font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#0f1c1f\">\
+         <div style=\"max-width:640px;margin:0 auto;background:#fff;border:1px solid #dce5e6;\
+           border-radius:6px;padding:24px\">\
+         <h1 style=\"margin:0 0 16px;font-size:18px;font-weight:600\">{}</h1>\
+         {}{}\
+         <p style=\"margin:0 0 20px;font-size:14px;line-height:1.6;color:#5b6e72\">{}</p>\
+         {}\
+         <a href=\"{}\" style=\"display:inline-block;background:#0e7c86;color:#fff;\
+           text-decoration:none;padding:9px 16px;border-radius:4px;font-size:14px\">Open in egret</a>\
+         </div></body></html>",
+        esc(b.title),
+        note(b.header, "0 0 16px"),
+        image,
+        esc(b.summary).replace('\n', "<br>"),
+        note(b.footer, "0 0 20px"),
+        esc(b.url)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,113 +641,4 @@ mod tests {
         };
         assert!(send(&config("none", false), None, &msg).await.is_ok());
     }
-}
-
-/// The plain-text part of a notification: the trimmed opening note, the
-/// machine summary, then the trimmed closing note, skipping empty notes.
-/// Mirrors the order [`notification_html`] renders, without the image.
-pub fn notification_text(header: Option<&str>, summary: &str, footer: Option<&str>) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    if let Some(h) = header.map(str::trim).filter(|s| !s.is_empty()) {
-        parts.push(h);
-    }
-    parts.push(summary.trim());
-    if let Some(f) = footer.map(str::trim).filter(|s| !s.is_empty()) {
-        parts.push(f);
-    }
-    let mut text = parts.join("\n\n");
-    text.push('\n');
-    text
-}
-
-/// What [`notification_html`] renders around the delivered object.
-///
-/// A struct rather than five positional arguments: `header`, `footer` and
-/// `summary` are all `Option<&str>`-ish text, and at a call site
-/// `(&s.name, s.message, s.footer, &body, cid, &url)` is six chances to swap
-/// two of them silently.
-#[derive(Default)]
-pub struct NotificationBody<'a> {
-    pub title: &'a str,
-    /// The opening note, above everything.
-    pub header: Option<&'a str>,
-    /// The closing note, below everything the run produced.
-    pub footer: Option<&'a str>,
-    /// The machine's own line — the value that fired, or what was delivered.
-    pub summary: &'a str,
-    /// `Content-ID` of an image to show between the header and the summary.
-    /// Matches an [`Attachment::inline_cid`]; without that part the client
-    /// renders a broken image, so the two are set together or not at all.
-    pub image_cid: Option<&'a str>,
-    pub url: &'a str,
-}
-
-/// Wrap a notification in the house HTML, in the order a reader needs it:
-/// the author's opening note, the picture, the machine's summary, the author's
-/// closing note, then a link back to the object.
-///
-/// The picture sits BETWEEN the two notes deliberately. "Here is why you get
-/// this" / picture / "here is what to do about it" is how the note reads; an
-/// attachment at the bottom of the mail puts the subject of both sentences
-/// after the sentences.
-///
-/// Kept deliberately small and inline-styled. Mail clients strip `<style>`
-/// blocks and support no cascade worth relying on, so anything richer would
-/// render differently in every inbox — and this is read on a phone more often
-/// than not.
-pub fn notification_html(b: &NotificationBody<'_>) -> String {
-    let esc = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    // A user's note is escaped and line-broken, never interpolated as markup:
-    // it is authored by a workspace editor, but the recipient may be anyone
-    // with an inbox.
-    let note = |text: Option<&str>, margin: &str| {
-        text.map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(|m| {
-                format!(
-                    "<p style=\"margin:{margin};font-size:15px;line-height:1.5\">{}</p>",
-                    esc(m).replace('\n', "<br>")
-                )
-            })
-            .unwrap_or_default()
-    };
-
-    // `max-width:100%` and no height: the render is 2400px wide, and a phone
-    // that honours the attribute instead would show a slice of a chart.
-    let image = b
-        .image_cid
-        .map(|cid| {
-            format!(
-                "<img src=\"cid:{}\" alt=\"{}\" style=\"display:block;width:100%;\
-                   max-width:100%;height:auto;margin:0 0 20px;border:1px solid #dce5e6;\
-                   border-radius:4px\">",
-                esc(cid),
-                esc(b.title)
-            )
-        })
-        .unwrap_or_default();
-
-    format!(
-        "<html><body style=\"margin:0;padding:24px;background:#f6f8f8;\
-           font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#0f1c1f\">\
-         <div style=\"max-width:640px;margin:0 auto;background:#fff;border:1px solid #dce5e6;\
-           border-radius:6px;padding:24px\">\
-         <h1 style=\"margin:0 0 16px;font-size:18px;font-weight:600\">{}</h1>\
-         {}{}\
-         <p style=\"margin:0 0 20px;font-size:14px;line-height:1.6;color:#5b6e72\">{}</p>\
-         {}\
-         <a href=\"{}\" style=\"display:inline-block;background:#0e7c86;color:#fff;\
-           text-decoration:none;padding:9px 16px;border-radius:4px;font-size:14px\">Open in egret</a>\
-         </div></body></html>",
-        esc(b.title),
-        note(b.header, "0 0 16px"),
-        image,
-        esc(b.summary).replace('\n', "<br>"),
-        note(b.footer, "0 0 20px"),
-        esc(b.url)
-    )
 }

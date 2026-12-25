@@ -21,10 +21,16 @@ hmac = "0.12"
 sha2.workspace = true
 base64.workspace = true
 chrono-tz.workspace = true
-axum.workspace = true
+# S4 import (spec §5.1): the upload arrives as `multipart/form-data`, streamed part by part.
+axum = { workspace = true, features = ["multipart"] }
+# S4 import uploads are kept in object storage (`sheets-imports/<ws>/<id>`) until commit or expiry.
+egret-storage.workspace = true
 sqlx.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# `arbitrary_precision`: the shipping binary already resolves serde_json with it (see
+# egret-workflow/Cargo.toml); named here so `-p egret-sheets` tests the same resolution. The S4
+# export writers rely on it to write a DECIMAL's exact text (S4-13).
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 serde_path_to_error = "0.1"
 utoipa.workspace = true
 uuid.workspace = true
@@ -34,6 +40,10 @@ tokio.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 tracing.workspace = true
+# S4 export: `export::write_stream` reads the query port's `RowStream`.
+futures-util.workspace = true
+# S4 export jobs: cancel tokens; export files share the object store above until downloaded.
+tokio-util.workspace = true
 # Sheet-tab evaluation (S2 spec §4.4); same pin as egret-sheets-formula.
 ironcalc_base = "0.9.1"
 # Tab names are counted and compared in NFC, as the F4 tab strip does.
@@ -44,6 +54,8 @@ csv = "1"
 encoding_rs = "0.8"
 quick-xml = "0.42"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# S4 export (spec S4-12): XLSX in constant-memory mode (rows go to a temp file, not the heap).
+rust_xlsxwriter = { version = "0.107", default-features = false, features = ["constant_memory", "chrono"] }
 
 [dev-dependencies]
 sqlparser.workspace = true
@@ -53,7 +65,14 @@ egret-test-db.workspace = true
 egret-policy.workspace = true
 egret-perm.workspace = true
 egret-events.workspace = true
+# `s4_schedule.rs` runs the real hidden flow and its task against the sheets fixture.
+egret-workflow.workspace = true
 tower.workspace = true
 futures-util.workspace = true
 rand.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
+# `s4_import_routes.rs` and `s4_export_jobs.rs` keep files in the in-memory object store.
+egret-storage = { workspace = true, features = ["test-util"] }
+# `live_s4_export.rs` runs the production Trino port against the demo Trino.
+egret-query.workspace = true
+egret-secrets.workspace = true

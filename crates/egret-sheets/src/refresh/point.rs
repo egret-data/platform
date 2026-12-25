@@ -312,6 +312,33 @@ async fn validate_tab(
     }
 }
 
+const LOCK_TRY: &str = "SELECT pg_try_advisory_xact_lock(hashtext('sheets.refresh:' || $1::text))";
+const LOCK_WAIT: &str = "SELECT pg_advisory_xact_lock(hashtext('sheets.refresh:' || $1::text))";
+
+/// Workbooks this process is refreshing right now.
+static RUNNING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<Uuid>>> =
+    std::sync::OnceLock::new();
+
+struct Claim(Uuid);
+
+impl Claim {
+    fn take(workbook: Uuid) -> Option<Claim> {
+        let set = RUNNING.get_or_init(Default::default);
+        let mut set = set.lock().unwrap_or_else(|e| e.into_inner());
+        set.insert(workbook).then(|| Claim(workbook))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Some(set) = RUNNING.get() {
+            set.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.0);
+        }
+    }
+}
+
 /// Refreshes `workbook` as `ctx` (spec §4.3). Every data tab is validated; when all pass, the
 /// point moves to the snapshots they read, else the old point stays and the status says which
 /// tabs failed and why. Returns `skipped` (nothing stored, nothing audited) when the workbook
@@ -334,15 +361,20 @@ pub async fn run_point(
     if wb.deleted_at.is_some() {
         return Ok(skipped(Utc::now()));
     }
-    // One run per workbook at a time; held to commit, so a second run skips rather than queues.
-    let mut tx = st.db.pool.begin().await.map_err(internal)?;
-    let locked: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(hashtext('sheets.refresh:' || $1::text))",
-    )
-    .bind(workbook)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(internal)?;
+    // One run per workbook at a time, and none of them holds a pool connection while the
+    // engine validates (up to a minute per tab): this process's runs are told apart by an
+    // in-memory claim, a run in another process (or a test holding the lock) by a short
+    // `try` on the advisory lock taken and released here.
+    let Some(_claim) = Claim::take(workbook) else {
+        return Ok(skipped(Utc::now()));
+    };
+    let mut probe = st.db.pool.begin().await.map_err(internal)?;
+    let locked: bool = sqlx::query_scalar(LOCK_TRY)
+        .bind(workbook)
+        .fetch_one(&mut *probe)
+        .await
+        .map_err(internal)?;
+    probe.rollback().await.map_err(internal)?;
     if !locked {
         return Ok(skipped(Utc::now()));
     }
@@ -387,7 +419,14 @@ pub async fn run_point(
         .to_stored()
     });
     let status_json = serde_json::to_value(&status).map_err(internal)?;
-    store::policy_record_run(
+    // A short transaction: wait for the lock (a run elsewhere is recording), then store.
+    let mut tx = st.db.pool.begin().await.map_err(internal)?;
+    sqlx::query(LOCK_WAIT)
+        .bind(workbook)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+    let stored = store::policy_record_run(
         &mut tx,
         workbook,
         point.as_ref().map(|p| (p, at)),
@@ -395,6 +434,11 @@ pub async fn run_point(
     )
     .await?;
     tx.commit().await.map_err(internal)?;
+    if !stored {
+        // The workbook went back to `on_open` while this ran: nothing was stored, so nothing
+        // is claimed (no audit event saying it worked).
+        return Ok(skipped(at));
+    }
 
     // No row counts, values or engine text: the owner's count would disclose rows other
     // viewers cannot see.

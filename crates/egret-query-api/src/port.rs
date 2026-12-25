@@ -18,6 +18,8 @@
 use uuid::Uuid;
 
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::Stream;
@@ -29,6 +31,32 @@ use crate::{quote_ident, ColumnMeta, Engine, Limits, Param, TabularResult};
 pub type RowStream =
     Pin<Box<dyn Stream<Item = Result<Vec<Vec<serde_json::Value>>, egret_core::Error>> + Send>>;
 
+/// Whether a streamed result was cut at `limits.max_rows`: the source had more rows
+/// than the stream yielded.
+///
+/// Explicit on purpose (QA S4 on B1): a stream that simply ends looks the same whether
+/// the result was complete or capped, and an export that reported a prefix as the whole
+/// table would be wrong without anyone noticing. The producer marks it before it ends
+/// the stream; the consumer reads it **after** the stream returned `None` (before that
+/// it can still turn true). An `Err` item ends the stream with the flag meaningless.
+#[derive(Clone, Debug, Default)]
+pub struct Truncation(Arc<AtomicBool>);
+
+impl Truncation {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record that rows beyond the cap were dropped.
+    pub fn mark(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn is_truncated(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 /// The start of a streamed result: the column schema, then the rows as they arrive.
 pub struct StreamStart {
     pub columns: Vec<ColumnMeta>,
@@ -36,6 +64,9 @@ pub struct StreamStart {
     /// The engine's query id when it has one, so the caller can cancel the query
     /// (Sheets `cancel.rs`) when the stream is dropped early.
     pub query_id: Option<String>,
+    /// Set when the stream stopped at the row cap with rows left over. Read it once
+    /// `rows` has ended; see [`Truncation`].
+    pub truncated: Truncation,
 }
 
 impl std::fmt::Debug for StreamStart {
@@ -43,7 +74,32 @@ impl std::fmt::Debug for StreamStart {
         f.debug_struct("StreamStart")
             .field("columns", &self.columns)
             .field("query_id", &self.query_id)
+            .field("truncated", &self.truncated.is_truncated())
             .finish_non_exhaustive()
+    }
+}
+
+/// A whole [`TabularResult`] read with `max_rows = cap`, as a one-batch stream: the
+/// defaulted [`QueryExecPort::execute_stream_as`], and an implementation's path for an
+/// engine without paged reads. Rows past `cap` are cut, and the result counts as
+/// truncated when the delegate said so or returned more than `cap`.
+pub fn stream_from_result(result: TabularResult, cap: usize) -> StreamStart {
+    let truncated = Truncation::new();
+    let mut rows = result.rows;
+    if result.truncated || rows.len() > cap {
+        truncated.mark();
+    }
+    rows.truncate(cap);
+    let rows: RowStream = if rows.is_empty() {
+        Box::pin(futures_util::stream::empty())
+    } else {
+        Box::pin(futures_util::stream::once(async move { Ok(rows) }))
+    };
+    StreamStart {
+        columns: result.columns,
+        rows,
+        query_id: None,
+        truncated,
     }
 }
 
@@ -266,15 +322,23 @@ pub trait QueryExecPort: Send + Sync {
     ///
     /// Every obligation of [`Self::execute_as_with_params`] holds unchanged: the
     /// workspace scope check, running as `principal`, and the error table — for the
-    /// call itself and for an `Err` item in the stream. The stream ends after at most
-    /// `limits.max_rows` rows; `limits.timeout` bounds the whole read.
+    /// call itself. The stream ends after at most `limits.max_rows` rows, and
+    /// [`StreamStart::truncated`] says whether rows were left over: a capped read is
+    /// never silent. `limits.timeout` bounds the start (up to the column schema) and is
+    /// the engine's run-time limit; the caller bounds the whole read.
+    ///
+    /// An `Err` item mid-stream ends it. Its user-facing text never carries the
+    /// engine's words (the viewer of an export did not write its SQL): a policy denial
+    /// is `Forbidden`, a timeout or unreachable engine is typed as for
+    /// [`Self::execute_as`], anything else is a redacted `Internal`.
     ///
     /// # The default
     ///
     /// Defaulted so the hand-written test fakes keep compiling: it runs
     /// [`Self::execute_as_with_params`] once with `max_rows` capped at
     /// [`STREAM_DEFAULT_MAX_ROWS`] and yields the rows as exactly one batch (cut to that
-    /// cap if the implementation returned more), with no query id. The production
+    /// cap if the implementation returned more), with no query id
+    /// ([`stream_from_result`]). Hitting that lower cap marks the stream truncated. The production
     /// implementation (Trino, S4 task B7) overrides it with a real paged stream.
     async fn execute_stream_as(
         &self,
@@ -293,13 +357,7 @@ pub trait QueryExecPort: Send + Sync {
         let result = self
             .execute_as_with_params(ws, database_id, principal, sql, params, capped)
             .await?;
-        let mut rows = result.rows;
-        rows.truncate(cap);
-        Ok(StreamStart {
-            columns: result.columns,
-            rows: Box::pin(futures_util::stream::once(async move { Ok(rows) })),
-            query_id: None,
-        })
+        Ok(stream_from_result(result, cap))
     }
 
     /// [`Self::execute_as_with_params`] for a Sheets pivot or chart run: every
@@ -466,6 +524,81 @@ mod stream_tests {
             *port.seen_max.lock().unwrap(),
             Some(STREAM_DEFAULT_MAX_ROWS)
         );
+    }
+
+    /// QA S4 on B1: a stream cut at its cap says so. B9 reads the flag after the
+    /// stream ends and records `truncated: true` instead of calling the file complete.
+    #[tokio::test]
+    async fn default_stream_marks_truncated_when_rows_were_cut() {
+        let port = Fake {
+            rows: 25,
+            seen_max: Default::default(),
+        };
+        let (_, start) = drain(&port, 10).await;
+        assert!(start.truncated.is_truncated(), "25 rows cut to 10");
+    }
+
+    #[tokio::test]
+    async fn default_stream_is_not_truncated_when_everything_fit() {
+        let port = Fake {
+            rows: 10,
+            seen_max: Default::default(),
+        };
+        let (batches, start) = drain(&port, 10).await;
+        assert_eq!(batches, [10]);
+        assert!(
+            !start.truncated.is_truncated(),
+            "exactly max_rows is complete"
+        );
+    }
+
+    /// The 100k default cap is below an export's limit: when the delegate reports
+    /// it hit that lower cap, the stream is truncated even though `max_rows` was
+    /// never reached.
+    #[tokio::test]
+    async fn default_stream_marks_truncated_when_the_delegate_hit_the_default_cap() {
+        struct Capped;
+        #[async_trait::async_trait]
+        impl QueryExecPort for Capped {
+            async fn describe_as(
+                &self,
+                _ws: Uuid,
+                _database_id: Uuid,
+                _principal: egret_core::UserId,
+                _sql: &str,
+            ) -> Result<Vec<ColumnMeta>, egret_core::Error> {
+                Ok(vec![])
+            }
+            async fn execute_as(
+                &self,
+                _ws: Uuid,
+                _database_id: Uuid,
+                _principal: egret_core::UserId,
+                _sql: &str,
+                limits: Limits,
+            ) -> Result<TabularResult, egret_core::Error> {
+                Ok(TabularResult {
+                    columns: vec![],
+                    rows: vec![vec![]; 2],
+                    row_count: 2,
+                    bytes_scanned: None,
+                    truncated: limits.max_rows == STREAM_DEFAULT_MAX_ROWS,
+                })
+            }
+        }
+        let mut start = Capped
+            .execute_stream_as(
+                Uuid::nil(),
+                Uuid::nil(),
+                egret_core::UserId(Uuid::nil()),
+                "SELECT 1",
+                &[],
+                limits(1_048_575),
+            )
+            .await
+            .expect("stream starts");
+        while start.rows.next().await.is_some() {}
+        assert!(start.truncated.is_truncated());
     }
 
     #[tokio::test]

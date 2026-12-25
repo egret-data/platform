@@ -4002,9 +4002,50 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             svc.viz = egret_sheets::viz::run::VizService::with_cache_bytes(
                 config.sheets.viz_cache_bytes(),
             );
+            // File imports (S4 B6) spool to the same `[storage]` bucket as Data Apps.
+            svc.imports = egret_sheets::import::store::ImportService::new(
+                apps_storage.clone(),
+                config.storage.bucket.clone(),
+            );
+            // A workbook's refresh schedule is a hidden workflow flow (`egret.sheets`), and a
+            // failed scheduled run emails its owner through the workspace's SMTP settings.
+            svc.refresh_flow = Some(std::sync::Arc::new(
+                egret_workflow::managed::SheetFlows::new(db.clone()),
+            ));
+            svc.notifier = Some(std::sync::Arc::new(
+                egret_bin::sheets_notify::SheetsNotifier {
+                    db: db.clone(),
+                    smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
+                        db.clone(),
+                        secrets.clone(),
+                    ),
+                    transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
+                },
+            ));
+            // CSV/XLSX export files: the platform object store, one-time download, 1 h.
+            svc.exports = egret_sheets::export::job::ExportService::new(
+                apps_storage.clone(),
+                config.storage.bucket.clone(),
+            );
             svc
         },
     });
+    // `io.egret.sheets.RefreshWorkbook` (the task of that flow) runs the refresh through this
+    // port, as the workbook's owner. The workflow worker was built before Sheets, so it is
+    // installed now.
+    if let Some(state) = &sheets_api {
+        egret_workflow::worker::handlers::sheets_refresh::install(std::sync::Arc::new(
+            egret_sheets::refresh::schedule::ScheduledRefresh::new(state.clone()),
+        ));
+    }
+    // Expired import uploads: their objects and rows go every 5 minutes.
+    if let Some(api) = &sheets_api {
+        egret_sheets::import::store::spawn_sweeper(db.clone(), api.sheets.imports.clone());
+    }
+    if let Some(api) = &sheets_api {
+        // Expired files go, and jobs lost with a stopped process fail (S4 spec §6.2).
+        egret_sheets::export::sweep::spawn_sweeper(db.clone(), api.sheets.exports.clone());
+    }
 
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.
     let apps_pod = Some(egret_apps::PodApiState {

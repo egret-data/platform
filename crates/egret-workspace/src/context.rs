@@ -198,3 +198,74 @@ where
         }))
     }
 }
+
+/// Why [`for_user`] built no context.
+#[derive(Debug)]
+pub enum ContextError {
+    /// The user does not exist or is not `active`.
+    Inactive,
+    /// The user holds no role in the workspace (removed, or never a member), or the workspace is
+    /// not active.
+    NotMember,
+    /// A lookup failed; the caller must treat it as a refusal too.
+    Lookup(Error),
+}
+
+impl std::fmt::Display for ContextError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Inactive => f.write_str("the user is not active"),
+            Self::NotMember => f.write_str("the user is not a member of the workspace"),
+            Self::Lookup(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ContextError {}
+
+/// The context of `user` in `workspace` with no request: what a scheduled job acts as. It is the
+/// context `WsContext` would build for that user's own session, rebuilt from the live tables, so
+/// a user who was deactivated or lost their role since the job was set up gets nothing. There is
+/// no service identity to fall back to: the caller refuses.
+///
+/// Unlike `WsContext` it admits no object-guest: a job runs for a member.
+pub async fn for_user(
+    db: &egret_metastore::Db,
+    workspace: uuid::Uuid,
+    user: uuid::Uuid,
+) -> Result<WorkspaceContext, ContextError> {
+    let user_id = egret_core::UserId(user);
+    // The TTLs are the session service's; this path creates no session.
+    let sessions = SessionService::new(
+        db.clone(),
+        chrono::Duration::hours(1),
+        chrono::Duration::hours(1),
+    );
+    let principal = sessions
+        .principal_for_user(user_id)
+        .await
+        .map_err(ContextError::Lookup)?
+        .ok_or(ContextError::Inactive)?;
+    let ws = WorkspaceRepo::new(db.clone())
+        .get_by_id(egret_core::WorkspaceId(workspace))
+        .await
+        .map_err(ContextError::Lookup)?
+        .filter(|w| w.status == "active")
+        .ok_or(ContextError::NotMember)?;
+    let workspace_role = if principal.is_platform_admin() {
+        "platform_admin".to_string()
+    } else {
+        Authorizer::new(db.clone())
+            .workspace_roles_for(user_id, ws.id)
+            .await
+            .map_err(ContextError::Lookup)?
+            .into_iter()
+            .max_by_key(|r| workspace_role_rank(r))
+            .ok_or(ContextError::NotMember)?
+    };
+    Ok(WorkspaceContext {
+        workspace_id: ws.id,
+        principal,
+        workspace_role,
+    })
+}

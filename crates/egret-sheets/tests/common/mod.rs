@@ -37,6 +37,9 @@ pub struct FakeEngine {
     pub reject_snapshot: StdMutex<Option<i64>>,
     /// The validation count of a source whose SQL contains this text fails with this error.
     pub fail_count: StdMutex<Option<(String, Error)>>,
+    /// The validation count waits here: `(entered, release)`. A test sets it to look at the
+    /// system while a run is mid-validation.
+    pub hold_count: StdMutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 fn col(name: &str, ty: &str) -> ColumnMeta {
@@ -53,6 +56,7 @@ impl FakeEngine {
             snap: StdMutex::new(Snap::Id(1)),
             reject_snapshot: StdMutex::new(None),
             fail_count: StdMutex::new(None),
+            hold_count: StdMutex::new(None),
         }
     }
     pub fn set_snapshot(&self, snap: Snap) {
@@ -138,6 +142,12 @@ impl QueryExecPort for FakeEngine {
         }
         self.refuse_if_rejected(sql)?;
         if sql.contains("count(*)") {
+            // One-shot: only the first count waits, so a second count can never hang a test.
+            let hold = self.hold_count.lock().unwrap().take();
+            if let Some((entered, release)) = hold {
+                entered.notify_one();
+                release.notified().await;
+            }
             if let Some((needle, err)) = &*self.fail_count.lock().unwrap() {
                 if sql.contains(needle.as_str()) {
                     return Err(match err {
@@ -181,6 +191,8 @@ pub struct Fixture {
     pub viewer_tok: String,
     pub admin_tok: String,
     pub engine: Arc<FakeEngine>,
+    /// The state the app was built from, for a test that runs a port directly.
+    pub state: SheetsApiState,
     audit_rx: Arc<Mutex<tokio::sync::mpsc::Receiver<AuditEvent>>>,
 }
 
@@ -215,6 +227,11 @@ async fn token_for(sessions: &SessionService, uid: Uuid) -> String {
 }
 
 pub async fn fixture() -> Fixture {
+    fixture_with(|_| {}).await
+}
+
+/// `configure` may change the state (install a port) before the app is built from it.
+pub async fn fixture_with(configure: impl FnOnce(&mut SheetsApiState)) -> Fixture {
     let url = egret_test_db::url().await.expect("DATABASE_URL");
     let db = Db::connect(&url, 8).await.expect("connect");
     db.migrate().await.expect("migrate");
@@ -257,7 +274,7 @@ pub async fn fixture() -> Fixture {
     );
     let (sink, rx) = AuditSink::new(4096);
     let engine = Arc::new(FakeEngine::new());
-    let st = SheetsApiState {
+    let mut st = SheetsApiState {
         db: db.clone(),
         sessions: sessions.clone(),
         workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
@@ -269,13 +286,15 @@ pub async fn fixture() -> Fixture {
         windows: Default::default(),
         sheets: Default::default(),
     };
+    configure(&mut st);
     Fixture {
         owner_tok: token_for(&sessions, owner).await,
         editor_tok: token_for(&sessions, editor).await,
         viewer_tok: token_for(&sessions, viewer).await,
         admin_tok: token_for(&sessions, admin).await,
         db,
-        app: sheets_app(st),
+        app: sheets_app(st.clone()),
+        state: st,
         slug,
         database,
         owner,

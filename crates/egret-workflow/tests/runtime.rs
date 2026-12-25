@@ -2766,6 +2766,8 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
     want.push(egret_workflow::worker::handlers::dbt_run_job::TYPE_ID.to_string());
     // P4.4: `io.egret.dbt.RunPipeline`, the hidden flow of a pipeline schedule; also a port.
     want.push(egret_workflow::worker::handlers::dbt_run_pipeline::TYPE_ID.to_string());
+    // R5 S4 B4: `io.egret.sheets.RefreshWorkbook`, the hidden flow of a workbook refresh.
+    want.push(egret_workflow::worker::handlers::sheets_refresh::TYPE_ID.to_string());
     want.sort_unstable();
     assert_eq!(reg.type_ids(), want);
     assert_eq!(default_runner, None, "publish has no runner to default to");
@@ -2836,6 +2838,7 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
             "io.egret.dbt.RunPipeline",
             "io.egret.dbt.RunStep",
             "io.egret.dbt.StartRun",
+            "io.egret.sheets.RefreshWorkbook",
             // Package #14a Task 1.
             "io.kestra.plugin.core.execution.PurgeExecutions",
             // Package #14a Task 3.
@@ -2878,10 +2881,11 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
     // The fifth `+ 1` is `TemplatedTask` (package #14b Task 1).
     // The sixth `+ 1` is `io.egret.dbt.RunJob` (P3 BE#3).
     // The seventh `+ 1` is `io.egret.dbt.RunPipeline` (P4.4).
+    // The eighth `+ 1` is `io.egret.sheets.RefreshWorkbook` (R5 S4 B4).
     // The `+ 3` is `io.egret.dbt.StartRun`, `RunStep` and `FinishRun` (R1.5 PR 5a).
     assert_eq!(
         reg.type_ids().len(),
-        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3 + 18
+        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3 + 18
     );
     assert_eq!(default_runner, Some(RunnerKind::Docker));
     assert!(

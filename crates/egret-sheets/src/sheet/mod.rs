@@ -50,12 +50,19 @@ pub struct SheetService {
     pub cache: Arc<cache::ModelCache>,
     pub gate: Arc<gate::EvalGate>,
     pub limits: SheetLimits,
+    /// File imports: where uploads are kept and for how long (S4 spec §5).
+    pub imports: crate::import::store::ImportService,
+    /// Export jobs: where files are kept, for how long, and the jobs running here (S4 §6.2).
+    pub exports: crate::export::job::ExportService,
     /// Pivot and chart runs: result cache, per-viewer run limit, engine timeout (S3).
     pub viz: crate::viz::run::VizService,
     /// Keeps a workbook's hidden refresh flow in step with its schedule (S4 spec §4.2).
     /// `None` = no flow: the policy is stored and `next_run_at` stays `null` until `egret-bin`
     /// installs the real port (B4).
     pub refresh_flow: Option<Arc<dyn egret_analytics_api::SheetRefreshFlowPort>>,
+    /// Tells an owner their refresh failed (S4 spec §4.5); `None` = banner only, audited
+    /// `sheet.refresh_notify_failed`.
+    pub notifier: Option<Arc<dyn crate::refresh::schedule::SheetNotifier>>,
 }
 
 impl SheetService {
@@ -65,8 +72,11 @@ impl SheetService {
             cache: Arc::new(cache::ModelCache::new(bytes)),
             gate: Arc::default(),
             limits: SheetLimits::default(),
+            imports: Default::default(),
+            exports: Default::default(),
             viz: Default::default(),
             refresh_flow: None,
+            notifier: None,
         }
     }
 }

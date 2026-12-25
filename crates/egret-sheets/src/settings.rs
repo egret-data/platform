@@ -10,8 +10,9 @@
 //! - the **limits** live in the existing `workspaces.settings` jsonb column
 //!   (migration `0003`), under the key `sheets`
 //!   (`{"max_tabs":…,"window_max_rows":…,"copy_max_cells":…,"max_cells":…,
-//!   "max_calc_columns":…,"max_sheet_rows":…,"viz_max_rows":…,
-//!   "paste_from_data":"allow"|"block"}`). The column had
+//!   "max_calc_columns":…,"max_sheet_rows":…,"viz_max_rows":…,"import_max_mb":…,
+//!   "export_max_rows":…,"paste_from_data":"allow"|"block",
+//!   "refresh_schedules":"allow"|"block"}`). The column had
 //!   no reader or writer before this, so no second table is needed: an absent
 //!   key is the code-defined default in [`SETTINGS`], and only [`set`] writes
 //!   it, so every stored value has passed [`validate`]. [`set`] merges into the
@@ -81,6 +82,9 @@ impl SettingSpec {
 /// `sheets.paste_from_data` values (S2 spec §7.4, decision O2).
 pub const PASTE_ALLOW: &str = "allow";
 pub const PASTE_BLOCK: &str = "block";
+/// `sheets.refresh_schedules` values (S4 spec §4.2, §7.5).
+pub const SCHEDULES_ALLOW: &str = "allow";
+pub const SCHEDULES_BLOCK: &str = "block";
 
 /// Every workspace setting this build knows, in the order the docs list them.
 ///
@@ -156,6 +160,38 @@ pub const SETTINGS: &[SettingSpec] = &[
             default: crate::viz::run::DEFAULT_MAX_ROWS,
             min: 100,
             max: crate::viz::run::DEFAULT_MAX_ROWS,
+        },
+    },
+    SettingSpec {
+        key: "import_max_mb",
+        label: "Maximum size of an imported file (MB)",
+        description: "An XLSX or CSV upload over this size is refused with `import_too_large` \
+                      (S4 spec §5.1).",
+        kind: SettingKind::Int {
+            default: crate::dto::DEFAULT_IMPORT_MAX_MB as i64,
+            min: 1,
+            max: crate::dto::DEFAULT_IMPORT_MAX_MB as i64,
+        },
+    },
+    SettingSpec {
+        key: "export_max_rows",
+        label: "Maximum rows in one export",
+        description: "Rows one export may write; more rows are cut and the job is flagged \
+                      `truncated` (S4 spec §5.2).",
+        kind: SettingKind::Int {
+            default: crate::dto::DEFAULT_EXPORT_MAX_ROWS as i64,
+            min: 1,
+            max: crate::dto::DEFAULT_EXPORT_MAX_ROWS as i64,
+        },
+    },
+    SettingSpec {
+        key: "refresh_schedules",
+        label: "Allow refresh schedules",
+        description: "`allow` or `block`: `block` refuses new refresh schedules with \
+                      `schedules_blocked` and leaves existing ones running (S4 spec §4.2).",
+        kind: SettingKind::Choice {
+            default: SCHEDULES_ALLOW,
+            choices: &[SCHEDULES_ALLOW, SCHEDULES_BLOCK],
         },
     },
     SettingSpec {
@@ -239,6 +275,24 @@ impl PasteFromData {
     }
 }
 
+/// `sheets.refresh_schedules`: `Block` refuses new refresh schedules (`403 schedules_blocked`)
+/// and leaves existing ones running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RefreshSchedules {
+    #[default]
+    Allow,
+    Block,
+}
+
+impl RefreshSchedules {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => SCHEDULES_ALLOW,
+            Self::Block => SCHEDULES_BLOCK,
+        }
+    }
+}
+
 /// The effective sheets settings for one workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SheetsSettings {
@@ -253,7 +307,12 @@ pub struct SheetsSettings {
     pub max_sheet_rows: u32,
     /// Result rows of one pivot or chart run (100…10,000).
     pub viz_max_rows: u32,
+    /// Largest import upload, in MiB (1…100).
+    pub import_max_mb: u32,
+    /// Rows one export may write (1…1,000,000); more rows are cut and flagged `truncated`.
+    pub export_max_rows: u32,
     pub paste_from_data: PasteFromData,
+    pub refresh_schedules: RefreshSchedules,
 }
 
 impl Default for SheetsSettings {
@@ -266,7 +325,10 @@ impl Default for SheetsSettings {
             max_calc_columns: int_default("max_calc_columns") as usize,
             max_sheet_rows: int_default("max_sheet_rows") as u32,
             viz_max_rows: int_default("viz_max_rows") as u32,
+            import_max_mb: int_default("import_max_mb") as u32,
+            export_max_rows: int_default("export_max_rows") as u32,
             paste_from_data: PasteFromData::default(),
+            refresh_schedules: RefreshSchedules::default(),
         }
     }
 }
@@ -294,6 +356,15 @@ impl SheetsSettings {
                 "max_calc_columns" => out.max_calc_columns = n as usize,
                 "max_sheet_rows" => out.max_sheet_rows = n as u32,
                 "viz_max_rows" => out.viz_max_rows = n as u32,
+                "import_max_mb" => out.import_max_mb = n as u32,
+                "export_max_rows" => out.export_max_rows = n as u32,
+                "refresh_schedules" => {
+                    out.refresh_schedules = if v.as_str() == Some(SCHEDULES_BLOCK) {
+                        RefreshSchedules::Block
+                    } else {
+                        RefreshSchedules::Allow
+                    }
+                }
                 "paste_from_data" => {
                     out.paste_from_data = if v.as_str() == Some(PASTE_BLOCK) {
                         PasteFromData::Block
@@ -314,6 +385,11 @@ impl SheetsSettings {
             max_calc_columns: self.max_calc_columns,
             ..doc::Limits::default()
         }
+    }
+
+    /// True when new refresh schedules may be set.
+    pub fn schedules_allowed(&self) -> bool {
+        self.refresh_schedules == RefreshSchedules::Allow
     }
 
     /// True when a paste from a data tab is allowed.

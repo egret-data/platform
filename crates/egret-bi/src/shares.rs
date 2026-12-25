@@ -76,13 +76,8 @@ fn read_action(kind: &str) -> Option<&'static str> {
 }
 
 /// The action a caller must hold to export an object's data. Only sheets carry a
-/// dedicated export permission today (`sheet:export`, reserved for S4, where the
-/// export route gates on it).
-///
-/// TODO(R5 S4): called by the sheet export route. Until then its only callers are its
-/// unit test and the catalog drift test's `PERM_TABLE_FNS` list
-/// (`crates/egret-controlplane/tests/catalog_drift.rs`), which checks the literal
-/// permission keys it returns against the catalog.
+/// dedicated export permission today (`sheet:export`); the sheet export route
+/// (`egret-sheets` `routes_export::start_export`) gates on it before anything else.
 pub fn export_action(kind: &str) -> Option<&'static str> {
     match kind {
         "sheet" => Some("sheet:export"),

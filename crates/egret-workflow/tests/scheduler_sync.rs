@@ -604,7 +604,9 @@ fn every_flows_writer_calls_sync() {
             // `managed.rs`: the hidden flows of dbt jobs (P3 BE#3) and of pipelines (P4.4) share
             // `upsert` (update, insert, go live: three statements, and it calls
             // `scheduler::sync`) and each has its own `remove` (one DELETE, then
-            // `scheduler::sync`).
+            // `scheduler::sync`). R5 S4 B4: the hidden flows of workbook refreshes add a third
+            // `remove` of the same shape.
+            "remove",
             "remove",
             "remove",
             "restore",

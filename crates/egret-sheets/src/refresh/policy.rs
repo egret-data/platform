@@ -56,20 +56,45 @@ pub async fn load_policy(
     db: &PgPool,
     workbook: Uuid,
 ) -> Result<Option<PolicyRow>, ApiError<SheetsHttpError>> {
-    let Some(rec) = store::policy_get(db, workbook).await? else {
-        return Ok(None);
-    };
+    match store::policy_get(db, workbook).await? {
+        Some(rec) => Ok(Some(decode_record(rec)?)),
+        None => Ok(None),
+    }
+}
+
+/// Like [`load_policy`] inside a transaction, taking the row's lock: the caller's change is
+/// made on what it read, not on what another change has since replaced.
+pub async fn load_policy_locked(
+    conn: &mut sqlx::PgConnection,
+    workbook: Uuid,
+) -> Result<Option<PolicyRow>, ApiError<SheetsHttpError>> {
+    match store::policy_get_locked(conn, workbook).await? {
+        Some(rec) => Ok(Some(decode_record(rec)?)),
+        None => Ok(None),
+    }
+}
+
+fn decode_record(rec: store::PolicyRecord) -> Result<PolicyRow, Error> {
     let point = match (rec.point, rec.point_at) {
         (Some(v), Some(at)) => Some(RefreshPoint::from_stored(v, at)?),
         _ => None,
     };
-    Ok(Some(PolicyRow {
+    Ok(PolicyRow {
         mode: mode_from(&rec.mode)?,
         schedule: rec.schedule.map(|v| decode("schedule", v)).transpose()?,
         enabled: rec.enabled,
         point,
         status: rec.status.map(|v| decode("status", v)).transpose()?,
-    }))
+    })
+}
+
+/// A failed run's tab reasons name tables and say what the owner may not read; spec §4.5 shows
+/// them to people who can write the workbook only. Readers keep the tab and its code.
+pub fn without_reasons(mut status: RefreshStatus) -> RefreshStatus {
+    for t in &mut status.tabs {
+        t.message.clear();
+    }
+    status
 }
 
 /// Drop the schedule fields a cadence does not read: `hourly` has no hour or weekday, `daily` no

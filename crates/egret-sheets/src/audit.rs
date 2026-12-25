@@ -20,9 +20,17 @@ pub const REFRESH: &str = "sheet.refresh";
 /// A workbook's refresh mode, schedule or pause changed (S4 spec §7.4): `detail` carries
 /// `mode`, `cadence` and `enabled`, never the time or the zone.
 pub const REFRESH_SETTINGS: &str = "sheet.refresh_settings";
+/// The owner could not be told that a refresh failed; `detail.kind` says why, never an address.
+pub const REFRESH_NOTIFY_FAILED: &str = "sheet.refresh_notify_failed";
 /// Data-tab values pasted into a sheet tab (S2 spec §7.3, decision O2): `detail` carries the
 /// target `tab`, `from_data_tab` and the `cells` count, never a value.
 pub const PASTE: &str = "sheet.paste";
+/// A file was imported as a new sheet tab (S4 spec §5.1): `detail` carries `format`, `bytes`,
+/// `rows`, `cols`, `cells` and `sheet_count`, never the file name or a value.
+pub const IMPORT: &str = "sheet.import";
+/// A tab or a selection was exported (S4 spec §7.4): `detail` carries `tab`, `kind`, `format`,
+/// `scope`, `rows`, `columns`, `truncated`, `bytes` and `job`, never a value or the file name.
+pub const EXPORT: &str = "sheet.export";
 /// A workspace admin changed the sheets limits (`resource_type` `workspace`).
 pub const SETTINGS_UPDATE: &str = "sheet.settings_update";
 

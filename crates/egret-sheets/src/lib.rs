@@ -22,6 +22,7 @@ pub mod deep;
 pub mod doc;
 pub mod dto;
 pub mod edge;
+pub mod export;
 pub mod filters;
 pub mod import;
 pub mod index;

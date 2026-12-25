@@ -214,7 +214,29 @@ pub enum SheetsHttpError {
     NotOwner,
     /// 409 `refresh_running`: a refresh of this workbook is already running.
     RefreshRunning,
+    /// 403 `schedules_blocked`: the workspace admin turned new refresh schedules off.
+    SchedulesBlocked,
+    /// 403 `export_forbidden`: the caller may read the workbook but lacks `sheet:export`.
+    ExportForbidden,
+    /// 429 `too_many_exports`: the caller already has 2 exports going.
+    TooManyExports,
+    /// 410 `export_gone`: the file was downloaded already or expired.
+    ExportGone,
+    /// 409 `export_not_ready`: the job is not `done` yet.
+    ExportNotReady,
+    /// 503 `export_unavailable`: this server has no object store for export files.
+    ExportUnavailable,
 }
+
+/// `export_forbidden` (S4 spec §6.3).
+pub const EXPORT_FORBIDDEN_MESSAGE: &str = "You can open this workbook but not download its data. \
+Ask a workspace admin for export rights.";
+/// `too_many_exports` (S4 spec §6.3).
+pub const TOO_MANY_EXPORTS_MESSAGE: &str =
+    "You already have 2 downloads in progress. Wait for one to finish.";
+/// `export_gone` (S4 spec §6.3).
+pub const EXPORT_GONE_MESSAGE: &str =
+    "This download has expired or was already used. Export again.";
 
 impl From<ValidationError> for SheetsHttpError {
     fn from(v: ValidationError) -> Self {
@@ -388,6 +410,60 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: "Only the owner of this workbook can change its schedule.".into(),
                     code: Some("not_owner".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::SchedulesBlocked => (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: "A workspace admin has turned off refresh schedules.".into(),
+                    code: Some("schedules_blocked".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::ExportForbidden => (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: EXPORT_FORBIDDEN_MESSAGE.into(),
+                    code: Some("export_forbidden".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::TooManyExports => (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(ErrorBody {
+                    error: TOO_MANY_EXPORTS_MESSAGE.into(),
+                    code: Some("too_many_exports".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::ExportGone => (
+                StatusCode::GONE,
+                Json(ErrorBody {
+                    error: EXPORT_GONE_MESSAGE.into(),
+                    code: Some("export_gone".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::ExportNotReady => (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: "This export is not finished yet.".into(),
+                    code: Some("export_not_ready".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::ExportUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "Downloads are not available on this server.".into(),
+                    code: Some("export_unavailable".into()),
                     details: None,
                 }),
             )
@@ -883,11 +959,18 @@ pub(crate) async fn get_workbook(
     Path((_workspace, id)): Path<(String, Uuid)>,
 ) -> SheetsResult<Response> {
     let (obj, mut wb) = resolve(&st, &ctx, id).await?;
-    require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
+    require_object(&*st.pdp, &ctx, PERM_READ, obj.clone()).await?;
     // The last refresh run, for the banner (S4 spec §4.5); `null` in `on_open` mode.
     wb.refresh_status = crate::refresh::policy::load_policy(&st.db.pool, wb.id)
         .await?
         .and_then(|p| p.status);
+    // Why a tab failed is for people who can write the workbook (spec §4.5).
+    if !object_allowed(&st, &ctx, PERM_WRITE, obj).await? {
+        wb.refresh_status = wb
+            .refresh_status
+            .take()
+            .map(crate::refresh::policy::without_reasons);
+    }
     Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
 }
 
@@ -1101,10 +1184,12 @@ fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
             settings::PasteFromData::Allow => crate::dto::PasteFromDataMode::Allow,
             settings::PasteFromData::Block => crate::dto::PasteFromDataMode::Block,
         },
-        // Stored and enforced from B11; until then the effective values are the S4 defaults.
-        import_max_mb: crate::dto::DEFAULT_IMPORT_MAX_MB,
-        export_max_rows: crate::dto::DEFAULT_EXPORT_MAX_ROWS,
-        refresh_schedules: crate::dto::RefreshSchedulesMode::Allow,
+        import_max_mb: s.import_max_mb,
+        export_max_rows: s.export_max_rows,
+        refresh_schedules: match s.refresh_schedules {
+            settings::RefreshSchedules::Allow => crate::dto::RefreshSchedulesMode::Allow,
+            settings::RefreshSchedules::Block => crate::dto::RefreshSchedulesMode::Block,
+        },
     }
 }
 
@@ -1192,6 +1277,17 @@ pub(crate) async fn trash_workbook(
         wb.version,
         Value::Null,
     );
+    if let Err(e) = crate::refresh::schedule::on_trash_change(
+        &st,
+        ctx.workspace_id.0,
+        id,
+        true,
+        ctx.principal.user_id.0,
+    )
+    .await
+    {
+        tracing::warn!(workbook = %id, "refresh flow not updated: {e}");
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1231,6 +1327,17 @@ pub(crate) async fn restore_workbook(
         wb.version,
         Value::Null,
     );
+    if let Err(e) = crate::refresh::schedule::on_trash_change(
+        &st,
+        ctx.workspace_id.0,
+        id,
+        false,
+        ctx.principal.user_id.0,
+    )
+    .await
+    {
+        tracing::warn!(workbook = %id, "refresh flow not updated: {e}");
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1270,6 +1377,9 @@ pub(crate) async fn delete_workbook(
                 wb.version,
                 Value::Null,
             );
+            if let Err(e) = crate::refresh::schedule::on_delete(&st, ctx.workspace_id.0, id).await {
+                tracing::warn!(workbook = %id, "refresh flow not removed: {e}");
+            }
             Ok(StatusCode::NO_CONTENT)
         }
         store::DeleteOutcome::NotTrashed => Err(domain(SheetsHttpError::NotTrashed)),
@@ -1927,10 +2037,10 @@ pub(crate) async fn refresh_tab(
 const BUILDING_RETRY_AFTER_SECS: &str = "2";
 
 /// One tab of one session, resolved for the caller.
-struct TabContext {
-    src: ResolvedSource,
-    calc: calc::CalcPlan,
-    plan: tab::TabPlan,
+pub(crate) struct TabContext {
+    pub(crate) src: ResolvedSource,
+    pub(crate) calc: calc::CalcPlan,
+    pub(crate) plan: tab::TabPlan,
     exec: ViewerExec,
     index_key: crate::index::BoundaryIndexKey,
     cache_key: String,
@@ -1945,7 +2055,7 @@ pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(
 
 /// Resolve the session (or, without one, the live current version) into the
 /// tab's pinned source, column types, sort keys and bound filters.
-async fn tab_context(
+pub(crate) async fn tab_context(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     id: Uuid,

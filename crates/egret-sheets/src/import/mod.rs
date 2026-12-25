@@ -12,8 +12,10 @@
 //! - nothing here panics on any input (proptest in `tests/s4_import_parse.rs`); calamine calls are
 //!   additionally wrapped in `catch_unwind`.
 
+pub mod commit;
 pub mod csv;
 pub mod detect;
+pub mod store;
 pub mod xlsx;
 
 use std::time::Instant;

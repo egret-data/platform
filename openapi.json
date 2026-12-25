@@ -23604,16 +23604,6 @@
               }
             }
           },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "503": {
             "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
@@ -23698,16 +23688,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23841,16 +23821,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24113,18 +24083,8 @@
               }
             }
           },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "503": {
-            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "description": "`sheets_not_enabled`; `import_timeout`: reading the file took more than 120 seconds; `import_unavailable`: imports are not set up on this server",
             "content": {
               "application/json": {
                 "schema": {
@@ -24270,18 +24230,8 @@
               }
             }
           },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "503": {
-            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "description": "`sheets_not_enabled`; `import_timeout`: reading the file took more than 120 seconds; `import_unavailable`: imports are not set up on this server",
             "content": {
               "application/json": {
                 "schema": {
@@ -24364,16 +24314,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24525,18 +24465,8 @@
               }
             }
           },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "503": {
-            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "description": "`sheets_not_enabled`; `import_timeout`: reading the file took more than 120 seconds; `import_unavailable`: imports are not set up on this server",
             "content": {
               "application/json": {
                 "schema": {
@@ -25750,16 +25680,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {

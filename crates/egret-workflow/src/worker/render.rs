@@ -1155,6 +1155,521 @@ pub async fn execution_render_context(
     Ok(surface.context(&ctx.plan, &state, None, false))
 }
 
+/// What one render pass did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pass {
+    /// Nothing was left to render at this state.
+    Nothing,
+    /// At least one slot was filled, or at least one run was failed by a render
+    /// that would not resolve. The caller must ask `advance()` again.
+    Rendered,
+}
+
+/// **Tier A — `runIf:`, and it goes FIRST.**
+///
+/// Kestra decides a `runIf:` before it resolves anything else about the task,
+/// and the order is observable: a `Loop` whose `runIf:` is falsy is `SKIPPED`
+/// without its `values:` ever being resolved, so a tier that rendered both at
+/// once could fail a run on an expression Kestra never evaluated.
+///
+/// A `runIf:` that will not render **fails the run, with no attempt** —
+/// `valids/task-runif`'s `willfailedtheflow` is `["CREATED","FAILED"]` with
+/// `attempts: []` in the golden, which is a different shape from a skip
+/// (`["CREATED","SKIPPED"]`, one attempt).
+///
+/// W9c Task 9 (final review I2): a render that failed because a per-call
+/// read limit was spent ([`failed_on_a_limit`]) fails the run WITH that
+/// message; every other failure stays silent, as the golden has it.
+pub(super) fn render_run_if(
+    surface: &Surface,
+    plan: &Plan,
+    state: &mut ExecutionState,
+    secrets: Option<(&Prefetch, Uuid)>,
+    side: &mut RenderSide,
+) -> Pass {
+    let pending: Vec<RunIx> = (0..state.runs.len())
+        .filter(|&ix| {
+            plan.tasks
+                .get(state.runs[ix].task)
+                .and_then(|t| t.run_if.as_deref())
+                .is_some()
+                && state.runs[ix].history.last() == Some(&RunState::Created)
+                && state.runs[ix].rendered_run_if.is_none()
+        })
+        .collect();
+    if pending.is_empty() {
+        return Pass::Nothing;
+    }
+    for ix in pending {
+        let expression = plan.tasks[state.runs[ix].task]
+            .run_if
+            .clone()
+            .expect("filtered on Some above");
+        let mut cx = surface.context(plan, state, Some(ix), true);
+        // Package 10a Task 2: a `runIf:` that calls `secret()` renders once,
+        // with the value read through the attempt's prefetch (a miss rolls the
+        // attempt back and is fetched with no transaction open). The verdict
+        // is taken on the real text, and **only the verdict is stored** --
+        // `rendered_run_if` is a persisted, served column, and `{{ secret('k') }}`
+        // alone renders to the value.
+        let uses_secret = crate::runners::secrets::text_uses_secret(&expression);
+        let rendered = match secrets.filter(|_| uses_secret) {
+            Some((prefetch, workspace)) => prefetch
+                .render_secret_once(workspace, &expression, &cx)
+                .map(|r| {
+                    cx.redact(&r.values);
+                    verdict_text(&r.text)
+                }),
+            None => crate::render_str(&expression, &cx).map_err(|e| e.to_string()),
+        };
+        let limit = surface.take_limit_failure();
+        match rendered {
+            Ok(value) => state.runs[ix].rendered_run_if = Some(value),
+            Err(message) if uses_secret && secrets.is_some() && limit.is_none() => {
+                // The author's own error, masked, naming the secret and
+                // never a value.
+                failed_on_a_limit(state, ix, Some(message), side)
+            }
+            Err(_) => failed_on_a_limit(state, ix, limit, side),
+        }
+    }
+    Pass::Rendered
+}
+
+/// What `rendered_run_if` stores for a `runIf:` that resolved a secret: the
+/// verdict, not the text the secret was rendered into.
+fn verdict_text(rendered: &str) -> String {
+    if crate::executor::is_truthy(rendered) {
+        "true"
+    } else {
+        "false"
+    }
+    .to_string()
+}
+
+/// Fail run `ix` for a render that would not resolve: with the message of
+/// the per-call read limit it met (`storage::prefetch`, final review I2), if
+/// it met one -- egret's own bound, which the author cannot see any other
+/// way -- and silently otherwise, as before.
+fn failed_on_a_limit(
+    state: &mut ExecutionState,
+    ix: RunIx,
+    limit: Option<String>,
+    side: &mut RenderSide,
+) {
+    fail(state, ix);
+    if let Some(message) = limit {
+        side.failures.push((ix, message));
+    }
+}
+
+/// What a render pass produced beside the state, for `settle` to write in
+/// the same transaction after `persist` (W9a Task 11).
+#[derive(Debug, Default)]
+pub(super) struct RenderSide {
+    /// Each run a render failed WITH a message: a `Loop` whose values file
+    /// cannot be iterated, and (W9c Task 9) a render that met a per-call read
+    /// limit. Every other render failure fails its run without one.
+    pub(super) failures: Vec<(RunIx, String)>,
+    /// Each `Loop` run whose values were read from a file, with those values
+    /// in file order: written to `workflow.loop_file_values`, not to the
+    /// run's `rendered` (fix round 1; see `executor::rendered_from_file`).
+    pub(super) file_values: Vec<(RunIx, Vec<String>)>,
+    /// Group C2 Task 4: the execution's whole new `variables` object, after
+    /// the last `SetVariables`/`UnsetVariables` this settle computed.
+    pub(super) variables: Option<Value>,
+    /// Group C2 Task 4: the execution's whole new label list, after the last
+    /// `Labels` this settle computed (`[{"key", "value"}]`, as
+    /// `labels::own_labels` reads it back).
+    pub(super) labels: Option<Vec<crate::models::Label>>,
+    /// Group C2 Task 4: the `taskrun.id` each update run rendered with, for a
+    /// run whose row this settle creates (see [`Surface::reserve_id`]).
+    /// Debt D12 (M7): and the new id of each run a `Command::RestartLoop`
+    /// threw away (`claim::renew_restarted_ids`), in the order reserved.
+    pub(super) run_ids: Vec<(RunIx, Uuid)>,
+}
+
+impl RenderSide {
+    /// Nothing for `settle` to write.
+    pub(super) fn is_empty(&self) -> bool {
+        self.failures.is_empty()
+            && self.file_values.is_empty()
+            && self.variables.is_none()
+            && self.labels.is_none()
+            && self.run_ids.is_empty()
+    }
+}
+
+/// **Tier C -- group C2's executor updates: `SetVariables`, `UnsetVariables`
+/// and `Labels`** (spec §3.1-§3.3).
+///
+/// A pass of its own rather than an arm of [`render_expressions`]: that pass's
+/// population is "one expression per task" and it reads a fixed surface,
+/// while an update renders a whole spec and CHANGES the surface -- every later
+/// render pass of this settle (the next task's `{{ vars.x }}`, an update
+/// created in a later pass) must see the new value, as Kestra's next task
+/// reads the updated execution. Updates in THIS pass do not: see below.
+///
+/// The population: an `Update` run still `CREATED` with no `rendered`, whose
+/// `runIf:` (if any) has rendered truthy -- a falsy one is `advance()`'s
+/// `SkipRun`, and a pending one is [`render_run_if`]'s to decide first -- and
+/// **only while `advance()` itself still drives the execution**
+/// ([`crate::executor::drives_forward`], group C2 ruling D9), or runs its
+/// post-terminal phase ([`crate::executor::drives_after`], end hooks #2b):
+/// not once it is terminated, and not while it is `KILLING`, which creates and starts nothing
+/// (an update computed then would still be written by `settle`). A `PAUSED`
+/// or `RETRYING` execution DOES compute: `advance()` keeps driving a paused
+/// run's siblings and a retrying run's siblings, and an update there must not
+/// wait for the resume or the retry delay.
+///
+/// Each update renders against the surface as this pass began, and its
+/// change is computed onto the CURRENT value, in run order -- Kestra's
+/// `handleWorkerTasks` builds every `RunContext` from the execution as the
+/// cycle began, and `handleExecutionUpdatingTasks` then applies each update
+/// to the live, already updated execution (debt D10). So of two updates in
+/// one `Parallel` the later one renders what the earlier one saw and merges
+/// onto what the earlier one wrote; `overwrite: false` checks the live value.
+///
+/// A computed update records the new value in `side` and is completed HERE,
+/// `CREATED RUNNING SUCCESS` in this pass ([`complete`], final review I1) --
+/// not left `CREATED` for `advance()`, where a failing sibling in the same
+/// `Parallel`/`Dag` would fail it first while its change was still written.
+/// Both live and die with this settle's transaction: a settle that rolls back
+/// loses the completion and the column write together, so no other
+/// bookkeeping is needed. A failed one is `Command::FailUnstarted` -- one
+/// attempt `[FAILED]`, the golden's shape -- with its message.
+pub(super) fn render_updates(
+    surface: &mut Surface,
+    plan: &Plan,
+    state: &mut ExecutionState,
+    now: Tick,
+    side: &mut RenderSide,
+) -> Pass {
+    // End hooks #2b (spec §5): and while the post-terminal phase runs, so an
+    // update inside `afterExecution:` is computed rather than left `CREATED`.
+    if !crate::executor::drives_forward(state) && !crate::executor::drives_after(plan, state) {
+        return Pass::Nothing;
+    }
+    let pending: Vec<RunIx> = (0..state.runs.len())
+        .filter(|&ix| {
+            let run = &state.runs[ix];
+            let Some(task) = plan.tasks.get(run.task) else {
+                return false;
+            };
+            matches!(task.kind, TaskKind::ExecutionUpdate { .. })
+                && run.history.last() == Some(&RunState::Created)
+                && run.rendered.is_none()
+                && (task.run_if.is_none()
+                    || run
+                        .rendered_run_if
+                        .as_deref()
+                        .is_some_and(crate::executor::is_truthy))
+        })
+        .collect();
+    if pending.is_empty() {
+        return Pass::Nothing;
+    }
+    // Debt D10: every context first, from the surface as this pass began
+    // (Kestra's frozen `RunContext`); no update below changes what another
+    // one renders.
+    let contexts: Vec<(RunIx, RenderContext)> = pending
+        .into_iter()
+        .map(|ix| {
+            let (id, fresh) = surface.reserve_id(ix);
+            if fresh {
+                side.run_ids.push((ix, id));
+            }
+            (ix, surface.context(plan, state, Some(ix), true))
+        })
+        .collect();
+    for (ix, cx) in contexts {
+        // ... and each change onto the CURRENT value, in run order: a later
+        // update merges onto an earlier one's result.
+        let TaskKind::ExecutionUpdate { op, spec } = &plan.tasks[state.runs[ix].task].kind else {
+            unreachable!("filtered on TaskKind::ExecutionUpdate above")
+        };
+        let change = crate::executor::update::compute(
+            *op,
+            spec,
+            &cx,
+            surface.vars(),
+            surface.current_labels(),
+        );
+        let limit = surface.take_limit_failure();
+        match change {
+            Ok(Change::Variables(v)) => {
+                let v = Value::Object(v);
+                surface.set_vars(v.clone());
+                side.variables = Some(v);
+                complete(state, ix, now);
+            }
+            Ok(Change::Labels(l)) => {
+                surface.set_labels(l.clone());
+                side.labels = Some(l);
+                complete(state, ix, now);
+            }
+            Err(why) => {
+                crate::executor::apply(
+                    state,
+                    &crate::executor::Command::FailUnstarted { run: ix, at: now },
+                );
+                // A per-call read limit's message wins, as in the other
+                // passes: it is egret's own bound, which the author cannot
+                // see any other way.
+                side.failures.push((ix, limit.unwrap_or(why)));
+            }
+        }
+    }
+    Pass::Rendered
+}
+
+/// A computed update's completion, applied by [`render_updates`] in the pass
+/// that computed it (final review I1): `CREATED RUNNING SUCCESS` with one
+/// attempt `CREATED RUNNING SUCCESS`, the golden's shape. Its change and its
+/// SUCCESS therefore land together: no `advance()` round sits between them in
+/// which a sibling's failure (`Parallel`/`Dag` `fail_the_rest`) could record
+/// as FAILED a run whose change `settle` still writes. `rendered` is set too,
+/// so a reader of the run sees it was computed.
+fn complete(state: &mut ExecutionState, ix: RunIx, now: Tick) {
+    state.runs[ix].rendered = Some(String::new());
+    crate::executor::apply(
+        state,
+        &crate::executor::Command::StartRun { run: ix, at: now },
+    );
+    crate::executor::apply(
+        state,
+        &crate::executor::Command::SetRunState {
+            run: ix,
+            state: RunState::Success,
+        },
+    );
+}
+
+/// **Tier B — an `If`'s condition, a `Switch`'s value, a `Loop`'s `values:`, a
+/// `Pause`'s `pauseDuration:` and — W8 Task 4 — a `LoopUntil`'s `condition:`.**
+///
+/// Each is read at its own run state, and that is measured rather than chosen:
+/// `CREATED` for a `Loop`, `RUNNING` for the rest. `valids/loop-empty`'s
+/// `1_each` reads `CREATED SUCCESS` with no `RUNNING` and no attempt and
+/// `valids/loop-null`'s reads `CREATED FAILED`, so on this artifact a `Loop`
+/// resolves its values *before* it runs; an `If` is started and then asked.
+///
+/// **A `LoopUntil` is the one kind whose state is not enough**, and the one
+/// asked MANY times for a single run. It is `RUNNING` for the whole of its
+/// body, so the state alone would evaluate its `condition:` before the children
+/// whose `outputs.<child>.…` it names have run; the third gate below is the
+/// executor's own `loop_until::condition_is_asked`, called rather than copied.
+/// And `Command::RestartLoop` clears `rendered` at every iteration, so the
+/// filter re-arms — which is Kestra's `runContext.render(this.condition)
+/// .skipCache()`, and is what stops iteration `k + 1` being decided by
+/// iteration `k`'s outputs.
+///
+/// A render that fails FAILS the run — `valids/if-condition-fail`'s condition
+/// names an input the flow does not declare and its golden is one run,
+/// `CREATED RUNNING FAILED`.
+pub(super) fn render_expressions(
+    surface: &Surface,
+    plan: &Plan,
+    state: &mut ExecutionState,
+    now: Tick,
+    side: &mut RenderSide,
+) -> Pass {
+    let pending: Vec<RunIx> = (0..state.runs.len())
+        .filter(|&ix| {
+            expression_of(plan, state.runs[ix].task).is_some()
+                && state.runs[ix].history.last() == Some(&renders_at(plan, state.runs[ix].task))
+                && state.runs[ix].rendered.is_none()
+                // **A `LoopUntil` has a third gate and the other four kinds do
+                // not** -- W8 Task 4. `RUNNING` is when an `If` is asked, and a
+                // `LoopUntil` is `RUNNING` for its whole body as well, so the
+                // state alone would evaluate the condition before the children
+                // that its `outputs.<child>.…` names have run. The predicate is
+                // the executor's own, not a copy: see
+                // `executor::flowable::loop_until::condition_is_asked` for why
+                // rendering early is a terminal the artifact does not produce
+                // rather than a harmless extra evaluation.
+                && (!matches!(
+                    plan.tasks[state.runs[ix].task].kind,
+                    crate::executor::TaskKind::LoopUntil { .. }
+                ) || crate::executor::loop_condition_is_asked(
+                    plan,
+                    state,
+                    ix,
+                    state.runs[ix].task,
+                    now,
+                ))
+        })
+        .collect();
+    if pending.is_empty() {
+        return Pass::Nothing;
+    }
+    for ix in pending {
+        let expression = expression_of(plan, state.runs[ix].task).expect("filtered on Some above");
+        let cx = surface.context(plan, state, Some(ix), true);
+        let rendered = crate::render_str(&expression, &cx);
+        let limit = surface.take_limit_failure();
+        match rendered {
+            // W9a Task 11 (spec §9.3): a `Loop` whose `values:` renders to a
+            // file URI iterates the FILE. Kestra's test is
+            // `URIFetcher.supports` -- the rendered text starts with one of
+            // its three schemes -- and its `Loop.initFromUri` reads the file
+            // before any iteration exists. Here the worker reads it: the run's
+            // `rendered` gets the URI and the count, `advance()` spawns from
+            // the count, and the values go to `settle` (`RenderSide`), which
+            // writes them where the spawner reads them by index.
+            Ok(value)
+                if matches!(plan.tasks[state.runs[ix].task].kind, TaskKind::Loop { .. })
+                    && crate::executor::values_name_a_file(&value) =>
+            {
+                let from_file = surface.loop_values_from_file(&value);
+                // Its message, a limit's included, is the failure's below.
+                let _ = surface.take_limit_failure();
+                match from_file {
+                    Ok(values) => {
+                        state.runs[ix].rendered =
+                            Some(crate::executor::rendered_from_file(&value, values.len()));
+                        side.file_values.push((ix, values));
+                    }
+                    Err(why) => {
+                        fail(state, ix);
+                        side.failures.push((ix, why));
+                    }
+                }
+            }
+            // Kill-and-exit Task 3 (spec §6): an `Exit`'s `state:` that is not
+            // one of the five is a run failure NAMING the value, which only
+            // this pass can write (`advance()` carries no message).
+            Ok(value) => {
+                let refused = matches!(plan.tasks[state.runs[ix].task].kind, TaskKind::Exit { .. })
+                    .then(|| crate::executor::exit::parse_state(&value).err())
+                    .flatten();
+                match refused {
+                    Some(why) => {
+                        fail(state, ix);
+                        side.failures.push((ix, why));
+                    }
+                    None => state.runs[ix].rendered = Some(value),
+                }
+            }
+            Err(_) => failed_on_a_limit(state, ix, limit, side),
+        }
+    }
+    Pass::Rendered
+}
+
+/// What a `Loop`'s reading of its values file says when it is not whole:
+/// the end of `Snapshot::read_bytes`'s over-cap message.
+const LOOP_READS_WHOLE: &str = "a Loop reads its values file whole before its first iteration";
+
+/// A render that will not resolve FAILS the run.
+///
+/// The endpoint bookkeeping is NOT done here: [`settle`](super::claim::settle)
+/// observes the whole state before and after each pass, so a run failed by a
+/// render gets its `ended_seq` from the same code path as a run failed by
+/// `advance()`. A second place that stamped endpoints would be a second table
+/// that can disagree with the one it copies.
+fn fail(state: &mut ExecutionState, ix: RunIx) {
+    crate::executor::apply(
+        state,
+        &crate::executor::Command::SetRunState {
+            run: ix,
+            state: RunState::Failed,
+        },
+    );
+}
+
+/// The unrendered expression a planned task holds, by kind.
+///
+/// Six kinds hold one: an `If`'s `condition`, a `Switch`'s `value`, a `Loop`'s
+/// `values`, a `Pause`'s `pauseDuration:` (W8 Task 3), a `LoopUntil`'s
+/// `condition:` (W8 Task 4) and an `Exit`'s `state:` (kill-and-exit Task 3).
+///
+/// **The `Pause` arm is narrower than the other four**, and deliberately: it
+/// offers the expression only when the source does NOT already parse as an
+/// ISO-8601 literal. Every other kind's expression has to be rendered whatever
+/// it says, but `pauseDuration: PT1S` is a complete answer on its own, and
+/// `executor::flowable::pause` reads it without waiting for a render. Putting a
+/// literal `Pause` into this population would cost nothing on the oracle (the
+/// render is the identity for a source with no `{`) and would make the run's
+/// `rendered` slot non-`None` for 11 of the 12 baselined `Pause` entries, which
+/// is a stored field nothing reads and something can later disagree with.
+fn expression_of(plan: &Plan, task: usize) -> Option<String> {
+    match &plan.tasks.get(task)?.kind {
+        TaskKind::If { condition, .. } => Some(condition.clone()),
+        // W8 Task 4. Unlike the other four this one is asked MANY times for one
+        // run -- once per iteration -- which is what
+        // `Command::RestartLoop` clearing `rendered` arranges, and what Kestra
+        // spells `runContext.render(this.condition).skipCache()`.
+        TaskKind::LoopUntil { condition, .. } => Some(condition.clone()),
+        TaskKind::Switch { value, .. } => Some(value.clone()),
+        TaskKind::Loop { values, .. } => Some(values.clone()),
+        kind @ TaskKind::Pause { .. } => crate::executor::pause_rendered_expression(kind),
+        // Kill-and-exit Task 3, narrow the way the `Pause` arm is: a literal
+        // one of the five is read off the plan, and anything else -- an
+        // expression, or a literal outside the five -- is rendered, so a bad
+        // literal fails here with its message too.
+        TaskKind::Exit { state } => {
+            crate::executor::exit::expression(state.as_deref()).map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
+/// The run state at which this task's expression is rendered — see
+/// [`render_expressions`] for the measurement.
+///
+/// A `Pause` takes the `RUNNING` default with the `If` and the `Switch`, and
+/// that is forced rather than chosen: its `pauseDuration:` is measured from
+/// [`TaskRun::attempt_started_at`](crate::executor::TaskRun::attempt_started_at),
+/// so the attempt has to be open before the answer is worth anything.
+fn renders_at(plan: &Plan, task: usize) -> RunState {
+    match plan.tasks.get(task).map(|t| &t.kind) {
+        Some(TaskKind::Loop { .. }) => RunState::Created,
+        _ => RunState::Running,
+    }
+}
+
+/// A task run's stored `outputs` with its sealed SECRET outputs put back
+/// (package #6 spec D9), their values added to `secrets` so every line the
+/// run writes masks them. `sealed` is `None` under [`SecretOutputs::Masked`],
+/// so the stored masks stay. The render surface is the one reader that
+/// opens the column, as for SECRET inputs.
+///
+/// Two runs carry a sealed column, told apart by their `outputs` key, which
+/// each writer sets with the seal:
+/// - a `Loop` run (Task A4): `outputs` is the LIST, sealed as append-only
+///   frames `{position: {id: value}}` ([`crate::secret_inputs::open_loop_outputs`]);
+/// - a `Subflow` run (Task B3): `outputs` is the child's MAP, sealed `{id:
+///   value}`, the child's own object copied as it is;
+/// - a `Pause` run resumed with a SECRET `onResume` value (package 7c S7):
+///   `onResume` is the MAP, sealed `{id: value}`.
+fn reveal_run_outputs(
+    outputs: Option<Value>,
+    sealed: Option<&[u8]>,
+    secrets: &mut Vec<String>,
+) -> Result<Option<Value>> {
+    match (outputs, sealed) {
+        (Some(o), Some(sealed)) => {
+            let (o, values) = if matches!(o.get("outputs"), Some(Value::Object(_))) {
+                crate::secret_inputs::reveal_subflow_outputs(o, Some(sealed))?
+            } else if matches!(o.get("onResume"), Some(Value::Object(_))) {
+                // Package 7c (S7): a `Pause` run's SECRET `onResume` values.
+                crate::secret_inputs::reveal_keyed_outputs(o, "onResume", Some(sealed))?
+            } else {
+                crate::secret_inputs::reveal_loop_outputs(o, Some(sealed))?
+            };
+            secrets.extend(values);
+            Ok(Some(o))
+        }
+        (o, _) => Ok(o),
+    }
+}
+
+/// Keeps the `sqlx::Error` as the source (see `spawn`'s).
+fn db_err(e: sqlx::Error) -> egret_core::Error {
+    egret_core::Error::Internal(anyhow::Error::new(e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1785,519 +2300,4 @@ mod tests {
             serde_json::json!({"k": "{\"a\":1}"})
         );
     }
-}
-
-/// What one render pass did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Pass {
-    /// Nothing was left to render at this state.
-    Nothing,
-    /// At least one slot was filled, or at least one run was failed by a render
-    /// that would not resolve. The caller must ask `advance()` again.
-    Rendered,
-}
-
-/// **Tier A — `runIf:`, and it goes FIRST.**
-///
-/// Kestra decides a `runIf:` before it resolves anything else about the task,
-/// and the order is observable: a `Loop` whose `runIf:` is falsy is `SKIPPED`
-/// without its `values:` ever being resolved, so a tier that rendered both at
-/// once could fail a run on an expression Kestra never evaluated.
-///
-/// A `runIf:` that will not render **fails the run, with no attempt** —
-/// `valids/task-runif`'s `willfailedtheflow` is `["CREATED","FAILED"]` with
-/// `attempts: []` in the golden, which is a different shape from a skip
-/// (`["CREATED","SKIPPED"]`, one attempt).
-///
-/// W9c Task 9 (final review I2): a render that failed because a per-call
-/// read limit was spent ([`failed_on_a_limit`]) fails the run WITH that
-/// message; every other failure stays silent, as the golden has it.
-pub(super) fn render_run_if(
-    surface: &Surface,
-    plan: &Plan,
-    state: &mut ExecutionState,
-    secrets: Option<(&Prefetch, Uuid)>,
-    side: &mut RenderSide,
-) -> Pass {
-    let pending: Vec<RunIx> = (0..state.runs.len())
-        .filter(|&ix| {
-            plan.tasks
-                .get(state.runs[ix].task)
-                .and_then(|t| t.run_if.as_deref())
-                .is_some()
-                && state.runs[ix].history.last() == Some(&RunState::Created)
-                && state.runs[ix].rendered_run_if.is_none()
-        })
-        .collect();
-    if pending.is_empty() {
-        return Pass::Nothing;
-    }
-    for ix in pending {
-        let expression = plan.tasks[state.runs[ix].task]
-            .run_if
-            .clone()
-            .expect("filtered on Some above");
-        let mut cx = surface.context(plan, state, Some(ix), true);
-        // Package 10a Task 2: a `runIf:` that calls `secret()` renders once,
-        // with the value read through the attempt's prefetch (a miss rolls the
-        // attempt back and is fetched with no transaction open). The verdict
-        // is taken on the real text, and **only the verdict is stored** --
-        // `rendered_run_if` is a persisted, served column, and `{{ secret('k') }}`
-        // alone renders to the value.
-        let uses_secret = crate::runners::secrets::text_uses_secret(&expression);
-        let rendered = match secrets.filter(|_| uses_secret) {
-            Some((prefetch, workspace)) => prefetch
-                .render_secret_once(workspace, &expression, &cx)
-                .map(|r| {
-                    cx.redact(&r.values);
-                    verdict_text(&r.text)
-                }),
-            None => crate::render_str(&expression, &cx).map_err(|e| e.to_string()),
-        };
-        let limit = surface.take_limit_failure();
-        match rendered {
-            Ok(value) => state.runs[ix].rendered_run_if = Some(value),
-            Err(message) if uses_secret && secrets.is_some() && limit.is_none() => {
-                // The author's own error, masked, naming the secret and
-                // never a value.
-                failed_on_a_limit(state, ix, Some(message), side)
-            }
-            Err(_) => failed_on_a_limit(state, ix, limit, side),
-        }
-    }
-    Pass::Rendered
-}
-
-/// What `rendered_run_if` stores for a `runIf:` that resolved a secret: the
-/// verdict, not the text the secret was rendered into.
-fn verdict_text(rendered: &str) -> String {
-    if crate::executor::is_truthy(rendered) {
-        "true"
-    } else {
-        "false"
-    }
-    .to_string()
-}
-
-/// Fail run `ix` for a render that would not resolve: with the message of
-/// the per-call read limit it met (`storage::prefetch`, final review I2), if
-/// it met one -- egret's own bound, which the author cannot see any other
-/// way -- and silently otherwise, as before.
-fn failed_on_a_limit(
-    state: &mut ExecutionState,
-    ix: RunIx,
-    limit: Option<String>,
-    side: &mut RenderSide,
-) {
-    fail(state, ix);
-    if let Some(message) = limit {
-        side.failures.push((ix, message));
-    }
-}
-
-/// What a render pass produced beside the state, for `settle` to write in
-/// the same transaction after `persist` (W9a Task 11).
-#[derive(Debug, Default)]
-pub(super) struct RenderSide {
-    /// Each run a render failed WITH a message: a `Loop` whose values file
-    /// cannot be iterated, and (W9c Task 9) a render that met a per-call read
-    /// limit. Every other render failure fails its run without one.
-    pub(super) failures: Vec<(RunIx, String)>,
-    /// Each `Loop` run whose values were read from a file, with those values
-    /// in file order: written to `workflow.loop_file_values`, not to the
-    /// run's `rendered` (fix round 1; see `executor::rendered_from_file`).
-    pub(super) file_values: Vec<(RunIx, Vec<String>)>,
-    /// Group C2 Task 4: the execution's whole new `variables` object, after
-    /// the last `SetVariables`/`UnsetVariables` this settle computed.
-    pub(super) variables: Option<Value>,
-    /// Group C2 Task 4: the execution's whole new label list, after the last
-    /// `Labels` this settle computed (`[{"key", "value"}]`, as
-    /// `labels::own_labels` reads it back).
-    pub(super) labels: Option<Vec<crate::models::Label>>,
-    /// Group C2 Task 4: the `taskrun.id` each update run rendered with, for a
-    /// run whose row this settle creates (see [`Surface::reserve_id`]).
-    /// Debt D12 (M7): and the new id of each run a `Command::RestartLoop`
-    /// threw away (`claim::renew_restarted_ids`), in the order reserved.
-    pub(super) run_ids: Vec<(RunIx, Uuid)>,
-}
-
-impl RenderSide {
-    /// Nothing for `settle` to write.
-    pub(super) fn is_empty(&self) -> bool {
-        self.failures.is_empty()
-            && self.file_values.is_empty()
-            && self.variables.is_none()
-            && self.labels.is_none()
-            && self.run_ids.is_empty()
-    }
-}
-
-/// **Tier C -- group C2's executor updates: `SetVariables`, `UnsetVariables`
-/// and `Labels`** (spec §3.1-§3.3).
-///
-/// A pass of its own rather than an arm of [`render_expressions`]: that pass's
-/// population is "one expression per task" and it reads a fixed surface,
-/// while an update renders a whole spec and CHANGES the surface -- every later
-/// render pass of this settle (the next task's `{{ vars.x }}`, an update
-/// created in a later pass) must see the new value, as Kestra's next task
-/// reads the updated execution. Updates in THIS pass do not: see below.
-///
-/// The population: an `Update` run still `CREATED` with no `rendered`, whose
-/// `runIf:` (if any) has rendered truthy -- a falsy one is `advance()`'s
-/// `SkipRun`, and a pending one is [`render_run_if`]'s to decide first -- and
-/// **only while `advance()` itself still drives the execution**
-/// ([`crate::executor::drives_forward`], group C2 ruling D9), or runs its
-/// post-terminal phase ([`crate::executor::drives_after`], end hooks #2b):
-/// not once it is terminated, and not while it is `KILLING`, which creates and starts nothing
-/// (an update computed then would still be written by `settle`). A `PAUSED`
-/// or `RETRYING` execution DOES compute: `advance()` keeps driving a paused
-/// run's siblings and a retrying run's siblings, and an update there must not
-/// wait for the resume or the retry delay.
-///
-/// Each update renders against the surface as this pass began, and its
-/// change is computed onto the CURRENT value, in run order -- Kestra's
-/// `handleWorkerTasks` builds every `RunContext` from the execution as the
-/// cycle began, and `handleExecutionUpdatingTasks` then applies each update
-/// to the live, already updated execution (debt D10). So of two updates in
-/// one `Parallel` the later one renders what the earlier one saw and merges
-/// onto what the earlier one wrote; `overwrite: false` checks the live value.
-///
-/// A computed update records the new value in `side` and is completed HERE,
-/// `CREATED RUNNING SUCCESS` in this pass ([`complete`], final review I1) --
-/// not left `CREATED` for `advance()`, where a failing sibling in the same
-/// `Parallel`/`Dag` would fail it first while its change was still written.
-/// Both live and die with this settle's transaction: a settle that rolls back
-/// loses the completion and the column write together, so no other
-/// bookkeeping is needed. A failed one is `Command::FailUnstarted` -- one
-/// attempt `[FAILED]`, the golden's shape -- with its message.
-pub(super) fn render_updates(
-    surface: &mut Surface,
-    plan: &Plan,
-    state: &mut ExecutionState,
-    now: Tick,
-    side: &mut RenderSide,
-) -> Pass {
-    // End hooks #2b (spec §5): and while the post-terminal phase runs, so an
-    // update inside `afterExecution:` is computed rather than left `CREATED`.
-    if !crate::executor::drives_forward(state) && !crate::executor::drives_after(plan, state) {
-        return Pass::Nothing;
-    }
-    let pending: Vec<RunIx> = (0..state.runs.len())
-        .filter(|&ix| {
-            let run = &state.runs[ix];
-            let Some(task) = plan.tasks.get(run.task) else {
-                return false;
-            };
-            matches!(task.kind, TaskKind::ExecutionUpdate { .. })
-                && run.history.last() == Some(&RunState::Created)
-                && run.rendered.is_none()
-                && (task.run_if.is_none()
-                    || run
-                        .rendered_run_if
-                        .as_deref()
-                        .is_some_and(crate::executor::is_truthy))
-        })
-        .collect();
-    if pending.is_empty() {
-        return Pass::Nothing;
-    }
-    // Debt D10: every context first, from the surface as this pass began
-    // (Kestra's frozen `RunContext`); no update below changes what another
-    // one renders.
-    let contexts: Vec<(RunIx, RenderContext)> = pending
-        .into_iter()
-        .map(|ix| {
-            let (id, fresh) = surface.reserve_id(ix);
-            if fresh {
-                side.run_ids.push((ix, id));
-            }
-            (ix, surface.context(plan, state, Some(ix), true))
-        })
-        .collect();
-    for (ix, cx) in contexts {
-        // ... and each change onto the CURRENT value, in run order: a later
-        // update merges onto an earlier one's result.
-        let TaskKind::ExecutionUpdate { op, spec } = &plan.tasks[state.runs[ix].task].kind else {
-            unreachable!("filtered on TaskKind::ExecutionUpdate above")
-        };
-        let change = crate::executor::update::compute(
-            *op,
-            spec,
-            &cx,
-            surface.vars(),
-            surface.current_labels(),
-        );
-        let limit = surface.take_limit_failure();
-        match change {
-            Ok(Change::Variables(v)) => {
-                let v = Value::Object(v);
-                surface.set_vars(v.clone());
-                side.variables = Some(v);
-                complete(state, ix, now);
-            }
-            Ok(Change::Labels(l)) => {
-                surface.set_labels(l.clone());
-                side.labels = Some(l);
-                complete(state, ix, now);
-            }
-            Err(why) => {
-                crate::executor::apply(
-                    state,
-                    &crate::executor::Command::FailUnstarted { run: ix, at: now },
-                );
-                // A per-call read limit's message wins, as in the other
-                // passes: it is egret's own bound, which the author cannot
-                // see any other way.
-                side.failures.push((ix, limit.unwrap_or(why)));
-            }
-        }
-    }
-    Pass::Rendered
-}
-
-/// A computed update's completion, applied by [`render_updates`] in the pass
-/// that computed it (final review I1): `CREATED RUNNING SUCCESS` with one
-/// attempt `CREATED RUNNING SUCCESS`, the golden's shape. Its change and its
-/// SUCCESS therefore land together: no `advance()` round sits between them in
-/// which a sibling's failure (`Parallel`/`Dag` `fail_the_rest`) could record
-/// as FAILED a run whose change `settle` still writes. `rendered` is set too,
-/// so a reader of the run sees it was computed.
-fn complete(state: &mut ExecutionState, ix: RunIx, now: Tick) {
-    state.runs[ix].rendered = Some(String::new());
-    crate::executor::apply(
-        state,
-        &crate::executor::Command::StartRun { run: ix, at: now },
-    );
-    crate::executor::apply(
-        state,
-        &crate::executor::Command::SetRunState {
-            run: ix,
-            state: RunState::Success,
-        },
-    );
-}
-
-/// **Tier B — an `If`'s condition, a `Switch`'s value, a `Loop`'s `values:`, a
-/// `Pause`'s `pauseDuration:` and — W8 Task 4 — a `LoopUntil`'s `condition:`.**
-///
-/// Each is read at its own run state, and that is measured rather than chosen:
-/// `CREATED` for a `Loop`, `RUNNING` for the rest. `valids/loop-empty`'s
-/// `1_each` reads `CREATED SUCCESS` with no `RUNNING` and no attempt and
-/// `valids/loop-null`'s reads `CREATED FAILED`, so on this artifact a `Loop`
-/// resolves its values *before* it runs; an `If` is started and then asked.
-///
-/// **A `LoopUntil` is the one kind whose state is not enough**, and the one
-/// asked MANY times for a single run. It is `RUNNING` for the whole of its
-/// body, so the state alone would evaluate its `condition:` before the children
-/// whose `outputs.<child>.…` it names have run; the third gate below is the
-/// executor's own `loop_until::condition_is_asked`, called rather than copied.
-/// And `Command::RestartLoop` clears `rendered` at every iteration, so the
-/// filter re-arms — which is Kestra's `runContext.render(this.condition)
-/// .skipCache()`, and is what stops iteration `k + 1` being decided by
-/// iteration `k`'s outputs.
-///
-/// A render that fails FAILS the run — `valids/if-condition-fail`'s condition
-/// names an input the flow does not declare and its golden is one run,
-/// `CREATED RUNNING FAILED`.
-pub(super) fn render_expressions(
-    surface: &Surface,
-    plan: &Plan,
-    state: &mut ExecutionState,
-    now: Tick,
-    side: &mut RenderSide,
-) -> Pass {
-    let pending: Vec<RunIx> = (0..state.runs.len())
-        .filter(|&ix| {
-            expression_of(plan, state.runs[ix].task).is_some()
-                && state.runs[ix].history.last() == Some(&renders_at(plan, state.runs[ix].task))
-                && state.runs[ix].rendered.is_none()
-                // **A `LoopUntil` has a third gate and the other four kinds do
-                // not** -- W8 Task 4. `RUNNING` is when an `If` is asked, and a
-                // `LoopUntil` is `RUNNING` for its whole body as well, so the
-                // state alone would evaluate the condition before the children
-                // that its `outputs.<child>.…` names have run. The predicate is
-                // the executor's own, not a copy: see
-                // `executor::flowable::loop_until::condition_is_asked` for why
-                // rendering early is a terminal the artifact does not produce
-                // rather than a harmless extra evaluation.
-                && (!matches!(
-                    plan.tasks[state.runs[ix].task].kind,
-                    crate::executor::TaskKind::LoopUntil { .. }
-                ) || crate::executor::loop_condition_is_asked(
-                    plan,
-                    state,
-                    ix,
-                    state.runs[ix].task,
-                    now,
-                ))
-        })
-        .collect();
-    if pending.is_empty() {
-        return Pass::Nothing;
-    }
-    for ix in pending {
-        let expression = expression_of(plan, state.runs[ix].task).expect("filtered on Some above");
-        let cx = surface.context(plan, state, Some(ix), true);
-        let rendered = crate::render_str(&expression, &cx);
-        let limit = surface.take_limit_failure();
-        match rendered {
-            // W9a Task 11 (spec §9.3): a `Loop` whose `values:` renders to a
-            // file URI iterates the FILE. Kestra's test is
-            // `URIFetcher.supports` -- the rendered text starts with one of
-            // its three schemes -- and its `Loop.initFromUri` reads the file
-            // before any iteration exists. Here the worker reads it: the run's
-            // `rendered` gets the URI and the count, `advance()` spawns from
-            // the count, and the values go to `settle` (`RenderSide`), which
-            // writes them where the spawner reads them by index.
-            Ok(value)
-                if matches!(plan.tasks[state.runs[ix].task].kind, TaskKind::Loop { .. })
-                    && crate::executor::values_name_a_file(&value) =>
-            {
-                let from_file = surface.loop_values_from_file(&value);
-                // Its message, a limit's included, is the failure's below.
-                let _ = surface.take_limit_failure();
-                match from_file {
-                    Ok(values) => {
-                        state.runs[ix].rendered =
-                            Some(crate::executor::rendered_from_file(&value, values.len()));
-                        side.file_values.push((ix, values));
-                    }
-                    Err(why) => {
-                        fail(state, ix);
-                        side.failures.push((ix, why));
-                    }
-                }
-            }
-            // Kill-and-exit Task 3 (spec §6): an `Exit`'s `state:` that is not
-            // one of the five is a run failure NAMING the value, which only
-            // this pass can write (`advance()` carries no message).
-            Ok(value) => {
-                let refused = matches!(plan.tasks[state.runs[ix].task].kind, TaskKind::Exit { .. })
-                    .then(|| crate::executor::exit::parse_state(&value).err())
-                    .flatten();
-                match refused {
-                    Some(why) => {
-                        fail(state, ix);
-                        side.failures.push((ix, why));
-                    }
-                    None => state.runs[ix].rendered = Some(value),
-                }
-            }
-            Err(_) => failed_on_a_limit(state, ix, limit, side),
-        }
-    }
-    Pass::Rendered
-}
-
-/// What a `Loop`'s reading of its values file says when it is not whole:
-/// the end of `Snapshot::read_bytes`'s over-cap message.
-const LOOP_READS_WHOLE: &str = "a Loop reads its values file whole before its first iteration";
-
-/// A render that will not resolve FAILS the run.
-///
-/// The endpoint bookkeeping is NOT done here: [`settle`](super::claim::settle)
-/// observes the whole state before and after each pass, so a run failed by a
-/// render gets its `ended_seq` from the same code path as a run failed by
-/// `advance()`. A second place that stamped endpoints would be a second table
-/// that can disagree with the one it copies.
-fn fail(state: &mut ExecutionState, ix: RunIx) {
-    crate::executor::apply(
-        state,
-        &crate::executor::Command::SetRunState {
-            run: ix,
-            state: RunState::Failed,
-        },
-    );
-}
-
-/// The unrendered expression a planned task holds, by kind.
-///
-/// Six kinds hold one: an `If`'s `condition`, a `Switch`'s `value`, a `Loop`'s
-/// `values`, a `Pause`'s `pauseDuration:` (W8 Task 3), a `LoopUntil`'s
-/// `condition:` (W8 Task 4) and an `Exit`'s `state:` (kill-and-exit Task 3).
-///
-/// **The `Pause` arm is narrower than the other four**, and deliberately: it
-/// offers the expression only when the source does NOT already parse as an
-/// ISO-8601 literal. Every other kind's expression has to be rendered whatever
-/// it says, but `pauseDuration: PT1S` is a complete answer on its own, and
-/// `executor::flowable::pause` reads it without waiting for a render. Putting a
-/// literal `Pause` into this population would cost nothing on the oracle (the
-/// render is the identity for a source with no `{`) and would make the run's
-/// `rendered` slot non-`None` for 11 of the 12 baselined `Pause` entries, which
-/// is a stored field nothing reads and something can later disagree with.
-fn expression_of(plan: &Plan, task: usize) -> Option<String> {
-    match &plan.tasks.get(task)?.kind {
-        TaskKind::If { condition, .. } => Some(condition.clone()),
-        // W8 Task 4. Unlike the other four this one is asked MANY times for one
-        // run -- once per iteration -- which is what
-        // `Command::RestartLoop` clearing `rendered` arranges, and what Kestra
-        // spells `runContext.render(this.condition).skipCache()`.
-        TaskKind::LoopUntil { condition, .. } => Some(condition.clone()),
-        TaskKind::Switch { value, .. } => Some(value.clone()),
-        TaskKind::Loop { values, .. } => Some(values.clone()),
-        kind @ TaskKind::Pause { .. } => crate::executor::pause_rendered_expression(kind),
-        // Kill-and-exit Task 3, narrow the way the `Pause` arm is: a literal
-        // one of the five is read off the plan, and anything else -- an
-        // expression, or a literal outside the five -- is rendered, so a bad
-        // literal fails here with its message too.
-        TaskKind::Exit { state } => {
-            crate::executor::exit::expression(state.as_deref()).map(str::to_string)
-        }
-        _ => None,
-    }
-}
-
-/// The run state at which this task's expression is rendered — see
-/// [`render_expressions`] for the measurement.
-///
-/// A `Pause` takes the `RUNNING` default with the `If` and the `Switch`, and
-/// that is forced rather than chosen: its `pauseDuration:` is measured from
-/// [`TaskRun::attempt_started_at`](crate::executor::TaskRun::attempt_started_at),
-/// so the attempt has to be open before the answer is worth anything.
-fn renders_at(plan: &Plan, task: usize) -> RunState {
-    match plan.tasks.get(task).map(|t| &t.kind) {
-        Some(TaskKind::Loop { .. }) => RunState::Created,
-        _ => RunState::Running,
-    }
-}
-
-/// A task run's stored `outputs` with its sealed SECRET outputs put back
-/// (package #6 spec D9), their values added to `secrets` so every line the
-/// run writes masks them. `sealed` is `None` under [`SecretOutputs::Masked`],
-/// so the stored masks stay. The render surface is the one reader that
-/// opens the column, as for SECRET inputs.
-///
-/// Two runs carry a sealed column, told apart by their `outputs` key, which
-/// each writer sets with the seal:
-/// - a `Loop` run (Task A4): `outputs` is the LIST, sealed as append-only
-///   frames `{position: {id: value}}` ([`crate::secret_inputs::open_loop_outputs`]);
-/// - a `Subflow` run (Task B3): `outputs` is the child's MAP, sealed `{id:
-///   value}`, the child's own object copied as it is;
-/// - a `Pause` run resumed with a SECRET `onResume` value (package 7c S7):
-///   `onResume` is the MAP, sealed `{id: value}`.
-fn reveal_run_outputs(
-    outputs: Option<Value>,
-    sealed: Option<&[u8]>,
-    secrets: &mut Vec<String>,
-) -> Result<Option<Value>> {
-    match (outputs, sealed) {
-        (Some(o), Some(sealed)) => {
-            let (o, values) = if matches!(o.get("outputs"), Some(Value::Object(_))) {
-                crate::secret_inputs::reveal_subflow_outputs(o, Some(sealed))?
-            } else if matches!(o.get("onResume"), Some(Value::Object(_))) {
-                // Package 7c (S7): a `Pause` run's SECRET `onResume` values.
-                crate::secret_inputs::reveal_keyed_outputs(o, "onResume", Some(sealed))?
-            } else {
-                crate::secret_inputs::reveal_loop_outputs(o, Some(sealed))?
-            };
-            secrets.extend(values);
-            Ok(Some(o))
-        }
-        (o, _) => Ok(o),
-    }
-}
-
-/// Keeps the `sqlx::Error` as the source (see `spawn`'s).
-fn db_err(e: sqlx::Error) -> egret_core::Error {
-    egret_core::Error::Internal(anyhow::Error::new(e))
 }

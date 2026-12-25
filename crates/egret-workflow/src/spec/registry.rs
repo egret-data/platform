@@ -105,6 +105,12 @@ pub const TASK_TYPES: &[TaskTypeSpec] = &[
         aliases: &[],
         references: &[],
     },
+    // R5 S4 B4: the task of the hidden flow of a workbook refresh schedule. `workbook` is an id.
+    TaskTypeSpec {
+        r#type: "io.egret.sheets.RefreshWorkbook",
+        aliases: &[],
+        references: &[],
+    },
     // P4.4 b2b: the task of the hidden flow of a dbt pipeline schedule. Ids, not names an author
     // resolves.
     TaskTypeSpec {

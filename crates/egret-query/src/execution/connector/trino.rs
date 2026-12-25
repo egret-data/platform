@@ -28,6 +28,9 @@ use crate::execution::error::EngineError;
 use crate::execution::model::Limits;
 use egret_query_api::{quote_string, Engine, Param};
 
+/// Paged reads for Sheets exports (S4 B7).
+pub(crate) mod stream;
+
 /// Render a single [`Param`] as Trino SQL text suitable for one position in an
 /// `EXECUTE <name> USING <literal>, <literal>, …` list.
 ///
@@ -327,17 +330,33 @@ impl TrinoConnector {
         }
     }
 
-    /// Rewrite an absolute Trino `nextUri` onto this connection's `base_url`,
-    /// keeping only its path + query. The coordinator builds the nextUri from the
-    /// (forwarded) request scheme/host, which need not match how egret reaches it.
-    fn rebase(&self, uri: &str) -> String {
-        let path = match uri.split_once("://") {
-            Some((_scheme, authority_and_path)) => authority_and_path
-                .find('/')
-                .map_or("/", |i| &authority_and_path[i..]),
-            None => uri, // already a relative path
+    /// Rewrite a Trino `nextUri` onto this connection's `base_url`, keeping only
+    /// its path + query. The coordinator builds the nextUri from the (forwarded)
+    /// request scheme/host, which need not match how egret reaches it.
+    ///
+    /// Every request on the result goes to `base_url` with the viewer's credentials,
+    /// so the authority never comes from the coordinator (QA S3-1 on B7):
+    /// - a full `http(s)` URL is accepted, and only its path + query is kept (its
+    ///   host, port and userinfo are dropped, never contacted);
+    /// - a scheme-less nextUri must be a path, one `/` then not another: appended
+    ///   to `base_url`, `@evil.host/x` would make our host the userinfo and send the
+    ///   credentials to `evil.host`, and `//evil.host/x` is a network path;
+    /// - anything else is refused, with an error that does not repeat it.
+    fn rebase(&self, uri: &str) -> Result<String, EngineError> {
+        let refused =
+            || EngineError::Engine("the engine returned a next-page URI egret won't follow".into());
+        let path_and_query = match reqwest::Url::parse(uri) {
+            Ok(abs) if matches!(abs.scheme(), "http" | "https") && abs.has_host() => {
+                match abs.query() {
+                    Some(q) => format!("{}?{q}", abs.path()),
+                    None => abs.path().to_string(),
+                }
+            }
+            Ok(_) => return Err(refused()),
+            Err(_) if uri.starts_with('/') && !uri.starts_with("//") => uri.to_string(),
+            Err(_) => return Err(refused()),
         };
-        format!("{}{}", self.base_url, path)
+        Ok(format!("{}{}", self.base_url, path_and_query))
     }
 }
 
@@ -440,6 +459,21 @@ impl TrinoConnector {
         Ok(format!("{}/v1/query/{query_id}", self.base_url))
     }
 
+    /// A best-effort `DELETE /v1/query/{id}` on our own base, for when the query's
+    /// `nextUri` can't be trusted with the viewer's credentials. `None` without a
+    /// valid id.
+    fn cancel_by_id(
+        &self,
+        client: &reqwest::Client,
+        query_id: Option<&str>,
+    ) -> Option<reqwest::RequestBuilder> {
+        let url = self.query_url(query_id?).ok()?;
+        Some(Self::timed(
+            self.auth(client.delete(url)),
+            QUERY_CONTROL_TIMEOUT,
+        ))
+    }
+
     /// Drive one Trino statement (already POSTed) through the `nextUri`
     /// pagination loop to a `TabularResult`, honoring the row cap and
     /// cooperative cancellation. Shared by `execute` and `execute_with_params`
@@ -473,10 +507,14 @@ impl TrinoConnector {
         let mut bytes_scanned: Option<u64> = None;
 
         let mut resp: TrinoResp = send(req, retryable).await?;
+        let mut query_id = resp.id.clone();
         if let (Some(started), Some(id)) = (started, resp.id.as_deref()) {
             started(id.to_string());
         }
         loop {
+            if query_id.is_none() {
+                query_id = resp.id.clone();
+            }
             if let Some(err) = resp.error.take() {
                 let TrinoError {
                     message,
@@ -519,7 +557,18 @@ impl TrinoConnector {
             // absolute URL Trino returns. Because we send `X-Forwarded-Proto: https`
             // the coordinator echoes `https://…` into the nextUri, but we reach it
             // directly (e.g. plain-HTTP Service), so honor only its path+query.
-            let next = resp.next_uri.take().map(|u| self.rebase(&u));
+            let next = match resp.next_uri.take().map(|u| self.rebase(&u)) {
+                None => None,
+                Some(Ok(uri)) => Some(uri),
+                Some(Err(e)) => {
+                    // Never follow it, and never DELETE it either: stop the query
+                    // through our own base instead.
+                    if let Some(req) = self.cancel_by_id(client, query_id.as_deref()) {
+                        let _ = req.send().await;
+                    }
+                    return Err(e);
+                }
+            };
             if cancel.is_cancelled() {
                 if let Some(uri) = &next {
                     let _ = Self::timed(self.auth(client.delete(uri)), limits.timeout)
@@ -1822,6 +1871,84 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
+    /// QA S3 on B7: the non-stream `execute` path. A `nextUri` that would move the
+    /// authority is neither followed nor DELETEd: `run_statement` stops the query with
+    /// `DELETE /v1/query/{id}` on our own base, as the query user, and fails without
+    /// repeating the URI.
+    #[tokio::test]
+    async fn execute_refuses_a_next_uri_that_moves_the_authority_and_kills_by_id() {
+        use axum::{
+            extract::{Path, State},
+            http::{HeaderMap, StatusCode, Uri},
+            routing::{delete, post},
+            Json, Router,
+        };
+        type Seen = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+        const ID: &str = "20261224_000000_00000_rfse0";
+        for bad in ["@evil.host/x", "//evil.host/x"] {
+            let seen: Seen = Default::default();
+            let app = Router::new()
+                .route(
+                    "/v1/statement",
+                    post(move |State(s): State<Seen>| async move {
+                        s.lock().unwrap().push("POST".into());
+                        Json(serde_json::json!({
+                            "id": ID,
+                            "columns": [{ "name": "x", "type": "bigint" }],
+                            "data": [[1]],
+                            "nextUri": bad,
+                        }))
+                    }),
+                )
+                .route(
+                    "/v1/query/{id}",
+                    delete(
+                        |State(s): State<Seen>, Path(id): Path<String>, h: HeaderMap| async move {
+                            let user = h.get("X-Trino-User").unwrap().to_str().unwrap().to_string();
+                            s.lock().unwrap().push(format!("KILL {id} as {user}"));
+                            StatusCode::NO_CONTENT
+                        },
+                    ),
+                )
+                .fallback(|State(s): State<Seen>, uri: Uri| async move {
+                    s.lock().unwrap().push(format!("OTHER {uri}"));
+                    StatusCode::NOT_FOUND
+                })
+                .with_state(seen.clone());
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            let srv = tokio::spawn(async move { axum::serve(l, app).await });
+            let c = TrinoConnector::new(&ConnSpec {
+                engine: Engine::Trino,
+                host: "127.0.0.1".into(),
+                port: port as i32,
+                options: ConnOptions {
+                    impersonate: Some(true),
+                    ..ConnOptions::default()
+                },
+                secret: None,
+                session_user: Some("alice".into()),
+                bearer_token: None,
+            });
+            let limits = Limits {
+                max_rows: 10,
+                timeout: std::time::Duration::from_secs(10),
+            };
+            let err = c
+                .execute("SELECT 1", &limits, CancellationToken::new())
+                .await
+                .expect_err(&format!("{bad}: execute must fail"));
+            srv.abort();
+            let shown = format!("{err} {err:?}");
+            assert!(!shown.contains("evil"), "{bad}: redacted: {shown}");
+            assert_eq!(
+                *seen.lock().unwrap(),
+                vec!["POST".to_string(), format!("KILL {ID} as alice")],
+                "{bad}: killed by id on our base, the refused URI never followed or DELETEd"
+            );
+        }
+    }
+
     // --- offline request shape (fix round 1, Minor 2) ---
     //
     // With `EGRET_TEST_TRINO_URL` unset, every test in
@@ -2413,13 +2540,85 @@ mod tests {
         // Trino echoes https (from X-Forwarded-Proto) + a different host; keep only
         // the path+query and use our own base (http://coord.svc:8080).
         assert_eq!(
-            c.rebase("https://elsewhere:443/v1/statement/queued/abc/token/1?x=y"),
+            c.rebase("https://elsewhere:443/v1/statement/queued/abc/token/1?x=y")
+                .unwrap(),
             "http://coord.svc:8080/v1/statement/queued/abc/token/1?x=y"
         );
         // A relative next path is just appended.
         assert_eq!(
-            c.rebase("/v1/statement/executing/def/2"),
+            c.rebase("/v1/statement/executing/def/2").unwrap(),
             "http://coord.svc:8080/v1/statement/executing/def/2"
+        );
+    }
+
+    fn rebase_conn() -> TrinoConnector {
+        TrinoConnector::new(&ConnSpec {
+            engine: Engine::Trino,
+            host: "coord.svc".into(),
+            port: 8080,
+            options: ConnOptions::default(),
+            secret: Some("s3cret".into()),
+            session_user: None,
+            bearer_token: None,
+        })
+    }
+
+    /// QA S3-1 on B7: appended to `http://coord.svc:8080`, `@evil.host/x` makes
+    /// `coord.svc:8080` the userinfo and sends the viewer's credentials to `evil.host`.
+    /// Refused, and the error names neither the URI nor the host.
+    #[test]
+    fn rebase_refuses_a_nexturi_that_would_move_the_authority() {
+        let c = rebase_conn();
+        for uri in [
+            "@evil.host/x",
+            "//evil.host/x",
+            "evil.host/x",
+            "evil.host:80/x",
+            "",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+        ] {
+            let err = c
+                .rebase(uri)
+                .expect_err(&format!("{uri:?} must be refused"));
+            let shown = format!("{err} {err:?}");
+            assert!(
+                !shown.contains("evil") && !shown.contains("passwd"),
+                "redacted: {shown}"
+            );
+        }
+    }
+
+    /// A full URL elsewhere is never contacted: only its path + query is kept, on our
+    /// own base, so the credentials still go only to `coord.svc:8080`. Its userinfo is
+    /// dropped too.
+    #[test]
+    fn rebase_keeps_a_full_url_on_our_own_authority() {
+        let c = rebase_conn();
+        for uri in [
+            "https://evil.host/v1/statement/executing/q/1?slug=a",
+            "http://user:pw@evil.host:9999/v1/statement/executing/q/1?slug=a",
+            "https://coord.svc:8080/v1/statement/executing/q/1?slug=a",
+        ] {
+            let out = c.rebase(uri).unwrap();
+            assert_eq!(
+                out, "http://coord.svc:8080/v1/statement/executing/q/1?slug=a",
+                "{uri}"
+            );
+            let parsed = reqwest::Url::parse(&out).unwrap();
+            assert_eq!(parsed.host_str(), Some("coord.svc"));
+            assert_eq!(parsed.username(), "");
+        }
+    }
+
+    /// A valid path is appended as is.
+    #[test]
+    fn rebase_appends_a_valid_path() {
+        assert_eq!(
+            rebase_conn()
+                .rebase("/v1/statement/executing/q/2?x=%40y")
+                .unwrap(),
+            "http://coord.svc:8080/v1/statement/executing/q/2?x=%40y"
         );
     }
 }

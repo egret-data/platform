@@ -4027,6 +4027,7 @@ dependencies = [
  "egret-storage",
  "egret-test-db",
  "egret-workspace",
+ "futures-util",
  "hex",
  "http-body-util",
  "mysql_async",
@@ -4171,9 +4172,13 @@ dependencies = [
  "egret-perm",
  "egret-perm-compile",
  "egret-policy",
+ "egret-query",
  "egret-query-api",
+ "egret-secrets",
  "egret-sheets-formula",
+ "egret-storage",
  "egret-test-db",
+ "egret-workflow",
  "egret-workspace",
  "encoding_rs",
  "futures-util",
@@ -4183,6 +4188,7 @@ dependencies = [
  "proptest",
  "quick-xml 0.42.0",
  "rand 0.8.7",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -4190,6 +4196,7 @@ dependencies = [
  "sqlparser",
  "sqlx",
  "tokio",
+ "tokio-util",
  "tower",
  "tracing",
  "unicode-normalization",
@@ -8707,6 +8714,17 @@ dependencies = [
  "spki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rust_xlsxwriter"
+version = "0.107.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa9eb129d2e27b0ae98885cabe9e6389acfd98c31181294552828b0c6907a248"
+dependencies = [
+ "chrono",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]

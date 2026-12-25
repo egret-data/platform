@@ -518,6 +518,42 @@ async fn sheet_cells(
         .sum())
 }
 
+/// Filled cells across the sheet tabs of `doc`, a workbook's saved document (S4 import: the
+/// room an imported sheet has under `max_cells`).
+pub async fn doc_sheet_cells(db: &Db, workbook_id: Uuid, doc: &WorkbookDoc) -> Result<u64> {
+    let mut conn = db.pool.acquire().await.map_err(row_err)?;
+    sheet_cells(&mut conn, workbook_id, doc).await
+}
+
+/// Store an imported sheet's content for the workbook and return its ref (S4 import commit).
+/// Not yet in the document: the client adds a tab with this ref in the next PUT, which keeps
+/// it because the content is stored for this workbook. It is pinned for [`IMPORT_PIN`] from
+/// now, even when the same content was stored before, so saves in between leave it.
+pub async fn put_import_content(
+    db: &Db,
+    workbook_id: Uuid,
+    content: SheetContent,
+    cells: u32,
+) -> Result<String> {
+    let c = NewContent::of(content, cells);
+    let json = serde_json::to_value(&c.content)
+        .map_err(|e| Error::Internal(anyhow::anyhow!("sheet content serialise: {e}")))?;
+    sqlx::query(
+        "INSERT INTO sheets.tab_contents (workbook_id, hash, content, cells, pinned_until) \
+         VALUES ($1, $2, $3, $4, now() + $5::interval) \
+         ON CONFLICT (workbook_id, hash) DO UPDATE SET pinned_until = EXCLUDED.pinned_until",
+    )
+    .bind(workbook_id)
+    .bind(c.hash.as_slice())
+    .bind(&json)
+    .bind(c.cells as i32)
+    .bind(IMPORT_PIN)
+    .execute(&db.pool)
+    .await
+    .map_err(row_err)?;
+    Ok(content::content_ref(&c.hash))
+}
+
 /// Check `doc` (whose sheet contents are stored under `workbook_id`) against `caps`.
 /// `previous` is the document it replaces, for the calculated-column rule
 /// ([`doc::check_calc_columns`]); `None` for a new workbook.
@@ -590,11 +626,17 @@ async fn tab_rows_breach(
     }))
 }
 
-/// Delete the workbook's contents no remaining version refers to.
+/// How long an import commit pins its content: it is stored before the client's PUT adds the
+/// tab, and a save in between must not prune it.
+const IMPORT_PIN: &str = "10 minutes";
+
+/// Delete the workbook's contents no remaining version refers to, unless an import commit
+/// pinned them less than [`IMPORT_PIN`] ago.
 async fn prune_contents(conn: &mut sqlx::PgConnection, workbook_id: Uuid) -> Result<()> {
     sqlx::query(
         "DELETE FROM sheets.tab_contents c \
-          WHERE c.workbook_id = $1 AND NOT EXISTS ( \
+          WHERE c.workbook_id = $1 \
+            AND (c.pinned_until IS NULL OR c.pinned_until <= now()) AND NOT EXISTS ( \
                 SELECT 1 FROM sheets.workbook_versions v, \
                        jsonb_array_elements(v.doc -> 'tabs') t \
                  WHERE v.workbook_id = $1 \
@@ -1107,28 +1149,17 @@ pub struct PolicyRecord {
     pub status: Option<Value>,
 }
 
-/// A workbook's policy row; `None` = `on_open` (never configured, or switched back).
-pub async fn policy_get<'e, E>(db: E, workbook: Uuid) -> Result<Option<PolicyRecord>>
-where
-    E: sqlx::PgExecutor<'e>,
-{
-    type Row = (
-        String,
-        Option<Value>,
-        bool,
-        Option<Value>,
-        Option<DateTime<Utc>>,
-        Option<Value>,
-    );
-    let row: Option<Row> = sqlx::query_as(
-        "SELECT mode, schedule, enabled, point, point_at, status \
-               FROM sheets.refresh_policies WHERE workbook_id = $1",
-    )
-    .bind(workbook)
-    .fetch_optional(db)
-    .await
-    .map_err(row_err)?;
-    Ok(row.map(
+type PolicyRowTuple = (
+    String,
+    Option<Value>,
+    bool,
+    Option<Value>,
+    Option<DateTime<Utc>>,
+    Option<Value>,
+);
+
+fn policy_record(row: Option<PolicyRowTuple>) -> Option<PolicyRecord> {
+    row.map(
         |(mode, schedule, enabled, point, point_at, status)| PolicyRecord {
             mode,
             schedule,
@@ -1137,7 +1168,71 @@ where
             point_at,
             status,
         },
-    ))
+    )
+}
+
+const POLICY_SELECT: &str = "SELECT mode, schedule, enabled, point, point_at, status \
+                               FROM sheets.refresh_policies WHERE workbook_id = $1";
+const POLICY_SELECT_LOCKED: &str = "SELECT mode, schedule, enabled, point, point_at, status \
+                               FROM sheets.refresh_policies WHERE workbook_id = $1 FOR UPDATE";
+
+/// One scheduled workbook of a workspace, for the admin list.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ScheduledRecord {
+    pub workbook_id: Uuid,
+    pub workbook_name: String,
+    pub owner_id: Uuid,
+    /// `None` when the owner's user row is gone.
+    pub owner_name: Option<String>,
+    pub schedule: Value,
+    pub enabled: bool,
+    pub status: Option<Value>,
+}
+
+/// Every live (not trashed) workbook of `workspace` whose mode is `scheduled`, paused ones
+/// included, by name. Only this workspace's workbooks: the filter is on the workbook row.
+pub async fn scheduled_in_workspace(db: &Db, workspace: Uuid) -> Result<Vec<ScheduledRecord>> {
+    sqlx::query_as(
+        "SELECT w.id AS workbook_id, w.name AS workbook_name, w.created_by AS owner_id, \
+                COALESCE(NULLIF(u.name, ''), u.email::text) AS owner_name, \
+                p.schedule, p.enabled, p.status \
+           FROM sheets.refresh_policies p \
+           JOIN sheets.workbooks w ON w.id = p.workbook_id \
+           LEFT JOIN users u ON u.id = w.created_by \
+          WHERE w.workspace_id = $1 AND w.deleted_at IS NULL AND p.mode = 'scheduled' \
+          ORDER BY lower(w.name), w.id",
+    )
+    .bind(workspace)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(row_err)
+}
+
+/// A workbook's policy row; `None` = `on_open` (never configured, or switched back).
+pub async fn policy_get<'e, E>(db: E, workbook: Uuid) -> Result<Option<PolicyRecord>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let row: Option<PolicyRowTuple> = sqlx::query_as(POLICY_SELECT)
+        .bind(workbook)
+        .fetch_optional(db)
+        .await
+        .map_err(row_err)?;
+    Ok(policy_record(row))
+}
+
+/// [`policy_get`] with `FOR UPDATE`: the row stays locked to the end of the transaction, so a
+/// change made on what was read cannot overwrite another change made since.
+pub async fn policy_get_locked(
+    conn: &mut sqlx::PgConnection,
+    workbook: Uuid,
+) -> Result<Option<PolicyRecord>> {
+    let row: Option<PolicyRowTuple> = sqlx::query_as(POLICY_SELECT_LOCKED)
+        .bind(workbook)
+        .fetch_optional(conn)
+        .await
+        .map_err(row_err)?;
+    Ok(policy_record(row))
 }
 
 /// Create or change the policy's mode, schedule and pause flag. The point and last status stay:
