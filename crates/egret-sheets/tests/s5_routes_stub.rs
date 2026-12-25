@@ -1,6 +1,7 @@
 //! S5 B1: with a session, every route of §9.1 not built yet reaches its own
 //! `501 not_implemented` stub (spec 2026-12-25-r5-sheets-s5-collaboration-design.md); B2 built
-//! the edit state, start, renew and release (`tests/s5_lease.rs`). DB-gated.
+//! the edit state, start, renew and release (`tests/s5_lease.rs`); B3 take over, move here
+//! and requests (`tests/s5_handover.rs`). DB-gated.
 //!
 //! A stub that answers 501 proves the request was routed to it: `GET /sheets/mentions`
 //! caught by `/sheets/{id}` would fail the UUID path, and `GET …/comments/rows` caught by
@@ -35,15 +36,6 @@ fn text() -> Value {
 fn routes(wb: Uuid) -> Vec<(&'static str, String, Option<Value>)> {
     let b = format!("/{wb}");
     vec![
-        ("POST", format!("{b}/edit/take-over"), Some(client())),
-        ("POST", format!("{b}/edit/move-here"), Some(client())),
-        ("POST", format!("{b}/edit/requests"), Some(client())),
-        ("DELETE", format!("{b}/edit/requests/{C}"), None),
-        (
-            "POST",
-            format!("{b}/edit/requests/{C}/answer"),
-            Some(json!({ "client": T, "lease_id": C, "give": true })),
-        ),
         ("GET", format!("{b}/stream?client={T}"), None),
         ("GET", format!("{b}/comments"), None),
         (
@@ -131,6 +123,52 @@ async fn the_b2_edit_routes_are_built() {
     for (method, path, body, want) in built {
         let (status, v) = f.call(method, &path, &f.editor_tok, body).await;
         assert_eq!(status, want, "{method} {path}: {v}");
+    }
+}
+
+/// B3's routes left their stubs: each answers from its own handler (the editor is neither the
+/// owner nor the holder).
+#[tokio::test]
+async fn the_b3_edit_routes_are_built() {
+    let f = fixture().await;
+    let wb = f.workbook(&[("t1", "orders")]).await;
+    let b = format!("/{wb}");
+    let built = [
+        (
+            "POST",
+            format!("{b}/edit/take-over"),
+            Some(client()),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "POST",
+            format!("{b}/edit/move-here"),
+            Some(client()),
+            StatusCode::OK,
+        ),
+        (
+            "POST",
+            format!("{b}/edit/requests"),
+            Some(client()),
+            StatusCode::CREATED,
+        ),
+        (
+            "DELETE",
+            format!("{b}/edit/requests/{C}"),
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "POST",
+            format!("{b}/edit/requests/{C}/answer"),
+            Some(json!({ "client": T, "lease_id": C, "give": true })),
+            StatusCode::FORBIDDEN,
+        ),
+    ];
+    for (method, path, body, want) in built {
+        let (status, v) = f.call(method, &path, &f.editor_tok, body).await;
+        assert_eq!(status, want, "{method} {path}: {v}");
+        assert_ne!(v["code"], "not_implemented", "{method} {path}: {v}");
     }
 }
 

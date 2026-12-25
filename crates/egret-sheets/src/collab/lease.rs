@@ -32,6 +32,8 @@ pub const RESERVE_SECS: f64 = 30.0;
 pub const ASK_SECS: f64 = 60.0;
 /// An unanswered ask gets control after the holder was idle this long (B3).
 pub const IDLE_ASK_SECS: f64 = 300.0;
+/// At most this many open asks per workbook (§4.4), one per person.
+pub const MAX_ASKS: i64 = 10;
 /// The shortest time between two refresh points a reader is told about (`refresh_min_ms`).
 pub const REFRESH_MIN_MS: u64 = 1_000;
 
@@ -134,6 +136,20 @@ pub struct LeaseRow {
     pub idle_ms: Option<u64>,
     /// A hand-over whose reservation is still open.
     pub handover: Option<LeaseHandover>,
+    /// Open asks to edit, oldest first (§4.4). Who may see which is decided per receiver.
+    pub requests: Vec<LeaseRequest>,
+}
+
+/// An open ask to edit: younger than [`ASK_SECS`], or older with `can_start`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseRequest {
+    pub id: Uuid,
+    pub user: LeaseUser,
+    /// Until the holder's time to answer ends (`0` after).
+    pub expires_in_ms: u64,
+    /// Unanswered for [`ASK_SECS`] and the holder idle for [`IDLE_ASK_SECS`]: the asker's
+    /// `start` begins a hand-over.
+    pub can_start: bool,
 }
 
 fn reason_of(s: Option<&str>) -> Option<HandoverReason> {
@@ -401,19 +417,25 @@ pub async fn start(
             let mine = h_user == Some(user.0) && h_client == Some(client);
             if receiver && ready {
                 let via = reason_of(to_reason.as_deref()).map_or(Via::Free, Via::of);
-                (Some(via), h_user)
+                (Some(idle_via(&mut tx, wb, user, via).await?), h_user)
             } else if live && mine {
                 (None, None)
             } else if live {
-                return Ok(StartOutcome::Locked {
-                    own_tab: h_user == Some(user.0),
-                });
+                let own_tab = h_user == Some(user.0);
+                // §4.4 Q1: an unanswered ask whose holder is idle begins a hand-over; the
+                // answer is still `edit_locked`, with the hand-over in the state. A hand-over
+                // already in progress (a take over, say) is left alone.
+                if !own_tab && !reserved && idle_ask(&mut tx, wb, user).await? {
+                    begin_handover(&mut tx, wb, (user, client), HandoverReason::Request).await?;
+                    tx.commit().await.map_err(row_err)?;
+                }
+                return Ok(StartOutcome::Locked { own_tab });
             } else if reserved && !receiver {
                 return Ok(StartOutcome::Locked { own_tab: false });
             } else if reserved {
                 // The receiver before the grace is over: the holder's lease expired meanwhile.
                 let via = reason_of(to_reason.as_deref()).map_or(Via::Expired, Via::of);
-                (Some(via), h_user)
+                (Some(idle_via(&mut tx, wb, user, via).await?), h_user)
             } else if has {
                 (Some(Via::Expired), h_user)
             } else {
@@ -477,6 +499,416 @@ pub async fn start(
         from_user,
         version,
     })
+}
+
+/// The SQL condition of an ask `r` that may start (§4.4): unanswered for [`ASK_SECS`]
+/// while the live holder `l` was idle for [`IDLE_ASK_SECS`]. `$2` is `ASK_SECS`, `$3`
+/// `IDLE_ASK_SECS`, `c.t` the database clock.
+macro_rules! can_start {
+    () => {
+        "(r.created_at + make_interval(secs => $2) <= c.t \
+         AND l.lease_id IS NOT NULL AND l.expires_at > c.t \
+         AND l.last_edit_at + make_interval(secs => $3) <= c.t)"
+    };
+}
+
+/// Whether `user` has an ask that may start now (§4.4 Q1).
+async fn idle_ask(tx: &mut PgConnection, wb: Uuid, user: UserId) -> Result<bool> {
+    let sql = concat!(
+        "SELECT EXISTS (SELECT 1 FROM sheets.edit_requests r \
+           CROSS JOIN (SELECT clock_timestamp() AS t) c \
+           JOIN sheets.edit_leases l ON l.workbook_id = r.workbook_id \
+          WHERE r.workbook_id = $1 AND r.user_id = $4 AND ",
+        can_start!(),
+        ")"
+    );
+    sqlx::query_scalar(sql)
+        .bind(wb)
+        .bind(ASK_SECS)
+        .bind(IDLE_ASK_SECS)
+        .bind(user.0)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(row_err)
+}
+
+/// A hand-over by request whose ask is still stored began from the idle rule (a given ask is
+/// deleted by the answer): `idle_request` in the audit row. The schema stores only the reason
+/// `request`, so the ask row tells the two apart.
+async fn idle_via(tx: &mut PgConnection, wb: Uuid, user: UserId, via: Via) -> Result<Via> {
+    if via != Via::Request {
+        return Ok(via);
+    }
+    let kept: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sheets.edit_requests \
+                         WHERE workbook_id = $1 AND user_id = $2)",
+    )
+    .bind(wb)
+    .bind(user.0)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(row_err)?;
+    Ok(if kept { Via::IdleRequest } else { Via::Request })
+}
+
+/// Name the receiver of control (§4.4), in a transaction that holds the workbook row lock.
+/// The holder's writes stay accepted until the receiver's `start` is granted. While a holder
+/// has the lease, the receiver may start after [`GRACE_SECS`] or the holder's release; when
+/// nobody holds it (released), at once. Either way the reservation lasts [`RESERVE_SECS`]
+/// more. A later hand-over replaces the receiver. No lease row: nothing to hand over.
+pub async fn begin_handover(
+    tx: &mut PgConnection,
+    wb: Uuid,
+    to: (UserId, Uuid),
+    reason: HandoverReason,
+) -> Result<()> {
+    let reason = match reason {
+        HandoverReason::TakeOver => "take_over",
+        HandoverReason::Request => "request",
+        HandoverReason::OwnTab => "own_tab",
+    };
+    sqlx::query(
+        "UPDATE sheets.edit_leases \
+            SET to_user = $2, to_client = $3, to_reason = $4, \
+                to_deadline = CASE WHEN lease_id IS NULL THEN clock_timestamp() \
+                                   ELSE clock_timestamp() + make_interval(secs => $5) END \
+          WHERE workbook_id = $1",
+    )
+    .bind(wb)
+    .bind(to.0 .0)
+    .bind(to.1)
+    .bind(reason)
+    .bind(GRACE_SECS)
+    .execute(&mut *tx)
+    .await
+    .map_err(row_err)?;
+    Ok(())
+}
+
+/// The lease row of a hand-over decision, locked (after the workbook row).
+#[derive(sqlx::FromRow)]
+struct Locked {
+    holder_user: Option<Uuid>,
+    holder_client: Option<Uuid>,
+    live: bool,
+    to_user: Option<Uuid>,
+    to_client: Option<Uuid>,
+    reserved: bool,
+}
+
+/// Lock the workbook row (live, in `ws`) and then the lease row. `None`: no such workbook or
+/// in the trash. The inner `None`: no lease row.
+async fn lock_both(
+    tx: &mut PgConnection,
+    ws: WorkspaceId,
+    wb: Uuid,
+) -> Result<Option<(i64, Option<Locked>)>> {
+    let version: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT version, deleted_at IS NOT NULL FROM sheets.workbooks \
+          WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(wb)
+    .bind(ws.0)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(row_err)?;
+    let Some((version, false)) = version else {
+        return Ok(None);
+    };
+    let row: Option<Locked> = sqlx::query_as(
+        "SELECT holder_user, holder_client, \
+                (lease_id IS NOT NULL AND expires_at > clock_timestamp()) AS live, \
+                to_user, to_client, \
+                (to_user IS NOT NULL \
+                 AND to_deadline + make_interval(secs => $2) > clock_timestamp()) AS reserved \
+           FROM sheets.edit_leases WHERE workbook_id = $1 FOR UPDATE",
+    )
+    .bind(wb)
+    .bind(RESERVE_SECS)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(row_err)?;
+    Ok(Some((version, row)))
+}
+
+/// The answer of [`take_over`] and [`move_here`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoverOutcome {
+    /// The hand-over is set; `from_user` is the holder it comes from, if one holds the lease.
+    Begun {
+        from_user: Option<Uuid>,
+        version: i64,
+    },
+    /// Nobody holds or reserves it, or the caller's own tab does: nothing to hand over.
+    Free,
+    /// `move_here`: someone else holds or reserves it.
+    Locked,
+    NotFound,
+}
+
+/// Take over (§4.4): control goes to `user` in `client` after the grace. The caller checked
+/// `sheet:write` and owner or `sheet:manage`. A later take over replaces the receiver.
+pub async fn take_over(
+    db: &Db,
+    ws: WorkspaceId,
+    wb: Uuid,
+    user: UserId,
+    client: Uuid,
+) -> Result<HandoverOutcome> {
+    let mut tx = db.pool.begin().await.map_err(row_err)?;
+    let Some((version, row)) = lock_both(&mut tx, ws, wb).await? else {
+        return Ok(HandoverOutcome::NotFound);
+    };
+    let Some(row) = row.filter(|r| r.live || r.reserved) else {
+        return Ok(HandoverOutcome::Free);
+    };
+    let mine = row.holder_user == Some(user.0) && row.holder_client == Some(client);
+    if row.live && mine {
+        return Ok(HandoverOutcome::Free);
+    }
+    let from_user = row.holder_user.filter(|_| row.live);
+    begin_handover(&mut tx, wb, (user, client), HandoverReason::TakeOver).await?;
+    tx.commit().await.map_err(row_err)?;
+    Ok(HandoverOutcome::Begun { from_user, version })
+}
+
+/// Edit here (§4.3, §4.4): the caller's own lease, or a hand-over to the caller, moves to
+/// `client`. Anyone else's: [`HandoverOutcome::Locked`].
+pub async fn move_here(
+    db: &Db,
+    ws: WorkspaceId,
+    wb: Uuid,
+    user: UserId,
+    client: Uuid,
+) -> Result<HandoverOutcome> {
+    let mut tx = db.pool.begin().await.map_err(row_err)?;
+    let Some((version, row)) = lock_both(&mut tx, ws, wb).await? else {
+        return Ok(HandoverOutcome::NotFound);
+    };
+    let Some(row) = row.filter(|r| r.live || r.reserved) else {
+        return Ok(HandoverOutcome::Free);
+    };
+    let others = if row.live {
+        row.holder_user != Some(user.0)
+    } else {
+        row.to_user != Some(user.0)
+    };
+    if others {
+        return Ok(HandoverOutcome::Locked);
+    }
+    let here = if row.live {
+        row.holder_client == Some(client)
+    } else {
+        row.to_client == Some(client)
+    };
+    if here {
+        return Ok(HandoverOutcome::Free);
+    }
+    begin_handover(&mut tx, wb, (user, client), HandoverReason::OwnTab).await?;
+    tx.commit().await.map_err(row_err)?;
+    Ok(HandoverOutcome::Begun {
+        from_user: None,
+        version,
+    })
+}
+
+/// The answer of [`ask`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskOutcome {
+    Open(LeaseRequest),
+    TooMany,
+    NotFound,
+}
+
+/// Ask to edit (§4.4): one open ask per person (a second replaces the first), at most
+/// [`MAX_ASKS`] per workbook. Closed asks are removed first, so they free their place.
+pub async fn ask(
+    db: &Db,
+    ws: WorkspaceId,
+    wb: Uuid,
+    user: UserId,
+    client: Uuid,
+) -> Result<AskOutcome> {
+    let mut tx = db.pool.begin().await.map_err(row_err)?;
+    // The workbook row lock serialises asks, so the count cannot be passed by a race.
+    if lock_both(&mut tx, ws, wb).await?.is_none() {
+        return Ok(AskOutcome::NotFound);
+    }
+    let prune = concat!(
+        "DELETE FROM sheets.edit_requests r USING (SELECT clock_timestamp() AS t) c \
+          WHERE r.workbook_id = $1 AND NOT EXISTS ( \
+                SELECT 1 FROM sheets.edit_leases l \
+                 WHERE l.workbook_id = r.workbook_id AND ",
+        can_start!(),
+        ") AND r.created_at + make_interval(secs => $2) <= c.t"
+    );
+    sqlx::query(prune)
+        .bind(wb)
+        .bind(ASK_SECS)
+        .bind(IDLE_ASK_SECS)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+    let others: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sheets.edit_requests WHERE workbook_id = $1 AND user_id <> $2",
+    )
+    .bind(wb)
+    .bind(user.0)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(row_err)?;
+    if others >= MAX_ASKS {
+        return Ok(AskOutcome::TooMany);
+    }
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO sheets.edit_requests (id, workbook_id, user_id, client, created_at) \
+         VALUES ($1, $2, $3, $4, clock_timestamp()) \
+         ON CONFLICT (workbook_id, user_id) DO UPDATE SET \
+             id = EXCLUDED.id, client = EXCLUDED.client, created_at = EXCLUDED.created_at",
+    )
+    .bind(id)
+    .bind(wb)
+    .bind(user.0)
+    .bind(client)
+    .execute(&mut *tx)
+    .await
+    .map_err(row_err)?;
+    let req = requests_in(&mut tx, wb)
+        .await?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| Error::Internal(anyhow::anyhow!("the new ask is not open")))?;
+    tx.commit().await.map_err(row_err)?;
+    Ok(AskOutcome::Open(req))
+}
+
+/// Withdraw the caller's own ask. `false`: no such ask of theirs.
+pub async fn withdraw(db: &Db, wb: Uuid, user: UserId, request: Uuid) -> Result<bool> {
+    let res = sqlx::query(
+        "DELETE FROM sheets.edit_requests WHERE id = $1 AND workbook_id = $2 AND user_id = $3",
+    )
+    .bind(request)
+    .bind(wb)
+    .bind(user.0)
+    .execute(&db.pool)
+    .await
+    .map_err(row_err)?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// The answer of [`answer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerOutcome {
+    Done,
+    /// The caller's tab does not hold the lease: `403`.
+    NotHolder,
+    /// The ask is not open: `404 request_closed`.
+    Closed,
+    NotFound,
+}
+
+/// The holder answers an ask (§4.4): `give` begins the hand-over to the asker's tab; either
+/// way the ask is closed.
+#[allow(clippy::too_many_arguments)]
+pub async fn answer(
+    db: &Db,
+    ws: WorkspaceId,
+    wb: Uuid,
+    user: UserId,
+    client: Uuid,
+    lease: Uuid,
+    request: Uuid,
+    give: bool,
+) -> Result<AnswerOutcome> {
+    let mut tx = db.pool.begin().await.map_err(row_err)?;
+    if lock_both(&mut tx, ws, wb).await?.is_none() {
+        return Ok(AnswerOutcome::NotFound);
+    }
+    let holder: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sheets.edit_leases \
+          WHERE workbook_id = $1 AND lease_id = $2 AND holder_user = $3 AND holder_client = $4)",
+    )
+    .bind(wb)
+    .bind(lease)
+    .bind(user.0)
+    .bind(client)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(row_err)?;
+    if !holder {
+        return Ok(AnswerOutcome::NotHolder);
+    }
+    let Some(req) = requests_in(&mut tx, wb)
+        .await?
+        .into_iter()
+        .find(|r| r.id == request)
+    else {
+        return Ok(AnswerOutcome::Closed);
+    };
+    sqlx::query("DELETE FROM sheets.edit_requests WHERE id = $1")
+        .bind(request)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+    if give {
+        let to = (UserId(req.user.user), req.user.client);
+        begin_handover(&mut tx, wb, to, HandoverReason::Request).await?;
+    }
+    tx.commit().await.map_err(row_err)?;
+    Ok(AnswerOutcome::Done)
+}
+
+#[derive(sqlx::FromRow)]
+struct RequestRow {
+    id: Uuid,
+    user_id: Uuid,
+    client: Uuid,
+    name: Option<String>,
+    gone: bool,
+    expires_in_ms: Option<i64>,
+    can_start: bool,
+}
+
+/// The open asks of `wb`, oldest first.
+async fn requests_in(conn: &mut PgConnection, wb: Uuid) -> Result<Vec<LeaseRequest>> {
+    let sql = concat!(
+        "SELECT r.id, r.user_id, r.client, \
+                COALESCE(NULLIF(btrim(u.name), ''), split_part(u.email::text, '@', 1)) AS name, \
+                (u.id IS NULL) AS gone, \
+                (EXTRACT(EPOCH FROM (r.created_at + make_interval(secs => $2) - c.t)) * 1000) \
+                    ::bigint AS expires_in_ms, COALESCE(",
+        can_start!(),
+        ", false) AS can_start \
+           FROM sheets.edit_requests r \
+          CROSS JOIN (SELECT clock_timestamp() AS t) c \
+           LEFT JOIN sheets.edit_leases l ON l.workbook_id = r.workbook_id \
+           LEFT JOIN users u ON u.id = r.user_id \
+          WHERE r.workbook_id = $1 \
+            AND COALESCE(r.created_at + make_interval(secs => $2) > c.t OR ",
+        can_start!(),
+        ", false) ORDER BY r.created_at, r.id"
+    );
+    let rows: Vec<RequestRow> = sqlx::query_as(sql)
+        .bind(wb)
+        .bind(ASK_SECS)
+        .bind(IDLE_ASK_SECS)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(row_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| LeaseRequest {
+            id: r.id,
+            user: LeaseUser {
+                user: r.user_id,
+                client: r.client,
+                name: if r.gone { None } else { r.name },
+            },
+            expires_in_ms: ms(r.expires_in_ms).unwrap_or(0),
+            can_start: r.can_start,
+        })
+        .collect())
 }
 
 /// Extend the lease of this tab by [`TTL_SECS`]. `false` when it is not this tab's lease any
@@ -626,7 +1058,10 @@ pub async fn state_in(conn: &mut PgConnection, wb: Uuid) -> Result<LeaseRow> {
     .await
     .map_err(row_err)?;
     let Some(r) = row else {
-        return Ok(LeaseRow::default());
+        return Ok(LeaseRow {
+            requests: requests_in(conn, wb).await?,
+            ..LeaseRow::default()
+        });
     };
     let holder = match (r.holder_user, r.holder_client) {
         (Some(user), Some(client)) => Some(LeaseUser {
@@ -655,5 +1090,6 @@ pub async fn state_in(conn: &mut PgConnection, wb: Uuid) -> Result<LeaseRow> {
         idle_ms: holder.as_ref().and(ms(r.idle_ms)),
         holder,
         handover,
+        requests: requests_in(conn, wb).await?,
     })
 }

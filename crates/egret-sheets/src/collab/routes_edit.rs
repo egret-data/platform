@@ -1,8 +1,7 @@
 //! S5 edit lease routes (spec 2026-12-25-r5-sheets-s5-collaboration-design.md §4, §9.1).
 //!
 //! B2 builds the state, start, renew and release, and the lease answer of guarded writes; B3
-//! take over, requests and move here (`501 not_implemented` until then). Lease logic stays here and in
-//! `lease.rs` (§12).
+//! take over, requests and move here. Lease logic stays here and in `lease.rs` (§12).
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
@@ -18,7 +17,10 @@ use crate::collab::dto::{
     EditAnswer, EditCan, EditClient, EditGrant, EditHandover, EditHold, EditHolder, EditQuery,
     EditRequest, EditState, EditStatus, Person,
 };
-use crate::collab::lease::{self, LeaseRow, LeaseUser, StartOutcome, WriteGuard};
+use crate::collab::lease::{
+    self, AnswerOutcome, AskOutcome, HandoverOutcome, LeaseRequest, LeaseRow, LeaseUser,
+    StartOutcome, WriteGuard,
+};
 use crate::dto::{ValidationError, Workbook};
 use crate::routes_workbook::{
     domain, object_allowed, object_ref_for, owner_or_manage, parse_body, resolve, SheetsHttpError,
@@ -56,6 +58,15 @@ pub(crate) fn write_guard(ctx: &WorkspaceContext, headers: &HeaderMap) -> Sheets
         lease: uuid_header(headers, LEASE_HEADER, "X-Egret-Sheet-Lease")?,
         write_id: uuid_header(headers, WRITE_HEADER, "X-Egret-Sheet-Write")?,
     })
+}
+
+fn edit_request(r: &LeaseRequest) -> EditRequest {
+    EditRequest {
+        id: r.id,
+        user: person(&r.user),
+        expires_in_ms: r.expires_in_ms,
+        can_start: r.can_start,
+    }
 }
 
 fn person(u: &LeaseUser) -> Person {
@@ -103,7 +114,15 @@ pub(crate) async fn edit_state(
     let can_edit = write && (status == EditStatus::Free || mine || receiver);
     let held_by_other = holder.as_ref().is_some_and(|h| !h.you);
     let take_over = write && held_by_other && owner_or_manage(st, ctx, wb).await?;
-    let idle_ms = if holder.as_ref().is_some_and(|h| h.you) {
+    // §4.4: the holder sees every ask, an asker only their own; nobody else sees any.
+    let you_hold = holder.as_ref().is_some_and(|h| h.you);
+    let requests: Vec<EditRequest> = row
+        .requests
+        .iter()
+        .filter(|r| you_hold || r.user.user == me)
+        .map(edit_request)
+        .collect();
+    let idle_ms = if you_hold || !requests.is_empty() {
         row.idle_ms
     } else {
         None
@@ -117,7 +136,7 @@ pub(crate) async fn edit_state(
         remaining_ms,
         idle_ms,
         handover,
-        requests: Vec::new(),
+        requests,
         can: EditCan {
             edit: can_edit,
             take_over,
@@ -395,12 +414,32 @@ pub(crate) async fn release_edit(
     ),
 )]
 pub(crate) async fn take_over_edit(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Json<EditState>> {
-    let _req: EditClient = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let (wb, write) = edit_target(&st, &ctx, id).await?;
+    let req: EditClient = parse_body(body)?;
+    if !write || !owner_or_manage(&st, &ctx, &wb).await? {
+        return Err(domain(SheetsHttpError::TakeOverForbidden));
+    }
+    let user = ctx.principal.user_id;
+    match lease::take_over(&st.db, ctx.workspace_id, id, user, req.client).await? {
+        HandoverOutcome::Begun { from_user, version } => {
+            let mut detail = json!({});
+            if let Some(from) = from_user {
+                detail["from_user"] = json!(from);
+            }
+            audit::emit(&st.audit, &ctx, audit::EDIT_TAKE_OVER, id, version, detail);
+        }
+        HandoverOutcome::Free | HandoverOutcome::Locked => {}
+        HandoverOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
+    }
+    let row = lease::state(&st.db, id).await?;
+    Ok(Json(
+        edit_state(&st, &ctx, &wb, &row, Some(req.client), write).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -427,12 +466,27 @@ pub(crate) async fn take_over_edit(
     ),
 )]
 pub(crate) async fn move_edit_here(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Json<EditState>> {
-    let _req: EditClient = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let (wb, write) = edit_target(&st, &ctx, id).await?;
+    let req: EditClient = parse_body(body)?;
+    if !write {
+        return Err(Error::Forbidden.into());
+    }
+    let user = ctx.principal.user_id;
+    let outcome = lease::move_here(&st.db, ctx.workspace_id, id, user, req.client).await?;
+    if outcome == HandoverOutcome::NotFound {
+        return Err(Error::NotFound("sheet".into()).into());
+    }
+    let row = lease::state(&st.db, id).await?;
+    let state = edit_state(&st, &ctx, &wb, &row, Some(req.client), write).await?;
+    if outcome == HandoverOutcome::Locked {
+        return Err(locked_error(state));
+    }
+    Ok(Json(state))
 }
 
 #[utoipa::path(
@@ -459,12 +513,22 @@ pub(crate) async fn move_edit_here(
     ),
 )]
 pub(crate) async fn create_edit_request(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<(StatusCode, Json<EditRequest>)> {
-    let _req: EditClient = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let (_wb, write) = edit_target(&st, &ctx, id).await?;
+    let req: EditClient = parse_body(body)?;
+    if !write {
+        return Err(Error::Forbidden.into());
+    }
+    let user = ctx.principal.user_id;
+    match lease::ask(&st.db, ctx.workspace_id, id, user, req.client).await? {
+        AskOutcome::Open(r) => Ok((StatusCode::CREATED, Json(edit_request(&r)))),
+        AskOutcome::TooMany => Err(domain(SheetsHttpError::TooManyEditRequests)),
+        AskOutcome::NotFound => Err(Error::NotFound("sheet".into()).into()),
+    }
 }
 
 #[utoipa::path(
@@ -488,10 +552,15 @@ pub(crate) async fn create_edit_request(
     ),
 )]
 pub(crate) async fn delete_edit_request(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id, _sub)): Path<(String, Uuid, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, request)): Path<(String, Uuid, Uuid)>,
 ) -> SheetsResult<StatusCode> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    edit_target(&st, &ctx, id).await?;
+    if !lease::withdraw(&st.db, id, ctx.principal.user_id, request).await? {
+        return Err(Error::NotFound("edit request".into()).into());
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
@@ -518,10 +587,33 @@ pub(crate) async fn delete_edit_request(
     ),
 )]
 pub(crate) async fn answer_edit_request(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id, _sub)): Path<(String, Uuid, Uuid)>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, request)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Json<EditState>> {
-    let _req: EditAnswer = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let (wb, write) = edit_target(&st, &ctx, id).await?;
+    let req: EditAnswer = parse_body(body)?;
+    let user = ctx.principal.user_id;
+    let outcome = lease::answer(
+        &st.db,
+        ctx.workspace_id,
+        id,
+        user,
+        req.client,
+        req.lease_id,
+        request,
+        req.give,
+    )
+    .await?;
+    match outcome {
+        AnswerOutcome::Done => {}
+        AnswerOutcome::NotHolder => return Err(Error::Forbidden.into()),
+        AnswerOutcome::Closed => return Err(domain(SheetsHttpError::RequestClosed)),
+        AnswerOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
+    }
+    let row = lease::state(&st.db, id).await?;
+    Ok(Json(
+        edit_state(&st, &ctx, &wb, &row, Some(req.client), write).await?,
+    ))
 }
