@@ -43,8 +43,15 @@ export interface WorkspaceSummary {
 }
 
 async function fetchMe(): Promise<Me | null> {
-  try { return await apiJson<Me>("/auth/me"); }
+  let me: Me;
+  try { me = await apiJson<Me>("/auth/me"); }
   catch { return null; } // UnauthorizedError → unauthenticated
+  // Wherever the page learns who is signed in (a form login, an OIDC return, a session that came back after a 401, a tab that
+  // heard another tab sign out): keeping is allowed, and what anyone else kept on this browser goes. A 401 clears nothing: the
+  // same person signing in again can still reapply theirs.
+  noteSignedIn();
+  clearUnsentExcept(me.user_id);
+  return me;
 }
 
 export function useMe() {

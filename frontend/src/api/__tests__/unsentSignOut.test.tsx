@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useExitImpersonation, useLogin, useLogout } from "@/api/hooks";
+import { useExitImpersonation, useLogin, useLogout, useMe } from "@/api/hooks";
 import { isSignedOut, noteSignedIn } from "@/components/sheets/collab/signOutSync";
 import { loadUnsent, saveUnsent } from "@/components/sheets/collab/unsentStore";
 
@@ -51,5 +51,26 @@ describe("kept sheet edits and who is signed in (S5 §5.1)", () => {
     const { result } = renderHook(() => useExitImpersonation(), { wrapper: setup({ user_id: "admin" }) });
     result.current.mutate();
     await waitFor(() => expect(loadUnsent("u1", "wb1")).toBeNull());
+  });
+
+  it("the page learning who is signed in (OIDC return, a 401 and a new sign-in) removes what another user kept", async () => {
+    const { result } = renderHook(() => useMe(), { wrapper: setup({ user_id: "u2" }, undefined) });
+    await waitFor(() => expect(result.current.data?.user_id).toBe("u2"));
+    expect(loadUnsent("u1", "wb1")).toBeNull();
+  });
+
+  it("the same user learned again keeps theirs", async () => {
+    const { result } = renderHook(() => useMe(), { wrapper: setup({ user_id: "u1" }, undefined) });
+    await waitFor(() => expect(result.current.data?.user_id).toBe("u1"));
+    expect(loadUnsent("u1", "wb1")?.ops).toHaveLength(1);
+  });
+
+  it("a tab that heard a sign-out allows keeping again once somebody is signed in, without a reload", async () => {
+    const { announceSignOut } = await import("@/components/sheets/collab/signOutSync");
+    announceSignOut();
+    expect(isSignedOut()).toBe(true);
+    const { result } = renderHook(() => useMe(), { wrapper: setup({ user_id: "u1" }, undefined) });
+    await waitFor(() => expect(result.current.data?.user_id).toBe("u1"));
+    expect(isSignedOut()).toBe(false);
   });
 });
