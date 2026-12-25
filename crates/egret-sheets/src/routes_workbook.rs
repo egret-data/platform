@@ -3189,8 +3189,10 @@ pub(crate) async fn table_columns_checked(
             SourceError::Forbidden { .. } => E::SourceForbidden,
             _ => E::SourceError,
         })?;
-    let latest = current_snapshot(st, ctx, &src).await.ok().flatten();
-    let chosen = refresh::point::choose_primary(at, latest.clone());
+    // A current snapshot that cannot be read leaves the header live.
+    let (chosen, latest) = refresh::point::resolve_primary(st, ctx, &src, at)
+        .await
+        .unwrap_or_else(|_| (refresh::point::choose_primary(at, None), None));
     let mut point_at = chosen
         .at_point
         .then(|| at.point.as_ref().map(|p| p.at))

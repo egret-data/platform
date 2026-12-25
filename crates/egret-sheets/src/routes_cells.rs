@@ -319,7 +319,7 @@ pub(crate) async fn open_sheet(
         warnings,
         refresh_mode: RefreshMode::OnOpen,
         point_at: None,
-        objects: object_headers(st, ctx, wb, tab, now).await,
+        objects: object_headers(st, ctx, wb, tab, &at, now).await,
     })
 }
 
@@ -345,12 +345,13 @@ fn expired_warnings(
 /// The headers of the objects on `tab` for `open` (G2 T4): a table's columns come from a
 /// describe of its source as the viewer, so the engine's masks and row filters apply; a
 /// failed describe (or a source the viewer cannot resolve) leaves `columns` empty and the
-/// sheet still opens.
+/// sheet still opens. `at` is what the sheet's own formulas were read at.
 async fn object_headers(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
     tab: &SheetTab,
+    at: &crate::refresh::point::OpenAt,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<crate::dto::ObjectHeader> {
     use crate::dto::{ObjectHeader, SheetObject};
@@ -359,16 +360,6 @@ async fn object_headers(
     if tab.objects.is_empty() {
         return Vec::new();
     }
-    // The point every table of this workbook is read at, as `open` of a data tab reads it. A
-    // policy that cannot be read leaves the tables live.
-    let at = match crate::refresh::point::open_at(st, wb.id, false).await {
-        Ok(at) => at,
-        Err(_) => crate::refresh::point::OpenAt {
-            mode: RefreshMode::OnOpen,
-            point: None,
-        },
-    };
-    let at = &at;
     // `join_all` answers in the order of `tab.objects`; the semaphore lets four describes run at
     // once. Dropping the future (the client left) drops every describe still waiting.
     let gate = tokio::sync::Semaphore::new(DESCRIBE_AT_ONCE);
@@ -781,8 +772,10 @@ pub(crate) async fn apply_ops(
             }))
         }
     };
-    // A rename rewrote formulas the model still holds in their old form: it must not be reused.
-    if !rewrote {
+    // A rename rewrote formulas the model still holds in their old form, and a table that came,
+    // went or changed is not what the model's lifts know: it must not be reused.
+    let same_sources = crate::doc::data_sources(&wb.doc) == crate::doc::data_sources(&saved.doc);
+    if !rewrote && same_sources {
         st.sheets.cache.put(
             CacheKey::new(saved.id, saved.rev, viewer, req.session.as_deref(), &pins),
             model,

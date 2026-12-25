@@ -328,3 +328,116 @@ async fn sheet_formula_and_table_read_the_same_point() {
         "summary {sum} vs formula {cell}"
     );
 }
+
+/// A personal Refresh of the sheet reads the latest data in its formulas (O7), so the headers of
+/// its tables must not claim the point's time.
+#[tokio::test]
+async fn a_personal_refresh_moves_the_headers_with_the_formulas() {
+    let (f, gate) = fixture_gate().await;
+    let wb = workbook(&f, &["orders_0"]).await;
+    f.set_manual(wb).await;
+    let (_, at_point) = f.open(wb, "s1", &f.owner_tok).await;
+    gate.live.store(2, Ordering::SeqCst);
+    let (s, mine) = f.personal_refresh(wb, "s1", &f.owner_tok).await;
+    assert_eq!(s, StatusCode::OK, "{mine}");
+    assert_ne!(
+        mine["objects"][0]["data_as_of"], at_point["objects"][0]["data_as_of"],
+        "{mine}"
+    );
+    let last = gate.finished.lock().unwrap().last().cloned().unwrap();
+    assert!(last.contains("FOR VERSION AS OF 2"), "{last}");
+}
+
+/// A table inserted while a session is open: a formula of that session reads it, and reads what
+/// the table shows. `orders_0` is new to the point (latest); `orders_1` left the document and
+/// comes back, so the point still knows it.
+#[tokio::test]
+async fn a_table_inserted_in_a_session_reads_like_the_table() {
+    let (f, gate) = fixture_gate().await;
+    let wb = workbook(&f, &["orders_1"]).await;
+    f.set_manual(wb).await; // the point knows orders_1 at snapshot 1
+    let post = |rev: i64, session: Option<String>, ops: Value| {
+        let f = &f;
+        async move {
+            let (s, _, v) = f
+                .call_with(
+                    "POST",
+                    &format!("/{wb}/tabs/s1/cells"),
+                    &f.owner_tok,
+                    &[("If-Match", rev.to_string().as_str())],
+                    Some(json!({ "ops": ops, "session": session })),
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            v
+        }
+    };
+    let rev: i64 = sqlx::query_scalar("SELECT rev FROM sheets.workbooks WHERE id = $1")
+        .bind(wb)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    let v = post(rev, None, json!([{ "op": "object_delete", "id": "t0" }])).await;
+    let (_, open) = f.open(wb, "s1", &f.owner_tok).await;
+    let session = open["session"].as_str().map(str::to_string);
+    gate.live.store(2, Ordering::SeqCst);
+    let v = post(
+        v["rev"].as_i64().unwrap(),
+        session.clone(),
+        json!([
+            { "op": "object_insert", "object": table(&f, "new", "Fresh", 0, "orders_0") },
+            { "op": "object_insert", "object": table(&f, "back", "Back", 20, "orders_1") }
+        ]),
+    )
+    .await;
+    let v = post(
+        v["rev"].as_i64().unwrap(),
+        session,
+        json!([
+            { "op": "set", "r": 0, "c": 8, "input": "=SUM(Fresh[amount])" },
+            { "op": "set", "r": 1, "c": 8, "input": "=SUM(Back[amount])" }
+        ]),
+    )
+    .await;
+    let cell = |r: u32| {
+        let list = v["changed"].as_array().unwrap();
+        list.iter()
+            .find(|c| c["r"] == r && c["c"] == 8)
+            .map(|c| c["v"]["v"].clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(cell(0), json!("20"), "new to the point: the latest, {v}");
+    assert_eq!(cell(1), json!("10"), "known to the point, {v}");
+}
+
+/// The same in a workbook without a point, where nothing but the document changes.
+#[tokio::test]
+async fn a_live_workbook_reads_a_table_inserted_in_the_session() {
+    let (f, _gate) = fixture_gate().await;
+    let wb = workbook(&f, &[]).await;
+    let (_, open) = f.open(wb, "s1", &f.owner_tok).await;
+    let mut rev: i64 = sqlx::query_scalar("SELECT rev FROM sheets.workbooks WHERE id = $1")
+        .bind(wb)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    let mut last = Value::Null;
+    for op in [
+        json!({ "op": "object_insert", "object": table(&f, "new", "Fresh", 0, "orders_0") }),
+        json!({ "op": "set", "r": 0, "c": 8, "input": "=SUM(Fresh[amount])" }),
+    ] {
+        let (s, _, v) = f
+            .call_with(
+                "POST",
+                &format!("/{wb}/tabs/s1/cells"),
+                &f.owner_tok,
+                &[("If-Match", rev.to_string().as_str())],
+                Some(json!({ "ops": [op], "session": open["session"] })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        rev = v["rev"].as_i64().unwrap();
+        last = v;
+    }
+    assert_eq!(last["changed"][0]["v"]["v"], json!("10"), "{last}");
+}
