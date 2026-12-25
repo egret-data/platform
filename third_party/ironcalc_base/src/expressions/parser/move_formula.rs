@@ -10,7 +10,7 @@ use crate::{
 };
 use crate::{
     expressions::types::{Area, CellReferenceRC},
-    number_format::to_excel_precision_str,
+    number_format::to_formula_number_str,
 };
 
 pub(crate) fn ref_is_in_area(sheet: u32, row: i32, column: i32, area: &Area) -> bool {
@@ -74,7 +74,8 @@ fn move_function(
 }
 
 fn format_number_locale(number: f64, locale: &Locale) -> String {
-    let s = to_excel_precision_str(number);
+    // EGRET PATCH (rc-numbers): exact inside a stored formula, 15 digits when shown.
+    let s = to_formula_number_str(number);
     let decimal = &locale.numbers.symbols.decimal;
     if decimal == "." {
         s

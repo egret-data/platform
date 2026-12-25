@@ -137,6 +137,40 @@ pub fn to_excel_precision_str(value: f64) -> String {
     to_precision_str(value, 15)
 }
 
+// EGRET PATCH (rc-numbers): stored formulas keep the exact double of a number literal.
+thread_local! {
+    static ROUND_TRIP_NUMBERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with number literals written so they read back as the same double (see
+/// [`to_formula_number_str`]). Used for the R1C1 text IronCalc stores and shares between cells;
+/// formulas shown to people keep 15 significant digits.
+pub(crate) fn with_round_trip_numbers<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ROUND_TRIP_NUMBERS.with(|c| c.set(self.0));
+        }
+    }
+    let _reset = Reset(ROUND_TRIP_NUMBERS.with(|c| c.replace(true)));
+    f()
+}
+
+/// A number literal in a formula: 15 significant digits, or inside [`with_round_trip_numbers`]
+/// the fewest digits (15 to 17) that read back as the same double, `-0` included.
+pub(crate) fn to_formula_number_str(value: f64) -> String {
+    if !ROUND_TRIP_NUMBERS.with(std::cell::Cell::get) {
+        return to_excel_precision_str(value);
+    }
+    for precision in 15..17 {
+        let s = to_precision_str(value, precision);
+        if s.parse::<f64>().map(f64::to_bits) == Ok(value.to_bits()) {
+            return s;
+        }
+    }
+    to_precision_str(value, 17)
+}
+
 pub fn to_excel_precision(value: f64, precision: usize) -> f64 {
     if !value.is_finite() {
         return value;

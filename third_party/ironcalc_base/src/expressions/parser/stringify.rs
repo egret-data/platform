@@ -6,7 +6,10 @@ use crate::expressions::token::{OpSum, OpUnary};
 use crate::functions::Function;
 use crate::language::{get_language, Language};
 use crate::locale::{get_locale, Locale};
-use crate::{expressions::types::CellReferenceRC, number_format::to_excel_precision_str};
+use crate::{
+    expressions::types::CellReferenceRC,
+    number_format::{to_formula_number_str, with_round_trip_numbers},
+};
 
 pub enum DisplaceData {
     Column {
@@ -51,7 +54,10 @@ pub fn to_rc_format(node: &Node) -> String {
     let locale = get_locale("en").expect("");
     #[allow(clippy::expect_used)]
     let language = get_language("en").expect("");
-    stringify(node, None, &DisplaceData::None, false, locale, language)
+    // EGRET PATCH (rc-numbers): the stored text reads back as the same doubles.
+    with_round_trip_numbers(|| {
+        stringify(node, None, &DisplaceData::None, false, locale, language)
+    })
 }
 
 pub fn to_english_string(node: &Node, context: &CellReferenceRC) -> String {
@@ -517,7 +523,7 @@ fn stringify(
             }
         }
         NumberKind(number) => {
-            let s = to_excel_precision_str(*number);
+            let s = to_formula_number_str(*number);
             if locale.numbers.symbols.decimal == "." {
                 s
             } else {

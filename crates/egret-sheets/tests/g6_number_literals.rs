@@ -50,9 +50,21 @@ fn a_number_literal_keeps_its_double_through_the_stored_formula_and_a_reload() {
         m.set_user_input(0, i as i32 + 1, 2, format!("=-{lit}"))
             .unwrap();
     }
+    // A typed array is written by its own code path.
+    let array_row = LITERALS.len() as i32 + 1;
+    m.set_user_input(0, array_row, 1, "=SUM({0.1000000000000001,0})".to_string())
+        .unwrap();
+    m.set_user_input(0, array_row + 1, 1, "=SUM({0.1,0})".to_string())
+        .unwrap();
     m.evaluate();
     let reloaded = reload(&m);
     for model in [&m, &reloaded] {
+        assert_eq!(
+            number(model, array_row, 1),
+            0.1000000000000001,
+            "array literal"
+        );
+        assert_eq!(number(model, array_row + 1, 1), 0.1, "array literal");
         for (i, lit) in LITERALS.iter().enumerate() {
             let want: f64 = lit.parse().unwrap();
             let row = i as i32 + 1;
