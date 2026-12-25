@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import { columnLetter } from "../../grid/theme/sheetTheme";
 import { useMentionPicker, type FindPeople } from "./MentionPicker";
 import { decodeMentions, encodeMentions, mentionParts, type MentionDraft } from "./mentionText";
-import { MAX_COMMENT } from "./useComments";
 
 /** What a thread can ask the screen to do; each call answers null when done, else the sentence to show. */
 export interface ThreadActions {
@@ -168,7 +167,6 @@ function TextForm({
         aria-describedby={error === null ? undefined : errorId}
         className="min-h-14 w-full resize-y rounded-md border bg-background px-2 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
         value={text}
-        maxLength={MAX_COMMENT}
         ref={box}
         {...picker.inputProps}
         onKeyDown={event => {

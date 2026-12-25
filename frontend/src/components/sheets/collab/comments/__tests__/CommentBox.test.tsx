@@ -113,10 +113,31 @@ describe("CommentBox", () => {
     expect(screen.getByRole("button", { name: "Comment" })).toBeDisabled();
   });
 
-  it("stops at 4,000 characters and counts down near the end", async () => {
+  it("counts down near the end of 4,000 characters", async () => {
     render(<Host target="B12" onSubmit={vi.fn(async () => null)} initial={"a".repeat(3995)} />);
-    expect(box()).toHaveAttribute("maxLength", "4000");
     expect(screen.getByText("5 characters left")).toBeInTheDocument();
+  });
+
+  // The server counts characters (Unicode code points), not UTF-16 units: an emoji is one character.
+  it("counts an emoji as one character and does not stop typing at 2,000 emoji", async () => {
+    render(<Host target="B12" onSubmit={vi.fn(async () => null)} initial={"😀".repeat(3995)} />);
+    expect(screen.getByText("5 characters left")).toBeInTheDocument();
+    expect(box()).not.toHaveAttribute("maxLength");
+    await userEvent.type(box(), "😀😀😀😀😀");
+    expect(screen.getByText("0 characters left")).toBeInTheDocument();
+  });
+
+  it("says how many characters are too many past 4,000", async () => {
+    render(<Host target="B12" onSubmit={vi.fn(async () => null)} initial={"😀".repeat(4001)} />);
+    expect(screen.getByText("1 character too many")).toBeInTheDocument();
+  });
+
+  it("counts a mention as the server stores it", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    // "@Lan" is stored as "@[<uuid>]": 39 characters, not 4.
+    const text = `@Lan ${"a".repeat(3950)}`;
+    render(<CommentBox target="B12" value={text} spans={[{ start: 0, end: 4, id, name: "Lan" }]} onChange={() => {}} onSubmit={vi.fn(async () => null)} />);
+    expect(screen.getByText("10 characters left")).toBeInTheDocument();
   });
 
   it("Escape cancels without losing the text to the grid", async () => {

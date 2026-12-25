@@ -116,6 +116,23 @@ describe("useComments: create", () => {
     expect(client.create).not.toHaveBeenCalled();
   });
 
+  it("4,000 emoji are 4,000 characters, as the server counts them, and are sent; 4,001 are not", async () => {
+    const client = fakeClient();
+    const { result } = setup(client);
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    let answer: string | null = "x";
+    await act(async () => {
+      answer = await result.current.create({ kind: "cell", tab: "s1", r: 0, c: 0 }, "😀".repeat(4000));
+    });
+    expect(answer).toBeNull();
+    expect(client.create).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      answer = await result.current.create({ kind: "cell", tab: "s1", r: 0, c: 0 }, "😀".repeat(4001));
+    });
+    expect(answer).toBe("A comment can have at most 4,000 characters.");
+    expect(client.create).toHaveBeenCalledTimes(1);
+  });
+
   it("a text over 4,000 characters is not sent", async () => {
     const client = fakeClient();
     const { result } = setup(client);

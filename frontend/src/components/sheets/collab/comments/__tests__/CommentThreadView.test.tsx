@@ -124,6 +124,14 @@ describe("CommentThreadView: buttons follow can.* only", () => {
     await userEvent.click(within(screen.getByRole("group", { name: "Edit comment" })).getByRole("button", { name: "Save" }));
     expect(a.edit).toHaveBeenCalledWith(t.id, t.comments[0]!.id, "new", []);
   });
+
+  it("the edit and reply boxes do not stop emoji at half the limit", async () => {
+    const t = thread({ comments: [comment({ body: "😀".repeat(3000) })] });
+    render(<CommentThreadView thread={t} tabName={tabName} actions={actions()} />);
+    expect(screen.getByRole("textbox", { name: /reply/i })).not.toHaveAttribute("maxLength");
+    await userEvent.click(screen.getByRole("button", { name: "Edit comment by Lan" }));
+    expect(screen.getByRole("textbox", { name: "Edit comment" })).not.toHaveAttribute("maxLength");
+  });
 });
 
 describe("CommentThreadView: mentions", () => {

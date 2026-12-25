@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { useMentionPicker, type FindPeople } from "./MentionPicker";
-import type { MentionDraft, MentionSpan } from "./mentionText";
-import { MAX_COMMENT } from "./useComments";
+import { encodeMentions, type MentionDraft, type MentionSpan } from "./mentionText";
+import { MAX_COMMENT, charCount } from "./useComments";
 
 export interface CommentBoxProps {
   /** The place the comment goes ("Plan!C6", "Plan, row 4"), shown above the box; null when nothing that takes a comment is selected. */
@@ -38,7 +39,8 @@ export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusK
   const [error, setError] = useState<string | null>(null);
   const noteId = useId();
   const errorId = useId();
-  const left = MAX_COMMENT - value.length;
+  // Counted as sent: a mention is "@[<uuid>]" there, and characters are code points, as the server counts them.
+  const left = MAX_COMMENT - charCount(encodeMentions({ text: value, spans }).body);
   const box = useRef<HTMLTextAreaElement>(null);
   const latest = useRef(value);
   latest.current = value;
@@ -96,7 +98,6 @@ export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusK
         className="min-h-20 w-full resize-y rounded-md border bg-background px-2 py-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
         placeholder={target === null ? undefined : "Add a comment"}
         value={value}
-        maxLength={MAX_COMMENT}
         ref={box}
         {...picker.inputProps}
         onKeyDown={onKeyDown}
@@ -112,7 +113,11 @@ export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusK
         Everyone who can open this workbook can read this.
       </p>
       <div className="flex items-center gap-2">
-        {left <= WARN_AT && <span className="text-xs text-muted-foreground" aria-live="polite">{`${left} ${left === 1 ? "character" : "characters"} left`}</span>}
+        {left <= WARN_AT && (
+          <span className={cn("text-xs", left < 0 ? "text-destructive" : "text-muted-foreground")} aria-live="polite">
+            {left < 0 ? `${-left} ${left === -1 ? "character" : "characters"} too many` : `${left} ${left === 1 ? "character" : "characters"} left`}
+          </span>
+        )}
         <Button type="submit" size="sm" className="ml-auto" disabled={pending || target === null || value.trim() === ""}>
           Comment
         </Button>

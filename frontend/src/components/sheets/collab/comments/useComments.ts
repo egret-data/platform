@@ -41,6 +41,9 @@ export function createCommentsClient(ws: string, id: string): CommentsClient {
 
 export const MAX_COMMENT = 4000;
 
+/** Characters as the server counts them (Unicode code points, Rust `chars`): an emoji is one, not two UTF-16 units. */
+export const charCount = (text: string): number => Array.from(text).length;
+
 /** The sentence of `place_moved` (spec §9.4): the box lets the next cell picked take the kept text. */
 export const PLACE_MOVED_TEXT = "The sheet changed while you were writing. Pick the cell again.";
 
@@ -75,7 +78,7 @@ export function commentErrorText(error: unknown, action: CommentAction): string 
 /** A check before sending: blank or too long never leaves the browser. */
 function textProblem(body: string): string | null {
   if (body.trim() === "") return "Write a comment first.";
-  if (body.length > MAX_COMMENT) return "A comment can have at most 4,000 characters.";
+  if (charCount(body) > MAX_COMMENT) return "A comment can have at most 4,000 characters.";
   return null;
 }
 
