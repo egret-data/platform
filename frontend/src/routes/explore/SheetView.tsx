@@ -316,6 +316,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const refocusClaim = useRef(false);
   const menuFromGrid = useRef(false);
   const pickChangesSession = useRef(false);
+  // The pick sends the focus to the formula box: closing the menu must not take it to the grid.
+  const pickEditsFormula = useRef(false);
   const gridArea = useRef<HTMLDivElement | null>(null);
   const giveFocusToGrid = useCallback(() => gridHandle.current?.focus(), []);
   const sidePanel = useSidePanel();
@@ -685,8 +687,12 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         pickChangesSession.current = true;
         actions.filter(filter);
       },
+      editFormula: col => {
+        pickEditsFormula.current = true;
+        focusFormula(col);
+      },
     }),
-    [actions],
+    [actions, focusFormula],
   );
 
   // Deleting a tab deletes the pivots and charts that read it in the same change, so one Undo brings them all back (spec §9).
@@ -1118,6 +1124,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                     const active = document.activeElement;
                     menuFromGrid.current = active === null || active === document.body || gridArea.current?.contains(active) === true;
                     pickChangesSession.current = false;
+                    pickEditsFormula.current = false;
                     setMenu({ id: col, x: bounds.x, y: bounds.y + bounds.height });
                   }}
                   onLoadError={setLoadError}
@@ -1149,7 +1156,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               // The menu and its dialogs let go of focus without returning it: the grid's active cell gets it back.
               // A sort swaps the grid for a skeleton and back: then the focus waits for the new grid.
               if (menuFromGrid.current && pickChangesSession.current) refocusClaim.current = true;
-              setTimeout(giveFocusToGrid, 0);
+              if (!pickEditsFormula.current) setTimeout(giveFocusToGrid, 0);
             }}
           />
         )}
