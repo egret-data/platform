@@ -1,0 +1,370 @@
+{
+  "name": "r2_c0_m3",
+  "input": {
+    "columns": [
+      "region",
+      "country",
+      "revenue",
+      "units",
+      "max_price",
+      "__grp_0",
+      "__grp_1"
+    ],
+    "rows": [
+      [
+        "North",
+        "Norway",
+        420,
+        8,
+        60,
+        0,
+        0
+      ],
+      [
+        "North",
+        "Sweden",
+        130,
+        3,
+        50,
+        0,
+        0
+      ],
+      [
+        "South",
+        "Spain",
+        500,
+        10,
+        58,
+        0,
+        0
+      ],
+      [
+        "South",
+        "Italy",
+        220,
+        4,
+        55,
+        0,
+        0
+      ],
+      [
+        "East",
+        "Viet Nam",
+        250,
+        6,
+        50,
+        0,
+        0
+      ],
+      [
+        "North",
+        null,
+        550,
+        11,
+        60,
+        0,
+        1
+      ],
+      [
+        "South",
+        null,
+        720,
+        14,
+        58,
+        0,
+        1
+      ],
+      [
+        "East",
+        null,
+        250,
+        6,
+        50,
+        0,
+        1
+      ],
+      [
+        null,
+        null,
+        1520,
+        31,
+        60,
+        1,
+        1
+      ]
+    ],
+    "rowDims": [
+      "region",
+      "country"
+    ],
+    "colDims": [],
+    "metrics": [
+      "revenue",
+      "units",
+      "max_price"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "region",
+      "country"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        },
+        {
+          "label": "units",
+          "colSpan": 1,
+          "metric": "units"
+        },
+        {
+          "label": "max_price",
+          "colSpan": 1,
+          "metric": "max_price"
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "units",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "max_price",
+        "isTotal": false
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "East",
+          "Viet Nam"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "East",
+            "raw": "East",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1,
+            "path": [
+              "East"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Viet Nam",
+            "raw": "Viet Nam",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          250,
+          6,
+          50
+        ]
+      },
+      {
+        "rowPath": [
+          "East"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for East",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          250,
+          6,
+          50
+        ]
+      },
+      {
+        "rowPath": [
+          "North",
+          "Norway"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "North",
+            "raw": "North",
+            "depth": 0,
+            "rowSpan": 2,
+            "colSpan": 1,
+            "path": [
+              "North"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Norway",
+            "raw": "Norway",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          420,
+          8,
+          60
+        ]
+      },
+      {
+        "rowPath": [
+          "North",
+          "Sweden"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Sweden",
+            "raw": "Sweden",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          130,
+          3,
+          50
+        ]
+      },
+      {
+        "rowPath": [
+          "North"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for North",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          550,
+          11,
+          60
+        ]
+      },
+      {
+        "rowPath": [
+          "South",
+          "Italy"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "South",
+            "raw": "South",
+            "depth": 0,
+            "rowSpan": 2,
+            "colSpan": 1,
+            "path": [
+              "South"
+            ],
+            "collapsible": true,
+            "collapsed": false
+          },
+          {
+            "label": "Italy",
+            "raw": "Italy",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          220,
+          4,
+          55
+        ]
+      },
+      {
+        "rowPath": [
+          "South",
+          "Spain"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Spain",
+            "raw": "Spain",
+            "depth": 1,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          500,
+          10,
+          58
+        ]
+      },
+      {
+        "rowPath": [
+          "South"
+        ],
+        "kind": "subtotal",
+        "headerCells": [
+          {
+            "label": "Totals for South",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          720,
+          14,
+          58
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 2
+          }
+        ],
+        "values": [
+          1520,
+          31,
+          60
+        ]
+      }
+    ]
+  }
+}

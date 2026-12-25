@@ -31,6 +31,8 @@ use egret_core::authz::{AuthTarget, ObjectRef, Resource};
 
 /// The dashboard read action (`egret-bi`'s `dashboard:read`).
 const DASHBOARD_READ: &str = "dashboard:read";
+/// Dashboard read probes of one dashboards list in flight at once.
+const DASHBOARD_PROBES: usize = 8;
 
 #[utoipa::path(
     post,
@@ -66,7 +68,7 @@ pub(crate) async fn run_viz(
     body: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> SheetsResult<Json<VizRunResponse>> {
     let req: VizRunRequest = parse_body(body)?;
-    crate::viz::run::run_viz(&st, &ctx, id, &tab, req, limits.max_calc_columns)
+    crate::viz::run::run_viz(&st, &ctx, id, &tab, req, &limits)
         .await
         .map(Json)
 }
@@ -230,29 +232,36 @@ pub(crate) async fn list_workbook_dashboards(
         .await
         .map_err(|e| egret_core::Error::Internal(anyhow::anyhow!("dashboard usage: {e}")))?;
     // The dashboard detail route's own decision, per dashboard (workspace grant, object grant,
-    // Blocked). `probe`: a list filter records no denied decision per hidden row. An error
+    // Blocked). `probe`: a list filter records no denied decision per hidden row. The PDP has
+    // no batch call, so at most [`DASHBOARD_PROBES`] run at once, in the list's order. An error
     // fails the request, never shows the row.
     let subject = ctx.principal.subject();
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        let obj = ObjectRef {
-            kind: "dashboard".to_string(),
-            id: row.dashboard_id,
-            folder_id: row.folder_id,
-            workspace_id: ctx.workspace_id,
-        };
-        if st
-            .pdp
-            .probe(&subject, DASHBOARD_READ, &Resource::Object(obj))
-            .await?
-            .allow
-        {
-            items.push(WorkbookDashboard {
-                dashboard_id: row.dashboard_id,
-                name: row.name,
-                tab_keys: row.tab_keys,
-            });
-        }
-    }
+    let pdp = &st.pdp;
+    use futures_util::{StreamExt, TryStreamExt};
+    let decided: Vec<Option<WorkbookDashboard>> = futures_util::stream::iter(rows)
+        .map(|row| {
+            let subject = &subject;
+            let obj = ObjectRef {
+                kind: "dashboard".to_string(),
+                id: row.dashboard_id,
+                folder_id: row.folder_id,
+                workspace_id: ctx.workspace_id,
+            };
+            async move {
+                let allow = pdp
+                    .probe(subject, DASHBOARD_READ, &Resource::Object(obj))
+                    .await?
+                    .allow;
+                Ok::<_, egret_core::Error>(allow.then_some(WorkbookDashboard {
+                    dashboard_id: row.dashboard_id,
+                    name: row.name,
+                    tab_keys: row.tab_keys,
+                }))
+            }
+        })
+        .buffered(DASHBOARD_PROBES)
+        .try_collect()
+        .await?;
+    let items = decided.into_iter().flatten().collect();
     Ok(Json(WorkbookDashboards { items }))
 }

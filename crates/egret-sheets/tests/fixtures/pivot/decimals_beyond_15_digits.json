@@ -1,0 +1,112 @@
+{
+  "name": "decimals_beyond_15_digits",
+  "input": {
+    "columns": [
+      "region",
+      "amount",
+      "__grp_0"
+    ],
+    "rows": [
+      [
+        "North",
+        "12345678901234567.891000000000000001",
+        0
+      ],
+      [
+        "South",
+        "-98765432109876542.11",
+        0
+      ],
+      [
+        null,
+        "-86419753208641974.218999999999999999",
+        1
+      ]
+    ],
+    "rowDims": [
+      "region"
+    ],
+    "colDims": [],
+    "metrics": [
+      "amount"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "region"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "amount",
+          "colSpan": 1,
+          "metric": "amount"
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [],
+        "metric": "amount",
+        "isTotal": false
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "North"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "North",
+            "raw": "North",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          "12345678901234567.891000000000000001"
+        ]
+      },
+      {
+        "rowPath": [
+          "South"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "South",
+            "raw": "South",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          "-98765432109876542.11"
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          "-86419753208641974.218999999999999999"
+        ]
+      }
+    ]
+  }
+}

@@ -85,7 +85,7 @@ fn map_run_error(e: ApiError<SheetsHttpError>) -> SheetChartError {
         }
         ApiError::Domain(SheetsHttpError::VizTooHeavy(_)) => SheetChartError::TooHeavy,
         ApiError::Domain(SheetsHttpError::VizTimeout) => SheetChartError::Engine(
-            "This chart took more than 60 seconds. Add a filter or remove a field.".into(),
+            "This chart took more than 55 seconds. Add a filter or remove a field.".into(),
         ),
         ApiError::Auth(Error::NotFound(_)) => SheetChartError::Gone { workbook: None },
         _ => engine_failed(String::new()),
@@ -130,6 +130,8 @@ impl SheetChartPort for SheetsChartPort {
         workbook_id: Uuid,
         tab_key: &str,
     ) -> Result<SheetChartRun, SheetChartError> {
+        // The tile's budget runs from here: slot wait and engine time share it.
+        let deadline = tokio::time::Instant::now() + super::run::TILE_BUDGET;
         self.require_enabled(ctx).await?;
         let wb = self
             .workbook(ctx, workbook_id)
@@ -185,13 +187,18 @@ impl SheetChartPort for SheetsChartPort {
             session: String::new(),
             draft: None,
         };
-        // Tiles of one dashboard run at once: they wait for the viewer's run slots.
-        let ran = super::run::SLOT_WAIT
+        // Tiles of one dashboard run at once: they wait for the viewer's run slots until the
+        // deadline, and the engine gets what is left of it.
+        let ran = super::run::DEADLINE
             .scope(
-                super::run::TILE_SLOT_WAIT,
-                super::run::run_loaded(&self.st, ctx, wb, tab_key, req, limits.max_calc_columns),
+                deadline,
+                tokio::time::timeout_at(
+                    deadline,
+                    super::run::run_loaded(&self.st, ctx, wb, tab_key, req, &limits),
+                ),
             )
             .await
+            .unwrap_or(Err(ApiError::Domain(SheetsHttpError::VizTimeout)))
             .map_err(map_run_error)?;
         // Spec §7.3: who opened which chart through which dashboard; no values.
         audit::emit(

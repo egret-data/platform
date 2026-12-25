@@ -1178,6 +1178,90 @@ mod route {
             .unwrap();
         assert_eq!(n, 1);
     }
+
+    /// A range chart run whose sheet content an owner autosave pruned after the run read the
+    /// workbook row (it waits at the evaluation gate in between) runs again on the fresh row.
+    #[tokio::test]
+    async fn a_range_chart_whose_content_was_pruned_after_its_row_read_runs_on_the_fresh_row() {
+        use std::time::Duration;
+
+        use egret_core::ids::{UserId, WorkspaceId};
+        use egret_sheets::store::{self, NewContent, UpdateOutcome};
+
+        let f = fixture().await;
+        let (id, _) = f.workbook(SALES).await;
+        let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+            .bind(&f.slug)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+        // Every global permit, each on a lane of its own: the run stops before loading contents.
+        let gate = f.sheets.gate.clone();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut held = Vec::new();
+        while gate.available() > 0 {
+            held.push(
+                gate.acquire(Uuid::new_v4(), Uuid::new_v4(), deadline)
+                    .await
+                    .unwrap(),
+            );
+        }
+        let tracked = gate.tracked();
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/ws/{}/sheets/{id}/tabs/c1/viz/run", f.slug))
+            .header("Cookie", format!("egret_session={}", f.editor_tok))
+            .header("Content-Type", "application/json")
+            .body(Body::from(json!({ "session": "" }).to_string()))
+            .unwrap();
+        let app = f.app.clone();
+        let task = tokio::spawn(async move { app.oneshot(req).await.unwrap() });
+        let wait = tokio::time::Instant::now() + Duration::from_secs(10);
+        while gate.tracked() < tracked + 2 {
+            assert!(
+                tokio::time::Instant::now() < wait,
+                "the run never reached the gate"
+            );
+            tokio::task::yield_now().await;
+        }
+        // The owner's autosave coalesces into the version that holds SALES and prunes it.
+        let wb = store::get(&f.db, WorkspaceId(ws), id)
+            .await
+            .unwrap()
+            .unwrap();
+        let fresh = grid(&[
+            (0, 0, "Region"),
+            (0, 1, "Amount"),
+            (1, 0, "East"),
+            (1, 1, "7"),
+        ]);
+        let content = NewContent::of(fresh.to_content(), fresh.filled());
+        let mut doc = wb.doc.clone();
+        for t in doc.tabs.iter_mut().filter(|t| t.key == "s1") {
+            t.content = Some(egret_sheets::sheet::content::content_ref(&content.hash));
+        }
+        let saved = store::update_contents(
+            &f.db,
+            WorkspaceId(ws),
+            id,
+            UserId(f.owner),
+            &doc,
+            wb.rev,
+            &[content],
+        )
+        .await
+        .unwrap();
+        assert!(matches!(saved, UpdateOutcome::Updated(ref w) if w.version == wb.version));
+        drop(held);
+        let resp = task.await.unwrap();
+        let s = resp.status();
+        let raw = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let b: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b["rows"], json!([["East", 7]]), "the fresh row's content");
+    }
 }
 
 #[test]

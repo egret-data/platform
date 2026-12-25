@@ -1,0 +1,930 @@
+{
+  "name": "accents_and_case",
+  "input": {
+    "columns": [
+      "word",
+      "kind",
+      "revenue",
+      "__grp_0",
+      "__grp_1"
+    ],
+    "rows": [
+      [
+        "résumé",
+        "lower",
+        1,
+        0,
+        0
+      ],
+      [
+        "Résumé",
+        "Upper",
+        2,
+        0,
+        0
+      ],
+      [
+        "RESUME",
+        "lower",
+        3,
+        0,
+        0
+      ],
+      [
+        "resume",
+        "Upper",
+        4,
+        0,
+        0
+      ],
+      [
+        "élan",
+        "lower",
+        5,
+        0,
+        0
+      ],
+      [
+        "Élan",
+        "Upper",
+        6,
+        0,
+        0
+      ],
+      [
+        "ÉLAN",
+        "lower",
+        7,
+        0,
+        0
+      ],
+      [
+        "elan",
+        "Upper",
+        8,
+        0,
+        0
+      ],
+      [
+        "Ångström",
+        "lower",
+        9,
+        0,
+        0
+      ],
+      [
+        "angstrom",
+        "Upper",
+        10,
+        0,
+        0
+      ],
+      [
+        "Ñandú",
+        "lower",
+        11,
+        0,
+        0
+      ],
+      [
+        "nandu",
+        "Upper",
+        12,
+        0,
+        0
+      ],
+      [
+        "straße",
+        "lower",
+        13,
+        0,
+        0
+      ],
+      [
+        "STRASSE",
+        "Upper",
+        14,
+        0,
+        0
+      ],
+      [
+        "İstanbul",
+        "lower",
+        15,
+        0,
+        0
+      ],
+      [
+        "istanbul",
+        "Upper",
+        16,
+        0,
+        0
+      ],
+      [
+        "æble",
+        "lower",
+        17,
+        0,
+        0
+      ],
+      [
+        "Æble",
+        "Upper",
+        18,
+        0,
+        0
+      ],
+      [
+        "œuvre",
+        "lower",
+        19,
+        0,
+        0
+      ],
+      [
+        "Zoë",
+        "Upper",
+        20,
+        0,
+        0
+      ],
+      [
+        "zoe",
+        "lower",
+        21,
+        0,
+        0
+      ],
+      [
+        "Ǆ",
+        "Upper",
+        22,
+        0,
+        0
+      ],
+      [
+        "ǅ",
+        "lower",
+        23,
+        0,
+        0
+      ],
+      [
+        "ǆ",
+        "Upper",
+        24,
+        0,
+        0
+      ],
+      [
+        "résumé",
+        null,
+        1,
+        0,
+        1
+      ],
+      [
+        "Résumé",
+        null,
+        2,
+        0,
+        1
+      ],
+      [
+        "RESUME",
+        null,
+        3,
+        0,
+        1
+      ],
+      [
+        "resume",
+        null,
+        4,
+        0,
+        1
+      ],
+      [
+        "élan",
+        null,
+        5,
+        0,
+        1
+      ],
+      [
+        "Élan",
+        null,
+        6,
+        0,
+        1
+      ],
+      [
+        "ÉLAN",
+        null,
+        7,
+        0,
+        1
+      ],
+      [
+        "elan",
+        null,
+        8,
+        0,
+        1
+      ],
+      [
+        "Ångström",
+        null,
+        9,
+        0,
+        1
+      ],
+      [
+        "angstrom",
+        null,
+        10,
+        0,
+        1
+      ],
+      [
+        "Ñandú",
+        null,
+        11,
+        0,
+        1
+      ],
+      [
+        "nandu",
+        null,
+        12,
+        0,
+        1
+      ],
+      [
+        "straße",
+        null,
+        13,
+        0,
+        1
+      ],
+      [
+        "STRASSE",
+        null,
+        14,
+        0,
+        1
+      ],
+      [
+        "İstanbul",
+        null,
+        15,
+        0,
+        1
+      ],
+      [
+        "istanbul",
+        null,
+        16,
+        0,
+        1
+      ],
+      [
+        "æble",
+        null,
+        17,
+        0,
+        1
+      ],
+      [
+        "Æble",
+        null,
+        18,
+        0,
+        1
+      ],
+      [
+        "œuvre",
+        null,
+        19,
+        0,
+        1
+      ],
+      [
+        "Zoë",
+        null,
+        20,
+        0,
+        1
+      ],
+      [
+        "zoe",
+        null,
+        21,
+        0,
+        1
+      ],
+      [
+        "Ǆ",
+        null,
+        22,
+        0,
+        1
+      ],
+      [
+        "ǅ",
+        null,
+        23,
+        0,
+        1
+      ],
+      [
+        "ǆ",
+        null,
+        24,
+        0,
+        1
+      ],
+      [
+        null,
+        "lower",
+        144,
+        1,
+        0
+      ],
+      [
+        null,
+        "Upper",
+        156,
+        1,
+        0
+      ],
+      [
+        null,
+        null,
+        300,
+        1,
+        1
+      ]
+    ],
+    "rowDims": [
+      "word"
+    ],
+    "colDims": [
+      "kind"
+    ],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "word"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "lower",
+          "colSpan": 1,
+          "dim": "kind",
+          "raw": "lower"
+        },
+        {
+          "label": "Upper",
+          "colSpan": 1,
+          "dim": "kind",
+          "raw": "Upper"
+        },
+        {
+          "label": "Total",
+          "colSpan": 1,
+          "rowSpan": 1
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [
+          "lower"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "Upper"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": true
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "æble"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "æble",
+            "raw": "æble",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          17,
+          null,
+          17
+        ]
+      },
+      {
+        "rowPath": [
+          "Æble"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Æble",
+            "raw": "Æble",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          18,
+          18
+        ]
+      },
+      {
+        "rowPath": [
+          "angstrom"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "angstrom",
+            "raw": "angstrom",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          10,
+          10
+        ]
+      },
+      {
+        "rowPath": [
+          "Ångström"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Ångström",
+            "raw": "Ångström",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          9,
+          null,
+          9
+        ]
+      },
+      {
+        "rowPath": [
+          "ǆ"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "ǆ",
+            "raw": "ǆ",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          24,
+          24
+        ]
+      },
+      {
+        "rowPath": [
+          "ǅ"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "ǅ",
+            "raw": "ǅ",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          23,
+          null,
+          23
+        ]
+      },
+      {
+        "rowPath": [
+          "Ǆ"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Ǆ",
+            "raw": "Ǆ",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          22,
+          22
+        ]
+      },
+      {
+        "rowPath": [
+          "elan"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "elan",
+            "raw": "elan",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          8,
+          8
+        ]
+      },
+      {
+        "rowPath": [
+          "élan"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "élan",
+            "raw": "élan",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          5,
+          null,
+          5
+        ]
+      },
+      {
+        "rowPath": [
+          "Élan"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Élan",
+            "raw": "Élan",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          6,
+          6
+        ]
+      },
+      {
+        "rowPath": [
+          "ÉLAN"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "ÉLAN",
+            "raw": "ÉLAN",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          7,
+          null,
+          7
+        ]
+      },
+      {
+        "rowPath": [
+          "istanbul"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "istanbul",
+            "raw": "istanbul",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          16,
+          16
+        ]
+      },
+      {
+        "rowPath": [
+          "İstanbul"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "İstanbul",
+            "raw": "İstanbul",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          15,
+          null,
+          15
+        ]
+      },
+      {
+        "rowPath": [
+          "nandu"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "nandu",
+            "raw": "nandu",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          12,
+          12
+        ]
+      },
+      {
+        "rowPath": [
+          "Ñandú"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Ñandú",
+            "raw": "Ñandú",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          11,
+          null,
+          11
+        ]
+      },
+      {
+        "rowPath": [
+          "œuvre"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "œuvre",
+            "raw": "œuvre",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          19,
+          null,
+          19
+        ]
+      },
+      {
+        "rowPath": [
+          "resume"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "resume",
+            "raw": "resume",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          4,
+          4
+        ]
+      },
+      {
+        "rowPath": [
+          "RESUME"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "RESUME",
+            "raw": "RESUME",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          3,
+          null,
+          3
+        ]
+      },
+      {
+        "rowPath": [
+          "résumé"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "résumé",
+            "raw": "résumé",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          1,
+          null,
+          1
+        ]
+      },
+      {
+        "rowPath": [
+          "Résumé"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Résumé",
+            "raw": "Résumé",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          2,
+          2
+        ]
+      },
+      {
+        "rowPath": [
+          "STRASSE"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "STRASSE",
+            "raw": "STRASSE",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          14,
+          14
+        ]
+      },
+      {
+        "rowPath": [
+          "straße"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "straße",
+            "raw": "straße",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          13,
+          null,
+          13
+        ]
+      },
+      {
+        "rowPath": [
+          "zoe"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "zoe",
+            "raw": "zoe",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          21,
+          null,
+          21
+        ]
+      },
+      {
+        "rowPath": [
+          "Zoë"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Zoë",
+            "raw": "Zoë",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          20,
+          20
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          144,
+          156,
+          300
+        ]
+      }
+    ]
+  }
+}

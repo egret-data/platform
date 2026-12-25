@@ -1,0 +1,242 @@
+{
+  "name": "dates_by_quarter",
+  "input": {
+    "columns": [
+      "seg",
+      "quarter",
+      "revenue",
+      "__grp_0",
+      "__grp_1"
+    ],
+    "rows": [
+      [
+        "SMB",
+        "2026-04-01",
+        7,
+        0,
+        0
+      ],
+      [
+        "SMB",
+        "2025-10-01",
+        3,
+        0,
+        0
+      ],
+      [
+        "ENT",
+        "2026-01-01",
+        9,
+        0,
+        0
+      ],
+      [
+        "ENT",
+        "2026-07-01",
+        1,
+        0,
+        0
+      ],
+      [
+        "SMB",
+        null,
+        10,
+        0,
+        1
+      ],
+      [
+        "ENT",
+        null,
+        10,
+        0,
+        1
+      ],
+      [
+        null,
+        "2026-04-01",
+        7,
+        1,
+        0
+      ],
+      [
+        null,
+        "2025-10-01",
+        3,
+        1,
+        0
+      ],
+      [
+        null,
+        "2026-01-01",
+        9,
+        1,
+        0
+      ],
+      [
+        null,
+        "2026-07-01",
+        1,
+        1,
+        0
+      ],
+      [
+        null,
+        null,
+        20,
+        1,
+        1
+      ]
+    ],
+    "rowDims": [
+      "seg"
+    ],
+    "colDims": [
+      "quarter"
+    ],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "seg"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "2025-10-01",
+          "colSpan": 1,
+          "dim": "quarter",
+          "raw": "2025-10-01"
+        },
+        {
+          "label": "2026-01-01",
+          "colSpan": 1,
+          "dim": "quarter",
+          "raw": "2026-01-01"
+        },
+        {
+          "label": "2026-04-01",
+          "colSpan": 1,
+          "dim": "quarter",
+          "raw": "2026-04-01"
+        },
+        {
+          "label": "2026-07-01",
+          "colSpan": 1,
+          "dim": "quarter",
+          "raw": "2026-07-01"
+        },
+        {
+          "label": "Total",
+          "colSpan": 1,
+          "rowSpan": 1
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [
+          "2025-10-01"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "2026-01-01"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "2026-04-01"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "2026-07-01"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": true
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "ENT"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "ENT",
+            "raw": "ENT",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          9,
+          null,
+          1,
+          10
+        ]
+      },
+      {
+        "rowPath": [
+          "SMB"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "SMB",
+            "raw": "SMB",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          3,
+          null,
+          7,
+          null,
+          10
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          3,
+          9,
+          7,
+          1,
+          20
+        ]
+      }
+    ]
+  }
+}

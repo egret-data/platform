@@ -3,29 +3,18 @@ import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
-import { AlertTriangle, BarChart3 } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 
-import type { AnyChartParams, ChartOrderBy, VizType } from "@/api/charts";
 import type { SheetColumnMeta, SheetTab, SheetViz, VizSource } from "@/api/generated/model";
 import { sourceForbiddenObject } from "@/api/sheets";
-import { CHART_TYPES } from "@/components/chart/chartTypes";
-import { ChartTypeGallery } from "@/components/chart/ChartTypeGallery";
-import { PreviewPane } from "@/components/chart/PreviewPane";
-import { StudioPanel } from "@/components/chart/StudioPanel";
-import { getDescriptor } from "@/components/chart/viz/registry";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ChartEditor } from "./ChartEditor";
+import { ChartView, type ChartViewStatus } from "./ChartView";
 import { useSourceSession } from "./linking";
-import { labelBlankDimensions } from "./blank";
 import { SaveToDashboard } from "./SaveToDashboard";
-import { SourcePicker } from "./SourcePicker";
-import { withMetricTitles } from "./fields";
-import { WAITING_FOR_SAVE_TEXT, useSheetViz } from "./useSheetViz";
-import {
-  SHEET_CHART_TYPES, VIZ_ROW_LIMIT, chartEditorFields, emptyVizParams, isSheetChartType, missingFieldText, rangeColumns,
-  removeFieldsFromParams, vizSourceOf,
-} from "./vizTabs";
+import { useSheetViz } from "./useSheetViz";
+import { chartEditorFields, isSheetChartType, missingFieldText, rangeColumns, removeFieldsFromParams, vizSourceOf } from "./vizTabs";
 
 interface Props {
   workbookId: string;
@@ -82,11 +71,6 @@ function resolveSource(source: VizSource | undefined, tabs: readonly SheetTab[])
   return { ok: true, kind, openKey: data.key, sourceTab: data, pivotTab: found, sourceName: found.name };
 }
 
-const NO_UNITS: Record<string, string> = {};
-const NO_SETTINGS = {};
-const noDrill = () => {};
-const noUnitRow = () => null;
-
 /**
  * A chart tab (spec §6): the source picker, Explore's chart type gallery and editor on the left, and Explore's preview
  * drawing the server's `viz/run` result. It opens the tab the chart reads (a data tab, a pivot's data tab or a sheet),
@@ -99,7 +83,6 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
   const resolved = useMemo(() => resolveSource(viz?.source, tabs), [viz?.source, tabs]);
   const vizType = viz?.viz_type ?? "";
   const supported = isSheetChartType(vizType);
-  const descriptor = supported ? getDescriptor(vizType) : undefined;
 
   // The data tab's session is shared with its pivots, charts and grid (`linking.ts`).
   const open = useSourceSession(workbookId, resolved.ok ? resolved.openKey : null);
@@ -138,74 +121,23 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
       : chartEditorFields({ kind: resolved.kind, columns: sourceColumns, sourceTab: resolved.sourceTab });
   }, [resolved, sourceColumns]);
 
-  const params = useMemo(() => (viz?.params ?? {}) as unknown as AnyChartParams, [viz?.params]);
-  const config = useMemo(() => (descriptor ? descriptor.fromParams(params) : undefined), [descriptor, params]);
-
   const write = (next: Partial<SheetViz>) => {
     if (viz === undefined) return;
     onChange({ ...viz, ...next });
   };
 
-  const onConfigChange = (patch: object) => {
-    if (descriptor === undefined || config === undefined) return;
-    const nextConfig = { ...(config as object), ...patch } as typeof config;
-    const old = params as { spec?: { temporal_units?: Record<string, string>; orderby?: ChartOrderBy[] }; settings?: Record<string, unknown> };
-    const spec = descriptor.buildSpec(nextConfig, {
-      filters: [], rowLimit: VIZ_ROW_LIMIT, temporalUnits: old.spec?.temporal_units ?? {}, orderby: old.spec?.orderby ?? [],
-    });
-    write({
-      params: { version: 2, spec: { ...spec, filters: [] }, settings: { ...(old.settings ?? {}), ...descriptor.toSettings(nextConfig) } },
-    });
-  };
-
-  const onPickType = (next: VizType) => {
-    if (viz === undefined || next === vizType) return;
-    const same = descriptor !== undefined && getDescriptor(next)?.prefix === descriptor.prefix;
-    write({ viz_type: next, params: same ? viz.params : emptyVizParams(next) });
-  };
-
-  const onPickSource = (source: VizSource) => {
-    const type = supported ? (vizType as VizType) : SHEET_CHART_TYPES[0]!;
-    onChange({ source, viz_type: type, params: emptyVizParams(type), filters: [] });
-  };
-
   const problem = run.error;
   const missing = problem?.code === "viz_field_missing" && problem.fields.length > 0 && resolved.ok ? problem : undefined;
   const result = run.data;
-  const titledParams = useMemo(() => withMetricTitles(params, result?.columns ?? [], fields.metrics), [params, result, fields.metrics]);
-  const drawnRows = useMemo(
-    () => labelBlankDimensions(params, result?.columns ?? [], (result?.rows ?? []) as unknown[][]),
-    [params, result],
-  );
-  const metricTypes = useMemo(
-    () => Object.fromEntries((result?.columns ?? []).map(c => [c.name, c.type])),
-    [result],
-  );
+  const error = missing !== undefined ? null : (problem?.message ?? (open.error && forbidden === null ? "The source could not be opened. Try again." : null));
+  const status: ChartViewStatus = run.waiting ? { kind: "waiting" } : error !== null ? { kind: "error", message: error } : { kind: "ok" };
 
   let blocker: string | null = null;
   if (!resolved.ok) blocker = resolved.message;
   else if (!supported) blocker = "This chart type is not available in Sheets. Pick another chart type.";
 
   const editor = writable && (
-    <>
-      {viz !== undefined && <SourcePicker tabs={tabs as SheetTab[]} source={viz.source} writable={writable} onChange={onPickSource} />}
-      <ChartTypeButton viz={vizType} onPick={onPickType} />
-      {descriptor !== undefined && config !== undefined && fieldsReady && (
-        <StudioPanel
-          descriptor={descriptor}
-          config={config}
-          onConfigChange={onConfigChange}
-          columns={fields.columns}
-          metrics={fields.metrics}
-          resultColumns={result?.columns ?? []}
-          rows={drawnRows}
-          temporalUnits={NO_UNITS}
-          columnSettings={NO_SETTINGS}
-          unitRow={noUnitRow}
-          tab="data"
-        />
-      )}
-    </>
+    <ChartEditor viz={viz} tabs={tabs} fields={fieldsReady ? fields : null} answer={result} canWrite={writable} onChange={onChange} />
   );
 
   return (
@@ -243,64 +175,21 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
                 {result.warnings.map((w, i) => <li key={`${w.code}:${w.field ?? ""}:${i}`}>{w.message}</li>)}
               </ul>
             )}
-            <div
-              data-testid="chart-preview"
-              data-running={String(run.running)}
-              className={`flex min-h-0 flex-1 flex-col transition-opacity ${run.running && result !== undefined ? "opacity-60" : ""}`}
-            >
-              {run.waiting ? (
-                <p role="status" className="px-3 py-2 text-sm text-muted-foreground">{WAITING_FOR_SAVE_TEXT}</p>
-              ) : (
-                <PreviewPane
-                  viz={vizType as VizType}
-                  params={titledParams}
-                  columns={result?.columns ?? []}
-                  rows={drawnRows}
-                  metricTypes={metricTypes}
-                  columnSettings={NO_SETTINGS}
-                  conditionalFormatting={[]}
-                  isRunning={run.running && result === undefined}
-                  error={missing !== undefined ? null : (problem?.message ?? (open.error && forbidden === null ? "The source could not be opened. Try again." : null))}
-                  finished={result !== undefined}
-                  onRetry={() => {
-                    void open.refresh();
-                    void queryClient.invalidateQueries({ queryKey: ["sheetsRunViz", ws, workbookId, tab.key] });
-                  }}
-                  onCellDrill={noDrill}
-                  emptyIcon={BarChart3}
-                  emptyTitle="No chart yet"
-                  emptyHint={writable ? "Pick fields on the left to draw a chart." : "This chart has no fields yet."}
-                />
-              )}
-            </div>
+            <ChartView
+              viz={viz}
+              answer={result}
+              status={status}
+              running={run.running}
+              metrics={fields.metrics}
+              onRetry={() => {
+                void open.refresh();
+                void queryClient.invalidateQueries({ queryKey: ["sheetsRunViz", ws, workbookId, tab.key] });
+              }}
+              emptyHint={writable ? "Pick fields on the left to draw a chart." : "This chart has no fields yet."}
+            />
           </>
         )}
       </section>
     </div>
-  );
-}
-
-/** The chart type chip and Explore's gallery, narrowed to the types Sheets offers. */
-function ChartTypeButton({ viz, onPick }: { viz: string; onPick: (next: VizType) => void }) {
-  const [open, setOpen] = useState(false);
-  const meta = CHART_TYPES.find(t => t.key === viz);
-  const Icon = meta?.icon;
-  return (
-    <>
-      <Button variant="outline" size="sm" className="justify-start gap-2" onClick={() => setOpen(true)}>
-        {Icon && <Icon aria-hidden className="h-4 w-4 text-primary" />}
-        <span>Chart type: {meta?.name ?? viz}</span>
-      </Button>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent bodyClassName="flex flex-col">
-          <DialogHeader className="shrink-0"><DialogTitle>Chart type</DialogTitle></DialogHeader>
-          <ChartTypeGallery
-            types={SHEET_CHART_TYPES}
-            selected={isSheetChartType(viz) ? viz : undefined}
-            onSelect={k => { onPick(k); setOpen(false); }}
-          />
-        </DialogContent>
-      </Dialog>
-    </>
   );
 }

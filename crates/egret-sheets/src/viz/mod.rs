@@ -18,6 +18,7 @@ use crate::dto::{ColumnMeta, ColumnType, FilterSpec};
 pub mod cache;
 pub mod drill;
 pub mod fields;
+pub mod layout;
 pub mod plan;
 pub mod port;
 pub mod range;

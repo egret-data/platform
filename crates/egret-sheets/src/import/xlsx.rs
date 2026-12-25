@@ -2,15 +2,17 @@
 //!
 //! Order of work, so nothing large is built before it is known to fit:
 //! 1. size cap and content sniff (a CFB `.xls` or encrypted file never reaches the zip reader);
-//! 2. every zip entry is inflated into a counting sink under `max_uncompressed` (declared sizes
-//!    are not trusted); the workbook part must be `xl/workbook.xml` (`.xlsb`/`.ods` refused);
+//! 2. [`Layout::scan`] finds the workbook where `_rels/.rels` points, as calamine does, so the
+//!    per-part caps apply to the parts calamine will read (`.xlsb`/`.ods` refused); then every
+//!    zip entry is inflated into a counting sink under `max_uncompressed` (declared sizes are not
+//!    trusted);
 //! 3. calamine streams the chosen sheet's cells (`worksheet_cells_reader`, never
 //!    `worksheet_range`, which allocates the declared dimension) into a [`Builder`] that counts
 //!    against the cell and grid limits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
@@ -24,9 +26,20 @@ use super::{
 };
 
 /// Zip entries an xlsx may hold.
-const MAX_ZIP_ENTRIES: usize = 10_000;
+pub(super) const MAX_ZIP_ENTRIES: usize = 10_000;
 /// Cells between deadline checks.
 const CHECK_EVERY: u64 = 4096;
+/// `styles.xml` in the workbook folder, unpacked: calamine loads it too, so it is held to this
+/// even when not read.
+const MAX_STYLES_PART: u64 = 16 * 1024 * 1024;
+/// `_rels/.rels`, the workbook part, its rels and `theme/theme1.xml` in the workbook folder,
+/// unpacked.
+const MAX_SMALL_PART: u64 = 4 * 1024 * 1024;
+/// `sharedStrings.xml` in the workbook folder, unpacked: calamine holds every shared string in
+/// memory at once.
+const MAX_SHARED_STRINGS_PART: u64 = 128 * 1024 * 1024;
+/// Bytes inflated per read in the guard pass.
+pub(super) const INFLATE_BUF: usize = 64 * 1024;
 
 fn fmt<E>(_: E) -> ImportError {
     ImportError::format()
@@ -72,68 +85,275 @@ fn read_head(path: &Path, head: &mut [u8]) -> Result<usize, ImportError> {
 /// Small parts kept from the guard pass.
 #[derive(Default)]
 struct Parts {
+    /// The workbook folder (see [`Layout`]).
+    dir: String,
     workbook: Vec<u8>,
     rels: Vec<u8>,
     styles: Vec<u8>,
 }
 
-/// Inflate every entry under the byte budget; keep the small parts this module reads itself.
+/// The package relationships part, as a [`part_key`].
+const PACKAGE_RELS: &[u8] = b"_rels/.rels";
+
+/// Where calamine (0.40, `Xlsx::read_package_relationships`) reads a workbook's parts from: the
+/// target of the `officeDocument` relationship in `_rels/.rels`, split at its last `/` into a
+/// folder (one leading `/` stripped, nothing else resolved: `./` and `../` stay) and the workbook
+/// file name; every other part is that folder joined with a fixed name. The keys are
+/// [`part_key`]s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Layout {
+    /// The folder as calamine joins it (`xl/` for every common producer), not a key.
+    dir: String,
+    workbook: Vec<u8>,
+    workbook_rels: Vec<u8>,
+    styles: Vec<u8>,
+    shared_strings: Vec<u8>,
+    theme: Vec<u8>,
+    /// The entry index of `_rels/.rels`; read (and counted) by [`Layout::scan`].
+    package_rels: usize,
+}
+
+impl Layout {
+    fn new(dir: &str, name: &str, package_rels: usize) -> Self {
+        let key = |rest: &str| part_key(format!("{dir}{rest}").as_bytes());
+        Self {
+            dir: dir.to_string(),
+            workbook: key(name),
+            workbook_rels: key(&format!("_rels/{name}.rels")),
+            styles: key("styles.xml"),
+            shared_strings: key("sharedStrings.xml"),
+            theme: key("theme/theme1.xml"),
+            package_rels,
+        }
+    }
+
+    pub(super) fn styles(&self) -> &[u8] {
+        &self.styles
+    }
+
+    pub(super) fn theme(&self) -> &[u8] {
+        &self.theme
+    }
+
+    /// The most a part may unpack to; `None`: only counted against the file's budget. `key` is
+    /// a [`part_key`]. `_rels/.rels` is not here: [`Layout::scan`] reads it, under
+    /// [`MAX_SMALL_PART`], before there is a layout.
+    pub(super) fn limit(&self, key: &[u8]) -> Option<u64> {
+        if key == self.styles {
+            Some(MAX_STYLES_PART)
+        } else if key == self.shared_strings {
+            Some(MAX_SHARED_STRINGS_PART)
+        } else if key == self.workbook || key == self.workbook_rels || key == self.theme {
+            Some(MAX_SMALL_PART)
+        } else {
+            None
+        }
+    }
+
+    /// The checks every reader of an uploaded xlsx makes before it opens any part but
+    /// `_rels/.rels`: at most [`MAX_ZIP_ENTRIES`] entries, no two that calamine sees as one part
+    /// (it keeps the last, which would let the first escape the second's cap), none encrypted;
+    /// then `_rels/.rels`, held to [`MAX_SMALL_PART`] and counted against `budget`, names exactly
+    /// one workbook, an `.xml` part that is in the file. Two workbook relationships (calamine
+    /// takes the last) are refused rather than guessed at.
+    pub(super) fn scan<R: Read + Seek>(
+        zip: &mut zip::ZipArchive<R>,
+        limits: &Limits,
+        budget: &mut u64,
+        buf: &mut [u8],
+    ) -> Result<Layout, ImportError> {
+        if zip.is_empty() || zip.len() > MAX_ZIP_ENTRIES || zip.has_duplicate_names() {
+            return Err(ImportError::format());
+        }
+        let mut keys = HashSet::with_capacity(zip.len());
+        if !zip.file_names_raw().all(|n| keys.insert(part_key(n))) {
+            return Err(ImportError::format());
+        }
+        for i in 0..zip.len() {
+            if zip.by_index_data(i).map_err(fmt)?.encrypted() {
+                return Err(ImportError::format());
+            }
+        }
+        let index = zip
+            .file_names_raw()
+            .position(|n| part_key(n) == PACKAGE_RELS)
+            .ok_or_else(ImportError::format)?;
+        let mut entry = zip.by_index(index).map_err(fmt)?;
+        let (total, rels) = inflate(&mut entry, buf, *budget, Some(MAX_SMALL_PART), true, limits)?;
+        *budget -= total;
+        let target = office_document_target(&rels).ok_or_else(ImportError::format)?;
+        let (dir, name) = match target.rfind('/') {
+            Some(i) => target.split_at(i + 1),
+            None => ("", target.as_str()),
+        };
+        let dir = dir.strip_prefix('/').unwrap_or(dir);
+        let name = if name.is_empty() {
+            "workbook.xml"
+        } else {
+            name
+        };
+        let layout = Layout::new(dir, name, index);
+        let others = [
+            &layout.workbook_rels,
+            &layout.styles,
+            &layout.shared_strings,
+            &layout.theme,
+        ];
+        if !layout.workbook.ends_with(b".xml")
+            || others.contains(&&layout.workbook)
+            || !keys.contains(&layout.workbook)
+        {
+            return Err(ImportError::format());
+        }
+        Ok(layout)
+    }
+}
+
+/// The one `officeDocument` target of a `_rels/.rels`, read the way calamine reads it: the
+/// `Relationship` elements after the first `Relationships` start, matched by local name; the
+/// `Type` and `Target` attributes by exact name, the target unescaped from its raw value (no
+/// whitespace normalisation). `None` for none, two, one without a target, or XML that does not
+/// read (where calamine is laxer, refusing is the safe side).
+fn office_document_target(rels: &[u8]) -> Option<String> {
+    let mut reader = quick_xml::Reader::from_reader(rels);
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf).ok()? {
+            Event::Start(e) if e.local_name().as_ref() == "Relationships" => break,
+            Event::Eof => return None,
+            _ => {}
+        }
+        buf.clear();
+    }
+    let mut found: Option<String> = None;
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf).ok()? {
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "Relationship" => {
+                let (mut typ, mut target) = (None, None);
+                for a in e.attributes() {
+                    let a = a.ok()?;
+                    let value = quick_xml::escape::unescape(&a.value).ok()?.into_owned();
+                    match a.key.as_ref() {
+                        "Type" => typ = Some(value),
+                        "Target" => target = Some(value),
+                        _ => {}
+                    }
+                }
+                if typ.is_some_and(|t| t.ends_with("/relationships/officeDocument")) {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(target?);
+                }
+            }
+            Event::End(e) if e.local_name().as_ref() == "Relationships" => break,
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The key calamine finds a part by: the entry's raw name bytes, ASCII-lowercased, with `\` read
+/// as `/` (calamine `utils::normalize_zip_path`, which indexes the archive with it). It strips
+/// nothing else: `./xl/styles.xml` and `/xl/styles.xml` are other parts to calamine, so they are
+/// other parts here. Every place that compares or looks up a part name goes through this.
+pub(super) fn part_key(raw: &[u8]) -> Vec<u8> {
+    raw.iter()
+        .map(|&b| {
+            if b == b'\\' {
+                b'/'
+            } else {
+                b.to_ascii_lowercase()
+            }
+        })
+        .collect()
+}
+
+/// [`Layout::limit`] for the common layout, the workbook at `xl/workbook.xml`.
+#[cfg(test)]
+pub(super) fn part_limit(key: &[u8]) -> Option<u64> {
+    Layout::new("xl/", "workbook.xml", usize::MAX).limit(key)
+}
+
+/// Inflate one entry, counting the bytes really read (the declared size is not trusted): refused
+/// once they pass `budget` or the part's `limit`, before any of them are kept. Returns the bytes
+/// read and, when `keep`, the part itself.
+pub(super) fn inflate(
+    entry: &mut impl Read,
+    buf: &mut [u8],
+    budget: u64,
+    limit: Option<u64>,
+    keep: bool,
+    limits: &Limits,
+) -> Result<(u64, Vec<u8>), ImportError> {
+    let cap = limit.map_or(budget, |l| l.min(budget));
+    let mut kept = Vec::new();
+    let mut total: u64 = 0;
+    let mut chunks: u64 = 0;
+    loop {
+        let n = entry.read(buf).map_err(fmt)?;
+        if n == 0 {
+            return Ok((total, kept));
+        }
+        total += n as u64;
+        if total > cap {
+            return Err(ImportError::format());
+        }
+        if keep {
+            kept.extend_from_slice(&buf[..n]);
+        }
+        chunks += 1;
+        if chunks.is_multiple_of(64) {
+            limits.check_deadline()?;
+        }
+    }
+}
+
+/// Inflate every entry under the byte budget, after [`Layout::scan`]; keep the small parts this
+/// module reads itself.
 fn guard_zip(path: &Path, limits: &Limits) -> Result<Parts, ImportError> {
     let file = File::open(path).map_err(fmt)?;
     let mut zip = zip::ZipArchive::new(BufReader::new(file)).map_err(fmt)?;
-    if zip.is_empty() || zip.len() > MAX_ZIP_ENTRIES {
-        return Err(ImportError::format());
-    }
     let mut budget = limits.max_uncompressed;
-    let mut parts = Parts::default();
-    let mut has_workbook = false;
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; INFLATE_BUF];
+    let layout = Layout::scan(&mut zip, limits, &mut budget, &mut buf)?;
+    let mut parts = Parts {
+        dir: layout.dir.clone(),
+        ..Parts::default()
+    };
     for i in 0..zip.len() {
         limits.check_deadline()?;
-        let mut entry = zip.by_index(i).map_err(fmt)?;
-        if entry.encrypted() {
-            return Err(ImportError::format());
+        if i == layout.package_rels {
+            continue;
         }
+        let mut entry = zip.by_index(i).map_err(fmt)?;
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().map_err(fmt)?.into_owned();
-        let slot = match name.as_str() {
-            "xl/workbook.xml" => {
-                has_workbook = true;
-                Some(&mut parts.workbook)
-            }
-            "xl/_rels/workbook.xml.rels" => Some(&mut parts.rels),
-            "xl/styles.xml" => Some(&mut parts.styles),
-            _ => None,
+        let key = part_key(entry.name_raw());
+        let slot = if key == layout.workbook {
+            Some(&mut parts.workbook)
+        } else if key == layout.workbook_rels {
+            Some(&mut parts.rels)
+        } else if key == layout.styles {
+            Some(&mut parts.styles)
+        } else {
+            None
         };
-        let mut kept = Vec::new();
-        let mut total: u64 = 0;
-        let mut chunks: u64 = 0;
-        loop {
-            let n = entry.read(&mut buf).map_err(fmt)?;
-            if n == 0 {
-                break;
-            }
-            total += n as u64;
-            if total > budget {
-                return Err(ImportError::format());
-            }
-            if slot.is_some() {
-                kept.extend_from_slice(&buf[..n]);
-            }
-            chunks += 1;
-            if chunks.is_multiple_of(64) {
-                limits.check_deadline()?;
-            }
-        }
+        let (total, kept) = inflate(
+            &mut entry,
+            &mut buf,
+            budget,
+            layout.limit(&key),
+            slot.is_some(),
+            limits,
+        )?;
         budget -= total;
         if let Some(s) = slot {
             *s = kept;
         }
-    }
-    if !has_workbook {
-        return Err(ImportError::format());
     }
     Ok(parts)
 }
@@ -166,7 +386,7 @@ fn read_inner(
     let percent_cells = if percent_xfs.is_empty() {
         HashMap::new()
     } else {
-        match sheet_path(&parts.workbook, &parts.rels, &chosen.name) {
+        match sheet_path(&parts.workbook, &parts.rels, &parts.dir, &chosen.name) {
             Some(p) => percent_cells(path, &p, &percent_xfs, limits)?,
             None => HashMap::new(),
         }
@@ -428,8 +648,9 @@ fn percent_styles(styles: &[u8]) -> HashMap<u32, String> {
     out
 }
 
-/// The zip path of a sheet, through `workbook.xml` and its relationships.
-fn sheet_path(workbook: &[u8], rels: &[u8], name: &str) -> Option<String> {
+/// The zip path of a sheet, through the workbook part and its relationships: an absolute target
+/// without its `/`, a relative one joined to the workbook folder `dir`, as calamine joins it.
+fn sheet_path(workbook: &[u8], rels: &[u8], dir: &str, name: &str) -> Option<String> {
     let mut rid = None;
     let mut reader = quick_xml::Reader::from_reader(workbook);
     let mut buf = Vec::new();
@@ -458,7 +679,7 @@ fn sheet_path(workbook: &[u8], rels: &[u8], name: &str) -> Option<String> {
                 let target = attr(&e, "Target")?;
                 return Some(match target.strip_prefix('/') {
                     Some(abs) => abs.to_string(),
-                    None => format!("xl/{target}"),
+                    None => format!("{dir}{target}"),
                 });
             }
             Ok(Event::Eof) | Err(_) => return None,
@@ -495,7 +716,12 @@ fn percent_cells(
 ) -> Result<HashMap<(u32, u32), String>, ImportError> {
     let file = File::open(path).map_err(fmt)?;
     let mut zip = zip::ZipArchive::new(BufReader::new(file)).map_err(fmt)?;
-    let Ok(entry) = zip.by_name(sheet) else {
+    // Found the way calamine finds it, so the part read here is the one it reads.
+    let want = part_key(sheet.as_bytes());
+    let Some(index) = zip.file_names_raw().position(|n| part_key(n) == want) else {
+        return Ok(HashMap::new());
+    };
+    let Ok(entry) = zip.by_index(index) else {
         return Ok(HashMap::new());
     };
     let mut reader = quick_xml::Reader::from_reader(BufReader::new(entry));
@@ -546,6 +772,639 @@ fn percent_cells(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serves `len` spaces and counts what it served.
+    struct Spaces {
+        left: u64,
+        served: u64,
+    }
+    impl Read for Spaces {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = (buf.len() as u64).min(self.left) as usize;
+            buf[..n].fill(b' ');
+            self.left -= n as u64;
+            self.served += n as u64;
+            Ok(n)
+        }
+    }
+
+    fn spaces(len: u64) -> Spaces {
+        Spaces {
+            left: len,
+            served: 0,
+        }
+    }
+
+    const BIG_BUDGET: u64 = 1000 * 1024 * 1024;
+
+    #[test]
+    fn oversized_styles_part_stops_inflating_at_the_limit_plus_one_buffer() {
+        let lim = Limits::new(100, 200_000);
+        let mut buf = vec![0u8; INFLATE_BUF];
+        let mut e = spaces(64 * 1024 * 1024);
+        let limit = part_limit(b"xl/styles.xml");
+        assert_eq!(limit, Some(MAX_STYLES_PART));
+        let r = inflate(&mut e, &mut buf, BIG_BUDGET, limit, true, &lim);
+        assert_eq!(r.err(), Some(ImportError::format()));
+        assert!(
+            e.served <= MAX_STYLES_PART + INFLATE_BUF as u64,
+            "inflated {} bytes",
+            e.served
+        );
+    }
+
+    #[test]
+    fn a_part_at_its_limit_is_kept_whole_and_one_byte_more_is_refused() {
+        let lim = Limits::new(100, 200_000);
+        let mut buf = vec![0u8; INFLATE_BUF];
+        for (name, max) in [
+            (&b"xl/styles.xml"[..], MAX_STYLES_PART),
+            (&b"xl/workbook.xml"[..], MAX_SMALL_PART),
+            (&b"xl/_rels/workbook.xml.rels"[..], MAX_SMALL_PART),
+            (&b"xl/theme/theme1.xml"[..], MAX_SMALL_PART),
+            (&b"xl/sharedstrings.xml"[..], MAX_SHARED_STRINGS_PART),
+        ] {
+            let (total, kept) = inflate(
+                &mut spaces(max),
+                &mut buf,
+                BIG_BUDGET,
+                part_limit(name),
+                true,
+                &lim,
+            )
+            .unwrap();
+            assert_eq!((total, kept.len() as u64), (max, max), "{name:?}");
+            let r = inflate(
+                &mut spaces(max + 1),
+                &mut buf,
+                BIG_BUDGET,
+                part_limit(name),
+                true,
+                &lim,
+            );
+            assert_eq!(r.err(), Some(ImportError::format()), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn other_parts_are_counted_not_kept_and_the_budget_still_holds() {
+        let lim = Limits::new(100, 200_000);
+        let mut buf = vec![0u8; INFLATE_BUF];
+        assert_eq!(part_limit(b"xl/media/image1.png"), None);
+        assert_eq!(part_limit(b"xl/worksheets/sheet1.xml"), None);
+        let (total, kept) = inflate(
+            &mut spaces(32 << 20),
+            &mut buf,
+            BIG_BUDGET,
+            None,
+            false,
+            &lim,
+        )
+        .unwrap();
+        assert_eq!((total, kept.len()), (32 << 20, 0));
+        let r = inflate(&mut spaces(1001), &mut buf, 1000, None, false, &lim);
+        assert_eq!(r.err(), Some(ImportError::format()));
+        // The smaller of the part limit and what is left of the budget applies.
+        let r = inflate(
+            &mut spaces(1001),
+            &mut buf,
+            1000,
+            Some(MAX_STYLES_PART),
+            true,
+            &lim,
+        );
+        assert_eq!(r.err(), Some(ImportError::format()));
+    }
+
+    /// Three tiny kept parts plus a look-alike of `kept` renamed in place to it.
+    fn zip_with_duplicate(kept: &str) -> std::path::PathBuf {
+        use std::io::{Cursor, Write};
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        let look_alike = format!("{}Z", &kept[..kept.len() - 1]);
+        w.start_file("_rels/.rels", o).unwrap();
+        w.write_all(rels_to("xl/workbook.xml").as_bytes()).unwrap();
+        for name in [
+            "xl/workbook.xml",
+            "xl/_rels/workbook.xml.rels",
+            "xl/styles.xml",
+        ] {
+            w.start_file(name, o).unwrap();
+            w.write_all(b"<x/>").unwrap();
+        }
+        w.start_file(look_alike.as_str(), o).unwrap();
+        w.write_all(b"<y/>").unwrap();
+        let mut b = w.finish().unwrap().into_inner();
+        let (from, to) = (look_alike.as_bytes(), kept.as_bytes());
+        for i in 0..=b.len() - from.len() {
+            if &b[i..i + from.len()] == from {
+                b[i..i + to.len()].copy_from_slice(to);
+            }
+        }
+        let p = std::env::temp_dir().join(format!(
+            "egret-b0-dup-{}-{}",
+            std::process::id(),
+            kept.replace('/', "_")
+        ));
+        std::fs::write(&p, b).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_second_entry_with_a_kept_name_is_refused_by_the_guard() {
+        let lim = Limits::new(100, 200_000);
+        for kept in [
+            "xl/styles.xml",
+            "xl/workbook.xml",
+            "xl/_rels/workbook.xml.rels",
+        ] {
+            let p = zip_with_duplicate(kept);
+            let r = guard_zip(&p, &lim);
+            let _ = std::fs::remove_file(&p);
+            assert_eq!(r.err(), Some(ImportError::format()), "{kept}");
+        }
+    }
+
+    /// `_rels/.rels` with one officeDocument relationship to `target` (written as given).
+    fn rels_to(target: &str) -> String {
+        format!(
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="{target}"/></Relationships>"#
+        )
+    }
+
+    /// A zip of `(name, head, inflated size)` entries, written exactly as given: `head`, then
+    /// spaces up to the size (the size is at least the head).
+    fn zip_raw(tag: &str, entries: &[(&str, &[u8], usize)]) -> std::path::PathBuf {
+        use std::io::{Cursor, Write};
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        for (name, head, size) in entries {
+            w.start_file(*name, o).unwrap();
+            w.write_all(head).unwrap();
+            let chunk = vec![b' '; 1 << 20];
+            let mut left = size.saturating_sub(head.len());
+            while left > 0 {
+                let n = left.min(chunk.len());
+                w.write_all(&chunk[..n]).unwrap();
+                left -= n;
+            }
+        }
+        let b = w.finish().unwrap().into_inner();
+        let p = std::env::temp_dir().join(format!(
+            "egret-parts-{}-{}",
+            std::process::id(),
+            tag.replace(['/', '\\', '.'], "_")
+        ));
+        std::fs::write(&p, b).unwrap();
+        p
+    }
+
+    /// A zip of `(name, inflated size)` parts, each filled with spaces; `xl/workbook.xml` is added
+    /// when no entry is named like it, and `_rels/.rels` pointing at it when none is given. Names
+    /// are written as given, case and slashes included.
+    fn zip_of(tag: &str, parts: &[(&str, usize)]) -> std::path::PathBuf {
+        let rels = rels_to("xl/workbook.xml");
+        let named = |want: &str| {
+            parts
+                .iter()
+                .any(|(n, _)| n.replace('\\', "/").eq_ignore_ascii_case(want))
+        };
+        let mut entries: Vec<(&str, &[u8], usize)> = Vec::new();
+        if !named("_rels/.rels") {
+            entries.push(("_rels/.rels", rels.as_bytes(), rels.len()));
+        }
+        entries.extend(parts.iter().map(|(n, size)| (*n, &b""[..], *size)));
+        if !named("xl/workbook.xml") {
+            entries.push(("xl/workbook.xml", b"<x/>", 4));
+        }
+        zip_raw(tag, &entries)
+    }
+
+    fn guard(tag: &str, parts: &[(&str, usize)], lim: &Limits) -> Result<Parts, ImportError> {
+        let p = zip_of(tag, parts);
+        let r = guard_zip(&p, lim);
+        let _ = std::fs::remove_file(&p);
+        r
+    }
+
+    #[test]
+    fn part_key_matches_what_calamine_looks_up() {
+        assert_eq!(part_key(b"XL\\Styles.XML"), b"xl/styles.xml");
+        assert_eq!(
+            part_key(b"xl/_rels/workbook.xml.rels"),
+            b"xl/_rels/workbook.xml.rels"
+        );
+        // Only ASCII is folded, and nothing is stripped: calamine does neither.
+        assert_eq!(
+            part_key("xl/\u{c9}.xml".as_bytes()),
+            "xl/\u{c9}.xml".as_bytes()
+        );
+        assert_ne!(part_key(b"./xl/styles.xml"), part_key(b"xl/styles.xml"));
+        assert_ne!(part_key(b"/xl/styles.xml"), part_key(b"xl/styles.xml"));
+    }
+
+    #[test]
+    fn styles_over_its_cap_is_refused_in_every_spelling() {
+        let lim = Limits::new(100, 200_000);
+        let over = MAX_STYLES_PART as usize + 1;
+        for name in [
+            "xl/styles.xml",
+            "XL/STYLES.XML",
+            "Xl/Styles.xml",
+            "xl\\styles.xml",
+            "XL\\Styles.XML",
+        ] {
+            let r = guard("styles", &[(name, over)], &lim);
+            assert_eq!(r.err(), Some(ImportError::format()), "{name}");
+        }
+    }
+
+    #[test]
+    fn shared_strings_over_its_cap_is_refused_in_another_case() {
+        let lim = Limits::new(200, 200_000);
+        let over = MAX_SHARED_STRINGS_PART as usize + 1;
+        for name in [
+            "xl/sharedStrings.xml",
+            "xl/sharedstrings.xml",
+            "XL\\SHAREDSTRINGS.XML",
+        ] {
+            let r = guard("sst", &[(name, over)], &lim);
+            assert_eq!(r.err(), Some(ImportError::format()), "{name}");
+        }
+        // At the cap it passes: the refusal is the size, not the name.
+        let r = guard(
+            "sst-ok",
+            &[("XL/sharedStrings.XML", MAX_SHARED_STRINGS_PART as usize)],
+            &lim,
+        );
+        assert!(r.is_ok());
+    }
+
+    #[test]
+    fn an_oversized_small_part_in_another_case_is_refused() {
+        let lim = Limits::new(100, 200_000);
+        let over = MAX_SMALL_PART as usize + 1;
+        for name in [
+            "XL/WORKBOOK.XML",
+            "xl\\_rels\\workbook.xml.rels",
+            "XL/Theme/Theme1.xml",
+        ] {
+            let r = guard("small", &[(name, over)], &lim);
+            assert_eq!(r.err(), Some(ImportError::format()), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_workbook_part_in_another_case_still_counts_as_the_workbook() {
+        let lim = Limits::new(100, 200_000);
+        let r = guard("wb", &[("XL\\Workbook.xml", 10)], &lim).unwrap();
+        assert_eq!(r.workbook.len(), 10);
+    }
+
+    #[test]
+    fn two_entries_that_differ_only_in_case_or_slashes_are_refused() {
+        let lim = Limits::new(100, 200_000);
+        for pair in [
+            ["xl/styles.xml", "XL/Styles.xml"],
+            ["xl/styles.xml", "xl\\styles.xml"],
+            ["xl/media/a.png", "XL/MEDIA/A.PNG"],
+        ] {
+            let r = guard("dup", &[(pair[0], 4), (pair[1], 4)], &lim);
+            assert_eq!(r.err(), Some(ImportError::format()), "{pair:?}");
+        }
+        // Different parts are fine.
+        assert!(guard(
+            "nodup",
+            &[("xl/styles.xml", 4), ("xl/media/a.png", 4)],
+            &lim
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn the_budget_is_spent_across_parts_not_per_part() {
+        let mut lim = Limits::new(100, 200_000);
+        lim.max_uncompressed = 3 << 20;
+        let part = 1_200_000;
+        let r = guard(
+            "budget",
+            &[("xl/a.bin", part), ("xl/b.bin", part), ("xl/c.bin", part)],
+            &lim,
+        );
+        assert_eq!(r.err(), Some(ImportError::format()));
+        let r = guard("budget-ok", &[("xl/a.bin", part), ("xl/b.bin", part)], &lim);
+        assert!(r.is_ok());
+    }
+
+    #[test]
+    fn the_sheet_part_is_found_the_way_calamine_finds_it() {
+        let lim = Limits::new(100, 200_000);
+        let sheet = br#"<worksheet><sheetData><row r="1"><c r="A1" s="1"><v>0.5</v></c></row></sheetData></worksheet>"#;
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("XL\\Worksheets\\Sheet1.XML", o).unwrap();
+        std::io::Write::write_all(&mut w, sheet).unwrap();
+        let b = w.finish().unwrap().into_inner();
+        let p = std::env::temp_dir().join(format!("egret-parts-sheet-{}", std::process::id()));
+        std::fs::write(&p, b).unwrap();
+        let xfs = HashMap::from([(1u32, "0%".to_string())]);
+        let r = percent_cells(&p, "xl/worksheets/sheet1.xml", &xfs, &lim);
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(r.unwrap().get(&(0, 0)).map(String::as_str), Some("0%"));
+    }
+
+    const BIG_STYLES: usize = MAX_STYLES_PART as usize + 1;
+    const OFFICE_DOC: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+
+    /// `_rels/.rels` pointing at `target`, the workbook entry `wb`, then `extra` parts of spaces.
+    fn moved_zip(
+        tag: &str,
+        target: &str,
+        wb: (&str, usize),
+        extra: &[(&str, usize)],
+    ) -> std::path::PathBuf {
+        let rels = rels_to(target);
+        let mut e: Vec<(&str, &[u8], usize)> = vec![
+            ("_rels/.rels", rels.as_bytes(), rels.len()),
+            (wb.0, b"<x/>", wb.1),
+        ];
+        e.extend(extra.iter().map(|(n, size)| (*n, &b""[..], *size)));
+        zip_raw(tag, &e)
+    }
+
+    fn moved(
+        tag: &str,
+        target: &str,
+        wb: &str,
+        extra: &[(&str, usize)],
+    ) -> Result<Parts, ImportError> {
+        let p = moved_zip(tag, target, (wb, 4), extra);
+        let r = guard_zip(&p, &Limits::new(100, 200_000));
+        let _ = std::fs::remove_file(&p);
+        r
+    }
+
+    #[test]
+    fn the_caps_follow_the_workbook_folder_named_in_the_package_rels() {
+        // (officeDocument target, workbook entry, the styles entry calamine then reads)
+        for (target, wb, styles) in [
+            ("/zz/workbook.xml", "zz/workbook.xml", "zz/styles.xml"),
+            ("zz/workbook.xml", "zz/workbook.xml", "zz/styles.xml"),
+            ("/ZZ/Workbook.XML", "zz/workbook.xml", "Zz/Styles.xml"),
+            // calamine resolves neither `./` nor `../`: it looks the joined path up as it is.
+            ("./zz/workbook.xml", "./zz/workbook.xml", "./zz/styles.xml"),
+            (
+                "../zz/workbook.xml",
+                "../zz/workbook.xml",
+                "../zz/styles.xml",
+            ),
+            // It strips one leading `/`.
+            ("//zz/workbook.xml", "/zz/workbook.xml", "/zz/styles.xml"),
+            ("workbook.xml", "workbook.xml", "styles.xml"),
+            // It splits on `/` only, so a `\` target leaves the folder empty.
+            ("zz\\workbook.xml", "zz/workbook.xml", "styles.xml"),
+            // Entities are unescaped, and the workbook may have any name.
+            ("/z&#x7A;/book.xml", "zz/book.xml", "zz/styles.xml"),
+        ] {
+            let r = moved("mv", target, wb, &[(styles, BIG_STYLES)]);
+            assert_eq!(r.err(), Some(ImportError::format()), "{target} {styles}");
+            // At the cap it passes: the refusal is the size, not the folder.
+            let r = moved("mv-ok", target, wb, &[(styles, MAX_STYLES_PART as usize)]);
+            assert!(r.is_ok(), "{target} {styles}");
+        }
+    }
+
+    #[test]
+    fn every_capped_part_is_capped_in_a_moved_folder() {
+        for (name, cap) in [
+            ("zz/sharedStrings.xml", MAX_SHARED_STRINGS_PART),
+            ("zz/_rels/book.xml.rels", MAX_SMALL_PART),
+            ("zz/theme/theme1.xml", MAX_SMALL_PART),
+        ] {
+            let r = moved(
+                "mv-part",
+                "/zz/book.xml",
+                "zz/book.xml",
+                &[(name, cap as usize + 1)],
+            );
+            assert_eq!(r.err(), Some(ImportError::format()), "{name}");
+            let r = moved(
+                "mv-part-ok",
+                "/zz/book.xml",
+                "zz/book.xml",
+                &[(name, cap as usize)],
+            );
+            assert!(r.is_ok(), "{name}");
+        }
+        let lim = Limits::new(100, 200_000);
+        let p = moved_zip(
+            "mv-wb",
+            "/zz/book.xml",
+            ("zz/book.xml", MAX_SMALL_PART as usize + 1),
+            &[],
+        );
+        let r = guard_zip(&p, &lim);
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(r.err(), Some(ImportError::format()));
+        // With the workbook moved, calamine never reads `xl/styles.xml`: only the budget holds it.
+        assert!(moved(
+            "mv-xl",
+            "/zz/book.xml",
+            "zz/book.xml",
+            &[("xl/styles.xml", BIG_STYLES)]
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn the_kept_parts_come_from_the_moved_folder() {
+        let rels = rels_to("/zz/book.xml");
+        let p = zip_raw(
+            "mv-keep",
+            &[
+                ("_rels/.rels", rels.as_bytes(), rels.len()),
+                ("xl/workbook.xml", b"<decoy/>", 8),
+                ("xl/styles.xml", b"<decoy/>", 8),
+                ("xl/_rels/workbook.xml.rels", b"<decoy/>", 8),
+                ("ZZ/Book.xml", b"<wb/>", 5),
+                ("zz/_rels/book.xml.rels", b"<rels/>", 7),
+                ("zz/styles.xml", b"<ss/>", 5),
+            ],
+        );
+        let parts = guard_zip(&p, &Limits::new(100, 200_000)).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(parts.workbook, b"<wb/>");
+        assert_eq!(parts.rels, b"<rels/>");
+        assert_eq!(parts.styles, b"<ss/>");
+        assert_eq!(parts.dir, "zz/");
+    }
+
+    #[test]
+    fn a_sheet_target_is_joined_to_the_workbook_folder_as_calamine_joins_it() {
+        let wb = br#"<workbook><sheets><sheet name="S" r:id="rId1"/><sheet name="T" r:id="rId2"/></sheets></workbook>"#;
+        let rels = br#"<Relationships><Relationship Id="rId1" Target="worksheets/s.xml"/><Relationship Id="rId2" Target="/other/t.xml"/></Relationships>"#;
+        assert_eq!(
+            sheet_path(wb, rels, "zz/", "S").as_deref(),
+            Some("zz/worksheets/s.xml")
+        );
+        assert_eq!(
+            sheet_path(wb, rels, "xl/", "S").as_deref(),
+            Some("xl/worksheets/s.xml")
+        );
+        assert_eq!(
+            sheet_path(wb, rels, "zz/", "T").as_deref(),
+            Some("other/t.xml")
+        );
+    }
+
+    fn with_package_rels(tag: &str, rels: &str, wb: &str) -> Result<Parts, ImportError> {
+        let p = zip_raw(
+            tag,
+            &[
+                ("_rels/.rels", rels.as_bytes(), rels.len()),
+                (wb, b"<x/>", 4),
+            ],
+        );
+        let r = guard_zip(&p, &Limits::new(100, 200_000));
+        let _ = std::fs::remove_file(&p);
+        r
+    }
+
+    #[test]
+    fn the_package_rels_must_name_exactly_one_workbook_that_exists() {
+        let rel = |typ: &str, target: &str| {
+            format!(r#"<Relationship Id="r" Type="{typ}" Target="{target}"/>"#)
+        };
+        let wrap = |body: &str| {
+            format!(r#"<?xml version="1.0"?><Relationships xmlns="p">{body}</Relationships>"#)
+        };
+        let one = rel(OFFICE_DOC, "xl/workbook.xml");
+        assert!(with_package_rels("pr-ok", &wrap(&one), "xl/workbook.xml").is_ok());
+        // Strict OOXML names the type in another namespace; calamine matches the ending.
+        let strict = rel(
+            "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
+            "xl/workbook.xml",
+        );
+        assert!(with_package_rels("pr-strict", &wrap(&strict), "xl/workbook.xml").is_ok());
+        let core = rel(
+            "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
+            "docProps/core.xml",
+        );
+        // calamine takes the last of two; which one is read must not be a guess. Both workbooks
+        // are in the file, so only the second relationship can be the reason.
+        let other = rel(OFFICE_DOC, "zz/workbook.xml");
+        let both = |tag: &str, rels: &str| {
+            let p = zip_raw(
+                tag,
+                &[
+                    ("_rels/.rels", rels.as_bytes(), rels.len()),
+                    ("xl/workbook.xml", b"<x/>", 4),
+                    ("zz/workbook.xml", b"<x/>", 4),
+                ],
+            );
+            let r = guard_zip(&p, &Limits::new(100, 200_000));
+            let _ = std::fs::remove_file(&p);
+            r
+        };
+        assert!(both("pr-two-a", &wrap(&one)).is_ok());
+        assert!(both("pr-two-b", &wrap(&other)).is_ok());
+        assert_eq!(
+            both("pr-two", &wrap(&format!("{one}{other}"))).err(),
+            Some(ImportError::format()),
+            "two"
+        );
+        for (why, rels, wb) in [
+            ("none", wrap(&core), "xl/workbook.xml"),
+            (
+                "no target",
+                wrap(&format!(r#"<Relationship Id="r" Type="{OFFICE_DOC}"/>"#)),
+                "xl/workbook.xml",
+            ),
+            (
+                "twice the type",
+                wrap(&format!(
+                    r#"<Relationship Id="r" Type="{OFFICE_DOC}" Type="x" Target="xl/workbook.xml"/>"#
+                )),
+                "xl/workbook.xml",
+            ),
+            (
+                "missing workbook",
+                wrap(&rel(OFFICE_DOC, "xl/missing.xml")),
+                "xl/workbook.xml",
+            ),
+            (
+                "binary workbook",
+                wrap(&rel(OFFICE_DOC, "xl/workbook.bin")),
+                "xl/workbook.bin",
+            ),
+            (
+                "workbook is styles",
+                wrap(&rel(OFFICE_DOC, "xl/styles.xml")),
+                "xl/styles.xml",
+            ),
+            ("not relationships", "<x/>".to_string(), "xl/workbook.xml"),
+            (
+                "empty root",
+                r#"<Relationships xmlns="p"/>"#.to_string(),
+                "xl/workbook.xml",
+            ),
+            (
+                "unclosed",
+                format!(r#"<Relationships xmlns="p">{one}"#),
+                "xl/workbook.xml",
+            ),
+        ] {
+            let r = with_package_rels("pr-bad", &rels, wb);
+            assert_eq!(r.err(), Some(ImportError::format()), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_missing_duplicated_or_oversized_package_rels_is_refused() {
+        let lim = Limits::new(100, 200_000);
+        let rels = rels_to("xl/workbook.xml");
+        let run = |tag: &str, e: &[(&str, &[u8], usize)]| {
+            let p = zip_raw(tag, e);
+            let r = guard_zip(&p, &lim);
+            let _ = std::fs::remove_file(&p);
+            r
+        };
+        let wb: (&str, &[u8], usize) = ("xl/workbook.xml", b"<x/>", 4);
+        assert_eq!(run("pr-missing", &[wb]).err(), Some(ImportError::format()));
+        let r = run(
+            "pr-dup",
+            &[
+                ("_rels/.rels", rels.as_bytes(), rels.len()),
+                ("_RELS\\.rels", rels.as_bytes(), rels.len()),
+                wb,
+            ],
+        );
+        assert_eq!(r.err(), Some(ImportError::format()));
+        // Found in any case, like every other part.
+        assert!(run(
+            "pr-case",
+            &[("_Rels/.RELS", rels.as_bytes(), rels.len()), wb]
+        )
+        .is_ok());
+        // Held to the small-part cap before it is parsed (valid XML, then spaces).
+        let big = run(
+            "pr-big",
+            &[
+                ("_rels/.rels", rels.as_bytes(), MAX_SMALL_PART as usize + 1),
+                wb,
+            ],
+        );
+        assert_eq!(big.err(), Some(ImportError::format()));
+        assert!(run(
+            "pr-cap",
+            &[
+                ("_rels/.rels", rels.as_bytes(), MAX_SMALL_PART as usize),
+                wb
+            ]
+        )
+        .is_ok());
+    }
 
     #[test]
     fn percent_formats() {

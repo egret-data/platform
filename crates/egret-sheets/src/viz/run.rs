@@ -50,6 +50,7 @@ use crate::routes_workbook::{
     SheetsApiState, SheetsHttpError, SheetsResult,
 };
 use crate::session::SessionClaims;
+use crate::settings::SheetsSettings;
 use crate::sheet::cache::CacheKey;
 use crate::store;
 use crate::viz::cache::{CachedViz, LookupFlags, RunEntry, RunIndex, VizCache, VizKey};
@@ -61,18 +62,32 @@ use egret_core::http::ApiError;
 
 /// 4 concurrent viz runs per viewer (spec §6.2).
 pub const MAX_CONCURRENT_RUNS: usize = 4;
+/// Of those, the most a viewer's dashboard tiles hold at once: the last one is kept for the
+/// viewer's own editor run, so a dashboard full of tiles never turns it into a 429.
+pub const MAX_TILE_RUNS: usize = MAX_CONCURRENT_RUNS - 1;
 /// Engine timeout (S1 `TAB_QUERY_TIMEOUT`).
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 /// `sheets.viz_max_rows` default and ceiling (spec §7.4).
 pub const DEFAULT_MAX_ROWS: i64 = 10_000;
-/// How long a dashboard tile waits for one of the viewer's run slots: a dashboard runs its
-/// tiles at once, so past the 4 slots they queue instead of failing.
-pub const TILE_SLOT_WAIT: Duration = Duration::from_secs(30);
+/// A dashboard tile's whole time, slot wait and engine run together: a dashboard runs its
+/// tiles at once, so past their 3 slots ([`MAX_TILE_RUNS`]) they queue instead of failing,
+/// and the answer still comes before a common 60 s proxy limit.
+pub const TILE_BUDGET: Duration = Duration::from_secs(55);
 
 tokio::task_local! {
-    /// How long a run in this task waits for a slot; unset (the Sheets routes) is no wait,
-    /// the 429 of spec §6.2. The dashboard port sets [`TILE_SLOT_WAIT`].
-    pub(crate) static SLOT_WAIT: Duration;
+    /// When a run in this task must have answered: it waits for a slot until then, and the
+    /// engine gets what is left. Unset (the Sheets routes) is no slot wait, the 429 of spec
+    /// §6.2, and the engine gets [`VizService::timeout`]. The dashboard port sets it to
+    /// [`TILE_BUDGET`] from the tile's start.
+    pub(crate) static DEADLINE: tokio::time::Instant;
+}
+
+/// The engine time a run in this task may take: [`VizService::timeout`], cut to what is left
+/// of the task's [`DEADLINE`].
+fn engine_timeout(vs: &VizService) -> Duration {
+    DEADLINE
+        .try_with(|d| d.saturating_duration_since(tokio::time::Instant::now()))
+        .map_or(vs.timeout, |left| left.min(vs.timeout))
 }
 
 /// Cache, per-viewer run limit and timeout of the viz routes. Lives in `SheetService`.
@@ -83,8 +98,12 @@ pub struct VizService {
     pub index: Arc<RunIndex>,
     pub timeout: Duration,
     pub max_concurrent: usize,
-    running: Arc<Mutex<HashMap<Uuid, usize>>>,
+    /// Of [`Self::max_concurrent`], the most a viewer's tiles (runs with a [`DEADLINE`]) hold.
+    pub max_tiles: usize,
+    running: Arc<Mutex<HashMap<Uuid, Held>>>,
     freed: Arc<tokio::sync::Notify>,
+    /// Runs waiting for a slot right now.
+    waiting: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Default for VizService {
@@ -93,24 +112,51 @@ impl Default for VizService {
     }
 }
 
+/// The run slots one viewer holds: all of them, and how many of those are tiles'.
+#[derive(Default)]
+struct Held {
+    all: usize,
+    tiles: usize,
+}
+
 /// One of a viewer's run slots; released on drop (also when the request is cancelled).
 pub struct RunSlot {
-    running: Arc<Mutex<HashMap<Uuid, usize>>>,
+    running: Arc<Mutex<HashMap<Uuid, Held>>>,
     freed: Arc<tokio::sync::Notify>,
     viewer: Uuid,
+    tile: bool,
 }
 
 impl Drop for RunSlot {
     fn drop(&mut self) {
         let mut g = self.running.lock().unwrap();
-        if let Some(n) = g.get_mut(&self.viewer) {
-            *n -= 1;
-            if *n == 0 {
+        if let Some(h) = g.get_mut(&self.viewer) {
+            h.all -= 1;
+            if self.tile {
+                h.tiles -= 1;
+            }
+            if h.all == 0 {
                 g.remove(&self.viewer);
             }
         }
         drop(g);
         self.freed.notify_waiters();
+    }
+}
+
+/// One run counted in [`VizService::waiting`] for as long as it lives.
+struct WaitingPlace<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl<'a> WaitingPlace<'a> {
+    fn new(n: &'a std::sync::atomic::AtomicUsize) -> Self {
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(n)
+    }
+}
+
+impl Drop for WaitingPlace<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -121,8 +167,10 @@ impl VizService {
             index: Arc::default(),
             timeout: RUN_TIMEOUT,
             max_concurrent: MAX_CONCURRENT_RUNS,
+            max_tiles: MAX_TILE_RUNS,
             running: Arc::default(),
             freed: Arc::default(),
+            waiting: Arc::default(),
         }
     }
 
@@ -133,31 +181,63 @@ impl VizService {
 
     /// A slot for `viewer`, or `None` when they already hold the maximum.
     pub fn try_slot(&self, viewer: Uuid) -> Option<RunSlot> {
+        self.take(viewer, false)
+    }
+
+    /// A tile's slot for `viewer`: `None` also when their tiles already hold
+    /// [`Self::max_tiles`], so one slot stays for their editor.
+    pub fn try_tile_slot(&self, viewer: Uuid) -> Option<RunSlot> {
+        self.take(viewer, true)
+    }
+
+    fn take(&self, viewer: Uuid, tile: bool) -> Option<RunSlot> {
         let mut g = self.running.lock().unwrap();
-        let n = g.entry(viewer).or_insert(0);
-        if *n >= self.max_concurrent {
+        let h = g.entry(viewer).or_default();
+        if h.all >= self.max_concurrent || (tile && h.tiles >= self.max_tiles) {
+            if h.all == 0 {
+                g.remove(&viewer);
+            }
             return None;
         }
-        *n += 1;
+        h.all += 1;
+        if tile {
+            h.tiles += 1;
+        }
         Some(RunSlot {
             running: self.running.clone(),
             freed: self.freed.clone(),
             viewer,
+            tile,
         })
     }
 
-    /// A slot for `viewer`, waiting up to this task's [`SLOT_WAIT`] for one to free up; `None`
-    /// when none did.
+    /// Runs waiting for a slot right now.
+    pub fn waiting(&self) -> usize {
+        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A slot for `viewer`. A run with this task's [`DEADLINE`] (a tile) takes a tile's slot
+    /// and waits until then for one to free up; any other run takes one try. `None` when none
+    /// was had.
     pub async fn slot(&self, viewer: Uuid) -> Option<RunSlot> {
-        let wait = SLOT_WAIT.try_with(|d| *d).unwrap_or(Duration::ZERO);
-        let deadline = tokio::time::Instant::now() + wait;
+        let Ok(deadline) = DEADLINE.try_with(|d| *d) else {
+            return self.try_slot(viewer);
+        };
         loop {
             // Registered before the check, so a slot freed in between still wakes it.
             let freed = self.freed.notified();
-            if let Some(slot) = self.try_slot(viewer) {
+            if let Some(slot) = self.try_tile_slot(viewer) {
                 return Some(slot);
             }
-            if tokio::time::timeout_at(deadline, freed).await.is_err() {
+            if tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            // Counted while it waits, and uncounted on drop too: a client that goes away
+            // mid-wait drops this future without reaching the line after the await.
+            let place = WaitingPlace::new(&self.waiting);
+            let woke = tokio::time::timeout_at(deadline, freed).await;
+            drop(place);
+            if woke.is_err() {
                 return None;
             }
         }
@@ -329,24 +409,26 @@ pub async fn run_viz(
     id: Uuid,
     tab_key: &str,
     req: VizRunRequest,
-    max_calc_columns: usize,
+    settings: &SheetsSettings,
 ) -> SheetsResult<VizRunResponse> {
     // Rights first: the workbook is readable by the viewer or nothing else runs.
     let wb = readable_workbook(st, ctx, id).await?;
-    run_loaded(st, ctx, wb, tab_key, req, max_calc_columns).await
+    run_loaded(st, ctx, wb, tab_key, req, settings).await
 }
 
 /// The run of an already loaded, live workbook. The route has checked read access to the
 /// workbook; a dashboard tile (decision O3) has not, and relies on the source check below,
-/// which is the viewer's own and is never skipped.
+/// which is the viewer's own and is never skipped. `settings` are the workspace's, read once by
+/// the caller.
 pub(crate) async fn run_loaded(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: crate::dto::Workbook,
     tab_key: &str,
     req: VizRunRequest,
-    max_calc_columns: usize,
+    settings: &SheetsSettings,
 ) -> SheetsResult<VizRunResponse> {
+    let max_calc_columns = settings.max_calc_columns;
     let tab = find_tab(&wb.doc, tab_key)?;
     if !matches!(tab.kind, TabKind::Pivot | TabKind::Chart) {
         return Err(ValidationError::new("tab", "only pivot and chart tabs can be run").into());
@@ -358,7 +440,25 @@ pub(crate) async fn run_loaded(
         .ok_or_else(|| ValidationError::new("viz", "this tab has no viz to run"))?;
     let viz = to_internal(dto_viz)?;
     if viz.source.range.is_some() {
-        return run_range(st, ctx, &wb, &viz, &req.session).await;
+        return match run_range(st, ctx, &wb, &viz, &req.session).await {
+            // The sheet content was pruned by a save since the row was read: once more on the
+            // fresh row (the caller's read check was on this same workbook).
+            Err(e) if crate::routes_cells::moved_on(&e) => {
+                let fresh = crate::store::get(&st.db, ctx.workspace_id, wb.id)
+                    .await?
+                    .filter(|w| w.deleted_at.is_none())
+                    .ok_or_else(|| Error::NotFound("sheet".into()))?;
+                let tab = find_tab(&fresh.doc, tab_key)?;
+                let dto_viz = req
+                    .draft
+                    .as_ref()
+                    .or(tab.viz.as_ref())
+                    .ok_or_else(|| ValidationError::new("viz", "this tab has no viz to run"))?;
+                let viz = to_internal(dto_viz)?;
+                run_range(st, ctx, &fresh, &viz, &req.session).await
+            }
+            done => done,
+        };
     }
     let noun = if viz.viz_type == PIVOT_TYPE {
         "pivot"
@@ -404,12 +504,8 @@ pub(crate) async fn run_loaded(
         .slot(viewer)
         .await
         .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
-    // `sheets.viz_max_rows` (spec §7.4), read here so every caller of the run obeys it.
-    let max_rows = i64::from(
-        crate::settings::load(&st.db, ctx.workspace_id)
-            .await?
-            .viz_max_rows,
-    );
+    // `sheets.viz_max_rows` (spec §7.4): every caller of the run passes it.
+    let max_rows = i64::from(settings.viz_max_rows);
     let request = request_key(RequestInput {
         st,
         ctx,
@@ -518,8 +614,10 @@ pub(crate) async fn run_loaded(
         return Ok(response(&hit, as_of));
     }
 
+    // The engine stops the query at `Limits::timeout` too; dropping the future frees the client.
+    let timeout = engine_timeout(vs);
     let ran = tokio::time::timeout(
-        vs.timeout,
+        timeout,
         st.exec.execute_viz_as(
             ctx.workspace_id.0,
             src.database_id,
@@ -528,7 +626,7 @@ pub(crate) async fn run_loaded(
             &vp.params,
             Limits {
                 max_rows: vp.row_limit as usize,
-                timeout: vs.timeout,
+                timeout,
             },
         ),
     )

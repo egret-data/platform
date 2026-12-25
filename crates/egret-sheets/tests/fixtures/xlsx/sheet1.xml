@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">
+<dimension ref="A1:J12"/>
+<sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane xSplit="1" ySplit="2" topLeftCell="B3" activePane="bottomRight" state="frozen"/><selection pane="bottomRight" activeCell="B3" sqref="B3"/></sheetView><sheetView workbookViewId="1"><pane xSplit="5" ySplit="5" state="frozen"/></sheetView></sheetViews>
+<sheetFormatPr defaultRowHeight="15"/>
+<cols><col min="1" max="1" width="20.7109375" customWidth="1"/><col min="3" max="3" width="9.140625" style="25"/><col min="4" max="4" width="0" hidden="1" customWidth="1"/><col min="6" max="16384" width="9.140625" style="0"/></cols>
+<sheetData>
+<row r="1"><c r="A1" s="1"><v>1</v></c><c r="B1" s="2"><v>2</v></c><c r="C1" s="3"><v>3</v></c><c r="D1" s="4"><v>4</v></c><c r="E1" s="5"><v>5</v></c><c r="F1" s="6"><v>6</v></c><c r="G1" s="7"><v>7</v></c><c r="H1" s="8"><v>8</v></c><c r="I1" s="9"><v>9</v></c><c r="J1" s="10"><v>10</v></c></row>
+<row r="2"><c r="A2" s="11"><v>1</v></c><c r="B2" s="12"><v>2</v></c><c r="C2" s="13"><v>3</v></c><c r="D2" s="14"><v>4</v></c><c r="E2" s="15"><v>5</v></c><c r="F2" s="16"><v>6</v></c><c r="G2" s="17"><v>7</v></c><c r="H2" s="18"><v>45000</v></c><c r="I2" s="19"><v>9</v></c><c r="J2" s="20"><v>10</v></c></row>
+<row r="3"><c r="A3" s="21"><v>0.5</v></c><c r="B3" s="22"><v>2</v></c><c r="C3" s="23"><v>3</v></c><c r="D3" s="26"><v>4</v></c></row>
+<row r="4" s="24" customFormat="1" ht="30" customHeight="1"><c r="A4"><v>1</v></c><c r="B4" s="0"><v>2</v></c></row>
+<row r="5" hidden="1"><c r="C5"><v>3</v></c><c r="E5" t="inlineStr" s="1"><is><r><rPr><i/></rPr><t>rich</t></r></is></c></row>
+<row r="6"><c r="C6" s="1"/><c s="10"><v>1</v></c></row>
+<row r="20"><c r="A20" s="1"><v>1</v></c></row>
+</sheetData>
+<mergeCells count="3"><mergeCell ref="A10:B11"/><mergeCell ref="C10:C12"/><mergeCell ref="E10:E10"/></mergeCells>
+<conditionalFormatting sqref="A1:A10 C1:C10"><cfRule type="cellIs" dxfId="0" priority="2" operator="greaterThan"><formula>10</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="B1:B10"><cfRule type="cellIs" dxfId="1" priority="1" operator="between"><formula>5</formula><formula>1.5</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="D2:D10"><cfRule type="cellIs" dxfId="1" priority="3" operator="greaterThan"><formula>$Z$1</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="E1:E10"><cfRule type="expression" dxfId="0" priority="4" stopIfTrue="1"><formula>AND(E1&gt;5,_xlfn.ISFORMULA(E1))</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="F1:F10"><cfRule type="containsText" dxfId="0" priority="5" operator="containsText" text="ab&amp;c"><formula>NOT(ISERROR(SEARCH("ab&amp;c",F1)))</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="G1:G10"><cfRule type="containsBlanks" dxfId="0" priority="6"><formula>LEN(TRIM(G1))=0</formula></cfRule><cfRule type="notContainsBlanks" dxfId="1" priority="7"><formula>LEN(TRIM(G1))&gt;0</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="H1:H10"><cfRule type="colorScale" priority="8"><colorScale><cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/><color rgb="FFF8696B"/><color rgb="FFFFEB84"/><color theme="9"/></colorScale></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="I1:I10"><cfRule type="colorScale" priority="9"><colorScale><cfvo type="num" val="0"/><cfvo type="max"/><color rgb="FFFFFFFF"/><color rgb="FF63BE7B"/></colorScale></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="J1:J10"><cfRule type="dataBar" priority="10"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule><cfRule type="iconSet" priority="11"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule><cfRule type="top10" dxfId="0" priority="12" rank="10"/><cfRule type="duplicateValues" dxfId="0" priority="13"/><cfRule type="timePeriod" dxfId="0" priority="14" timePeriod="today"/><cfRule type="aboveAverage" dxfId="0" priority="15"/><cfRule type="containsErrors" dxfId="0" priority="16"><formula>ISERROR(J1)</formula></cfRule><cfRule type="cellIs" dxfId="2" priority="17" operator="equal"><formula>1</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="XFD1048576"><cfRule type="cellIs" dxfId="0" priority="18" operator="equal"><formula>1</formula></cfRule></conditionalFormatting>
+<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>
+<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}"><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="dataBar" id="{1}"><x14:dataBar/></x14:cfRule><xm:sqref>J1:J10</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>
+</worksheet>

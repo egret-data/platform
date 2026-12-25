@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import type { SheetViz, VizRunResponse } from "@/api/generated/model";
+import { BUSY_TEXT, RunQueueBusyError, createRunQueue } from "../runQueue";
 import { sheetsProblem, useSheetViz } from "../useSheetViz";
 
 interface Call { path: string; body: { session: string; draft?: SheetViz | null }; signal: AbortSignal | null | undefined; resolve: (r: unknown) => void; reject: (e: unknown) => void }
@@ -361,5 +362,45 @@ describe("useSheetViz: a tab the server has not saved yet", () => {
     expect(result.current.waiting).toBe(false);
     const off = setup({ ...base, draft: DRAFT, persisted: false, enabled: false });
     expect(off.result.current.waiting).toBe(false);
+  });
+});
+
+describe("useSheetViz with a run queue (G5 T5)", () => {
+  it("waits for a free place before calling the server", async () => {
+    const queue = createRunQueue({ max: 1 });
+    let release!: () => void;
+    void queue.enqueue("other", "visible", () => new Promise<void>(r => { release = r; }));
+    const { result } = setup({ ...base, queue, priority: "visible" });
+    await act(async () => { await Promise.resolve(); });
+    expect(h.calls).toHaveLength(0);
+    expect(result.current.running).toBe(true);
+    release();
+    await waitFor(() => expect(h.calls).toHaveLength(1));
+    act(() => h.calls[0]!.resolve(RESPONSE));
+    await waitFor(() => expect(result.current.data).toEqual(RESPONSE));
+  });
+
+  it("cancel() on a waiting run never calls the server", async () => {
+    const queue = createRunQueue({ max: 1 });
+    let release!: () => void;
+    void queue.enqueue("other", "visible", () => new Promise<void>(r => { release = r; }));
+    const { result } = setup({ ...base, queue });
+    await act(async () => { await Promise.resolve(); });
+    act(() => result.current.cancel());
+    release();
+    await act(async () => { await new Promise(r => setTimeout(r, 10)); });
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("a raised priority reaches the queue", async () => {
+    const queue = createRunQueue({ max: 1 });
+    const spy = vi.spyOn(queue, "setPriority");
+    const { rerender } = setup({ ...base, queue, priority: "near" });
+    rerender({ ...base, queue, priority: "visible" });
+    expect(spy).toHaveBeenLastCalledWith("p1", "visible");
+  });
+
+  it("the busy sentence after every retry", () => {
+    expect(sheetsProblem(new RunQueueBusyError(), "chart")).toEqual({ status: 429, code: "too_many_runs", message: BUSY_TEXT, fields: [] });
   });
 });

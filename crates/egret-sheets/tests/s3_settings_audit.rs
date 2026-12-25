@@ -274,6 +274,13 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
+    fixture_with(|pdp| pdp).await
+}
+
+/// `wrap` decorates the PDP the routes use.
+async fn fixture_with(
+    wrap: impl FnOnce(Arc<dyn egret_core::authz::Pdp>) -> Arc<dyn egret_core::authz::Pdp>,
+) -> Fixture {
     let db = connect().await;
     let owner = seed_user(&db).await;
     let admin = seed_user(&db).await;
@@ -295,6 +302,7 @@ async fn fixture() -> Fixture {
             .await
             .expect("build CedarPdp"),
     );
+    let pdp = wrap(pdp);
     let sessions = SessionService::new(
         db.clone(),
         chrono::Duration::hours(24),
@@ -958,4 +966,136 @@ async fn the_dashboards_list_needs_read_on_the_workbook() {
     // No such workbook: 404.
     let (s, _) = f.list(Uuid::new_v4(), &f.a_tok).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+/// Counts the dashboard read probes in flight at once, records each one's workspace, and fails
+/// the probe of `fail`.
+#[derive(Default)]
+struct DashboardProbes {
+    inner: Mutex<Option<Arc<dyn egret_core::authz::Pdp>>>,
+    in_flight: std::sync::atomic::AtomicUsize,
+    max_in_flight: std::sync::atomic::AtomicUsize,
+    workspaces: Mutex<Vec<Uuid>>,
+    fail: Mutex<Option<Uuid>>,
+}
+
+#[async_trait::async_trait]
+impl egret_core::authz::Pdp for Wrapped {
+    async fn authorize(
+        &self,
+        subject: &egret_core::authz::Subject,
+        action: &str,
+        resource: &egret_core::authz::Resource,
+    ) -> egret_core::Result<egret_core::authz::Decision> {
+        self.0.check(subject, action, resource, false).await
+    }
+    async fn probe(
+        &self,
+        subject: &egret_core::authz::Subject,
+        action: &str,
+        resource: &egret_core::authz::Resource,
+    ) -> egret_core::Result<egret_core::authz::Decision> {
+        self.0.check(subject, action, resource, true).await
+    }
+}
+
+/// The PDP the routes see, around the shared [`DashboardProbes`].
+struct Wrapped(Arc<DashboardProbes>);
+
+impl DashboardProbes {
+    async fn check(
+        &self,
+        subject: &egret_core::authz::Subject,
+        action: &str,
+        resource: &egret_core::authz::Resource,
+        probe: bool,
+    ) -> egret_core::Result<egret_core::authz::Decision> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let inner = self.inner.lock().unwrap().clone().unwrap();
+        let dash = match resource {
+            egret_core::authz::Resource::Object(o) if o.kind == "dashboard" => Some(o.clone()),
+            _ => None,
+        };
+        let Some(o) = dash else {
+            return if probe {
+                inner.probe(subject, action, resource).await
+            } else {
+                inner.authorize(subject, action, resource).await
+            };
+        };
+        self.workspaces.lock().unwrap().push(o.workspace_id.0);
+        let now = self.in_flight.fetch_add(1, SeqCst) + 1;
+        self.max_in_flight.fetch_max(now, SeqCst);
+        // Let the other probes of the list start before this one answers.
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+        let out = if *self.fail.lock().unwrap() == Some(o.id) {
+            Err(egret_core::Error::Internal(anyhow::anyhow!("pdp down")))
+        } else if probe {
+            inner.probe(subject, action, resource).await
+        } else {
+            inner.authorize(subject, action, resource).await
+        };
+        self.in_flight.fetch_sub(1, SeqCst);
+        out
+    }
+}
+
+async fn probed_fixture() -> (Fixture, Arc<DashboardProbes>) {
+    let probes = Arc::new(DashboardProbes::default());
+    let p = probes.clone();
+    let f = fixture_with(move |inner| {
+        *p.inner.lock().unwrap() = Some(inner);
+        Arc::new(Wrapped(p))
+    })
+    .await;
+    (f, probes)
+}
+
+#[tokio::test]
+async fn the_dashboards_list_probes_at_most_8_dashboards_at_once_in_order() {
+    let (f, probes) = probed_fixture().await;
+    let wb = f.standard().await;
+    let mut boards = Vec::new();
+    for i in 0..20 {
+        let d = dashboard(&f.db, f.ws, &format!("Board {i:02}")).await;
+        sheet_card(&f.db, d, wb, "t3").await;
+        boards.push(d);
+    }
+    // Hidden ones stay hidden.
+    block_dashboard(&f.db, f.a, boards[3]).await;
+    block_dashboard(&f.db, f.a, boards[17]).await;
+    let (s, v) = f.list(wb, &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let names: Vec<String> = names_and_tabs(&v).into_iter().map(|(n, _)| n).collect();
+    let want: Vec<String> = (0..20)
+        .filter(|i| *i != 3 && *i != 17)
+        .map(|i| format!("Board {i:02}"))
+        .collect();
+    assert_eq!(names, want);
+    let at_once = probes
+        .max_in_flight
+        .load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(at_once, 8, "dashboard probes at once");
+    // Every probe is scoped to this workspace: its grants and Blocked rows decide.
+    let seen = probes.workspaces.lock().unwrap().clone();
+    assert_eq!(seen.len(), 20);
+    assert!(seen.iter().all(|w| *w == f.ws), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_failing_dashboard_probe_fails_the_list() {
+    let (f, probes) = probed_fixture().await;
+    let wb = f.standard().await;
+    for i in 0..10 {
+        let d = dashboard(&f.db, f.ws, &format!("Board {i}")).await;
+        sheet_card(&f.db, d, wb, "t3").await;
+        if i == 6 {
+            *probes.fail.lock().unwrap() = Some(d);
+        }
+    }
+    let (s, v) = f.list(wb, &f.a_tok).await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    assert!(!v.to_string().contains("Board"), "{v}");
 }

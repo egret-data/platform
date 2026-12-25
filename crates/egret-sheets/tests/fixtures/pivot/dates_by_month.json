@@ -1,0 +1,257 @@
+{
+  "name": "dates_by_month",
+  "input": {
+    "columns": [
+      "month",
+      "seg",
+      "revenue",
+      "__grp_0",
+      "__grp_1"
+    ],
+    "rows": [
+      [
+        "2026-03-01",
+        "SMB",
+        30,
+        0,
+        0
+      ],
+      [
+        "2026-01-01",
+        "ENT",
+        10,
+        0,
+        0
+      ],
+      [
+        "2026-02-01",
+        "SMB",
+        20,
+        0,
+        0
+      ],
+      [
+        "2025-12-01",
+        "ENT",
+        5,
+        0,
+        0
+      ],
+      [
+        "2026-01-01",
+        "SMB",
+        15,
+        0,
+        0
+      ],
+      [
+        "2026-03-01",
+        null,
+        30,
+        0,
+        1
+      ],
+      [
+        "2026-01-01",
+        null,
+        25,
+        0,
+        1
+      ],
+      [
+        "2026-02-01",
+        null,
+        20,
+        0,
+        1
+      ],
+      [
+        "2025-12-01",
+        null,
+        5,
+        0,
+        1
+      ],
+      [
+        null,
+        "SMB",
+        65,
+        1,
+        0
+      ],
+      [
+        null,
+        "ENT",
+        15,
+        1,
+        0
+      ],
+      [
+        null,
+        null,
+        80,
+        1,
+        1
+      ]
+    ],
+    "rowDims": [
+      "month"
+    ],
+    "colDims": [
+      "seg"
+    ],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "month"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "ENT",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": "ENT"
+        },
+        {
+          "label": "SMB",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": "SMB"
+        },
+        {
+          "label": "Total",
+          "colSpan": 1,
+          "rowSpan": 1
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [
+          "ENT"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": true
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "2025-12-01"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "2025-12-01",
+            "raw": "2025-12-01",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          5,
+          null,
+          5
+        ]
+      },
+      {
+        "rowPath": [
+          "2026-01-01"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "2026-01-01",
+            "raw": "2026-01-01",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          10,
+          15,
+          25
+        ]
+      },
+      {
+        "rowPath": [
+          "2026-02-01"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "2026-02-01",
+            "raw": "2026-02-01",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          20,
+          20
+        ]
+      },
+      {
+        "rowPath": [
+          "2026-03-01"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "2026-03-01",
+            "raw": "2026-03-01",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          30,
+          30
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          15,
+          65,
+          80
+        ]
+      }
+    ]
+  }
+}

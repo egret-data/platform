@@ -12,7 +12,7 @@ use egret_auth::pdp::CedarPdp;
 use egret_auth::session::SessionService;
 use egret_metastore::Db;
 use egret_sheets::sheet::cache::CacheKey;
-use egret_sheets::sheet::content::empty_ref;
+use egret_sheets::sheet::content::{self, empty_ref};
 use egret_sheets::sheet::{SheetLimits, SheetService};
 use egret_sheets::{sheets_app, SheetsApiState};
 use serde_json::{json, Value};
@@ -1345,4 +1345,352 @@ async fn a_saved_cell_that_panics_ironcalc_when_evaluated_cannot_brick_the_workb
     let (s, b) = open(&f, &f.owner_tok, id, "in").await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let _ = h;
+}
+
+// ── A save that prunes contents between a request's row read and its content load ──────────
+
+/// Takes every global evaluation permit (each on a lane of its own), so a sheet request that
+/// has read its workbook row stops in `with_model` before it loads the tab contents.
+struct HeldGate {
+    gate: Arc<egret_sheets::sheet::gate::EvalGate>,
+    _held: Vec<egret_sheets::sheet::gate::Permits>,
+    tracked: usize,
+}
+
+impl HeldGate {
+    async fn take(f: &Fixture) -> Self {
+        let gate = f.sheets.gate.clone();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut held = Vec::new();
+        while gate.available() > 0 {
+            let p = gate
+                .acquire(Uuid::new_v4(), Uuid::new_v4(), deadline)
+                .await
+                .expect("a free global permit");
+            held.push(p);
+        }
+        let tracked = gate.tracked();
+        Self {
+            gate,
+            _held: held,
+            tracked,
+        }
+    }
+
+    /// Wait (on a condition, not a timer) until a request waits for the workbook's permits: it
+    /// has read the row and not loaded any content yet.
+    async fn wait_for_waiter(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while self.gate.tracked() < self.tracked + 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no request reached the gate"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+async fn workspace_id(f: &Fixture) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+        .bind(&f.slug)
+        .fetch_one(&f.db.pool)
+        .await
+        .expect("workspace id")
+}
+
+/// An owner autosave that coalesces into the latest version and sets tab `in` back to the empty
+/// content, so the content the request read the ref of is pruned (store.rs `prune_contents`).
+async fn autosave_pruning_in(f: &Fixture, ws: Uuid, id: Uuid) -> String {
+    autosave_pruning(&f.db, f.owner, ws, id).await
+}
+
+async fn autosave_pruning(db: &Db, owner: Uuid, ws: Uuid, id: Uuid) -> String {
+    use egret_core::ids::{UserId, WorkspaceId};
+    use egret_sheets::store::{self, NewContent, UpdateOutcome};
+    let wb = store::get(db, WorkspaceId(ws), id).await.unwrap().unwrap();
+    let mut doc = wb.doc.clone();
+    let empty = NewContent::empty();
+    for t in doc.tabs.iter_mut().filter(|t| t.key == "in") {
+        t.content = Some(empty_ref());
+    }
+    let saved = store::update_contents(
+        db,
+        WorkspaceId(ws),
+        id,
+        UserId(owner),
+        &doc,
+        wb.rev,
+        &[empty],
+    )
+    .await
+    .unwrap();
+    let UpdateOutcome::Updated(saved) = saved else {
+        panic!("autosave: {saved:?}")
+    };
+    assert_eq!(saved.version, wb.version, "the autosave coalesced");
+    format!("\"{}\"", saved.rev)
+}
+
+/// A workbook whose tab `in` holds A1 = "1" in content only version 2 refers to.
+async fn raced_workbook(f: &Fixture) -> (Uuid, Uuid, String, String) {
+    let (id, etag) = two_sheet_workbook(f).await;
+    let (s, h, b) = ops(f, id, "in", &etag, json!([set(0, 0, "1")])).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (wb, _) = get(f, id).await;
+    let raced = tab_content(&wb, "in").unwrap();
+    (workspace_id(f).await, id, etag_of(&h), raced)
+}
+
+/// Run `req` (as the editor: the owner's model is cached) up to the gate, autosave-and-prune,
+/// then let it load the contents.
+async fn race(
+    f: &Fixture,
+    ws: Uuid,
+    id: Uuid,
+    raced: &str,
+    req: Request<Body>,
+) -> (StatusCode, Value) {
+    let held = HeldGate::take(f).await;
+    let app = f.app.clone();
+    let task = tokio::spawn(async move { app.oneshot(req).await.unwrap() });
+    held.wait_for_waiter().await;
+    autosave_pruning_in(f, ws, id).await;
+    assert!(
+        !content_rows(f, id).await.iter().any(|(h, _)| h == raced),
+        "the read content was pruned"
+    );
+    drop(held);
+    let resp = task.await.unwrap();
+    let status = resp.status();
+    let raw = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&raw).unwrap_or(Value::Null))
+}
+
+fn editor_req(f: &Fixture, uri: String, if_match: Option<&str>, body: Value) -> Request<Body> {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("Cookie", format!("egret_session={}", f.editor_tok))
+        .header("Content-Type", "application/json");
+    if let Some(v) = if_match {
+        req = req.header("If-Match", v);
+    }
+    req.body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_edit_whose_content_was_pruned_after_its_row_read_is_409_not_500() {
+    let f = fixture().await;
+    let (ws, id, etag, raced) = raced_workbook(&f).await;
+    let uri = format!("/v1/ws/{}/sheets/{id}/tabs/in/cells", f.slug);
+    let req = editor_req(&f, uri, Some(&etag), json!({ "ops": [set(1, 0, "2")] }));
+    let (s, b) = race(&f, ws, id, &raced, req).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "version_conflict");
+    let (_, now) = get(&f, id).await;
+    assert_eq!(
+        b["details"]["current_version"].to_string(),
+        now.trim_matches('"')
+    );
+}
+
+#[tokio::test]
+async fn an_open_whose_content_was_pruned_after_its_row_read_reads_the_fresh_row() {
+    let f = fixture().await;
+    let (ws, id, _, raced) = raced_workbook(&f).await;
+    let uri = format!("/v1/ws/{}/sheets/{id}/tabs/in/open", f.slug);
+    let (s, b) = race(&f, ws, id, &raced, editor_req(&f, uri, None, json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(
+        find_cell(&b["sheet"]["cells"], None, 0, 0).is_none(),
+        "the fresh (emptied) tab: {b}"
+    );
+}
+
+#[tokio::test]
+async fn a_range_read_whose_content_was_pruned_after_its_row_read_reads_the_fresh_row() {
+    let f = fixture().await;
+    let (ws, id, _, raced) = raced_workbook(&f).await;
+    let uri = format!("/v1/ws/{}/sheets/{id}/tabs/sum/cells/read", f.slug);
+    let body = json!({ "range": { "r0": 0, "c0": 0, "r1": 9, "c1": 9 } });
+    let (s, b) = race(&f, ws, id, &raced, editor_req(&f, uri, None, body)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+#[tokio::test]
+async fn content_missing_while_the_row_is_unchanged_stays_an_internal_error() {
+    let f = fixture().await;
+    let (_, id, _, raced) = raced_workbook(&f).await;
+    let hash = content::parse_ref(&raced).unwrap();
+    sqlx::query("DELETE FROM sheets.tab_contents WHERE workbook_id = $1 AND hash = $2")
+        .bind(id)
+        .bind(hash.to_vec())
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = open(&f, &f.editor_tok, id, "in").await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{b}");
+    let uri = format!("/v1/ws/{}/sheets/{id}/tabs/in/cells", f.slug);
+    let (_, etag) = get(&f, id).await;
+    let req = editor_req(&f, uri, Some(&etag), json!({ "ops": [set(1, 0, "2")] }));
+    let resp = f.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+// ── A duplicate whose source is saved between its row read and its content copy ────────────
+
+fn wide_caps() -> egret_sheets::store::DocCaps {
+    egret_sheets::store::DocCaps {
+        doc: egret_sheets::doc::Limits::default(),
+        max_filled_cells: u64::MAX,
+        max_sheet_rows: content::MAX_ROWS,
+    }
+}
+
+/// Lock the workspace row: inserting a workbook (its `workspace_id` key) waits until the
+/// returned transaction ends. Returns it with its backend pid.
+async fn lock_workspace(
+    f: &Fixture,
+    ws: Uuid,
+) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+    let mut tx = f.db.pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
+        .bind(ws)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    (tx, pid)
+}
+
+/// Backends waiting on a lock that backend `pid` holds.
+async fn blocked_by(f: &Fixture, pid: i32) -> Vec<i32> {
+    sqlx::query_scalar("SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))")
+        .bind(pid)
+        .fetch_all(&f.db.pool)
+        .await
+        .unwrap()
+}
+
+/// Wait (on a condition, not a timer): fails the test past 10 s.
+fn deadline_check(start: tokio::time::Instant, what: &str) {
+    assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_source_is_saved_mid_copy_copies_one_whole_state() {
+    use egret_core::ids::{UserId, WorkspaceId};
+    use egret_sheets::store::{self, DuplicateOutcome};
+    let f = fixture().await;
+    let (ws, id, _, raced) = raced_workbook(&f).await;
+
+    // The duplicate reads the source, then stops at its workbook insert.
+    let (lock, lock_pid) = lock_workspace(&f, ws).await;
+    let db = f.db.clone();
+    let owner = f.owner;
+    let dup = tokio::spawn(async move {
+        let caps = wide_caps();
+        store::duplicate(&db, WorkspaceId(ws), UserId(owner), id, "Copy", &caps).await
+    });
+    let start = tokio::time::Instant::now();
+    let dup_pid = loop {
+        if let Some(p) = blocked_by(&f, lock_pid).await.first() {
+            break *p;
+        }
+        deadline_check(start, "the duplicate never reached its insert");
+        tokio::task::yield_now().await;
+    };
+
+    // A real coalescing autosave prunes the content the duplicate's document names: it either
+    // finishes now or waits for the duplicate.
+    let db = f.db.clone();
+    let save = tokio::spawn(async move { autosave_pruning(&db, owner, ws, id).await });
+    let start = tokio::time::Instant::now();
+    while !save.is_finished() && blocked_by(&f, dup_pid).await.is_empty() {
+        deadline_check(start, "the autosave neither finished nor waited");
+        tokio::task::yield_now().await;
+    }
+    lock.rollback().await.unwrap();
+    let copied = dup.await.unwrap();
+    save.await.unwrap();
+    assert!(
+        !content_rows(&f, id).await.iter().any(|(h, _)| *h == raced),
+        "the autosave pruned the content"
+    );
+
+    // The save waits for the duplicate's share lock, so the copy is the whole state it read:
+    // not the empty sheet in place of A1, and not a 500 for a content the save pruned.
+    let copy = match copied {
+        Ok(DuplicateOutcome::Created(copy)) => copy,
+        other => panic!("duplicate: {other:?}"),
+    };
+    let (s, b) = open(&f, &f.owner_tok, copy.id, "in").await;
+    assert_eq!(s, StatusCode::OK, "open copy: {b}");
+    assert_eq!(
+        find_cell(&b["sheet"]["cells"], None, 0, 0).map(|c| c["v"].clone()),
+        Some(json!({"t": "n", "v": "1"})),
+        "the copy lost the source's A1: {b}"
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_content_is_missing_while_the_row_is_unchanged_is_an_error() {
+    let f = fixture().await;
+    let (ws, id, _, raced) = raced_workbook(&f).await;
+    let hash = content::parse_ref(&raced).unwrap();
+    sqlx::query("DELETE FROM sheets.tab_contents WHERE workbook_id = $1 AND hash = $2")
+        .bind(id)
+        .bind(hash.to_vec())
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let count = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM sheets.workbooks WHERE workspace_id = $1",
+        )
+        .bind(ws)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap()
+    };
+    let before = count().await;
+    let (s, _, b) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/duplicate", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        Some(json!({ "name": "Copy" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{b}");
+    assert_eq!(count().await, before, "no partial copy was left behind");
+}
+
+#[tokio::test]
+async fn a_duplicate_of_tabs_that_share_one_content_succeeds() {
+    let f = fixture().await;
+    // A new workbook's sheet tabs all refer to the one empty content.
+    let (id, _) = two_sheet_workbook(&f).await;
+    let (s, _, b) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/duplicate", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        Some(json!({ "name": "Copy" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(
+        b["doc"]["tabs"][0]["content"],
+        b["doc"]["tabs"][1]["content"]
+    );
 }

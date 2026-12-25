@@ -6,6 +6,7 @@ import { ApiError } from "@/api/client";
 import { sheetsRunViz } from "@/api/generated/sheets/sheets";
 import type { SheetViz, VizRunResponse } from "@/api/generated/model";
 import { errorText } from "@/lib/errorText";
+import { BUSY_TEXT, RunQueueBusyError, type RunPriority, type RunQueue } from "./runQueue";
 
 /** A failed viz run, in the words the user reads (spec §6.3). */
 export interface SheetsProblem {
@@ -58,6 +59,7 @@ function namedFields(body: unknown): string[] {
  * anything else goes through `errorText`, which never lets SQL, a path or a stack trace reach the screen.
  */
 export function sheetsProblem(error: unknown, noun: VizNoun = "pivot"): SheetsProblem {
+  if (error instanceof RunQueueBusyError) return { status: error.status, code: error.code, message: BUSY_TEXT, fields: [] };
   if (!(error instanceof ApiError)) return { status: 0, code: null, message: errorText(error, FALLBACK[noun]), fields: [] };
   const code = error.code ?? null;
   const fixed = code ? (FIXED_BY_NOUN[noun][code] ?? FIXED[code]) : undefined;
@@ -90,6 +92,10 @@ export function useSheetViz(args: {
   savedRev?: number | null;
   /** What the tab is called in the error sentences that name it (`too_many_runs`, `viz_timeout`, `viz_too_heavy`, the fallback). Default pivot. */
   noun?: VizNoun;
+  /** The workbook's run queue (G5 T5): the run waits there for one of its places. Omitted: it runs at once. */
+  queue?: RunQueue;
+  /** Its place in the queue. Default visible. */
+  priority?: RunPriority;
 }): {
   data?: VizRunResponse;
   error?: SheetsProblem;
@@ -98,7 +104,7 @@ export function useSheetViz(args: {
   waiting: boolean;
   cancel(): void;
 } {
-  const { workbookId, tabKey, session, draft, enabled, persisted = true, savedRev = null, noun = "pivot" } = args;
+  const { workbookId, tabKey, session, draft, enabled, persisted = true, savedRev = null, noun = "pivot", queue, priority = "visible" } = args;
   const ws = useParams().workspace ?? "";
   const queryClient = useQueryClient();
   // The saved revision the latest run was made under: a 404 from it is run again only under a newer one.
@@ -118,7 +124,8 @@ export function useSheetViz(args: {
     placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
       ranAt.current = savedRev;
-      const response = await sheetsRunViz(ws, workbookId, tabKey, { session: session!, draft }, { signal });
+      const call = (s: AbortSignal) => sheetsRunViz(ws, workbookId, tabKey, { session: session!, draft }, { signal: s });
+      const response = queue ? await queue.enqueue(tabKey, priority, call, signal) : await call(signal);
       return response.data as VizRunResponse;
     },
   });
@@ -133,10 +140,15 @@ export function useSheetViz(args: {
     if (notFound && persisted && ranAt.current !== savedRev) void refetch();
   }, [notFound, persisted, savedRev, refetch]);
 
+  useEffect(() => {
+    queue?.setPriority(tabKey, priority);
+  }, [queue, tabKey, priority]);
+
   const cancel = useCallback(() => {
+    queue?.cancel(tabKey);
     void queryClient.cancelQueries({ queryKey });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryClient, ws, workbookId, tabKey, session, draft]);
+  }, [queryClient, queue, ws, workbookId, tabKey, session, draft]);
 
   return {
     data: query.data,

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { MAX_FORMAT_CODE } from "../grid/sheet/formats";
+import { formatCodeLength, MAX_FORMAT_CODE } from "../grid/sheet/formats";
 import { SHORTCUT_TABLE } from "./shortcuts";
 
 /** Format > Custom format…: a number format code for the selection; empty resets to Automatic. */
@@ -14,7 +14,7 @@ export function CustomFormatDialog({ open, initial, onApply, onOpenChange }: { o
     setSeen(open);
     if (open) setCode(initial);
   }
-  const tooLong = code.length > MAX_FORMAT_CODE;
+  const tooLong = formatCodeLength(code) > MAX_FORMAT_CODE;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>

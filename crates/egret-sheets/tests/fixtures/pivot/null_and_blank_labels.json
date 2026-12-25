@@ -1,0 +1,307 @@
+{
+  "name": "null_and_blank_labels",
+  "input": {
+    "columns": [
+      "region",
+      "seg",
+      "revenue",
+      "__grp_0",
+      "__grp_1"
+    ],
+    "rows": [
+      [
+        null,
+        "SMB",
+        1,
+        0,
+        0
+      ],
+      [
+        "(blank)",
+        "SMB",
+        2,
+        0,
+        0
+      ],
+      [
+        "",
+        null,
+        3,
+        0,
+        0
+      ],
+      [
+        "East",
+        "(blank)",
+        4,
+        0,
+        0
+      ],
+      [
+        "East",
+        "",
+        5,
+        0,
+        0
+      ],
+      [
+        null,
+        null,
+        1,
+        0,
+        1
+      ],
+      [
+        "(blank)",
+        null,
+        2,
+        0,
+        1
+      ],
+      [
+        "",
+        null,
+        3,
+        0,
+        1
+      ],
+      [
+        "East",
+        null,
+        9,
+        0,
+        1
+      ],
+      [
+        null,
+        "SMB",
+        3,
+        1,
+        0
+      ],
+      [
+        null,
+        null,
+        3,
+        1,
+        0
+      ],
+      [
+        null,
+        "(blank)",
+        4,
+        1,
+        0
+      ],
+      [
+        null,
+        "",
+        5,
+        1,
+        0
+      ],
+      [
+        null,
+        null,
+        15,
+        1,
+        1
+      ]
+    ],
+    "rowDims": [
+      "region"
+    ],
+    "colDims": [
+      "seg"
+    ],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "region"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": null
+        },
+        {
+          "label": "",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": ""
+        },
+        {
+          "label": "(blank)",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": "(blank)"
+        },
+        {
+          "label": "SMB",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": "SMB"
+        },
+        {
+          "label": "Total",
+          "colSpan": 1,
+          "rowSpan": 1
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [
+          null
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          ""
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "(blank)"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [
+          "SMB"
+        ],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": true
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          null
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "",
+            "raw": null,
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          null,
+          null,
+          1,
+          1
+        ]
+      },
+      {
+        "rowPath": [
+          ""
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "",
+            "raw": "",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          3,
+          null,
+          null,
+          null,
+          3
+        ]
+      },
+      {
+        "rowPath": [
+          "(blank)"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "(blank)",
+            "raw": "(blank)",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          null,
+          null,
+          2,
+          2
+        ]
+      },
+      {
+        "rowPath": [
+          "East"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "East",
+            "raw": "East",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          null,
+          5,
+          4,
+          null,
+          9
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          3,
+          5,
+          4,
+          3,
+          15
+        ]
+      }
+    ]
+  }
+}

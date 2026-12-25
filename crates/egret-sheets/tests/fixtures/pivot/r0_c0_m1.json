@@ -1,0 +1,58 @@
+{
+  "name": "r0_c0_m1",
+  "input": {
+    "columns": [
+      "revenue"
+    ],
+    "rows": [
+      [
+        1520
+      ]
+    ],
+    "rowDims": [],
+    "colDims": [],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [],
+    "topHeader": [
+      [
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": false
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 0
+          }
+        ],
+        "values": [
+          1520
+        ]
+      }
+    ]
+  }
+}

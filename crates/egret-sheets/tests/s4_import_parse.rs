@@ -781,3 +781,355 @@ proptest! {
         }
     }
 }
+
+// ── G7b B0: the XLSX parts kept in memory are limited on the bytes really inflated ──
+// Hostile files are built here from `merged.xlsx`, never committed.
+
+const MIB: usize = 1024 * 1024;
+
+/// `merged.xlsx` with `replace` swapped in for those entries and `extra` appended.
+fn xlsx_with(replace: &[(&str, Vec<u8>)], extra: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let src = std::fs::read(fx("merged.xlsx")).unwrap();
+    let mut zin = zip::ZipArchive::new(Cursor::new(src)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(1));
+    for i in 0..zin.len() {
+        let f = zin.by_index(i).unwrap();
+        let name = f.name().unwrap().into_owned();
+        match replace.iter().find(|(n, _)| *n == name) {
+            Some((_, body)) => {
+                drop(f);
+                out.start_file(name.as_str(), opts).unwrap();
+                out.write_all(body).unwrap();
+            }
+            None => out.raw_copy_file(f).unwrap(),
+        }
+    }
+    for (name, body) in extra {
+        out.start_file(*name, opts).unwrap();
+        out.write_all(body).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+fn fixture_part(name: &str) -> Vec<u8> {
+    let src = std::fs::read(fx("merged.xlsx")).unwrap();
+    let mut zin = zip::ZipArchive::new(std::io::Cursor::new(src)).unwrap();
+    let mut f = zin.by_name(name).unwrap();
+    let mut v = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut v).unwrap();
+    v
+}
+
+/// The fixture's own part, still valid XML, padded with spaces before `close` to `len` bytes.
+fn padded(name: &str, close: &str, len: usize) -> Vec<u8> {
+    let part = fixture_part(name);
+    let at = part
+        .windows(close.len())
+        .rposition(|w| w == close.as_bytes())
+        .unwrap_or_else(|| panic!("{name} ends with {close}"));
+    assert!(len >= part.len());
+    let mut v = part[..at].to_vec();
+    v.resize(len - (part.len() - at), b' ');
+    v.extend_from_slice(&part[at..]);
+    assert_eq!(v.len(), len);
+    v
+}
+
+fn styles(len: usize) -> Vec<u8> {
+    padded("xl/styles.xml", "</styleSheet>", len)
+}
+
+fn refused(bytes: &[u8]) -> bool {
+    let t = tmp(bytes);
+    read_xlsx(&t.0, None, &lim()).err() == Some(ImportError::format())
+}
+
+fn reads(bytes: &[u8]) -> bool {
+    let t = tmp(bytes);
+    read_xlsx(&t.0, None, &lim()).is_ok()
+}
+
+/// Patch the declared uncompressed size of every header of entry `name` to `size`.
+fn declare_size(b: &mut [u8], name: &str, size: u32) {
+    let n = name.as_bytes();
+    let mut hits = 0;
+    for i in 46..=b.len() - n.len() {
+        if &b[i..i + n.len()] != n {
+            continue;
+        }
+        if b[i - 30..i - 26] == [0x50, 0x4b, 0x03, 0x04] {
+            b[i - 30 + 22..i - 30 + 26].copy_from_slice(&size.to_le_bytes());
+            hits += 1;
+        }
+        if b[i - 46..i - 42] == [0x50, 0x4b, 0x01, 0x02] {
+            b[i - 46 + 24..i - 46 + 28].copy_from_slice(&size.to_le_bytes());
+            hits += 1;
+        }
+    }
+    assert_eq!(hits, 2, "local and central header of {name}");
+}
+
+#[test]
+fn the_unchanged_rebuilt_fixture_is_read() {
+    assert!(reads(&xlsx_with(&[], &[])));
+}
+
+#[test]
+fn oversized_styles_part_is_refused_early() {
+    // 64 MiB, valid XML: under the 1,000 MiB unpacked budget, over the 16 MiB part limit.
+    assert!(refused(&xlsx_with(
+        &[("xl/styles.xml", styles(64 * MIB))],
+        &[]
+    )));
+}
+
+#[test]
+fn styles_part_at_the_limit_is_read() {
+    assert!(reads(&xlsx_with(
+        &[("xl/styles.xml", styles(16 * MIB))],
+        &[]
+    )));
+    assert!(refused(&xlsx_with(
+        &[("xl/styles.xml", styles(16 * MIB + 1))],
+        &[]
+    )));
+}
+
+#[test]
+fn oversized_workbook_and_rels_parts_are_refused() {
+    let wb = padded("xl/workbook.xml", "</workbook>", 4 * MIB + 1);
+    assert!(refused(&xlsx_with(&[("xl/workbook.xml", wb)], &[])));
+    let rels = padded(
+        "xl/_rels/workbook.xml.rels",
+        "</Relationships>",
+        4 * MIB + 1,
+    );
+    assert!(refused(&xlsx_with(
+        &[("xl/_rels/workbook.xml.rels", rels)],
+        &[]
+    )));
+    let wb = padded("xl/workbook.xml", "</workbook>", 4 * MIB);
+    let rels = padded("xl/_rels/workbook.xml.rels", "</Relationships>", 4 * MIB);
+    assert!(reads(&xlsx_with(
+        &[
+            ("xl/workbook.xml", wb),
+            ("xl/_rels/workbook.xml.rels", rels)
+        ],
+        &[]
+    )));
+}
+
+#[test]
+fn oversized_theme_part_is_refused() {
+    // `merged.xlsx` has no theme: add one. Nothing parses it yet; B5 will.
+    let theme = |n: usize| vec![b' '; n];
+    let name = "xl/theme/theme1.xml";
+    assert!(refused(&xlsx_with(&[], &[(name, theme(4 * MIB + 1))])));
+    assert!(reads(&xlsx_with(&[], &[(name, theme(4 * MIB))])));
+}
+
+#[test]
+fn other_parts_are_only_counted_against_the_budget() {
+    // 32 MiB in a part nobody keeps is fine under the 1,000 MiB budget.
+    let big = vec![b' '; 32 * MIB];
+    assert!(reads(&xlsx_with(&[], &[("xl/media/big.bin", big)])));
+}
+
+#[test]
+fn duplicate_styles_entry_is_refused() {
+    // The writer will not write a duplicate name: write a look-alike and rename it in place.
+    let mut b = xlsx_with(&[], &[("xl/styles.xmZ", styles(4096))]);
+    let (from, to) = (b"xl/styles.xmZ", b"xl/styles.xml");
+    let mut hits = 0;
+    for i in 0..=b.len() - from.len() {
+        if &b[i..i + from.len()] == from {
+            b[i..i + to.len()].copy_from_slice(to);
+            hits += 1;
+        }
+    }
+    assert_eq!(hits, 2, "local and central header");
+    assert!(refused(&b));
+}
+
+#[test]
+fn duplicate_workbook_entry_is_refused() {
+    let wb = fixture_part("xl/workbook.xml");
+    let mut b = xlsx_with(&[], &[("xl/workbook.xmZ", wb)]);
+    let (from, to) = (b"xl/workbook.xmZ", b"xl/workbook.xml");
+    for i in 0..=b.len() - from.len() {
+        if &b[i..i + from.len()] == from {
+            b[i..i + to.len()].copy_from_slice(to);
+        }
+    }
+    assert!(refused(&b));
+}
+
+#[test]
+fn wrong_declared_size_is_not_trusted() {
+    // 17 MiB of styles declared as 100 bytes: the real bytes are counted (the zip reader also
+    // stops at the declared size, so this held before B0 too).
+    let mut big = xlsx_with(&[("xl/styles.xml", styles(17 * MIB))], &[]);
+    declare_size(&mut big, "xl/styles.xml", 100);
+    assert!(refused(&big));
+    // 4 KiB declared as 64 MiB: a declared size over the limit refuses nothing.
+    let mut small = xlsx_with(&[("xl/styles.xml", styles(4096))], &[]);
+    declare_size(&mut small, "xl/styles.xml", 64 << 20);
+    assert!(reads(&small));
+}
+
+// ── sharedStrings.xml: calamine loads every shared string into memory, so the part is capped ──
+
+fn shared_strings(len: usize) -> Vec<u8> {
+    padded("xl/sharedStrings.xml", "</sst>", len)
+}
+
+#[test]
+fn shared_strings_part_at_the_limit_is_read_and_one_byte_more_is_refused() {
+    assert!(reads(&xlsx_with(
+        &[("xl/sharedStrings.xml", shared_strings(128 * MIB))],
+        &[]
+    )));
+    assert!(refused(&xlsx_with(
+        &[("xl/sharedStrings.xml", shared_strings(128 * MIB + 1))],
+        &[]
+    )));
+}
+
+#[test]
+fn shared_strings_declared_size_is_not_trusted() {
+    // 129 MiB declared as 100 bytes: refused (the zip reader also stops at the declared size,
+    // so the XML is cut and this held before the cap too; the cap counts real bytes anyway).
+    let mut big = xlsx_with(&[("xl/sharedStrings.xml", shared_strings(129 * MIB))], &[]);
+    declare_size(&mut big, "xl/sharedStrings.xml", 100);
+    assert!(refused(&big));
+    // 4 KiB declared as 200 MiB: a declared size over the limit refuses nothing.
+    let mut small = xlsx_with(&[("xl/sharedStrings.xml", shared_strings(4096))], &[]);
+    declare_size(&mut small, "xl/sharedStrings.xml", 200 << 20);
+    assert!(reads(&small));
+}
+
+// The same part under another spelling is the same part to calamine, so it is held to the same
+// cap (QA S2-A): case and `\` for `/` change nothing.
+fn rename_in_place(b: &mut [u8], from: &str, to: &str) -> usize {
+    assert_eq!(from.len(), to.len());
+    let (f, t) = (from.as_bytes(), to.as_bytes());
+    let mut hits = 0;
+    for i in 0..=b.len() - f.len() {
+        if &b[i..i + f.len()] == f {
+            b[i..i + t.len()].copy_from_slice(t);
+            hits += 1;
+        }
+    }
+    hits
+}
+
+#[test]
+fn a_case_variant_styles_part_is_held_to_the_limit() {
+    let mut b = xlsx_with(&[("xl/styles.xml", styles(64 * MIB))], &[]);
+    assert_eq!(rename_in_place(&mut b, "xl/styles.xml", "XL/STYLES.XML"), 2);
+    assert!(refused(&b) && !reads(&b));
+}
+
+#[test]
+fn a_backslash_styles_part_is_held_to_the_limit() {
+    let mut b = xlsx_with(&[("xl/styles.xml", styles(64 * MIB))], &[]);
+    assert_eq!(
+        rename_in_place(&mut b, "xl/styles.xml", "xl\\styles.xml"),
+        2
+    );
+    assert!(refused(&b) && !reads(&b));
+}
+
+#[test]
+fn an_exact_part_plus_a_case_variant_of_it_is_refused() {
+    let mut b = xlsx_with(&[], &[("xl/styles.xmZ", styles(64 * MIB))]);
+    assert_eq!(rename_in_place(&mut b, "xl/styles.xmZ", "XL/STYLES.XML"), 2);
+    assert!(refused(&b) && !reads(&b));
+}
+
+#[test]
+fn an_exact_workbook_plus_a_case_variant_workbook_is_refused() {
+    let wb = padded("xl/workbook.xml", "</workbook>", 64 * MIB);
+    let mut b = xlsx_with(&[], &[("xl/workbook.xmZ", wb)]);
+    assert_eq!(
+        rename_in_place(&mut b, "xl/workbook.xmZ", "XL/WORKBOOK.XML"),
+        2
+    );
+    assert!(refused(&b) && !reads(&b));
+}
+
+/// QA probes (S3): parts calamine reads that the guard must cap, with the workbook folder moved
+/// by `_rels/.rels`.
+mod relocated_workbook {
+    use super::*;
+    use std::io::{Cursor, Write};
+
+    const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const RNS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+    fn build(dir: &str, styles_pad: usize, with_xl_dummy: bool) -> Tmp {
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        let mut put = |name: &str, body: &[u8]| {
+            w.start_file(name, o).unwrap();
+            w.write_all(body).unwrap();
+        };
+        put("[Content_Types].xml", b"<Types/>");
+        put("_rels/.rels", format!(r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{RNS}/officeDocument" Target="/{dir}/workbook.xml"/></Relationships>"#).as_bytes());
+        put(&format!("{dir}/workbook.xml"), format!(r#"<workbook xmlns="{NS}" xmlns:r="{RNS}"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#).as_bytes());
+        put(&format!("{dir}/_rels/workbook.xml.rels"), format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{RNS}/worksheet" Target="worksheets/s.xml"/></Relationships>"#).as_bytes());
+        put(&format!("{dir}/worksheets/s.xml"), format!(r#"<worksheet xmlns="{NS}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>hello</t></is></c><c r="B1" s="1"><v>0.25</v></c></row></sheetData></worksheet>"#).as_bytes());
+        w.start_file(format!("{dir}/styles.xml"), o).unwrap();
+        w.write_all(format!(r#"<styleSheet xmlns="{NS}"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="9"/></cellXfs>"#).as_bytes()).unwrap();
+        let chunk = vec![b' '; 1 << 20];
+        let mut left = styles_pad;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            w.write_all(&chunk[..n]).unwrap();
+            left -= n;
+        }
+        w.write_all(b"</styleSheet>").unwrap();
+        if with_xl_dummy {
+            w.start_file("xl/workbook.xml", o).unwrap();
+            w.write_all(b"<x/>").unwrap();
+        }
+        tmp(&w.finish().unwrap().into_inner())
+    }
+
+    #[test]
+    fn control_styles_over_cap_under_xl_is_refused() {
+        let t = build("xl", 17 << 20, false);
+        assert!(
+            read_xlsx(&t.0, None, &lim()).is_err(),
+            "styles of 17 MiB under xl/ must be refused"
+        );
+    }
+
+    #[test]
+    fn styles_over_cap_in_a_relocated_workbook_dir_is_refused_too() {
+        let t = build("zz", 17 << 20, true);
+        let r = read_xlsx(&t.0, None, &lim());
+        assert!(
+            r.is_err(),
+            "calamine loads zz/styles.xml (17 MiB) into memory; the guard let it through: {:?}",
+            r.map(|(_, s)| s.rows.len())
+        );
+    }
+
+    /// The folder is followed, not refused: a workbook outside `xl/` imports, percent format included.
+    #[test]
+    fn a_relocated_workbook_reads_its_cells_and_percent_formats() {
+        let t = build("zz", 0, true);
+        let (_, sheet) = read_xlsx(&t.0, None, &lim()).unwrap();
+        assert_eq!(sheet.rows[0][0], RawCell::Text("hello".into()));
+        assert!(
+            matches!(&sheet.rows[0][1], RawCell::Number(v, Some(code)) if *v == 0.25 && code.contains('%')),
+            "{:?}",
+            sheet.rows[0][1]
+        );
+    }
+}

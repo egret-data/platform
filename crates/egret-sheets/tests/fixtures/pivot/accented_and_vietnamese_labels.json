@@ -1,0 +1,434 @@
+{
+  "name": "accented_and_vietnamese_labels",
+  "input": {
+    "columns": [
+      "city",
+      "revenue",
+      "__grp_0"
+    ],
+    "rows": [
+      [
+        "Zurich",
+        1,
+        0
+      ],
+      [
+        "Đà Nẵng",
+        2,
+        0
+      ],
+      [
+        "Da Nang",
+        3,
+        0
+      ],
+      [
+        "Dz",
+        4,
+        0
+      ],
+      [
+        "Ăn Quán",
+        5,
+        0
+      ],
+      [
+        "An Giang",
+        6,
+        0
+      ],
+      [
+        "Ânh",
+        7,
+        0
+      ],
+      [
+        "Örebro",
+        8,
+        0
+      ],
+      [
+        "Oslo",
+        9,
+        0
+      ],
+      [
+        "Ávila",
+        10,
+        0
+      ],
+      [
+        "apple",
+        11,
+        0
+      ],
+      [
+        "Apple",
+        12,
+        0
+      ],
+      [
+        "éclair",
+        13,
+        0
+      ],
+      [
+        "éclair",
+        14,
+        0
+      ],
+      [
+        "Ha",
+        15,
+        0
+      ],
+      [
+        "Hà Nội",
+        16,
+        0
+      ],
+      [
+        null,
+        136,
+        1
+      ]
+    ],
+    "rowDims": [
+      "city"
+    ],
+    "colDims": [],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "city"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": false
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "An Giang"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "An Giang",
+            "raw": "An Giang",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          6
+        ]
+      },
+      {
+        "rowPath": [
+          "Ăn Quán"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Ăn Quán",
+            "raw": "Ăn Quán",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          5
+        ]
+      },
+      {
+        "rowPath": [
+          "Ânh"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Ânh",
+            "raw": "Ânh",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          7
+        ]
+      },
+      {
+        "rowPath": [
+          "apple"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "apple",
+            "raw": "apple",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          11
+        ]
+      },
+      {
+        "rowPath": [
+          "Apple"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Apple",
+            "raw": "Apple",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          12
+        ]
+      },
+      {
+        "rowPath": [
+          "Ávila"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Ávila",
+            "raw": "Ávila",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          10
+        ]
+      },
+      {
+        "rowPath": [
+          "Da Nang"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Da Nang",
+            "raw": "Da Nang",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          3
+        ]
+      },
+      {
+        "rowPath": [
+          "Đà Nẵng"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Đà Nẵng",
+            "raw": "Đà Nẵng",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          2
+        ]
+      },
+      {
+        "rowPath": [
+          "Dz"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Dz",
+            "raw": "Dz",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          4
+        ]
+      },
+      {
+        "rowPath": [
+          "éclair"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "éclair",
+            "raw": "éclair",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          14
+        ]
+      },
+      {
+        "rowPath": [
+          "éclair"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "éclair",
+            "raw": "éclair",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          13
+        ]
+      },
+      {
+        "rowPath": [
+          "Ha"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Ha",
+            "raw": "Ha",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          15
+        ]
+      },
+      {
+        "rowPath": [
+          "Hà Nội"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Hà Nội",
+            "raw": "Hà Nội",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          16
+        ]
+      },
+      {
+        "rowPath": [
+          "Örebro"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Örebro",
+            "raw": "Örebro",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          8
+        ]
+      },
+      {
+        "rowPath": [
+          "Oslo"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Oslo",
+            "raw": "Oslo",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          9
+        ]
+      },
+      {
+        "rowPath": [
+          "Zurich"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "Zurich",
+            "raw": "Zurich",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          1
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          136
+        ]
+      }
+    ]
+  }
+}

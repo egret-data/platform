@@ -202,18 +202,71 @@ function buildTree(paths: (string | null)[][]): TreeNode {
   return root;
 }
 
-// Total order over dimension values: null sorts as minimum (so it leads asc, trails desc),
-// then all numeric-looking values (compared numerically) before all other strings — this keeps
-// the comparator transitive even when a dimension mixes numbers and digit-leading text.
-function cmpValues(a: string | null, b: string | null): number {
+/**
+ * The collator for pivot labels: the Unicode root collation (CLDR root, tertiary strength).
+ *
+ * `"en"` rather than `"und"`: an engine has no "und" locale, so `new Intl.Collator("und")` falls
+ * back to the runtime's default — a browser in Vietnamese then sorts `Đ` after `Dz`, one in Swedish
+ * puts `Ö` after `Z`. English has no tailoring over the root order, so `"en"` *is* the root order
+ * in every ICU-based engine. The Rust layout (G4 T2) collates with ICU root and must agree.
+ */
+const ROOT_COLLATOR = new Intl.Collator("en", { usage: "sort", sensitivity: "variant", numeric: false });
+
+/** Compare by Unicode code point (not UTF-16 unit), the order Rust's `str::cmp` gives. */
+function cmpCodePoints(a: string, b: string): number {
+  const ia = a[Symbol.iterator]();
+  const ib = b[Symbol.iterator]();
+  for (;;) {
+    const x = ia.next();
+    const y = ib.next();
+    if (x.done || y.done) return x.done === y.done ? 0 : x.done ? -1 : 1;
+    const d = (x.value.codePointAt(0) ?? 0) - (y.value.codePointAt(0) ?? 0);
+    if (d !== 0) return d;
+  }
+}
+
+/** Decimal text: an optional sign, digits with an optional point (or a point and digits), an
+ * optional exponent. Number() also reads `0x10`, `0b11`, `0o7` and `Infinity`, which a reader sees
+ * as codes, not numbers; the Rust layout (G4 T2) applies the same pattern. */
+const DECIMAL_TEXT = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
+const numericOf = (v: unknown): number | null => {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v === "string") {
+    const t = v.trim();
+    if (!DECIMAL_TEXT.test(t)) return null;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+};
+
+/**
+ * The one order for pivot labels, shared with the Rust layout through the golden fixtures in
+ * `crates/egret-sheets/tests/fixtures/pivot`. A total order, independent of the browser's language:
+ *
+ * 1. null (and undefined) first, so it leads ascending and trails descending;
+ * 2. then numbers and numeric-looking text, by value — all of them before any other text, which
+ *    keeps the order transitive when a dimension mixes numbers and digit-leading text;
+ * 3. then text by the Unicode root collation;
+ * 4. any tie left (`1` against `"1.0"`, a composed `é` against a decomposed one) by the code points
+ *    of the label's text.
+ */
+export function comparePivotValues(a: unknown, b: unknown): number {
   if (a === b) return 0;
-  if (a === null) return -1;
-  if (b === null) return 1;
-  const fa = a.trim() !== "" && Number.isFinite(Number(a));
-  const fb = b.trim() !== "" && Number.isFinite(Number(b));
-  if (fa && fb) return Number(a) - Number(b);
-  if (fa !== fb) return fa ? -1 : 1;
-  return a.localeCompare(b);
+  const an = a === null || a === undefined;
+  const bn = b === null || b === undefined;
+  if (an || bn) return an === bn ? 0 : an ? -1 : 1;
+  const sa = String(a);
+  const sb = String(b);
+  const na = numericOf(a);
+  const nb = numericOf(b);
+  if (na !== null && nb !== null) {
+    if (na !== nb) return na < nb ? -1 : 1;
+    return cmpCodePoints(sa, sb);
+  }
+  if ((na === null) !== (nb === null)) return na !== null ? -1 : 1;
+  return ROOT_COLLATOR.compare(sa, sb) || cmpCodePoints(sa, sb);
 }
 
 /**
@@ -233,7 +286,7 @@ function sortTree(
   sortDims: Record<string, "asc" | "desc">,
 ) {
   const sign = sortDims[dims[depth]] === "desc" ? -1 : 1;
-  node.children.sort((a, b) => cmpValues(a.value, b.value) * sign);
+  node.children.sort((a, b) => comparePivotValues(a.value, b.value) * sign);
   for (const ch of node.children) sortTree(ch, depth + 1, dims, sortDims);
 }
 

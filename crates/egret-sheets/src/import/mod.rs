@@ -17,6 +17,7 @@ pub mod csv;
 pub mod detect;
 pub mod store;
 pub mod xlsx;
+pub mod xlsx_formats;
 
 use std::time::Instant;
 

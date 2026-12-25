@@ -1,0 +1,263 @@
+{
+  "name": "pct_col",
+  "input": {
+    "columns": [
+      "region",
+      "seg",
+      "revenue",
+      "__grp_0",
+      "__grp_1"
+    ],
+    "rows": [
+      [
+        "North",
+        "SMB",
+        250,
+        0,
+        0
+      ],
+      [
+        "North",
+        "ENT",
+        300,
+        0,
+        0
+      ],
+      [
+        "South",
+        "ENT",
+        630,
+        0,
+        0
+      ],
+      [
+        "South",
+        "SMB",
+        90,
+        0,
+        0
+      ],
+      [
+        "East",
+        "SMB",
+        100,
+        0,
+        0
+      ],
+      [
+        "East",
+        "ENT",
+        150,
+        0,
+        0
+      ],
+      [
+        "North",
+        null,
+        550,
+        0,
+        1
+      ],
+      [
+        "South",
+        null,
+        720,
+        0,
+        1
+      ],
+      [
+        "East",
+        null,
+        250,
+        0,
+        1
+      ],
+      [
+        null,
+        "SMB",
+        440,
+        1,
+        0
+      ],
+      [
+        null,
+        "ENT",
+        1080,
+        1,
+        0
+      ],
+      [
+        null,
+        null,
+        1520,
+        1,
+        1
+      ]
+    ],
+    "rowDims": [
+      "region"
+    ],
+    "colDims": [
+      "seg"
+    ],
+    "metrics": [
+      "revenue"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "showValuesAs": {
+      "revenue": "pct_col"
+    },
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [
+      "region"
+    ],
+    "topHeader": [
+      [
+        {
+          "label": "ENT",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": "ENT"
+        },
+        {
+          "label": "SMB",
+          "colSpan": 1,
+          "dim": "seg",
+          "raw": "SMB"
+        },
+        {
+          "label": "Total",
+          "colSpan": 1,
+          "rowSpan": 1
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [
+          "ENT"
+        ],
+        "metric": "revenue",
+        "isTotal": false,
+        "showAs": "pct_col"
+      },
+      {
+        "colPath": [
+          "SMB"
+        ],
+        "metric": "revenue",
+        "isTotal": false,
+        "showAs": "pct_col"
+      },
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": true,
+        "showAs": "pct_col"
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [
+          "East"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "East",
+            "raw": "East",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          0.1388888888888889,
+          0.22727272727272727,
+          0.16447368421052633
+        ],
+        "raw": [
+          150,
+          100,
+          250
+        ]
+      },
+      {
+        "rowPath": [
+          "North"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "North",
+            "raw": "North",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          0.2777777777777778,
+          0.5681818181818182,
+          0.3618421052631579
+        ],
+        "raw": [
+          300,
+          250,
+          550
+        ]
+      },
+      {
+        "rowPath": [
+          "South"
+        ],
+        "kind": "leaf",
+        "headerCells": [
+          {
+            "label": "South",
+            "raw": "South",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          0.5833333333333334,
+          0.20454545454545456,
+          0.47368421052631576
+        ],
+        "raw": [
+          630,
+          90,
+          720
+        ]
+      },
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 1
+          }
+        ],
+        "values": [
+          1,
+          1,
+          1
+        ],
+        "raw": [
+          1080,
+          440,
+          1520
+        ]
+      }
+    ]
+  }
+}

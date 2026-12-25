@@ -1,0 +1,86 @@
+{
+  "name": "r0_c0_m3",
+  "input": {
+    "columns": [
+      "revenue",
+      "units",
+      "max_price"
+    ],
+    "rows": [
+      [
+        1520,
+        31,
+        60
+      ]
+    ],
+    "rowDims": [],
+    "colDims": [],
+    "metrics": [
+      "revenue",
+      "units",
+      "max_price"
+    ],
+    "showRowTotals": true,
+    "showColTotals": true,
+    "condense": false,
+    "collapsed": []
+  },
+  "output": {
+    "rowDimNames": [],
+    "topHeader": [
+      [
+        {
+          "label": "revenue",
+          "colSpan": 1,
+          "metric": "revenue"
+        },
+        {
+          "label": "units",
+          "colSpan": 1,
+          "metric": "units"
+        },
+        {
+          "label": "max_price",
+          "colSpan": 1,
+          "metric": "max_price"
+        }
+      ]
+    ],
+    "colLeaves": [
+      {
+        "colPath": [],
+        "metric": "revenue",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "units",
+        "isTotal": false
+      },
+      {
+        "colPath": [],
+        "metric": "max_price",
+        "isTotal": false
+      }
+    ],
+    "bodyRows": [
+      {
+        "rowPath": [],
+        "kind": "grand",
+        "headerCells": [
+          {
+            "label": "Grand totals",
+            "depth": 0,
+            "rowSpan": 1,
+            "colSpan": 0
+          }
+        ],
+        "values": [
+          1520,
+          31,
+          60
+        ]
+      }
+    ]
+  }
+}
