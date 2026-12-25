@@ -34,7 +34,7 @@ const EXPECTED: Record<string, string> = {
   "format.num.scientific#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"num_fmt":"0.00E+00"}}]`,
   "format.num.time#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"num_fmt":"h:mm AM/PM"}}]`,
   "format.underline#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"u":true}}]`,
-  "grid.context-menu#0": "nothing",
+  "grid.context-menu#0": "prevented; menu Columns A–B",
   "grid.edge-down#0": "prevented; cell A100",
   "grid.edge-left#0": "nothing",
   "grid.edge-right#0": "prevented; cell Z1",

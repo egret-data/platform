@@ -66,6 +66,15 @@ interface Editing {
 
 type MenuState = { axis: "row" | "col"; from: number; to: number; x: number; y: number } | null;
 
+/** The header menu for column or row `index`, spanning the selection when the index sits inside it. */
+function headerMenuAt(selection: GridSelection, axis: "row" | "col", index: number, x: number, y: number): NonNullable<MenuState> {
+  const cur = selection.current;
+  const inSel = axis === "col" ? cur !== undefined && index >= cur.range.x && index < cur.range.x + cur.range.width : cur !== undefined && index >= cur.range.y && index < cur.range.y + cur.range.height;
+  const from = inSel && cur !== undefined ? (axis === "col" ? cur.range.x : cur.range.y) : index;
+  const to = inSel && cur !== undefined ? (axis === "col" ? cur.range.x + cur.range.width - 1 : cur.range.y + cur.range.height - 1) : index;
+  return { axis, from, to, x, y };
+}
+
 const ARROWS: Record<string, readonly [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
 
 function normaliseSelection(index: MergeIndex, sel: GridSelection): GridSelection {
@@ -451,12 +460,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       }
       const range = rangeOf(selection, activeCell);
       const mod = event.ctrlKey || event.metaKey;
-      if (mod && !event.shiftKey && event.key.toLowerCase() === "z") {
+      if (id === "edit.undo") {
         event.cancel();
         void ops.undo();
         return;
       }
-      if (mod && (event.key.toLowerCase() === "y" || (event.shiftKey && event.key.toLowerCase() === "z"))) {
+      if (id === "edit.redo") {
         event.cancel();
         void ops.redo();
         return;
@@ -473,20 +482,28 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         moveTo(to.row, to.col);
         return;
       }
+      if (id === "grid.context-menu") {
+        // Shift+F10 or the Menu key: the menu a right click on the active cell opens, under that cell.
+        event.cancel();
+        event.preventDefault();
+        const box = gridRef.current?.getBounds(activeCell.col, activeCell.row);
+        if (box !== undefined) setMenu(headerMenuAt(selection, "col", activeCell.col, box.x, box.y + box.height));
+        return;
+      }
       if (!canWrite || mod || event.altKey) return;
       const base = setSelection(syncCell(edit.current, activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col)), range);
       const printable = event.key.length === 1;
-      if (printable || event.key === "Backspace" || event.key === "F2") {
+      if (printable || event.key === "Backspace" || (id === "grid.edit-cell" && event.key === "F2")) {
         event.cancel();
         // The editor takes focus before the browser inserts the key: stop the insert, the key is already the editor's start value.
         event.preventDefault();
         const next = reduceEditKey(base, { key: event.key });
         edit.current = next;
         startEditing(activeCell.row, activeCell.col, next.mode === "enter" ? event.key : next.buffer, next.mode === "enter" ? "enter" : "edit");
-      } else if (event.key === "Delete") {
+      } else if (id === "edit.delete") {
         event.cancel();
         applyIntent(reduceEditKey(base, { key: "Delete" }));
-      } else if (event.key === "Enter") {
+      } else if (id === "grid.edit-cell") {
         event.cancel();
         startEditing(activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col), "edit");
       }
@@ -494,20 +511,13 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, painter, selection, source, startEditing],
   );
 
+  const openMenu = (axis: "row" | "col", index: number, x: number, y: number) => setMenu(headerMenuAt(selection, axis, index, x, y));
   const marqueeBox = clip.region(theme.accentLight ?? theme.accentColor);
   const regions = useMemo(() => {
     const list = editing === null ? [] : refRegions(refs, { tab, dark: mode === "dark", rows: source.rowCount(), cols: source.colCount() });
     const all = marqueeBox === undefined ? list : [...list, marqueeBox];
     return all.length === 0 ? undefined : all;
   }, [editing, refs, tab, mode, source, marqueeBox]);
-
-  const openMenu = (axis: "row" | "col", index: number, x: number, y: number) => {
-    const cur = selection.current;
-    const inSel = axis === "col" ? cur !== undefined && index >= cur.range.x && index < cur.range.x + cur.range.width : cur !== undefined && index >= cur.range.y && index < cur.range.y + cur.range.height;
-    const from = inSel && cur !== undefined ? (axis === "col" ? cur.range.x : cur.range.y) : index;
-    const to = inSel && cur !== undefined ? (axis === "col" ? cur.range.x + cur.range.width - 1 : cur.range.y + cur.range.height - 1) : index;
-    setMenu({ axis, from, to, x, y });
-  };
 
   return (
     <div className="flex h-full min-h-[240px] w-full flex-col">

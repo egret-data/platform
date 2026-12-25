@@ -158,7 +158,7 @@ export async function pressAndRecord(chord: Chord, mac: boolean, id: string, opt
   const dialog = screen.queryByRole("dialog");
   if (dialog !== null) notes.push(`dialog ${dialog.getAttribute("aria-labelledby") === null ? "" : (document.getElementById(dialog.getAttribute("aria-labelledby")!)?.textContent ?? "")}`);
   const menu = screen.queryByRole("menu");
-  if (menu !== null) notes.push(`menu ${menu.getAttribute("aria-labelledby") === null ? "" : (document.getElementById(menu.getAttribute("aria-labelledby")!)?.textContent ?? "")}`);
+  if (menu !== null) notes.push(`menu ${menu.getAttribute("aria-label") ?? (document.getElementById(menu.getAttribute("aria-labelledby") ?? "")?.textContent ?? "")}`);
   return notes.length === 0 ? "nothing" : notes.join("; ");
 }
 
