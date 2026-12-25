@@ -1038,13 +1038,8 @@ impl<'a> Model<'a> {
         if x < 0.0 {
             return Err(Error::NUM);
         }
-        let mut acc = 1.0;
-        let mut k = 2.0;
-        while k <= x {
-            acc *= k;
-            k += 1.0;
-        }
-        Ok(acc)
+        // EGRET PATCH (gamma-whole): correctly rounded, shared with GAMMA (EGRET_PATCHES.md).
+        Ok(factorial(x))
     });
     single_number_fn!(fn_factdouble, |x: f64| {
         let x = x.floor();
@@ -1314,4 +1309,26 @@ fn round_result(value: f64, digits: f64, mode: Rounding, cell: CellReferenceInde
             message: "Result is too large".to_string(),
         },
     }
+}
+
+/// EGRET PATCH (gamma-whole): n! for a whole n >= 0, correctly rounded up to 170! (a plain f64 product
+/// drifts: 170! came out 7.25741561530799E+306, not 7.257415615308E+306). The product is carried as a
+/// double-double (`hi + lo`, the low part from a fused multiply-add) and rounded once. Above 170 the
+/// result is infinite, which FACT and GAMMA show as #NUM!.
+pub(crate) fn factorial(n: f64) -> f64 {
+    let mut hi = 1.0_f64;
+    let mut lo = 0.0_f64;
+    let mut k = 2.0_f64;
+    while k <= n {
+        let p = hi * k;
+        if !p.is_finite() {
+            return f64::INFINITY;
+        }
+        let e = hi.mul_add(k, -p);
+        let l = lo.mul_add(k, e);
+        hi = p + l;
+        lo = l - (hi - p);
+        k += 1.0;
+    }
+    hi + lo
 }

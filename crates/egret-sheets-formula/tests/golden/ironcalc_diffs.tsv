@@ -15,7 +15,6 @@ xlookup_03	#N/A	"c"
 xlookup_04	#N/A	2
 xlookup_05	#N/A	"z"
 g6_product_04	#N/IMPL	24
-g6_fact_06	7.25741561530799e+306	7.257415615308e+306
 h_g6_unichar_02	#VALUE!	#N/A
 g6_ceiling_06	#NUM!	#VALUE!
 g6_floor_06	#NUM!	#VALUE!
@@ -537,7 +536,6 @@ g6_st_fisher_05	#NUM!	#VALUE!
 g6_st_gamma_02	0.267866128861418	0.267866128861416
 g6_st_gamma_03	#NUM!	#VALUE!
 g6_st_gamma_04	#NUM!	#VALUE!
-g6_st_gamma_06	#NUM!	7.257415615308e+306
 g6_st_gamma_09	#NUM!	#VALUE!
 g6_st_gamma_inv_03	#NUM!	#VALUE!
 g6_st_gamma_inv_04	#NUM!	#VALUE!

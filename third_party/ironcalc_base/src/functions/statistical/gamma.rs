@@ -22,7 +22,13 @@ impl<'a> Model<'a> {
                 message: "Invalid parameter for Gamma function".to_string(),
             };
         }
-        let result = gamma(x);
+        // EGRET PATCH (gamma-whole): a whole number n from 1 to 171 is (n-1)!, correctly rounded and
+        // shared with FACT, so =GAMMA(5)=24 and =GAMMA(171)=FACT(170) hold (EGRET_PATCHES.md).
+        let result = if x.fract() == 0.0 && (1.0..=171.0).contains(&x) {
+            crate::functions::math_and_trigonometry::factorial(x - 1.0)
+        } else {
+            gamma(x)
+        };
         if result.is_nan() || result.is_infinite() {
             return CalcResult::Error {
                 error: Error::NUM,

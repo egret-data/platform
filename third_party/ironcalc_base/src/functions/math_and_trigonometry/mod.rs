@@ -2,6 +2,7 @@ mod arabic_roman;
 pub(crate) mod array_size;
 mod gcd_lcm;
 mod mathematical;
+pub(crate) use mathematical::factorial;
 mod matrix;
 mod mmult;
 mod multinomial;
