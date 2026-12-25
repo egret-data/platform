@@ -1,3 +1,4 @@
+import { retryMovedOn } from "./readRetry";
 import { isSessionExpired } from "./sheetOpsErrors";
 import type { CellRange, ReadCellsRequest, SheetCell } from "./types";
 
@@ -9,10 +10,11 @@ export interface ReadCellsOptions {
   reopen: () => Promise<string | null>;
 }
 
-/** The `readCells` a `SheetCellSource` needs: reads a range with the session and, on a 410, re-opens the session once and retries once. */
+/** The `readCells` a `SheetCellSource` needs: reads a range with the session and, on a 410, re-opens the session once and retries once; a 409 `version_conflict` is retried quietly a few times first. */
 export function createReadCells({ post, getSession, reopen }: ReadCellsOptions): (range: CellRange, signal?: AbortSignal) => Promise<SheetCell[]> {
   const run = async (range: CellRange, signal: AbortSignal | undefined): Promise<SheetCell[]> => {
-    const reply = await post({ session: getSession(), range }, signal);
+    // A 409 (a save moved the workbook on under the read) is asked again quietly a few times before it is shown.
+    const reply = await retryMovedOn(() => post({ session: getSession(), range }, signal), signal);
     return Array.isArray(reply) ? reply : reply.cells;
   };
   return async (range, signal) => {

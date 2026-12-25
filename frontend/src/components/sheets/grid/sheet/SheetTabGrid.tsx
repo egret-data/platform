@@ -18,7 +18,7 @@ import { formatAddress, type Jump } from "../../shell/nameBoxParse";
 import { autofitWidths, clampSize, resizeOp } from "./headerOps";
 import { useFillHandle } from "./fillWiring";
 import { refRegions } from "./refBorders";
-import { sheetOpsErrorText } from "./sheetOpsErrors";
+import { isMovedOn, readErrorText } from "./readRetry";
 import { SheetOpsBanner } from "./SheetOpsBanner";
 import type { SelectionStats, SheetCellSource } from "./SheetCellSource";
 import type { CellOp, CellRange } from "./types";
@@ -608,7 +608,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       <SheetOpsBanner ops={ops} />
       {loadError !== null && (
         <div role="alert" className="absolute inset-x-0 bottom-0 z-30 flex items-center gap-2 border-t bg-background p-2 text-sm">
-          <span className="flex-1">{sheetOpsErrorText(loadError, "The rows could not be read.")}</span>
+          <span className="flex-1">{readErrorText(loadError, "The rows could not be read.")}</span>
           <Button
             type="button"
             size="sm"
@@ -617,7 +617,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
               if (region !== null) ensureRegion(region.y, region.height);
             }}
           >
-            Retry
+            {isMovedOn(loadError) ? "Try again" : "Retry"}
           </Button>
         </div>
       )}

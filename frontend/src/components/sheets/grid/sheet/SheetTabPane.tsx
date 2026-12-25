@@ -7,6 +7,7 @@ import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
 import type { CellRange } from "./types";
 import type { SheetThemeMode } from "../theme/sheetTheme";
 import { createReadCells } from "./readCells";
+import { isMovedOn, retryMovedOn, SHEET_MOVED_ON_TEXT } from "./readRetry";
 import type { SheetGridApi } from "../../shell/gridApi";
 import { SheetCellSource, type SelectionStats } from "./SheetCellSource";
 import { SheetTabGrid } from "./SheetTabGrid";
@@ -55,25 +56,28 @@ interface Opened {
 export function SheetTabPane(props: SheetTabPaneProps) {
   const { ws, workbookId, tab } = props;
   const [opens, setOpens] = useState(0);
-  const [state, setState] = useState<{ key: string; opened: Opened | null; failed: boolean }>({ key: "", opened: null, failed: false });
+  const [state, setState] = useState<{ key: string; opened: Opened | null; failed: boolean; movedOn?: boolean }>({ key: "", opened: null, failed: false });
   const key = `${ws}:${workbookId}:${tab}:${opens}`;
 
   useEffect(() => {
     let cancelled = false;
+    const ctl = new AbortController();
     void (async () => {
       try {
         // The generated fetcher: the session is opened once per mount, not cached as a query (FE-DATA-2 exception).
-        const response = await sheetsOpenTab(ws, workbookId, tab);
+        // A 409 (a save moved the workbook on under the open) is asked again quietly a few times before it is shown.
+        const response = await retryMovedOn(() => sheetsOpenTab(ws, workbookId, tab), ctl.signal);
         if (cancelled) return;
         const reply = response.status === 200 ? response.data : null;
         const snapshot = reply?.sheet ?? null;
         setState({ key, opened: reply === null || snapshot === null ? null : { session: reply.session ?? null, snapshot }, failed: snapshot === null });
-      } catch {
-        if (!cancelled) setState({ key, opened: null, failed: true });
+      } catch (error) {
+        if (!cancelled) setState({ key, opened: null, failed: true, movedOn: isMovedOn(error) });
       }
     })();
     return () => {
       cancelled = true;
+      ctl.abort();
     };
   }, [ws, workbookId, tab, key]);
 
@@ -81,9 +85,9 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   if (state.opened === null || state.failed) {
     return (
       <p role="alert" className="flex items-center gap-2 p-4 text-sm text-destructive">
-        Failed to open this sheet tab.
+        {state.movedOn === true ? SHEET_MOVED_ON_TEXT : "Failed to open this sheet tab."}
         <Button variant="outline" size="sm" onClick={() => setOpens(n => n + 1)}>
-          Retry
+          {state.movedOn === true ? "Try again" : "Retry"}
         </Button>
       </p>
     );
