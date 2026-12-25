@@ -9,7 +9,13 @@ function fakeCanvas() {
   const ctx = { font: "", calls: 0, measureText(t: string) { ctx.calls += 1; return { width: t.length * 7 }; } };
   return ctx;
 }
-const opts = (ctx: ReturnType<typeof fakeCanvas>, extra: object = {}) => ({ baseFontPx: 13, fontFamily: "Inter", fallback: (t: string) => t.length, ctx: ctx as unknown as CanvasRenderingContext2D, ...extra });
+// Every test gets its own fonts target: the cache and its one listener live per target, so tests must not share one.
+const opts = (ctx: ReturnType<typeof fakeCanvas>, extra: object = {}) => ({ baseFontPx: 13, fontFamily: "Inter", fallback: (t: string) => t.length, ctx: ctx as unknown as CanvasRenderingContext2D, fonts: new EventTarget(), ...extra });
+
+class CountingTarget extends EventTarget {
+  added = 0;
+  override addEventListener(...a: Parameters<EventTarget["addEventListener"]>) { this.added += 1; super.addEventListener(...a); }
+}
 
 describe("canvasMeasure cache", () => {
   it("measures a text once per font, however many frames ask", () => {
@@ -51,5 +57,20 @@ describe("canvasMeasure cache", () => {
     target.dispatchEvent(new Event("loadingdone"));
     m("alpha", st({}));
     expect(ctx.calls).toBe(2);
+  });
+
+  it("adds one fonts listener however many measures are made (a tab opened again must not leak one)", () => {
+    const ctx = fakeCanvas();
+    const target = new CountingTarget();
+    for (let mount = 0; mount < 30; mount++) canvasMeasure(opts(ctx, { fonts: target, fontFamily: mount % 2 ? "Inter" : "Mono" }));
+    expect(target.added).toBe(1);
+  });
+
+  it("a width kept by one measure serves the next one for the same font", () => {
+    const ctx = fakeCanvas();
+    const target = new EventTarget();
+    canvasMeasure(opts(ctx, { fonts: target }))("alpha", st({}));
+    canvasMeasure(opts(ctx, { fonts: target }))("alpha", st({}));
+    expect(ctx.calls).toBe(1);
   });
 });

@@ -477,6 +477,26 @@ let shared: CanvasRenderingContext2D | null | undefined;
 /** Most widths one measure holds: a viewport of wrapped text is some thousands, so this is many screens and a bounded few MB. */
 const MEASURE_CACHE_LIMIT = 20000;
 
+const NO_FONTS = {};
+const caches = new WeakMap<object, Map<string, number>>();
+
+/**
+ * One width cache per font source with one `loadingdone` listener, however many measures are made: a measure is made per
+ * grid mount, and a listener per measure would stay on `document.fonts` (holding its widths) after the tab is closed.
+ * The key carries the font, so measures of different fonts share the map without mixing.
+ */
+function widthCache(fonts: EventTarget | undefined): Map<string, number> {
+  const owner = fonts ?? NO_FONTS;
+  let cache = caches.get(owner);
+  if (cache === undefined) {
+    const made = new Map<string, number>();
+    cache = made;
+    caches.set(owner, made);
+    fonts?.addEventListener("loadingdone", () => made.clear());
+  }
+  return cache;
+}
+
 /**
  * Measures text on one shared canvas in the style's font; without a canvas (a test) it scales the default measure by size.
  * A width depends only on text and font, and wrapping asks for the same text again every frame, so widths are kept per
@@ -493,9 +513,8 @@ export function canvasMeasure(opts: {
   fonts?: EventTarget;
 }): Measure {
   const limit = opts.limit ?? MEASURE_CACHE_LIMIT;
-  const cache = new Map<string, number>();
   const fonts = opts.fonts ?? (typeof document === "undefined" ? undefined : (document.fonts as EventTarget | undefined));
-  fonts?.addEventListener("loadingdone", () => cache.clear());
+  const cache = widthCache(fonts);
   return (text, style) => {
     const ctx = opts.ctx ?? canvas();
     if (ctx === null) return (opts.fallback(text) * fontPx(style, opts)) / opts.baseFontPx;
