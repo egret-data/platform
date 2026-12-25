@@ -762,3 +762,19 @@ g6_gd_pricemat_01	100.76931227509	100.796433808825
 g6_gd_pricemat_02	100.441403603848	100.455284552846
 g6_gd_yieldmat_01	0.0532867480932421	0.0536408128646257
 g6_gd_yieldmat_02	0.0488343888963753	0.0491056910569108
+g6_gd_pricemat_c0	100.680129835363	100.693775100402
+g6_gd_yieldmat_c0	0.052440229562001	0.0526344526344529
+# g6_daycount, basis 1: PRICEMAT and YIELDMAT divide all three actual-day spans by one year length (that of issue to
+# settlement); LibreOffice takes each span's own YEARFRAC, so a span crossing into or out of a leap year differs.
+# Microsoft's pages leave B for basis 1 unspecified; kept as IronCalc has it.
+g6_gd_pricemat_e1	100.309751851927	100.306224122918
+g6_gd_yieldmat_e1	0.0442523576143265	0.0441300029211205
+g6_gd_pricemat_f1	101.787621768906	101.788088656036
+g6_gd_yieldmat_f1	0.0567336354663717	0.0567416493607556
+# g6_daycount, YIELD: iterative solve, the two engines stop on different last digits (15th significant digit).
+g6_gd_yield_0	0.0573875442321715	0.057387544232172
+g6_gd_yield_4	0.0573857097668367	0.0573857097668371
+# g6_daycount, PRICE with one coupon left: IronCalc discounts it with simple interest (Microsoft's YIELD page gives
+# that formula for one period or less); LibreOffice keeps the compound formula.
+g6_gd_price1_0	100.395021998458	100.399384257521
+g6_gd_price1_4	100.392088550172	100.396562323504
