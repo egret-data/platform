@@ -81,16 +81,15 @@ export function useFillHandle(options: UseFillHandleOptions) {
     overHandle.current = args.kind === "cell" && args.isFillHandle === true;
   }, []);
 
-  /** Ctrl+D / Ctrl+R; true when the key was used. */
+  /** The keymap's fill keys (edit.fill-down, edit.fill-right), given the action id a key press matched; true when used. */
   const onKey = useCallback(
-    (event: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }) => {
-      if (!optionsRef.current.canWrite || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return false;
-      const key = event.key.toLowerCase();
-      if (key === "d") {
+    (id: string | null) => {
+      if (!optionsRef.current.canWrite) return false;
+      if (id === "edit.fill-down") {
         run(fillDownKey(optionsRef.current.range()));
         return true;
       }
-      if (key === "r") {
+      if (id === "edit.fill-right") {
         run(fillRightKey(optionsRef.current.range()));
         return true;
       }

@@ -12,6 +12,7 @@ import { createEditState, reduceEditKey, setSelection, syncCell, type EditState 
 import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintOverlay, textPlan, type Painted } from "./cellPaint";
 import { HeaderMenu } from "./HeaderMenus";
 import type { SheetGridApi } from "../../shell/gridApi";
+import { browserKey, isMacPlatform, match, type GridKeyLike } from "../../shell/keymap";
 import { WorkbookFormulaBar } from "../../shell/WorkbookFormulaBar";
 import { formatAddress, type Jump } from "../../shell/nameBoxParse";
 import { autofitWidths, clampSize, resizeOp } from "./headerOps";
@@ -441,9 +442,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   }, [canWrite, source]);
 
   const onKeyDown = useCallback(
-    (event: { key: string; code?: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; cancel: () => void; preventDefault: () => void }) => {
+    (event: GridKeyLike & { cancel: () => void; preventDefault: () => void }) => {
       if (editing !== null) return;
-      if (clip.onKey(event) || fill.onKey(event)) {
+      const id = match(browserKey(event), "grid", isMacPlatform());
+      if (clip.onKey(event) || fill.onKey(id)) {
         event.cancel();
         return;
       }

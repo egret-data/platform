@@ -126,6 +126,27 @@ export function isMacPlatform(): boolean {
   return /^(mac|iphone|ipad|ipod)/i.test(data?.platform ?? navigator.platform ?? "");
 }
 
+/** The fields of a Glide grid key event this file reads. */
+export interface GridKeyLike {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  rawEvent?: { nativeEvent: KeyboardEvent };
+}
+
+/**
+ * A Glide key event's browser event, which carries `code`, the composition state and AltGr. The grid API's emit()
+ * calls the handler with no browser event: a stand-in is built from its fields.
+ */
+export function browserKey(event: GridKeyLike): KeyboardEvent {
+  return (
+    event.rawEvent?.nativeEvent ??
+    new KeyboardEvent("keydown", { key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey })
+  );
+}
+
 /** Actions whose key press must reach the browser unprevented, so it still fires `copy`, `cut` and `paste`. */
 export const NATIVE: ReadonlySet<string> = new Set(["edit.copy", "edit.cut", "edit.paste", "edit.paste-values"]);
 
