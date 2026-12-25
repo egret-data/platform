@@ -113953,15 +113953,6 @@
         ],
         "description": "The scope of an `access_grants` row."
       },
-      "MergeMode": {
-        "type": "string",
-        "description": "How a `merge` op groups its range: one area, one per row, or one per column.",
-        "enum": [
-          "all",
-          "horizontal",
-          "vertical"
-        ]
-      },
       "Mention": {
         "type": "object",
         "description": "One mention of the caller.",
@@ -114080,6 +114071,15 @@
             "type": "string"
           }
         }
+      },
+      "MergeMode": {
+        "type": "string",
+        "description": "How a `merge` op groups its range: one area, one per row, or one per column.",
+        "enum": [
+          "all",
+          "horizontal",
+          "vertical"
+        ]
       },
       "MetaContract": {
         "oneOf": [

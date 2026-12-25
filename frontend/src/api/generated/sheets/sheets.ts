@@ -27,10 +27,21 @@ import type {
 import type {
   ApplyOpsRequest,
   ApplyOpsResponse,
+  Comment,
+  CommentPage,
+  CommentText,
+  CommentThread,
   CountRequest,
   CountResponse,
+  CreateThread,
   EdgeRequest,
   EdgeResponse,
+  EditAnswer,
+  EditClient,
+  EditGrant,
+  EditHold,
+  EditRequest,
+  EditState,
   ErrorBody,
   ExportJob,
   ExportRequest,
@@ -41,19 +52,30 @@ import type {
   ImportPreview,
   ImportResult,
   ImportUpload,
+  MarkMentionsRead,
+  MentionCandidates,
+  MentionPage,
   OpenTabResponse,
   ReadCellsRequest,
   ReadCellsResponse,
   RefreshPolicy,
   RefreshPolicyUpdate,
   RefreshStatus,
+  RowKey,
   SheetSchedules,
+  SheetsGetEditParams,
   SheetsGetImportParams,
+  SheetsListCommentsParams,
+  SheetsListMentionCandidatesParams,
+  SheetsListMentionsParams,
+  SheetsListRowCommentsParams,
   SheetsListWorkbooksParams,
+  SheetsOpenStreamParams,
   SheetsSettingsResponse,
   SheetsSettingsUpdate,
   SummaryRequest,
   SummaryResponse,
+  ThreadResolved,
   VersionDetail,
   VersionsResponse,
   VizDrillRequest,
@@ -486,7 +508,263 @@ export function useSheetsListFunctions<TData = Awaited<ReturnType<typeof sheetsL
 
 
 
-export type sheetsListSchedulesResponse200 = {
+export type sheetsListMentionsResponse200 = {
+  data: MentionPage
+  status: 200
+}
+
+export type sheetsListMentionsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsListMentionsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsListMentionsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsListMentionsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsListMentionsResponseSuccess = (sheetsListMentionsResponse200) & {
+  headers: Headers;
+};
+export type sheetsListMentionsResponseError = (sheetsListMentionsResponse400 | sheetsListMentionsResponse401 | sheetsListMentionsResponse500 | sheetsListMentionsResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsListMentionsResponse = (sheetsListMentionsResponseSuccess | sheetsListMentionsResponseError)
+
+export const getSheetsListMentionsUrl = (ws: string,
+    params?: SheetsListMentionsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/ws/${encodeURIComponent(ws)}/sheets/mentions?${stringifiedParams}` : `/api/v1/ws/${encodeURIComponent(ws)}/sheets/mentions`
+}
+
+/**
+ * The caller's own mentions, in workbooks they can still read. Signed in is enough.
+ * @summary My mentions
+ */
+export const sheetsListMentions = async (ws: string,
+    params?: SheetsListMentionsParams, options?: Parameters<typeof customInstance>[1]): Promise<sheetsListMentionsResponse> => {
+
+  return customInstance<sheetsListMentionsResponse>(getSheetsListMentionsUrl(ws,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsListMentionsQueryKey = (ws: string,
+    params?: SheetsListMentionsParams,) => {
+    return [
+    `/api/v1/ws/${encodeURIComponent(ws)}/sheets/mentions`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getSheetsListMentionsQueryOptions = <TData = Awaited<ReturnType<typeof sheetsListMentions>>, TError = ErrorBody>(ws: string,
+    params?: SheetsListMentionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSheetsListMentionsQueryKey(ws,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sheetsListMentions>>> = ({ signal }) => sheetsListMentions(ws,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: ws !== null && ws !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentions>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SheetsListMentionsQueryResult = NonNullable<Awaited<ReturnType<typeof sheetsListMentions>>>
+export type SheetsListMentionsQueryError = ErrorBody
+
+
+export function useSheetsListMentions<TData = Awaited<ReturnType<typeof sheetsListMentions>>, TError = ErrorBody>(
+ ws: string,
+    params: undefined |  SheetsListMentionsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentions>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListMentions>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListMentions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListMentions<TData = Awaited<ReturnType<typeof sheetsListMentions>>, TError = ErrorBody>(
+ ws: string,
+    params?: SheetsListMentionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentions>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListMentions>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListMentions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListMentions<TData = Awaited<ReturnType<typeof sheetsListMentions>>, TError = ErrorBody>(
+ ws: string,
+    params?: SheetsListMentionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary My mentions
+ */
+
+export function useSheetsListMentions<TData = Awaited<ReturnType<typeof sheetsListMentions>>, TError = ErrorBody>(
+ ws: string,
+    params?: SheetsListMentionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSheetsListMentionsQueryOptions(ws,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sheetsMarkMentionsReadResponse204 = {
+  data: void
+  status: 204
+}
+
+export type sheetsMarkMentionsReadResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsMarkMentionsReadResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsMarkMentionsReadResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsMarkMentionsReadResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsMarkMentionsReadResponseSuccess = (sheetsMarkMentionsReadResponse204) & {
+  headers: Headers;
+};
+export type sheetsMarkMentionsReadResponseError = (sheetsMarkMentionsReadResponse400 | sheetsMarkMentionsReadResponse401 | sheetsMarkMentionsReadResponse500 | sheetsMarkMentionsReadResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsMarkMentionsReadResponse = (sheetsMarkMentionsReadResponseSuccess | sheetsMarkMentionsReadResponseError)
+
+export const getSheetsMarkMentionsReadUrl = (ws: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/mentions/read`
+}
+
+/**
+ * These comments' mentions of the caller, or all when `comments` is empty.
+ * @summary Mark mentions read
+ */
+export const sheetsMarkMentionsRead = async (ws: string,
+    markMentionsRead: MarkMentionsRead, options?: Parameters<typeof customInstance>[1]): Promise<sheetsMarkMentionsReadResponse> => {
+
+  return customInstance<sheetsMarkMentionsReadResponse>(getSheetsMarkMentionsReadUrl(ws),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(markMentionsRead)
+  }
+);}
+
+
+
+
+
+export const getSheetsMarkMentionsReadMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsMarkMentionsRead>>, TError,{ws: string;data: MarkMentionsRead}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsMarkMentionsRead>>, TError,{ws: string;data: MarkMentionsRead}, TContext> => {
+
+const mutationKey = ['sheetsMarkMentionsRead'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsMarkMentionsRead>>, {ws: string;data: MarkMentionsRead}> = (props) => {
+          const {ws,data} = props ?? {};
+
+          return  sheetsMarkMentionsRead(ws,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsMarkMentionsReadMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsMarkMentionsRead>>>
+    export type SheetsMarkMentionsReadMutationBody = MarkMentionsRead
+    export type SheetsMarkMentionsReadMutationError = ErrorBody
+
+    /**
+ * @summary Mark mentions read
+ */
+export const useSheetsMarkMentionsRead = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsMarkMentionsRead>>, TError,{ws: string;data: MarkMentionsRead}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsMarkMentionsRead>>,
+        TError,
+        {ws: string;data: MarkMentionsRead},
+        TContext
+      > => {
+      return useMutation(getSheetsMarkMentionsReadMutationOptions(options), queryClient);
+    }
+    export type sheetsListSchedulesResponse200 = {
   data: SheetSchedules
   status: 200
 }
@@ -1267,6 +1545,1109 @@ export const useSheetsDeleteWorkbook = <TError = ErrorBody,
       > => {
       return useMutation(getSheetsDeleteWorkbookMutationOptions(options), queryClient);
     }
+    export type sheetsListCommentsResponse200 = {
+  data: CommentPage
+  status: 200
+}
+
+export type sheetsListCommentsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsListCommentsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsListCommentsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsListCommentsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsListCommentsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsListCommentsResponseSuccess = (sheetsListCommentsResponse200) & {
+  headers: Headers;
+};
+export type sheetsListCommentsResponseError = (sheetsListCommentsResponse400 | sheetsListCommentsResponse401 | sheetsListCommentsResponse404 | sheetsListCommentsResponse500 | sheetsListCommentsResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsListCommentsResponse = (sheetsListCommentsResponseSuccess | sheetsListCommentsResponseError)
+
+export const getSheetsListCommentsUrl = (ws: string,
+    id: string,
+    params?: SheetsListCommentsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments?${stringifiedParams}` : `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments`
+}
+
+/**
+ * Threads on cells and rows of sheet tabs, newest activity first; `table_row` threads are not listed. Needs read.
+ * @summary List comment threads
+ */
+export const sheetsListComments = async (ws: string,
+    id: string,
+    params?: SheetsListCommentsParams, options?: Parameters<typeof customInstance>[1]): Promise<sheetsListCommentsResponse> => {
+
+  return customInstance<sheetsListCommentsResponse>(getSheetsListCommentsUrl(ws,id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsListCommentsQueryKey = (ws: string,
+    id: string,
+    params?: SheetsListCommentsParams,) => {
+    return [
+    `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getSheetsListCommentsQueryOptions = <TData = Awaited<ReturnType<typeof sheetsListComments>>, TError = ErrorBody>(ws: string,
+    id: string,
+    params?: SheetsListCommentsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListComments>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSheetsListCommentsQueryKey(ws,id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sheetsListComments>>> = ({ signal }) => sheetsListComments(ws,id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: ws !== null && ws !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sheetsListComments>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SheetsListCommentsQueryResult = NonNullable<Awaited<ReturnType<typeof sheetsListComments>>>
+export type SheetsListCommentsQueryError = ErrorBody
+
+
+export function useSheetsListComments<TData = Awaited<ReturnType<typeof sheetsListComments>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: undefined |  SheetsListCommentsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListComments>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListComments>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListComments>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListComments<TData = Awaited<ReturnType<typeof sheetsListComments>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params?: SheetsListCommentsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListComments>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListComments>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListComments>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListComments<TData = Awaited<ReturnType<typeof sheetsListComments>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params?: SheetsListCommentsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListComments>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List comment threads
+ */
+
+export function useSheetsListComments<TData = Awaited<ReturnType<typeof sheetsListComments>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params?: SheetsListCommentsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListComments>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSheetsListCommentsQueryOptions(ws,id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sheetsCreateCommentThreadResponse201 = {
+  data: CommentThread
+  status: 201
+}
+
+export type sheetsCreateCommentThreadResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsCreateCommentThreadResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsCreateCommentThreadResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsCreateCommentThreadResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsCreateCommentThreadResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsCreateCommentThreadResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
+export type sheetsCreateCommentThreadResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsCreateCommentThreadResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsCreateCommentThreadResponseSuccess = (sheetsCreateCommentThreadResponse201) & {
+  headers: Headers;
+};
+export type sheetsCreateCommentThreadResponseError = (sheetsCreateCommentThreadResponse400 | sheetsCreateCommentThreadResponse401 | sheetsCreateCommentThreadResponse403 | sheetsCreateCommentThreadResponse404 | sheetsCreateCommentThreadResponse409 | sheetsCreateCommentThreadResponse429 | sheetsCreateCommentThreadResponse500 | sheetsCreateCommentThreadResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsCreateCommentThreadResponse = (sheetsCreateCommentThreadResponseSuccess | sheetsCreateCommentThreadResponseError)
+
+export const getSheetsCreateCommentThreadUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments`
+}
+
+/**
+ * Needs `sheet:comment`. Mentioned people must be able to open the workbook.
+ * @summary Start a comment thread
+ */
+export const sheetsCreateCommentThread = async (ws: string,
+    id: string,
+    createThread: CreateThread, options?: Parameters<typeof customInstance>[1]): Promise<sheetsCreateCommentThreadResponse> => {
+
+  return customInstance<sheetsCreateCommentThreadResponse>(getSheetsCreateCommentThreadUrl(ws,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(createThread)
+  }
+);}
+
+
+
+
+
+export const getSheetsCreateCommentThreadMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsCreateCommentThread>>, TError,{ws: string;id: string;data: CreateThread}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsCreateCommentThread>>, TError,{ws: string;id: string;data: CreateThread}, TContext> => {
+
+const mutationKey = ['sheetsCreateCommentThread'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsCreateCommentThread>>, {ws: string;id: string;data: CreateThread}> = (props) => {
+          const {ws,id,data} = props ?? {};
+
+          return  sheetsCreateCommentThread(ws,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsCreateCommentThreadMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsCreateCommentThread>>>
+    export type SheetsCreateCommentThreadMutationBody = CreateThread
+    export type SheetsCreateCommentThreadMutationError = ErrorBody
+
+    /**
+ * @summary Start a comment thread
+ */
+export const useSheetsCreateCommentThread = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsCreateCommentThread>>, TError,{ws: string;id: string;data: CreateThread}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsCreateCommentThread>>,
+        TError,
+        {ws: string;id: string;data: CreateThread},
+        TContext
+      > => {
+      return useMutation(getSheetsCreateCommentThreadMutationOptions(options), queryClient);
+    }
+    export type sheetsListRowCommentsResponse200 = {
+  data: CommentPage
+  status: 200
+}
+
+export type sheetsListRowCommentsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsListRowCommentsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsListRowCommentsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsListRowCommentsResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsListRowCommentsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsListRowCommentsResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsListRowCommentsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsListRowCommentsResponseSuccess = (sheetsListRowCommentsResponse200) & {
+  headers: Headers;
+};
+export type sheetsListRowCommentsResponseError = (sheetsListRowCommentsResponse400 | sheetsListRowCommentsResponse401 | sheetsListRowCommentsResponse404 | sheetsListRowCommentsResponse409 | sheetsListRowCommentsResponse500 | sheetsListRowCommentsResponse501 | sheetsListRowCommentsResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsListRowCommentsResponse = (sheetsListRowCommentsResponseSuccess | sheetsListRowCommentsResponseError)
+
+export const getSheetsListRowCommentsUrl = (ws: string,
+    id: string,
+    params: SheetsListRowCommentsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments/rows?${stringifiedParams}` : `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments/rows`
+}
+
+/**
+ * Threads of one connected table, each with `row` in this session's window order if known. Rows the caller cannot see are left out. Needs read.
+ * @summary Comment threads on rows of a connected table
+ */
+export const sheetsListRowComments = async (ws: string,
+    id: string,
+    params: SheetsListRowCommentsParams, options?: Parameters<typeof customInstance>[1]): Promise<sheetsListRowCommentsResponse> => {
+
+  return customInstance<sheetsListRowCommentsResponse>(getSheetsListRowCommentsUrl(ws,id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsListRowCommentsQueryKey = (ws: string,
+    id: string,
+    params?: SheetsListRowCommentsParams,) => {
+    return [
+    `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments/rows`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getSheetsListRowCommentsQueryOptions = <TData = Awaited<ReturnType<typeof sheetsListRowComments>>, TError = ErrorBody>(ws: string,
+    id: string,
+    params: SheetsListRowCommentsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListRowComments>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSheetsListRowCommentsQueryKey(ws,id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sheetsListRowComments>>> = ({ signal }) => sheetsListRowComments(ws,id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: ws !== null && ws !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sheetsListRowComments>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SheetsListRowCommentsQueryResult = NonNullable<Awaited<ReturnType<typeof sheetsListRowComments>>>
+export type SheetsListRowCommentsQueryError = ErrorBody
+
+
+export function useSheetsListRowComments<TData = Awaited<ReturnType<typeof sheetsListRowComments>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsListRowCommentsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListRowComments>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListRowComments>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListRowComments>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListRowComments<TData = Awaited<ReturnType<typeof sheetsListRowComments>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsListRowCommentsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListRowComments>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListRowComments>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListRowComments>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListRowComments<TData = Awaited<ReturnType<typeof sheetsListRowComments>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsListRowCommentsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListRowComments>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Comment threads on rows of a connected table
+ */
+
+export function useSheetsListRowComments<TData = Awaited<ReturnType<typeof sheetsListRowComments>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsListRowCommentsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListRowComments>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSheetsListRowCommentsQueryOptions(ws,id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sheetsGetCommentThreadResponse200 = {
+  data: CommentThread
+  status: 200
+}
+
+export type sheetsGetCommentThreadResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsGetCommentThreadResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsGetCommentThreadResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsGetCommentThreadResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsGetCommentThreadResponseSuccess = (sheetsGetCommentThreadResponse200) & {
+  headers: Headers;
+};
+export type sheetsGetCommentThreadResponseError = (sheetsGetCommentThreadResponse401 | sheetsGetCommentThreadResponse404 | sheetsGetCommentThreadResponse500 | sheetsGetCommentThreadResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsGetCommentThreadResponse = (sheetsGetCommentThreadResponseSuccess | sheetsGetCommentThreadResponseError)
+
+export const getSheetsGetCommentThreadUrl = (ws: string,
+    id: string,
+    thread: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments/${encodeURIComponent(thread)}`
+}
+
+/**
+ * Needs read.
+ * @summary Read a comment thread
+ */
+export const sheetsGetCommentThread = async (ws: string,
+    id: string,
+    thread: string, options?: Parameters<typeof customInstance>[1]): Promise<sheetsGetCommentThreadResponse> => {
+
+  return customInstance<sheetsGetCommentThreadResponse>(getSheetsGetCommentThreadUrl(ws,id,thread),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsGetCommentThreadQueryKey = (ws: string,
+    id: string,
+    thread: string,) => {
+    return [
+    `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments/${encodeURIComponent(thread)}`
+    ] as const;
+    }
+
+
+export const getSheetsGetCommentThreadQueryOptions = <TData = Awaited<ReturnType<typeof sheetsGetCommentThread>>, TError = ErrorBody>(ws: string,
+    id: string,
+    thread: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetCommentThread>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSheetsGetCommentThreadQueryKey(ws,id,thread);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sheetsGetCommentThread>>> = ({ signal }) => sheetsGetCommentThread(ws,id,thread, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: ws !== null && ws !== undefined && id !== null && id !== undefined && thread !== null && thread !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sheetsGetCommentThread>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SheetsGetCommentThreadQueryResult = NonNullable<Awaited<ReturnType<typeof sheetsGetCommentThread>>>
+export type SheetsGetCommentThreadQueryError = ErrorBody
+
+
+export function useSheetsGetCommentThread<TData = Awaited<ReturnType<typeof sheetsGetCommentThread>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    thread: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetCommentThread>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsGetCommentThread>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsGetCommentThread>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsGetCommentThread<TData = Awaited<ReturnType<typeof sheetsGetCommentThread>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    thread: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetCommentThread>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsGetCommentThread>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsGetCommentThread>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsGetCommentThread<TData = Awaited<ReturnType<typeof sheetsGetCommentThread>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    thread: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetCommentThread>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read a comment thread
+ */
+
+export function useSheetsGetCommentThread<TData = Awaited<ReturnType<typeof sheetsGetCommentThread>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    thread: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetCommentThread>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSheetsGetCommentThreadQueryOptions(ws,id,thread,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sheetsReplyCommentResponse201 = {
+  data: Comment
+  status: 201
+}
+
+export type sheetsReplyCommentResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsReplyCommentResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsReplyCommentResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsReplyCommentResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsReplyCommentResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsReplyCommentResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
+export type sheetsReplyCommentResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsReplyCommentResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsReplyCommentResponseSuccess = (sheetsReplyCommentResponse201) & {
+  headers: Headers;
+};
+export type sheetsReplyCommentResponseError = (sheetsReplyCommentResponse400 | sheetsReplyCommentResponse401 | sheetsReplyCommentResponse403 | sheetsReplyCommentResponse404 | sheetsReplyCommentResponse409 | sheetsReplyCommentResponse429 | sheetsReplyCommentResponse500 | sheetsReplyCommentResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsReplyCommentResponse = (sheetsReplyCommentResponseSuccess | sheetsReplyCommentResponseError)
+
+export const getSheetsReplyCommentUrl = (ws: string,
+    id: string,
+    thread: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments/${encodeURIComponent(thread)}/replies`
+}
+
+/**
+ * Needs `sheet:comment`.
+ * @summary Reply to a thread
+ */
+export const sheetsReplyComment = async (ws: string,
+    id: string,
+    thread: string,
+    commentText: CommentText, options?: Parameters<typeof customInstance>[1]): Promise<sheetsReplyCommentResponse> => {
+
+  return customInstance<sheetsReplyCommentResponse>(getSheetsReplyCommentUrl(ws,id,thread),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(commentText)
+  }
+);}
+
+
+
+
+
+export const getSheetsReplyCommentMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsReplyComment>>, TError,{ws: string;id: string;thread: string;data: CommentText}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsReplyComment>>, TError,{ws: string;id: string;thread: string;data: CommentText}, TContext> => {
+
+const mutationKey = ['sheetsReplyComment'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsReplyComment>>, {ws: string;id: string;thread: string;data: CommentText}> = (props) => {
+          const {ws,id,thread,data} = props ?? {};
+
+          return  sheetsReplyComment(ws,id,thread,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsReplyCommentMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsReplyComment>>>
+    export type SheetsReplyCommentMutationBody = CommentText
+    export type SheetsReplyCommentMutationError = ErrorBody
+
+    /**
+ * @summary Reply to a thread
+ */
+export const useSheetsReplyComment = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsReplyComment>>, TError,{ws: string;id: string;thread: string;data: CommentText}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsReplyComment>>,
+        TError,
+        {ws: string;id: string;thread: string;data: CommentText},
+        TContext
+      > => {
+      return useMutation(getSheetsReplyCommentMutationOptions(options), queryClient);
+    }
+    export type sheetsEditCommentResponse200 = {
+  data: Comment
+  status: 200
+}
+
+export type sheetsEditCommentResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsEditCommentResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsEditCommentResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsEditCommentResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsEditCommentResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsEditCommentResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsEditCommentResponseSuccess = (sheetsEditCommentResponse200) & {
+  headers: Headers;
+};
+export type sheetsEditCommentResponseError = (sheetsEditCommentResponse400 | sheetsEditCommentResponse401 | sheetsEditCommentResponse403 | sheetsEditCommentResponse404 | sheetsEditCommentResponse500 | sheetsEditCommentResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsEditCommentResponse = (sheetsEditCommentResponseSuccess | sheetsEditCommentResponseError)
+
+export const getSheetsEditCommentUrl = (ws: string,
+    id: string,
+    thread: string,
+    comment: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments/${encodeURIComponent(thread)}/replies/${encodeURIComponent(comment)}`
+}
+
+/**
+ * Only its author may edit it.
+ * @summary Edit a comment
+ */
+export const sheetsEditComment = async (ws: string,
+    id: string,
+    thread: string,
+    comment: string,
+    commentText: CommentText, options?: Parameters<typeof customInstance>[1]): Promise<sheetsEditCommentResponse> => {
+
+  return customInstance<sheetsEditCommentResponse>(getSheetsEditCommentUrl(ws,id,thread,comment),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(commentText)
+  }
+);}
+
+
+
+
+
+export const getSheetsEditCommentMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsEditComment>>, TError,{ws: string;id: string;thread: string;comment: string;data: CommentText}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsEditComment>>, TError,{ws: string;id: string;thread: string;comment: string;data: CommentText}, TContext> => {
+
+const mutationKey = ['sheetsEditComment'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsEditComment>>, {ws: string;id: string;thread: string;comment: string;data: CommentText}> = (props) => {
+          const {ws,id,thread,comment,data} = props ?? {};
+
+          return  sheetsEditComment(ws,id,thread,comment,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsEditCommentMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsEditComment>>>
+    export type SheetsEditCommentMutationBody = CommentText
+    export type SheetsEditCommentMutationError = ErrorBody
+
+    /**
+ * @summary Edit a comment
+ */
+export const useSheetsEditComment = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsEditComment>>, TError,{ws: string;id: string;thread: string;comment: string;data: CommentText}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsEditComment>>,
+        TError,
+        {ws: string;id: string;thread: string;comment: string;data: CommentText},
+        TContext
+      > => {
+      return useMutation(getSheetsEditCommentMutationOptions(options), queryClient);
+    }
+    export type sheetsDeleteCommentResponse204 = {
+  data: void
+  status: 204
+}
+
+export type sheetsDeleteCommentResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsDeleteCommentResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsDeleteCommentResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsDeleteCommentResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsDeleteCommentResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsDeleteCommentResponseSuccess = (sheetsDeleteCommentResponse204) & {
+  headers: Headers;
+};
+export type sheetsDeleteCommentResponseError = (sheetsDeleteCommentResponse401 | sheetsDeleteCommentResponse403 | sheetsDeleteCommentResponse404 | sheetsDeleteCommentResponse500 | sheetsDeleteCommentResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsDeleteCommentResponse = (sheetsDeleteCommentResponseSuccess | sheetsDeleteCommentResponseError)
+
+export const getSheetsDeleteCommentUrl = (ws: string,
+    id: string,
+    thread: string,
+    comment: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments/${encodeURIComponent(thread)}/replies/${encodeURIComponent(comment)}`
+}
+
+/**
+ * Its author, the owner or `sheet:manage`.
+ * @summary Delete a comment
+ */
+export const sheetsDeleteComment = async (ws: string,
+    id: string,
+    thread: string,
+    comment: string, options?: Parameters<typeof customInstance>[1]): Promise<sheetsDeleteCommentResponse> => {
+
+  return customInstance<sheetsDeleteCommentResponse>(getSheetsDeleteCommentUrl(ws,id,thread,comment),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsDeleteCommentMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsDeleteComment>>, TError,{ws: string;id: string;thread: string;comment: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsDeleteComment>>, TError,{ws: string;id: string;thread: string;comment: string}, TContext> => {
+
+const mutationKey = ['sheetsDeleteComment'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsDeleteComment>>, {ws: string;id: string;thread: string;comment: string}> = (props) => {
+          const {ws,id,thread,comment} = props ?? {};
+
+          return  sheetsDeleteComment(ws,id,thread,comment,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsDeleteCommentMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsDeleteComment>>>
+
+    export type SheetsDeleteCommentMutationError = ErrorBody
+
+    /**
+ * @summary Delete a comment
+ */
+export const useSheetsDeleteComment = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsDeleteComment>>, TError,{ws: string;id: string;thread: string;comment: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsDeleteComment>>,
+        TError,
+        {ws: string;id: string;thread: string;comment: string},
+        TContext
+      > => {
+      return useMutation(getSheetsDeleteCommentMutationOptions(options), queryClient);
+    }
+    export type sheetsResolveCommentThreadResponse200 = {
+  data: CommentThread
+  status: 200
+}
+
+export type sheetsResolveCommentThreadResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsResolveCommentThreadResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsResolveCommentThreadResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsResolveCommentThreadResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsResolveCommentThreadResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsResolveCommentThreadResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsResolveCommentThreadResponseSuccess = (sheetsResolveCommentThreadResponse200) & {
+  headers: Headers;
+};
+export type sheetsResolveCommentThreadResponseError = (sheetsResolveCommentThreadResponse400 | sheetsResolveCommentThreadResponse401 | sheetsResolveCommentThreadResponse403 | sheetsResolveCommentThreadResponse404 | sheetsResolveCommentThreadResponse500 | sheetsResolveCommentThreadResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsResolveCommentThreadResponse = (sheetsResolveCommentThreadResponseSuccess | sheetsResolveCommentThreadResponseError)
+
+export const getSheetsResolveCommentThreadUrl = (ws: string,
+    id: string,
+    thread: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/comments/${encodeURIComponent(thread)}/resolved`
+}
+
+/**
+ * Who may: S5 spec §7.3.
+ * @summary Resolve or reopen a thread
+ */
+export const sheetsResolveCommentThread = async (ws: string,
+    id: string,
+    thread: string,
+    threadResolved: ThreadResolved, options?: Parameters<typeof customInstance>[1]): Promise<sheetsResolveCommentThreadResponse> => {
+
+  return customInstance<sheetsResolveCommentThreadResponse>(getSheetsResolveCommentThreadUrl(ws,id,thread),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(threadResolved)
+  }
+);}
+
+
+
+
+
+export const getSheetsResolveCommentThreadMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsResolveCommentThread>>, TError,{ws: string;id: string;thread: string;data: ThreadResolved}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsResolveCommentThread>>, TError,{ws: string;id: string;thread: string;data: ThreadResolved}, TContext> => {
+
+const mutationKey = ['sheetsResolveCommentThread'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsResolveCommentThread>>, {ws: string;id: string;thread: string;data: ThreadResolved}> = (props) => {
+          const {ws,id,thread,data} = props ?? {};
+
+          return  sheetsResolveCommentThread(ws,id,thread,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsResolveCommentThreadMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsResolveCommentThread>>>
+    export type SheetsResolveCommentThreadMutationBody = ThreadResolved
+    export type SheetsResolveCommentThreadMutationError = ErrorBody
+
+    /**
+ * @summary Resolve or reopen a thread
+ */
+export const useSheetsResolveCommentThread = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsResolveCommentThread>>, TError,{ws: string;id: string;thread: string;data: ThreadResolved}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsResolveCommentThread>>,
+        TError,
+        {ws: string;id: string;thread: string;data: ThreadResolved},
+        TContext
+      > => {
+      return useMutation(getSheetsResolveCommentThreadMutationOptions(options), queryClient);
+    }
     export type sheetsListWorkbookDashboardsResponse200 = {
   data: WorkbookDashboards
   status: 200
@@ -1536,6 +2917,1166 @@ export const useSheetsDuplicateWorkbook = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getSheetsDuplicateWorkbookMutationOptions(options), queryClient);
+    }
+    export type sheetsGetEditResponse200 = {
+  data: EditState
+  status: 200
+}
+
+export type sheetsGetEditResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsGetEditResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsGetEditResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsGetEditResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsGetEditResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsGetEditResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsGetEditResponseSuccess = (sheetsGetEditResponse200) & {
+  headers: Headers;
+};
+export type sheetsGetEditResponseError = (sheetsGetEditResponse400 | sheetsGetEditResponse401 | sheetsGetEditResponse404 | sheetsGetEditResponse500 | sheetsGetEditResponse501 | sheetsGetEditResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsGetEditResponse = (sheetsGetEditResponseSuccess | sheetsGetEditResponseError)
+
+export const getSheetsGetEditUrl = (ws: string,
+    id: string,
+    params: SheetsGetEditParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/edit?${stringifiedParams}` : `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/edit`
+}
+
+/**
+ * The lease as the caller sees it. Needs read. `lease_id` is never in it.
+ * @summary Who is editing
+ */
+export const sheetsGetEdit = async (ws: string,
+    id: string,
+    params: SheetsGetEditParams, options?: Parameters<typeof customInstance>[1]): Promise<sheetsGetEditResponse> => {
+
+  return customInstance<sheetsGetEditResponse>(getSheetsGetEditUrl(ws,id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsGetEditQueryKey = (ws: string,
+    id: string,
+    params?: SheetsGetEditParams,) => {
+    return [
+    `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/edit`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getSheetsGetEditQueryOptions = <TData = Awaited<ReturnType<typeof sheetsGetEdit>>, TError = ErrorBody>(ws: string,
+    id: string,
+    params: SheetsGetEditParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetEdit>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSheetsGetEditQueryKey(ws,id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sheetsGetEdit>>> = ({ signal }) => sheetsGetEdit(ws,id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: ws !== null && ws !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sheetsGetEdit>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SheetsGetEditQueryResult = NonNullable<Awaited<ReturnType<typeof sheetsGetEdit>>>
+export type SheetsGetEditQueryError = ErrorBody
+
+
+export function useSheetsGetEdit<TData = Awaited<ReturnType<typeof sheetsGetEdit>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsGetEditParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetEdit>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsGetEdit>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsGetEdit>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsGetEdit<TData = Awaited<ReturnType<typeof sheetsGetEdit>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsGetEditParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetEdit>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsGetEdit>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsGetEdit>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsGetEdit<TData = Awaited<ReturnType<typeof sheetsGetEdit>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsGetEditParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetEdit>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Who is editing
+ */
+
+export function useSheetsGetEdit<TData = Awaited<ReturnType<typeof sheetsGetEdit>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsGetEditParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetEdit>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSheetsGetEditQueryOptions(ws,id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sheetsMoveEditHereResponse200 = {
+  data: EditState
+  status: 200
+}
+
+export type sheetsMoveEditHereResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsMoveEditHereResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsMoveEditHereResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsMoveEditHereResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsMoveEditHereResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsMoveEditHereResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsMoveEditHereResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsMoveEditHereResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsMoveEditHereResponseSuccess = (sheetsMoveEditHereResponse200) & {
+  headers: Headers;
+};
+export type sheetsMoveEditHereResponseError = (sheetsMoveEditHereResponse400 | sheetsMoveEditHereResponse401 | sheetsMoveEditHereResponse403 | sheetsMoveEditHereResponse404 | sheetsMoveEditHereResponse409 | sheetsMoveEditHereResponse500 | sheetsMoveEditHereResponse501 | sheetsMoveEditHereResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsMoveEditHereResponse = (sheetsMoveEditHereResponseSuccess | sheetsMoveEditHereResponseError)
+
+export const getSheetsMoveEditHereUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/edit/move-here`
+}
+
+/**
+ * Moves the caller's own lease to this tab. Needs write; the holder must be the caller.
+ * @summary Edit in this tab
+ */
+export const sheetsMoveEditHere = async (ws: string,
+    id: string,
+    editClient: EditClient, options?: Parameters<typeof customInstance>[1]): Promise<sheetsMoveEditHereResponse> => {
+
+  return customInstance<sheetsMoveEditHereResponse>(getSheetsMoveEditHereUrl(ws,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(editClient)
+  }
+);}
+
+
+
+
+
+export const getSheetsMoveEditHereMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsMoveEditHere>>, TError,{ws: string;id: string;data: EditClient}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsMoveEditHere>>, TError,{ws: string;id: string;data: EditClient}, TContext> => {
+
+const mutationKey = ['sheetsMoveEditHere'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsMoveEditHere>>, {ws: string;id: string;data: EditClient}> = (props) => {
+          const {ws,id,data} = props ?? {};
+
+          return  sheetsMoveEditHere(ws,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsMoveEditHereMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsMoveEditHere>>>
+    export type SheetsMoveEditHereMutationBody = EditClient
+    export type SheetsMoveEditHereMutationError = ErrorBody
+
+    /**
+ * @summary Edit in this tab
+ */
+export const useSheetsMoveEditHere = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsMoveEditHere>>, TError,{ws: string;id: string;data: EditClient}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsMoveEditHere>>,
+        TError,
+        {ws: string;id: string;data: EditClient},
+        TContext
+      > => {
+      return useMutation(getSheetsMoveEditHereMutationOptions(options), queryClient);
+    }
+    export type sheetsReleaseEditResponse204 = {
+  data: void
+  status: 204
+}
+
+export type sheetsReleaseEditResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsReleaseEditResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsReleaseEditResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsReleaseEditResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsReleaseEditResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsReleaseEditResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsReleaseEditResponseSuccess = (sheetsReleaseEditResponse204) & {
+  headers: Headers;
+};
+export type sheetsReleaseEditResponseError = (sheetsReleaseEditResponse400 | sheetsReleaseEditResponse401 | sheetsReleaseEditResponse404 | sheetsReleaseEditResponse500 | sheetsReleaseEditResponse501 | sheetsReleaseEditResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsReleaseEditResponse = (sheetsReleaseEditResponseSuccess | sheetsReleaseEditResponseError)
+
+export const getSheetsReleaseEditUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/edit/release`
+}
+
+/**
+ * Ends the lease of this tab. Signed in is enough; `204` also when the lease is already gone.
+ * @summary Stop editing
+ */
+export const sheetsReleaseEdit = async (ws: string,
+    id: string,
+    editHold: EditHold, options?: Parameters<typeof customInstance>[1]): Promise<sheetsReleaseEditResponse> => {
+
+  return customInstance<sheetsReleaseEditResponse>(getSheetsReleaseEditUrl(ws,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(editHold)
+  }
+);}
+
+
+
+
+
+export const getSheetsReleaseEditMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsReleaseEdit>>, TError,{ws: string;id: string;data: EditHold}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsReleaseEdit>>, TError,{ws: string;id: string;data: EditHold}, TContext> => {
+
+const mutationKey = ['sheetsReleaseEdit'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsReleaseEdit>>, {ws: string;id: string;data: EditHold}> = (props) => {
+          const {ws,id,data} = props ?? {};
+
+          return  sheetsReleaseEdit(ws,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsReleaseEditMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsReleaseEdit>>>
+    export type SheetsReleaseEditMutationBody = EditHold
+    export type SheetsReleaseEditMutationError = ErrorBody
+
+    /**
+ * @summary Stop editing
+ */
+export const useSheetsReleaseEdit = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsReleaseEdit>>, TError,{ws: string;id: string;data: EditHold}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsReleaseEdit>>,
+        TError,
+        {ws: string;id: string;data: EditHold},
+        TContext
+      > => {
+      return useMutation(getSheetsReleaseEditMutationOptions(options), queryClient);
+    }
+    export type sheetsRenewEditResponse200 = {
+  data: EditState
+  status: 200
+}
+
+export type sheetsRenewEditResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsRenewEditResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsRenewEditResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsRenewEditResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsRenewEditResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsRenewEditResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsRenewEditResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsRenewEditResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsRenewEditResponseSuccess = (sheetsRenewEditResponse200) & {
+  headers: Headers;
+};
+export type sheetsRenewEditResponseError = (sheetsRenewEditResponse400 | sheetsRenewEditResponse401 | sheetsRenewEditResponse403 | sheetsRenewEditResponse404 | sheetsRenewEditResponse409 | sheetsRenewEditResponse500 | sheetsRenewEditResponse501 | sheetsRenewEditResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsRenewEditResponse = (sheetsRenewEditResponseSuccess | sheetsRenewEditResponseError)
+
+export const getSheetsRenewEditUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/edit/renew`
+}
+
+/**
+ * Renews the lease of this tab. Needs write.
+ * @summary Keep control
+ */
+export const sheetsRenewEdit = async (ws: string,
+    id: string,
+    editHold: EditHold, options?: Parameters<typeof customInstance>[1]): Promise<sheetsRenewEditResponse> => {
+
+  return customInstance<sheetsRenewEditResponse>(getSheetsRenewEditUrl(ws,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(editHold)
+  }
+);}
+
+
+
+
+
+export const getSheetsRenewEditMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsRenewEdit>>, TError,{ws: string;id: string;data: EditHold}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsRenewEdit>>, TError,{ws: string;id: string;data: EditHold}, TContext> => {
+
+const mutationKey = ['sheetsRenewEdit'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsRenewEdit>>, {ws: string;id: string;data: EditHold}> = (props) => {
+          const {ws,id,data} = props ?? {};
+
+          return  sheetsRenewEdit(ws,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsRenewEditMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsRenewEdit>>>
+    export type SheetsRenewEditMutationBody = EditHold
+    export type SheetsRenewEditMutationError = ErrorBody
+
+    /**
+ * @summary Keep control
+ */
+export const useSheetsRenewEdit = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsRenewEdit>>, TError,{ws: string;id: string;data: EditHold}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsRenewEdit>>,
+        TError,
+        {ws: string;id: string;data: EditHold},
+        TContext
+      > => {
+      return useMutation(getSheetsRenewEditMutationOptions(options), queryClient);
+    }
+    export type sheetsCreateEditRequestResponse201 = {
+  data: EditRequest
+  status: 201
+}
+
+export type sheetsCreateEditRequestResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsCreateEditRequestResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsCreateEditRequestResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsCreateEditRequestResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsCreateEditRequestResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsCreateEditRequestResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsCreateEditRequestResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsCreateEditRequestResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsCreateEditRequestResponseSuccess = (sheetsCreateEditRequestResponse201) & {
+  headers: Headers;
+};
+export type sheetsCreateEditRequestResponseError = (sheetsCreateEditRequestResponse400 | sheetsCreateEditRequestResponse401 | sheetsCreateEditRequestResponse403 | sheetsCreateEditRequestResponse404 | sheetsCreateEditRequestResponse409 | sheetsCreateEditRequestResponse500 | sheetsCreateEditRequestResponse501 | sheetsCreateEditRequestResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsCreateEditRequestResponse = (sheetsCreateEditRequestResponseSuccess | sheetsCreateEditRequestResponseError)
+
+export const getSheetsCreateEditRequestUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/edit/requests`
+}
+
+/**
+ * Asks the holder for control. Needs write.
+ * @summary Ask to edit
+ */
+export const sheetsCreateEditRequest = async (ws: string,
+    id: string,
+    editClient: EditClient, options?: Parameters<typeof customInstance>[1]): Promise<sheetsCreateEditRequestResponse> => {
+
+  return customInstance<sheetsCreateEditRequestResponse>(getSheetsCreateEditRequestUrl(ws,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(editClient)
+  }
+);}
+
+
+
+
+
+export const getSheetsCreateEditRequestMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsCreateEditRequest>>, TError,{ws: string;id: string;data: EditClient}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsCreateEditRequest>>, TError,{ws: string;id: string;data: EditClient}, TContext> => {
+
+const mutationKey = ['sheetsCreateEditRequest'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsCreateEditRequest>>, {ws: string;id: string;data: EditClient}> = (props) => {
+          const {ws,id,data} = props ?? {};
+
+          return  sheetsCreateEditRequest(ws,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsCreateEditRequestMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsCreateEditRequest>>>
+    export type SheetsCreateEditRequestMutationBody = EditClient
+    export type SheetsCreateEditRequestMutationError = ErrorBody
+
+    /**
+ * @summary Ask to edit
+ */
+export const useSheetsCreateEditRequest = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsCreateEditRequest>>, TError,{ws: string;id: string;data: EditClient}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsCreateEditRequest>>,
+        TError,
+        {ws: string;id: string;data: EditClient},
+        TContext
+      > => {
+      return useMutation(getSheetsCreateEditRequestMutationOptions(options), queryClient);
+    }
+    export type sheetsDeleteEditRequestResponse204 = {
+  data: void
+  status: 204
+}
+
+export type sheetsDeleteEditRequestResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsDeleteEditRequestResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsDeleteEditRequestResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsDeleteEditRequestResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsDeleteEditRequestResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsDeleteEditRequestResponseSuccess = (sheetsDeleteEditRequestResponse204) & {
+  headers: Headers;
+};
+export type sheetsDeleteEditRequestResponseError = (sheetsDeleteEditRequestResponse401 | sheetsDeleteEditRequestResponse404 | sheetsDeleteEditRequestResponse500 | sheetsDeleteEditRequestResponse501 | sheetsDeleteEditRequestResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsDeleteEditRequestResponse = (sheetsDeleteEditRequestResponseSuccess | sheetsDeleteEditRequestResponseError)
+
+export const getSheetsDeleteEditRequestUrl = (ws: string,
+    id: string,
+    request: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/edit/requests/${encodeURIComponent(request)}`
+}
+
+/**
+ * Only the asker may withdraw it.
+ * @summary Withdraw a request to edit
+ */
+export const sheetsDeleteEditRequest = async (ws: string,
+    id: string,
+    request: string, options?: Parameters<typeof customInstance>[1]): Promise<sheetsDeleteEditRequestResponse> => {
+
+  return customInstance<sheetsDeleteEditRequestResponse>(getSheetsDeleteEditRequestUrl(ws,id,request),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsDeleteEditRequestMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsDeleteEditRequest>>, TError,{ws: string;id: string;request: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsDeleteEditRequest>>, TError,{ws: string;id: string;request: string}, TContext> => {
+
+const mutationKey = ['sheetsDeleteEditRequest'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsDeleteEditRequest>>, {ws: string;id: string;request: string}> = (props) => {
+          const {ws,id,request} = props ?? {};
+
+          return  sheetsDeleteEditRequest(ws,id,request,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsDeleteEditRequestMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsDeleteEditRequest>>>
+
+    export type SheetsDeleteEditRequestMutationError = ErrorBody
+
+    /**
+ * @summary Withdraw a request to edit
+ */
+export const useSheetsDeleteEditRequest = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsDeleteEditRequest>>, TError,{ws: string;id: string;request: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsDeleteEditRequest>>,
+        TError,
+        {ws: string;id: string;request: string},
+        TContext
+      > => {
+      return useMutation(getSheetsDeleteEditRequestMutationOptions(options), queryClient);
+    }
+    export type sheetsAnswerEditRequestResponse200 = {
+  data: EditState
+  status: 200
+}
+
+export type sheetsAnswerEditRequestResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsAnswerEditRequestResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsAnswerEditRequestResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsAnswerEditRequestResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsAnswerEditRequestResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsAnswerEditRequestResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsAnswerEditRequestResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsAnswerEditRequestResponseSuccess = (sheetsAnswerEditRequestResponse200) & {
+  headers: Headers;
+};
+export type sheetsAnswerEditRequestResponseError = (sheetsAnswerEditRequestResponse400 | sheetsAnswerEditRequestResponse401 | sheetsAnswerEditRequestResponse403 | sheetsAnswerEditRequestResponse404 | sheetsAnswerEditRequestResponse500 | sheetsAnswerEditRequestResponse501 | sheetsAnswerEditRequestResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsAnswerEditRequestResponse = (sheetsAnswerEditRequestResponseSuccess | sheetsAnswerEditRequestResponseError)
+
+export const getSheetsAnswerEditRequestUrl = (ws: string,
+    id: string,
+    request: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/edit/requests/${encodeURIComponent(request)}/answer`
+}
+
+/**
+ * The holder gives control to the asker or declines.
+ * @summary Answer a request to edit
+ */
+export const sheetsAnswerEditRequest = async (ws: string,
+    id: string,
+    request: string,
+    editAnswer: EditAnswer, options?: Parameters<typeof customInstance>[1]): Promise<sheetsAnswerEditRequestResponse> => {
+
+  return customInstance<sheetsAnswerEditRequestResponse>(getSheetsAnswerEditRequestUrl(ws,id,request),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(editAnswer)
+  }
+);}
+
+
+
+
+
+export const getSheetsAnswerEditRequestMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsAnswerEditRequest>>, TError,{ws: string;id: string;request: string;data: EditAnswer}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsAnswerEditRequest>>, TError,{ws: string;id: string;request: string;data: EditAnswer}, TContext> => {
+
+const mutationKey = ['sheetsAnswerEditRequest'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsAnswerEditRequest>>, {ws: string;id: string;request: string;data: EditAnswer}> = (props) => {
+          const {ws,id,request,data} = props ?? {};
+
+          return  sheetsAnswerEditRequest(ws,id,request,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsAnswerEditRequestMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsAnswerEditRequest>>>
+    export type SheetsAnswerEditRequestMutationBody = EditAnswer
+    export type SheetsAnswerEditRequestMutationError = ErrorBody
+
+    /**
+ * @summary Answer a request to edit
+ */
+export const useSheetsAnswerEditRequest = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsAnswerEditRequest>>, TError,{ws: string;id: string;request: string;data: EditAnswer}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsAnswerEditRequest>>,
+        TError,
+        {ws: string;id: string;request: string;data: EditAnswer},
+        TContext
+      > => {
+      return useMutation(getSheetsAnswerEditRequestMutationOptions(options), queryClient);
+    }
+    export type sheetsStartEditResponse200 = {
+  data: EditGrant
+  status: 200
+}
+
+export type sheetsStartEditResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsStartEditResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsStartEditResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsStartEditResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsStartEditResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsStartEditResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsStartEditResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsStartEditResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsStartEditResponseSuccess = (sheetsStartEditResponse200) & {
+  headers: Headers;
+};
+export type sheetsStartEditResponseError = (sheetsStartEditResponse400 | sheetsStartEditResponse401 | sheetsStartEditResponse403 | sheetsStartEditResponse404 | sheetsStartEditResponse409 | sheetsStartEditResponse500 | sheetsStartEditResponse501 | sheetsStartEditResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsStartEditResponse = (sheetsStartEditResponseSuccess | sheetsStartEditResponseError)
+
+export const getSheetsStartEditUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/edit/start`
+}
+
+/**
+ * Takes the lease for this tab when it is free, expired, or handed to the caller. Needs write.
+ * @summary Start editing
+ */
+export const sheetsStartEdit = async (ws: string,
+    id: string,
+    editClient: EditClient, options?: Parameters<typeof customInstance>[1]): Promise<sheetsStartEditResponse> => {
+
+  return customInstance<sheetsStartEditResponse>(getSheetsStartEditUrl(ws,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(editClient)
+  }
+);}
+
+
+
+
+
+export const getSheetsStartEditMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsStartEdit>>, TError,{ws: string;id: string;data: EditClient}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsStartEdit>>, TError,{ws: string;id: string;data: EditClient}, TContext> => {
+
+const mutationKey = ['sheetsStartEdit'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsStartEdit>>, {ws: string;id: string;data: EditClient}> = (props) => {
+          const {ws,id,data} = props ?? {};
+
+          return  sheetsStartEdit(ws,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsStartEditMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsStartEdit>>>
+    export type SheetsStartEditMutationBody = EditClient
+    export type SheetsStartEditMutationError = ErrorBody
+
+    /**
+ * @summary Start editing
+ */
+export const useSheetsStartEdit = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsStartEdit>>, TError,{ws: string;id: string;data: EditClient}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsStartEdit>>,
+        TError,
+        {ws: string;id: string;data: EditClient},
+        TContext
+      > => {
+      return useMutation(getSheetsStartEditMutationOptions(options), queryClient);
+    }
+    export type sheetsTakeOverEditResponse200 = {
+  data: EditState
+  status: 200
+}
+
+export type sheetsTakeOverEditResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsTakeOverEditResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsTakeOverEditResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsTakeOverEditResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsTakeOverEditResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsTakeOverEditResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsTakeOverEditResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsTakeOverEditResponseSuccess = (sheetsTakeOverEditResponse200) & {
+  headers: Headers;
+};
+export type sheetsTakeOverEditResponseError = (sheetsTakeOverEditResponse400 | sheetsTakeOverEditResponse401 | sheetsTakeOverEditResponse403 | sheetsTakeOverEditResponse404 | sheetsTakeOverEditResponse500 | sheetsTakeOverEditResponse501 | sheetsTakeOverEditResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsTakeOverEditResponse = (sheetsTakeOverEditResponseSuccess | sheetsTakeOverEditResponseError)
+
+export const getSheetsTakeOverEditUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/edit/take-over`
+}
+
+/**
+ * Moves control to the caller after the grace time. Needs write and owner or `sheet:manage`.
+ * @summary Take over editing
+ */
+export const sheetsTakeOverEdit = async (ws: string,
+    id: string,
+    editClient: EditClient, options?: Parameters<typeof customInstance>[1]): Promise<sheetsTakeOverEditResponse> => {
+
+  return customInstance<sheetsTakeOverEditResponse>(getSheetsTakeOverEditUrl(ws,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(editClient)
+  }
+);}
+
+
+
+
+
+export const getSheetsTakeOverEditMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsTakeOverEdit>>, TError,{ws: string;id: string;data: EditClient}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsTakeOverEdit>>, TError,{ws: string;id: string;data: EditClient}, TContext> => {
+
+const mutationKey = ['sheetsTakeOverEdit'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsTakeOverEdit>>, {ws: string;id: string;data: EditClient}> = (props) => {
+          const {ws,id,data} = props ?? {};
+
+          return  sheetsTakeOverEdit(ws,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsTakeOverEditMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsTakeOverEdit>>>
+    export type SheetsTakeOverEditMutationBody = EditClient
+    export type SheetsTakeOverEditMutationError = ErrorBody
+
+    /**
+ * @summary Take over editing
+ */
+export const useSheetsTakeOverEdit = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsTakeOverEdit>>, TError,{ws: string;id: string;data: EditClient}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsTakeOverEdit>>,
+        TError,
+        {ws: string;id: string;data: EditClient},
+        TContext
+      > => {
+      return useMutation(getSheetsTakeOverEditMutationOptions(options), queryClient);
     }
     export type sheetsGetExportResponse200 = {
   data: ExportJob
@@ -2515,6 +5056,11 @@ export type sheetsCommitImportResponse404 = {
   status: 404
 }
 
+export type sheetsCommitImportResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type sheetsCommitImportResponse410 = {
   data: ErrorBody
   status: 410
@@ -2533,7 +5079,7 @@ export type sheetsCommitImportResponse503 = {
 export type sheetsCommitImportResponseSuccess = (sheetsCommitImportResponse200) & {
   headers: Headers;
 };
-export type sheetsCommitImportResponseError = (sheetsCommitImportResponse400 | sheetsCommitImportResponse401 | sheetsCommitImportResponse403 | sheetsCommitImportResponse404 | sheetsCommitImportResponse410 | sheetsCommitImportResponse500 | sheetsCommitImportResponse503) & {
+export type sheetsCommitImportResponseError = (sheetsCommitImportResponse400 | sheetsCommitImportResponse401 | sheetsCommitImportResponse403 | sheetsCommitImportResponse404 | sheetsCommitImportResponse409 | sheetsCommitImportResponse410 | sheetsCommitImportResponse500 | sheetsCommitImportResponse503) & {
   headers: Headers;
 };
 
@@ -2615,7 +5161,170 @@ export const useSheetsCommitImport = <TError = ErrorBody,
       > => {
       return useMutation(getSheetsCommitImportMutationOptions(options), queryClient);
     }
-    export type sheetsGetRefreshResponse200 = {
+    export type sheetsListMentionCandidatesResponse200 = {
+  data: MentionCandidates
+  status: 200
+}
+
+export type sheetsListMentionCandidatesResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsListMentionCandidatesResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsListMentionCandidatesResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsListMentionCandidatesResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsListMentionCandidatesResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsListMentionCandidatesResponseSuccess = (sheetsListMentionCandidatesResponse200) & {
+  headers: Headers;
+};
+export type sheetsListMentionCandidatesResponseError = (sheetsListMentionCandidatesResponse401 | sheetsListMentionCandidatesResponse403 | sheetsListMentionCandidatesResponse404 | sheetsListMentionCandidatesResponse500 | sheetsListMentionCandidatesResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsListMentionCandidatesResponse = (sheetsListMentionCandidatesResponseSuccess | sheetsListMentionCandidatesResponseError)
+
+export const getSheetsListMentionCandidatesUrl = (ws: string,
+    id: string,
+    params?: SheetsListMentionCandidatesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/mention-candidates?${stringifiedParams}` : `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/mention-candidates`
+}
+
+/**
+ * People who can open this workbook, matching `q`. Needs `sheet:comment`.
+ * @summary People who can be mentioned
+ */
+export const sheetsListMentionCandidates = async (ws: string,
+    id: string,
+    params?: SheetsListMentionCandidatesParams, options?: Parameters<typeof customInstance>[1]): Promise<sheetsListMentionCandidatesResponse> => {
+
+  return customInstance<sheetsListMentionCandidatesResponse>(getSheetsListMentionCandidatesUrl(ws,id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsListMentionCandidatesQueryKey = (ws: string,
+    id: string,
+    params?: SheetsListMentionCandidatesParams,) => {
+    return [
+    `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/mention-candidates`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getSheetsListMentionCandidatesQueryOptions = <TData = Awaited<ReturnType<typeof sheetsListMentionCandidates>>, TError = ErrorBody>(ws: string,
+    id: string,
+    params?: SheetsListMentionCandidatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentionCandidates>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSheetsListMentionCandidatesQueryKey(ws,id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sheetsListMentionCandidates>>> = ({ signal }) => sheetsListMentionCandidates(ws,id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: ws !== null && ws !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentionCandidates>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SheetsListMentionCandidatesQueryResult = NonNullable<Awaited<ReturnType<typeof sheetsListMentionCandidates>>>
+export type SheetsListMentionCandidatesQueryError = ErrorBody
+
+
+export function useSheetsListMentionCandidates<TData = Awaited<ReturnType<typeof sheetsListMentionCandidates>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: undefined |  SheetsListMentionCandidatesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentionCandidates>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListMentionCandidates>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListMentionCandidates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListMentionCandidates<TData = Awaited<ReturnType<typeof sheetsListMentionCandidates>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params?: SheetsListMentionCandidatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentionCandidates>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsListMentionCandidates>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsListMentionCandidates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsListMentionCandidates<TData = Awaited<ReturnType<typeof sheetsListMentionCandidates>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params?: SheetsListMentionCandidatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentionCandidates>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary People who can be mentioned
+ */
+
+export function useSheetsListMentionCandidates<TData = Awaited<ReturnType<typeof sheetsListMentionCandidates>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params?: SheetsListMentionCandidatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsListMentionCandidates>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSheetsListMentionCandidatesQueryOptions(ws,id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sheetsGetRefreshResponse200 = {
   data: RefreshPolicy
   status: 200
 }
@@ -3123,6 +5832,465 @@ export const useSheetsRestoreWorkbook = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getSheetsRestoreWorkbookMutationOptions(options), queryClient);
+    }
+    export type sheetsOpenStreamResponse200 = {
+  data: string
+  status: 200
+}
+
+export type sheetsOpenStreamResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsOpenStreamResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsOpenStreamResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsOpenStreamResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
+export type sheetsOpenStreamResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsOpenStreamResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsOpenStreamResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsOpenStreamResponseSuccess = (sheetsOpenStreamResponse200) & {
+  headers: Headers;
+};
+export type sheetsOpenStreamResponseError = (sheetsOpenStreamResponse400 | sheetsOpenStreamResponse401 | sheetsOpenStreamResponse404 | sheetsOpenStreamResponse429 | sheetsOpenStreamResponse500 | sheetsOpenStreamResponse501 | sheetsOpenStreamResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsOpenStreamResponse = (sheetsOpenStreamResponseSuccess | sheetsOpenStreamResponseError)
+
+export const getSheetsOpenStreamUrl = (ws: string,
+    id: string,
+    params: SheetsOpenStreamParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/stream?${stringifiedParams}` : `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/stream`
+}
+
+/**
+ * Server-sent events (S5 spec §9.3): `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.
+ * @summary Live changes of a workbook
+ */
+export const sheetsOpenStream = async (ws: string,
+    id: string,
+    params: SheetsOpenStreamParams, options?: Parameters<typeof customInstance>[1]): Promise<sheetsOpenStreamResponse> => {
+
+  return customInstance<sheetsOpenStreamResponse>(getSheetsOpenStreamUrl(ws,id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsOpenStreamQueryKey = (ws: string,
+    id: string,
+    params?: SheetsOpenStreamParams,) => {
+    return [
+    `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/stream`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getSheetsOpenStreamQueryOptions = <TData = Awaited<ReturnType<typeof sheetsOpenStream>>, TError = ErrorBody>(ws: string,
+    id: string,
+    params: SheetsOpenStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsOpenStream>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSheetsOpenStreamQueryKey(ws,id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sheetsOpenStream>>> = ({ signal }) => sheetsOpenStream(ws,id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: ws !== null && ws !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sheetsOpenStream>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SheetsOpenStreamQueryResult = NonNullable<Awaited<ReturnType<typeof sheetsOpenStream>>>
+export type SheetsOpenStreamQueryError = ErrorBody
+
+
+export function useSheetsOpenStream<TData = Awaited<ReturnType<typeof sheetsOpenStream>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsOpenStreamParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsOpenStream>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsOpenStream>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsOpenStream>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsOpenStream<TData = Awaited<ReturnType<typeof sheetsOpenStream>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsOpenStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsOpenStream>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsOpenStream>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsOpenStream>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsOpenStream<TData = Awaited<ReturnType<typeof sheetsOpenStream>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsOpenStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsOpenStream>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Live changes of a workbook
+ */
+
+export function useSheetsOpenStream<TData = Awaited<ReturnType<typeof sheetsOpenStream>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    params: SheetsOpenStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsOpenStream>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSheetsOpenStreamQueryOptions(ws,id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sheetsGetRowKeyResponse200 = {
+  data: RowKey
+  status: 200
+}
+
+export type sheetsGetRowKeyResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsGetRowKeyResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsGetRowKeyResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsGetRowKeyResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsGetRowKeyResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsGetRowKeyResponseSuccess = (sheetsGetRowKeyResponse200) & {
+  headers: Headers;
+};
+export type sheetsGetRowKeyResponseError = (sheetsGetRowKeyResponse401 | sheetsGetRowKeyResponse404 | sheetsGetRowKeyResponse500 | sheetsGetRowKeyResponse501 | sheetsGetRowKeyResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsGetRowKeyResponse = (sheetsGetRowKeyResponseSuccess | sheetsGetRowKeyResponseError)
+
+export const getSheetsGetRowKeyUrl = (ws: string,
+    id: string,
+    object: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tables/${encodeURIComponent(object)}/row-key`
+}
+
+/**
+ * `columns` empty: not chosen. Needs read.
+ * @summary Row key of a connected table
+ */
+export const sheetsGetRowKey = async (ws: string,
+    id: string,
+    object: string, options?: Parameters<typeof customInstance>[1]): Promise<sheetsGetRowKeyResponse> => {
+
+  return customInstance<sheetsGetRowKeyResponse>(getSheetsGetRowKeyUrl(ws,id,object),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsGetRowKeyQueryKey = (ws: string,
+    id: string,
+    object: string,) => {
+    return [
+    `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tables/${encodeURIComponent(object)}/row-key`
+    ] as const;
+    }
+
+
+export const getSheetsGetRowKeyQueryOptions = <TData = Awaited<ReturnType<typeof sheetsGetRowKey>>, TError = ErrorBody>(ws: string,
+    id: string,
+    object: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetRowKey>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSheetsGetRowKeyQueryKey(ws,id,object);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sheetsGetRowKey>>> = ({ signal }) => sheetsGetRowKey(ws,id,object, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: ws !== null && ws !== undefined && id !== null && id !== undefined && object !== null && object !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sheetsGetRowKey>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SheetsGetRowKeyQueryResult = NonNullable<Awaited<ReturnType<typeof sheetsGetRowKey>>>
+export type SheetsGetRowKeyQueryError = ErrorBody
+
+
+export function useSheetsGetRowKey<TData = Awaited<ReturnType<typeof sheetsGetRowKey>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    object: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetRowKey>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsGetRowKey>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsGetRowKey>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsGetRowKey<TData = Awaited<ReturnType<typeof sheetsGetRowKey>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    object: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetRowKey>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sheetsGetRowKey>>,
+          TError,
+          Awaited<ReturnType<typeof sheetsGetRowKey>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSheetsGetRowKey<TData = Awaited<ReturnType<typeof sheetsGetRowKey>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    object: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetRowKey>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Row key of a connected table
+ */
+
+export function useSheetsGetRowKey<TData = Awaited<ReturnType<typeof sheetsGetRowKey>>, TError = ErrorBody>(
+ ws: string,
+    id: string,
+    object: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sheetsGetRowKey>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSheetsGetRowKeyQueryOptions(ws,id,object,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sheetsPutRowKeyResponse200 = {
+  data: RowKey
+  status: 200
+}
+
+export type sheetsPutRowKeyResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsPutRowKeyResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsPutRowKeyResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsPutRowKeyResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsPutRowKeyResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsPutRowKeyResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsPutRowKeyResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsPutRowKeyResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsPutRowKeyResponseSuccess = (sheetsPutRowKeyResponse200) & {
+  headers: Headers;
+};
+export type sheetsPutRowKeyResponseError = (sheetsPutRowKeyResponse400 | sheetsPutRowKeyResponse401 | sheetsPutRowKeyResponse403 | sheetsPutRowKeyResponse404 | sheetsPutRowKeyResponse409 | sheetsPutRowKeyResponse500 | sheetsPutRowKeyResponse501 | sheetsPutRowKeyResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsPutRowKeyResponse = (sheetsPutRowKeyResponseSuccess | sheetsPutRowKeyResponseError)
+
+export const getSheetsPutRowKeyUrl = (ws: string,
+    id: string,
+    object: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tables/${encodeURIComponent(object)}/row-key`
+}
+
+/**
+ * Needs write.
+ * @summary Choose the row key of a connected table
+ */
+export const sheetsPutRowKey = async (ws: string,
+    id: string,
+    object: string,
+    rowKey: RowKey, options?: Parameters<typeof customInstance>[1]): Promise<sheetsPutRowKeyResponse> => {
+
+  return customInstance<sheetsPutRowKeyResponse>(getSheetsPutRowKeyUrl(ws,id,object),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(rowKey)
+  }
+);}
+
+
+
+
+
+export const getSheetsPutRowKeyMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsPutRowKey>>, TError,{ws: string;id: string;object: string;data: RowKey}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsPutRowKey>>, TError,{ws: string;id: string;object: string;data: RowKey}, TContext> => {
+
+const mutationKey = ['sheetsPutRowKey'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsPutRowKey>>, {ws: string;id: string;object: string;data: RowKey}> = (props) => {
+          const {ws,id,object,data} = props ?? {};
+
+          return  sheetsPutRowKey(ws,id,object,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsPutRowKeyMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsPutRowKey>>>
+    export type SheetsPutRowKeyMutationBody = RowKey
+    export type SheetsPutRowKeyMutationError = ErrorBody
+
+    /**
+ * @summary Choose the row key of a connected table
+ */
+export const useSheetsPutRowKey = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsPutRowKey>>, TError,{ws: string;id: string;object: string;data: RowKey}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsPutRowKey>>,
+        TError,
+        {ws: string;id: string;object: string;data: RowKey},
+        TContext
+      > => {
+      return useMutation(getSheetsPutRowKeyMutationOptions(options), queryClient);
     }
     export type sheetsApplyOpsResponse200 = {
   data: ApplyOpsResponse
@@ -5072,6 +8240,11 @@ export type sheetsRestoreVersionResponse404 = {
   status: 404
 }
 
+export type sheetsRestoreVersionResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type sheetsRestoreVersionResponse413 = {
   data: ErrorBody
   status: 413
@@ -5090,7 +8263,7 @@ export type sheetsRestoreVersionResponse503 = {
 export type sheetsRestoreVersionResponseSuccess = (sheetsRestoreVersionResponse200) & {
   headers: Headers;
 };
-export type sheetsRestoreVersionResponseError = (sheetsRestoreVersionResponse400 | sheetsRestoreVersionResponse401 | sheetsRestoreVersionResponse403 | sheetsRestoreVersionResponse404 | sheetsRestoreVersionResponse413 | sheetsRestoreVersionResponse500 | sheetsRestoreVersionResponse503) & {
+export type sheetsRestoreVersionResponseError = (sheetsRestoreVersionResponse400 | sheetsRestoreVersionResponse401 | sheetsRestoreVersionResponse403 | sheetsRestoreVersionResponse404 | sheetsRestoreVersionResponse409 | sheetsRestoreVersionResponse413 | sheetsRestoreVersionResponse500 | sheetsRestoreVersionResponse503) & {
   headers: Headers;
 };
 
