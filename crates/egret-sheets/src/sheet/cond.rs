@@ -229,9 +229,9 @@ pub fn scale_color(when: &CondWhen, ends: &ScaleEnds, value: &CondValue<'_>) -> 
         hi
     } else {
         match middle {
-            Some((mc, at)) if v <= at => lerp(lo, mc, (v - ends.min) / (at - ends.min)),
-            Some((mc, at)) => lerp(mc, hi, (v - at) / (ends.max - at)),
-            None => lerp(lo, hi, (v - ends.min) / (ends.max - ends.min)),
+            Some((mc, at)) if v <= at => lerp(lo, mc, share(v, ends.min, at)),
+            Some((mc, at)) => lerp(mc, hi, share(v, at, ends.max)),
+            None => lerp(lo, hi, share(v, ends.min, ends.max)),
         }
     };
     Some(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
@@ -247,8 +247,10 @@ pub fn scale_ends(when: &CondWhen, sorted: &[f64]) -> Option<ScaleEnds> {
     };
     let min = resolve_point(min, sorted)?;
     let max = resolve_point(max, sorted)?.max(min);
+    // `max(min).min(max)`, not `clamp`: `clamp` panics on a NaN bound, and the ends are finite
+    // for every finite input (see `resolve_point`), but a panic here would take the sheet down.
     let mid = match mid {
-        Some(p) => Some(resolve_point(p, sorted)?.clamp(min, max)),
+        Some(p) => Some(resolve_point(p, sorted)?.max(min).min(max)),
         None => None,
     };
     Some(ScaleEnds { min, mid, max })
@@ -262,12 +264,27 @@ fn resolve_point(p: &ScalePoint, sorted: &[f64]) -> Option<f64> {
             .filter(|x| (0.0..=100.0).contains(x))
             .map(|x| x / 100.0)
     };
-    match p.kind {
+    // Every answer is finite: data spanning ±1.7e308 must not make an infinite spread (`hi - lo`)
+    // and then NaN (`inf × 0`). A share of the data stays inside the data.
+    let within = |x: f64| x.max(lo).min(hi);
+    let at = match p.kind {
         PointKind::Min => Some(lo),
         PointKind::Max => Some(hi),
         PointKind::Number => value(),
-        PointKind::Percent => share().map(|s| lo + (hi - lo) * s),
-        PointKind::Percentile => share().map(|s| percentile_inc(sorted, s)),
+        PointKind::Percent => share().map(|s| within(mix(lo, hi, s))),
+        PointKind::Percentile => share().map(|s| within(percentile_inc(sorted, s))),
+    };
+    at.filter(|x| x.is_finite())
+}
+
+/// `a + (b - a) × t` for `t` in `[0, 1]`. When `b - a` overflows (data of both signs near
+/// ±1.7e308) it is the convex mix `a(1 − t) + b t`, which forms no spread and so no `inf × 0`.
+fn mix(a: f64, b: f64, t: f64) -> f64 {
+    let spread = b - a;
+    if spread.is_finite() {
+        a + spread * t
+    } else {
+        a * (1.0 - t) + b * t
     }
 }
 
@@ -277,12 +294,34 @@ fn percentile_inc(sorted: &[f64], s: f64) -> f64 {
     let i = rank.floor() as usize;
     let frac = rank - i as f64;
     match sorted.get(i + 1) {
-        Some(&next) => sorted[i] + (next - sorted[i]) * frac,
+        Some(&next) => mix(sorted[i], next, frac),
         None => sorted[i],
     }
 }
 
+/// How far `v` is from `a` to `b` as a share in `[0, 1]`, without ever forming an infinite
+/// spread (`b - a` of ±1.7e308 data) or a NaN.
+fn share(v: f64, a: f64, b: f64) -> f64 {
+    if b <= a {
+        return 0.0;
+    }
+    let (n, d) = (v - a, b - a);
+    let t = if n.is_finite() && d.is_finite() {
+        n / d
+    } else {
+        (v / 2.0 - a / 2.0) / (b / 2.0 - a / 2.0)
+    };
+    if t.is_nan() {
+        0.0
+    } else {
+        t.clamp(0.0, 1.0)
+    }
+}
+
 fn finite(s: &str) -> Option<f64> {
+    if s.len() > MAX_NUMBER_LEN {
+        return None;
+    }
     s.parse::<f64>().ok().filter(|x| x.is_finite())
 }
 
@@ -322,6 +361,10 @@ pub fn merge(hits: impl Iterator<Item = (CondStyle, bool)>) -> Option<CondStyle>
     (out != CondStyle::default()).then_some(out)
 }
 
+/// The longest decimal string that compares, in bytes. A longer one never matches a rule: the
+/// compare is O(length), so a rule number of millions of digits would cost every cell it meets.
+pub const MAX_NUMBER_LEN: usize = 128;
+
 /// Compares two decimal strings exactly: optional sign, digits with an optional fraction, an
 /// optional exponent (`1.5e-3`). `None` when either is not such a string.
 pub fn cmp_decimal(a: &str, b: &str) -> Option<Ordering> {
@@ -338,6 +381,9 @@ struct Decimal {
 
 impl Decimal {
     fn parse(s: &str) -> Option<Self> {
+        if s.len() > MAX_NUMBER_LEN {
+            return None;
+        }
         let (neg, rest) = match s.as_bytes().first()? {
             b'-' => (true, &s[1..]),
             b'+' => (false, &s[1..]),
@@ -824,5 +870,273 @@ mod tests {
             fill: Some("#445566".into()),
         };
         assert_eq!(merge([(all.clone(), false)].into_iter()), Some(all));
+    }
+
+    // ---- QA S3s (6a, 6b, 6c) ----
+
+    #[test]
+    fn extreme_data_never_panics_and_keeps_the_ends_finite_and_ordered() {
+        let kinds = [
+            (PointKind::Min, None),
+            (PointKind::Max, None),
+            (PointKind::Number, Some("0")),
+            (PointKind::Number, Some("1.7976931348623157e308")),
+            (PointKind::Number, Some("-1.7976931348623157e308")),
+            (PointKind::Percent, Some("0")),
+            (PointKind::Percent, Some("50")),
+            (PointKind::Percent, Some("100")),
+            (PointKind::Percentile, Some("0")),
+            (PointKind::Percentile, Some("33.3")),
+            (PointKind::Percentile, Some("100")),
+        ];
+        let datasets: [&[f64]; 7] = [
+            &[-f64::MAX, f64::MAX],
+            &[-f64::MAX, 0.0, f64::MAX],
+            &[f64::MAX, f64::MAX],
+            &[-f64::MAX],
+            &[5e-324, f64::MAX],
+            &[-f64::MAX, -5e-324],
+            &[0.0],
+        ];
+        let paint = [
+            n("0"),
+            n("1.7976931348623157e308"),
+            n("-1.7976931348623157e308"),
+        ];
+        for data in datasets {
+            for (k1, v1) in kinds {
+                for (k2, v2) in kinds {
+                    for (km, vm) in kinds
+                        .iter()
+                        .map(|k| Some(*k))
+                        .chain([None])
+                        .map(|k| match k {
+                            Some((k, v)) => (Some(k), v),
+                            None => (None, None),
+                        })
+                    {
+                        let w = CondWhen::Scale {
+                            min: point(k1, v1, "#000000"),
+                            mid: km.map(|k| point(k, vm, "#ff0000")),
+                            max: point(k2, v2, "#ffffff"),
+                        };
+                        let Some(ends) = scale_ends(&w, data) else {
+                            continue;
+                        };
+                        let ok = ends.min.is_finite()
+                            && ends.max.is_finite()
+                            && ends.min <= ends.max
+                            && ends
+                                .mid
+                                .is_none_or(|m| m.is_finite() && ends.min <= m && m <= ends.max);
+                        assert!(ok, "{data:?} {k1:?} {k2:?} {km:?} -> {ends:?}");
+                        for v in &paint {
+                            let c = scale_color(&w, &ends, v).expect("a colour");
+                            assert!(parse_color(&c).is_some(), "{c}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_spread_wider_than_f64_still_gives_the_colours_of_its_ends() {
+        let w = CondWhen::Scale {
+            min: point(PointKind::Percent, Some("0"), "#000000"),
+            mid: Some(point(PointKind::Percentile, Some("50"), "#ff0000")),
+            max: point(PointKind::Max, None, "#ffffff"),
+        };
+        let ends = scale_ends(&w, &[-f64::MAX, f64::MAX]).unwrap();
+        assert_eq!((ends.min, ends.max), (-f64::MAX, f64::MAX));
+        assert_eq!(ends.mid, Some(0.0));
+        assert_eq!(scale_color(&w, &ends, &n("0")).as_deref(), Some("#ff0000"));
+        assert_eq!(
+            scale_color(&w, &ends, &n("-1.7976931348623157e308")).as_deref(),
+            Some("#000000")
+        );
+        assert_eq!(
+            scale_color(&w, &ends, &n("1.7976931348623157e308")).as_deref(),
+            Some("#ffffff")
+        );
+        let two = scale(None);
+        let ends = scale_ends(&two, &[-f64::MAX, f64::MAX]).unwrap();
+        assert_eq!(
+            scale_color(&two, &ends, &n("0")).as_deref(),
+            Some("#808080")
+        );
+    }
+
+    #[test]
+    fn a_rule_number_over_the_length_cap_does_not_compare_and_is_cheap() {
+        let ok = format!("1{}", "0".repeat(MAX_NUMBER_LEN - 1));
+        assert_eq!(ok.len(), MAX_NUMBER_LEN);
+        assert_eq!(cmp_decimal(&ok, "1"), Some(Ordering::Greater));
+        let long = format!("1{}", "0".repeat(MAX_NUMBER_LEN));
+        assert_eq!(cmp_decimal(&long, "1"), None);
+        assert_eq!(cmp_decimal("1", &long), None);
+        let huge = "9".repeat(5_000_000);
+        let w = number(NumOp::Gt, &huge, None);
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            assert!(!matches(&w, &n(&huge)));
+            assert!(!matches(&w, &n("1")));
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(500),
+            "{:?}",
+            start.elapsed()
+        );
+        // A long number in a between rule refuses the whole rule.
+        assert!(!matches(&number(NumOp::Between, "0", Some(&huge)), &n("1")));
+    }
+
+    #[test]
+    fn a_negative_sorts_below_a_positive_whatever_the_magnitudes() {
+        for (lo, hi) in [
+            ("-1", "1"),
+            ("-1000", "1"),
+            ("-1", "1000"),
+            ("-1", "0"),
+            ("0", "1"),
+            ("-0.001", "0.0001"),
+            ("-1e9", "1e-9"),
+        ] {
+            assert_eq!(cmp_decimal(lo, hi), Some(Ordering::Less), "{lo} < {hi}");
+            assert_eq!(cmp_decimal(hi, lo), Some(Ordering::Greater), "{hi} > {lo}");
+        }
+        assert_eq!(cmp_decimal("-3", "-3"), Some(Ordering::Equal));
+        assert_eq!(cmp_decimal("-0", "-0.0"), Some(Ordering::Equal));
+        assert_eq!(cmp_decimal("-10", "-2"), Some(Ordering::Less));
+        assert_eq!(cmp_decimal("-2", "-10"), Some(Ordering::Greater));
+    }
+
+    #[test]
+    fn starts_with_and_ends_with_look_only_at_their_end() {
+        let starts = text(TextOp::StartsWith, "bc");
+        assert!(matches(&starts, &CondValue::Text("BCD")));
+        assert!(!matches(&starts, &CondValue::Text("abcd")));
+        assert!(!matches(&starts, &CondValue::Text("abc")));
+        let ends = text(TextOp::EndsWith, "ab");
+        assert!(matches(&ends, &CondValue::Text("xAB")));
+        assert!(!matches(&ends, &CondValue::Text("abx")));
+        assert!(!matches(&ends, &CondValue::Text("xabx")));
+        // The needle longer than the text, and the needle as the whole text.
+        assert!(!matches(&starts, &CondValue::Text("b")));
+        assert!(matches(&ends, &CondValue::Text("ab")));
+    }
+
+    #[test]
+    fn equal_ends_paint_the_minimum_colour_above_the_ends_too() {
+        let two = scale(None);
+        let ends = scale_ends(&two, &[3.0, 3.0]).unwrap();
+        for v in ["3", "4", "1000", "-5"] {
+            assert_eq!(
+                scale_color(&two, &ends, &n(v)).as_deref(),
+                Some("#000000"),
+                "{v}"
+            );
+        }
+        let three = scale(Some(point(PointKind::Number, Some("3"), "#ff0000")));
+        let ends = scale_ends(&three, &[3.0, 3.0]).unwrap();
+        for v in ["3", "4", "-5"] {
+            assert_eq!(
+                scale_color(&three, &ends, &n(v)).as_deref(),
+                Some("#000000"),
+                "{v}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_maximum_below_the_minimum_is_raised_to_it() {
+        let w = CondWhen::Scale {
+            min: point(PointKind::Number, Some("10"), "#000000"),
+            mid: Some(point(PointKind::Number, Some("7"), "#ff0000")),
+            max: point(PointKind::Number, Some("5"), "#ffffff"),
+        };
+        let ends = scale_ends(&w, &[0.0, 20.0]).unwrap();
+        assert_eq!((ends.min, ends.max, ends.mid), (10.0, 10.0, Some(10.0)));
+        // A maximum above the minimum is left alone.
+        let ok = CondWhen::Scale {
+            min: point(PointKind::Number, Some("5"), "#000000"),
+            mid: None,
+            max: point(PointKind::Number, Some("10"), "#ffffff"),
+        };
+        let ends = scale_ends(&ok, &[0.0, 20.0]).unwrap();
+        assert_eq!((ends.min, ends.max), (5.0, 10.0));
+    }
+
+    #[test]
+    fn percent_is_measured_from_the_lowest_value() {
+        let w = CondWhen::Scale {
+            min: point(PointKind::Percent, Some("25"), "#000000"),
+            mid: Some(point(PointKind::Percent, Some("50"), "#ff0000")),
+            max: point(PointKind::Percent, Some("75"), "#ffffff"),
+        };
+        let ends = scale_ends(&w, &[100.0, 200.0, 300.0]).unwrap();
+        assert_eq!((ends.min, ends.mid, ends.max), (150.0, Some(200.0), 250.0));
+    }
+
+    // ---- QA probe item 6, as assertions ----
+
+    #[test]
+    fn decimal_edges_neither_panic_nor_misorder() {
+        use std::cmp::Ordering::*;
+        let c = cmp_decimal;
+        assert_eq!(c("1e400", "1e399"), Some(Greater));
+        assert_eq!(c("-0.0e5", "0"), Some(Equal));
+        // An exponent past i64 is either ordered correctly or not a number; never the wrong way.
+        assert!(matches!(
+            c("1e9223372036854775807", "5"),
+            Some(Greater) | None
+        ));
+        assert!(matches!(
+            c("1e-9223372036854775808", "0"),
+            Some(Greater) | None
+        ));
+        assert!(matches!(
+            c("0e99999999999999999999", "0"),
+            Some(Equal) | None
+        ));
+        assert!(matches!(
+            c("0.00000000000000000001e-9223372036854775800", "0"),
+            Some(Greater) | None
+        ));
+        for bad in ["NaN", "inf", "1_0", "\u{ff11}", "", "e5", "1e"] {
+            assert_eq!(c(bad, "1"), None, "{bad:?}");
+            assert_eq!(c("1", bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_percentile_of_100_and_a_mid_at_extremes_give_ordered_finite_ends() {
+        let pt = |kind, v: Option<&str>| ScalePoint {
+            kind,
+            value: v.map(String::from),
+            color: "#000000".into(),
+        };
+        let sorted = [-1.7e308_f64, 1.7e308];
+        let w = CondWhen::Scale {
+            min: pt(PointKind::Min, None),
+            mid: Some(pt(PointKind::Number, Some("5"))),
+            max: pt(PointKind::Percentile, Some("100")),
+        };
+        let e = scale_ends(&w, &sorted).expect("ends");
+        assert!(e.min.is_finite() && e.max.is_finite() && e.min <= e.max);
+    }
+
+    #[test]
+    fn text_is_compared_as_written_not_normalised() {
+        // NFC needle against an NFD cell does not match; this pins the current rule.
+        let w = CondWhen::Text {
+            op: TextOp::Contains,
+            value: "H\u{e0} N\u{1ed9}i".into(),
+        };
+        assert!(!matches(
+            &w,
+            &CondValue::Text("Ha\u{300} No\u{323}\u{302}i")
+        ));
+        assert!(matches(&w, &CondValue::Text("H\u{e0} N\u{1ed9}i")));
     }
 }
