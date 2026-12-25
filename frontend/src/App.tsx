@@ -208,6 +208,7 @@ import Apps from "@/routes/explore/Apps";
 import AppEditPage from "@/routes/explore/AppEditPage";
 import AppViewPage from "@/routes/explore/AppViewPage";
 import DatabasesPage from "@/routes/explore/DatabasesPage";
+import SheetsSettings from "@/routes/admin/SheetsSettings";
 import WorkspaceSettings, { SettingsIndex } from "@/routes/explore/settings/WorkspaceSettings";
 import Members from "@/routes/explore/settings/Members";
 import RolesPermissions from "@/routes/explore/settings/RolesPermissions";
@@ -479,6 +480,7 @@ function ExploreRoutes() {
             <Route path="engines" element={<DatabasesPage />} />
             <Route path="general" element={<WorkspaceGeneral />} />
             <Route path="notifications" element={<Notifications />} />
+            <Route path="sheets" element={<RequireFeature feature="sheets"><SheetsSettings /></RequireFeature>} />
             <Route
               path="pools"
               element={

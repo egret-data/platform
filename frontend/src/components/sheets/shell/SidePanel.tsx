@@ -70,7 +70,11 @@ export function SidePanel({ panel, onClose, children }: { panel: PanelState | nu
   return (
     // Escape is caught where it bubbles up from any control inside the panel; the aside itself is not a control.
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-    <aside aria-label={title} data-name="side-panel" onKeyDown={onKeyDown} style={{ width }} className="relative flex shrink-0 flex-col border-l bg-background">
+    <aside aria-label={title} data-name="side-panel" onKeyDown={onKeyDown} style={{ "--panel-w": `${width}px` } as React.CSSProperties}
+      // (`max-[769px]` is "narrower than 769 px", the mirror of `min-[769px]`; Tailwind 4 makes `max-*` exclusive.) Wide screens: a column at the right, as wide as the resize handle says. At 768 px and below it is a bottom sheet:
+      // full width, pinned to the bottom edge, at most 45% of the viewport tall; the page keeps 45vh of room at its end (see SheetView) so the pivot, chart and tab bar can be scrolled clear of it.
+      className="relative flex shrink-0 flex-col bg-background min-[769px]:w-[var(--panel-w)] min-[769px]:border-l max-[769px]:fixed max-[769px]:inset-x-0 max-[769px]:bottom-0 max-[769px]:z-40 max-[769px]:max-h-[45vh] max-[769px]:w-full max-[769px]:border-t max-[769px]:shadow-lg"
+    >
       {/* The ARIA window splitter: a focusable separator that takes arrow keys and drags. */}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
       <div
@@ -84,7 +88,7 @@ export function SidePanel({ panel, onClose, children }: { panel: PanelState | nu
         tabIndex={0}
         onKeyDown={onHandleKey}
         onPointerDown={onHandleDown}
-        className="absolute inset-y-0 -left-1 w-2 cursor-col-resize hover:bg-accent focus-visible:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="absolute inset-y-0 -left-1 w-2 cursor-col-resize max-[769px]:hidden hover:bg-accent focus-visible:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
       <div className="flex items-center justify-between border-b px-3 py-2">
         <h2 className="text-sm font-semibold">{title}</h2>

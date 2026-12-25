@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::{fixture, fixture_with, Fixture};
+use egret_core::Error;
 use egret_sheets::settings::{self, RefreshSchedules, SheetsSettings};
 use egret_workflow::managed::SheetFlows;
 use serde_json::{json, Value};
@@ -287,6 +288,40 @@ fn item(v: &Value, wb: Uuid) -> Option<&Value> {
         .expect("items")
         .iter()
         .find(|i| i["workbook_id"] == wb.to_string())
+}
+
+/// The list never carries why a tab failed (spec §4.5, `policy::without_reasons` at the list's
+/// call site), even for an admin who may read it on the workbook itself: the reason is stored,
+/// `GET /refresh` shows it to a writer, and `GET /schedules` keeps only the tab and its code.
+#[tokio::test]
+async fn the_schedules_list_keeps_a_failed_tabs_code_but_never_its_reason() {
+    let f = sched_fixture().await;
+    let wb = scheduled(&f, 8).await;
+    *f.engine.fail_count.lock().unwrap() = Some(("orders".into(), Error::Forbidden));
+    let (s, run) = f.run(wb, &f.owner_tok).await;
+    assert_eq!(s, StatusCode::OK, "{run}");
+    assert_eq!(run["state"], json!("failed"), "{run}");
+
+    // A caller who may see the reason gets it on the workbook's own policy.
+    for tok in [&f.owner_tok, &f.admin_tok] {
+        let (s, pol) = f.get_refresh(wb, tok).await;
+        assert_eq!(s, StatusCode::OK, "{pol}");
+        let tab = &pol["status"]["tabs"][0];
+        assert_eq!(tab["code"], json!("source_forbidden"), "{pol}");
+        assert!(
+            !tab["message"].as_str().unwrap().is_empty(),
+            "a writer sees why the tab failed: {tab}"
+        );
+    }
+
+    // The list: same tab and code, no reason.
+    let (s, v) = list(&f, &f.admin_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let it = item(&v, wb).expect("the scheduled workbook");
+    let tab = &it["status"]["tabs"][0];
+    assert_eq!(tab["key"], json!("t1"), "{it}");
+    assert_eq!(tab["code"], json!("source_forbidden"), "{it}");
+    assert_eq!(tab["message"], json!(""), "the list must not say why: {it}");
 }
 
 #[tokio::test]

@@ -43,7 +43,11 @@ export function makeCtx(over: Partial<ShellContext> = {}): ShellContext {
     customFormat: vi.fn(),
     openShortcuts: vi.fn(),
     openDocs: vi.fn(),
-    s4: { import: false, export: false },
+    canExport: false,
+    exportSelection: null,
+    exportAs: vi.fn(),
+    canImport: false,
+    importFile: vi.fn(),
     ...over,
   };
 }

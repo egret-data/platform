@@ -425,4 +425,84 @@ test.describe("Sheets S3 visuals, mock API", () => {
       await context.close();
     });
   }
+
+  // G1 follow-up: at 768 px and below the editor is a bottom sheet under the result, never a column that covers it,
+  // and a double-click on the result header brings it back after Close.
+  for (const width of [768, 390] as const) {
+    test(`editor is a bottom sheet at ${width}px and reopens from the result header`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport: { width, height: width === 768 ? 1024 : 844 }, deviceScaleFactor: 1 });
+      const page = await context.newPage();
+      await mockApi(page, newState());
+      await theme(page, "light");
+      await page.goto(`/explore/${WS}/sheets/${WB}`);
+      await expect(page.getByRole("textbox", { name: "Workbook name" })).toBeVisible({ timeout: 120_000 });
+
+      const box = async (loc: ReturnType<Page["locator"]>) => {
+        const b = await loc.boundingBox();
+        if (b === null) throw new Error("no box");
+        return b;
+      };
+      /** The part of `target` that shows above the panel: the result must keep real room, not a sliver. */
+      const visibleAbove = async (panel: ReturnType<Page["locator"]>, target: ReturnType<Page["locator"]>) => {
+        const p = await box(panel);
+        const t = await box(target);
+        return Math.min(t.y + t.height, p.y) - Math.max(t.y, 0);
+      };
+
+      await page.getByRole("menuitem", { name: "Insert" }).click();
+      await page.getByRole("menuitem", { name: "Pivot table" }).click();
+      await expect(page.getByTestId("pivot-pane")).toBeVisible();
+      const addTo = async (field: string, zone: string) => {
+        await page.getByRole("button", { name: `Field menu for ${field}` }).click();
+        await page.getByRole("menuitem", { name: `Add to ${zone}` }).click();
+      };
+      await addTo("Order date", "Rows");
+      await addTo("Region", "Columns");
+      await addTo("Amount", "Values");
+      await expect(page.getByTestId("pivot-result")).toBeVisible();
+      await page.waitForTimeout(500);
+
+      const panel = page.getByRole("complementary", { name: "Pivot table" });
+      const sheet = await box(panel);
+      expect(Math.round(sheet.width), "the panel spans the viewport").toBeGreaterThanOrEqual(width - 2);
+      expect(Math.round(sheet.y + sheet.height), "and sits on the bottom edge").toBe(page.viewportSize()!.height);
+      expect(sheet.height, "the panel takes at most 45% of the viewport").toBeLessThanOrEqual(Math.round((page.viewportSize()!.height) * 0.45) + 1);
+      expect(await visibleAbove(panel, page.getByTestId("viz-result-header")), "the result header stays above the sheet").toBeGreaterThan(20);
+      expect(await visibleAbove(panel, page.getByTestId("pivot-result")), "the pivot result keeps room above the sheet").toBeGreaterThan(100);
+      await expect(panel.getByRole("separator", { name: "Resize panel" })).toBeHidden();
+      // The tab bar under the grid can be scrolled clear of the sheet: the page keeps room for it.
+      const bottomBar = page.locator('[data-name="bottom-bar"]');
+      // The page scrolls in the app shell's main area, not the window: scroll every scrollable ancestor of the bar to its end.
+      await bottomBar.evaluate(el => {
+        for (let n: HTMLElement | null = el; n !== null; n = n.parentElement) {
+          if (n.scrollHeight > n.clientHeight && /auto|scroll/.test(getComputedStyle(n).overflowY)) n.scrollTop = n.scrollHeight;
+        }
+      });
+      await page.waitForTimeout(300);
+      const bar = await box(bottomBar);
+      expect(Math.round(bar.y + bar.height), "the sheet does not hide the tab bar once scrolled").toBeLessThanOrEqual(Math.round((await box(panel)).y) + 1);
+      await page.screenshot({ path: `${SHOTS}/pivot-editor-sheet-${width}.png` });
+
+      // Close, then bring it back by double-clicking the result header.
+      await panel.getByRole("button", { name: "Close panel" }).click();
+      await expect(panel).toHaveCount(0);
+      await page.getByTestId("viz-result-header").dblclick();
+      await expect(panel).toBeVisible();
+      await expect(page.getByRole("button", { name: "Edit pivot table" })).toHaveCount(0);
+      // ... and with the Edit button, which also works on a touch screen.
+      await panel.getByRole("button", { name: "Close panel" }).click();
+      await page.getByRole("button", { name: "Edit pivot table" }).click();
+      await expect(panel).toBeVisible();
+
+      await page.getByRole("menuitem", { name: "Insert" }).click();
+      await page.getByRole("menuitem", { name: "Chart" }).click();
+      const chartPanel = page.getByRole("complementary", { name: "Chart" });
+      await expect(chartPanel).toBeVisible();
+      expect(Math.round((await box(chartPanel)).width), "the chart editor spans the viewport").toBeGreaterThanOrEqual(width - 2);
+      expect(await visibleAbove(chartPanel, page.getByTestId("viz-result-header")), "the chart header stays above the sheet").toBeGreaterThan(20);
+      expect(await visibleAbove(chartPanel, page.getByTestId("chart-pane").locator("section")), "the chart keeps room above the sheet").toBeGreaterThan(100);
+      await page.screenshot({ path: `${SHOTS}/chart-editor-sheet-${width}.png` });
+      await context.close();
+    });
+  }
 });

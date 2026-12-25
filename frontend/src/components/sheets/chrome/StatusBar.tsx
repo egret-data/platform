@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/api/client";
 import type { RowsRange, SummaryResponse } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
+import { DecimalSum, formatDecimalCapped } from "../decimal";
 import { isWindowUnavailable, sheetErrorText } from "@/components/sheets/sheetErrors";
 import type { SelectionStats } from "../grid/sheet/SheetCellSource";
 import { planSummary, type SheetSelection } from "./selection";
@@ -180,6 +181,9 @@ function SheetStatus({ stats }: SheetStatusProps) {
   let body: React.ReactNode = null;
   if (stats !== null && stats.count > 0) {
     const text = (n: number) => figures.format(n);
+    // The sum arrives as an exact decimal string; the average is derived from it on `bigint`, rounded to two places.
+    const total = new DecimalSum();
+    total.add(stats.sum);
     if (!stats.complete) {
       body = (
         <>
@@ -192,8 +196,8 @@ function SheetStatus({ stats }: SheetStatusProps) {
     } else {
       body = (
         <>
-          {stats.numeric >= 2 && <Figure label="Sum" value={text(stats.sum)} />}
-          {stats.numeric >= 2 && <Figure label="Avg" value={text(stats.sum / stats.numeric)} />}
+          {stats.numeric >= 2 && <Figure label="Sum" value={formatDecimalCapped(stats.sum)} />}
+          {stats.numeric >= 2 && <Figure label="Avg" value={formatDecimalCapped(total.average(stats.numeric))} />}
           <Figure label="Count" value={text(stats.count)} />
         </>
       );

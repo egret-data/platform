@@ -197,7 +197,7 @@ describe("StatusBar", () => {
 });
 
 describe("StatusBar on a sheet tab and with the data-as-of stamp", () => {
-  const stats = (over: Partial<{ count: number; numeric: number; sum: number; complete: boolean }> = {}) => ({ count: 3, numeric: 2, sum: 3, complete: true, ...over });
+  const stats = (over: Partial<{ count: number; numeric: number; sum: string; complete: boolean }> = {}) => ({ count: 3, numeric: 2, sum: "3", complete: true, ...over });
   const group = () => screen.getByRole("group", { name: "Selection summary" });
 
   it("2×2 of 1, 2, 'x', empty: Sum 3, Avg 1.5, Count 3", () => {
@@ -208,14 +208,14 @@ describe("StatusBar on a sheet tab and with the data-as-of stamp", () => {
   });
 
   it("one numeric cell shows only Count 1", () => {
-    render(<StatusBar kind="sheet" stats={stats({ count: 1, numeric: 1, sum: 5 })} />);
+    render(<StatusBar kind="sheet" stats={stats({ count: 1, numeric: 1, sum: "5" })} />);
     expect(screen.getByTitle("Count 1")).toBeInTheDocument();
     expect(screen.queryByTitle(/^Sum/)).toBeNull();
     expect(screen.queryByTitle(/^Avg/)).toBeNull();
   });
 
   it("an incomplete selection says Count only and never shows a sum", () => {
-    render(<StatusBar kind="sheet" stats={stats({ complete: false, count: 4, numeric: 4, sum: 10 })} />);
+    render(<StatusBar kind="sheet" stats={stats({ complete: false, count: 4, numeric: 4, sum: "10" })} />);
     expect(group()).toHaveTextContent("Count only");
     expect(screen.getByTitle("Count 4")).toBeInTheDocument();
     expect(screen.queryByTitle(/^Sum/)).toBeNull();
@@ -224,14 +224,35 @@ describe("StatusBar on a sheet tab and with the data-as-of stamp", () => {
   it("nothing selected or nothing in the cells shows no figures", () => {
     const { rerender } = render(<StatusBar kind="sheet" stats={null} />);
     expect(screen.queryByTitle(/^Count/)).toBeNull();
-    rerender(<StatusBar kind="sheet" stats={stats({ count: 0, numeric: 0, sum: 0 })} />);
+    rerender(<StatusBar kind="sheet" stats={stats({ count: 0, numeric: 0, sum: "0" })} />);
     expect(screen.queryByTitle(/^Count/)).toBeNull();
   });
 
-  it("formats with at most two decimals and groups thousands", () => {
-    render(<StatusBar kind="sheet" stats={stats({ count: 2, numeric: 2, sum: 1234.5678 })} />);
-    expect(screen.getByTitle("Sum 1,234.57")).toBeInTheDocument();
+  it("groups thousands, shows the sum exactly and rounds only the average to two decimals", () => {
+    render(<StatusBar kind="sheet" stats={stats({ count: 2, numeric: 2, sum: "1234.5678" })} />);
+    expect(screen.getByTitle("Sum 1,234.5678")).toBeInTheDocument();
     expect(screen.getByTitle("Avg 617.28")).toBeInTheDocument();
+  });
+
+  it("a sum of 400 digits is shown in exponent form, so it cannot blow the layout", () => {
+    render(<StatusBar kind="sheet" stats={stats({ count: 2, numeric: 2, sum: `1${"0".repeat(400)}` })} />);
+    expect(screen.getByTitle("Sum 1e+400")).toBeInTheDocument();
+    expect(screen.getByTitle("Avg 5e+399")).toBeInTheDocument();
+    expect(group().textContent!.length).toBeLessThan(80);
+  });
+
+  it("a 30-digit sum is still written out in full", () => {
+    render(<StatusBar kind="sheet" stats={stats({ count: 2, numeric: 2, sum: "123456789012345678901234567890" })} />);
+    expect(screen.getByTitle("Sum 123,456,789,012,345,678,901,234,567,890")).toBeInTheDocument();
+  });
+
+  it("shows 0.1 + 0.2 as 0.3 and a 20-digit sum with every digit", () => {
+    const { rerender } = render(<StatusBar kind="sheet" stats={stats({ sum: "0.3" })} />);
+    expect(screen.getByTitle("Sum 0.3")).toBeInTheDocument();
+    expect(screen.getByTitle("Avg 0.15")).toBeInTheDocument();
+    rerender(<StatusBar kind="sheet" stats={stats({ sum: "12345678901234567890.12" })} />);
+    expect(screen.getByTitle("Sum 12,345,678,901,234,567,890.12")).toBeInTheDocument();
+    expect(screen.getByTitle("Avg 6,172,839,450,617,283,945.06")).toBeInTheDocument();
   });
 
   it("a pivot or chart tab shows nothing on the left but still the as-of stamp", () => {

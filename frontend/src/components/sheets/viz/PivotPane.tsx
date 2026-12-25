@@ -1,3 +1,4 @@
+import { VizResultHeader } from "./VizResultHeader";
 import { createElement, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { DndContext, KeyboardSensor, PointerSensor, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
@@ -122,6 +123,8 @@ export interface PivotPaneProps {
    * editor; the result and the viz state stay here. Omitted: the editor is drawn inline beside the result.
    */
   editorHost?: HTMLElement | null;
+  /** Reopens the editor in the side panel; given only while it is closed. */
+  onOpenEditor?: () => void;
 }
 
 /**
@@ -130,7 +133,7 @@ export interface PivotPaneProps {
  * gives undo/redo and the S1 autosave saves it. The run uses the current viz as a draft, so edits are live before
  * they are saved.
  */
-export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWrite, onChange, onDrill, persisted = true, savedRev = null, editorHost }: PivotPaneProps) {
+export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWrite, onChange, onDrill, persisted = true, savedRev = null, editorHost, onOpenEditor }: PivotPaneProps) {
   const ws = useParams().workspace ?? "";
   const viz = tab.viz!;
   const cfg = useMemo(() => pivotConfigOf(viz), [viz]);
@@ -301,6 +304,7 @@ export function PivotPane({ workbookId, tab, sourceTab, columns, session, canWri
         {editorHost === undefined && <aside className="w-full shrink-0 space-y-3 min-[769px]:w-72 min-[769px]:border-r min-[769px]:pr-4">{editor}</aside>}
         {editorHost != null && createPortal(<div className="space-y-3 p-3" data-name="pivot-editor">{editor}</div>, editorHost)}
         <div className="min-w-0 flex-1 space-y-3">
+          <VizResultHeader name={tab.name} label="pivot table" onOpenEditor={onOpenEditor} />
           {slow && (
             <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
               <span>Calculating the pivot…</span>

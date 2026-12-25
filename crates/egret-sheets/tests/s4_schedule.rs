@@ -24,6 +24,16 @@ use uuid::Uuid;
 
 type Call = (Uuid, Uuid, Uuid, String, RefreshStatus);
 
+/// No wait in this file should take more than a few seconds. A broken schedule or retry loop
+/// (QA S3 on B4) must fail the test inside a minute rather than hang the suite.
+const HANG: Duration = Duration::from_secs(60);
+
+async fn bounded<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(HANG, f).await.unwrap_or_else(|_| {
+        panic!("{what} did not finish within {HANG:?}: a schedule or retry loop hangs")
+    })
+}
+
 #[derive(Default)]
 struct FakeNotifier {
     calls: Mutex<Vec<Call>>,
@@ -120,10 +130,13 @@ fn task(ws: Uuid, wb: Uuid) -> TaskInput {
 impl Sx {
     /// What the scheduler does at the trigger's date: the flow's task runs.
     async fn fire(&self, wb: Uuid) -> egret_workflow::worker::Outcome {
-        RefreshWorkbook::with_port(self.port.clone() as Arc<dyn SheetRefreshPort>)
-            .run(&task(self.ws, wb))
-            .await
-            .unwrap()
+        bounded(
+            "the scheduled run",
+            RefreshWorkbook::with_port(self.port.clone() as Arc<dyn SheetRefreshPort>)
+                .run(&task(self.ws, wb)),
+        )
+        .await
+        .unwrap()
     }
 
     async fn flow(&self, wb: Uuid) -> Option<(Uuid, String, Option<String>)> {
@@ -154,7 +167,11 @@ impl Sx {
 
     async fn scheduled_workbook(&self) -> Uuid {
         let wb = self.f.workbook(&[("t1", "orders")]).await;
-        let (s, v) = self.f.put_refresh(wb, &self.f.owner_tok, daily_hcm()).await;
+        let (s, v) = bounded(
+            "saving the schedule",
+            self.f.put_refresh(wb, &self.f.owner_tok, daily_hcm()),
+        )
+        .await;
         assert_eq!(s, StatusCode::OK, "{v}");
         wb
     }
@@ -455,27 +472,30 @@ async fn europe_berlin_0230_follows_the_scheduler_across_both_dst_changes() {
     let flow = egret_workflow::spec::parse(&source).expect("the stored source parses");
     let trigger =
         egret_workflow::trigger::schedule::ScheduleTrigger::resolve(&flow.triggers[0]).unwrap();
-    let day = |a: &str, b: &str| trigger.ticks_through(a.parse().unwrap(), b.parse().unwrap(), 10);
+    // `ticks_through` is plain sync code: a tokio timeout cannot stop it, so it runs on its own
+    // thread and the test gives up on it after `HANG`.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let day =
+            |a: &str, b: &str| trigger.ticks_through(a.parse().unwrap(), b.parse().unwrap(), 10);
+        let _ = tx.send([
+            day("2027-03-27T00:00:00Z", "2027-03-27T22:59:59Z"),
+            day("2027-03-27T23:00:00Z", "2027-03-28T21:59:59Z"),
+            day("2027-03-28T22:00:00Z", "2027-03-29T21:59:59Z"),
+            day("2027-10-30T22:00:00Z", "2027-10-31T22:59:59Z"),
+        ]);
+    });
+    let [before, spring, after, fall] = rx
+        .recv_timeout(HANG)
+        .unwrap_or_else(|_| panic!("the scheduler's tick walk did not finish within {HANG:?}"));
     // Spring forward: 02:30 does not exist on the 28th and the shared scheduler (Kestra's
     // semantics) skips that one day; the day before and after fire once.
-    assert_eq!(
-        day("2027-03-27T00:00:00Z", "2027-03-27T22:59:59Z"),
-        (1, false)
-    );
-    assert_eq!(
-        day("2027-03-27T23:00:00Z", "2027-03-28T21:59:59Z"),
-        (0, false)
-    );
-    assert_eq!(
-        day("2027-03-28T22:00:00Z", "2027-03-29T21:59:59Z"),
-        (1, false)
-    );
+    assert_eq!(before, (1, false));
+    assert_eq!(spring, (0, false));
+    assert_eq!(after, (1, false));
     // Fall back (2027-10-31, 02:30 happens twice): the scheduler fires at both. A second run
     // is a harmless re-validation (one point per run, advisory lock), a skipped day is not.
-    assert_eq!(
-        day("2027-10-30T22:00:00Z", "2027-10-31T22:59:59Z"),
-        (2, false)
-    );
+    assert_eq!(fall, (2, false));
 }
 
 /// The flow is named by the workbook's id, so a rename (or a same-named workbook elsewhere)

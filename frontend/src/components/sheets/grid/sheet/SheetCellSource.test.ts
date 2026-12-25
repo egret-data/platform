@@ -157,20 +157,36 @@ describe("SheetCellSource.selectionStats: what the status bar sums", () => {
 
   it("a 2x2 of 1, 2, 'x' and an empty cell: sum 3, 2 numeric, count 3", () => {
     const source = make([n(0, 0, "1"), n(0, 1, "2"), s(1, 0, "x")]);
-    expect(source.selectionStats({ r0: 0, c0: 0, r1: 1, c1: 1 })).toEqual({ count: 3, numeric: 2, sum: 3, complete: true });
+    expect(source.selectionStats({ r0: 0, c0: 0, r1: 1, c1: 1 })).toEqual({ count: 3, numeric: 2, sum: "3", complete: true });
   });
 
   it("text that looks numeric ('1,200', '5') is counted but never summed", () => {
     const source = make([s(0, 0, "1,200"), s(0, 1, "5"), n(1, 0, "7")]);
     const stats = source.selectionStats({ r0: 0, c0: 0, r1: 1, c1: 1 });
-    expect(stats).toMatchObject({ count: 3, numeric: 1, sum: 7 });
+    expect(stats).toMatchObject({ count: 3, numeric: 1, sum: "7" });
   });
 
   it("-0 and 1e21 are numbers; a sum of negative zeros is 0, not -0", () => {
     const source = make([n(0, 0, "-0"), n(0, 1, "-0"), n(1, 0, "1e21")]);
     const stats = source.selectionStats({ r0: 0, c0: 0, r1: 0, c1: 1 });
-    expect(Object.is(stats.sum, 0)).toBe(true);
-    expect(source.selectionStats({ r0: 1, c0: 0, r1: 1, c1: 0 }).sum).toBe(1e21);
+    expect(stats.sum).toBe("0");
+    expect(source.selectionStats({ r0: 1, c0: 0, r1: 1, c1: 0 }).sum).toBe("1000000000000000000000");
+  });
+
+  it("sums decimal strings exactly: 0.1 + 0.2 is 0.3", () => {
+    const source = make([n(0, 0, "0.1"), n(0, 1, "0.2")]);
+    expect(source.selectionStats({ r0: 0, c0: 0, r1: 0, c1: 1 })).toEqual({ count: 2, numeric: 2, sum: "0.3", complete: true });
+  });
+
+  it("sums 20-digit decimals without rounding them to a double", () => {
+    const source = make([n(0, 0, "12345678901234567890.12"), n(1, 0, "0.01"), n(2, 0, "-0.13")]);
+    expect(source.selectionStats({ r0: 0, c0: 0, r1: 2, c1: 0 }).sum).toBe("12345678901234567890");
+    expect(source.selectionStats({ r0: 0, c0: 0, r1: 1, c1: 0 }).sum).toBe("12345678901234567890.13");
+  });
+
+  it("a number cell that is not a finite decimal is counted, not summed", () => {
+    const source = make([n(0, 0, "1"), n(0, 1, "NaN"), n(1, 0, "2")]);
+    expect(source.selectionStats({ r0: 0, c0: 0, r1: 1, c1: 1 })).toMatchObject({ count: 3, numeric: 2, sum: "3" });
   });
 
   it("a selection reaching rows a truncated snapshot did not load is not complete", () => {
@@ -183,13 +199,13 @@ describe("SheetCellSource.selectionStats: what the status bar sums", () => {
 
   it("a whole-sheet selection reads the stored cells, not every cell address", () => {
     const source = make([n(5, 5, "4"), n(900, 20, "6")]);
-    expect(source.selectionStats({ r0: 0, c0: 0, r1: 999, c1: 25 })).toEqual({ count: 2, numeric: 2, sum: 10, complete: true });
+    expect(source.selectionStats({ r0: 0, c0: 0, r1: 999, c1: 25 })).toEqual({ count: 2, numeric: 2, sum: "10", complete: true });
   });
 
   it("typed text still pending counts as a cell and is not summed", () => {
     const source = make([n(0, 0, "1")]);
     source.setPending([{ r: 0, c: 1, input: "9" }]);
     const stats = source.selectionStats({ r0: 0, c0: 0, r1: 0, c1: 1 });
-    expect(stats).toMatchObject({ count: 2, numeric: 1, sum: 1 });
+    expect(stats).toMatchObject({ count: 2, numeric: 1, sum: "1" });
   });
 });

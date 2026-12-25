@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 
@@ -29,7 +30,11 @@ export interface PivotTabPaneProps {
   savedRev?: number | null;
   /** The side panel's body, where the editor is drawn (`null`: closed). Omitted: inline. */
   editorHost?: HTMLElement | null;
+  /** Reopens the editor in the side panel; given only while it is closed. */
+  onOpenEditor?: () => void;
 }
+
+const SOURCE_DELETED = "The data tab this pivot uses was deleted. Delete this pivot or pick another source.";
 
 function Notice({ children }: { children: React.ReactNode }) {
   return <p role="alert" className="m-4 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">{children}</p>;
@@ -39,7 +44,7 @@ function Notice({ children }: { children: React.ReactNode }) {
  * A pivot tab in the workbook: finds the data tab the pivot reads, takes that tab's shared session (`linking.ts`, so a
  * chart on the same tab and the grid itself use the same one) and hands both to `PivotPane`.
  */
-export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTabs, onDrilled, persisted = true, savedRev = null, editorHost }: PivotTabPaneProps) {
+export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTabs, onDrilled, persisted = true, savedRev = null, editorHost, onOpenEditor }: PivotTabPaneProps) {
   const ws = useParams().workspace ?? "";
   const source = tab.viz?.source;
   const sourceTab = source !== undefined && "tab" in source ? tabs.find((t) => t.key === source.tab && (t.kind ?? "data") === "data") : undefined;
@@ -68,7 +73,15 @@ export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTab
     }
   };
 
-  if (tab.viz === undefined || sourceTab === undefined) return <Notice>The data tab this pivot uses was deleted. Delete this pivot or pick another source.</Notice>;
+  if (tab.viz === undefined || sourceTab === undefined) {
+    // The editor lives in the side panel: with no pane to draw it, the panel would be an empty box, so it says the same there.
+    return (
+      <>
+        <Notice>{SOURCE_DELETED}</Notice>
+        {editorHost != null && createPortal(<Notice>{SOURCE_DELETED}</Notice>, editorHost)}
+      </>
+    );
+  }
   const forbidden = session.error ? sourceForbiddenObject(session.error) : null;
   if (forbidden !== null) return <div className="p-4"><SourceForbidden ws={ws} object={forbidden} /></div>;
   if (session.error) return <Notice>The data tab could not be opened. Try again.</Notice>;
@@ -95,6 +108,7 @@ export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTab
         persisted={persisted}
         savedRev={savedRev}
         editorHost={editorHost}
+        onOpenEditor={writable ? onOpenEditor : undefined}
       />
     </>
   );

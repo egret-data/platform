@@ -1,3 +1,4 @@
+import { DecimalSum } from "../../decimal";
 import type { Cell, CellSource } from "../source/CellSource";
 import { columnLetter } from "../theme/sheetTheme";
 import type { ApplyOpsResponse, CellOp, CellRange, CellStyle, SheetCell, SheetSnapshot } from "./types";
@@ -10,7 +11,8 @@ const DEFAULT_STYLE: CellStyle = { id: 0, num_fmt: null, b: false, i: false, u: 
 export interface SelectionStats {
   count: number;
   numeric: number;
-  sum: number;
+  /** The exact sum as a plain decimal string (never a double). */
+  sum: string;
   complete: boolean;
 }
 
@@ -177,19 +179,16 @@ export class SheetCellSource implements CellSource {
     }
     let count = 0;
     let numeric = 0;
-    let sum = 0;
+    const sum = new DecimalSum();
     for (const [r, c] of addresses) {
       const cell = this.peek(r, c);
       if (cell === undefined || cell.t === "null") continue;
       count += 1;
       if (cell.t !== "n") continue;
-      const n = Number(cell.v);
-      if (!Number.isFinite(n)) continue;
+      if (!sum.add(cell.v)) continue;
       numeric += 1;
-      sum += n;
     }
-    // `-0 + 0` is `0`: a sum of negative zeros must not print as "-0".
-    return { count, numeric, sum: sum + 0, complete };
+    return { count, numeric, sum: sum.toString(), complete };
   }
 
   isPending(row: number, col: number): boolean {

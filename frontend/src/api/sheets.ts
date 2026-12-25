@@ -32,6 +32,18 @@ export function useSheetsMaxTabs(ws: string): number {
   return typeof max === "number" && Number.isInteger(max) && max >= 1 ? max : DEFAULT_MAX_TABS;
 }
 
+/** Largest import file in MB when the workspace's settings cannot be read (the server's default). */
+export const DEFAULT_IMPORT_MAX_MB = 100;
+
+/** The workspace's `import_max_mb`; `DEFAULT_IMPORT_MAX_MB` while loading, when unreadable, or from a pre-S4 server. */
+export function useSheetsImportMaxMb(ws: string): number {
+  const query = useSheetsGetSettings(ws, {
+    query: { retry: false, staleTime: 5 * 60_000, select: (r) => (r.status === 200 ? r.data.import_max_mb : null) },
+  });
+  const max = query.data;
+  return typeof max === "number" && Number.isInteger(max) && max >= 1 ? max : DEFAULT_IMPORT_MAX_MB;
+}
+
 /** Key of the one tab a new workbook starts with (`[a-z0-9]{1,16}`). */
 export const FIRST_TAB_KEY = "t1";
 

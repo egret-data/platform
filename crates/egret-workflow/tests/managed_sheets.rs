@@ -8,6 +8,17 @@ use egret_analytics_api::{RefreshFlowSpec, SheetRefreshFlowPort};
 use egret_workflow::managed::SheetFlows;
 use uuid::Uuid;
 
+/// No wait in this file should take more than a few seconds. A broken schedule loop (the next
+/// fire time a sync or a publish computes, QA S3 on B4) must fail the test inside a minute
+/// rather than hang the suite.
+const HANG: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn bounded<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(HANG, f)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish within {HANG:?}: a schedule loop hangs"))
+}
+
 const OK: &str = "id: mine\nnamespace: team.a\ntasks:\n  - id: go\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n";
 
 fn refresh_task(workbook: Uuid) -> String {
@@ -55,11 +66,14 @@ async fn refused(r: axum::response::Response, what: &str) {
 }
 
 async fn create(f: &Fx, source: &str) -> axum::response::Response {
-    common::post(
-        &f.app,
-        &format!("/api/ws/{}/workflows/flows", f.ws),
-        f.user,
-        serde_json::json!({ "source": source }),
+    bounded(
+        "create",
+        common::post(
+            &f.app,
+            &format!("/api/ws/{}/workflows/flows", f.ws),
+            f.user,
+            serde_json::json!({ "source": source }),
+        ),
     )
     .await
 }
@@ -87,11 +101,14 @@ async fn renaming_a_flow_into_egret_sheets_is_refused() {
     let Some(f) = fx().await else { return };
     let made = common::json(create(&f, OK).await).await;
     let id = made["id"].as_str().unwrap();
-    let r = common::put(
-        &f.app,
-        &format!("/api/ws/{}/workflows/flows/{id}", f.ws),
-        f.user,
-        serde_json::json!({ "source": in_namespace("egret.sheets") }),
+    let r = bounded(
+        "put",
+        common::put(
+            &f.app,
+            &format!("/api/ws/{}/workflows/flows/{id}", f.ws),
+            f.user,
+            serde_json::json!({ "source": in_namespace("egret.sheets") }),
+        ),
     )
     .await;
     refused(r, "rename").await;
@@ -102,13 +119,16 @@ async fn importing_into_egret_sheets_is_refused() {
     let Some(f) = fx().await else { return };
     let yaml = in_namespace("egret.sheets");
     let body = format!("--XB\r\nContent-Disposition: form-data; name=\"fileUpload\"; filename=\"f.yml\"\r\nContent-Type: application/x-yaml\r\n\r\n{yaml}\r\n--XB--\r\n");
-    let r = common::send_raw(
-        &f.app,
-        "POST",
-        &format!("/api/ws/{}/workflows/flows/import", f.ws),
-        f.user,
-        "multipart/form-data; boundary=XB",
-        body.into_bytes(),
+    let r = bounded(
+        "send_raw",
+        common::send_raw(
+            &f.app,
+            "POST",
+            &format!("/api/ws/{}/workflows/flows/import", f.ws),
+            f.user,
+            "multipart/form-data; boundary=XB",
+            body.into_bytes(),
+        ),
     )
     .await;
     let st = r.status();
@@ -146,11 +166,14 @@ async fn update_refuses_to_add_a_refresh_task() {
     let Some(f) = fx().await else { return };
     let made = common::json(create(&f, OK).await).await;
     let id = made["id"].as_str().unwrap();
-    let r = common::put(
-        &f.app,
-        &format!("/api/ws/{}/workflows/flows/{id}", f.ws),
-        f.user,
-        serde_json::json!({ "source": refresh_task(Uuid::new_v4()) }),
+    let r = bounded(
+        "put",
+        common::put(
+            &f.app,
+            &format!("/api/ws/{}/workflows/flows/{id}", f.ws),
+            f.user,
+            serde_json::json!({ "source": refresh_task(Uuid::new_v4()) }),
+        ),
     )
     .await;
     refused(r, "update").await;
@@ -172,11 +195,14 @@ async fn publish_refuses_a_stored_draft_with_a_refresh_task() {
     .execute(&f.db.pool)
     .await
     .unwrap();
-    let r = common::post(
-        &f.app,
-        &format!("/api/ws/{}/workflows/flows/{id}/publish", f.ws),
-        f.user,
-        serde_json::json!({ "note": "x" }),
+    let r = bounded(
+        "post",
+        common::post(
+            &f.app,
+            &format!("/api/ws/{}/workflows/flows/{id}/publish", f.ws),
+            f.user,
+            serde_json::json!({ "note": "x" }),
+        ),
     )
     .await;
     refused(r, "publish").await;
@@ -200,7 +226,9 @@ async fn the_hidden_flow_holds_the_task_and_a_person_cannot_change_it() {
     let Some(f) = fx().await else { return };
     let flows = SheetFlows::new(f.db.clone());
     let wb = Uuid::new_v4();
-    flows.sync(spec(f.ws, wb, f.user.0)).await.unwrap();
+    bounded("sync", flows.sync(spec(f.ws, wb, f.user.0)))
+        .await
+        .unwrap();
     let (id, ns, managed, state): (Uuid, String, Option<String>, String) = sqlx::query_as(
         "SELECT id, namespace, managed_by, state FROM workflow.flows WHERE workspace_id = $1",
     )
@@ -212,11 +240,14 @@ async fn the_hidden_flow_holds_the_task_and_a_person_cannot_change_it() {
         (ns.as_str(), managed.as_deref(), state.as_str()),
         ("egret.sheets", Some("sheets"), "live")
     );
-    let r = common::put(
-        &f.app,
-        &format!("/api/ws/{}/workflows/flows/{id}", f.ws),
-        f.user,
-        serde_json::json!({ "source": OK }),
+    let r = bounded(
+        "put",
+        common::put(
+            &f.app,
+            &format!("/api/ws/{}/workflows/flows/{id}", f.ws),
+            f.user,
+            serde_json::json!({ "source": OK }),
+        ),
     )
     .await;
     assert_eq!(
@@ -240,9 +271,11 @@ async fn a_persons_flow_of_the_same_name_is_never_taken_over() {
     .execute(&f.db.pool)
     .await
     .unwrap();
-    let err = SheetFlows::new(f.db.clone())
-        .sync(spec(f.ws, wb, f.user.0))
-        .await
-        .unwrap_err();
+    let err = bounded(
+        "sync",
+        SheetFlows::new(f.db.clone()).sync(spec(f.ws, wb, f.user.0)),
+    )
+    .await
+    .unwrap_err();
     assert!(err.contains("not managed by sheets"), "{err}");
 }

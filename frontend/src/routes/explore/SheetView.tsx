@@ -4,8 +4,8 @@ import { ArrowLeft, Sheet } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
-import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { CellRange, EdgeDir, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, Workbook } from "@/api/generated/model";
+import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
+import type { CellRange, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { MenuBar } from "@/components/sheets/shell/MenuBar";
@@ -37,6 +37,11 @@ import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs"
 import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
 import { ContentReadError, latestContent } from "@/components/sheets/doc/duplicateSheetTab";
 import { TabStrip } from "@/components/sheets/TabStrip";
+import { ExportToast } from "@/components/sheets/export/ExportToast";
+import { useExportJobs } from "@/components/sheets/export/useExportJob";
+import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDialog";
+import { IMPORT_ACCEPT, useImport } from "@/components/sheets/import/useImport";
+import { isSaved } from "@/components/sheets/import/pendingImport";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
@@ -96,8 +101,6 @@ const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
 
 const GRIDLINES_KEY = "egret.sheets.gridlines";
 const DOCS_URL = "https://egret-data.github.io/docs/platform/explore/sheets";
-/** The generated client has no `importSheet`/`createExport` yet (R5 S4): the File menu's slots stay off until T7 wires them. */
-const S4_CLIENT = { import: false, export: false } as const;
 
 const NO_SELECTION: GridSelection = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
 
@@ -110,6 +113,11 @@ function cellSelection(col: number, row: number): GridSelection {
 }
 
 /** By name: an `AbortError` DOMException need not be an `Error` of this realm (jsdom's is not). */
+/** Whether a drag carries files from the desktop (not text or a tab being moved). */
+function draggingFiles(data: Pick<DataTransfer, "types"> | null): boolean {
+  return data !== null && Array.from(data.types ?? []).includes("Files");
+}
+
 function isAbort(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
@@ -339,6 +347,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const vizTab = tab !== undefined && (tabKind(tab) === "pivot" || tabKind(tab) === "chart");
   // A pivot or chart tab opens its editor on arrival; closing it sticks until the tab is left and entered again.
   const vizKind = tab !== undefined && vizTab ? (tabKind(tab) as "pivot" | "chart") : null;
+  // The result header's double-click and Edit button bring the editor back; with it open there is nothing to reopen.
+  const reopenEditor = vizPanelOpen || vizKind === null ? undefined : () => sidePanel.open({ kind: vizKind, tabKey: activeKey });
   const { follow: followPanel } = sidePanel;
   useEffect(() => {
     followPanel(vizKind === null ? null : { kind: vizKind, tabKey: activeKey });
@@ -736,6 +746,80 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const tabsNow = value.doc.tabs ?? [];
   const choices = insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
+  // Export (S4 F3): File > Export and the tab menu, for a holder of sheet:export. A data tab's export reads the session on screen.
+  const canExport = can("sheet:export");
+  const exportJobs = useExportJobs(ws, id);
+  const gridRange = gridSelection.current?.range;
+  const exportSelection: CellRange | null = sheetTab
+    ? sheetRange
+    : !vizTab && gridRange !== undefined
+      ? { r0: gridRange.y, c0: gridRange.x, r1: gridRange.y + gridRange.height - 1, c1: gridRange.x + gridRange.width - 1 }
+      : null;
+  const startExport = (key: string, format: ExportFormat, scope: ExportScope) => {
+    const onData = key === activeKey && tab !== undefined && !sheetTab && !vizTab;
+    exportJobs.start({ tab: key, format, scope, selection: scope === "selection" ? exportSelection : null, session: onData ? source.session() : null });
+  };
+  // Import (S4 F4): File > Import file… or a file dropped on the grid area → preview → a new sheet tab, one undo step.
+  // The imported tab until a save holds it: a version conflict on that save reloads the workbook and appends it once more.
+  // `key` is the key it got in this workbook, so a second import of the same file (same content) is told apart.
+  const pendingImport = useRef<{ tab: SheetTab; key: string; retried: boolean } | null>(null);
+  const appendImported = useCallback(
+    (tab: SheetTab) =>
+      edit(
+        c => {
+          const tabs = c.doc.tabs ?? [];
+          const key = tabs.some(t => t.key === tab.key) ? newTabKey(c.doc) : tab.key;
+          if (pendingImport.current?.tab === tab) pendingImport.current.key = key;
+          return { ...c, doc: addTab(c.doc, { ...tab, key, name: uniqueTabName(tab.name, tabs) }) };
+        },
+        { now: true },
+      ),
+    [edit],
+  );
+  const onImported = (tab: SheetTab) => {
+    pendingImport.current = { tab, key: tab.key, retried: false };
+    appendImported(tab);
+  };
+  const importMaxMb = useSheetsImportMaxMb(ws);
+  const importer = useImport(ws, id, { maxMb: importMaxMb, onImported });
+  const importInput = useRef<HTMLInputElement>(null);
+  const canImport = writable && importer.state.phase === "idle" && tabsNow.length < maxTabs;
+  useEffect(() => {
+    const pending = pendingImport.current;
+    if (pending === null) return;
+    if (status === "saved" && isSaved(pending, saved.doc.tabs ?? [])) pendingImport.current = null;
+    else if (status === "conflict") {
+      if (pending.retried) {
+        pendingImport.current = null;
+        return;
+      }
+      pending.retried = true;
+      void editor.reload().then(() => appendImported(pending.tab));
+    }
+  }, [status, saved, editor, appendImported]);
+  // A file dropped anywhere else on the screen (the import dialog, the toolbar) is held from the browser too, which would
+  // otherwise open it and leave the workbook; only the grid area takes a drop (above).
+  useEffect(() => {
+    const hold = (event: DragEvent) => {
+      if (event.defaultPrevented || !draggingFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "none";
+    };
+    window.addEventListener("dragover", hold);
+    window.addEventListener("drop", hold);
+    return () => {
+      window.removeEventListener("dragover", hold);
+      window.removeEventListener("drop", hold);
+    };
+  }, []);
+  const tabLimitWhy = tabsNow.length >= maxTabs ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
+  const pickImportFile = (files: FileList | null | undefined) => {
+    const file = files?.[0];
+    if (file === undefined) return;
+    if (canImport) importer.upload(file);
+    // A writer dropping a file at the tab limit is told why, in the words the disabled File → Import file… item uses.
+    else if (writable && importer.state.phase === "idle" && tabLimitWhy !== null) setTabNotice(tabLimitWhy);
+  };
   const shell: ShellContext = {
     writable,
     canCreate: canWrite,
@@ -752,7 +836,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     gridlines,
     setGridlines,
     insert: choices,
-    tabLimitWhy: tabsNow.length >= maxTabs ? `This workbook already has the most tabs allowed (${maxTabs}).` : null,
+    tabLimitWhy,
     insertPivot: () => choices.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, choices.pivot.sourceKey!) })),
     insertChart: () => choices.chart.source !== null && edit(c => ({ ...c, doc: insertChartTab(c.doc, choices.chart.source!) })),
     insertSheet: () => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) })),
@@ -775,7 +859,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     customFormat: () => setCustomOpen(true),
     openShortcuts: () => setShortcutsOpen(true),
     openDocs: () => window.open(DOCS_URL, "_blank", "noopener,noreferrer"),
-    s4: S4_CLIENT,
+    canExport,
+    exportSelection,
+    exportAs: (format, scope) => startExport(activeKey, format, scope),
+    canImport,
+    importFile: () => importInput.current?.click(),
   };
   // Bound shortcuts (Ctrl+B …) run from anywhere on the screen, never while a field or the cell editor has the key.
   const shellRef = useRef(shell);
@@ -864,11 +952,25 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           {tabNotice}
         </p>
       )}
-      <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area" onKeyDownCapture={onGridAreaKeyDown}>
+      <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area"
+        onKeyDownCapture={onGridAreaKeyDown}
+        onDragOver={event => {
+          if (!draggingFiles(event.dataTransfer)) return;
+          // Always held from the browser, which would otherwise open the file and leave the workbook.
+          event.preventDefault();
+          event.dataTransfer.dropEffect = canImport ? "copy" : "none";
+        }}
+        onDrop={event => {
+          if (!draggingFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          pickImportFile(event.dataTransfer.files);
+        }}
+      >
         <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
           {vizTab && tab.kind === "chart" ? (
             <ChartPane
               editorHost={vizPanelOpen ? editorHost : null}
+              onOpenEditor={reopenEditor}
               workbookId={id}
               tab={tab}
               tabs={value.doc.tabs ?? []}
@@ -880,6 +982,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           ) : vizTab ? (
             <PivotTabPane
               editorHost={vizPanelOpen ? editorHost : null}
+              onOpenEditor={reopenEditor}
               workbookId={id}
               tab={tab}
               tabs={value.doc.tabs ?? []}
@@ -1087,6 +1190,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
           onNewDataTab={() => setNewDataTabOpen(true)}
           maxTabs={maxTabs}
+          onDownload={canExport ? (key, format) => startExport(key, format, "tab") : undefined}
         />
         {sheetTab ? (
           <StatusBar kind="sheet" stats={sheetStats} />
@@ -1096,7 +1200,23 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           <StatusBar selection={sheetSelection} rowCount={rowCount} countUnavailable={countUnavailable} summarize={summarize} onGoToRow={() => setGoToOpen(true)} asOf={current?.asOf ?? asOfByTab[activeKey] ?? null} />
         )}
       </div>
+      {/* On a narrow screen the side panel is a bottom sheet pinned over the page: this room lets the tab bar scroll clear of it. */}
+      {sidePanel.panel !== null && <div aria-hidden data-name="sheet-room" className="hidden h-[45vh] shrink-0 max-[769px]:block" />}
       <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
+      <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
+      <input
+        ref={importInput}
+        type="file"
+        accept={IMPORT_ACCEPT}
+        aria-label="Import file"
+        tabIndex={-1}
+        className="hidden"
+        onChange={event => {
+          pickImportFile(event.target.files);
+          event.target.value = "";
+        }}
+      />
+      <ImportPreviewDialog flow={importer} tabs={tabsNow} />
     </PageContainer>
   );
 }

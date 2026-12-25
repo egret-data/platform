@@ -106,14 +106,25 @@ describe("MenuBar", () => {
     expect(entry).toHaveAccessibleDescription("Only the owner can move this workbook to trash");
   });
 
-  it("the S4 slots are disabled for an owner too and say why", async () => {
-    const { u } = setup();
+  it("File > Import file… opens the file picker", async () => {
+    const { ctx, u } = setup({ canImport: true });
     await u.click(within(bar()).getByRole("menuitem", { name: "File" }));
-    for (const name of ["Import file…", "Export as Excel (.xlsx)", "Export current sheet as CSV"]) {
-      const entry = await screen.findByRole("menuitem", { name });
-      expect(entry).toHaveAttribute("aria-disabled", "true");
-      expect(entry).toHaveAccessibleDescription("Arrives with import and export (S4)");
-    }
+    await u.click(await screen.findByRole("menuitem", { name: "Import file…" }));
+    expect(ctx.importFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("the export items are not in the File menu without sheet:export", async () => {
+    const { u } = setup({ canExport: false });
+    await u.click(within(bar()).getByRole("menuitem", { name: "File" }));
+    await screen.findByRole("menuitem", { name: "Version history" });
+    expect(screen.queryByRole("menuitem", { name: /^Export/ })).toBeNull();
+  });
+
+  it("File > Export tab as CSV runs the export with sheet:export", async () => {
+    const { ctx, u } = setup({ canExport: true, tab: "data", sheetGrid: null });
+    await u.click(within(bar()).getByRole("menuitem", { name: "File" }));
+    await u.click(await screen.findByRole("menuitem", { name: "Export tab as CSV" }));
+    expect(ctx.exportAs).toHaveBeenCalledWith("csv", "tab");
   });
 
   it("Gridlines is a checked item that follows the setting", async () => {
