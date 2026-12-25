@@ -32,6 +32,7 @@ use crate::collab::dto::{
     CommentText, CommentThread, CommentsQuery, CreateThread, Person, PlaceDetached, ThreadCan,
     ThreadPlace,
 };
+use crate::collab::hub::{self, LiveKind};
 use crate::collab::lease::FORMER_USER;
 use crate::collab::mentions;
 use crate::dto::ValidationError;
@@ -60,9 +61,13 @@ fn invalid(field: &str, message: &str) -> ApiError<SheetsHttpError> {
     ValidationError::new(field, message).into()
 }
 
-/// Stand-in for B4's notification: tells the readers of the workbook that a comment changed.
-/// B4 replaces the body with a `pg_notify` on the workbook's channel; the call sites stay.
-pub(crate) fn notify_comments_changed(_workbook: Uuid) {}
+/// Tells the hub that a comment of `workbook` changed. It runs on the writer's own transaction,
+/// so Postgres delivers it only when that transaction commits: a refused or rolled-back write is
+/// never heard. The payload is the workbook and the kind, no text and no name.
+async fn notify_comments_changed(tx: &mut PgConnection, workbook: Uuid) -> SheetsResult<()> {
+    hub::notify(tx, workbook, LiveKind::Comments).await?;
+    Ok(())
+}
 
 // ---------------------------------------------------------------------------------------------
 // Rate limit: 30 writes per minute per user and workbook, per replica.
@@ -638,6 +643,7 @@ pub(crate) async fn create(
     .map_err(db)?;
     mentions::sync(&mut tx, comment, v.user, &people).await?;
     let out = one_thread(&mut tx, ctx.workspace_id.0, wb.id, thread, &v).await?;
+    notify_comments_changed(&mut tx, wb.id).await?;
     tx.commit().await.map_err(db)?;
 
     emit(
@@ -649,7 +655,6 @@ pub(crate) async fn create(
         Some(comment),
         json!({ "kind": kind, "mentions": people.len() }),
     );
-    notify_comments_changed(wb.id);
     Ok((StatusCode::CREATED, out))
 }
 
@@ -717,6 +722,7 @@ pub(crate) async fn reply(
     let mut who = people.clone();
     who.push(v.user);
     let names = names(&mut tx, ctx.workspace_id.0, who).await?;
+    notify_comments_changed(&mut tx, wb.id).await?;
     tx.commit().await.map_err(db)?;
     emit(
         st,
@@ -727,7 +733,6 @@ pub(crate) async fn reply(
         Some(comment),
         json!({ "kind": "reply", "mentions": people.len() }),
     );
-    notify_comments_changed(wb.id);
     Ok((StatusCode::CREATED, comment_dto(row, &names, &v)))
 }
 
@@ -765,6 +770,7 @@ pub(crate) async fn edit(
     let mut who = people.clone();
     who.push(v.user);
     let names = names(&mut tx, ctx.workspace_id.0, who).await?;
+    notify_comments_changed(&mut tx, wb.id).await?;
     tx.commit().await.map_err(db)?;
     emit(
         st,
@@ -775,7 +781,6 @@ pub(crate) async fn edit(
         Some(comment),
         json!({ "mentions": people.len() }),
     );
-    notify_comments_changed(wb.id);
     Ok(comment_dto(row, &names, &v))
 }
 
@@ -853,6 +858,7 @@ pub(crate) async fn delete(
             .await
             .map_err(db)?;
     }
+    notify_comments_changed(&mut tx, wb.id).await?;
     tx.commit().await.map_err(db)?;
     emit(
         st,
@@ -863,7 +869,6 @@ pub(crate) async fn delete(
         Some(comment),
         json!({ "own": own }),
     );
-    notify_comments_changed(wb.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -905,6 +910,7 @@ pub(crate) async fn set_resolved(
     .await
     .map_err(db)?;
     let out = one_thread(&mut tx, ctx.workspace_id.0, wb.id, thread, &v).await?;
+    notify_comments_changed(&mut tx, wb.id).await?;
     tx.commit().await.map_err(db)?;
     let action = if resolved {
         audit::COMMENT_RESOLVE
@@ -912,7 +918,6 @@ pub(crate) async fn set_resolved(
         audit::COMMENT_REOPEN
     };
     emit(st, ctx, action, &wb, thread, None, json!({}));
-    notify_comments_changed(wb.id);
     Ok(out)
 }
 

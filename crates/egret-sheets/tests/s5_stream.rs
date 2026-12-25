@@ -1070,3 +1070,96 @@ async fn fifty_streams_and_twenty_events_ask_no_permission_per_event() {
     assert_eq!(per_events, 0, "events must not ask permissions");
     assert!(opened <= 50 * 3, "{opened} calls to open 50 streams");
 }
+
+// ── comments reach the hub (S5 B5 + B4) ────────────────────────────────────────
+
+async fn comment(f: &Fixture, wb: Uuid, tok: &str, rev: i64, body: &str) -> (StatusCode, Value) {
+    f.call(
+        "POST",
+        &format!("/{wb}/comments"),
+        tok,
+        Some(json!({
+            "rev": rev,
+            "anchor": { "kind": "cell", "tab": "s1", "r": 0, "c": 0 },
+            "body": body,
+            "mentions": [],
+        })),
+    )
+    .await
+}
+
+/// A comment that is saved is heard by every viewer of the workbook and by no one else; the
+/// event carries neither text nor names; a refused comment is heard by nobody.
+#[tokio::test]
+async fn a_saved_comment_is_heard_by_a_second_viewer_and_not_by_a_stranger() {
+    let f = fixture().await;
+    let wb = sheet_workbook(&f).await;
+    let other = sheet_workbook(&f).await;
+    let (mut viewer, _) = hello(&f, wb, &f.viewer_tok, Uuid::new_v4()).await;
+    let (mut elsewhere, _) = hello(&f, other, &f.viewer_tok, Uuid::new_v4()).await;
+    // Someone with no right on the workspace cannot even open the stream.
+    let (_, stranger_tok) = member(&f, "guest").await;
+    let denied = open(&f, wb, &stranger_tok, Uuid::new_v4()).await;
+    assert_ne!(denied.status, StatusCode::OK);
+
+    let rev = revs(&f, wb).await.0;
+    // Refused (a rev from the future): nothing is saved, nothing is heard.
+    let (s, _) = comment(&f, wb, &f.editor_tok, rev + 50, CANARY).await;
+    assert!(s.is_client_error(), "{s}");
+    assert!(viewer
+        .next_within(Duration::from_millis(400))
+        .await
+        .is_none());
+
+    let (s, v) = comment(&f, wb, &f.editor_tok, rev, CANARY).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let (ev, _) = viewer.until("comments").await;
+    assert_eq!(ev.data, json!({}));
+    assert!(
+        !viewer.raw.contains(CANARY),
+        "text in the stream: {}",
+        viewer.raw
+    );
+    // The other workbook's stream heard nothing of it.
+    assert!(
+        elsewhere
+            .next_within(Duration::from_millis(400))
+            .await
+            .is_none(),
+        "{}",
+        elsewhere.raw
+    );
+
+    // Every kind of write to a thread is heard: reply, edit, resolve, reopen, delete.
+    let thread = v["id"].as_str().unwrap().to_string();
+    let first = v["comments"][0]["id"].as_str().unwrap().to_string();
+    let base = format!("/{wb}/comments/{thread}");
+    let steps = [
+        (
+            "POST",
+            format!("{base}/replies"),
+            Some(json!({ "body": "r", "mentions": [] })),
+        ),
+        (
+            "PUT",
+            format!("{base}/replies/{first}"),
+            Some(json!({ "body": "e", "mentions": [] })),
+        ),
+        (
+            "PUT",
+            format!("{base}/resolved"),
+            Some(json!({ "resolved": true })),
+        ),
+        (
+            "PUT",
+            format!("{base}/resolved"),
+            Some(json!({ "resolved": false })),
+        ),
+        ("DELETE", format!("{base}/replies/{first}"), None),
+    ];
+    for (method, path, body) in steps {
+        let (s, v) = f.call(method, &path, &f.editor_tok, body).await;
+        assert!(s.is_success(), "{method} {path}: {s} {v}");
+        viewer.until("comments").await;
+    }
+}
