@@ -8166,6 +8166,7 @@ mod tests {
     /// kill, which is what makes the block's answer a decision and not luck.
     #[tokio::test]
     async fn a_discard_only_block_claim_survives_renewal_and_the_poll() {
+        use futures_util::FutureExt as _;
         let (pool, ws) = kill_fixture().await;
         let (ex, c) = start_with_prepare_leased(&pool, ws, &wd_kill_flow("k4.discard")).await;
         plant_finish(&pool, ex, &c, true).await;
@@ -8190,19 +8191,17 @@ mod tests {
             claimed_at: held,
             ..c
         };
-        // A renewal every second, and the work ends on an EVENT -- two
-        // renewals by the ticker after the immediate first one -- not after a
-        // fixed sleep. This test once ran 400 ms of work under a 150 ms
-        // `working_timeout` and a 20 ms `kill_poll`: one renewal or one read
-        // slower than that on a loaded runner gave the run up (self-fence, or
-        // the refused leaf renewal's read timing out into `Lost`), and the
-        // verdict measured the database's latency instead of the fence.
-        // `kill_poll` matters only to the leaf below, where it bounds the one
-        // read that tells a kill from a lost lease.
+        // The periods are hours, and the work itself moves tokio's clock from
+        // one renewal to the next. With periods of real seconds a database
+        // that answered slower than them gave the run up (self-fence, or the
+        // refused leaf renewal's read timing out into `Lost`), and the verdict
+        // measured its latency instead of the fence. `kill_poll` matters only
+        // to the leaf below, where it bounds the one read that tells a kill
+        // from a lost lease.
         let timing = WorkerTiming {
-            working_timeout: std::time::Duration::from_secs(3),
+            working_timeout: std::time::Duration::from_secs(3 * 3600),
             container_default_timeout: super::super::DEFAULT_CONTAINER_TIMEOUT,
-            kill_poll: std::time::Duration::from_secs(3),
+            kill_poll: std::time::Duration::from_secs(3 * 3600),
         };
         let out = under_lease(
             &pool,
@@ -8214,22 +8213,27 @@ mod tests {
             tokio::time::Instant::now(),
             async {
                 let mut seen = run_row(&pool, c.id).await.3;
-                let mut renewals = 0;
-                while renewals < 2 {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                for renewal in 1..=2 {
+                    // `advance` moves the clock in its first poll. The clock
+                    // must run again before this work yields: the lease then
+                    // makes the due renewal before it polls the work again,
+                    // and on a stopped clock tokio would jump to the
+                    // renewal's own limit while the database answers.
+                    tokio::time::pause();
+                    let _ = tokio::time::advance(timing.renew_every()).now_or_never();
+                    tokio::time::resume();
+                    // A timer later than the renewal's: when it has fired, so
+                    // has the renewal's (a bare yield does not promise that).
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
                     let now = run_row(&pool, c.id).await.3;
-                    if now != seen {
-                        renewals += 1;
-                        seen = now;
-                    }
+                    assert!(now > seen, "renewal {renewal} was made: {seen:?}, {now:?}");
+                    seen = now;
                 }
-                renewals
             },
         )
         .await;
         let held = match out {
-            Leased::Kept { out: 2, held, .. } => held,
-            Leased::Kept { .. } => unreachable!(),
+            Leased::Kept { held, .. } => held,
             Leased::Lost => panic!("a discard-only claim lost its lease"),
             Leased::Killed { .. } => panic!("a discard-only claim was taken for a kill"),
         };
