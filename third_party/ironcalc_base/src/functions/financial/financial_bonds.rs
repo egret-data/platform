@@ -31,6 +31,8 @@ fn last_day_of_feb(year: i32) -> u32 {
 // Numerator position). The order matters: the `day == 31 → 30` adjustment for
 // the end date tests the *original* start day, before the start day is itself
 // normalised.
+// EGRET NOTE (comment only): so 2019-02-28 → 2019-12-31 is 301 here and 300 in DAYS360;
+// MS-OI29500 (ff535270) describes this order for YIELDMAT. Pinned by golden batch g6_daycount.
 fn days_30_360_us(d1: NaiveDate, d2: NaiveDate) -> f64 {
     let y1 = d1.year();
     let m1 = d1.month() as i32;

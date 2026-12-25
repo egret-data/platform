@@ -754,3 +754,10 @@ g6_tx_amp_13	"6.66666666666667E-08"	"0.0000000666666666666667"
 g6_tx_concat_03	"0.3|1E+20"	"0.3|1E+020"
 g6_tx_len_02	5	6
 g6_tx_upper_01	"1E+20"	"1E+020"
+# g6_daycount: PRICEMAT and YIELDMAT take DSM as DIM - A (get_mat_factors in financial/mod.rs); with basis 0 the
+# 30/360 counts do not add up: issue 2019-01-01 to settlement 2019-02-28 is 57, to maturity 2019-12-31 is 360, so
+# IronCalc uses DSM 303 where LibreOffice counts settlement to maturity directly (301). Reported, not changed here.
+g6_gd_pricemat_01	100.76931227509	100.796433808825
+g6_gd_pricemat_02	100.441403603848	100.455284552846
+g6_gd_yieldmat_01	0.0532867480932421	0.0536408128646257
+g6_gd_yieldmat_02	0.0488343888963753	0.0491056910569108
