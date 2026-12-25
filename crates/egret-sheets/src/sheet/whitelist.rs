@@ -464,6 +464,9 @@ const ROWS_NOTE: &str =
     "ROWS takes a range, a cell or an array; a typed value is not supported yet";
 const COLUMNS_NOTE: &str =
     "COLUMNS takes a range, a cell or an array; a typed value is not supported yet";
+const XLOOKUP_NOTE: &str = "XLOOKUP looks up one value in a range such as A1:A5 and returns from a range; a typed array such as {1,2,3} or a typed value in place of a range is not supported yet";
+const TEXT_FRACTION_NOTE: &str =
+    "TEXT does not support fraction formats such as \"# ?/?\" yet; use a decimal format such as \"0.00\"";
 
 /// The sentence for a call whose argument shape IronCalc 0.9.1 evaluates differently from
 /// Microsoft's documented result; `None` when the shape is safe. Checked before evaluation, on
@@ -480,6 +483,11 @@ const COLUMNS_NOTE: &str =
 /// - ROWS and COLUMNS count a typed value ("abc", TRUE, 5, text joined with &, a comparison or
 ///   arithmetic) as one row and one column; Excel takes an array or a reference and answers
 ///   #VALUE!. A function argument is left alone (INDEX and the like return references).
+/// - XLOOKUP reads only ranges: a typed array or value as the lookup or return array answers #N/A
+///   or #VALUE!, and an array lookup value answers #N/A (Excel returns the matches). A function
+///   argument is left alone (INDEX, OFFSET and the like return references).
+/// - TEXT with a typed fraction format (`# ?/?`, `0/4`) answers `  /1` for 0.5 where Excel
+///   answers ` 1/2`; a format from a cell cannot be seen here.
 ///
 /// `at` is the formula cell's (row, column) as IronCalc counts them, for relative range corners.
 pub fn argument_shape(
@@ -564,8 +572,74 @@ pub fn argument_shape(
         } else {
             COLUMNS_NOTE
         }),
+        "XLOOKUP" => {
+            let typed = |a: Option<&Node>| {
+                matches!(
+                    a,
+                    Some(
+                        Node::ArrayKind(_)
+                            | Node::BooleanKind(_)
+                            | Node::NumberKind(_)
+                            | Node::StringKind(_)
+                            | Node::OpConcatenateKind { .. }
+                            | Node::CompareKind { .. }
+                            | Node::OpSumKind { .. }
+                            | Node::OpProductKind { .. }
+                            | Node::OpPowerKind { .. }
+                            | Node::UnaryKind { .. }
+                    )
+                )
+            };
+            let array_value = matches!(args.first(), Some(Node::ArrayKind(_)));
+            (array_value || typed(args.get(1)) || typed(args.get(2))).then_some(XLOOKUP_NOTE)
+        }
+        "TEXT" => match args.get(1) {
+            // IronCalc's lexer keeps a typed `""` doubled inside the string node.
+            Some(Node::StringKind(format)) => {
+                is_fraction_format(&format.replace("\"\"", "\"")).then_some(TEXT_FRACTION_NOTE)
+            }
+            _ => None,
+        },
         _ => None,
     }
+}
+
+/// Whether a number format has a fraction section: a `/` with a digit placeholder (`?`, `#`, `0`)
+/// or a digit on either side, spaces skipped. Quoted text, `\x` escapes and `[...]` are skipped, so
+/// dates (`dd/mm/yyyy`) and literal slashes are not fractions.
+fn is_fraction_format(format: &str) -> bool {
+    let mut plain = Vec::new();
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                for q in chars.by_ref() {
+                    if q == '"' {
+                        break;
+                    }
+                }
+                plain.push(' ');
+            }
+            '\\' => {
+                chars.next();
+                plain.push(' ');
+            }
+            '[' => {
+                for q in chars.by_ref() {
+                    if q == ']' {
+                        break;
+                    }
+                }
+            }
+            c => plain.push(c),
+        }
+    }
+    let placeholder = |c: Option<&char>| matches!(c, Some('?' | '#' | '0'..='9'));
+    plain.iter().enumerate().any(|(i, c)| {
+        *c == '/'
+            && (placeholder(plain[..i].iter().rev().find(|c| **c != ' '))
+                || placeholder(plain[i + 1..].iter().find(|c| **c != ' ')))
+    })
 }
 
 #[cfg(test)]

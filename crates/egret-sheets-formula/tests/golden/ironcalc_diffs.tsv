@@ -6,6 +6,7 @@ ifna_08	-1	7
 left_11	#VALUE!	"ea"
 right_11	#VALUE!	"st"
 mid_09	#VALUE!	"a"
+# text_15 and xlookup_01..05: refused in Sheets before evaluation (whitelist argument_shape, crates/egret-sheets/tests/g6_engine_guards.rs).
 text_15	"  /1"	" 1/2"
 xlookup_01	#N/A	"b"
 xlookup_02	#N/A	"b"
