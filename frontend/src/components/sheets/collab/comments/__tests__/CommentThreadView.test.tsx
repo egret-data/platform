@@ -122,7 +122,63 @@ describe("CommentThreadView: buttons follow can.* only", () => {
     await userEvent.clear(box);
     await userEvent.type(box, "new");
     await userEvent.click(within(screen.getByRole("group", { name: "Edit comment" })).getByRole("button", { name: "Save" }));
-    expect(a.edit).toHaveBeenCalledWith(t.id, t.comments[0]!.id, "new");
+    expect(a.edit).toHaveBeenCalledWith(t.id, t.comments[0]!.id, "new", []);
+  });
+});
+
+describe("CommentThreadView: mentions", () => {
+  const LAN = { id: "11111111-1111-4111-8111-111111111111", name: "Lan Pham" };
+  const GONE = "99999999-9999-4999-8999-999999999999";
+
+  it("shows a mention as @Name text and a gone person as Former user", () => {
+    const { container } = render(
+      <CommentThreadView thread={thread({ comments: [comment({ body: `Ask @[${LAN.id}] and @[${GONE}] about @[not-an-id]`, mentions: [LAN] })] })} tabName={tabName} actions={actions()} />,
+    );
+    const p = container.querySelector("article p.whitespace-pre-wrap")!;
+    expect(p.textContent).toBe("Ask @Lan Pham and @Former user about @[not-an-id]");
+    expect(screen.getByText("@Lan Pham").tagName).toBe("SPAN");
+  });
+
+  it("a mentioned name is text, never markup", () => {
+    const { container } = render(<CommentThreadView thread={thread({ comments: [comment({ body: `@[${LAN.id}]`, mentions: [{ id: LAN.id, name: "<img src=x onerror=alert(1)>" }] })] })} tabName={tabName} actions={actions()} />);
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByText("@<img src=x onerror=alert(1)>")).toBeInTheDocument();
+  });
+
+  it("editing keeps the mentions it had and sends them again", async () => {
+    const a = actions();
+    const t = thread({ comments: [comment({ body: `Ask @[${LAN.id}] now`, mentions: [LAN] })] });
+    render(<CommentThreadView thread={t} tabName={tabName} actions={a} />);
+    await userEvent.click(screen.getByRole("button", { name: "Edit comment by Lan" }));
+    const box = screen.getByRole("textbox", { name: "Edit comment" });
+    expect(box).toHaveValue("Ask @Lan Pham now");
+    await userEvent.type(box, "!");
+    await userEvent.click(within(screen.getByRole("group", { name: "Edit comment" })).getByRole("button", { name: "Save" }));
+    expect(a.edit).toHaveBeenCalledWith(t.id, t.comments[0]!.id, `Ask @[${LAN.id}] now!`, [LAN.id]);
+  });
+
+  it("deleting part of a kept mention in an edit removes it whole", async () => {
+    const a = actions();
+    const t = thread({ comments: [comment({ body: `@[${LAN.id}]`, mentions: [LAN] })] });
+    render(<CommentThreadView thread={t} tabName={tabName} actions={a} />);
+    await userEvent.click(screen.getByRole("button", { name: "Edit comment by Lan" }));
+    const box = screen.getByRole("textbox", { name: "Edit comment" });
+    await userEvent.type(box, "{Backspace}hi");
+    expect(box).toHaveValue("hi");
+    await userEvent.click(within(screen.getByRole("group", { name: "Edit comment" })).getByRole("button", { name: "Save" }));
+    expect(a.edit).toHaveBeenCalledWith(t.id, t.comments[0]!.id, "hi", []);
+  });
+
+  it("a reply can mention someone with the picker", async () => {
+    const a = { ...actions(), findPeople: vi.fn(async () => [{ ...LAN, hint: null }]) };
+    const t = thread();
+    render(<CommentThreadView thread={t} tabName={tabName} actions={a} />);
+    const reply = screen.getByRole("textbox", { name: "Reply" });
+    await userEvent.type(reply, "cc @la");
+    await userEvent.click(await screen.findByRole("option", { name: "Lan Pham" }));
+    await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(a.reply).toHaveBeenCalledWith(t.id, `cc @[${LAN.id}] `, [LAN.id]);
+    expect(reply).toHaveValue("");
   });
 });
 

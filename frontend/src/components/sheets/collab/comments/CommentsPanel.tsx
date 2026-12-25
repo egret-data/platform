@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CommentAnchor, CommentThread } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { CommentBox } from "./CommentBox";
 import { CommentThreadView, type ThreadActions } from "./CommentThreadView";
+import { encodeMentions, type MentionDraft } from "./mentionText";
 import { PLACE_MOVED_TEXT, type Comments } from "./useComments";
 
 export interface CommentTarget {
@@ -20,6 +21,10 @@ export interface CommentsPanelProps {
   onShow: (thread: CommentThread) => void;
   /** Each new number (Ctrl+Alt+M, Add comment) puts the focus in the box. */
   focusKey?: number;
+  /** Given only to people who may share the workbook: the mention list offers "Not here? Share the workbook". */
+  onShare?: () => void;
+  /** A thread a `?comment=` link named (spec §7.4): the filter that holds it is chosen, and the thread is shown and focused once. */
+  reveal?: CommentThread | null;
 }
 
 type Filter = "open" | "resolved" | "detached";
@@ -37,11 +42,22 @@ export function placeText(target: CommentTarget, tabName: (key: string) => strin
   return target.anchor.kind === "row" ? `${name}, row ${target.anchor.r + 1}` : `${tabPrefix(name)}!${target.label}`;
 }
 
+function filterOf(t: CommentThread): Filter {
+  return t.resolved !== null ? "resolved" : t.anchor.detached !== null ? "detached" : "open";
+}
+
 const EMPTY: Record<Filter, string> = { open: "No open comments.", resolved: "No resolved comments.", detached: "No detached comments." };
 
 /** The comments pane (spec §10): a box for a new comment, the Open / Resolved / Detached filter, the threads and paging. */
-export default function CommentsPanel({ comments, target, tabName, onShow, focusKey }: CommentsPanelProps) {
+export default function CommentsPanel({ comments, target, tabName, onShow, focusKey, onShare, reveal = null }: CommentsPanelProps) {
   const [filter, setFilter] = useState<Filter>("open");
+  const [seenReveal, setSeenReveal] = useState<string | null>(null);
+  if (reveal !== null && reveal.id !== seenReveal) {
+    setSeenReveal(reveal.id);
+    const f = filterOf(reveal);
+    setFilter(f);
+    if (f === "resolved") void comments.loadResolved();
+  }
   // Text being typed stays on the place it was typed for, whatever is selected next (cleared, sent, or reset below).
   const [held, setHeld] = useState<CommentTarget | null>(null);
   const [seenFocus, setSeenFocus] = useState(focusKey);
@@ -56,11 +72,28 @@ export default function CommentsPanel({ comments, target, tabName, onShow, focus
     if (held === null && text !== "") setHeld(target);
     comments.setDraft(text);
   };
+  const onDraftDoc = (next: MentionDraft) => {
+    if (held === null && next.text !== "") setHeld(target);
+    comments.setDraftDoc(next);
+  };
   const attached = comments.open.filter(t => t.anchor.detached === null);
   const detached = comments.open.filter(t => t.anchor.detached !== null);
-  const shown = filter === "open" ? attached : filter === "detached" ? detached : (comments.resolved ?? []);
+  const listed = filter === "open" ? attached : filter === "detached" ? detached : (comments.resolved ?? []);
+  // The linked thread may sit past the first page: it is shown on top until paging brings it in.
+  const shown = reveal !== null && filterOf(reveal) === filter && !listed.some(t => t.id === reveal.id) ? [reveal, ...listed] : listed;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const focused = useRef<string | null>(null);
+  useEffect(() => {
+    if (reveal === null || focused.current === reveal.id) return;
+    const el = Array.from(panelRef.current?.querySelectorAll<HTMLElement>("[data-thread-id]") ?? []).find(e => e.dataset.threadId === reveal.id);
+    if (!el) return;
+    focused.current = reveal.id;
+    el.scrollIntoView?.({ block: "nearest" });
+    el.focus();
+    // Runs again as threads arrive or the filter changes, until the thread is on screen.
+  }, [reveal, filter, comments.open, comments.resolved]);
   const next = filter === "resolved" ? comments.resolvedNext : comments.openNext;
-  const actions: ThreadActions = { reply: comments.reply, resolve: comments.resolve, edit: comments.edit, remove: comments.remove, show: onShow };
+  const actions: ThreadActions = { reply: comments.reply, resolve: comments.resolve, edit: comments.edit, remove: comments.remove, show: onShow, findPeople: comments.findPeople, onShare };
 
   const choose = (f: Filter) => {
     setFilter(f);
@@ -73,16 +106,21 @@ export default function CommentsPanel({ comments, target, tabName, onShow, focus
   ];
 
   return (
-    <div data-name="comments-panel" className="flex min-h-0 flex-col">
+    <div ref={panelRef} data-name="comments-panel" className="flex min-h-0 flex-col">
       {comments.canComment && (
         <CommentBox
           target={place === null ? null : placeText(place, tabName)}
           value={comments.draft}
+          spans={comments.draftDoc.spans}
           onChange={onDraft}
+          onDraft={onDraftDoc}
+          findPeople={comments.findPeople}
+          onShare={onShare}
           focusKey={focusKey}
-          onSubmit={async text => {
+          onSubmit={async () => {
             if (place === null) return "Select a cell on a sheet tab to comment on it.";
-            const answer = await comments.create(place.anchor, text);
+            const { body, mentions } = encodeMentions(comments.draftDoc);
+            const answer = await comments.create(place.anchor, body, mentions);
             // Spec §7.1: after the sheet moved, the person picks the cell again, so the box follows the selection.
             if (answer === PLACE_MOVED_TEXT) setHeld(null);
             return answer;

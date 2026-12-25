@@ -228,3 +228,76 @@ describe("commentErrorText", () => {
     expect(commentErrorText(err(500, "internal"), "create")).toBe("The comment was not saved. Try again.");
   });
 });
+
+describe("useComments: mentions", () => {
+  const ID = "11111111-1111-4111-8111-111111111111";
+  const anchor = { kind: "cell" as const, tab: "s1", r: 1, c: 1 };
+
+  it("sends the mentioned ids with a new thread, a reply and an edit", async () => {
+    const client = fakeClient();
+    const { result } = setup(client);
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    await act(async () => void (await result.current.create(anchor, `@[${ID}] look`, [ID])));
+    expect(client.create).toHaveBeenCalledWith({ rev: 7, anchor, body: `@[${ID}] look`, mentions: [ID] });
+    await act(async () => void (await result.current.reply("t1", `ok @[${ID}]`, [ID])));
+    expect(client.reply).toHaveBeenCalledWith("t1", { body: `ok @[${ID}]`, mentions: [ID] });
+    await act(async () => void (await result.current.edit("t1", "c1", "plain", [])));
+    expect(client.edit).toHaveBeenCalledWith("t1", "c1", { body: "plain", mentions: [] });
+  });
+
+  it("mention_no_access answers the §9.4 sentence and keeps the draft", async () => {
+    const client = fakeClient({ create: vi.fn(async () => Promise.reject(err(400, "mention_no_access"))) });
+    const { result } = setup(client);
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    const draft = { text: "@Lan look", spans: [{ start: 0, end: 4, id: ID, name: "Lan" }] };
+    act(() => result.current.setDraftDoc(draft));
+    let answer: string | null = null;
+    await act(async () => void (answer = await result.current.create(anchor, `@[${ID}] look`, [ID])));
+    expect(answer).toBe("Someone you mentioned cannot open this workbook.");
+    expect(result.current.draftDoc).toEqual(draft);
+    expect(result.current.draft).toBe("@Lan look");
+  });
+
+  it("setDraft('') also forgets the mentions", async () => {
+    const { result } = setup(fakeClient());
+    act(() => result.current.setDraftDoc({ text: "@Lan", spans: [{ start: 0, end: 4, id: ID, name: "Lan" }] }));
+    act(() => result.current.setDraft(""));
+    expect(result.current.draftDoc).toEqual({ text: "", spans: [] });
+  });
+
+  it("finds people with the server's answer, at most ten, dropping entries that are not people", async () => {
+    const people = Array.from({ length: 12 }, (_, i) => ({ id: `00000000-0000-4000-8000-0000000000${String(i).padStart(2, "0")}`, name: `P${i}`, hint: i === 0 ? "p.zero" : null }));
+    const candidates = vi.fn(async () => ({ people: [{ id: 5, name: "bad" }, { id: ID }, ...people] }));
+    const { result } = setup(fakeClient({ candidates }));
+    await waitFor(() => expect(result.current.findPeople).not.toBeNull());
+    const signal = new AbortController().signal;
+    const found = await result.current.findPeople!("p", signal);
+    expect(candidates).toHaveBeenCalledWith("p", signal);
+    expect(found).toEqual(people.slice(0, 10));
+  });
+
+  it.each([
+    ["a 501", async () => Promise.reject(err(501, "not_implemented"))],
+    ["a wrong shape", async () => ({ nobody: [] })],
+    ["an HTML page", async () => "<html>"],
+  ])("%s turns the picker off and answers null", async (_what, impl) => {
+    const { result } = setup(fakeClient({ candidates: vi.fn(impl) as unknown as CommentsClient["candidates"] }));
+    await waitFor(() => expect(result.current.findPeople).not.toBeNull());
+    let found: unknown = "unset";
+    await act(async () => void (found = await result.current.findPeople!("l", new AbortController().signal)));
+    expect(found).toBeNull();
+    expect(result.current.findPeople).toBeNull();
+  });
+
+  it("another failure throws, so the picker can say so", async () => {
+    const { result } = setup(fakeClient({ candidates: vi.fn(async () => Promise.reject(err(500, "internal"))) }));
+    await waitFor(() => expect(result.current.findPeople).not.toBeNull());
+    await expect(result.current.findPeople!("l", new AbortController().signal)).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("has no picker when the client cannot find people", async () => {
+    const { result } = setup(fakeClient());
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(result.current.findPeople).toBeNull();
+  });
+});

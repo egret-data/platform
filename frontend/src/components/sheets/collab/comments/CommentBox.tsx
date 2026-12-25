@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { useMentionPicker, type FindPeople } from "./MentionPicker";
+import type { MentionDraft, MentionSpan } from "./mentionText";
 import { MAX_COMMENT } from "./useComments";
 
 export interface CommentBoxProps {
@@ -13,7 +15,17 @@ export interface CommentBoxProps {
   onCancel?: () => void;
   /** Each new number puts the focus in the box (Ctrl+Alt+M, Add comment); 0 or absent leaves it alone. */
   focusKey?: number;
+  /** The mentions in `value` (spec §7.4); kept by the caller with the text. */
+  spans?: MentionSpan[];
+  /** The text and its mentions after a change; without it only `onChange` hears of changes. */
+  onDraft?: (draft: MentionDraft) => void;
+  /** Who may be mentioned; null or absent: `@` is a plain character. */
+  findPeople?: FindPeople | null;
+  /** Only for people who may share the workbook. */
+  onShare?: () => void;
 }
+
+const NO_SPANS: MentionSpan[] = [];
 
 const WARN_AT = 100;
 
@@ -21,7 +33,7 @@ const WARN_AT = 100;
  * The box for a new comment. The text is plain and is cleared only after the server said yes: an error, a selection change
  * or `place_moved` keeps every character. Ctrl+Enter (Cmd+Enter) sends; Enter is a new line.
  */
-export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusKey = 0 }: CommentBoxProps) {
+export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusKey = 0, spans = NO_SPANS, onDraft, findPeople, onShare }: CommentBoxProps) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const noteId = useId();
@@ -33,6 +45,13 @@ export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusK
   useEffect(() => {
     if (focusKey > 0) box.current?.focus();
   }, [focusKey]);
+  const picker = useMentionPicker({
+    draft: { text: value, spans },
+    onDraft: onDraft ?? (d => onChange(d.text)),
+    find: findPeople,
+    onShare,
+    box,
+  });
 
   const submit = async () => {
     if (pending || target === null || value.trim() === "") return;
@@ -49,6 +68,7 @@ export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusK
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (picker.onKeyDown(event)) return;
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       void submit();
@@ -78,9 +98,10 @@ export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusK
         value={value}
         maxLength={MAX_COMMENT}
         ref={box}
-        onChange={event => onChange(event.target.value)}
+        {...picker.inputProps}
         onKeyDown={onKeyDown}
       />
+      {picker.list}
       {target === null && <p className="text-xs text-muted-foreground">Select a cell on a sheet tab to comment on it.</p>}
       {error !== null && (
         <p id={errorId} role="alert" className="text-xs text-destructive">

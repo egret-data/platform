@@ -1,17 +1,24 @@
-import { useId, useState } from "react";
-import type { Comment, CommentThread, ThreadPlace } from "@/api/generated/model";
+import { useId, useRef, useState } from "react";
+import type { Comment, CommentThread, Person, ThreadPlace } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { columnLetter } from "../../grid/theme/sheetTheme";
+import { useMentionPicker, type FindPeople } from "./MentionPicker";
+import { decodeMentions, encodeMentions, mentionParts, type MentionDraft } from "./mentionText";
 import { MAX_COMMENT } from "./useComments";
 
 /** What a thread can ask the screen to do; each call answers null when done, else the sentence to show. */
 export interface ThreadActions {
-  reply: (thread: string, body: string) => Promise<string | null>;
+  /** `body` holds mentions as `@[id]`, `mentions` their ids (spec §7.4). */
+  reply: (thread: string, body: string, mentions?: string[]) => Promise<string | null>;
   resolve: (thread: string, resolved: boolean) => Promise<string | null>;
-  edit: (thread: string, comment: string, body: string) => Promise<string | null>;
+  edit: (thread: string, comment: string, body: string, mentions?: string[]) => Promise<string | null>;
   remove: (thread: string, comment: string) => Promise<string | null>;
   /** Selects the thread's cell or row in the grid. */
   show: (thread: CommentThread) => void;
+  /** The `@` list of the reply and edit boxes; null or absent: none. */
+  findPeople?: FindPeople | null;
+  /** Only for people who may share the workbook. */
+  onShare?: () => void;
 }
 
 export interface Part {
@@ -73,17 +80,28 @@ const when = (iso: string) => {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 };
 
-/** Plain comment text: line breaks kept, long words wrapped, links for http/https only. */
-export function CommentText({ body }: { body: string }) {
+/**
+ * Plain comment text: line breaks kept, long words wrapped, links for http/https only, mentions as "@Name" with the name
+ * the server sent (a gone account is "Former user"). Everything is text, never HTML.
+ */
+export function CommentText({ body, people = [] }: { body: string; people?: readonly Person[] }) {
   return (
     <p className="whitespace-pre-wrap break-words text-sm [overflow-wrap:anywhere]">
-      {linkParts(body).map((p, i) =>
-        p.href === undefined ? (
-          p.text
+      {mentionParts(body, people).map((part, i) =>
+        part.mention ? (
+          <span key={i} className="font-medium text-primary">
+            {part.text}
+          </span>
         ) : (
-          <a key={i} href={p.href} target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2">
-            {p.text}
-          </a>
+          linkParts(part.text).map((p, j) =>
+            p.href === undefined ? (
+              p.text
+            ) : (
+              <a key={`${i}-${j}`} href={p.href} target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2">
+                {p.text}
+              </a>
+            ),
+          )
         ),
       )}
     </p>
@@ -95,8 +113,31 @@ export function canShowThread(anchor: Pick<CommentThread["anchor"], "r" | "tab" 
   return anchor.r !== null && anchor.detached === null && hasTab(anchor.tab);
 }
 
-function TextForm({ label, initial, submitLabel, buttonName, onSubmit, onCancel }: { label: string; initial: string; submitLabel: string; buttonName?: string; onSubmit: (text: string) => Promise<string | null>; onCancel?: () => void }) {
-  const [text, setText] = useState(initial);
+const EMPTY: MentionDraft = { text: "", spans: [] };
+
+function TextForm({
+  label,
+  initial = EMPTY,
+  submitLabel,
+  buttonName,
+  onSubmit,
+  onCancel,
+  findPeople,
+  onShare,
+}: {
+  label: string;
+  initial?: MentionDraft;
+  submitLabel: string;
+  buttonName?: string;
+  onSubmit: (body: string, mentions: string[]) => Promise<string | null>;
+  onCancel?: () => void;
+  findPeople?: FindPeople | null;
+  onShare?: () => void;
+}) {
+  const [draft, setDraft] = useState(initial);
+  const text = draft.text;
+  const box = useRef<HTMLTextAreaElement>(null);
+  const picker = useMentionPicker({ draft, onDraft: setDraft, find: findPeople, onShare, box });
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const errorId = useId();
@@ -104,11 +145,12 @@ function TextForm({ label, initial, submitLabel, buttonName, onSubmit, onCancel 
     if (pending || text.trim() === "") return;
     setPending(true);
     setError(null);
-    const sent = text;
-    const answer = await onSubmit(sent);
+    const sent = draft;
+    const { body, mentions } = encodeMentions(sent);
+    const answer = await onSubmit(body, mentions);
     setPending(false);
     // Clear only what was sent: text typed while the save was on its way stays.
-    if (answer === null) setText(now => (now === sent ? "" : now));
+    if (answer === null) setDraft(now => (now === sent ? EMPTY : now));
     else setError(answer);
   };
   return (
@@ -127,14 +169,17 @@ function TextForm({ label, initial, submitLabel, buttonName, onSubmit, onCancel 
         className="min-h-14 w-full resize-y rounded-md border bg-background px-2 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
         value={text}
         maxLength={MAX_COMMENT}
-        onChange={event => setText(event.target.value)}
+        ref={box}
+        {...picker.inputProps}
         onKeyDown={event => {
+          if (picker.onKeyDown(event)) return;
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
             void send();
           }
         }}
       />
+      {picker.list}
       {error !== null && (
         <p id={errorId} role="alert" className="text-xs text-destructive">
           {error}
@@ -174,17 +219,19 @@ function CommentItem({ thread, comment, actions }: { thread: string; comment: Co
       {editing ? (
         <TextForm
           label="Edit comment"
-          initial={comment.body}
+          initial={decodeMentions(comment.body, comment.mentions)}
           submitLabel="Save"
+          findPeople={actions.findPeople}
+          onShare={actions.onShare}
           onCancel={() => setEditing(false)}
-          onSubmit={async text => {
-            const answer = await actions.edit(thread, comment.id, text);
+          onSubmit={async (body, mentions) => {
+            const answer = await actions.edit(thread, comment.id, body, mentions);
             if (answer === null) setEditing(false);
             return answer;
           }}
         />
       ) : (
-        <CommentText body={comment.body} />
+        <CommentText body={comment.body} people={comment.mentions} />
       )}
       {!editing && (comment.can.edit || comment.can.delete) && (
         <div className="mt-1 flex gap-1">
@@ -237,7 +284,7 @@ export function CommentThreadView({ thread, tabName, actions }: { thread: Commen
   const detached = thread.anchor.detached !== null;
   const headingId = useId();
   return (
-    <article aria-labelledby={headingId} data-name="comment-thread" className="border-b p-3">
+    <article aria-labelledby={headingId} data-name="comment-thread" data-thread-id={thread.id} tabIndex={-1} className="border-b p-3 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
       <div className="flex items-center gap-2">
         <h3 id={headingId} className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
           {detached ? (
@@ -272,7 +319,16 @@ export function CommentThreadView({ thread, tabName, actions }: { thread: Commen
           <CommentItem key={c.id} thread={thread.id} comment={c} actions={actions} />
         ))}
       </ul>
-      {thread.can.reply && <TextForm label="Reply" initial="" submitLabel="Reply" buttonName={`Reply to thread at ${where}`} onSubmit={text => actions.reply(thread.id, text)} />}
+      {thread.can.reply && (
+        <TextForm
+          label="Reply"
+          submitLabel="Reply"
+          buttonName={`Reply to thread at ${where}`}
+          findPeople={actions.findPeople}
+          onShare={actions.onShare}
+          onSubmit={(body, mentions) => actions.reply(thread.id, body, mentions)}
+        />
+      )}
     </article>
   );
 }

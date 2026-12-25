@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
-import type { Comment, CommentAnchor, CommentPage, CommentThread, CreateThread } from "@/api/generated/model";
+import type { Comment, CommentAnchor, CommentPage, CommentThread, CreateThread, MentionCandidate } from "@/api/generated/model";
+import type { FindPeople } from "./MentionPicker";
+import type { MentionDraft } from "./mentionText";
 import {
   sheetsCreateCommentThread,
   sheetsDeleteComment,
   sheetsEditComment,
   sheetsListComments,
+  sheetsListMentionCandidates,
   sheetsReplyComment,
   sheetsResolveCommentThread,
 } from "@/api/generated/sheets/sheets";
@@ -18,6 +21,8 @@ export interface CommentsClient {
   edit: (thread: string, comment: string, body: { body: string; mentions: string[] }) => Promise<Comment>;
   remove: (thread: string, comment: string) => Promise<void>;
   resolve: (thread: string, resolved: boolean) => Promise<CommentThread>;
+  /** Who may be mentioned (spec §7.4); the raw answer, checked by the hook. Absent: no mention picker. */
+  candidates?: (q: string, signal: AbortSignal) => Promise<unknown>;
 }
 
 export function createCommentsClient(ws: string, id: string): CommentsClient {
@@ -30,6 +35,7 @@ export function createCommentsClient(ws: string, id: string): CommentsClient {
       await sheetsDeleteComment(ws, id, thread, comment);
     },
     resolve: async (thread, resolved) => (await sheetsResolveCommentThread(ws, id, thread, { resolved })).data as CommentThread,
+    candidates: async (q, signal) => (await sheetsListMentionCandidates(ws, id, { q }, { signal })).data,
   };
 }
 
@@ -102,13 +108,19 @@ export interface Comments {
   /** The new comment's text, kept here so it outlives an error, a selection change and the pane closing. */
   draft: string;
   setDraft: (text: string) => void;
+  /** The same text with its mentions (spec §7.4); `draft` is its text. */
+  draftDoc: MentionDraft;
+  setDraftDoc: (draft: MentionDraft) => void;
+  /** Who may be mentioned; null when this server has no mentions (501, a wrong answer) or the client cannot ask. */
+  findPeople: FindPeople | null;
   loadResolved: () => Promise<void>;
   loadMore: (which: "open" | "resolved") => Promise<void>;
   /** Load again (the stream's `comments` event, a `place_moved`). */
   refresh: () => void;
-  create: (anchor: CommentAnchor, body: string) => Promise<string | null>;
-  reply: (thread: string, body: string) => Promise<string | null>;
-  edit: (thread: string, comment: string, body: string) => Promise<string | null>;
+  /** `body` holds mentions as `@[id]`; `mentions` is the set of those ids (spec §7.4). */
+  create: (anchor: CommentAnchor, body: string, mentions?: string[]) => Promise<string | null>;
+  reply: (thread: string, body: string, mentions?: string[]) => Promise<string | null>;
+  edit: (thread: string, comment: string, body: string, mentions?: string[]) => Promise<string | null>;
   remove: (thread: string, comment: string) => Promise<string | null>;
   resolve: (thread: string, resolved: boolean) => Promise<string | null>;
 }
@@ -123,6 +135,23 @@ function asPage(x: unknown): CommentPage {
   return { threads: p.threads, next: typeof p.next === "string" ? p.next : null, open_count: typeof p.open_count === "number" ? p.open_count : p.threads.length };
 }
 
+const MAX_PEOPLE = 10;
+
+/** The people of a candidate answer, or null when it is not one. Entries that are not people are dropped. */
+function asCandidates(x: unknown): MentionCandidate[] | null {
+  const people = (x as { people?: unknown } | null)?.people;
+  if (typeof x !== "object" || x === null || !Array.isArray(people)) return null;
+  const out: MentionCandidate[] = [];
+  for (const p of people as unknown[]) {
+    const c = p as Partial<MentionCandidate> | null;
+    if (typeof c !== "object" || c === null || typeof c.id !== "string" || c.id === "" || typeof c.name !== "string") continue;
+    out.push({ id: c.id, name: c.name, hint: typeof c.hint === "string" ? c.hint : null });
+  }
+  return out.slice(0, MAX_PEOPLE);
+}
+
+const EMPTY_DRAFT: MentionDraft = { text: "", spans: [] };
+
 export function useComments({ client, canComment, layoutRev, rev }: UseCommentsOptions): Comments {
   const [status, setStatus] = useState<Comments["status"]>("loading");
   const [open, setOpen] = useState<CommentThread[]>([]);
@@ -130,7 +159,11 @@ export function useComments({ client, canComment, layoutRev, rev }: UseCommentsO
   const [openCount, setOpenCount] = useState(0);
   const [resolved, setResolved] = useState<CommentThread[] | null>(null);
   const [resolvedNext, setResolvedNext] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [draftDoc, setDraftDoc] = useState<MentionDraft>(EMPTY_DRAFT);
+  const draft = draftDoc.text;
+  // Plain text from outside (a cleared box): mentions are kept only while their text is unchanged.
+  const setDraft = useCallback((text: string) => setDraftDoc(d => (text === "" ? EMPTY_DRAFT : text === d.text ? d : { text, spans: [] })), []);
+  const [peopleOff, setPeopleOff] = useState(false);
   const [loads, setLoads] = useState(0);
   const revRef = useRef(rev);
   useEffect(() => {
@@ -232,13 +265,31 @@ export function useComments({ client, canComment, layoutRev, rev }: UseCommentsO
     }
   }, [refresh]);
 
+  const candidates = client?.candidates;
+  const findPeople = useMemo<FindPeople | null>(() => {
+    if (candidates === undefined || peopleOff) return null;
+    return async (q, signal) => {
+      let raw: unknown;
+      try {
+        raw = await candidates(q, signal);
+      } catch (e) {
+        if (!isUnavailable(e)) throw e;
+        setPeopleOff(true);
+        return null;
+      }
+      const people = asCandidates(raw);
+      if (people === null) setPeopleOff(true);
+      return people;
+    };
+  }, [candidates, peopleOff]);
+
   const create = useCallback(
-    async (anchor: CommentAnchor, body: string) => {
+    async (anchor: CommentAnchor, body: string, mentions: string[] = []) => {
       const problem = textProblem(body);
       if (problem !== null) return problem;
       if (client === null) return commentErrorText(null, "create");
       return attempt("create", async () => {
-        const t = await client.create({ rev: revRef.current(), anchor, body, mentions: [] });
+        const t = await client.create({ rev: revRef.current(), anchor, body, mentions });
         setOpen(list => [t, ...list.filter(x => x.id !== t.id)]);
         setOpenCount(n => n + 1);
       });
@@ -253,12 +304,12 @@ export function useComments({ client, canComment, layoutRev, rev }: UseCommentsO
   }, []);
 
   const reply = useCallback(
-    async (thread: string, body: string) => {
+    async (thread: string, body: string, mentions: string[] = []) => {
       const problem = textProblem(body);
       if (problem !== null) return problem;
       if (client === null) return commentErrorText(null, "reply");
       return attempt("reply", async () => {
-        const c = await client.reply(thread, { body, mentions: [] });
+        const c = await client.reply(thread, { body, mentions });
         patchThread(thread, t => ({ ...t, comments: [...t.comments, c], last_at: c.created_at }));
       });
     },
@@ -266,12 +317,12 @@ export function useComments({ client, canComment, layoutRev, rev }: UseCommentsO
   );
 
   const edit = useCallback(
-    async (thread: string, comment: string, body: string) => {
+    async (thread: string, comment: string, body: string, mentions: string[] = []) => {
       const problem = textProblem(body);
       if (problem !== null) return problem;
       if (client === null) return commentErrorText(null, "edit");
       return attempt("edit", async () => {
-        const c = await client.edit(thread, comment, { body, mentions: [] });
+        const c = await client.edit(thread, comment, { body, mentions });
         patchThread(thread, t => ({ ...t, comments: t.comments.map(x => (x.id === comment ? c : x)) }));
       });
     },
@@ -306,7 +357,7 @@ export function useComments({ client, canComment, layoutRev, rev }: UseCommentsO
   const error = status === "error" ? "The comments could not be loaded." : null;
 
   return useMemo(
-    () => ({ status, error, visible, canComment, open, openNext, openCount, resolved, resolvedNext, draft, setDraft, loadResolved, loadMore, refresh, create, reply, edit, remove, resolve }),
-    [status, error, visible, canComment, open, openNext, openCount, resolved, resolvedNext, draft, loadResolved, loadMore, refresh, create, reply, edit, remove, resolve],
+    () => ({ status, error, visible, canComment, open, openNext, openCount, resolved, resolvedNext, draft, setDraft, draftDoc, setDraftDoc, findPeople, loadResolved, loadMore, refresh, create, reply, edit, remove, resolve }),
+    [status, error, visible, canComment, open, openNext, openCount, resolved, resolvedNext, draft, setDraft, draftDoc, findPeople, loadResolved, loadMore, refresh, create, reply, edit, remove, resolve],
   );
 }

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import CommentsPanel, { type CommentsPanelProps } from "../CommentsPanel";
 import { commentErrorText, type Comments } from "../useComments";
 import { ApiError } from "@/api/client";
+import type { MentionDraft } from "../mentionText";
 import { thread } from "./fixtures";
 
 function comments(over: Partial<Comments> = {}): Comments {
@@ -20,6 +21,9 @@ function comments(over: Partial<Comments> = {}): Comments {
     resolvedNext: null,
     draft: "",
     setDraft: vi.fn(),
+    draftDoc: { text: "", spans: [] },
+    setDraftDoc: vi.fn(),
+    findPeople: null,
     loadResolved: vi.fn(async () => undefined),
     loadMore: vi.fn(async () => undefined),
     refresh: vi.fn(),
@@ -37,8 +41,9 @@ const cellTarget = { anchor: { kind: "cell" as const, tab: "s1", r: 11, c: 1 }, 
 const c3 = { anchor: { kind: "cell" as const, tab: "s1", r: 2, c: 2 }, label: "C3" };
 
 function Host(props: Partial<CommentsPanelProps> & { c?: Comments }) {
-  const [draft, setDraft] = useState("");
-  const c = { ...(props.c ?? comments()), draft, setDraft };
+  const [draftDoc, setDraftDoc] = useState<MentionDraft>({ text: "", spans: [] });
+  const setDraft = (text: string) => setDraftDoc(d => (text === "" ? { text: "", spans: [] } : { text, spans: d.spans }));
+  const c = { ...(props.c ?? comments()), draft: draftDoc.text, setDraft, draftDoc, setDraftDoc };
   return <CommentsPanel comments={c} target={cellTarget} tabName={tabName} onShow={vi.fn()} {...props} />;
 }
 
@@ -48,7 +53,7 @@ describe("CommentsPanel", () => {
     render(<Host c={c} />);
     await userEvent.type(screen.getByRole("textbox", { name: "Comment on Sales!B12" }), "Why?");
     await userEvent.click(screen.getByRole("button", { name: "Comment" }));
-    expect(c.create).toHaveBeenCalledWith(cellTarget.anchor, "Why?");
+    expect(c.create).toHaveBeenCalledWith(cellTarget.anchor, "Why?", []);
   });
 
   it("names the cell with its tab above the box", () => {
@@ -82,7 +87,7 @@ describe("CommentsPanel", () => {
     expect(box).toHaveValue("Moved");
     expect(screen.getByText("Sales!B12")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Comment" }));
-    expect(c.create).toHaveBeenCalledWith(cellTarget.anchor, "Moved");
+    expect(c.create).toHaveBeenCalledWith(cellTarget.anchor, "Moved", []);
   });
 
   it("follows the selection again once the comment is sent", async () => {
@@ -105,7 +110,7 @@ describe("CommentsPanel", () => {
     expect(box).toHaveValue("Again");
     (c.create as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
     await userEvent.click(screen.getByRole("button", { name: "Comment" }));
-    expect(c.create).toHaveBeenLastCalledWith(c3.anchor, "Again");
+    expect(c.create).toHaveBeenLastCalledWith(c3.anchor, "Again", []);
   });
 
   it("another error keeps the text on its cell", async () => {
@@ -173,6 +178,43 @@ describe("CommentsPanel", () => {
     await userEvent.tab();
     expect(screen.getByRole("textbox", { name: "Comment on Sales!B12" })).toHaveFocus();
     await userEvent.keyboard("Hi{Control>}{Enter}{/Control}");
-    expect(c.create).toHaveBeenCalledWith(cellTarget.anchor, "Hi");
+    expect(c.create).toHaveBeenCalledWith(cellTarget.anchor, "Hi", []);
+  });
+});
+
+describe("CommentsPanel: mentions", () => {
+  const LAN = { id: "11111111-1111-4111-8111-111111111111", name: "Lan", hint: null };
+
+  it("sends a picked person as @[id] with the mentions list", async () => {
+    const c = comments({ findPeople: async () => [LAN] });
+    render(<Host c={c} />);
+    const box = screen.getByRole("textbox", { name: "Comment on Sales!B12" });
+    await userEvent.type(box, "Ask @la");
+    await userEvent.click(await screen.findByRole("option", { name: "Lan" }));
+    await userEvent.type(box, "why");
+    expect(box).toHaveValue("Ask @Lan why");
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    expect(c.create).toHaveBeenCalledWith(cellTarget.anchor, `Ask @[${LAN.id}] why`, [LAN.id]);
+  });
+
+  it("mention_no_access keeps the text and the mention", async () => {
+    const c = comments({ findPeople: async () => [LAN], create: vi.fn(async () => commentErrorText(new ApiError(400, "x", "mention_no_access"), "create")) });
+    render(<Host c={c} />);
+    const box = screen.getByRole("textbox", { name: "Comment on Sales!B12" });
+    await userEvent.type(box, "@la");
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Someone you mentioned cannot open this workbook.");
+    expect(box).toHaveValue("@Lan ");
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    expect(c.create).toHaveBeenLastCalledWith(cellTarget.anchor, `@[${LAN.id}] `, [LAN.id]);
+  });
+
+  it('passes "Not here? Share the workbook" through only when given', async () => {
+    const onShare = vi.fn();
+    render(<Host c={comments({ findPeople: async () => [] })} onShare={onShare} />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Comment on Sales!B12" }), "@x");
+    await userEvent.click(await screen.findByRole("button", { name: "Not here? Share the workbook" }));
+    expect(onShare).toHaveBeenCalledTimes(1);
   });
 });
