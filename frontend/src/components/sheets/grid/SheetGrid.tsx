@@ -2,7 +2,6 @@ import {
   DataEditor,
   type DataEditorRef,
   type GridCell,
-  type GridColumn,
   type GridKeyEventArgs,
   type GridSelection,
   type Item,
@@ -12,7 +11,7 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import type { FilterSpec, SortSpec } from "@/api/generated/model";
 import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
-import { cellDisplayText, toGridCell } from "./cellMapping";
+import { cellDisplayText } from "./cellMapping";
 import {
   copyPayload,
   planRange,
@@ -23,11 +22,11 @@ import {
   COPY_MAX_CELLS,
   type CopyOutcome,
 } from "./clipboard/copySelection";
+import { dataGridCell, dataGridColumns, drawDataHeader } from "./dataGridCells";
 import { errorTipText } from "./errorTip";
-import { drawMaskMark, MASK_MARK_WIDTH, MaskedColumnsA11y, MaskedHeaderTip } from "./maskedHeader";
+import { MaskedColumnsA11y, MaskedHeaderTip } from "./maskedHeader";
 import { ROW_GUTTER_WIDTH, rowGutterOptions } from "./RowGutter";
 import type { CellSource } from "./source/CellSource";
-import { drawTypeIcon, TYPE_ICON_WIDTH } from "./typeIcons";
 import type { EgretOrigin } from "./clipboard/egretAttrs";
 import { readSheetTokens } from "./theme/cssTokens";
 import {
@@ -93,7 +92,7 @@ export interface SheetGridHandle {
 }
 
 /** The app's theme tokens, read again when the page's theme class flips (the provider applies it after children render). */
-function useSheetTokens(mode: SheetThemeMode) {
+export function useSheetTokens(mode: SheetThemeMode) {
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const observer = new MutationObserver(() => setRevision(r => r + 1));
@@ -467,26 +466,13 @@ export function SheetGrid({
   const sortByColumn = useMemo(() => new Map(sort.map(s => [s.column, s.dir] as const)), [sort]);
   const filtered = useMemo(() => new Set(filters.map(f => f.column)), [filters]);
 
-  const gridColumns = useMemo<GridColumn[]>(
-    () =>
-      shown.map(c => ({
-        id: c.id,
-        title: columnTitle(c),
-        // Widths (and `resizing`) are at 100 %.
-        width: zoomedSize(resizing[c.id] ?? c.width, zoom),
-        hasMenu: true,
-      })),
+  const gridColumns = useMemo(
+    // Widths (and `resizing`) are at 100 %.
+    () => dataGridColumns(shown, c => zoomedSize(resizing[c.id] ?? c.width, zoom)),
     [shown, resizing, zoom],
   );
 
-  const getCellContent = useCallback(
-    ([col, row]: Item): GridCell => {
-      const column = shown[col];
-      if (column === undefined) return toGridCell({ t: "null" }, shown[0]!);
-      return toGridCell(source.peek(row, column.index), column, zoom);
-    },
-    [shown, source, zoom],
-  );
+  const getCellContent = useCallback((item: Item): GridCell => dataGridCell(source, shown, item, zoom), [shown, source, zoom]);
 
   // The total arrives after the first window on a real stack: size by the provisional count meanwhile (never 0).
   const rows = useGridRows(source);
@@ -500,7 +486,8 @@ export function SheetGrid({
   );
 
   const drawHeader = useCallback<NonNullable<React.ComponentProps<typeof DataEditor>["drawHeader"]>>(
-    ({ ctx, column, columnIndex, rect: onScreen, theme: t, isSelected, hasSelectedCell, isHovered }, drawContent) => {
+    (args, drawContent) => {
+      const { column, columnIndex } = args;
       const id = column.id;
       const dataIndex = columns.findIndex(c => c.id === id);
       if (dataIndex < 0 || columnIndex < 0) {
@@ -508,65 +495,8 @@ export function SheetGrid({
         return;
       }
       const view = columns[dataIndex]!;
-      const active = isSelected || hasSelectedCell;
-      const dir = sortByColumn.get(view.id);
-      ctx.save();
-      // The header is laid out at 100 % below; at a zoom the canvas is scaled around it, so every offset and font scales.
-      ctx.translate(onScreen.x, onScreen.y);
-      ctx.scale(zoom, zoom);
-      const rect = { x: 0, y: 0, width: onScreen.width / zoom, height: onScreen.height / zoom };
-      ctx.beginPath();
-      ctx.rect(rect.x, rect.y, rect.width, rect.height);
-      ctx.clip();
-      ctx.fillStyle = isSelected ? t.accentColor : active ? t.bgHeaderHasFocus : isHovered ? t.bgHeaderHovered : t.bgHeader;
-      ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "center";
-      ctx.font = `500 11px ${t.fontFamily}`;
-      ctx.fillStyle = isSelected ? t.textHeaderSelected : active ? t.accentColor : t.textLight;
-      ctx.fillText(columnLetter(dataIndex), rect.x + rect.width / 2, rect.y + 13);
-      ctx.textAlign = "left";
-      ctx.font = `600 12px ${t.fontFamily}`;
-      ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textMedium;
-      const left = rect.x + 8;
-      drawTypeIcon(ctx, view.type, left, rect.y + 30);
-      const iconWidth = TYPE_ICON_WIDTH;
-      const masked = view.masked === true;
-      const reserved = 8 + (masked ? MASK_MARK_WIDTH : 0) + (dir !== undefined ? 14 : 0) + (filtered.has(view.id) ? 12 : 0) + 18;
-      const maxText = Math.max(0, rect.width - 8 - iconWidth - reserved);
-      ctx.font = `600 13px ${t.fontFamily}`;
-      ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textHeader;
-      let label = columnTitle(view);
-      if (ctx.measureText(label).width > maxText) {
-        while (label.length > 1 && ctx.measureText(`${label}…`).width > maxText) label = label.slice(0, -1);
-        label = `${label}…`;
-      }
-      ctx.fillText(label, left + iconWidth, rect.y + 30);
-      let right = rect.x + rect.width - 8;
-      if (isHovered || active) {
-        ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textMedium;
-        ctx.textAlign = "right";
-        ctx.fillText("▾", right, rect.y + 30);
-        right -= 14;
-      }
-      if (dir !== undefined) {
-        ctx.fillStyle = t.accentColor;
-        ctx.textAlign = "right";
-        ctx.fillText(dir === "asc" ? "↑" : "↓", right, rect.y + 30);
-        right -= 14;
-      }
-      if (filtered.has(view.id)) {
-        ctx.fillStyle = t.accentColor;
-        ctx.beginPath();
-        ctx.arc(right - 4, rect.y + 30, 3, 0, Math.PI * 2);
-        ctx.fill();
-        right -= 12;
-      }
-      if (masked) {
-        ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textMedium;
-        drawMaskMark(ctx, right - 12, rect.y + 30);
-      }
-      ctx.restore();
+      // The header is laid out at 100 %; at a zoom the canvas is scaled around it, so every offset and font scales.
+      drawDataHeader(args, view, { letter: columnLetter(dataIndex), dir: sortByColumn.get(view.id), filtered: filtered.has(view.id), zoom });
     },
     [columns, filtered, sortByColumn, zoom],
   );
