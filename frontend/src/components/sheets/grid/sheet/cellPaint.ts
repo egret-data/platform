@@ -1,3 +1,4 @@
+import { textCanvas } from "../theme/textCanvas";
 import type { BorderSide, CellRange, CellStyle } from "./types";
 
 /** The font a styled cell is drawn in, or null when the style adds nothing to the base font. */
@@ -497,8 +498,6 @@ export function gridOf(source: {
   };
 }
 
-let shared: CanvasRenderingContext2D | null | undefined;
-
 /** Most widths one measure holds: a viewport of wrapped text is some thousands, so this is many screens and a bounded few MB. */
 const MEASURE_CACHE_LIMIT = 20000;
 
@@ -543,7 +542,7 @@ export function canvasMeasure(opts: {
   const fonts = opts.fonts ?? (typeof document === "undefined" ? undefined : (document.fonts as EventTarget | undefined));
   const cache = widthCache(fonts);
   return (text, style) => {
-    const ctx = opts.ctx ?? canvas();
+    const ctx = opts.ctx ?? textCanvas();
     if (ctx === null) return (opts.fallback(text) * fontPx(style, opts)) / opts.baseFontPx;
     const font = fontOf(style, opts);
     const key = `${font}\n${text}`;
@@ -555,9 +554,4 @@ export function canvasMeasure(opts: {
     cache.set(key, width);
     return width;
   };
-}
-
-function canvas(): CanvasRenderingContext2D | null {
-  if (shared === undefined) shared = typeof document === "undefined" ? null : (document.createElement("canvas").getContext("2d") ?? null);
-  return shared;
 }

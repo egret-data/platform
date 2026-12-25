@@ -1,6 +1,6 @@
-/* Google Fonts disabled for K8s compatibility - using system fonts as fallback */
-/* @import url('https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap'); */
-
+/* Inter, the head of --font-sans, is served by Egret itself (no request to Google Fonts, so it works in a closed
+   cluster); the rest of the stack covers the characters it has no file for. */
+@import "./assets/fonts/inter/inter.css";
 @import "tailwindcss";
 
 @custom-variant dark (&:is(.dark *));
@@ -366,4 +366,13 @@ code {
 }
 .progress-indeterminate {
   animation: progress-indeterminate 1.4s ease-in-out infinite;
+}
+
+/* The Sheets grid lines digits up in a column: Inter's 1 is narrower than its 8. A canvas takes numeric variants from its
+   element's CSS only, and only in the document: the grids' own canvases, and those hung off <html>, which are Glide's
+   two buffers and the one text is measured on (textCanvas.ts). Painted and measured text must agree. */
+html > canvas,
+[data-name="sheet-grid"] canvas,
+[data-name="sheet-tab-grid"] canvas {
+  font-variant-numeric: tabular-nums;
 }

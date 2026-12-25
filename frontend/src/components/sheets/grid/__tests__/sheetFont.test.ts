@@ -43,6 +43,23 @@ describe("the grid's font is the app's", () => {
     expect(measuredIn).toEqual(['13px "App Face", serif', '600 13px "App Face", serif', '26px "App Face", serif', expect.stringMatching(/^26px Georgia/)]);
   });
 
+  it("measures a cell's text in the size its zoom paints it in, and fits a column to the widest of them", async () => {
+    // A browser that rounds glyph widths at small sizes: 7 px a character at 13 px, 15 at 26 px.
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation((() => {
+      const ctx = { font: "", measureText: (t: string) => ({ width: t.length * (parseFloat(ctx.font) >= 26 ? 15 : (parseFloat(ctx.font) * 7) / 13) }) };
+      return ctx;
+    }) as never);
+    const { measureSheetText, measureSheetTextToFit } = await import("../theme/sheetTheme");
+    expect(measureSheetText("1234567890")).toBeCloseTo(70);
+    expect(measureSheetText("1234567890", 2)).toBeCloseTo(75);
+    expect(measureSheetTextToFit("1234567890")).toBeCloseTo(75);
+    // 72 px of room: whole at 100 %, and marked as cut at 200 %, where it does not fit.
+    const { toGridCell } = await import("../cellMapping");
+    const column = { id: "n", title: "n", label: null, hidden: false, width: 88, widthStored: true, format: undefined, type: "n", masked: false, calc: false, formula: null, error: null, index: 0 } as never;
+    expect(toGridCell({ t: "n", v: "1234567890" }, column, 1)).toMatchObject({ displayData: "1234567890" });
+    expect(toGridCell({ t: "n", v: "1234567890" }, column, 2)).toMatchObject({ displayData: expect.stringContaining("…") });
+  });
+
   it("follows the app's font when a theme changes it", async () => {
     const { sheetTheme, measureSheetText } = await import("../theme/sheetTheme");
     const { measureHeaderText } = await import("../autoFit");

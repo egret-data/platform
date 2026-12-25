@@ -10,8 +10,8 @@ import { COLUMNS, FakeSheetsServer, WORKBOOK, WS } from "../../src/components/sh
 const ENABLED = process.env.EGRET_E2E_SHEETS_F6_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS;
 
-/** The body font of the visual bar, written out here so the check does not reuse the app's own measuring code. */
-const BODY_FONT = '13px system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+/** The body font of the visual bar, the app's Inter, written out here so the check does not reuse the app's own measuring code. */
+const BODY_FONT = "13px Inter";
 
 const COMMENTS = [
   "furiously regular deposits",

@@ -1,6 +1,7 @@
 import type { ColumnType } from "@/api/generated/model";
 import { resolveFontFamily } from "@/components/chart/echarts/palette";
 import { SHEET_CELL_HORIZONTAL_PADDING } from "./theme/sheetTheme";
+import { textCanvas } from "./theme/textCanvas";
 
 /** Narrowest and widest a fitted column gets: a header must stay readable, a long comment must not take the screen. */
 export const FIT_MIN_WIDTH = 80;
@@ -33,15 +34,11 @@ export function fitColumnWidth({ title, samples, measure, measureHeader }: FitIn
   return Math.min(FIT_MAX_WIDTH, Math.max(FIT_MIN_WIDTH, Math.ceil(Math.max(header, cells))));
 }
 
-let headerContext: CanvasRenderingContext2D | null | undefined;
-
 /** Width of a header title in the header font; a rough per-character width where there is no canvas (tests). */
 export function measureHeaderText(text: string): number {
-  if (headerContext === undefined) {
-    headerContext = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
-  }
-  if (headerContext === null) return text.length * 7.5;
+  const context = textCanvas();
+  if (context === null) return text.length * 7.5;
   // The header's own font, in the family the grid paints in.
-  headerContext.font = `600 13px ${resolveFontFamily()}`;
-  return headerContext.measureText(text).width;
+  context.font = `600 13px ${resolveFontFamily()}`;
+  return context.measureText(text).width;
 }

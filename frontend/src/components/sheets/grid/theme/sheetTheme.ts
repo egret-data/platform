@@ -1,6 +1,8 @@
 import { getDefaultTheme, type Theme } from "@glide-grid";
 import { resolveFontFamily } from "@/components/chart/echarts/palette";
 import type { ColumnType } from "../source/FakeWindowSource.js";
+import { ZOOM_LEVELS } from "../../shell/zoom";
+import { textCanvas } from "./textCanvas";
 
 export type SheetThemeMode = "light" | "dark";
 
@@ -9,7 +11,8 @@ export const SHEET_COLUMN_WIDTH = 100;
 export const SHEET_HEADER_HEIGHT = 44;
 export const SHEET_FONT_SIZE = "13px";
 export const SHEET_CELL_HORIZONTAL_PADDING = 8;
-export const SHEET_MIN_TIMESTAMP_WIDTH = 150;
+/** Holds "2026-12-22 07:45:00" and the padding at every zoom. */
+export const SHEET_MIN_TIMESTAMP_WIDTH = 170;
 export const SHEET_ACCENT_COLOR = "#1a73e8";
 export const SHEET_DARK_ACCENT_COLOR = "#8ab4f8";
 
@@ -159,28 +162,27 @@ export function fitTextWithTailEllipsis(
   return `${text.slice(0, lo).trimEnd()}${ellipsis}`;
 }
 
-let measureContext: CanvasRenderingContext2D | null | undefined;
-
-function defaultTextMeasure(text: string): number {
-  let context = measureContext;
-  if (context === undefined) {
-    context = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
-    measureContext = context;
-  }
+/**
+ * Width of a cell's text at a viewer's zoom (1 is 100 %), brought back to 100 %. Browsers round glyph widths at small
+ * sizes, so text at 200 % can be some 7 % wider than twice its width at 100 %: measure in the size it is painted in.
+ */
+export function measureSheetText(text: string, zoom = 1): number {
+  const context = textCanvas();
   if (context === null) return text.length * 7;
   // Set on each call: the font the grid paints in can change with the theme, and the two must be the same.
-  context.font = `${SHEET_FONT_SIZE} ${resolveFontFamily()}`;
-  return context.measureText(text).width;
+  context.font = `${scalePx(SHEET_FONT_SIZE, zoom)} ${resolveFontFamily()}`;
+  return context.measureText(text).width / zoom;
 }
 
-export function measureSheetText(text: string): number {
-  return defaultTextMeasure(text);
+/** The width that holds a cell's text at every zoom, for fitting a column: its one width serves them all. */
+export function measureSheetTextToFit(text: string): number {
+  return Math.max(...ZOOM_LEVELS.map(percent => measureSheetText(text, percent / 100)));
 }
 
 export function fitCellText(
   text: string,
   columnWidth: number,
-  measure: (text: string) => number = defaultTextMeasure
+  measure: (text: string) => number = measureSheetText
 ): string {
   const maxWidth = Math.max(0, columnWidth - SHEET_CELL_HORIZONTAL_PADDING * 2);
   return fitTextWithTailEllipsis(text, maxWidth, measure);

@@ -32,13 +32,14 @@ import type { EgretOrigin } from "./clipboard/egretAttrs";
 import { readSheetTokens } from "./theme/cssTokens";
 import {
   columnLetter,
-  measureSheetText,
+  measureSheetTextToFit,
   SHEET_HEADER_HEIGHT,
   SHEET_ROW_HEIGHT,
   sheetTheme,
   zoomTheme,
   type SheetThemeMode,
 } from "./theme/sheetTheme";
+import { useFontRevision } from "./theme/textCanvas";
 
 /** A copy that did not land: over the byte cap, or anything else as "failed". */
 function copyRefusal(error: unknown): CopyOutcome {
@@ -280,10 +281,13 @@ export function SheetGrid({
   );
 
   const tokens = useSheetTokens(mode);
+  const fontRevision = useFontRevision();
   const theme = useMemo(() => {
     const base = zoomTheme(sheetTheme(mode, tokens), zoom);
     return gridlines === false ? { ...base, borderColor: "transparent", horizontalBorderColor: "transparent" } : base;
-  }, [mode, tokens, gridlines, zoom]);
+    // A new theme object repaints the grid: a font that arrived is not something the theme can show.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, tokens, gridlines, zoom, fontRevision]);
   const rowMarkers = useMemo(() => ({ ...rowGutterOptions(theme), width: Math.round(ROW_GUTTER_WIDTH * zoom) }), [theme, zoom]);
   const rowHeight = Math.round(SHEET_ROW_HEIGHT * zoom);
   const headerHeight = Math.round(SHEET_HEADER_HEIGHT * zoom);
@@ -419,7 +423,7 @@ export function SheetGrid({
         if (cell !== undefined) samples.push(cellDisplayText(cell, view));
       }
       if (samples.length === 0) return null;
-      return fitColumnWidth({ title: columnTitle(view), type: view.type, samples, measure: measureSheetText, measureHeader: measureHeaderText });
+      return fitColumnWidth({ title: columnTitle(view), type: view.type, samples, measure: measureSheetTextToFit, measureHeader: measureHeaderText });
     },
     [source],
   );
@@ -441,6 +445,14 @@ export function SheetGrid({
     return source.subscribe(fit);
   }, [columns, fitOf, source]);
 
+  // A font that arrives after that changes the widths: fit those columns again.
+  const fittedAt = useRef(fontRevision);
+  useEffect(() => {
+    if (fittedAt.current === fontRevision) return;
+    fittedAt.current = fontRevision;
+    setFitted(prev => Object.fromEntries(columns.filter(c => prev[c.id] !== undefined).map(c => [c.id, fitOf(c) ?? prev[c.id]!])));
+  }, [columns, fitOf, fontRevision]);
+
   const sortByColumn = useMemo(() => new Map(sort.map(s => [s.column, s.dir] as const)), [sort]);
   const filtered = useMemo(() => new Set(filters.map(f => f.column)), [filters]);
 
@@ -460,9 +472,9 @@ export function SheetGrid({
     ([col, row]: Item): GridCell => {
       const column = shown[col];
       if (column === undefined) return toGridCell({ t: "null" }, shown[0]!);
-      return toGridCell(source.peek(row, column.index), column);
+      return toGridCell(source.peek(row, column.index), column, zoom);
     },
-    [shown, source],
+    [shown, source, zoom],
   );
 
   // The total arrives after the first window on a real stack: size by the provisional count meanwhile (never 0).

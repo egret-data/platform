@@ -3,7 +3,7 @@ import type { ColumnType } from "@/api/generated/model";
 import { formatCell } from "../doc/formatCell";
 import type { ViewColumn } from "../doc/docOps";
 import type { Cell } from "./source/CellSource";
-import { fitCellText } from "./theme/sheetTheme";
+import { fitCellText, measureSheetText } from "./theme/sheetTheme";
 
 const LOADING: GridCell = { kind: GridCellKind.Loading, allowOverlay: false, skeletonWidth: 64 };
 const EMPTY: GridCell = { kind: GridCellKind.Text, data: "", displayData: "", allowOverlay: false, readonly: true };
@@ -20,8 +20,8 @@ export function cellDisplayText(cell: Cell, column: ViewColumn): string {
   return formatCell(cell, column.format);
 }
 
-/** What the grid paints for one source cell: `undefined` means its window has not arrived yet. */
-export function toGridCell(cell: Cell | undefined, column: ViewColumn): GridCell {
+/** What the grid paints for one source cell at a zoom (1 is 100 %, as `column.width` is): `undefined` means its window has not arrived yet. */
+export function toGridCell(cell: Cell | undefined, column: ViewColumn, zoom = 1): GridCell {
   if (cell === undefined) return LOADING;
   if (cell.t === "null") return EMPTY;
   if (cell.t === "b" && (column.format === undefined || column.format.kind === "general")) {
@@ -41,7 +41,7 @@ export function toGridCell(cell: Cell | undefined, column: ViewColumn): GridCell
   return {
     kind: GridCellKind.Text,
     data: text,
-    displayData: fitCellText(text, column.width),
+    displayData: fitCellText(text, column.width, t => measureSheetText(t, zoom)),
     allowOverlay: false,
     readonly: true,
     contentAlign: cell.t === "e" ? "left" : alignFor(column.type),

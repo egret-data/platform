@@ -7,7 +7,8 @@ import { FormulaEditor, type CommitMove } from "../../formula/FormulaEditor";
 import type { EditorRef } from "../../formula/refColors";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
 import { readSheetTokens } from "../theme/cssTokens";
-import { columnLetter, measureSheetText, sheetTheme, SHEET_ROW_HEIGHT, zoomTheme, type SheetThemeMode } from "../theme/sheetTheme";
+import { columnLetter, measureSheetText, measureSheetTextToFit, sheetTheme, SHEET_ROW_HEIGHT, zoomTheme, type SheetThemeMode } from "../theme/sheetTheme";
+import { useFontRevision } from "../theme/textCanvas";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
 import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintOverlay, textPlan, type Painted } from "./cellPaint";
 import { HeaderMenu } from "./HeaderMenus";
@@ -123,10 +124,13 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const [loadError, setLoadError] = useState<unknown>(null);
   const [topRow, setTopRow] = useState(0);
   const lastRegion = useRef<{ y: number; height: number } | null>(null);
+  const fontRevision = useFontRevision();
   const theme = useMemo(() => {
     const base = zoomTheme(sheetTheme(mode, readSheetTokens()), zoom);
     return gridlines ? base : { ...base, borderColor: "transparent", horizontalBorderColor: "transparent" };
-  }, [mode, gridlines, zoom]);
+    // A new theme object repaints the grid: a font that arrived is not something the theme can show.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, gridlines, zoom, fontRevision]);
   const headerHeight = Math.round(HEADER_HEIGHT * zoom);
 
   useEffect(() => source.subscribe(() => tick(n => n + 1)), [source]);
@@ -622,7 +626,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
             const fit = !dragging.current;
             dragging.current = false;
             setResizing({});
-            const px = fit ? autofitWidths(source, [index], measureSheetText)[String(index)]! : clampSize("col", width / zoom);
+            const px = fit ? autofitWidths(source, [index], measureSheetTextToFit)[String(index)]! : clampSize("col", width / zoom);
             send([resizeOp("col", { [String(index)]: px })]);
           }}
           onHeaderMenuClick={(col, bounds) => openMenu("col", col, bounds.x, bounds.y + bounds.height)}
