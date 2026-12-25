@@ -662,6 +662,90 @@ async fn ids_of_another_workbook_or_workspace_are_404() {
 // Creating
 // ---------------------------------------------------------------------------------------------
 
+/// A thread id of workbook A used through workbook B, by someone who may open both: every
+/// route answers `comment_gone`, nothing of A changes, and B's list holds none of A's threads.
+#[tokio::test]
+async fn a_thread_id_of_workbook_a_does_nothing_on_workbook_b() {
+    let f = fixture().await;
+    let a = sheet_workbook(&f).await;
+    let b = sheet_workbook(&f).await;
+    let owner = &f.owner_tok;
+    let ta = thread(&f, a, owner, "in a").await;
+    let (tha, ca) = (id_of(&ta), id_of(&ta["comments"][0]));
+    let tb = thread(&f, b, owner, "in b").await;
+    let thb = id_of(&tb);
+    f.drain_audit().await;
+    let gone = |s: StatusCode, v: &Value, what: &str| {
+        assert_eq!(
+            (s, code(v)),
+            (StatusCode::NOT_FOUND, "comment_gone"),
+            "{what}: {v}"
+        );
+    };
+
+    let (s, v) = get_thread(&f, b, tha, owner).await;
+    gone(s, &v, "get");
+    let (s, v) = resolve(&f, b, tha, owner, true).await;
+    gone(s, &v, "resolve");
+    let (s, v) = resolve(&f, b, tha, owner, false).await;
+    gone(s, &v, "reopen");
+    let (s, v) = reply(&f, b, tha, owner, "x").await;
+    gone(s, &v, "reply");
+    let (s, v) = edit(&f, b, tha, ca, owner, "x").await;
+    gone(s, &v, "edit");
+    let (s, v) = delete(&f, b, tha, ca, owner).await;
+    gone(s, &v, "delete");
+
+    // Nothing of A moved: still open, one comment with its text, and no audit row was written.
+    let open: Option<bool> =
+        sqlx::query_scalar("SELECT resolved_at IS NULL FROM sheets.comment_threads WHERE id = $1")
+            .bind(tha)
+            .fetch_optional(&f.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(open, Some(true), "a's thread is still open");
+    let (_, va) = get_thread(&f, a, tha, owner).await;
+    assert_eq!(va["comments"].as_array().map(Vec::len), Some(1), "{va}");
+    assert_eq!(va["comments"][0]["body"], "in a", "{va}");
+    assert!(
+        f.drain_audit().await.is_empty(),
+        "a refused request audited something"
+    );
+
+    // B's list and its open count hold B's own thread only, whatever the filter.
+    for q in ["", "?status=all", "?status=resolved", "?tab=s1"] {
+        let (s, v) = list(&f, b, owner, q).await;
+        assert_eq!(s, StatusCode::OK, "{q}: {v}");
+        let ids: Vec<&str> = v["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        assert!(
+            !ids.contains(&tha.to_string().as_str()),
+            "{q}: a's thread listed: {v}"
+        );
+        if q != "?status=resolved" {
+            assert_eq!(ids, [thb.to_string().as_str()], "{q}: {v}");
+        }
+        assert_eq!(v["open_count"], 1, "{q}: open_count counts b only: {v}");
+    }
+    // A full page of A's threads does not fill B's page: B has no `next`.
+    bulk_threads(&f, a, f.owner, 205).await;
+    let (s, v) = list(&f, b, owner, "?status=all").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["threads"].as_array().map(Vec::len), Some(1), "{v}");
+    assert!(v["next"].is_null(), "b has no second page: {v}");
+    // And resolving B's own thread moves B's count only.
+    let (s, v) = resolve(&f, b, thb, owner, true).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, va) = list(&f, a, owner, "").await;
+    assert_eq!(va["open_count"], 206, "a keeps its own 1 + 205: {va}");
+    let (_, vb) = list(&f, b, owner, "").await;
+    assert_eq!(vb["open_count"], 0, "{vb}");
+}
+
 #[tokio::test]
 async fn a_place_that_moved_or_does_not_exist_is_refused() {
     let f = fixture().await;
@@ -1317,12 +1401,25 @@ async fn status_and_tab_filters_and_a_reply_moves_a_thread_up() {
 }
 
 #[tokio::test]
-async fn can_comment_in_the_edit_state_stays_false_until_the_lease_work_flips_it() {
+async fn can_comment_in_the_edit_state_is_false_for_everyone_until_b6() {
     let f = fixture().await;
     let wb = sheet_workbook(&f).await;
-    let (s, v) = edit_state(&f, wb, &f.editor_tok, Uuid::new_v4()).await;
+    // A thread exists and a lease is held: neither turns the flag on.
+    let _ = thread(&f, wb, &f.owner_tok, "hello").await;
+    let holder = Uuid::new_v4();
+    let (s, v) = start(&f, wb, &f.editor_tok, holder).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["can"]["comment"], false);
+    assert_eq!(v["state"]["can"]["comment"], false, "start: {v}");
+    for (who, tok) in [
+        ("owner", &f.owner_tok),
+        ("editor", &f.editor_tok),
+        ("viewer", &f.viewer_tok),
+        ("admin", &f.admin_tok),
+    ] {
+        let (s, v) = edit_state(&f, wb, tok, Uuid::new_v4()).await;
+        assert_eq!(s, StatusCode::OK, "{who}: {v}");
+        assert_eq!(v["can"]["comment"], false, "{who}: {v}");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
