@@ -784,3 +784,10 @@ g6_st_chisq_inv_01	3.28302028675953	3.28302028675954
 g6_qa_rate_01	0.00770147248820231	0.00770147248820244
 g6_qa_rate_03	0.0534461673930377	0.0534461673930382
 g6_qa_rate_04	0.00770147248823353	0.00770147248823279
+# g6_qa, Z.TEST: a sigma of zero or below is #NUM! in IronCalc (LibreOffice: Err:502). ztest_03 is 1 - NORM.S.DIST(1):
+# statrs 0.19.1's erfc is 1.6e-11 off at 1/SQRT(2), so IronCalc's 0.158655253945057 misses the exact 0.158655253931457
+# by 8.6e-11 relative (the same source as the accepted CONFIDENCE.NORM difference).
+g6_qa_ztest_01	#NUM!	#VALUE!
+g6_qa_ztest_02	#NUM!	#VALUE!
+g6_qa_ztest_03	0.158655253945057	0.158655253931457
+g6_qa_ztest_04	#NUM!	#VALUE!

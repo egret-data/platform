@@ -80,11 +80,13 @@ impl<'a> Model<'a> {
         if args.len() == 3 {
             match self.evaluate_node_in_context(&args[2], cell) {
                 CalcResult::Number(v) => {
-                    if v == 0.0 {
+                    // EGRET PATCH (ztest-sigma): a negative sigma is #NUM! like zero, not a
+                    // probability from a negative spread (EGRET_PATCHES.md).
+                    if v <= 0.0 {
                         return CalcResult::new_error(
                             Error::NUM,
                             cell,
-                            "Z.TEST sigma cannot be zero".to_string(),
+                            "Z.TEST sigma must be greater than zero".to_string(),
                         );
                     }
                     sigma = Some(v);
