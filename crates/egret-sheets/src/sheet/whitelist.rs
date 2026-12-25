@@ -475,12 +475,12 @@ mod tests {
 
     #[test]
     fn cells_only_functions_pass_the_whitelist() {
-        // G6 T1: 64 on both paths plus 74 cells-only; T3a adds 37 and T3d 37 cells-only.
+        // G6 T1: 64 on both paths plus 74 cells-only; T3a adds 37, T3d 37 and T3c 33 cells-only.
         let sheet = egret_sheets_formula::registry::all()
             .iter()
             .filter(|d| is_supported(d.name))
             .count();
-        assert_eq!(sheet, 212);
+        assert_eq!(sheet, 245);
         for name in ["MEDIAN", "median", "_xlfn.XOR", "BITLSHIFT", "PI"] {
             assert!(is_supported(name), "{name}");
         }

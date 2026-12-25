@@ -340,6 +340,38 @@ fn cost_arithmetic_saturates_instead_of_overflowing() {
 }
 
 #[test]
+fn depreciation_loops_are_guarded_by_their_period() {
+    // G6 T3c: DB walks every period before the one asked, AMORDEGRC and AMORLINC every period up
+    // to it; a period of 1E308 would loop until the worker is abandoned.
+    let w = cost::worst_case_steps;
+    let big = |i: usize, n: usize| {
+        let mut a = vec![Arg::Number(1.0); n];
+        a[i] = Arg::Number(1E308);
+        a
+    };
+    assert_eq!(w("DB", &big(3, 4)), UNBOUNDED);
+    assert_eq!(w("AMORDEGRC", &big(4, 7)), UNBOUNDED);
+    assert_eq!(w("AMORLINC", &big(4, 7)), UNBOUNDED);
+    let m = one_tab(&[
+        (0, 0, "=DB(2147483648,0,1E308,1E308)"),
+        (1, 0, "=AMORDEGRC(2400,39679,39813,300,1E308,0.15,1)"),
+        (2, 0, "=AMORLINC(2400,39679,39813,300,1E308,0.15,1)"),
+        (3, 0, "=DB(1000000,100000,6,1,7)"),
+        (4, 0, "=AMORLINC(2400,39679,39813,300,1,0.15,1)"),
+    ]);
+    assert_eq!(value(&m, "t1", 0, 0), too_costly("DB"));
+    assert_eq!(value(&m, "t1", 1, 0), too_costly("AMORDEGRC"));
+    assert_eq!(value(&m, "t1", 2, 0), too_costly("AMORLINC"));
+    assert_eq!(
+        value(&m, "t1", 3, 0),
+        Cell::N {
+            v: "186083.33333333334".into()
+        }
+    );
+    assert_eq!(value(&m, "t1", 4, 0), Cell::N { v: "360".into() });
+}
+
+#[test]
 fn mixed_case_and_prefixed_names_do_not_slip_past_the_guard() {
     for f in [
         "=fact(1E9)",
@@ -779,6 +811,19 @@ fn measure_loop_costs() {
             xflows.clone(),
         ),
         ("VDB", "=VDB(1,0,1E7,0,1E7)", 1e7, vec![]),
+        ("DB", "=DB(1,0,1E7,1E7)", 1e7, vec![]),
+        (
+            "AMORDEGRC",
+            "=AMORDEGRC(1E9,39679,39813,0,1E7,1E-9,1)",
+            1e7,
+            vec![],
+        ),
+        (
+            "AMORLINC",
+            "=AMORLINC(1E9,39679,39813,0,1E7,1E-9,1)",
+            1e7,
+            vec![],
+        ),
         ("BASE", "=BASE(1,2,1E7)", 1e7, vec![]),
         ("MULTINOMIAL", "=MULTINOMIAL(5E6)", 1e7, vec![]),
         ("SUMPRODUCT /cell", "=SUMPRODUCT(A1:A1000000)", 1e6, vec![]),

@@ -52,6 +52,8 @@ XLFN = [
     "NUMBERVALUE", "ENCODEURL", "ISOWEEKNUM",
     # G6 T3d engineering functions added after Excel 2007
     "ERF.PRECISE", "ERFC.PRECISE",
+    # G6 T3c finance functions added after Excel 2007
+    "PDURATION", "RRI",
 ]
 XLFN_RE = re.compile(r"(?<![A-Za-z0-9_.])(" + "|".join(map(re.escape, XLFN)) + r")\(")
 

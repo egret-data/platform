@@ -283,7 +283,7 @@ fn the_safe_functions_are_published_in_cells_only() {
         .collect();
     assert_eq!(
         sheet.len(),
-        SAFE.len() + COMMON.len() + ENGINEERING.len(),
+        SAFE.len() + COMMON.len() + ENGINEERING.len() + FINANCIAL.len(),
         "{sheet:?}"
     );
 }
@@ -436,6 +436,92 @@ fn the_engineering_functions_are_published_in_cells_only_and_the_rest_refused() 
     }
 }
 
+/// G6 T3c: the finance functions whose golden cases pass; of the other 22 of the 55, 20 are refused and 2 pending.
+const FINANCIAL: &[&str] = &[
+    "AMORDEGRC",
+    "AMORLINC",
+    "COUPDAYBS",
+    "COUPDAYS",
+    "COUPNCD",
+    "COUPNUM",
+    "COUPPCD",
+    "DB",
+    "DDB",
+    "DISC",
+    "DOLLARDE",
+    "DOLLARFR",
+    "EFFECT",
+    "FV",
+    "INTRATE",
+    "IPMT",
+    "ISPMT",
+    "MIRR",
+    "NOMINAL",
+    "NPER",
+    "PDURATION",
+    "PMT",
+    "PPMT",
+    "PRICEDISC",
+    "PRICEMAT",
+    "PV",
+    "RECEIVED",
+    "RRI",
+    "SLN",
+    "SYD",
+    "VDB",
+    "YIELDDISC",
+    "YIELDMAT",
+];
+
+/// G6 T3c: refused as `Differs`, each with its failing case in `REFUSED`.
+const FINANCIAL_REFUSED: &[&str] = &[
+    "ACCRINT",
+    "ACCRINTM",
+    "COUPDAYSNC",
+    "CUMIPMT",
+    "CUMPRINC",
+    "DURATION",
+    "MDURATION",
+    "FVSCHEDULE",
+    "IRR",
+    "NPV",
+    "ODDLPRICE",
+    "ODDLYIELD",
+    "PRICE",
+    "RATE",
+    "TBILLEQ",
+    "TBILLPRICE",
+    "TBILLYIELD",
+    "XIRR",
+    "XNPV",
+    "YIELD",
+];
+
+#[test]
+fn the_financial_functions_are_published_in_cells_only_and_the_rest_refused_or_pending() {
+    let pending: Vec<&str> = registry::pending().collect();
+    let still = ["ODDFPRICE", "ODDFYIELD"];
+    assert_eq!(FINANCIAL.len() + FINANCIAL_REFUSED.len() + still.len(), 55);
+    for name in FINANCIAL {
+        let doc = registry::lookup(name).unwrap_or_else(|| panic!("{name} missing"));
+        assert_eq!(doc.paths, &[Path::Sheet], "{name}");
+        assert_eq!(doc.category, Category::Financial, "{name}");
+    }
+    for name in FINANCIAL_REFUSED {
+        assert_eq!(
+            registry::refused_reason(name),
+            Some(RefusedReason::Differs),
+            "{name}"
+        );
+    }
+    for name in FINANCIAL.iter().chain(FINANCIAL_REFUSED) {
+        assert!(!pending.contains(name), "{name} still pending");
+    }
+    for name in still {
+        assert!(pending.contains(&name), "{name} pending");
+    }
+}
+
 #[test]
 fn every_ironcalc_function_is_classified_once() {
     let pending: Vec<&str> = registry::pending().collect();
@@ -480,17 +566,17 @@ fn counts_per_group_are_the_plans() {
         .iter()
         .filter(|n| registry::is_published(n, Path::Sheet))
         .count();
-    assert_eq!(published, 212);
-    assert_eq!(registry::pending().count(), 183);
+    assert_eq!(published, 245);
+    assert_eq!(registry::pending().count(), 130);
     let reasons = |r: RefusedReason| registry::refused().filter(|(_, w)| *w == r).count();
     assert_eq!(reasons(RefusedReason::Spill), 28);
     assert_eq!(reasons(RefusedReason::Names), 9);
     assert_eq!(reasons(RefusedReason::Volatile), 3);
     assert_eq!(reasons(RefusedReason::Reference), 8);
     assert_eq!(reasons(RefusedReason::NotImplemented), 4);
-    assert_eq!(reasons(RefusedReason::Differs), 50);
+    assert_eq!(reasons(RefusedReason::Differs), 70);
     assert_eq!(reasons(RefusedReason::Network), 6);
-    assert_eq!(registry::refused().count(), 108);
+    assert_eq!(registry::refused().count(), 128);
 }
 
 #[test]
@@ -535,7 +621,9 @@ fn is_published_reads_the_path() {
     assert!(registry::is_published("SUM", Path::Data));
     assert!(registry::is_published("BESSELJ", Path::Sheet));
     assert!(!registry::is_published("BESSELJ", Path::Data));
-    assert!(!registry::is_published("XNPV", Path::Sheet), "pending");
+    assert!(registry::is_published("PMT", Path::Sheet));
+    assert!(!registry::is_published("PMT", Path::Data));
+    assert!(!registry::is_published("ODDFPRICE", Path::Sheet), "pending");
     assert!(!registry::is_published("RAND", Path::Sheet), "refused");
 }
 

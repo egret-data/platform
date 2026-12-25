@@ -159,6 +159,10 @@ fn weight_of(name: &str) -> Option<(Shape, u64)> {
         "RATE" => (Fixed(50), 17),
         // VDB(1,0,1E7,0,1E7): 5.93 ns.
         "VDB" => (Vdb, 1),
+        // G6 T3c: a turn per period. DB(1,0,1E7,1E7) 1.53 ns; AMORDEGRC(1E9,39679,39813,0,1E7,1E-9,1)
+        // 1.22 ns; AMORLINC(…) 1.33 ns.
+        "DB" => (Count(3), 1),
+        "AMORDEGRC" | "AMORLINC" => (Count(4), 1),
         // SUMPRODUCT(A1:A1000000) of blanks: 138.6 ns a cell (98.6 filled).
         "SUMPRODUCT" => (PerCell(1), 14),
         // DSUM(A1:B100000,1,C1:C2): 65.5 ns per counted turn.
