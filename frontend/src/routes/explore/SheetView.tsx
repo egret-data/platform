@@ -314,7 +314,7 @@ function Workbench({
       void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) });
     },
   });
-  const { value, saved, edit: editRaw } = editor;
+  const { value, saved, edit: editRaw, followDoc } = editor;
   const layoutRevNow = useCallback(() => editor.shownRevs().layout_rev, [editor]);
   // `sheetOps`, the open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
   // open goes on it too (spec §9). A change that only moves `active_tab`, or one coalesced into the previous (typing a name), stays in
@@ -379,7 +379,9 @@ function Workbench({
   }, []);
   const onDocStep = useCallback<NonNullable<UseSheetOpsOptions["onDocStep"]>>(
     (direction, step) => {
-      const target = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
+      const kept = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
+      // Object ops moved on since this step was kept: it never brings an old table, pivot or chart back over them.
+      const target = { ...kept, doc: followDoc(kept.doc) };
       const apply = (doc: typeof target) => {
         applyingDocStep.current = true;
         try {
@@ -415,7 +417,7 @@ function Workbench({
         }
       })();
     },
-    [editRaw, id, ws],
+    [editRaw, followDoc, id, ws],
   );
   const edit = useCallback<typeof editRaw>(
     (change, options) => {
@@ -561,9 +563,14 @@ function Workbench({
   // The result header's double-click and Edit button bring the editor back; with it open there is nothing to reopen.
   const reopenEditor = vizPanelOpen || vizKind === null ? undefined : () => sidePanel.open({ kind: vizKind, tabKey: activeKey });
   const { follow: followPanel } = sidePanel;
+  // An editor opened for a pivot or chart that is an object of the active sheet stays: its key is the object's id, also when the
+  // server moved the workbook to schema 2 under it (the old tab key became that id).
+  const panelKey = sidePanel.panel?.tabKey;
+  const panelOnSheet = panelKey !== undefined && tab?.objects?.some(o => o.id === panelKey) === true;
   useEffect(() => {
+    if (vizKind === null && panelOnSheet) return;
     followPanel(vizKind === null ? null : { kind: vizKind, tabKey: activeKey });
-  }, [followPanel, vizKind, activeKey]);
+  }, [followPanel, vizKind, activeKey, panelOnSheet]);
   // `viz/run` and drill look the tab up in the saved document: a tab added a moment ago must be saved before it runs.
   const vizPersisted = tab === undefined || (savedTab !== undefined && tabKind(savedTab) === tabKind(tab));
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
@@ -1356,6 +1363,7 @@ function Workbench({
               check={formulaTools.check}
               currentRev={editor.currentRev}
               onRev={editor.adoptRev}
+              onObjects={editor.adoptObjects}
               onConflict={editor.noteConflict}
               reloadWorkbook={editor.reload}
               refreshRev={editor.refreshRev}

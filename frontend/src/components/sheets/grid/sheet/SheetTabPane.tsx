@@ -27,6 +27,8 @@ export interface SheetTabPaneProps {
   /** The workbook revision the document editor holds, and the way to tell it about a newer one (cell ops share the revision). */
   currentRev: () => number | null;
   onRev: (rev: number) => void;
+  /** An object op's reply: the document takes the changed sheets' objects. */
+  onObjects?: UseSheetOpsOptions["onObjects"];
   onConflict?: (currentVersion?: number) => void;
   reloadWorkbook?: () => Promise<void>;
   /** Re-reads the workbook's revision (ETag) from the server. */
@@ -157,7 +159,7 @@ function SheetTabSession(props: SheetTabPaneProps) {
   );
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void }) {
   const session = useRef(opened.session);
   const reopenOps = useRef(onReopen);
   const source = useMemo(
@@ -180,7 +182,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   );
   const tabNamesNow = useCallback(() => tabNames ?? [], [tabNames]);
   const tabKeysNow = useCallback(() => tabKeys ?? [], [tabKeys]);
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onDocStep });
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onDocStep });
   const { canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen } = ops;
   // After the ops hook's own effects, so its next request already has the new session when the re-open is reported done.
   const shown = useRef(opened);

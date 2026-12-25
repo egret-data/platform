@@ -105,6 +105,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("workbook screen: the server moves the workbook to schema 2", () => {
+  it("the save's reply is shown: the strip follows to the host sheet, and the open pivot editor keeps its object", async () => {
+    seedDoc("p1");
+    const { tabs } = server.workbook.doc;
+    server.upgradeOnPut = (doc) => ({
+      schema: 2, active_tab: "s2",
+      tabs: [
+        { key: "s1", name: "Orders", kind: "sheet", objects: [{ type: "table", id: TAB, name: "Orders", anchor: { r: 0, c: 0 }, size: { rows: 15, cols: 1 }, fill_sheet: true, source: tabs![0]!.source! }] },
+        { key: "s2", name: doc.tabs![1]!.name, kind: "sheet", objects: [{ type: "pivot", id: "p1", name: "Revenue by region", anchor: { r: 0, c: 0 }, viz: tabs![1]!.viz! }] },
+      ],
+    });
+    const u = user();
+    const { container } = renderScreen();
+    const panel = () => container.querySelector('[data-name="viz-editor-host"]');
+    await waitFor(() => expect(panel()).not.toBeNull());
+    const before = panel();
+    await u.type(screen.getByRole("textbox", { name: "Workbook name" }), "!");
+    await pastDebounce();
+    const active = () => within(screen.getByRole("tablist")).getByRole("tab", { selected: true });
+    await waitFor(() => expect(active()).toHaveAttribute("data-tab-key", "s2"));
+    expect(active()).toHaveAccessibleName("Revenue by region");
+    expect(panel()).toBe(before);
+    expect((screen.getByRole("textbox", { name: "Workbook name" }) as HTMLInputElement).value).toMatch(/!$/);
+    expect(server.puts).toHaveLength(1);
+  });
+});
+
 describe("workbook screen: drill-through", () => {
   it("double-click on a pivot value adds the returned data tab, switches to it and saves; one Undo removes it", async () => {
     seedDoc("p1");

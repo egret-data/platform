@@ -226,9 +226,19 @@ export function defaultTabName(base: string, tabs: readonly { name: string }[]):
   return uniqueTabName(cleaned === "" ? "Data" : cleaned, tabs);
 }
 
-/** A key no tab of the document uses, `[a-z0-9]{1,16}`. */
+/** Every tab key and object id: they share one name space, because a route takes either as its `{tab}`. */
+export function takenIds(doc: WorkbookDoc): Set<string> {
+  return new Set((doc.tabs ?? []).flatMap(t => [t.key, ...(t.objects ?? []).map(o => o.id)]));
+}
+
+/** Every name a formula can put before `!` or `[`: the sheets' and the connected tables'. */
+export function takenNames(doc: WorkbookDoc): { name: string }[] {
+  return (doc.tabs ?? []).flatMap(t => [t, ...(t.objects ?? []).filter(o => o.type === "table")]);
+}
+
+/** A key no tab and no object of the document uses, `[a-z0-9]{1,16}`. */
 export function newTabKey(doc: WorkbookDoc): string {
-  const used = new Set((doc.tabs ?? []).map(t => t.key));
+  const used = takenIds(doc);
   for (let n = (doc.tabs?.length ?? 0) + 1; ; n++) {
     const key = `t${n}`;
     if (!used.has(key)) return key;
@@ -238,9 +248,9 @@ export function newTabKey(doc: WorkbookDoc): string {
 /** An empty sheet tab named after the first free `SheetN`. */
 /** A new sheet tab as the client sends it: no `source`, no `content` (the server gives it the empty-content hash on save, spec §5). */
 export function newSheetTab(doc: WorkbookDoc): SheetTab {
-  const tabs = doc.tabs ?? [];
+  const names = takenNames(doc);
   let n = 1;
-  while (tabs.some(t => sameName(t.name, `Sheet${n}`))) n++;
+  while (names.some(t => sameName(t.name, `Sheet${n}`))) n++;
   return { key: newTabKey(doc), name: `Sheet${n}`, kind: "sheet" };
 }
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError } from "@/api/client";
-import type { Workbook, WorkbookDoc } from "@/api/generated/model";
+import type { TabObjects, Workbook, WorkbookDoc } from "@/api/generated/model";
 import { sheetsGetWorkbook, sheetsRestoreVersion, sheetsUpdateWorkbook } from "@/api/generated/sheets/sheets";
 import { errorText } from "@/lib/errorText";
 import { OPEN_GATE, type LeaseGate } from "../collab/gate";
@@ -11,6 +11,7 @@ import { appliedOf, leaseCode } from "../collab/leaseErrors";
 
 import { canRedo, canUndo, commit, createHistory, redo as redoHistory, undo as undoHistory } from "./docHistory";
 import { sortFilterKey, tabByKey } from "./docOps";
+import { toSchema2, withObjects, type SchemaMove } from "./objects";
 
 /** Quiet time after the last change before the workbook is saved. */
 export const AUTOSAVE_DEBOUNCE_MS = 1500;
@@ -65,6 +66,13 @@ export interface WorkbookEditor {
   shownRevs: () => { layout_rev: number; doc_rev: number };
   /** A cell-ops reply moved the workbook revision (our own write): the next document save must send the new one. */
   adoptRev: (rev: number) => void;
+  /**
+   * An object op's reply: the full object list of each sheet it changed, at `rev`. It goes into the document, the saved one, a
+   * save that waits its turn and every undo step, so no later save or undo sends the old list. An older `rev` is ignored.
+   */
+  adoptObjects: (rev: number, changed: readonly TabObjects[]) => void;
+  /** A document kept outside this editor (the sheet's undo stack) brought up to date: schema 2 after the move, and the objects as they are now. */
+  followDoc: (doc: WorkbookDoc) => WorkbookDoc;
   /**
    * A cell-ops request lost a version conflict: someone else wrote the workbook. The document save must not take their
    * revision (that would overwrite their document with ours), so the workbook goes to the conflict state and Reload re-reads
@@ -162,6 +170,12 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
   const writeTail = useRef<Promise<unknown>>(Promise.resolve());
   // Counts every change of the token by a write, so a slower read of the token can tell it was overtaken.
   const tokenEpoch = useRef(0);
+  // The save on its way, or waiting its turn. Its document can still take an object op's answer until it is sent.
+  const sendingRef = useRef<EditorDoc | null>(null);
+  // The newest object list of each sheet an op answered, and the revision the whole document was last read at.
+  const objectsRef = useRef(new Map<string, { rev: number; objects: TabObjects["objects"] }>());
+  const objectsFloor = useRef(0);
+  const schemaMove = useRef<SchemaMove | null>(null);
   const gateRef = useRef(gate);
   useEffect(() => {
     gateRef.current = gate;
@@ -181,13 +195,35 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     timer.current = null;
   }, []);
 
+  /** Changes the document everywhere it is held; a value held in two places stays one value, so "nothing to save" stays true. */
+  const patchEvery = useCallback((change: (doc: WorkbookDoc) => WorkbookDoc) => {
+    const done = new Map<EditorDoc, EditorDoc>();
+    const patch = (value: EditorDoc): EditorDoc => {
+      const known = done.get(value);
+      if (known !== undefined) return known;
+      const doc = change(value.doc);
+      const next = doc === value.doc ? value : { ...value, doc };
+      done.set(value, next);
+      return next;
+    };
+    presentRef.current = patch(presentRef.current);
+    savedRef.current = patch(savedRef.current);
+    if (sendingRef.current !== null) sendingRef.current = patch(sendingRef.current);
+    setSaved(patch);
+    setHistory(h => ({ past: h.past.map(patch), present: patch(h.present), future: h.future.map(patch) }));
+  }, []);
+
   const adopt = useCallback((next: Workbook) => {
     const value = asValue(next);
+    if (savedRef.current.doc.schema === 1 && value.doc.schema === 2) schemaMove.current = { before: savedRef.current.doc, after: value.doc, hosts: new Map() };
+    objectsRef.current.clear();
+    objectsFloor.current = Number.parseInt((etagRef.current ?? "").replace(/[^0-9]/g, ""), 10) || 0;
     savedRef.current = value;
     versionRef.current = next.version;
     revsRef.current = { layout_rev: next.layout_rev ?? revsRef.current.layout_rev, doc_rev: next.doc_rev ?? revsRef.current.doc_rev };
     setSaved(value);
     setVersion(next.version);
+    return value;
   }, []);
 
   /** The workbook's current ETag, read with a GET; a server that sends none leaves the version as the token. */
@@ -208,12 +244,13 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     if (!writableRef.current || inFlight.current) return;
     const status = statusRef.current;
     if (status === "conflict" || status === "readonly") return;
-    const sending = presentRef.current;
+    let sending = presentRef.current;
     if (sending === savedRef.current) {
       setStatusBoth("saved");
       return;
     }
     inFlight.current = true;
+    sendingRef.current = sending;
     saveNowRef.current = false;
     setStatusBoth("saving");
     try {
@@ -222,6 +259,8 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       // The token is read inside the turn: a cell-ops request ahead of this one may have moved it.
       const response = await exclusive(async () => {
         const tag = etagRef.current ?? (await fetchEtag());
+        // An object op answered while this save waited: it goes out with the new objects.
+        sending = sendingRef.current ?? sending;
         // Generated fetcher, called directly: the `If-Match` header is per request, not per hook (FE-DATA-2 exception).
         const sent = await sheetsUpdateWorkbook(ws, id, { name: sending.name, doc: sending.doc }, { headers: { "If-Match": tag, ...gateRef.current.headers(sending) } });
         etagRef.current = sent.headers?.get("etag") ?? null;
@@ -230,6 +269,18 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       });
       gateRef.current.settle(sending);
       const next = response.data as Workbook;
+      sendingRef.current = null;
+      if (sending.doc.schema === 1 && next.doc?.schema === 2) {
+        // The server moved the workbook to schema 2 with this save: its document replaces what was sent, and everything else held
+        // here (what was typed meanwhile, the undo steps) follows to the same host sheets.
+        const sent = sending.doc;
+        const move: SchemaMove = { before: sent, after: next.doc, hosts: new Map() };
+        schemaMove.current = move;
+        sendingRef.current = sending;
+        patchEvery(doc => (doc === sent ? next.doc : toSchema2(doc, move)));
+        sending = sendingRef.current;
+        sendingRef.current = null;
+      }
       savedRef.current = sending;
       versionRef.current = next.version;
       revsRef.current = { layout_rev: next.layout_rev ?? revsRef.current.layout_rev, doc_rev: next.doc_rev ?? revsRef.current.doc_rev };
@@ -246,6 +297,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       setRejection(null);
     } catch (error) {
       inFlight.current = false;
+      sendingRef.current = null;
       const lease = leaseCode(error);
       // A network failure or a 5xx is retried with the same write id; anything else is a different attempt next time.
       if (!isNetworkTrouble(error)) gateRef.current.settle(sending);
@@ -287,7 +339,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
         setStatusBoth("offline");
       }
     }
-  }, [clearTimer, exclusive, fetchEtag, id, setStatusBoth, ws]);
+  }, [clearTimer, exclusive, fetchEtag, id, patchEvery, setStatusBoth, ws]);
 
   useEffect(() => {
     flushRef.current = flush;
@@ -369,6 +421,25 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     etagRef.current = `"${rev}"`;
     tokenEpoch.current += 1;
   }, []);
+  const adoptObjects = useCallback(
+    (rev: number, changed: readonly TabObjects[]) => {
+      const fresh = changed.filter(c => rev >= (objectsRef.current.get(c.tab)?.rev ?? objectsFloor.current));
+      if (fresh.length === 0) return;
+      for (const c of fresh) objectsRef.current.set(c.tab, { rev, objects: c.objects });
+      patchEvery(doc => withObjects(doc, fresh));
+    },
+    [patchEvery],
+  );
+  const followDoc = useCallback((doc: WorkbookDoc): WorkbookDoc => {
+    const now = presentRef.current.doc;
+    const next = now.schema === 2 && schemaMove.current !== null ? toSchema2(doc, schemaMove.current) : doc;
+    const objects = (next.tabs ?? []).flatMap((tab): TabObjects[] => {
+      const live = now.tabs?.find(t => t.key === tab.key);
+      const held = live === undefined ? objectsRef.current.get(tab.key)?.objects : (live.objects ?? []);
+      return held === undefined ? [] : [{ tab: tab.key, objects: held }];
+    });
+    return withObjects(next, objects);
+  }, []);
   const noteConflict = useCallback(
     (currentVersion?: number) => {
       if (!writableRef.current) return;
@@ -404,8 +475,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       copyId.current += 1;
       setCopies(list => [{ id: copyId.current, at: new Date(), value: lost, base }, ...list]);
     }
-    adopt(fresh);
-    const value = asValue(fresh);
+    const value = adopt(fresh);
     presentRef.current = value;
     setHistory(createHistory(value));
     setStatusBoth(writableRef.current ? "saved" : "readonly");
@@ -442,15 +512,18 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
         copyId.current += 1;
         setCopies(list => [{ id: copyId.current, at: new Date(), value: lost, base: baseBefore }, ...list]);
       }
-      adopt(restored);
-      const value = asValue(restored);
-      presentRef.current = value;
+      const value = adopt(restored);
       clearTimer();
-      setHistory(h => commit(h, value));
+      // The undo steps follow the restored document: to its schema, and to the objects of the sheets it has.
+      const objects = (value.doc.tabs ?? []).map((t): TabObjects => ({ tab: t.key, objects: t.objects ?? [] }));
+      if (value.doc.schema === 2) patchEvery(doc => (doc === value.doc ? doc : withObjects(schemaMove.current === null ? doc : toSchema2(doc, schemaMove.current), objects)));
+      presentRef.current = value;
+      // A version from before the move, on a server that keeps schema 1: the later steps cannot be saved any more.
+      setHistory(h => (h.present.doc.schema === value.doc.schema ? commit(h, value) : createHistory(value)));
       setStatusBoth("saved");
       onSavedRef.current?.();
     },
-    [adopt, clearTimer, exclusive, fetchEtag, id, setStatusBoth, ws],
+    [adopt, clearTimer, exclusive, fetchEtag, id, patchEvery, setStatusBoth, ws],
   );
 
   const [mergeNotice, setMergeNotice] = useState<string[]>([]);
@@ -463,7 +536,9 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       // Not the old document over the new one: that would undo what the other person did meanwhile. What only I changed comes
       // back; what we both changed stays theirs (S5 §5.4).
       const theirs = savedRef.current;
-      const merged = mergeDoc(found.base.doc, found.value.doc, theirs.doc);
+      const move = schemaMove.current;
+      const follow = (doc: WorkbookDoc) => (move === null || theirs.doc.schema !== 2 ? doc : toSchema2(doc, move));
+      const merged = mergeDoc(follow(found.base.doc), follow(found.value.doc), theirs.doc);
       const name = found.value.name !== found.base.name && theirs.name === found.base.name ? found.value.name : theirs.name;
       const next: EditorDoc = { name, doc: merged.doc };
       setMergeNotice(describeConflicts(merged.conflicts, found.value.doc, merged.doc));
@@ -500,6 +575,8 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       currentRev,
       shownRevs,
       adoptRev,
+      adoptObjects,
+      followDoc,
       noteConflict,
       refreshRev,
       exclusive,
@@ -510,6 +587,6 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       mergeNotice,
       dismissMergeNotice,
     }),
-    [adoptRev, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
+    [adoptObjects, adoptRev, followDoc, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
   );
 }
