@@ -186,7 +186,7 @@ impl LiftEnv {
         self
     }
 
-    pub(super) fn find(&self, name: &str) -> Option<usize> {
+    fn find(&self, name: &str) -> Option<usize> {
         let n = name.trim().to_lowercase();
         self.tabs.iter().position(|t| t.name.to_lowercase() == n)
     }
