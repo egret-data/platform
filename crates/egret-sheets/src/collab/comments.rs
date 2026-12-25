@@ -7,8 +7,10 @@
 //! Nothing here logs or audits a comment's text, a cell address or a mentioned person: the audit
 //! detail holds ids of the thread and comment, the kind and a count.
 //!
-//! B5 stores comments without mentions: a non-empty `mentions` list is refused until B7a.
-//! `table_row` threads arrive with B8; their routes answer `row_key_missing` (create) or
+//! A mention is `@[<user id>]` in the text plus the same id in `mentions` (B7a, `mentions.rs`):
+//! the two sets must match and every person must be able to read the workbook, else
+//! `400 mention_no_access` before anything is written, the same answer for a person without
+//! access as for an id nobody has. `table_row` threads arrive with B8; their routes answer `row_key_missing` (create) or
 //! `comment_gone` (by id).
 
 use std::collections::{HashMap, VecDeque};
@@ -31,6 +33,7 @@ use crate::collab::dto::{
     ThreadPlace,
 };
 use crate::collab::lease::FORMER_USER;
+use crate::collab::mentions;
 use crate::dto::ValidationError;
 use crate::routes_workbook::{
     domain, object_allowed, object_ref_for, owner_or_manage, readable_workbook, SheetsApiState,
@@ -164,6 +167,19 @@ fn check_text(req: &CommentText) -> SheetsResult<()> {
     check_mentions(&req.mentions)
 }
 
+/// Every id of `mentions` and every `@[id]` of the text is a person who can read `wb` (so the
+/// comment names no one who could not open it), and the two sets are the same. Nothing is
+/// written here; an error leaves no trace.
+async fn check_people(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &crate::dto::Workbook,
+    req_body: &str,
+    mentions: &[Uuid],
+) -> SheetsResult<Vec<Uuid>> {
+    mentions::check(st, ctx, wb, req_body, mentions).await
+}
+
 fn check_body(body: &str) -> SheetsResult<()> {
     if body.trim().is_empty() {
         return Err(invalid("body", "write something"));
@@ -177,10 +193,6 @@ fn check_body(body: &str) -> SheetsResult<()> {
 fn check_mentions(mentions: &[Uuid]) -> SheetsResult<()> {
     if mentions.len() > MAX_MENTIONS {
         return Err(invalid("mentions", "a comment mentions at most 20 people"));
-    }
-    if !mentions.is_empty() {
-        // B7a builds mentions; until then a mention is refused rather than dropped.
-        return Err(invalid("mentions", "mentions are not available yet"));
     }
     Ok(())
 }
@@ -215,7 +227,10 @@ struct CommentRow {
     deleted_at: Option<DateTime<Utc>>,
 }
 
-async fn names(conn: &mut PgConnection, ids: Vec<Uuid>) -> SheetsResult<HashMap<Uuid, String>> {
+pub(crate) async fn names(
+    conn: &mut PgConnection,
+    ids: Vec<Uuid>,
+) -> SheetsResult<HashMap<Uuid, String>> {
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT id, COALESCE(NULLIF(btrim(name), ''), split_part(email::text, '@', 1)) \
            FROM users WHERE id = ANY($1)",
@@ -227,7 +242,7 @@ async fn names(conn: &mut PgConnection, ids: Vec<Uuid>) -> SheetsResult<HashMap<
     Ok(rows.into_iter().collect())
 }
 
-fn person(names: &HashMap<Uuid, String>, id: Uuid) -> Person {
+pub(crate) fn person(names: &HashMap<Uuid, String>, id: Uuid) -> Person {
     Person {
         id,
         name: names
@@ -239,11 +254,15 @@ fn person(names: &HashMap<Uuid, String>, id: Uuid) -> Person {
 
 fn comment_dto(row: CommentRow, names: &HashMap<Uuid, String>, v: &Viewer) -> Comment {
     let deleted = row.deleted_at.is_some();
+    let mentions = mentions::marked(&row.body)
+        .into_iter()
+        .map(|id| person(names, id))
+        .collect();
     Comment {
         id: row.id,
         author: person(names, row.author),
         body: row.body,
-        mentions: Vec::new(),
+        mentions,
         created_at: row.created_at,
         edited_at: row.edited_at,
         deleted,
@@ -280,6 +299,7 @@ async fn load_threads(
     .await
     .map_err(db)?;
     let mut who: Vec<Uuid> = comments.iter().map(|c| c.author).collect();
+    who.extend(comments.iter().flat_map(|c| mentions::marked(&c.body)));
     who.extend(threads.iter().filter_map(|t| t.resolved_by));
     who.sort();
     who.dedup();
@@ -510,6 +530,7 @@ pub(crate) async fn create(
     if matches!(req.anchor, CommentAnchor::TableRow { .. }) {
         return Err(domain(SheetsHttpError::RowKeyMissing));
     }
+    let people = check_people(st, ctx, &wb, &req.body, &req.mentions).await?;
     if !rate_ok(v.user, wb.id) {
         return Err(domain(SheetsHttpError::CommentRate));
     }
@@ -598,6 +619,7 @@ pub(crate) async fn create(
     .execute(&mut *tx)
     .await
     .map_err(db)?;
+    mentions::sync(&mut tx, comment, v.user, &people).await?;
     let out = one_thread(&mut tx, wb.id, thread, &v).await?;
     tx.commit().await.map_err(db)?;
 
@@ -608,7 +630,7 @@ pub(crate) async fn create(
         &wb,
         thread,
         Some(comment),
-        json!({ "kind": kind }),
+        json!({ "kind": kind, "mentions": people.len() }),
     );
     notify_comments_changed(wb.id);
     Ok((StatusCode::CREATED, out))
@@ -627,6 +649,7 @@ pub(crate) async fn reply(
         return Err(domain(SheetsHttpError::CommentForbidden));
     }
     check_text(&req)?;
+    let people = check_people(st, ctx, &wb, &req.body, &req.mentions).await?;
     let mut tx = st.db.pool.begin().await.map_err(db)?;
     let locked: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM sheets.comment_threads \
@@ -673,7 +696,10 @@ pub(crate) async fn reply(
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-    let names = names(&mut tx, vec![v.user]).await?;
+    mentions::sync(&mut tx, comment, v.user, &people).await?;
+    let mut who = people.clone();
+    who.push(v.user);
+    let names = names(&mut tx, who).await?;
     tx.commit().await.map_err(db)?;
     emit(
         st,
@@ -682,7 +708,7 @@ pub(crate) async fn reply(
         &wb,
         thread,
         Some(comment),
-        json!({ "kind": "reply" }),
+        json!({ "kind": "reply", "mentions": people.len() }),
     );
     notify_comments_changed(wb.id);
     Ok((StatusCode::CREATED, comment_dto(row, &names, &v)))
@@ -708,6 +734,7 @@ pub(crate) async fn edit(
         return Err(Error::Forbidden.into());
     }
     check_text(&req)?;
+    let people = check_people(st, ctx, &wb, &req.body, &req.mentions).await?;
     let row: CommentRow = sqlx::query_as(
         "UPDATE sheets.comments SET body = $2, edited_at = clock_timestamp() WHERE id = $1 \
          RETURNING id, thread_id, author, body, created_at, edited_at, deleted_at",
@@ -717,7 +744,10 @@ pub(crate) async fn edit(
     .fetch_one(&mut *tx)
     .await
     .map_err(db)?;
-    let names = names(&mut tx, vec![v.user]).await?;
+    mentions::sync(&mut tx, comment, v.user, &people).await?;
+    let mut who = people.clone();
+    who.push(v.user);
+    let names = names(&mut tx, who).await?;
     tx.commit().await.map_err(db)?;
     emit(
         st,
@@ -726,7 +756,7 @@ pub(crate) async fn edit(
         &wb,
         thread,
         Some(comment),
-        json!({}),
+        json!({ "mentions": people.len() }),
     );
     notify_comments_changed(wb.id);
     Ok(comment_dto(row, &names, &v))

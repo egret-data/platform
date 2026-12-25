@@ -2,7 +2,7 @@
 //! §7, §9.1).
 //!
 //! B5 built the comment routes (list, create, read, reply, edit, delete, resolve); the rest answer
-//! `501 not_implemented`: B7a builds mentions, B8 row keys and row threads.
+//! `501 not_implemented`: B8 row keys and row threads. B7a built the mention routes.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
@@ -13,12 +13,12 @@ use egret_workspace::context::WsContext;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::collab::comments;
 use crate::collab::dto::{
     Comment, CommentPage, CommentText, CommentThread, CommentsQuery, CreateThread,
     MarkMentionsRead, MentionCandidates, MentionCandidatesQuery, MentionPage, MentionsQuery,
     RowCommentsQuery, RowKey, ThreadResolved,
 };
+use crate::collab::{comments, mentions};
 use crate::routes_workbook::{domain, parse_body, SheetsApiState, SheetsHttpError, SheetsResult};
 
 #[utoipa::path(
@@ -351,16 +351,16 @@ pub(crate) async fn put_row_key(
         (status = 403, description = "`comment_forbidden`", body = ErrorBody),
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn list_mention_candidates(
-    WsContext(_ctx): WsContext,
-    Path((_workspace, _id)): Path<(String, Uuid)>,
-    Query(_query): Query<MentionCandidatesQuery>,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+    Query(query): Query<MentionCandidatesQuery>,
 ) -> SheetsResult<Json<MentionCandidates>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    Ok(Json(mentions::candidates(&st, &ctx, id, query).await?))
 }
 
 #[utoipa::path(
@@ -378,16 +378,16 @@ pub(crate) async fn list_mention_candidates(
         (status = 400, description = "`invalid_input`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn list_mentions(
-    WsContext(_ctx): WsContext,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
     Path(_workspace): Path<String>,
-    Query(_query): Query<MentionsQuery>,
+    Query(query): Query<MentionsQuery>,
 ) -> SheetsResult<Json<MentionPage>> {
-    Err(domain(SheetsHttpError::NotImplemented))
+    Ok(Json(mentions::list(&st, &ctx, query).await?))
 }
 
 #[utoipa::path(
@@ -405,15 +405,16 @@ pub(crate) async fn list_mentions(
         (status = 400, description = "`invalid_input`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn mark_mentions_read(
-    WsContext(_ctx): WsContext,
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
     Path(_workspace): Path<String>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<StatusCode> {
-    let _req: MarkMentionsRead = parse_body(body)?;
-    Err(domain(SheetsHttpError::NotImplemented))
+    let req: MarkMentionsRead = parse_body(body)?;
+    mentions::mark_read(&st, &ctx, req.comments).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
