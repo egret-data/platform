@@ -7,6 +7,7 @@ import { AuthContext } from "@/auth/useAuth";
 import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeSheetsServer, TAB, WB_URL, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
+import { editState } from "@/components/sheets/collab/__tests__/fixtures";
 import SheetView from "../SheetView";
 
 const h = vi.hoisted(() => ({ perms: new Set<string>() }));
@@ -44,6 +45,11 @@ class Server extends FakeSheetsServer {
     const inner = globalThis.fetch;
     stub("fetch", async (input: string, init?: RequestInit) => {
       const [path, query = ""] = String(input).split("?");
+      if (path === `${WB_URL}/stream`) {
+        // The reader may comment (EditState.can.comment); until B6 the real server says false and nothing of comments shows.
+        const hello = `event: hello\ndata: ${JSON.stringify(editState({ rev: this.rev, can: { edit: true, take_over: false, comment: true } }))}\n\n`;
+        return new Response(new ReadableStream<Uint8Array>({ start: c => c.enqueue(new TextEncoder().encode(hello)) }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
       if (path === `${WB_URL}/comments/${THREAD_ID}`) {
         const r = typeof this.thread === "function" ? await this.thread() : this.thread;
         return new Response(r.body === undefined ? null : JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } });

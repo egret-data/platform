@@ -92,6 +92,7 @@ describe("MentionsMenu", () => {
 
   it.each([
     ["a 501", async () => Promise.reject(new ApiError(501, "x", "not_implemented"))],
+    ["a 404 (no mentions route yet)", async () => Promise.reject(new ApiError(404, "x", "not_found"))],
     ["a wrong shape", async () => ({ items: [] })],
   ])("%s shows nothing", async (_what, list) => {
     const c = client({ list: vi.fn(list) as MentionsClient["list"] });

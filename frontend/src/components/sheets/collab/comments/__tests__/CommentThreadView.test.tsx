@@ -145,6 +145,9 @@ describe("CommentThreadView: mentions", () => {
     const p = container.querySelector("article p.whitespace-pre-wrap")!;
     expect(p.textContent).toBe("Ask @Lan Pham and @Former user about @[not-an-id]");
     expect(screen.getByText("@Lan Pham").tagName).toBe("SPAN");
+    // A person who left is plain text inside the paragraph: no element of its own, so no chip.
+    expect(screen.queryByText("@Former user")).toBeNull();
+    expect(p.querySelectorAll("span")).toHaveLength(1);
   });
 
   it("a mentioned name is text, never markup", () => {

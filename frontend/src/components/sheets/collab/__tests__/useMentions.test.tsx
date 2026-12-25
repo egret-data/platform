@@ -39,6 +39,7 @@ describe("useMentions", () => {
 
   it.each([
     ["a 501", async () => Promise.reject(new ApiError(501, "x", "not_implemented"))],
+    ["a 404 (no mentions route yet)", async () => Promise.reject(new ApiError(404, "x", "not_found"))],
     ["an HTML page", async () => "<html>"],
     ["a wrong shape", async () => ({ mentions: "x", unread_count: 1 })],
     ["no count", async () => ({ mentions: [] })],

@@ -494,7 +494,9 @@ function Workbench({
   // Read defensively: a proxy or an older server can answer the edit state with a body of another shape.
   const liveCan = (live.state as { can?: { comment?: unknown } } | null)?.can;
   const liveLayoutRev = (live.state as { layout_rev?: unknown } | null)?.layout_rev;
-  const comments = useComments({ client: commentsClient, canComment: liveCan?.comment === true, layoutRev: typeof liveLayoutRev === "number" ? liveLayoutRev : undefined, rev: () => editor.currentRev() ?? 0 });
+  // `can.comment` is false for everyone until B6: with it false nothing of comments or mentions shows or answers a key, whatever threads the server sent.
+  const commentsOn = liveCan?.comment === true;
+  const comments = useComments({ client: commentsClient, canComment: commentsOn, layoutRev: typeof liveLayoutRev === "number" ? liveLayoutRev : undefined, rev: () => editor.currentRev() ?? 0 });
   useEffect(() => {
     commentsRefresh.current = comments.refresh;
   });
@@ -1123,7 +1125,7 @@ function Workbench({
   type CommentPlace = { kind: "cell"; r: number; c: number } | { kind: "row"; r: number };
   const [commentPin, setCommentPin] = useState<{ place: CommentPlace; range: CellRange | null } | null>(null);
   const [commentFocus, setCommentFocus] = useState(0);
-  const canAddComment = comments.visible && comments.canComment && sheetTab;
+  const canAddComment = commentsOn && comments.visible && comments.canComment && sheetTab;
   const pinned = commentPin !== null && commentPin.range === sheetRange ? commentPin.place : null;
   const commentPlace: CommentPlace | null = !sheetTab ? null : (pinned ?? (sheetRange === null ? null : { kind: "cell", r: sheetRange.r0, c: sheetRange.c0 }));
   const commentTarget: CommentTarget | null =
@@ -1156,16 +1158,16 @@ function Workbench({
   const linkedDone = useRef(false);
   const openPanel = sidePanel.open;
   useEffect(() => {
-    if (linkedDone.current || linkedThread === null || !comments.visible) return;
+    if (linkedDone.current || linkedThread === null || !commentsOn || !comments.visible) return;
     linkedDone.current = true;
     openPanel({ kind: "comments" });
     showThread(linkedThread);
     setReveal(linkedThread);
-  }, [linkedThread, comments.visible, openPanel, showThread]);
+  }, [linkedThread, commentsOn, comments.visible, openPanel, showThread]);
   const [shareOpen, setShareOpen] = useState(false);
   // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as Trash (owner or sheet:manage).
   const onShare = canTrash ? () => setShareOpen(true) : undefined;
-  const tabMarks = useMemo(() => (comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [comments.visible, comments.open, sheetTab, activeKey]);
+  const tabMarks = useMemo(() => (commentsOn && comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [commentsOn, comments.visible, comments.open, sheetTab, activeKey]);
   const openCommentRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     openCommentRef.current = canAddComment ? () => openCommentBox() : null;
@@ -1221,7 +1223,7 @@ function Workbench({
             STATUS_TEXT[status]
           )}
         </div>
-        {comments.visible && (
+        {commentsOn && comments.visible && (
           <Button
             type="button"
             size="sm"
@@ -1525,7 +1527,7 @@ function Workbench({
             />
           )}
           {vizPanelOpen && <div ref={setEditorHost} data-name="viz-editor-host" />}
-          {sidePanel.panel?.kind === "comments" && comments.visible && (
+          {sidePanel.panel?.kind === "comments" && commentsOn && comments.visible && (
             <Suspense fallback={<p className="p-3 text-sm text-muted-foreground">Loading comments…</p>}>
               <CommentsPanel comments={comments} target={commentTarget} tabName={key => tabByKey(value.doc, key)?.name} onShow={showThread} focusKey={commentFocus} reveal={reveal} onShare={onShare} />
             </Suspense>

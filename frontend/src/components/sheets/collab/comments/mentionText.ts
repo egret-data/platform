@@ -157,7 +157,9 @@ export function mentionParts(body: string, people: readonly MentionPerson[] | nu
   let at = 0;
   for (const m of body.matchAll(STORED)) {
     if (m.index > at) out.push({ text: body.slice(at, m.index) });
-    out.push({ text: `@${nameOf(m[1]!, people)}`, mention: true });
+    const name = nameOf(m[1]!, people);
+    // Someone who left is only text: the chip stands for a current member.
+    out.push(name === FORMER_USER ? { text: `@${name}` } : { text: `@${name}`, mention: true });
     at = m.index + m[0].length;
   }
   if (at < body.length) out.push({ text: body.slice(at) });

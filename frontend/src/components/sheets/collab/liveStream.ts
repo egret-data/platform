@@ -116,6 +116,7 @@ const RETRY_STREAM_MS = 60_000;
 const RECONNECT_MS = 1000;
 const IDLE_MS = 30 * 60_000;
 /** The server cannot or will not serve this reader (not built, gone, not allowed): ask no more. */
+/** Not in it on purpose: a 503 `stream_not_ready` (the server is still warming up) is temporary, so it falls to `failed()`: retry, then polling covers the gap. */
 const DEAD = new Set([403, 404, 501]);
 
 function statusOf(error: unknown): number | null {

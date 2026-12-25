@@ -153,6 +153,27 @@ describe("live connection: the stream", () => {
     expect(s.editRequests()).toBe(1);
   });
 
+  it("a 503 stream_not_ready is temporary: retried after a second, then polling covers the gap, the stream is tried again later; never off, never signed out", async () => {
+    const { s, modes, conn, events, unauthorized } = connect();
+    s.answerStream(() => {
+      throw new ApiError(503, "not ready", "stream_not_ready");
+    });
+    conn.start();
+    await tick(0);
+    expect(s.streamRequests()).toBe(1);
+    await tick(1000);
+    expect(s.streamRequests()).toBe(2);
+    expect(modes.at(-1)).toBe("polling");
+    expect(s.editRequests()).toBe(1);
+    await tick(5000);
+    expect(s.editRequests()).toBe(2);
+    await tick(60_000);
+    expect(s.streamRequests()).toBeGreaterThanOrEqual(3);
+    expect(modes).not.toContain("off");
+    expect(unauthorized).not.toHaveBeenCalled();
+    expect(events.some(e => e.event === "revoked" || e.event === "trashed")).toBe(false);
+  });
+
   it.each([501, 404])("a %i from the stream turns the live view off: one request, no polling, no retry, ever", async status => {
     const { s, events, modes, conn } = connect();
     s.answerStream(() => {

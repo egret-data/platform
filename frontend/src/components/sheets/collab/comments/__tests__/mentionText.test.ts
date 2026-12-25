@@ -117,8 +117,17 @@ describe("mentionParts", () => {
 describe("a wrong-shaped list of people never breaks the text", () => {
   it("treats a missing or odd list as no names", () => {
     const id = "11111111-1111-4111-8111-111111111111";
-    expect(mentionParts(`@[${id}]`, undefined)).toEqual([{ text: "@Former user", mention: true }]);
-    expect(mentionParts(`@[${id}]`, [null, { id, name: 5 }] as never)).toEqual([{ text: "@Former user", mention: true }]);
+    expect(mentionParts(`@[${id}]`, undefined)).toEqual([{ text: "@Former user" }]);
+    expect(mentionParts(`@[${id}]`, [null, { id, name: 5 }] as never)).toEqual([{ text: "@Former user" }]);
     expect(decodeMentions(`@[${id}]`, "x" as never).text).toBe("@Former user");
+  });
+});
+
+describe("a person who left is plain text, not a mention", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  it("a named member is a mention; a gone one, or one the server names Former user, is plain text", () => {
+    expect(mentionParts(`@[${id}]`, [{ id, name: "Lan" }])).toEqual([{ text: "@Lan", mention: true }]);
+    expect(mentionParts(`a @[${id}] b`, [])).toEqual([{ text: "a " }, { text: "@Former user" }, { text: " b" }]);
+    expect(mentionParts(`@[${id}]`, [{ id, name: "Former user" }])).toEqual([{ text: "@Former user" }]);
   });
 });

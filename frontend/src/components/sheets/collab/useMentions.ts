@@ -52,7 +52,7 @@ function asPage(x: unknown): { mentions: Mention[]; next: string | null; unread:
   };
 }
 
-const isUnavailable = (e: unknown) => e instanceof NotAPage || (e instanceof ApiError && e.status === 501);
+const isUnavailable = (e: unknown) => e instanceof NotAPage || (e instanceof ApiError && (e.status === 501 || e.status === 404));
 
 /** The Mentions entry of the Sheets page (spec §10): loads with the page and again when the window gets the focus. */
 export function useMentions(client: MentionsClient | null): Mentions {
