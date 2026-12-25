@@ -1061,3 +1061,75 @@ fn an_exact_workbook_plus_a_case_variant_workbook_is_refused() {
     );
     assert!(refused(&b) && !reads(&b));
 }
+
+/// QA probes (S3): parts calamine reads that the guard must cap, with the workbook folder moved
+/// by `_rels/.rels`.
+mod relocated_workbook {
+    use super::*;
+    use std::io::{Cursor, Write};
+
+    const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const RNS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+    fn build(dir: &str, styles_pad: usize, with_xl_dummy: bool) -> Tmp {
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        let mut put = |name: &str, body: &[u8]| {
+            w.start_file(name, o).unwrap();
+            w.write_all(body).unwrap();
+        };
+        put("[Content_Types].xml", b"<Types/>");
+        put("_rels/.rels", format!(r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{RNS}/officeDocument" Target="/{dir}/workbook.xml"/></Relationships>"#).as_bytes());
+        put(&format!("{dir}/workbook.xml"), format!(r#"<workbook xmlns="{NS}" xmlns:r="{RNS}"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#).as_bytes());
+        put(&format!("{dir}/_rels/workbook.xml.rels"), format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{RNS}/worksheet" Target="worksheets/s.xml"/></Relationships>"#).as_bytes());
+        put(&format!("{dir}/worksheets/s.xml"), format!(r#"<worksheet xmlns="{NS}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>hello</t></is></c><c r="B1" s="1"><v>0.25</v></c></row></sheetData></worksheet>"#).as_bytes());
+        w.start_file(format!("{dir}/styles.xml"), o).unwrap();
+        w.write_all(format!(r#"<styleSheet xmlns="{NS}"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="9"/></cellXfs>"#).as_bytes()).unwrap();
+        let chunk = vec![b' '; 1 << 20];
+        let mut left = styles_pad;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            w.write_all(&chunk[..n]).unwrap();
+            left -= n;
+        }
+        w.write_all(b"</styleSheet>").unwrap();
+        if with_xl_dummy {
+            w.start_file("xl/workbook.xml", o).unwrap();
+            w.write_all(b"<x/>").unwrap();
+        }
+        tmp(&w.finish().unwrap().into_inner())
+    }
+
+    #[test]
+    fn control_styles_over_cap_under_xl_is_refused() {
+        let t = build("xl", 17 << 20, false);
+        assert!(
+            read_xlsx(&t.0, None, &lim()).is_err(),
+            "styles of 17 MiB under xl/ must be refused"
+        );
+    }
+
+    #[test]
+    fn styles_over_cap_in_a_relocated_workbook_dir_is_refused_too() {
+        let t = build("zz", 17 << 20, true);
+        let r = read_xlsx(&t.0, None, &lim());
+        assert!(
+            r.is_err(),
+            "calamine loads zz/styles.xml (17 MiB) into memory; the guard let it through: {:?}",
+            r.map(|(_, s)| s.rows.len())
+        );
+    }
+
+    /// The folder is followed, not refused: a workbook outside `xl/` imports, percent format included.
+    #[test]
+    fn a_relocated_workbook_reads_its_cells_and_percent_formats() {
+        let t = build("zz", 0, true);
+        let (_, sheet) = read_xlsx(&t.0, None, &lim()).unwrap();
+        assert_eq!(sheet.rows[0][0], RawCell::Text("hello".into()));
+        assert!(
+            matches!(&sheet.rows[0][1], RawCell::Number(v, Some(code)) if *v == 0.25 && code.contains('%')),
+            "{:?}",
+            sheet.rows[0][1]
+        );
+    }
+}
