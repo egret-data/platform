@@ -251,6 +251,29 @@ pub static REFUSED: &[(&str, RefusedReason)] = &[
     ("RIGHTB", RefusedReason::Differs),
     ("SEARCHB", RefusedReason::Differs),
     ("ASC", RefusedReason::Differs),
+    // G6 T3a: IronCalc 0.9.1 differs from Excel's documented result (case id, IronCalc, Excel).
+    ("ARABIC", RefusedReason::Differs), // ARABIC(blank): #VALUE!, 0
+    ("DECIMAL", RefusedReason::Differs), // DECIMAL(blank,16): #VALUE!, 0
+    ("AREAS", RefusedReason::Differs),  // AREAS((B2:D4,E5,F6:I9)): #ERROR!, 3; AREAS(1): 1, #VALUE!
+    ("HLOOKUP", RefusedReason::Differs), // row_index_num 0: #REF!, #VALUE!
+    ("LOOKUP", RefusedReason::Differs), // LOOKUP("x",{1,2}): 2, #N/A
+    ("MDETERM", RefusedReason::Differs), // a blank cell: 0, #VALUE!
+    ("SERIESSUM", RefusedReason::Differs), // x blank: #NUM!, 0; a text coefficient: 2, #VALUE!
+    ("SUMX2MY2", RefusedReason::Differs), // {1,"a",3},{1,1,1}: 7, 8 (pairs with text are skipped)
+    ("SUMX2PY2", RefusedReason::Differs), // {1,"a",3},{1,1,1}: 13, 12
+    ("SUMXMY2", RefusedReason::Differs), // {1,"a",3},{1,1,1}: 5, 4
+    ("DOLLAR", RefusedReason::Differs), // DOLLAR(1,128): a 128-decimal text, #VALUE!
+    ("FIXED", RefusedReason::Differs),  // FIXED(1,128): a 128-decimal text, #VALUE!
+    ("NUMBERVALUE", RefusedReason::Differs), // NUMBERVALUE(" 3 000 "): #VALUE!, 3000
+    ("TEXTAFTER", RefusedReason::Differs), // an omitted instance_num: #VALUE!
+    ("TEXTBEFORE", RefusedReason::Differs), // an omitted instance_num: #VALUE!
+    ("WEEKNUM", RefusedReason::Differs), // a blank date (serial 0): #NUM!, 0
+    ("ISOWEEKNUM", RefusedReason::Differs), // a blank date (serial 0): #NUM!, 52
+    ("YEARFRAC", RefusedReason::Differs), // a blank start date (serial 0): #NUM!, 100.0028
+    ("NETWORKDAYS", RefusedReason::Differs), // a blank start date (serial 0): #NUM!, 50
+    ("NETWORKDAYS.INTL", RefusedReason::Differs), // a blank start date (serial 0): #NUM!, 50
+    ("WORKDAY", RefusedReason::Differs), // a blank start date (serial 0): #NUM!, 2
+    ("WORKDAY.INTL", RefusedReason::Differs), // a blank start date (serial 0): #NUM!, 2
     ("WEBSERVICE", RefusedReason::Network),
     ("FILTERXML", RefusedReason::Network),
     ("RTD", RefusedReason::Network),

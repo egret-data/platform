@@ -281,7 +281,62 @@ fn the_safe_functions_are_published_in_cells_only() {
         .filter(|d| d.paths == [Path::Sheet])
         .map(|d| d.name)
         .collect();
-    assert_eq!(sheet.len(), 74, "{sheet:?}");
+    assert_eq!(sheet.len(), SAFE.len() + COMMON.len(), "{sheet:?}");
+}
+
+/// G6 T3a: the common functions whose golden cases pass; the other 26 of the 57 are refused or pending.
+const COMMON: &[&str] = &[
+    "CEILING",
+    "CEILING.MATH",
+    "CEILING.PRECISE",
+    "ISO.CEILING",
+    "FLOOR",
+    "FLOOR.MATH",
+    "FLOOR.PRECISE",
+    "MROUND",
+    "BASE",
+    "ROMAN",
+    "MULTINOMIAL",
+    "SUMPRODUCT",
+    "CHOOSE",
+    "COLUMN",
+    "COLUMNS",
+    "ROW",
+    "ROWS",
+    "ADDRESS",
+    "XMATCH",
+    "ERROR.TYPE",
+    "ISFORMULA",
+    "ISREF",
+    "TYPE",
+    "REPT",
+    "REPLACE",
+    "CHAR",
+    "CODE",
+    "ENCODEURL",
+    "DATEVALUE",
+    "TIMEVALUE",
+    "DAYS360",
+];
+
+#[test]
+fn the_common_functions_are_published_in_cells_only_and_the_rest_refused_or_pending() {
+    assert_eq!(COMMON.len(), 31);
+    for name in COMMON {
+        let doc = registry::lookup(name).unwrap_or_else(|| panic!("{name} missing"));
+        assert_eq!(doc.paths, &[Path::Sheet], "{name}");
+    }
+    for name in ["HLOOKUP", "TEXTAFTER", "WORKDAY", "YEARFRAC", "SUMX2MY2"] {
+        assert_eq!(
+            registry::refused_reason(name),
+            Some(RefusedReason::Differs),
+            "{name}"
+        );
+    }
+    let pending: Vec<&str> = registry::pending().collect();
+    for name in ["ECMA.CEILING", "PERCENTOF", "ARRAYTOTEXT", "VALUETOTEXT"] {
+        assert!(pending.contains(&name), "{name} pending");
+    }
 }
 
 #[test]
@@ -328,17 +383,17 @@ fn counts_per_group_are_the_plans() {
         .iter()
         .filter(|n| registry::is_published(n, Path::Sheet))
         .count();
-    assert_eq!(published, 138);
-    assert_eq!(registry::pending().count(), 295);
+    assert_eq!(published, 169);
+    assert_eq!(registry::pending().count(), 242);
     let reasons = |r: RefusedReason| registry::refused().filter(|(_, w)| *w == r).count();
     assert_eq!(reasons(RefusedReason::Spill), 28);
     assert_eq!(reasons(RefusedReason::Names), 9);
     assert_eq!(reasons(RefusedReason::Volatile), 3);
     assert_eq!(reasons(RefusedReason::Reference), 8);
     assert_eq!(reasons(RefusedReason::NotImplemented), 4);
-    assert_eq!(reasons(RefusedReason::Differs), 12);
+    assert_eq!(reasons(RefusedReason::Differs), 34);
     assert_eq!(reasons(RefusedReason::Network), 6);
-    assert_eq!(registry::refused().count(), 70);
+    assert_eq!(registry::refused().count(), 92);
 }
 
 #[test]
