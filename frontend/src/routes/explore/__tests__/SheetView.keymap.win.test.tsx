@@ -26,12 +26,12 @@ const EXPECTED: Record<string, string> = {
   "format.bold#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"b":true}}]`,
   "format.clear#0": `prevented; ops [{"op":"clear","range":{"r0":0,"c0":0,"r1":1,"c1":1},"what":"formats"}]`,
   "format.italic#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"i":true}}]`,
-  "format.num.currency#0": "nothing",
-  "format.num.date#0": "nothing",
-  "format.num.number#0": "nothing",
-  "format.num.percent#0": "nothing",
-  "format.num.scientific#0": "nothing",
-  "format.num.time#0": "nothing",
+  "format.num.currency#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"num_fmt":"$#,##0.00"}}]`,
+  "format.num.date#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"num_fmt":"d-mmm-yy"}}]`,
+  "format.num.number#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"num_fmt":"#,##0.00"}}]`,
+  "format.num.percent#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"num_fmt":"0%"}}]`,
+  "format.num.scientific#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"num_fmt":"0.00E+00"}}]`,
+  "format.num.time#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"num_fmt":"h:mm AM/PM"}}]`,
   "format.underline#0": `prevented; ops [{"op":"format","range":{"r0":0,"c0":0,"r1":1,"c1":1},"style":{"u":true}}]`,
   "grid.context-menu#0": "nothing",
   "grid.context-menu#1": "nothing",
@@ -42,7 +42,7 @@ const EXPECTED: Record<string, string> = {
   "edit.delete#0": `ops [{"op":"clear","range":{"r0":0,"c0":0,"r1":1,"c1":1},"what":"contents"}]`,
   "grid.edit-cell#0": "prevented; editor",
   "grid.edit-cell#1": "editor",
-  "help.shortcuts#0": "nothing",
+  "help.shortcuts#0": "prevented; dialog Keyboard shortcuts",
   "menu.data#0": "nothing",
   "menu.edit#0": "nothing",
   "menu.file#0": "nothing",
@@ -90,8 +90,7 @@ describe("where a shortcut must do nothing", () => {
     expect(await pressAndRecord({ code: "Digit4", mod: true, shift: true }, false, "format.num.currency", { target: "editor" })).not.toMatch(/ops/);
   });
 
-  // Today's shell handler formats during a composition: fixed when it reads the keymap.
-  it.fails.each([
+  it.each([
     ["isComposing", { isComposing: true }],
     ["keyCode 229", { keyCode: 229 }],
   ] as const)("Ctrl+B while an input method composes (%s) does nothing", async (_name, init) => {

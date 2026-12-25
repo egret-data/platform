@@ -1,6 +1,15 @@
 import { useId } from "react";
 import { DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { ariaKeys, isMacPlatform, shortcutText } from "./keymap";
 import { availability, type ShellAction, type ShellContext } from "./menuModel";
+import { NOT_BOUND } from "./shortcuts";
+
+/** The keys an action's menu item shows, from the keymap; none for a key that does nothing in this build. */
+export function actionKeys(action: ShellAction, mac = isMacPlatform()): { text: string; aria: string } | undefined {
+  if (NOT_BOUND.has(action.id)) return undefined;
+  const text = shortcutText(action.id, mac);
+  return text === undefined ? undefined : { text, aria: ariaKeys(action.id, mac)! };
+}
 
 /** True for the actions that act on the sheet grid: the menu hands focus back to it when they have run. */
 export function actsOnGrid(action: ShellAction): boolean {
@@ -14,6 +23,7 @@ export function actsOnGrid(action: ShellAction): boolean {
 export function ActionItem({ action, ctx, onRan }: { action: ShellAction; ctx: ShellContext; onRan?: (action: ShellAction) => void }) {
   const id = useId();
   const why = availability(action, ctx);
+  const keys = actionKeys(action);
   const run = () => {
     action.run(ctx);
     onRan?.(action);
@@ -28,13 +38,18 @@ export function ActionItem({ action, ctx, onRan }: { action: ShellAction; ctx: S
           </span>
         )}
       </span>
-      {action.shortcut !== undefined && <span className="ml-auto pl-6 text-xs text-muted-foreground">{action.shortcut}</span>}
+      {keys !== undefined && (
+        <span aria-hidden className="ml-auto pl-6 text-xs text-muted-foreground">
+          {keys.text}
+        </span>
+      )}
     </>
   );
   const common = {
     disabled: why !== null,
     "aria-labelledby": `${id}-label`,
     "aria-describedby": why !== null && why !== "" ? `${id}-why` : undefined,
+    "aria-keyshortcuts": keys?.aria,
   };
   return (
     <>

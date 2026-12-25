@@ -194,7 +194,11 @@ describe("MenuBar: the Format menu is grouped", () => {
   it("Number holds the number formats and the custom one", async () => {
     const { ctx, u } = setup();
     await openFormat(u, "Number");
-    expect((await screen.findAllByRole("menuitem")).map(i => i.textContent)).toEqual(expect.arrayContaining(["Currency", "Percent", "Plain text", "Custom format…"]));
+    await screen.findAllByRole("menuitem");
+    for (const name of ["Currency", "Percent", "Plain text", "Custom format…"]) expect(screen.getByRole("menuitem", { name })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Currency" })).toHaveTextContent("Ctrl+Shift+4");
+    expect(screen.getByRole("menuitem", { name: "Currency" })).toHaveAttribute("aria-keyshortcuts", "Control+Shift+4");
+    expect(screen.getByRole("menuitem", { name: "Plain text" })).not.toHaveAttribute("aria-keyshortcuts");
     await pick("Percent");
     expect(ctx.sheetGrid!.format).toHaveBeenCalledWith(expect.objectContaining({ num_fmt: expect.any(String) }));
   });

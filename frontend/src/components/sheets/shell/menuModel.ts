@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import type { CellRange, ExportFormat, ExportScope } from "@/api/generated/model";
 import { SHORTCUT_FORMATS } from "../grid/sheet/formats";
+import { isMacPlatform, shortcutText } from "./keymap";
 import type { InsertChoices } from "../chrome/InsertMenu";
 import type { SheetGridApi } from "./gridApi";
 import type { MergeMode } from "../grid/sheet/types";
@@ -109,8 +110,7 @@ export interface ShellAction {
   id: string;
   menu: MenuName;
   label: string;
-  /** Shown as a hint; bound only when `bind` is set. */
-  shortcut?: string;
+  /** Run by its keymap chord (keymap.ts, same id). Every action with a chord shows it in the menu either way. */
   bind?: boolean;
   /** Off for a viewer. */
   write?: boolean;
@@ -121,8 +121,6 @@ export interface ShellAction {
   /** A checkable menu item (Gridlines, Bold…). */
   checked?: (ctx: ShellContext) => boolean;
   toolbar?: ToolbarSpec;
-  /** Keyboard match for a bound shortcut: KeyboardEvent.code with Ctrl or Cmd. */
-  code?: string;
   separatorBefore?: boolean;
   /** Left out of the menu entirely (a missing permission), rather than shown off. */
   hidden?: (ctx: ShellContext) => boolean;
@@ -235,16 +233,14 @@ function mergeAction(id: string, label: string, mode: MergeMode): ShellAction {
 export function buildActions(): ShellAction[] {
   const numberAction = (id: string, toolbar?: ToolbarSpec): ShellAction => {
     const f = SELECT_NUMBER(id);
-    return formatAction(`format.num.${id}`, f.label, () => ({ num_fmt: f.code }), { sub: "Number", ...(toolbar === undefined ? {} : { toolbar }) });
+    return formatAction(`format.num.${id}`, f.label, () => ({ num_fmt: f.code }), { sub: "Number", bind: shortcutText(`format.num.${id}`, false) !== undefined, ...(toolbar === undefined ? {} : { toolbar }) });
   };
   const alignAction = (h: "left" | "center" | "right", icon: LucideIcon): ShellAction =>
     formatAction(`format.align.${h}`, `Align ${h}`, () => ({ h }), { sub: "Alignment", toolbar: { icon, group: "align", overflow: "Align" } });
-  const toggle = (key: "b" | "i" | "u", id: string, label: string, icon: LucideIcon, code: string, shortcut: string): ShellAction =>
+  const toggle = (key: "b" | "i" | "u", id: string, label: string, icon: LucideIcon): ShellAction =>
     formatAction(id, label, ctx => ({ [key]: ctx.sheetGrid?.style[key] === true ? null : true }), {
       sub: "Text",
-      shortcut,
       bind: true,
-      code,
       checked: ctx => ctx.sheetGrid?.style[key] === true,
       toolbar: { icon, group: "text", pressed: ctx => ctx.sheetGrid?.style[key] === true },
       ...(key === "b" ? { separatorBefore: true } : {}),
@@ -271,21 +267,20 @@ export function buildActions(): ShellAction[] {
       run: ctx => ctx.moveToTrash(),
     },
     // Edit
-    { id: "edit.undo", menu: "Edit", label: "Undo", shortcut: "Ctrl+Z", write: true, enabled: ctx => ctx.canUndo, why: () => "Nothing to undo", run: ctx => ctx.undo(), toolbar: { icon: Undo2, group: "history" } },
-    { id: "edit.redo", menu: "Edit", label: "Redo", shortcut: "Ctrl+Y", write: true, enabled: ctx => ctx.canRedo, why: () => "Nothing to redo", run: ctx => ctx.redo(), toolbar: { icon: Redo2, group: "history" } },
-    { id: "edit.cut", menu: "Edit", label: "Cut", shortcut: "Ctrl+X", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.exec("cut"), separatorBefore: true },
-    { id: "edit.copy", menu: "Edit", label: "Copy", shortcut: "Ctrl+C", enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.exec("copy") },
+    { id: "edit.undo", menu: "Edit", label: "Undo", write: true, enabled: ctx => ctx.canUndo, why: () => "Nothing to undo", run: ctx => ctx.undo(), toolbar: { icon: Undo2, group: "history" } },
+    { id: "edit.redo", menu: "Edit", label: "Redo", write: true, enabled: ctx => ctx.canRedo, why: () => "Nothing to redo", run: ctx => ctx.redo(), toolbar: { icon: Redo2, group: "history" } },
+    { id: "edit.cut", menu: "Edit", label: "Cut", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.exec("cut"), separatorBefore: true },
+    { id: "edit.copy", menu: "Edit", label: "Copy", enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.exec("copy") },
     {
       id: "edit.paste",
       menu: "Edit",
       label: "Paste",
-      shortcut: "Ctrl+V",
       write: true,
       enabled: () => false,
-      why: () => "Press Ctrl+V: a browser menu cannot read the clipboard",
+      why: () => `Press ${shortcutText("edit.paste", isMacPlatform()) ?? "Ctrl+V"}: a browser menu cannot read the clipboard`,
       run: () => undefined,
     },
-    { id: "edit.delete", menu: "Edit", label: "Delete values", shortcut: "Delete", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("contents") },
+    { id: "edit.delete", menu: "Edit", label: "Delete values", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("contents") },
     { id: "edit.gotorow", menu: "Edit", label: "Go to row…", enabled: ctx => ctx.canGoToRow, why: () => NEEDS_DATA_WHY, run: ctx => ctx.goToRow(), separatorBefore: true },
     // View
     { id: "view.gridlines", menu: "View", label: "Gridlines", enabled: always, run: ctx => ctx.setGridlines(!ctx.gridlines), checked: ctx => ctx.gridlines },
@@ -344,9 +339,9 @@ export function buildActions(): ShellAction[] {
       run: ctx => ctx.customFormat(),
       toolbar: { icon: ChevronDown, group: "numfmt", overflow: "More number formats" },
     },
-    toggle("b", "format.bold", "Bold", Bold, "KeyB", "Ctrl+B"),
-    toggle("i", "format.italic", "Italic", Italic, "KeyI", "Ctrl+I"),
-    toggle("u", "format.underline", "Underline", Underline, "KeyU", "Ctrl+U"),
+    toggle("b", "format.bold", "Bold", Bold),
+    toggle("i", "format.italic", "Italic", Italic),
+    toggle("u", "format.underline", "Underline", Underline),
     formatAction("format.strike", "Strikethrough", ctx => ({ strike: ctx.sheetGrid?.style.strike === true ? null : true }), {
       sub: "Text",
       checked: ctx => ctx.sheetGrid?.style.strike === true,
@@ -410,7 +405,7 @@ export function buildActions(): ShellAction[] {
       runSticky: ctx => ctx.sheetGrid?.armPaint(true),
       toolbar: { icon: PaintRoller, group: "history", pressed: ctx => ctx.sheetGrid !== null && ctx.sheetGrid.paint !== "off" },
     },
-    { id: "format.clear", menu: "Format", label: "Clear formatting", shortcut: "Ctrl+\\", bind: true, code: "Backslash", write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("formats"), separatorBefore: true },
+    { id: "format.clear", menu: "Format", label: "Clear formatting", bind: true, write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("formats"), separatorBefore: true },
     // Data
     {
       id: "data.refresh",
@@ -423,7 +418,7 @@ export function buildActions(): ShellAction[] {
     },
     { id: "data.columns", menu: "Data", label: "Columns…", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
     // Help
-    { id: "help.shortcuts", menu: "Help", label: "Keyboard shortcuts", enabled: always, run: ctx => ctx.openShortcuts() },
+    { id: "help.shortcuts", menu: "Help", label: "Keyboard shortcuts", bind: true, enabled: always, run: ctx => ctx.openShortcuts() },
     { id: "help.docs", menu: "Help", label: "Egret Sheets docs", enabled: always, run: ctx => ctx.openDocs() },
   ];
 }

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ActionItem } from "./ActionItem";
+import { ActionItem, actionKeys } from "./ActionItem";
 import { BorderPicker } from "./format/BorderPicker";
 import { ColorPicker } from "./format/ColorPicker";
 import { availability, formatAvailability, type ShellAction, type ShellContext, type ToolbarSpec } from "./menuModel";
@@ -63,6 +63,7 @@ export function Toolbar({ actions, ctx }: ToolbarProps) {
               const why = availability(a, ctx);
               const Icon = spec.icon;
               const name = spec.label ?? a.label;
+              const keys = actionKeys(a);
               return (
                 <button
                   key={a.id}
@@ -71,7 +72,7 @@ export function Toolbar({ actions, ctx }: ToolbarProps) {
                   aria-label={name}
                   aria-disabled={why !== null ? true : undefined}
                   aria-pressed={spec.pressed === undefined ? undefined : spec.pressed(ctx)}
-                  title={why ?? (a.shortcut === undefined ? name : `${name} (${a.shortcut})`)}
+                  title={why ?? (keys === undefined ? name : `${name} (${keys.text})`)}
                   className={BUTTON}
                   onClick={event => {
                     if (why !== null) return;

@@ -218,6 +218,13 @@ export function shortcutText(id: string, mac: boolean): string | undefined {
   return mac ? macText(chord) : winText(chord);
 }
 
+/** Every chord of an action as people read it, the first one first ("Ctrl+Y", "Ctrl+Shift+Z"). */
+export function shortcutTexts(id: string, mac: boolean): string[] {
+  const binding = BY_ID.get(id);
+  if (binding === undefined) return [];
+  return (mac ? binding.mac : binding.win).map(c => (mac ? macText(c) : winText(c)));
+}
+
 /** Every chord of an action as an `aria-keyshortcuts` value: "Control+B", "Control+Y Control+Shift+Z". */
 export function ariaKeys(id: string, mac: boolean): string | undefined {
   const binding = BY_ID.get(id);

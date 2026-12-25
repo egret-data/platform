@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { availability, isHidden, stepDecimals, buildActions, MENU_ORDER, IMPORT_BUSY_WHY, READ_ONLY_WHY, SELECTION_WHY } from "../menuModel";
 import { makeCtx, makeGrid } from "./ctx";
+import { actionKeys } from "../ActionItem";
+import { KEYMAP, shortcutText } from "../keymap";
+import { NOT_BOUND } from "../shortcuts";
 
 const actions = buildActions();
 const byId = (id: string) => actions.find(a => a.id === id)!;
@@ -11,12 +14,30 @@ describe("menuModel", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it("every bound shortcut is unique and every bound action shows it", () => {
+  it("every bound action has a chord in the keymap and shows it in the menu; no chord is bound twice", () => {
     const bound = actions.filter(a => a.bind === true);
-    expect(bound.length).toBeGreaterThan(0);
-    for (const a of bound) expect(a.shortcut).toBeTruthy();
-    const keys = bound.map(a => a.shortcut);
-    expect(new Set(keys).size).toBe(keys.length);
+    expect(bound.map(a => a.id).sort()).toEqual(
+      ["format.bold", "format.italic", "format.underline", "format.clear", "help.shortcuts", ...["number", "time", "date", "currency", "percent", "scientific"].map(n => `format.num.${n}`)].sort(),
+    );
+    for (const mac of [false, true]) {
+      for (const a of bound) expect(actionKeys(a, mac)?.text).toBe(shortcutText(a.id, mac));
+      for (const a of bound) expect(actionKeys(a, mac)?.text).toBeTruthy();
+      const chords = KEYMAP.flatMap(b => (mac ? b.mac : b.win).map(c => `${b.scope}:${JSON.stringify(c)}`));
+      expect(new Set(chords).size).toBe(chords.length);
+    }
+  });
+
+  it("a key that does nothing in this build is not shown in any menu", () => {
+    for (const id of NOT_BOUND) expect(actions.find(a => a.id === id)).toBeUndefined();
+    expect(actionKeys({ ...byId("edit.copy"), id: "comment.add" }, false)).toBeUndefined();
+  });
+
+  it("the paste item names the paste keys of the platform", () => {
+    const why = byId("edit.paste").why!;
+    expect(why(makeCtx())).toBe("Press Ctrl+V: a browser menu cannot read the clipboard");
+    const spy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    expect(why(makeCtx())).toBe("Press ⌘V: a browser menu cannot read the clipboard");
+    spy.mockRestore();
   });
 
   it("every action sits in a known menu", () => {

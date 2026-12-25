@@ -3,7 +3,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { formatCodeLength, MAX_FORMAT_CODE } from "../grid/sheet/formats";
-import { SHORTCUT_TABLE } from "./shortcuts";
+import { isMacPlatform } from "./keymap";
+import { shortcutRows } from "./shortcuts";
 
 /** Format > Custom format…: a number format code for the selection; empty resets to Automatic. */
 export function CustomFormatDialog({ open, initial, onApply, onOpenChange }: { open: boolean; initial: string; onApply: (code: string | null) => void; onOpenChange: (open: boolean) => void }) {
@@ -58,13 +59,18 @@ export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenC
         </DialogHeader>
         <table className="w-full text-sm">
           <tbody>
-            {SHORTCUT_TABLE.map(row => (
+            {shortcutRows(isMacPlatform()).map(row => (
               <tr key={row.id} className="border-b last:border-0">
                 <th scope="row" className="py-1.5 pr-4 text-left font-normal">
                   {row.label}
                 </th>
                 <td className="py-1.5 text-right text-muted-foreground">
-                  <kbd>{row.keys}</kbd>
+                  {row.keys.map((k, i) => (
+                    <span key={k}>
+                      {i > 0 && " or "}
+                      <kbd>{k}</kbd>
+                    </span>
+                  ))}
                 </td>
               </tr>
             ))}
