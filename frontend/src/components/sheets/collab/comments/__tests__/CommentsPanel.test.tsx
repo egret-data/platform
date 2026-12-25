@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import CommentsPanel, { type CommentsPanelProps } from "../CommentsPanel";
-import type { Comments } from "../useComments";
+import { commentErrorText, type Comments } from "../useComments";
+import { ApiError } from "@/api/client";
 import { thread } from "./fixtures";
 
 function comments(over: Partial<Comments> = {}): Comments {
@@ -33,6 +34,7 @@ function comments(over: Partial<Comments> = {}): Comments {
 
 const tabName = (key: string) => (key === "s1" ? "Sales" : undefined);
 const cellTarget = { anchor: { kind: "cell" as const, tab: "s1", r: 11, c: 1 }, label: "B12" };
+const c3 = { anchor: { kind: "cell" as const, tab: "s1", r: 2, c: 2 }, label: "C3" };
 
 function Host(props: Partial<CommentsPanelProps> & { c?: Comments }) {
   const [draft, setDraft] = useState("");
@@ -44,21 +46,84 @@ describe("CommentsPanel", () => {
   it("creates a thread on the selected cell with the typed text", async () => {
     const c = comments();
     render(<Host c={c} />);
-    await userEvent.type(screen.getByRole("textbox", { name: "Comment on B12" }), "Why?");
+    await userEvent.type(screen.getByRole("textbox", { name: "Comment on Sales!B12" }), "Why?");
     await userEvent.click(screen.getByRole("button", { name: "Comment" }));
     expect(c.create).toHaveBeenCalledWith(cellTarget.anchor, "Why?");
   });
 
-  it("keeps the typed text when the selection changes and sends to the new cell", async () => {
+  it("names the cell with its tab above the box", () => {
+    render(<Host />);
+    expect(screen.getByText("Sales!B12")).toBeInTheDocument();
+  });
+
+  it("quotes a tab name that a formula would quote", () => {
+    render(<Host tabName={() => "It's Q1"} />);
+    expect(screen.getByRole("textbox", { name: "Comment on 'It''s Q1'!B12" })).toBeInTheDocument();
+  });
+
+  it("names a row with its tab", () => {
+    render(<Host target={{ anchor: { kind: "row", tab: "s1", r: 6 }, label: "Row 7" }} />);
+    expect(screen.getByText("Sales, row 7")).toBeInTheDocument();
+  });
+
+  it("follows the selection while the box is empty", () => {
     const c = comments();
     const { rerender } = render(<Host c={c} />);
-    await userEvent.type(screen.getByRole("textbox", { name: "Comment on B12" }), "Moved");
-    const next = { anchor: { kind: "cell" as const, tab: "s1", r: 2, c: 2 }, label: "C3" };
-    rerender(<Host c={c} target={next} />);
-    const box = screen.getByRole("textbox", { name: "Comment on C3" });
+    rerender(<Host c={c} target={c3} />);
+    expect(screen.getByRole("textbox", { name: "Comment on Sales!C3" })).toBeInTheDocument();
+  });
+
+  it("keeps the typed text on the cell it was typed for when the selection changes", async () => {
+    const c = comments();
+    const { rerender } = render(<Host c={c} />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Comment on Sales!B12" }), "Moved");
+    rerender(<Host c={c} target={c3} />);
+    const box = screen.getByRole("textbox", { name: "Comment on Sales!B12" });
     expect(box).toHaveValue("Moved");
+    expect(screen.getByText("Sales!B12")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Comment" }));
-    expect(c.create).toHaveBeenCalledWith(next.anchor, "Moved");
+    expect(c.create).toHaveBeenCalledWith(cellTarget.anchor, "Moved");
+  });
+
+  it("follows the selection again once the comment is sent", async () => {
+    const c = comments();
+    const { rerender } = render(<Host c={c} />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Comment on Sales!B12" }), "Sent");
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    rerender(<Host c={c} target={c3} />);
+    expect(screen.getByRole("textbox", { name: "Comment on Sales!C3" })).toHaveValue("");
+  });
+
+  it("after the sheet moved, the next cell picked takes the kept text (pick the cell again)", async () => {
+    const c = comments({ create: vi.fn(async () => commentErrorText(new ApiError(409, "moved", "place_moved", { code: "place_moved" }), "create")) });
+    const { rerender } = render(<Host c={c} />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Comment on Sales!B12" }), "Again");
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Pick the cell again.");
+    rerender(<Host c={c} target={c3} />);
+    const box = screen.getByRole("textbox", { name: "Comment on Sales!C3" });
+    expect(box).toHaveValue("Again");
+    (c.create as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    expect(c.create).toHaveBeenLastCalledWith(c3.anchor, "Again");
+  });
+
+  it("another error keeps the text on its cell", async () => {
+    const c = comments({ create: vi.fn(async () => "Too many comments in a short time. Wait a minute.") });
+    const { rerender } = render(<Host c={c} />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Comment on Sales!B12" }), "Later");
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await screen.findByRole("alert");
+    rerender(<Host c={c} target={c3} />);
+    expect(screen.getByRole("textbox", { name: "Comment on Sales!B12" })).toHaveValue("Later");
+  });
+
+  it("Add comment on another cell moves the kept text there", async () => {
+    const c = comments();
+    const { rerender } = render(<Host c={c} focusKey={1} />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Comment on Sales!B12" }), "Here");
+    rerender(<Host c={c} target={c3} focusKey={2} />);
+    expect(screen.getByRole("textbox", { name: "Comment on Sales!C3" })).toHaveValue("Here");
   });
 
   it("a reader who cannot comment gets the threads and no box", () => {
@@ -106,7 +171,7 @@ describe("CommentsPanel", () => {
     const c = comments({ open: [thread()], openCount: 1 });
     render(<Host c={c} />);
     await userEvent.tab();
-    expect(screen.getByRole("textbox", { name: "Comment on B12" })).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Comment on Sales!B12" })).toHaveFocus();
     await userEvent.keyboard("Hi{Control>}{Enter}{/Control}");
     expect(c.create).toHaveBeenCalledWith(cellTarget.anchor, "Hi");
   });

@@ -12,10 +12,23 @@ function Host(props: Omit<CommentBoxProps, "value" | "onChange"> & { initial?: s
 const box = () => screen.getByRole("textbox", { name: /comment/i });
 
 describe("CommentBox", () => {
-  it("tells who can read it", () => {
+  it("tells who can read it, in a full sentence", () => {
     render(<Host target="B12" onSubmit={vi.fn(async () => null)} />);
-    expect(screen.getByText("Everyone who can open this workbook can read this")).toBeInTheDocument();
+    expect(screen.getByText("Everyone who can open this workbook can read this.")).toBeInTheDocument();
     expect(box()).toHaveAccessibleName("Comment on B12");
+  });
+
+  it("names the place above the box", () => {
+    render(<Host target="Plan!C6" onSubmit={vi.fn(async () => null)} />);
+    const place = screen.getByText("Plan!C6");
+    expect(place.closest("[data-name=comment-place]")).not.toBeNull();
+    expect(place.compareDocumentPosition(box()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(box()).toHaveAccessibleName("Comment on Plan!C6");
+  });
+
+  it("shows no place when nothing that takes a comment is selected", () => {
+    render(<Host target={null} onSubmit={vi.fn(async () => null)} />);
+    expect(document.querySelector("[data-name=comment-place]")).toBeNull();
   });
 
   it("sends the typed text and clears the box after the answer", async () => {

@@ -35,6 +35,9 @@ export function createCommentsClient(ws: string, id: string): CommentsClient {
 
 export const MAX_COMMENT = 4000;
 
+/** The sentence of `place_moved` (spec §9.4): the box lets the next cell picked take the kept text. */
+export const PLACE_MOVED_TEXT = "The sheet changed while you were writing. Pick the cell again.";
+
 export type CommentAction = "create" | "reply" | "edit" | "delete" | "resolve";
 
 /** The sentence a failed comment call shows (spec §9.4). The server's own words never reach the screen. */
@@ -42,7 +45,7 @@ export function commentErrorText(error: unknown, action: CommentAction): string 
   if (!(error instanceof ApiError)) return "The comment was not sent. Check your connection and try again.";
   switch (error.code) {
     case "place_moved":
-      return "The sheet changed while you were writing. Pick the cell again.";
+      return PLACE_MOVED_TEXT;
     case "comment_gone":
       return "This comment was deleted, or you cannot see its row.";
     case "comment_forbidden":

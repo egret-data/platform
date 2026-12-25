@@ -17,9 +17,9 @@ const GUTTER = 46;
 const HEADER = 24;
 const ROW = 21;
 
-function state(comment: boolean) {
+function state(comment: boolean, heldByLan = false) {
   return {
-    status: "free", holder: null, remaining_ms: null, idle_ms: null, handover: null, requests: [],
+    status: heldByLan ? "held" : "free", holder: heldByLan ? { user: LAN, you: false, this_client: false } : null, remaining_ms: null, idle_ms: null, handover: null, requests: [],
     can: { edit: true, take_over: false, comment }, rev: 3, version: 3, layout_rev: 1, doc_rev: 1, refresh_point_at: null, refresh_min_ms: 1000,
   };
 }
@@ -51,7 +51,7 @@ function seedThreads() {
   return { open, resolved };
 }
 
-type Mode = { comments: "ok" | 501; canComment: boolean; empty?: boolean; createError?: { status: number; code: string } };
+type Mode = { comments: "ok" | 501; canComment: boolean; empty?: boolean; createError?: { status: number; code: string }; heldByLan?: boolean };
 
 async function mockApi(page: Page, server: FakeSheetsServer, mode: Mode) {
   const threads = mode.empty ? { open: [], resolved: [] } : seedThreads();
@@ -67,7 +67,7 @@ async function mockApi(page: Page, server: FakeSheetsServer, mode: Mode) {
       return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["sheets"], permissions: ["sheet:read", "sheet:write", "workspace:read"] }]);
     }
     if (path === `${WB_URL}/stream`) return json({ error: "busy", code: "rate_limited" }, 429);
-    if (path.startsWith(`${WB_URL}/edit`)) return json(state(mode.canComment));
+    if (path.startsWith(`${WB_URL}/edit`)) return json(state(mode.canComment, mode.heldByLan));
     if (path.startsWith(`${WB_URL}/comments`)) {
       if (mode.comments === 501) return json({ error: "Not implemented", code: "not_implemented" }, 501);
       if (req.method() === "GET") {
@@ -109,6 +109,28 @@ async function shot(page: Page, options: { path: string }) {
   await page.screenshot(options);
 }
 
+type Box = { x: number; y: number; width: number; height: number };
+const apart = (a: Box, b: Box) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+
+/** The Comments button sits in the title row, at its right end, clear of the menu bar, the toolbar and the edit bar. */
+async function expectToggleInTitleRow(page: Page) {
+  const row = page.locator('[data-name="title-row"]');
+  const toggle = row.getByRole("button", { name: /^Comments, / });
+  await expect(toggle).toBeVisible();
+  const r = (await row.boundingBox())!;
+  const t = (await toggle.boundingBox())!;
+  expect(Math.abs(r.x + r.width - (t.x + t.width))).toBeLessThanOrEqual(1);
+  expect(t.x).toBeGreaterThanOrEqual(0);
+  expect(t.x + t.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  // One line: the button is level with the workbook name, not wrapped under it.
+  const name = (await page.getByRole("textbox", { name: "Workbook name" }).boundingBox())!;
+  expect(Math.abs(t.y + t.height / 2 - (name.y + name.height / 2))).toBeLessThanOrEqual(2);
+  for (const other of ['[data-name="shell-bars"]', '[data-name="edit-bar"]']) {
+    const o = page.locator(other);
+    if ((await o.count()) > 0) expect(apart(t, (await o.boundingBox())!)).toBe(true);
+  }
+}
+
 /** Selects a cell through the Name box: no column widths to guess, and the grid takes the key focus back. */
 async function selectCell(page: Page, r: number, c: number) {
   const name = page.getByRole("textbox", { name: "Name box" });
@@ -128,13 +150,22 @@ test.describe("S5 F4 comments, mock API", () => {
         const api = await openScreen(page, { comments: "ok", canComment: true }, theme, width);
         const toggle = page.getByRole("button", { name: "Comments, 4 open" });
         await expect(toggle).toBeVisible();
+        await expectToggleInTitleRow(page);
         if (SHOTS) await shot(page, { path: `${SHOTS}/s5-comments-markers-${theme}-${width}.png` });
 
         await selectCell(page, 5, 2);
         await page.keyboard.press("Control+Alt+m");
-        const box = page.getByRole("textbox", { name: "Comment on C6" });
+        const box = page.getByRole("textbox", { name: "Comment on Plan!C6" });
         await expect(box).toBeFocused();
         await box.pressSequentially("Please double-check this against the invoice.");
+        // The place shows above the box and stays on C6 while another cell is selected.
+        await expect(page.locator('[data-name="comment-place"]')).toHaveText("On Plan!C6");
+        // At 390 px the pane covers the grid, so a new selection only happens at 1280.
+        if (width === 1280) {
+          await selectCell(page, 1, 1);
+          await expect(box).toHaveValue("Please double-check this against the invoice.");
+          await expect(page.locator('[data-name="comment-place"]')).toHaveText("On Plan!C6");
+        }
         // Hostile text renders as text: no image, no javascript: link, the long word wraps inside the pane.
         await expect(page.getByText(/<img src=x onerror=alert\(1\)>/)).toBeVisible();
         await expect(page.locator('a[href^="javascript:"]')).toHaveCount(0);
@@ -142,7 +173,8 @@ test.describe("S5 F4 comments, mock API", () => {
         if (SHOTS) await shot(page, { path: `${SHOTS}/s5-comments-pane-box-${theme}-${width}.png` });
 
         await page.getByRole("button", { name: "Comment", exact: true }).click();
-        await expect(box).toHaveValue("");
+        // Sent: the box is empty and follows the selection again.
+        await expect(page.getByRole("textbox", { name: width === 1280 ? "Comment on Plan!B2" : "Comment on Plan!C6" })).toHaveValue("");
         expect(api.posted).toEqual([{ rev: 3, anchor: { kind: "cell", tab: TAB, r: 5, c: 2 }, body: "Please double-check this against the invoice.", mentions: [] }]);
         await expect(page.getByRole("button", { name: "Comments, 5 open" })).toBeVisible();
 
@@ -160,12 +192,21 @@ test.describe("S5 F4 comments, mock API", () => {
     }
   }
 
+  for (const width of [1280, 390] as const) {
+    test(`the Comments button stays clear of the edit bar: ${width}px`, async ({ page }) => {
+      await openScreen(page, { comments: "ok", canComment: true, heldByLan: true }, "light", width);
+      await expect(page.locator('[data-name="edit-bar"]')).toContainText("Lan is editing");
+      await expectToggleInTitleRow(page);
+      if (SHOTS) await shot(page, { path: `${SHOTS}/s5-comments-title-row-edit-bar-light-${width}.png` });
+    });
+  }
+
   test("the row header menu adds a comment on the row", async ({ page }) => {
     const api = await openScreen(page, { comments: "ok", canComment: true });
     const grid = (await page.locator('[data-name="sheet-tab-grid"]').boundingBox())!;
     await page.mouse.click(grid.x + GUTTER / 2, grid.y + HEADER + 6 * ROW + ROW / 2, { button: "right" });
     await page.getByRole("menuitem", { name: "Add comment" }).click();
-    const box = page.getByRole("textbox", { name: "Comment on Row 7" });
+    const box = page.getByRole("textbox", { name: "Comment on Plan, row 7" });
     await expect(box).toBeFocused();
     await box.pressSequentially("Row note");
     await page.keyboard.press("Control+Enter");
@@ -177,13 +218,13 @@ test.describe("S5 F4 comments, mock API", () => {
     await openScreen(page, { comments: "ok", canComment: true, createError: { status: 409, code: "place_moved" } });
     await selectCell(page, 3, 1);
     await page.keyboard.press("Control+Alt+m");
-    const box = page.getByRole("textbox", { name: "Comment on B4" });
+    const box = page.getByRole("textbox", { name: "Comment on Plan!B4" });
     await box.pressSequentially("Typed text that must survive");
     await page.keyboard.press("Control+Enter");
     await expect(page.getByRole("alert")).toHaveText("The sheet changed while you were writing. Pick the cell again.");
     await expect(box).toHaveValue("Typed text that must survive");
     await selectCell(page, 4, 1);
-    await expect(page.getByRole("textbox", { name: "Comment on B5" })).toHaveValue("Typed text that must survive");
+    await expect(page.getByRole("textbox", { name: "Comment on Plan!B5" })).toHaveValue("Typed text that must survive");
   });
 
   test("a 501 shows no comments UI and no error", async ({ page }) => {

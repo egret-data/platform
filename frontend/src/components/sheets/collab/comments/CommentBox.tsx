@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { MAX_COMMENT } from "./useComments";
 
 export interface CommentBoxProps {
-  /** The place the comment goes ("B12", "Row 4"); null when nothing that takes a comment is selected. */
+  /** The place the comment goes ("Plan!C6", "Plan, row 4"), shown above the box; null when nothing that takes a comment is selected. */
   target: string | null;
   /** The text is the caller's: it outlives an error, a new selection and a remount. */
   value: string;
@@ -58,6 +58,12 @@ export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusK
         void submit();
       }}
     >
+      {target !== null && (
+        <p data-name="comment-place" className="truncate text-xs text-muted-foreground" title={target}>
+          {"On "}
+          <span className="font-medium text-foreground">{target}</span>
+        </p>
+      )}
       <textarea
         aria-label={target === null ? "Comment" : `Comment on ${target}`}
         aria-describedby={error === null ? noteId : `${errorId} ${noteId}`}
@@ -76,7 +82,7 @@ export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusK
         </p>
       )}
       <p id={noteId} className="text-xs text-muted-foreground">
-        Everyone who can open this workbook can read this
+        Everyone who can open this workbook can read this.
       </p>
       <div className="flex items-center gap-2">
         {left <= WARN_AT && <span className="text-xs text-muted-foreground" aria-live="polite">{`${left} ${left === 1 ? "character" : "characters"} left`}</span>}

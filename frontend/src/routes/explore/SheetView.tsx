@@ -1150,14 +1150,14 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
     // stays on screen at any window height (a fixed calc() of the viewport ran past the footer at 1440×900).
     <PageContainer className="flex h-full min-h-0 flex-col">
       <BackLink ws={ws} />
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2" data-name="title-row">
         <Sheet aria-hidden className="h-5 w-5 text-primary" />
         <Input
           aria-label="Workbook name"
           value={value.name}
           readOnly={!writable}
           onChange={event => edit(c => ({ ...c, name: event.target.value }), { coalesce: "name" })}
-          className="h-9 w-72 text-base font-semibold"
+          className="h-9 w-44 text-base font-semibold sm:w-72"
         />
         <div role="status" className={cn("text-xs", status === "offline" || status === "conflict" || status === "too_large" ? "text-destructive" : "text-muted-foreground")}>
           {status === "conflict" ? (
@@ -1171,10 +1171,6 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
             STATUS_TEXT[status]
           )}
         </div>
-      </div>
-      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 border-b pb-1" data-name="shell-bars">
-        <MenuBar actions={shellActions} ctx={shell} />
-        <Toolbar actions={shellActions} ctx={shell} />
         {comments.visible && (
           <Button
             type="button"
@@ -1187,10 +1183,14 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
             onClick={() => togglePanel("comments")}
           >
             <MessageSquare aria-hidden className="h-4 w-4" />
-            Comments
+            <span className="hidden sm:inline">Comments</span>
             {comments.openCount > 0 && <span className="rounded-full bg-primary px-1.5 text-xs leading-4 text-primary-foreground">{comments.openCount}</span>}
           </Button>
         )}
+      </div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 border-b pb-1" data-name="shell-bars">
+        <MenuBar actions={shellActions} ctx={shell} />
+        <Toolbar actions={shellActions} ctx={shell} />
       </div>
       {trash.isError && (
         <p role="alert" className="mt-2 text-sm text-destructive">
