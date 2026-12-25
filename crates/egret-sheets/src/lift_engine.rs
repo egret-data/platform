@@ -20,7 +20,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::dto::{TabWarning, Workbook};
-use crate::refresh::point::{open_at, Reads};
+use crate::refresh::point::{about_point, open_at, snapshot_gone, Reads};
 use crate::routes_workbook::{SheetsApiState, SheetsResult};
 use crate::sheet::lift::{LiftEnv, LiftFail, LiftQuery, LiftTab, LiftValue, Lifter, TabAccess};
 use crate::source::{self, ResolvedSource, SourceError};
@@ -141,11 +141,14 @@ pub fn unreadable_sentence(tab: &EngineTab, why: LiftSqlError) -> String {
     }
 }
 
-/// Shown when a data tab cannot be read at the snapshot the sheet is read at.
-fn gone_sentence(tab: &str) -> String {
-    format!(
-        "The data of {tab} from the time this sheet shows is no longer kept or cannot be read. Refresh the data."
-    )
+/// Shown when a data tab cannot be read at the snapshot the sheet is read at: the engine no
+/// longer keeps it (`gone`), or cannot answer now.
+fn unread_sentence(tab: &str, gone: bool) -> String {
+    if gone {
+        format!("The data of {tab} from the time this sheet shows is no longer kept and cannot be read. Refresh the data.")
+    } else {
+        format!("The data of {tab} cannot be read now. Try again later.")
+    }
 }
 
 /// The lift compiles Trino SQL and escapes text the Trino way (`'` doubled, no backslash
@@ -336,16 +339,14 @@ pub fn sql_type(ty: &str) -> Option<SqlType> {
 #[derive(Default)]
 pub(crate) struct LiftPins {
     pub pins: BTreeMap<String, i64>,
-    /// The data tabs whose refresh point the engine no longer keeps: `pins` hold the latest.
-    pub expired: Vec<ExpiredTab>,
+    /// The data tabs `pins` read at other data than the refresh point's.
+    pub warned: Vec<WarnedTab>,
 }
 
-/// A data tab read at the latest data because its refresh point expired.
-pub(crate) struct ExpiredTab {
+/// A data tab not read at the refresh point, and what its own open says about it.
+pub(crate) struct WarnedTab {
     pub name: String,
-    /// The pin key of its source; tabs over one table share it.
-    pub source: String,
-    pub warning: TabWarning,
+    pub warnings: Vec<TabWarning>,
 }
 
 /// Snapshot pins for every data tab of the workbook the viewer can resolve, chosen exactly as
@@ -404,16 +405,17 @@ async fn pins_for(
         let Ok(resolved) = source::resolve(&st.db, &*st.pdp, ctx, src).await else {
             continue;
         };
-        let Some(source) = resolved.pin_key().filter(|k| wanted(k)) else {
+        if !resolved.pin_key().is_some_and(|k| wanted(&k)) {
             continue;
-        };
+        }
         match reads.primary(st, ctx, &resolved).await {
             Ok(chosen) => {
-                if let Some(w) = chosen.expired() {
-                    out.expired.push(ExpiredTab {
+                let warnings: Vec<TabWarning> =
+                    chosen.warnings.into_iter().filter(about_point).collect();
+                if !warnings.is_empty() {
+                    out.warned.push(WarnedTab {
                         name: t.name.clone(),
-                        source,
-                        warning: w.clone(),
+                        warnings,
                     });
                 }
                 out.pins.extend(chosen.pins);
@@ -516,6 +518,7 @@ pub(crate) async fn prepare(
     let now = crate::calc::now_for(session_issued_at, chrono::Utc::now());
     let mut tabs = Vec::new();
     let mut engine = Vec::new();
+    let mut unsettled = false;
     for t in crate::doc::data_sources(&wb.doc).iter() {
         let Some(src) = &t.source else { continue };
         let resolved: ResolvedSource = match source::resolve(&st.db, &*st.pdp, ctx, src).await {
@@ -559,16 +562,21 @@ pub(crate) async fn prepare(
             // Pinned and unreadable, although the pins were chosen as the table chooses them: the
             // latest cannot be read either, or the session outlived its snapshot. The table fails
             // on the same pins, so the formula shows no number.
-            Err(_) if resolved.is_pinned(pins) => {
+            Err(e) if resolved.is_pinned(pins) => {
+                let gone = snapshot_gone(&e);
+                unsettled |= !gone;
                 tabs.push(LiftTab {
                     name: t.name.clone(),
                     access: TabAccess::Unavailable {
-                        sentence: gone_sentence(&t.name),
+                        sentence: unread_sentence(&t.name, gone),
                     },
                 });
                 continue;
             }
-            Err(_) => continue,
+            Err(e) => {
+                unsettled |= !matches!(e, Error::NotFound(_) | Error::InvalidInput(_));
+                continue;
+            }
         };
         let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
         let flags = crate::mask::flags(&st.db.pool, ctx, &resolved, &names).await;
@@ -594,7 +602,7 @@ pub(crate) async fn prepare(
             },
         });
     }
-    if tabs.is_empty() {
+    if tabs.is_empty() && !unsettled {
         return Ok(None);
     }
     let _ = encode;
@@ -611,6 +619,7 @@ pub(crate) async fn prepare(
         lifter: Arc::new(lifter),
         max_queries: crate::sheet::lift::MAX_LIFT_QUERIES,
         deadline: Some(deadline),
+        unsettled,
     }))
 }
 

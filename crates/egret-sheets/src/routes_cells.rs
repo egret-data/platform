@@ -274,7 +274,7 @@ pub(crate) async fn open_sheet(
     let at = crate::refresh::point::open_at(st, wb.id, action == audit::REFRESH).await?;
     // One resolution per source for the whole open: the formulas and the headers of the tables.
     let reads = crate::refresh::point::Reads::new(at);
-    let crate::lift_engine::LiftPins { pins, expired } =
+    let crate::lift_engine::LiftPins { pins, warned } =
         crate::lift_engine::lift_pins(st, ctx, wb, &reads).await?;
     let claims = SessionClaims::new(
         wb.id,
@@ -292,7 +292,7 @@ pub(crate) async fn open_sheet(
     let (model, snapshot, warnings) =
         with_model(st, ctx, wb, &key, &pins, Some(issued_at), move |m| {
             let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
-            let warnings = expired_warnings(&m, &tab_key, expired);
+            let warnings = point_warnings(&m, &tab_key, warned);
             Ok((m, snap, warnings))
         })
         .await?;
@@ -332,23 +332,29 @@ fn same_tables(a: &[SheetTab], b: &[SheetTab]) -> bool {
             .all(|(a, b)| a.name == b.name && a.source == b.source && a.calculated == b.calculated)
 }
 
-/// The `point_expired` warnings of an opened sheet: one per source its numbers come from.
-fn expired_warnings(
+/// The refresh-point warnings of an opened sheet: those of the data tabs its numbers come from,
+/// each sentence once.
+fn point_warnings(
     model: &SheetModel,
     tab: &str,
-    expired: Vec<crate::lift_engine::ExpiredTab>,
+    warned: Vec<crate::lift_engine::WarnedTab>,
 ) -> Vec<crate::dto::TabWarning> {
-    if expired.is_empty() {
+    if warned.is_empty() {
         return Vec::new();
     }
-    let names: Vec<&str> = expired.iter().map(|e| e.name.as_str()).collect();
+    let names: Vec<&str> = warned.iter().map(|e| e.name.as_str()).collect();
     let read = model.data_tabs_read(tab, &names);
-    let mut said = BTreeSet::new();
-    expired
+    let mut out = Vec::new();
+    for w in warned
         .into_iter()
-        .filter(|e| read.contains(&e.name) && said.insert(e.source.clone()))
-        .map(|e| e.warning)
-        .collect()
+        .filter(|e| read.contains(&e.name))
+        .flat_map(|e| e.warnings)
+    {
+        if !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
 }
 
 /// The headers of the objects on `tab` for `open` (G2 T4): a table's columns come from a

@@ -79,7 +79,9 @@ impl FakeEngine {
     fn refuse_if_rejected(&self, sql: &str) -> Result<(), Error> {
         if let Some(id) = *self.reject_snapshot.lock().unwrap() {
             if sql.contains(&format!("FOR VERSION AS OF {id}")) {
-                return Err(Error::InvalidInput("snapshot expired".into()));
+                return Err(Error::InvalidInput(format!(
+                    "Iceberg snapshot ID does not exists: {id}"
+                )));
             }
         }
         Ok(())

@@ -164,6 +164,9 @@ pub struct LiftEnv {
     pub max_queries: usize,
     /// When the request that builds the model gives up (the evaluation time cap).
     pub deadline: Option<std::time::Instant>,
+    /// A tab could not be read because of a failure that may pass: a model built from this
+    /// answers its own request only and is not kept ([`SheetModel::unsettled`]).
+    pub unsettled: bool,
 }
 
 impl LiftEnv {
@@ -173,6 +176,7 @@ impl LiftEnv {
             lifter,
             max_queries: MAX_LIFT_QUERIES,
             deadline: None,
+            unsettled: false,
         }
     }
 
@@ -1001,6 +1005,12 @@ impl SheetModel {
         self.lift.lifted_since
     }
 
+    /// Whether a data tab this model knows failed to read in a way that may pass, so its cells
+    /// must be worked out again next time.
+    pub fn unsettled(&self) -> bool {
+        self.lift.env.as_ref().is_some_and(|e| e.unsettled)
+    }
+
     /// Gives the lift queries of a cached model the time of the request that runs it now: the
     /// model keeps the time cap of the request that built it otherwise.
     pub fn set_lift_deadline(&mut self, deadline: std::time::Instant) {
@@ -1354,6 +1364,7 @@ mod tests {
             lifter: Arc::new(Nop),
             max_queries: MAX_LIFT_QUERIES,
             deadline: None,
+            unsettled: false,
         }
     }
 

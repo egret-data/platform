@@ -90,7 +90,9 @@ impl QueryExecPort for Gate {
         self.finished.lock().unwrap().push(sql.to_string());
         let expired = self.expired.load(Ordering::SeqCst);
         if expired > 0 && pinned_ids(&[sql.to_string()]) == vec![expired as i64] {
-            return Err(Error::InvalidInput("snapshot expired".into()));
+            return Err(Error::InvalidInput(format!(
+                "Iceberg snapshot ID does not exists: {expired}"
+            )));
         }
         if sql.contains("gone") {
             return Err(Error::NotFound("gone".into()));
