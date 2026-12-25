@@ -805,7 +805,7 @@ async fn a_comment_is_a_row_anchor_too_and_text_is_validated() {
             "{what}: {v}"
         );
     }
-    // Mentions are B7a's: until then a mention is refused, never dropped.
+    // A mention needs its `@[id]` mark and a person who can read the workbook (`s5_mentions.rs`).
     let rev = revs(&f, wb).await.0;
     let (s, v) = f
         .call(

@@ -2,7 +2,7 @@
 //! `501 not_implemented` stub (spec 2026-12-25-r5-sheets-s5-collaboration-design.md); B2 built
 //! the edit state, start, renew and release (`tests/s5_lease.rs`); B3 take over, move here
 //! and requests (`tests/s5_handover.rs`); B4 the stream (`tests/s5_stream.rs`); B5 the comment
-//! routes (`tests/s5_comments.rs`). DB-gated.
+//! routes (`tests/s5_comments.rs`); B7a the mention routes (`tests/s5_mentions.rs`). DB-gated.
 //!
 //! A stub that answers 501 proves the request was routed to it: `GET /sheets/mentions`
 //! caught by `/sheets/{id}` would fail the UUID path, and `GET …/comments/rows` caught by
@@ -47,14 +47,6 @@ fn routes(wb: Uuid) -> Vec<(&'static str, String, Option<Value>)> {
             "PUT",
             format!("{b}/tables/iceberg.sales.orders/row-key"),
             Some(json!({ "columns": ["order_id"] })),
-        ),
-        ("GET", format!("{b}/mention-candidates?q=an"), None),
-        ("GET", "/mentions".into(), None),
-        ("GET", "/mentions?unread=true&cursor=x".into(), None),
-        (
-            "POST",
-            "/mentions/read".into(),
-            Some(json!({ "comments": [] })),
         ),
     ]
 }
@@ -158,14 +150,14 @@ async fn the_b3_edit_routes_are_built() {
 async fn mentions_and_comment_rows_are_not_caught_by_path_parameters() {
     let f = fixture().await;
     let wb = f.workbook(&[("t1", "orders")]).await;
-    for path in [
-        "/mentions".to_string(),
-        format!("/{wb}/comments/rows?object=o&session=s"),
-    ] {
-        let (status, v) = f.call("GET", &path, &f.viewer_tok, None).await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}: {v}");
-        assert_eq!(v["code"], "not_implemented", "{path}: {v}");
-    }
+    let path = format!("/{wb}/comments/rows?object=o&session=s");
+    let (status, v) = f.call("GET", &path, &f.viewer_tok, None).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}: {v}");
+    assert_eq!(v["code"], "not_implemented", "{path}: {v}");
+    // B7a built `/mentions`: it answers its own page, not a failed UUID path.
+    let (status, v) = f.call("GET", "/mentions", &f.viewer_tok, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(v["mentions"].is_array(), "{v}");
 }
 
 /// Unknown fields are refused before any handler logic, also while the routes are stubs.
