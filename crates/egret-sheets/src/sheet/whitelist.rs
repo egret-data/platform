@@ -475,20 +475,17 @@ mod tests {
 
     #[test]
     fn cells_only_functions_pass_the_whitelist() {
-        // G6 T1: 64 on both paths plus 74 cells-only; T3a adds 37, T3d 37 and T3c 33 cells-only.
+        // G6 T1: 64 on both paths plus 74 cells-only; T3a adds 37, T3d 37, T3c 33 and T3b 85 cells-only.
         let sheet = egret_sheets_formula::registry::all()
             .iter()
             .filter(|d| is_supported(d.name))
             .count();
-        assert_eq!(sheet, 245);
+        assert_eq!(sheet, 330);
         for name in ["MEDIAN", "median", "_xlfn.XOR", "BITLSHIFT", "PI"] {
             assert!(is_supported(name), "{name}");
         }
         assert!(!is_supported("WEBSERVICE"));
-        assert!(
-            !is_supported("STDEV.S"),
-            "pending functions stay closed until T3"
-        );
+        assert!(!is_supported("STDEV.S"), "refused functions stay closed");
     }
 
     #[test]

@@ -312,6 +312,47 @@ pub static REFUSED: &[(&str, RefusedReason)] = &[
     ("XIRR", RefusedReason::Differs), // XIRR(..., guess blank): 0.373362533518831, 0.373362533518832 (iterative, last digit)
     ("XNPV", RefusedReason::Differs), // XNPV(0.09,K1,L1), one value -10000 on 2008-1-1: -10000, #VALUE!
     ("YIELD", RefusedReason::Differs), // YIELD(2008-2-15,2016-11-15,0.0575,95.04287,100,2,2): 0.0650036803304612, 0.0649500552855422
+    // G6 T3b: IronCalc 0.9.1 differs from Excel's documented result (case, IronCalc, Excel).
+    ("STDEV.S", RefusedReason::Differs), // STDEV.S(1,TRUE,3): 1.4142, 1.1547 (a typed TRUE is ignored)
+    ("STDEV", RefusedReason::Differs),   // STDEV(1,TRUE,3): 1.4142, 1.1547
+    ("VAR.S", RefusedReason::Differs),   // VAR.S(1,TRUE,3): 2, 1.3333; VAR.S(1,"3",5): 8, 4
+    ("VAR", RefusedReason::Differs),     // VAR(1,TRUE,3): 2, 1.3333
+    ("STDEV.P", RefusedReason::Differs), // STDEV.P(1,TRUE,3): 1, 0.9428
+    ("STDEVP", RefusedReason::Differs),  // STDEVP(1,TRUE,3): 1, 0.9428
+    ("VAR.P", RefusedReason::Differs),   // VAR.P(1,TRUE,3): 1, 0.8889
+    ("VARP", RefusedReason::Differs),    // VARP(1,TRUE,3): 1, 0.8889
+    ("STDEVA", RefusedReason::Differs), // STDEVA(1,"3",5): 2.8284, 2; STDEVA(1,TRUE,3): 1.4142, 1.1547
+    ("VARA", RefusedReason::Differs),   // VARA(1,"3",5): 8, 4
+    ("STDEVPA", RefusedReason::Differs), // STDEVPA(1,TRUE,3): 1, 0.9428
+    ("VARPA", RefusedReason::Differs),  // VARPA(1,TRUE,3): 1, 0.8889
+    ("AVEDEV", RefusedReason::Differs), // AVEDEV(1,TRUE,3): 1, 0.8889
+    ("DEVSQ", RefusedReason::Differs),  // DEVSQ(1,TRUE,3): 2, 2.6667
+    ("SKEW.P", RefusedReason::Differs), // SKEW.P(1,2): 0, #DIV/0!
+    ("PROB", RefusedReason::Differs), // PROB({0,1,2,3},{0.2,0.3,0.1,0.4},3,1): 0, 0.8 (LibreOffice; Excel undocumented)
+    ("CHISQ.TEST", RefusedReason::Differs), // CHISQ.TEST(Z1:Z3,Z1:Z3) on blank cells: 1, an error
+    ("CHITEST", RefusedReason::Differs), // CHITEST(Z1:Z3,Z1:Z3) on blank cells: 1, an error
+    ("F.DIST", RefusedReason::Differs), // F.DIST(0,2,4,FALSE): 0, 1
+    ("F.DIST.RT", RefusedReason::Differs), // F.DIST.RT(1,1E10+1,4): 0.594, #NUM! (deg_freedom1 >= 10^10)
+    ("FDIST", RefusedReason::Differs),     // FDIST(1,1E10+1,4): 0.594, #NUM!
+    ("T.DIST", RefusedReason::Differs),    // T.DIST(1,1E10+1,TRUE): 0.8413445662, 0.8413447461
+    ("GAMMALN", RefusedReason::Differs),   // GAMMALN(1): -4.44e-16, 0
+    ("GAMMALN.PRECISE", RefusedReason::Differs), // GAMMALN.PRECISE(1): -4.44e-16, 0
+    // G6 T3b: IronCalc 0.9.1 hangs (no answer in 5 s) or panics where Excel answers at once (T2 fuzz);
+    // T.INV, BETA.DIST and BETADIST share the code of one that does.
+    ("TINV", RefusedReason::Differs),     // TINV(0.5,1E308): hangs
+    ("T.INV.2T", RefusedReason::Differs), // T.INV.2T(0.5,2147483648): hangs
+    ("T.INV", RefusedReason::Differs),    // same StudentsT inverse as T.INV.2T
+    ("F.INV.RT", RefusedReason::Differs), // F.INV.RT(0.5,2147483648,1): hangs
+    ("FINV", RefusedReason::Differs),     // FINV(0.5,1E308,1): hangs
+    ("F.INV", RefusedReason::Differs),    // F.INV(0.5,1E308,1E308): hangs
+    ("PERMUT", RefusedReason::Differs),   // PERMUT(1E308,1E308): hangs
+    ("BETAINV", RefusedReason::Differs),  // BETAINV(0.5,1,2147483648): hangs
+    ("BETA.INV", RefusedReason::Differs), // BETA.INV(0.5,2147483648,0.5): hangs
+    ("CONFIDENCE.T", RefusedReason::Differs), // CONFIDENCE.T(0.5,2147483648,1E308): hangs
+    ("GAMMA.DIST", RefusedReason::Differs), // GAMMA.DIST(1E308,1E308,TRUE,-1E308): hangs
+    ("GAMMADIST", RefusedReason::Differs), // GAMMADIST(1E308,1E308,1,TRUE): hangs
+    ("BETADIST", RefusedReason::Differs), // BETADIST(1E308,2147483648,0.5,-1E308,1E308): panics (statrs XOutOfRange)
+    ("BETA.DIST", RefusedReason::Differs), // same code as BETADIST
     ("WEBSERVICE", RefusedReason::Network),
     ("FILTERXML", RefusedReason::Network),
     ("RTD", RefusedReason::Network),

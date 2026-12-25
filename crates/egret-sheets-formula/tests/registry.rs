@@ -283,7 +283,7 @@ fn the_safe_functions_are_published_in_cells_only() {
         .collect();
     assert_eq!(
         sheet.len(),
-        SAFE.len() + COMMON.len() + ENGINEERING.len() + FINANCIAL.len(),
+        SAFE.len() + COMMON.len() + ENGINEERING.len() + FINANCIAL.len() + STATISTICS.len(),
         "{sheet:?}"
     );
 }
@@ -522,6 +522,116 @@ fn the_financial_functions_are_published_in_cells_only_and_the_rest_refused_or_p
     }
 }
 
+/// G6 T3b: the statistics functions whose golden cases pass; 38 of the 124 are refused and one is pending.
+const STATISTICS: &[&str] = &[
+    "AVERAGEA",
+    "MAXA",
+    "MINA",
+    "GEOMEAN",
+    "HARMEAN",
+    "TRIMMEAN",
+    "KURT",
+    "SKEW",
+    "MODE.SNGL",
+    "PERCENTILE.EXC",
+    "PERCENTILE.INC",
+    "PERCENTRANK.EXC",
+    "PERCENTRANK.INC",
+    "QUARTILE.EXC",
+    "QUARTILE.INC",
+    "RANK.AVG",
+    "RANK.EQ",
+    "CORREL",
+    "COVARIANCE.P",
+    "COVARIANCE.S",
+    "PEARSON",
+    "RSQ",
+    "SLOPE",
+    "INTERCEPT",
+    "STEYX",
+    "FORECAST",
+    "FORECAST.LINEAR",
+    "STANDARDIZE",
+    "PERMUTATIONA",
+    "BINOM.DIST",
+    "BINOM.INV",
+    "CHISQ.DIST",
+    "CHISQ.DIST.RT",
+    "CHISQ.INV",
+    "CHISQ.INV.RT",
+    "CONFIDENCE.NORM",
+    "EXPON.DIST",
+    "F.TEST",
+    "FISHER",
+    "FISHERINV",
+    "GAMMA",
+    "GAMMA.INV",
+    "GAUSS",
+    "HYPGEOM.DIST",
+    "LOGNORM.DIST",
+    "LOGNORM.INV",
+    "NEGBINOM.DIST",
+    "NORM.DIST",
+    "NORM.INV",
+    "NORM.S.DIST",
+    "NORM.S.INV",
+    "PHI",
+    "POISSON.DIST",
+    "T.DIST.2T",
+    "T.DIST.RT",
+    "T.TEST",
+    "WEIBULL.DIST",
+    "Z.TEST",
+    "HYPGEOMDIST",
+    "LOGNORMDIST",
+    "NEGBINOMDIST",
+    "NORMSDIST",
+    "TDIST",
+    "BINOMDIST",
+    "CHIDIST",
+    "CHIINV",
+    "CONFIDENCE",
+    "COVAR",
+    "CRITBINOM",
+    "EXPONDIST",
+    "FTEST",
+    "GAMMAINV",
+    "LOGINV",
+    "MODE",
+    "NORMDIST",
+    "NORMINV",
+    "NORMSINV",
+    "PERCENTILE",
+    "PERCENTRANK",
+    "POISSON",
+    "QUARTILE",
+    "RANK",
+    "TTEST",
+    "WEIBULL",
+    "ZTEST",
+];
+
+#[test]
+fn the_statistics_functions_are_published_in_cells_only_and_the_rest_refused_or_pending() {
+    assert_eq!(STATISTICS.len(), 85);
+    for name in STATISTICS {
+        let doc = registry::lookup(name).unwrap_or_else(|| panic!("{name} missing"));
+        assert_eq!(doc.paths, &[Path::Sheet], "{name}");
+    }
+    for name in ["STDEV.S", "VAR.S", "SKEW.P", "F.DIST", "T.INV", "BETA.DIST"] {
+        assert_eq!(
+            registry::refused_reason(name),
+            Some(RefusedReason::Differs),
+            "{name}"
+        );
+    }
+    let pending: Vec<&str> = registry::pending().collect();
+    assert!(
+        pending.contains(&"BINOM.DIST.RANGE"),
+        "BINOM.DIST.RANGE pending"
+    );
+}
+
 #[test]
 fn every_ironcalc_function_is_classified_once() {
     let pending: Vec<&str> = registry::pending().collect();
@@ -566,17 +676,17 @@ fn counts_per_group_are_the_plans() {
         .iter()
         .filter(|n| registry::is_published(n, Path::Sheet))
         .count();
-    assert_eq!(published, 245);
-    assert_eq!(registry::pending().count(), 130);
+    assert_eq!(published, 330);
+    assert_eq!(registry::pending().count(), 7);
     let reasons = |r: RefusedReason| registry::refused().filter(|(_, w)| *w == r).count();
     assert_eq!(reasons(RefusedReason::Spill), 28);
     assert_eq!(reasons(RefusedReason::Names), 9);
     assert_eq!(reasons(RefusedReason::Volatile), 3);
     assert_eq!(reasons(RefusedReason::Reference), 8);
     assert_eq!(reasons(RefusedReason::NotImplemented), 4);
-    assert_eq!(reasons(RefusedReason::Differs), 70);
+    assert_eq!(reasons(RefusedReason::Differs), 108);
     assert_eq!(reasons(RefusedReason::Network), 6);
-    assert_eq!(registry::refused().count(), 128);
+    assert_eq!(registry::refused().count(), 166);
 }
 
 #[test]

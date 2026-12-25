@@ -371,6 +371,20 @@ fn key(c: &Cell) -> String {
     }
 }
 
+/// IronCalc agrees with the golden only on the same `%.15g` text: no tolerance, so a difference
+/// as small as float noise is listed in `ironcalc_diffs.tsv` and stays visible (plan G6 T3).
+fn agrees(ironcalc: &str, golden: &str) -> bool {
+    ironcalc == golden
+}
+
+#[test]
+fn agreement_has_no_tolerance() {
+    assert!(agrees("0.5", "0.5"));
+    assert!(!agrees("0.555", "0.556"));
+    assert!(!agrees("0.0977093920133816", "0.0977093920133815"));
+    assert!(!agrees("1", "1.0000000001"));
+}
+
 #[test]
 fn row_goldens_agree_with_ironcalc_or_are_listed() {
     // id -> (ironcalc, libreoffice)
@@ -405,7 +419,7 @@ fn row_goldens_agree_with_ironcalc_or_are_listed() {
             Err(e) => format!("(ironcalc: {e})"),
         };
         match listed.get(&c.id) {
-            None if ic != lo => unlisted.push(format!("{}\t{ic}\t{lo}", c.id)),
+            None if !agrees(&ic, &lo) => unlisted.push(format!("{}\t{ic}\t{lo}", c.id)),
             None => {}
             Some((li, ll)) => {
                 seen.insert(c.id.clone());
