@@ -3,7 +3,7 @@ import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, MessageSquare, Sheet } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
 import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabWarning, Workbook } from "@/api/generated/model";
@@ -84,6 +84,7 @@ import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
+import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
 import { commentMarks, NO_MARKS } from "@/components/sheets/collab/comments/commentMarkers";
 import type { CommentTarget } from "@/components/sheets/collab/comments/CommentsPanel";
 import { columnLetter } from "@/components/sheets/grid/theme/sheetTheme";
@@ -109,6 +110,7 @@ import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 
 // The comments pane loads on demand (spec §10): nobody who never opens it downloads it.
 const CommentsPanel = lazy(() => import("@/components/sheets/collab/comments/CommentsPanel"));
+const ShareDialog = lazy(() => import("@/components/sharing/ShareDialog").then(m => ({ default: m.ShareDialog })));
 
 const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
   too_large: WORKBOOK_TOO_LARGE_TEXT,
@@ -212,7 +214,21 @@ function WorkbookClosed({ ws, id, why }: { ws: string; id: string; why: "revoked
 function WorkbookLoader({ ws, id, onClosed }: { ws: string; id: string; onClosed: (why: "revoked" | "trashed") => void }) {
   const query = useSheetsGetWorkbook(ws, id, { query: { retry: false, refetchOnWindowFocus: false } });
   const workbook = query.data && "name" in (query.data.data as object) ? (query.data.data as Workbook) : null;
+  // S5 §10: `?comment={thread}` opens that thread. A thread the person cannot see, or one that is gone, shows only the §7.4
+  // sentence: nothing of the workbook, not even its name.
+  const [params] = useSearchParams();
+  const linked = useLinkedThread(ws, id, params.get("comment"));
 
+  if (linked.status === "gone") {
+    return (
+      <PageContainer>
+        <BackLink ws={ws} />
+        <p role="alert" className="rounded-md border px-3 py-2 text-sm text-muted-foreground" data-name="comment-gone">
+          {THREAD_GONE_TEXT}
+        </p>
+      </PageContainer>
+    );
+  }
   if (query.isError) {
     return (
       <PageContainer>
@@ -229,7 +245,7 @@ function WorkbookLoader({ ws, id, onClosed }: { ws: string; id: string; onClosed
       </PageContainer>
     );
   }
-  if (query.isLoading || workbook === null) {
+  if (query.isLoading || workbook === null || linked.status === "loading") {
     return (
       <PageContainer>
         <BackLink ws={ws} />
@@ -238,7 +254,7 @@ function WorkbookLoader({ ws, id, onClosed }: { ws: string; id: string; onClosed
       </PageContainer>
     );
   }
-  return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} onClosed={onClosed} />;
+  return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} onClosed={onClosed} linkedThread={linked.status === "ok" ? linked.thread : null} />;
 }
 
 interface OpenNoticesState {
@@ -259,7 +275,20 @@ function newClientId(): string {
   return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `c-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
 }
 
-function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Workbook; etag: string | null; onClosed: (why: "revoked" | "trashed") => void }) {
+function Workbench({
+  ws,
+  workbook,
+  etag,
+  onClosed,
+  linkedThread = null,
+}: {
+  ws: string;
+  workbook: Workbook;
+  etag: string | null;
+  onClosed: (why: "revoked" | "trashed") => void;
+  /** The thread a `?comment=` link named, once read: the pane opens on it. */
+  linkedThread?: CommentThread | null;
+}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const can = useWorkspacePermission();
@@ -1116,6 +1145,19 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
     setPendingJump(j => ({ key: p.tab, seq: (j?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c }));
     if (p.tab !== activeKey) edit(x => ({ ...x, doc: { ...x.doc, active_tab: p.tab } }));
   };
+  // The `?comment=` thread, once the comments are there: open the pane, go to its tab and cell, show it (spec §10).
+  const [reveal, setReveal] = useState<CommentThread | null>(null);
+  const linkedDone = useRef(false);
+  useEffect(() => {
+    if (linkedDone.current || linkedThread === null || !comments.visible) return;
+    linkedDone.current = true;
+    sidePanel.open({ kind: "comments" });
+    showThread(linkedThread);
+    setReveal(linkedThread);
+  }, [linkedThread, comments.visible, sidePanel, showThread]);
+  const [shareOpen, setShareOpen] = useState(false);
+  // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as Trash (owner or sheet:manage).
+  const onShare = canTrash ? () => setShareOpen(true) : undefined;
   const tabMarks = useMemo(() => (comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [comments.visible, comments.open, sheetTab, activeKey]);
   const openCommentRef = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -1478,11 +1520,16 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
           {vizPanelOpen && <div ref={setEditorHost} data-name="viz-editor-host" />}
           {sidePanel.panel?.kind === "comments" && comments.visible && (
             <Suspense fallback={<p className="p-3 text-sm text-muted-foreground">Loading comments…</p>}>
-              <CommentsPanel comments={comments} target={commentTarget} tabName={key => tabByKey(value.doc, key)?.name} onShow={showThread} focusKey={commentFocus} />
+              <CommentsPanel comments={comments} target={commentTarget} tabName={key => tabByKey(value.doc, key)?.name} onShow={showThread} focusKey={commentFocus} reveal={reveal} onShare={onShare} />
             </Suspense>
           )}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>
+        {shareOpen && (
+          <Suspense fallback={null}>
+            <ShareDialog ws={ws} kind="sheet" id={id} name={value.name} open={shareOpen} onOpenChange={setShareOpen} />
+          </Suspense>
+        )}
       </div>
       <div data-name="bottom-bar" className="flex min-w-0 items-center border-t">
         <TabStrip
