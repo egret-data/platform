@@ -89658,6 +89658,35 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "S5 B6: put comment threads back on `tab` exactly; the server ends every `inverse` with it\nwhen the ops moved or detached a thread. Threads of another workbook and deleted ones are\nignored; a place outside the sheet or more than 1,000 items is 400 `invalid_op`. `c` is\nnull for a row thread. Needs what every op needs (write access and the edit lease).",
+            "required": [
+              "items",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CommentAttachItem"
+                },
+                "maxItems": 1000
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "comment_attach"
+                ]
+              }
+            }
           }
         ],
         "description": "One edit of a sheet tab (spec §6.3). Every op may name another `tab`; the default is the\npath's tab.",
@@ -90922,6 +90951,36 @@
           }
         ],
         "description": "Where a new comment thread goes; tagged by `kind`. `r` and `c` are 0-based, as in `CellOp`."
+      },
+      "CommentAttachItem": {
+        "type": "object",
+        "description": "One thread of a [`CellOp::CommentAttach`]: where it goes back to.",
+        "required": [
+          "thread",
+          "r",
+          "c"
+        ],
+        "properties": {
+          "thread": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "r": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "c": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The column of a cell thread; null for a row thread.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "CommentCan": {
         "type": "object",

@@ -163,6 +163,7 @@ export * from './columnSpec';
 export * from './columnType';
 export * from './comment';
 export * from './commentAnchor';
+export * from './commentAttachItem';
 export * from './commentCan';
 export * from './commentKind';
 export * from './commentPage';

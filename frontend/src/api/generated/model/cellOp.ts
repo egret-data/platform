@@ -13,6 +13,7 @@ import type { CellRange } from './cellRange';
 import type { CellSource } from './cellSource';
 import type { ChartPx } from './chartPx';
 import type { ClearWhat } from './clearWhat';
+import type { CommentAttachItem } from './commentAttachItem';
 import type { CopyMode } from './copyMode';
 import type { MergeMode } from './mergeMode';
 import type { SheetObject } from './sheetObject';
@@ -180,4 +181,10 @@ export type CellOp = {
   tab?: string | null;
   id: string;
   op: 'object_delete';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  /** @maxItems 1000 */
+  items: CommentAttachItem[];
+  op: 'comment_attach';
 };
