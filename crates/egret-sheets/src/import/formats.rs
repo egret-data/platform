@@ -1,11 +1,14 @@
 //! G7b B6: the formats of an XLSX worksheet ([`RawFormats`], read by [`super::xlsx_formats`]) on
 //! the grid of the new tab, and the notices about what did not come across.
 //!
-//! Formats never change a value: number formats go only where the value kept the kind it has in
-//! the file, and the one input this module clears is that of a cell hidden under a merge.
+//! Number formats go only where the value kept the kind it has in the file. The values
+//! [`super::detect::convert`] made change in three places, always toward what the file holds: a
+//! column of mixed kinds keeps each cell's kind, a header cell the user did not name keeps its
+//! text, and a cell hidden under a merge is empty.
 
 use std::collections::BTreeMap;
 
+use super::detect::{detect, typed, Settings, Typed};
 use super::xlsx::is_percent_format;
 use super::xlsx_formats::{RawBorder, RawFormats, RawStyle, RawWhen, RuleKind};
 use super::{
@@ -137,8 +140,8 @@ fn rules_left_out(f: &RawFormats) -> BTreeMap<(u8, &'static str), u64> {
     out
 }
 
-/// The file has a look of its own, which then wins over the bold, frozen header an import gives
-/// a plain file.
+/// The file has a look of its own: the tab then holds what the file holds, without the bold,
+/// frozen header and the column names an import gives a plain file.
 fn has_look(f: &RawFormats) -> bool {
     !(f.cells.is_empty()
         && f.merges.is_empty()
@@ -158,6 +161,9 @@ struct Held {
     time: bool,
     /// Anything but text.
     typed: bool,
+    /// Text and other kinds together, which the preview reads as text and the user left so:
+    /// every cell keeps its own kind (a title over a column of numbers).
+    mixed: bool,
 }
 
 fn held(sheet: &RawSheet) -> Vec<Held> {
@@ -179,6 +185,25 @@ fn held(sheet: &RawSheet) -> Vec<Held> {
         }
     }
     out
+}
+
+fn raw_cell(sheet: &RawSheet, r: u32, c: u32) -> &RawCell {
+    sheet
+        .rows
+        .get(r as usize)
+        .and_then(|row| row.get(c as usize))
+        .unwrap_or(&RawCell::Empty)
+}
+
+/// The type that keeps a cell that is not text as it is.
+fn own_type(cell: &RawCell) -> Option<T> {
+    match cell {
+        RawCell::Number(..) => Some(T::Number),
+        RawCell::Date(_, false) => Some(T::Date),
+        RawCell::Date(_, true) => Some(T::Datetime),
+        RawCell::Bool(_) => Some(T::Boolean),
+        RawCell::Empty | RawCell::Text(_) | RawCell::Error(_) => None,
+    }
 }
 
 /// Whether the file's number format `code` still fits `cell` once its column is read as `ty`.
@@ -300,10 +325,44 @@ pub(super) fn apply(
         return None;
     }
     let cols = Columns::new(sheet, commit);
-    let held = held(sheet);
+    let mut held = held(sheet);
+    let found = detect(sheet);
+    let st = Settings::of(commit);
     if commit.header {
-        for (_, cell) in grid.cells.range_mut((0, 0)..(1, 0)) {
+        for (j, col) in (0u32..).zip(&commit.columns) {
+            let raw = raw_cell(sheet, 0, col.index);
+            let named = found
+                .columns
+                .get(col.index as usize)
+                .is_some_and(|c| c.name != col.name);
+            let cell = grid.cells.entry((0, j)).or_default();
             cell.style = StyleAttrs::default();
+            if !named {
+                // The name is ours (a column letter, a ` (2)`): the cell stays as it is.
+                cell.input = match typed(raw, T::Text, &st) {
+                    Typed::Value(input, _) => input,
+                    _ => String::new(),
+                };
+            }
+        }
+    }
+    for (j, col) in (0u32..).zip(&commit.columns) {
+        let at = col.index as usize;
+        let as_found = found.columns.get(at).is_some_and(|c| c.detected == T::Text);
+        let Some(h) = held.get_mut(at) else { continue };
+        h.mixed = col.r#type == T::Text && as_found && h.typed;
+        if !h.mixed {
+            continue;
+        }
+        for r in u32::from(commit.header)..sheet.rows.len() as u32 {
+            let raw = raw_cell(sheet, r, col.index);
+            if let Some(ty) = own_type(raw) {
+                if let Typed::Value(input, num_fmt) = typed(raw, ty, &st) {
+                    let cell = grid.cells.entry((r, j)).or_default();
+                    cell.input = input;
+                    cell.style.num_fmt = num_fmt;
+                }
+            }
         }
     }
     grid.frozen = StoredFrozen {
@@ -319,11 +378,7 @@ pub(super) fn apply(
         let (Some(j), Some(base)) = (cols.get(c), styles.get(s as usize)) else {
             continue;
         };
-        let raw = sheet
-            .rows
-            .get(r as usize)
-            .and_then(|row| row.get(c as usize))
-            .unwrap_or(&RawCell::Empty);
+        let raw = raw_cell(sheet, r, c);
         // The header row is text whatever the column's type is.
         let ty = match commit.columns.get(j as usize) {
             Some(col) if !(commit.header && r == 0) => col.r#type,
@@ -333,7 +388,8 @@ pub(super) fn apply(
         let cell = grid.cells.entry((r, j)).or_default();
         if let Some(code) = &style.num_fmt {
             let held = held.get(c as usize).copied().unwrap_or_default();
-            if !keeps_num_fmt(raw, ty, held, code) {
+            let own = held.mixed && !(commit.header && r == 0);
+            if !own && !keeps_num_fmt(raw, ty, held, code) {
                 // The conversion's own format (an ISO date, `0%`), but not the file's percent
                 // it passes on for a number.
                 style.num_fmt = cell

@@ -474,13 +474,22 @@ pub fn detect(sheet: &RawSheet) -> Detected {
 
 // ------------------------------------------------------------------------------ conversion
 
-struct Settings {
+pub(super) struct Settings {
     dec: char,
     order: DateOrder,
 }
 
+impl Settings {
+    pub(super) fn of(commit: &ImportCommit) -> Self {
+        Self {
+            dec: commit.decimal_sep,
+            order: commit.date_order,
+        }
+    }
+}
+
 /// One converted cell.
-enum Typed {
+pub(super) enum Typed {
     Blank,
     /// An input and its number format.
     Value(String, Option<String>),
@@ -557,7 +566,7 @@ fn date_value(dt: &NaiveDateTime, ty: T) -> Option<Typed> {
     Some(Typed::Value(number_text(v), Some(fmt.into())))
 }
 
-fn typed(cell: &RawCell, ty: T, st: &Settings) -> Typed {
+pub(super) fn typed(cell: &RawCell, ty: T, st: &Settings) -> Typed {
     let fit = match (cell, ty) {
         (RawCell::Empty, _) => return Typed::Blank,
         // Errors stay errors whatever the type.
@@ -619,14 +628,10 @@ pub fn convert_with_formats(
     if commit.columns.iter().any(|c| c.index as usize >= width) {
         return Err(refuse("A chosen column is not in this file."));
     }
-    let dec = match commit.decimal_sep {
-        '.' | ',' => commit.decimal_sep,
-        _ => return Err(refuse("The decimal separator must be . or ,")),
-    };
-    let st = Settings {
-        dec,
-        order: commit.date_order,
-    };
+    if !matches!(commit.decimal_sep, '.' | ',') {
+        return Err(refuse("The decimal separator must be . or ,"));
+    }
+    let st = Settings::of(commit);
     let skip = usize::from(commit.header);
     let data_rows = sheet.rows.len().saturating_sub(skip) as u64;
     let out_rows = data_rows + u64::from(commit.header);

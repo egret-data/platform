@@ -428,6 +428,47 @@ fn merge_keeps_only_its_top_left_value() {
     }
 }
 
+/// A report: a title over the numbers, so every column holds text and numbers and is read as
+/// text. Each cell keeps the kind it has in the file, and its number format with it.
+fn report() -> Vec<u8> {
+    book(&format!(
+        r#"<sheetData>{}{}{}{}</sheetData>"#,
+        row(1, &[t("A1", 1, "Report"), e("B1", 1)]),
+        row(
+            2,
+            &[t("A2", 0, "Day"), t("B2", 0, "Amount"), t("C2", 0, "Share")]
+        ),
+        row(
+            3,
+            &[n("A3", 3, 45350.0), n("B3", 2, 1234.5), n("C3", 7, 0.25)]
+        ),
+        row(4, &[n("A4", 3, 45351.0), n("B4", 2, 7.0), n("C4", 7, 0.5)]),
+    ))
+}
+
+#[test]
+fn a_column_of_mixed_kinds_keeps_each_cells_kind() {
+    let (g, _, _) = import(&report());
+    for (c, want, fmt) in [
+        (0, "45350", "dd/mm/yyyy"),
+        (1, "1234.5", "#,##0.00"),
+        (2, "0.25", "0.0%"),
+    ] {
+        assert_eq!(input(&g, 2, c), want);
+        assert_eq!(style(&g, 2, c).num_fmt.as_deref(), Some(fmt));
+    }
+    assert_eq!(input(&g, 1, 1), "Amount");
+}
+
+#[test]
+fn header_cells_hold_what_the_file_holds_unless_renamed() {
+    let (g, _, _) = import(&report());
+    assert_eq!(input(&g, 0, 0), "Report");
+    assert_eq!(input(&g, 0, 1), "", "not the column letter");
+    let (g, _, _) = import_with(&report(), |c| c.columns[1].name = "Total".into());
+    assert_eq!(input(&g, 0, 1), "Total");
+}
+
 /// A merge Egret cannot hold is left out with a notice, and no value under it is lost.
 #[test]
 fn a_dropped_merge_keeps_the_values_under_it() {
