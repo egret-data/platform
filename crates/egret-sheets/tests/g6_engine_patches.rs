@@ -215,3 +215,25 @@ fn textjoin_ignore_empty_skips_empty_text_and_blank_cells() {
         ],
     );
 }
+
+#[test]
+fn factdouble_of_any_negative_number_is_num() {
+    let num_error = Cell::E {
+        v: "#NUM!".into(),
+        m: None,
+    };
+    expect(
+        &["-1"],
+        &[
+            ("=FACTDOUBLE(-1)", num_error.clone()),
+            ("=FACTDOUBLE(-0.5)", num_error.clone()),
+            ("=FACTDOUBLE(-3)", num_error.clone()),
+            ("=FACTDOUBLE(B1)", num_error),
+            // Zero and positive numbers are unchanged.
+            ("=FACTDOUBLE(0)", n("1")),
+            ("=FACTDOUBLE(0.9)", n("1")),
+            ("=FACTDOUBLE(6)", n("48")),
+            ("=FACTDOUBLE(7)", n("105")),
+        ],
+    );
+}

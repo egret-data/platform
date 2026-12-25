@@ -157,7 +157,7 @@ pub(super) static FUNCTIONS: &[FunctionDoc] = &[
         Math,
         "FACTDOUBLE(number)",
         "The double factorial: number*(number-2)*(number-4)*….",
-        &[req("number", "A number of at least -1; decimals are cut.")],
+        &[req("number", "A number of at least 0; decimals are cut.")],
     ),
     c(
         "COMBIN",

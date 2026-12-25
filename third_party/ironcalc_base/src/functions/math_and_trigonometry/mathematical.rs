@@ -1048,11 +1048,9 @@ impl<'a> Model<'a> {
     });
     single_number_fn!(fn_factdouble, |x: f64| {
         let x = x.floor();
-        if x < -1.0 {
-            return Err(Error::NUM);
-        }
+        // EGRET PATCH (factdouble-negative): every negative number is #NUM!, as Microsoft's page says.
         if x < 0.0 {
-            return Ok(1.0);
+            return Err(Error::NUM);
         }
         let mut acc = 1.0;
         let mut k = if x % 2.0 == 0.0 { 2.0 } else { 1.0 };
