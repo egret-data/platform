@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { configure } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 
 // `findBy*` and `waitFor` give up after 1 s by default. A test that waits for a fetch and a
 // render passes in ~100 ms idle and misses 1 s on a busy machine ("Unable to find ...
@@ -9,7 +9,17 @@ import { configure } from "@testing-library/react";
 // wait is the last step it can report "Test timed out" instead of the failed assertion. Both are
 // slower feedback, not lost coverage: the test still fails.
 configure({ asyncUtilTimeout: 5_000 });
-import { beforeEach } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
+
+// Unmounting a Radix menu, popover or dialog schedules FocusScope's restore-focus callback with setTimeout(0), and the
+// callback builds a CustomEvent. Testing Library's own cleanup does not wait for it, so after a file's last test a busy
+// run can tear jsdom down first and the callback throws outside any test ("parameter 1 is not of type 'Event'").
+// Unmount here and let that callback run while jsdom is still there. Under fake timers it cannot run and is dropped
+// with the clock, so there is nothing to wait for.
+afterEach(async () => {
+  cleanup();
+  if (!vi.isFakeTimers()) await new Promise(resolve => setTimeout(resolve, 0));
+});
 
 // jsdom lacks ResizeObserver; Radix Switch (via @radix-ui/react-use-size) needs it.
 if (typeof globalThis.ResizeObserver === "undefined") {
