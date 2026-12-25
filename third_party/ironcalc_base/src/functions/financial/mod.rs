@@ -492,7 +492,9 @@ impl<'a> Model<'a> {
     // RATE(nper, pmt, pv, [fv], [type], [guess])
     pub(crate) fn fn_rate(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
-        if !(3..=5).contains(&arg_count) {
+        // EGRET PATCH (rate-guess): RATE takes a sixth argument, guess; 3..=5 refused it with an
+        // argument-count error although the guess is read below (EGRET_PATCHES.md).
+        if !(3..=6).contains(&arg_count) {
             return CalcResult::new_args_number_error(cell);
         }
         let nper = match self.get_number(&args[0], cell) {

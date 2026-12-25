@@ -705,8 +705,8 @@ g6_st_ztest_11	#VALUE!	2.82546486207735e-10
 # a date before the first, no sign change). Iterative last digits stay well inside Microsoft's documented accuracy,
 # checked against a 60-digit bisection root: IRR worst 7.4e-11 relative (Microsoft: 0.00001 percent), RATE 6.0e-11
 # absolute on an exact root of 0 (Microsoft: converge within 0.0000001), XIRR 1.4e-15 (Microsoft: 0.000001 percent),
-# YIELD 1e-16 relative. IronCalc errors where LibreOffice gives a value: XNPV rate <= 0 or blank, XNPV blank value,
-# RATE with guess 0.5 that IronCalc fails to converge (#ERROR!). Refused by the whitelist before evaluation, listed
+# YIELD 1e-16 relative. IronCalc errors where LibreOffice gives a value: XNPV rate <= 0 or blank, XNPV blank value.
+# rate_10 (with a guess, the root is 0.0292285407691337) and the g6_qa RATE rows stop on different last digits. Refused by the whitelist before evaluation, listed
 # here because this file compares raw IronCalc: xnpv_05
 # (one cash flow), price_07/08 and yield_07/08 (basis 2 and 3).
 g6_npv_07	-510.894064613074	-1290.06898435899
@@ -721,7 +721,7 @@ g6_rate_03	#NUM!	#VALUE!
 g6_rate_06	-3.35124988882125e-11	6.1185791462466e-11
 g6_rate_07	-5.97880927887868e-11	4.17387402722136e-11
 g6_rate_08	0.0161502659979868	0.0161502659979864
-g6_rate_10	#ERROR!	0.0292285407691336
+g6_rate_10	0.0292285407691339	0.0292285407691336
 g6_xnpv_02	#NUM!	3000
 g6_xnpv_05	-10000	#VALUE!
 g6_xnpv_07	#NUM!	#VALUE!
@@ -779,3 +779,8 @@ g6_qa_inv_06	3.63424118566439e-100	3.63424107470056e-100
 g6_qa_inv_08	5.34812062744713	5.34812062744712
 g6_qa_inv_12	5.20939790878618e-07	5.20939974005637e-07
 g6_st_chisq_inv_01	3.28302028675953	3.28302028675954
+# g6_qa, RATE: Newton stops within Microsoft's 0.0000001; 60-digit roots: rate_01 and rate_04 0.00770147248820204,
+# rate_03 0.0534461673930378. Neither engine has the 15th digit on all three.
+g6_qa_rate_01	0.00770147248820231	0.00770147248820244
+g6_qa_rate_03	0.0534461673930377	0.0534461673930382
+g6_qa_rate_04	0.00770147248823353	0.00770147248823279
