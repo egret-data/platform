@@ -8,7 +8,8 @@ import { sheetOpsErrorText } from "./sheetOpsErrors";
 import { OPEN_GATE, type LeaseGate } from "../../collab/gate";
 import { TEXT } from "../../collab/leaseController";
 import { appliedOf, leaseCode } from "../../collab/leaseErrors";
-import { tabNamesIn } from "../../collab/keptFormulas";
+import type { WorkbookDoc } from "@/api/generated/model";
+import { splitKeptOps, tabNamesIn } from "../../collab/keptFormulas";
 import { canReapply, describeOps, type OpRow } from "../../collab/reapply";
 import { isSignedOut, onSignOut } from "../../collab/signOutSync";
 import { clearUnsent, clearUnsentExcept, loadUnsent, saveUnsent, splitByTab, type Unsent } from "../../collab/unsentStore";
@@ -62,6 +63,8 @@ export interface UseSheetOpsOptions {
   layoutRev?: () => number;
   /** The workbook's tab names now: a kept formula naming one that is gone is listed, never reapplied. */
   tabNames?: () => string[];
+  /** The keys of the tabs, in the order of `tabNames`. */
+  tabKeys?: () => string[];
   /** The top of the mixed undo stack is a doc change: the workbook editor applies it. */
   onDocStep?: (direction: "undo" | "redo", step: Extract<Step<unknown, CellOp>, { kind: "doc" }>) => void;
 }
@@ -193,8 +196,13 @@ function formulaInputs(ops: readonly CellOp[]): string[] {
 }
 
 /** A kept formula that names a tab that existed when it was typed and is not there now (renamed or deleted). Formulas are never rewritten. */
-function namesGoneTab(kept: Unsent, tabNamesNow: readonly string[]): boolean {
+function namesGoneTab(kept: Unsent, tabNamesNow: readonly string[], tabKeysNow: readonly string[]): boolean {
   if (kept.tabNames === undefined) return false;
+  if (kept.tabKeys !== undefined && kept.tabKeys.length === kept.tabNames.length && tabKeysNow.length === tabNamesNow.length) {
+    // Names against keys, then and now: a name that changed tab, a name that is gone, or a formula that may name a tab by text.
+    const doc = (names: readonly string[], keys: readonly string[]) => ({ tabs: names.map((name, i) => ({ key: keys[i], name })) }) as unknown as WorkbookDoc;
+    return splitKeptOps(kept.ops, doc(kept.tabNames, kept.tabKeys), doc(tabNamesNow, tabKeysNow)).list.length > 0;
+  }
   const then = new Set(kept.tabNames.map(foldName));
   const now = new Set(tabNamesNow.map(foldName));
   return formulaInputs(kept.ops).some(input => tabNamesIn(input).names.some(n => then.has(n) && !now.has(n)));
@@ -254,7 +262,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
 
   /** Keeps `batches` (and what a list on screen still holds) for this user and workbook; nothing when none is signed in. */
   const keep = useCallback((batches: readonly CellOp[][], baseRev: number, inFlight = false) => {
-    const { user, workbookId, tab, tabNames } = optionsRef.current;
+    const { user, workbookId, tab, tabNames, tabKeys } = optionsRef.current;
     if (user == null || isSignedOut()) return;
     const earlier = keptRef.current;
     if (batches.length === 0) {
@@ -268,7 +276,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     // The first batch is the one in a request (or the one whose request just failed without an answer): the server may have it.
     const from = earlier?.ops.length ?? 0;
     const sent = [...(earlier?.sent ?? []), ...(inFlight ? Array.from({ length: batches[0]!.length }, (_, i) => from + i) : [])];
-    const result = saveUnsent(user, workbookId, { baseRev: earlier === null ? baseRev : Math.min(earlier.baseRev, baseRev), ops, tabNames: tabNames?.(), ...(sent.length > 0 ? { sent } : {}) });
+    const result = saveUnsent(user, workbookId, { baseRev: earlier === null ? baseRev : Math.min(earlier.baseRev, baseRev), ops, tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }), ...(sent.length > 0 ? { sent } : {}) });
     setKeepFailed(result === "too_large");
   }, []);
 
@@ -556,9 +564,9 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     setProblem(null);
     if (unsent.length > 0) {
       // The copy kept when the write failed; when the browser could not store it, the ops the screen still holds.
-      const { user, workbookId, tab, tabNames } = optionsRef.current;
+      const { user, workbookId, tab, tabNames, tabKeys } = optionsRef.current;
       const stored = user == null ? null : loadUnsent(user, workbookId);
-      setKept(stored ?? { baseRev: baseRef.current, ops: unsent.flat().map((op): CellOp => (op.tab == null ? { ...op, tab } : op)), tabNames: tabNames?.() });
+      setKept(stored ?? { baseRev: baseRef.current, ops: unsent.flat().map((op): CellOp => (op.tab == null ? { ...op, tab } : op)), tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }) });
     }
     // Read the revision again first, so the ops after the re-open send the token the server holds now.
     const { refreshRev, reloadWorkbook, onReload } = optionsRef.current;
@@ -589,7 +597,8 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const gate = options.gate ?? OPEN_GATE;
   const layoutNow = options.layoutRev?.() ?? 0;
   const tabNamesNow = options.tabNames?.() ?? [];
-  const tabNamesKey = tabNamesNow.join("\u0000");
+  const tabKeysNow = options.tabKeys?.() ?? [];
+  const tabNamesKey = tabNamesNow.join("\u0000") + "\u0001" + tabKeysNow.join("\u0000");
   const holds = gate.blocked();
   const { source: sourceNow, tab: tabNow } = options;
   const keptView = useMemo((): KeptView | null => {
@@ -600,7 +609,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     const nows = mine.flatMap(op => nowOf(op, tabNow, sourceNow));
     const rows = describeOps(mine).map((row, i): KeptRow => ({ ...row, now: nows[i] ?? "" }));
     const moved = !canReapply(kept, { layout_rev: layoutNow });
-    const gone = !moved && namesGoneTab({ ...kept, ops: mine }, tabNamesNow);
+    const gone = !moved && namesGoneTab({ ...kept, ops: mine }, tabNamesNow, tabKeysNow);
     const twice = !moved && !gone && mine.some((op, i) => mineSent[i] === true && NOT_REPEATABLE.has(op.op));
     const why = moved
       ? "Rows, columns, tabs or objects changed since you typed this, so a cell such as B7 may be another cell now. Copy the list and enter it again."

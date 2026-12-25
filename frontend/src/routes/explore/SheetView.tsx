@@ -1246,6 +1246,7 @@ function Workbench({ ws, workbook, etag, onClosed }: { ws: string; workbook: Wor
               gridlines={gridlines}
               zoom={zoom / 100}
               tabNames={tabsNow.map(t => t.name)}
+              tabKeys={tabsNow.map(t => t.key)}
               onJumpTab={jumpToTab}
               jumpRequest={pendingJump !== null && pendingJump.key === activeKey ? pendingJump : null}
             />

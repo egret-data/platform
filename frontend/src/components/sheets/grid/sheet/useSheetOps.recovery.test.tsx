@@ -34,14 +34,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-interface Over { user?: string | null; rev?: number; layoutRev?: number; gate?: LeaseGate; tabNames?: string[] }
+interface Over { user?: string | null; rev?: number; layoutRev?: number; gate?: LeaseGate; tabNames?: string[]; tabKeys?: string[] }
 function setup(over: Over = {}) {
   const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
   const onReload = vi.fn();
   const layout = { n: over.layoutRev ?? 0 };
   const hook = renderHook(
     (p: { user: string | null }) =>
-      useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "s", rev: over.rev ?? 5, source, onReload, user: p.user, layoutRev: () => layout.n, gate: over.gate, tabNames: () => over.tabNames ?? ["Sheet 1"] }),
+      useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "s", rev: over.rev ?? 5, source, onReload, user: p.user, layoutRev: () => layout.n, gate: over.gate, tabNames: () => over.tabNames ?? ["Sheet 1"], tabKeys: over.tabKeys === undefined ? undefined : () => over.tabKeys! }),
     { initialProps: { user: over.user === undefined ? "u1" : over.user } },
   );
   return { source, onReload, hook, layout };
@@ -141,6 +141,28 @@ describe("a reload with unsent edits (S5 §5.3)", () => {
     expect(hook.result.current.kept?.why).toMatch(/renamed|tab/i);
     await act(async () => hook.result.current.reapplyKept());
     expect(calls).toHaveLength(0);
+  });
+
+  it("a kept formula naming a tab whose name now belongs to another tab is listed, not reapplied", async () => {
+    // Same name, same position, but another tab (a same-key clash gave mine a new key): 'Notes' is not the tab I typed against.
+    saveUnsent("u1", "wb1", { baseRev: 5, ops: [stamped(0, 0, "=Notes!A1")], tabNames: ["Sheet 1", "Notes"], tabKeys: ["Sheet 1", "t2"] });
+    const { hook } = setup({ layoutRev: 5, tabNames: ["Sheet 1", "Notes"], tabKeys: ["Sheet 1", "t3"] });
+    expect(hook.result.current.kept?.canReapply).toBe(false);
+    expect(hook.result.current.kept?.why).toMatch(/tab/i);
+    await act(async () => hook.result.current.reapplyKept());
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a formula that may name a tab by text (INDIRECT) is listed once any tab name changed", async () => {
+    saveUnsent("u1", "wb1", { baseRev: 5, ops: [stamped(0, 0, '=INDIRECT("A"&B1)')], tabNames: ["Sheet 1", "Notes"], tabKeys: ["Sheet 1", "t2"] });
+    const { hook } = setup({ layoutRev: 5, tabNames: ["Sheet 1", "Other"], tabKeys: ["Sheet 1", "t2"] });
+    expect(hook.result.current.kept?.canReapply).toBe(false);
+  });
+
+  it("the same tabs under the same keys leave a kept formula reapplicable", () => {
+    saveUnsent("u1", "wb1", { baseRev: 5, ops: [stamped(0, 0, "=Notes!A1")], tabNames: ["Sheet 1", "Notes"], tabKeys: ["Sheet 1", "t2"] });
+    const { hook } = setup({ layoutRev: 5, tabNames: ["Sheet 1", "Notes"], tabKeys: ["Sheet 1", "t2"] });
+    expect(hook.result.current.kept?.canReapply).toBe(true);
   });
 
   it("another user on the same browser sees nothing", () => {

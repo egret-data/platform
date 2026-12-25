@@ -60,6 +60,7 @@ export interface SheetTabPaneProps {
   /** The viewer's zoom (1 is 100 %). */
   zoom?: number;
   tabNames?: string[];
+  tabKeys?: string[];
   onJumpTab?: (jump: Jump) => void;
   jumpRequest?: { seq: number; r0: number; c0: number; r1: number; c1: number } | null;
 }
@@ -113,7 +114,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, tabNames, onJumpTab, jumpRequest, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, tabNames, tabKeys, onJumpTab, jumpRequest, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
@@ -132,7 +133,8 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     [],
   );
   const tabNamesNow = useCallback(() => tabNames ?? [], [tabNames]);
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, onReload: onReopen, onDocStep });
+  const tabKeysNow = useCallback(() => tabKeys ?? [], [tabKeys]);
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onDocStep });
   const { canUndo, canRedo, undo, redo, idle, settled, recordDocStep } = ops;
   useEffect(() => {
     onOps?.({ ...ops });
