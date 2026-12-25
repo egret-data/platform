@@ -54,7 +54,7 @@ fn every_object_variant_round_trips_from_a_hand_written_literal() {
     for literal in [table_json(), pivot_json(), chart_json()] {
         let parsed: SheetObject = serde_json::from_value(literal.clone()).expect("parses");
         let back = serde_json::to_value(&parsed).unwrap();
-        // `extent` is absent (not null) until G4 writes it; defaults are written out.
+        // Defaults are written out; a pivot's empty `styles` is absent.
         assert_eq!(back, literal);
     }
 }
@@ -78,16 +78,11 @@ fn table_defaults_fill_sheet_to_false_and_drops_empty_calculated() {
 }
 
 #[test]
-fn pivot_extent_is_absent_until_set() {
-    let parsed: SheetObject = serde_json::from_value(pivot_json()).unwrap();
-    assert!(serde_json::to_value(&parsed)
-        .unwrap()
-        .get("extent")
-        .is_none());
+fn pivot_extent_is_read_and_dropped() {
     let mut lit = pivot_json();
     lit["extent"] = json!({ "rows": 5, "cols": 3 });
-    let parsed: SheetObject = serde_json::from_value(lit.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&parsed).unwrap(), lit);
+    let parsed: SheetObject = serde_json::from_value(lit).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), pivot_json());
 }
 
 #[test]
@@ -197,6 +192,7 @@ fn apply_response() -> ApplyOpsResponse {
         reload: false,
         merges: Vec::new(),
         objects: Vec::new(),
+        headers: Vec::new(),
     }
 }
 
@@ -252,6 +248,7 @@ fn open_response_objects_are_skipped_when_empty_and_headers_spell_type() {
         data_as_of: None,
         pinned: false,
         error: None,
+        pivot: None,
     });
     let v = serde_json::to_value(&open).unwrap();
     let h = &v["objects"][0];

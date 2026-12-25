@@ -822,6 +822,7 @@ fn cell_op_is_one_of_by_op_with_every_spec_variant() {
         "object_update",
         "object_delete",
         "comment_attach",
+        "pivot_toggle",
     ];
     expected.sort();
     assert_eq!(tags, expected);
@@ -976,7 +977,7 @@ fn s3_schemas_carry_exactly_the_spec_fields() {
                 "warnings",
             ],
         ),
-        ("VizDrillRequest", &["cell", "session"]),
+        ("VizDrillRequest", &["at", "cell", "session"]),
         ("VizDrillResponse", &["tab"]),
         ("WorkbookDashboards", &["items"]),
         ("WorkbookDashboard", &["dashboard_id", "name", "tab_keys"]),

@@ -57,6 +57,8 @@ import type {
   MentionCandidatesRequest,
   MentionPage,
   OpenTabResponse,
+  PivotsRunRequest,
+  PivotsRunResponse,
   ReadCellsRequest,
   ReadCellsResponse,
   RefreshPolicy,
@@ -6441,6 +6443,11 @@ export type sheetsApplyOpsResponse428 = {
   status: 428
 }
 
+export type sheetsApplyOpsResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
 export type sheetsApplyOpsResponse503 = {
   data: ErrorBody
   status: 503
@@ -6449,7 +6456,7 @@ export type sheetsApplyOpsResponse503 = {
 export type sheetsApplyOpsResponseSuccess = (sheetsApplyOpsResponse200) & {
   headers: Headers;
 };
-export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse503) & {
+export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse501 | sheetsApplyOpsResponse503) & {
   headers: Headers;
 };
 
@@ -7152,6 +7159,136 @@ export const useSheetsOpenTab = <TError = ErrorBody,
       > => {
       return useMutation(getSheetsOpenTabMutationOptions(options), queryClient);
     }
+    export type sheetsRunPivotsResponse200 = {
+  data: PivotsRunResponse
+  status: 200
+}
+
+export type sheetsRunPivotsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsRunPivotsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsRunPivotsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsRunPivotsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsRunPivotsResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type sheetsRunPivotsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsRunPivotsResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsRunPivotsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsRunPivotsResponseSuccess = (sheetsRunPivotsResponse200) & {
+  headers: Headers;
+};
+export type sheetsRunPivotsResponseError = (sheetsRunPivotsResponse400 | sheetsRunPivotsResponse401 | sheetsRunPivotsResponse403 | sheetsRunPivotsResponse404 | sheetsRunPivotsResponse410 | sheetsRunPivotsResponse500 | sheetsRunPivotsResponse501 | sheetsRunPivotsResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsRunPivotsResponse = (sheetsRunPivotsResponseSuccess | sheetsRunPivotsResponseError)
+
+export const getSheetsRunPivotsUrl = (ws: string,
+    id: string,
+    tab: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tabs/${encodeURIComponent(tab)}/pivots/run`
+}
+
+/**
+ * Runs the pivots the sheet needs on the engine as the viewer, so masks and row filters apply, places their output and recalculates the sheet. Each pivot's outcome is the `pivot` of its object header; one that fails never fails the call. Nothing evaluated is stored. A pivot over 50,000 cells, headers included, or with a cut result is not shown: `Too many cells; add a filter`. One that does not fit is `blocked` and overwrites nothing: `This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.`, `This pivot needs A1:F40, which overlaps the table "Orders" (D1:H17). Move one of them.` or `This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to Rows.`
+ * @summary Compute the pivots of a sheet
+ */
+export const sheetsRunPivots = async (ws: string,
+    id: string,
+    tab: string,
+    pivotsRunRequest: PivotsRunRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsRunPivotsResponse> => {
+
+  return customInstance<sheetsRunPivotsResponse>(getSheetsRunPivotsUrl(ws,id,tab),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(pivotsRunRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsRunPivotsMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsRunPivots>>, TError,{ws: string;id: string;tab: string;data: PivotsRunRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsRunPivots>>, TError,{ws: string;id: string;tab: string;data: PivotsRunRequest}, TContext> => {
+
+const mutationKey = ['sheetsRunPivots'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsRunPivots>>, {ws: string;id: string;tab: string;data: PivotsRunRequest}> = (props) => {
+          const {ws,id,tab,data} = props ?? {};
+
+          return  sheetsRunPivots(ws,id,tab,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsRunPivotsMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsRunPivots>>>
+    export type SheetsRunPivotsMutationBody = PivotsRunRequest
+    export type SheetsRunPivotsMutationError = ErrorBody
+
+    /**
+ * @summary Compute the pivots of a sheet
+ */
+export const useSheetsRunPivots = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsRunPivots>>, TError,{ws: string;id: string;tab: string;data: PivotsRunRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsRunPivots>>,
+        TError,
+        {ws: string;id: string;tab: string;data: PivotsRunRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsRunPivotsMutationOptions(options), queryClient);
+    }
     export type sheetsRefreshTabResponse200 = {
   data: OpenTabResponse
   status: 200
@@ -7459,7 +7596,7 @@ export const getSheetsDrillVizUrl = (ws: string,
 }
 
 /**
- * Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.
+ * The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.
  * @summary Drill through a pivot cell
  */
 export const sheetsDrillViz = async (ws: string,

@@ -28188,7 +28188,7 @@
             }
           },
           "409": {
-            "description": "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28219,6 +28219,16 @@
           },
           "428": {
             "description": "`precondition_required`: If-Match is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`pivot_toggle` is not built yet (`not_implemented`); nothing is stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -28955,6 +28965,158 @@
         ]
       }
     },
+    "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/pivots/run": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Compute the pivots of a sheet",
+        "description": "Runs the pivots the sheet needs on the engine as the viewer, so masks and row filters apply, places their output and recalculates the sheet. Each pivot's outcome is the `pivot` of its object header; one that fails never fails the call. Nothing evaluated is stored. A pivot over 50,000 cells, headers included, or with a cut result is not shown: `Too many cells; add a filter`. One that does not fit is `blocked` and overwrites nothing: `This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.`, `This pivot needs A1:F40, which overlaps the table \"Orders\" (D1:H17). Move one of them.` or `This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to Rows.`",
+        "operationId": "run_pivots",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "path",
+            "description": "Key of a sheet tab: the sheet, not the pivot, because placing one pivot recalculates the whole sheet and can make room for another",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PivotsRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The sheet and its object headers after the run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PivotsRunResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input` (`tab` is not a sheet, or an id in `pivots` is not a pivot on it) or `invalid_session`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook, or the session belongs to another user (`session_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The session expired (`session_expired`); open the tab again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not built yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/refresh": {
       "post": {
         "tags": [
@@ -29231,7 +29393,7 @@
           "sheets"
         ],
         "summary": "Drill through a pivot cell",
-        "description": "Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.",
+        "description": "The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.",
         "operationId": "drill_viz",
         "parameters": [
           {
@@ -29285,7 +29447,7 @@
             }
           },
           "400": {
-            "description": "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field)",
+            "description": "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field; both or neither of `cell` and `at`, on the field `at`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29345,7 +29507,7 @@
             }
           },
           "501": {
-            "description": "Not built yet (`not_implemented`)",
+            "description": "`at` is not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -87212,6 +87374,13 @@
               "$ref": "#/components/schemas/TabObjects"
             },
             "description": "The full object list of every sheet whose objects changed (G2); absent when none did."
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObjectHeader"
+            },
+            "description": "The object headers of the path's sheet as `open` returns them, when that sheet shows or\nreads a pivot (G4): an edit can block one or make room for it. Absent otherwise."
           }
         }
       },
@@ -89878,6 +90047,48 @@
                 "type": "string",
                 "enum": [
                   "comment_attach"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Expand or collapse one group of a pivot (G4). Exactly one of `at` (the label's cell) and\n`key` (the group as an `inverse` names it); both or neither is 400 on `ops[i].at`. The\ninverse is `pivot_toggle` with the `key`.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "at": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Anchor",
+                    "description": "Relative to the pivot's anchor, as `PivotToggleCell` gives it."
+                  }
+                ]
+              },
+              "key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "pivot_toggle"
                 ]
               }
             }
@@ -116067,6 +116278,17 @@
                 "description": "Why `columns` is empty when the describe failed (G3 C8); omitted when it worked."
               }
             ]
+          },
+          "pivot": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PivotView",
+                "description": "This viewer's output of a pivot (G4); null for other objects. `footprint` is its range,\none cell unless `state` is `ok`."
+              }
+            ]
           }
         }
       },
@@ -116732,7 +116954,7 @@
       },
       "PivotExtent": {
         "type": "object",
-        "description": "Cells a pivot's output covers. Written by G4 only; absent until then.",
+        "description": "Cells a pivot's output covers for one viewer. Never stored: a size would tell a filtered\nviewer how many groups others see.",
         "required": [
           "rows",
           "cols"
@@ -116747,6 +116969,197 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "PivotPart": {
+        "type": "string",
+        "description": "Which part of a pivot's output a cell belongs to.",
+        "enum": [
+          "header",
+          "row_labels",
+          "values",
+          "subtotal",
+          "grand_total"
+        ]
+      },
+      "PivotPartStyle": {
+        "type": "object",
+        "description": "The look of one part of a pivot's output (G4).",
+        "required": [
+          "part",
+          "style"
+        ],
+        "properties": {
+          "part": {
+            "$ref": "#/components/schemas/PivotPart"
+          },
+          "metric": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value field the style is for, as the pivot's `metrics` spell it (`sum:amount`); null\nfor all of them. Only with `part: values`; anything else is 400."
+          },
+          "style": {
+            "$ref": "#/components/schemas/StylePatch"
+          }
+        }
+      },
+      "PivotState": {
+        "type": "string",
+        "enum": [
+          "empty",
+          "pending",
+          "ok",
+          "blocked",
+          "too_many_cells",
+          "error"
+        ]
+      },
+      "PivotToggleCell": {
+        "type": "object",
+        "description": "A group label that expands or collapses, relative to the pivot's anchor.",
+        "required": [
+          "r",
+          "c",
+          "collapsed"
+        ],
+        "properties": {
+          "r": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "c": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "collapsed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PivotView": {
+        "type": "object",
+        "description": "What one viewer sees of a pivot (G4): computed with their own masks and row filters, and\nnever stored.",
+        "required": [
+          "state",
+          "header_rows",
+          "label_cols",
+          "toggles",
+          "warnings",
+          "masked_fields"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/PivotState"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sentence for `blocked`, `too_many_cells` and `error`; null otherwise. `blocked`:\n\"This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.\",\n\"This pivot needs A1:F40, which overlaps the table \"Orders\" (D1:H17). Move one of them.\"\nor \"This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to\nRows.\" `too_many_cells`: \"Too many cells; add a filter\"."
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The code of a failed run for `error`, such as `source_forbidden`; null otherwise."
+          },
+          "extent": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PivotExtent",
+                "description": "Rows and columns shown, or wanted when the pivot is blocked; null while `pending` or\n`empty`."
+              }
+            ]
+          },
+          "header_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rows of the output that are headers.",
+            "minimum": 0
+          },
+          "label_cols": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Columns of the output that are row labels.",
+            "minimum": 0
+          },
+          "toggles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PivotToggleCell"
+            },
+            "description": "Group labels that expand or collapse."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "masked_fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields whose values are masked for this viewer."
+          },
+          "data_as_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the data was read; null before a run."
+          }
+        }
+      },
+      "PivotsRunRequest": {
+        "type": "object",
+        "description": "`POST …/tabs/{tab}/pivots/run` (G4): compute the pivots a sheet needs, for this viewer.",
+        "required": [
+          "session"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "The sheet's session, from `open`."
+          },
+          "pivots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of pivots on the sheet; `[]` is every pending pivot the sheet needs, those on other\nsheets its formulas read included."
+          }
+        }
+      },
+      "PivotsRunResponse": {
+        "type": "object",
+        "description": "The sheet after the run. Each pivot's outcome is in its header; one that fails never fails\nthe call.",
+        "required": [
+          "sheet",
+          "objects"
+        ],
+        "properties": {
+          "sheet": {
+            "$ref": "#/components/schemas/SheetSnapshot",
+            "description": "The whole grid again (at most 50,000 cells, as `open`)."
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObjectHeader"
+            }
           }
         }
       },
@@ -122230,16 +122643,12 @@
               "viz": {
                 "$ref": "#/components/schemas/SheetViz"
               },
-              "extent": {
-                "oneOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "$ref": "#/components/schemas/PivotExtent",
-                    "description": "Output extent; written by G4 only."
-                  }
-                ]
+              "styles": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PivotPartStyle"
+                },
+                "description": "Looks per part of the output, which survive a pivot that grows or shrinks (G4).\nHow large the output is belongs to each viewer: `ObjectHeader.pivot.extent`."
               },
               "type": {
                 "type": "string",
@@ -127537,17 +127946,31 @@
       },
       "VizDrillRequest": {
         "type": "object",
-        "description": "`POST …/tabs/{tab}/viz/drill`: the row and column keys of the double-clicked cell (a\ntotal leaves out the rolled-up fields); `null` is the blank key.",
+        "description": "`POST …/tabs/{tab}/viz/drill`: the double-clicked cell, by its keys (`cell`) or by its place\nin the pivot's output (`at`, G4). Exactly one of them; both or neither is 400 on `at`.",
         "required": [
-          "session",
-          "cell"
+          "session"
         ],
         "properties": {
           "session": {
             "type": "string"
           },
           "cell": {
-            "type": "object"
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Row and column keys of the cell (a total leaves out the rolled-up fields); `null` is the\nblank key."
+          },
+          "at": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Anchor",
+                "description": "Relative to the pivot's anchor."
+              }
+            ]
           }
         }
       },

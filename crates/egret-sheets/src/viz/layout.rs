@@ -46,15 +46,7 @@ pub struct LayoutInput<'a> {
     pub collapsed: &'a dyn Fn(&[Value]) -> bool,
 }
 
-/// Which part of a pivot a cell belongs to; formatting is saved per part (P7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PivotPart {
-    Header,
-    RowLabels,
-    Values,
-    Subtotal,
-    GrandTotal,
-}
+pub use crate::dto::PivotPart;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaidCell {

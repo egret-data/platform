@@ -12,8 +12,8 @@ pub const MAX_OBJECTS_PER_SHEET: usize = 50;
 pub const MAX_OBJECTS_PER_DOC: usize = 200;
 
 /// Cells a table object shows in the grid: a caption line, a header line, then `size.rows` data
-/// rows. `fill_sheet` takes the whole sheet; a pivot takes its `extent` (1×1 until G4 writes
-/// one); a chart floats and has none. `sheet_limits` is (rows, columns) of a sheet.
+/// rows. `fill_sheet` takes the whole sheet; a pivot takes its anchor cell, because how far its
+/// output reaches differs per viewer (`PivotView.extent`) and is not in the document; a chart floats and has none. `sheet_limits` is (rows, columns) of a sheet.
 pub fn footprint(obj: &SheetObject, sheet_limits: (u32, u32)) -> Option<CellRange> {
     match obj {
         SheetObject::Table {
@@ -37,15 +37,12 @@ pub fn footprint(obj: &SheetObject, sheet_limits: (u32, u32)) -> Option<CellRang
                 c1: anchor.c.saturating_add(size.cols.saturating_sub(1)),
             })
         }
-        SheetObject::Pivot { anchor, extent, .. } => {
-            let (rows, cols) = extent.map_or((1, 1), |e| (e.rows.max(1), e.cols.max(1)));
-            Some(CellRange {
-                r0: anchor.r,
-                c0: anchor.c,
-                r1: anchor.r.saturating_add(rows - 1),
-                c1: anchor.c.saturating_add(cols - 1),
-            })
-        }
+        SheetObject::Pivot { anchor, .. } => Some(CellRange {
+            r0: anchor.r,
+            c0: anchor.c,
+            r1: anchor.r,
+            c1: anchor.c,
+        }),
         SheetObject::Chart { .. } => None,
     }
 }
@@ -408,9 +405,6 @@ pub fn validate_objects(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Valida
                         ));
                     }
                     crate::doc::validate_calc_columns(&at, columns, order, calculated)?;
-                    crate::sheet::ops::check_table_styles(obj).map_err(|(field, reason)| {
-                        ValidationError::new(format!("{at}.{field}"), reason)
-                    })?;
                 }
                 SheetObject::Chart { px, .. } => {
                     if !(120..=4000).contains(&px.w) {
@@ -428,6 +422,8 @@ pub fn validate_objects(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Valida
                 }
                 SheetObject::Pivot { .. } => {}
             }
+            crate::sheet::ops::check_object_styles(obj)
+                .map_err(|(field, reason)| ValidationError::new(format!("{at}.{field}"), reason))?;
             let anchor = match obj {
                 SheetObject::Table { anchor, .. }
                 | SheetObject::Pivot { anchor, .. }

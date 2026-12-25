@@ -76,7 +76,7 @@ pub fn op_tab<'a>(op: &'a CellOp, default_tab: &'a str) -> &'a str {
         | CellOp::ObjectResize { tab, .. }
         | CellOp::ObjectUpdate { tab, .. }
         | CellOp::ObjectDelete { tab, .. } => tab,
-        CellOp::CommentAttach { tab, .. } => tab,
+        CellOp::CommentAttach { tab, .. } | CellOp::PivotToggle { tab, .. } => tab,
     };
     tab.as_deref().unwrap_or(default_tab)
 }
@@ -113,7 +113,8 @@ pub fn cells_touched(ops: &[CellOp]) -> u64 {
             | CellOp::ObjectMove { .. }
             | CellOp::ObjectResize { .. }
             | CellOp::ObjectUpdate { .. }
-            | CellOp::ObjectDelete { .. } => 0,
+            | CellOp::ObjectDelete { .. }
+            | CellOp::PivotToggle { .. } => 0,
             // S5 B6: places of comment threads, no cells.
             CellOp::CommentAttach { .. } => 0,
         })
@@ -129,6 +130,7 @@ pub fn is_object_op(op: &CellOp) -> bool {
             | CellOp::ObjectResize { .. }
             | CellOp::ObjectUpdate { .. }
             | CellOp::ObjectDelete { .. }
+            | CellOp::PivotToggle { .. }
     )
 }
 
@@ -301,11 +303,23 @@ pub fn validate_patch(index: usize, p: &StylePatch) -> Result<(), OpFailure> {
     Ok(())
 }
 
+/// The rules of an object's `styles`; the field path and a sentence when one is broken.
+pub fn check_object_styles(object: &SheetObject) -> Result<(), (String, String)> {
+    if let SheetObject::Pivot { styles, .. } = object {
+        for (i, s) in styles.iter().enumerate() {
+            if let Err(OpFailure::Field { field, reason, .. }) = validate_patch(0, &s.style) {
+                return Err((format!("styles[{i}].{field}"), reason));
+            }
+        }
+    }
+    check_table_styles(object)
+}
+
 /// The rules of a table's `styles` (G3 C2, A7): its patches take fill, font, colour and
 /// alignment only (`borders` and `num_fmt` are refused: the frame is `outline`, the number
 /// format lives on the column), values pass the same checks as a `format` op, and a column
 /// entry names a column the table lists. Returns the field path and a sentence.
-pub fn check_table_styles(object: &SheetObject) -> Result<(), (String, String)> {
+fn check_table_styles(object: &SheetObject) -> Result<(), (String, String)> {
     let SheetObject::Table {
         styles: Some(styles),
         columns,
@@ -992,7 +1006,7 @@ fn object_op(
     let inv = match op {
         CellOp::ObjectInsert { object, .. } => {
             let id = object.id().to_string();
-            check_table_styles(object)
+            check_object_styles(object)
                 .map_err(|(field, reason)| invalid(index, format!("{field}: {reason}")))?;
             if objects.values().flatten().any(|o| o.id() == id) || grids.contains_key(&id) {
                 return Err(invalid(index, format!("The id `{id}` is already in use")));
@@ -1153,7 +1167,7 @@ fn object_op(
         }
         CellOp::ObjectUpdate { object, .. } => {
             let id = object.id().to_string();
-            check_table_styles(object)
+            check_object_styles(object)
                 .map_err(|(field, reason)| invalid(index, format!("{field}: {reason}")))?;
             let list = object_host(index, objects, &host)?;
             let Some(pos) = list.iter().position(|o| o.id() == id) else {
@@ -1565,6 +1579,13 @@ fn one_tab(
         | CellOp::ObjectUpdate { .. }
         | CellOp::ObjectDelete { .. } => {
             return Err(invalid(index, "Objects are not enabled on this server yet"))
+        }
+        // G4 T3: the contract only. The route answers 501 before ops apply; T6 implements it.
+        CellOp::PivotToggle { .. } => {
+            return Err(invalid(
+                index,
+                "Groups cannot be collapsed on this server yet",
+            ))
         }
         _ => unreachable!("reference-shifting ops are applied by `shifting`"),
     })

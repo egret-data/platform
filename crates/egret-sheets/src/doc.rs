@@ -811,7 +811,7 @@ pub fn upgrade(doc: WorkbookDoc) -> WorkbookDoc {
                 name: name.clone(),
                 anchor: origin,
                 viz: tab.viz.expect("a pivot tab has a viz"),
-                extent: None,
+                styles: Vec::new(),
             },
             _ => SheetObject::Chart {
                 id,

@@ -8,6 +8,7 @@
 import type { Anchor } from './anchor';
 import type { CellRange } from './cellRange';
 import type { ObjectHeaderError } from './objectHeaderError';
+import type { PivotView } from './pivotView';
 import type { SheetColumnMeta } from './sheetColumnMeta';
 
 /**
@@ -31,4 +32,5 @@ export interface ObjectHeader {
   /** Whether the table's Iceberg tables are pinned to the session's snapshot ids. */
   pinned: boolean;
   error?: null | ObjectHeaderError;
+  pivot?: null | PivotView;
 }

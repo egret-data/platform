@@ -7,6 +7,7 @@
  */
 import type { CellOp } from './cellOp';
 import type { CellStyle } from './cellStyle';
+import type { ObjectHeader } from './objectHeader';
 import type { SheetCell } from './sheetCell';
 import type { TabMerges } from './tabMerges';
 import type { TabObjects } from './tabObjects';
@@ -35,4 +36,9 @@ export interface ApplyOpsResponse {
   merges?: TabMerges[];
   /** The full object list of every sheet whose objects changed (G2); absent when none did. */
   objects?: TabObjects[];
+  /**
+     * The object headers of the path's sheet as `open` returns them, when that sheet shows or
+     * reads a pivot (G4): an edit can block one or make room for it. Absent otherwise.
+     */
+  headers?: ObjectHeader[];
 }

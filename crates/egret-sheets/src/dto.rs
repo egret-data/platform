@@ -352,7 +352,8 @@ pub struct ChartPx {
     pub h: u32,
 }
 
-/// Cells a pivot's output covers. Written by G4 only; absent until then.
+/// Cells a pivot's output covers for one viewer. Never stored: a size would tell a filtered
+/// viewer how many groups others see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PivotExtent {
     pub rows: u32,
@@ -400,9 +401,10 @@ pub enum SheetObject {
         name: String,
         anchor: Anchor,
         viz: SheetViz,
-        /// Output extent; written by G4 only.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        extent: Option<PivotExtent>,
+        /// Looks per part of the output, which survive a pivot that grows or shrinks (G4).
+        /// How large the output is belongs to each viewer: `ObjectHeader.pivot.extent`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        styles: Vec<PivotPartStyle>,
     },
     /// A floating chart; never blocks cells.
     Chart {
@@ -412,6 +414,28 @@ pub enum SheetObject {
         px: ChartPx,
         viz: SheetViz,
     },
+}
+
+/// The look of one part of a pivot's output (G4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct PivotPartStyle {
+    pub part: PivotPart,
+    /// The value field the style is for, as the pivot's `metrics` spell it (`sum:amount`); null
+    /// for all of them. Only with `part: values`; anything else is 400.
+    #[serde(default)]
+    pub metric: Option<String>,
+    pub style: StylePatch,
+}
+
+/// Which part of a pivot's output a cell belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PivotPart {
+    Header,
+    RowLabels,
+    Values,
+    Subtotal,
+    GrandTotal,
 }
 
 /// How a connected table looks (G3 C2). The patches take fill, font, colour and alignment: the
@@ -449,7 +473,7 @@ pub const OBJECT_TYPES: &[&str] = &["table", "pivot", "chart"];
 
 /// Check the shape of an object literal the way a client sent it and name the failing field.
 /// serde loses the path inside an internally tagged enum, so the tag and the small structs
-/// (`anchor`, `size`, `px`, `extent`) are checked here with their paths, under `base`
+/// (`anchor`, `size`, `px`, a pivot's `styles`) are checked here with their paths, under `base`
 /// (`ops[2].object`, `tabs[0].objects[1]`). It leaves the rest (`source`, `viz`, …) to the
 /// caller's `serde_path_to_error`, which reports `base` for those.
 pub fn check_object_json(value: &serde_json::Value, base: &str) -> Result<(), ValidationError> {
@@ -480,6 +504,8 @@ pub fn check_object_json(value: &serde_json::Value, base: &str) -> Result<(), Va
                     let path = e.path().to_string();
                     let field = if path == "." {
                         format!("{base}.{key}")
+                    } else if path.starts_with('[') {
+                        format!("{base}.{key}{path}")
                     } else {
                         format!("{base}.{key}.{path}")
                     };
@@ -490,8 +516,27 @@ pub fn check_object_json(value: &serde_json::Value, base: &str) -> Result<(), Va
     part::<Anchor>(value, base, "anchor", true)?;
     match tag {
         "table" => part::<TableSize>(value, base, "size", true)?,
-        "pivot" => part::<PivotExtent>(value, base, "extent", false)?,
+        // An `extent` is ignored whatever it holds: a pivot's size is each viewer's own.
+        "pivot" => {
+            part::<Vec<PivotPartStyle>>(value, base, "styles", false)?;
+            check_part_metrics(value, base)?;
+        }
         _ => part::<ChartPx>(value, base, "px", true)?,
+    }
+    Ok(())
+}
+
+/// `metric` only with `part: values`, over the raw `styles` of a pivot whose shape is checked.
+fn check_part_metrics(pivot: &serde_json::Value, base: &str) -> Result<(), ValidationError> {
+    let styles = pivot.get("styles").and_then(serde_json::Value::as_array);
+    for (i, s) in styles.into_iter().flatten().enumerate() {
+        let metric = s.get("metric").is_some_and(|m| !m.is_null());
+        if metric && s.get("part").and_then(serde_json::Value::as_str) != Some("values") {
+            return Err(ValidationError::new(
+                format!("{base}.styles[{i}].metric"),
+                "metric applies to the part `values` only",
+            ));
+        }
     }
     Ok(())
 }
@@ -525,6 +570,66 @@ pub struct ObjectHeader {
     /// Why `columns` is empty when the describe failed (G3 C8); omitted when it worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ObjectHeaderError>,
+    /// This viewer's output of a pivot (G4); null for other objects. `footprint` is its range,
+    /// one cell unless `state` is `ok`.
+    #[serde(default)]
+    pub pivot: Option<PivotView>,
+}
+
+/// What one viewer sees of a pivot (G4): computed with their own masks and row filters, and
+/// never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PivotView {
+    pub state: PivotState,
+    /// The sentence for `blocked`, `too_many_cells` and `error`; null otherwise. `blocked`:
+    /// "This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.",
+    /// "This pivot needs A1:F40, which overlaps the table "Orders" (D1:H17). Move one of them."
+    /// or "This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to
+    /// Rows." `too_many_cells`: "Too many cells; add a filter".
+    pub message: Option<String>,
+    /// The code of a failed run for `error`, such as `source_forbidden`; null otherwise.
+    pub code: Option<String>,
+    /// Rows and columns shown, or wanted when the pivot is blocked; null while `pending` or
+    /// `empty`.
+    pub extent: Option<PivotExtent>,
+    /// Rows of the output that are headers.
+    #[schema(minimum = 0)]
+    pub header_rows: u32,
+    /// Columns of the output that are row labels.
+    #[schema(minimum = 0)]
+    pub label_cols: u32,
+    /// Group labels that expand or collapse.
+    pub toggles: Vec<PivotToggleCell>,
+    pub warnings: Vec<String>,
+    /// Fields whose values are masked for this viewer.
+    pub masked_fields: Vec<String>,
+    /// When the data was read; null before a run.
+    pub data_as_of: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PivotState {
+    /// No value field, or no row and column field.
+    Empty,
+    /// Not computed yet for this viewer: ask with `pivots/run`. Its anchor holds `#N/A`.
+    Pending,
+    Ok,
+    /// It does not fit where it is; its anchor holds `#SPILL!` and nothing is overwritten.
+    Blocked,
+    TooManyCells,
+    /// The run failed; `code` and `message` say why.
+    Error,
+}
+
+/// A group label that expands or collapses, relative to the pivot's anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PivotToggleCell {
+    #[schema(minimum = 0)]
+    pub r: u32,
+    #[schema(minimum = 0)]
+    pub c: u32,
+    pub collapsed: bool,
 }
 
 /// Why a table header has no columns (G3 C8). The grid shows the sentence for the code and never
@@ -1759,6 +1864,19 @@ pub enum CellOp {
         #[schema(max_items = 1000)]
         items: Vec<CommentAttachItem>,
     },
+    /// Expand or collapse one group of a pivot (G4). Exactly one of `at` (the label's cell) and
+    /// `key` (the group as an `inverse` names it); both or neither is 400 on `ops[i].at`. The
+    /// inverse is `pivot_toggle` with the `key`.
+    PivotToggle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        id: String,
+        /// Relative to the pivot's anchor, as `PivotToggleCell` gives it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Anchor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
 }
 
 /// One thread of a [`CellOp::CommentAttach`]: where it goes back to.
@@ -1798,6 +1916,7 @@ pub const CELL_OP_TAGS: &[&str] = &[
     "object_update",
     "object_delete",
     "comment_attach",
+    "pivot_toggle",
     // Reserved for G6, not accepted yet: "extract", "explode".
 ];
 
@@ -1870,6 +1989,14 @@ impl ApplyOpsRequest {
                     ));
                 }
             }
+            if let CellOp::PivotToggle { at, key, .. } = op {
+                if at.is_some() == key.is_some() {
+                    return Err(ValidationError::new(
+                        format!("ops[{i}].at"),
+                        "give exactly one of at and key",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -1900,6 +2027,30 @@ pub struct ApplyOpsResponse {
     /// The full object list of every sheet whose objects changed (G2); absent when none did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<TabObjects>,
+    /// The object headers of the path's sheet as `open` returns them, when that sheet shows or
+    /// reads a pivot (G4): an edit can block one or make room for it. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<ObjectHeader>,
+}
+
+/// `POST …/tabs/{tab}/pivots/run` (G4): compute the pivots a sheet needs, for this viewer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PivotsRunRequest {
+    /// The sheet's session, from `open`.
+    pub session: String,
+    /// Ids of pivots on the sheet; `[]` is every pending pivot the sheet needs, those on other
+    /// sheets its formulas read included.
+    #[serde(default)]
+    pub pivots: Vec<String>,
+}
+
+/// The sheet after the run. Each pivot's outcome is in its header; one that fails never fails
+/// the call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PivotsRunResponse {
+    /// The whole grid again (at most 50,000 cells, as `open`).
+    pub sheet: SheetSnapshot,
+    pub objects: Vec<ObjectHeader>,
 }
 
 /// `POST …/tabs/{tab}/cells/read`.
@@ -1971,13 +2122,19 @@ pub struct VizRunResponse {
     pub data_as_of: DateTime<Utc>,
 }
 
-/// `POST …/tabs/{tab}/viz/drill`: the row and column keys of the double-clicked cell (a
-/// total leaves out the rolled-up fields); `null` is the blank key.
+/// `POST …/tabs/{tab}/viz/drill`: the double-clicked cell, by its keys (`cell`) or by its place
+/// in the pivot's output (`at`, G4). Exactly one of them; both or neither is 400 on `at`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct VizDrillRequest {
     pub session: String,
-    #[schema(value_type = Object)]
-    pub cell: BTreeMap<String, serde_json::Value>,
+    /// Row and column keys of the cell (a total leaves out the rolled-up fields); `null` is the
+    /// blank key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub cell: Option<BTreeMap<String, serde_json::Value>>,
+    /// Relative to the pivot's anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Anchor>,
 }
 
 /// A new, unsaved data tab holding the rows behind a pivot cell.

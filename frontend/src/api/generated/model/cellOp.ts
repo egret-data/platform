@@ -193,4 +193,12 @@ export type CellOp = {
   /** @maxItems 1000 */
   items: CommentAttachItem[];
   op: 'comment_attach';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  id: string;
+  at?: null | Anchor;
+  /** @nullable */
+  key?: string | null;
+  op: 'pivot_toggle';
 };

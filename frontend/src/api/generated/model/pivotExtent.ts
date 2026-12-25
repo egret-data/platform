@@ -7,7 +7,8 @@
  */
 
 /**
- * Cells a pivot's output covers. Written by G4 only; absent until then.
+ * Cells a pivot's output covers for one viewer. Never stored: a size would tell a filtered
+ * viewer how many groups others see.
  */
 export interface PivotExtent {
   /** @minimum 0 */

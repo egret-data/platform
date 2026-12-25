@@ -125,6 +125,10 @@ pub(crate) fn sheets_router() -> Router<SheetsApiState> {
             post(drill_viz),
         )
         .route(
+            "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/pivots/run",
+            post(run_pivots),
+        )
+        .route(
             "/v1/ws/{workspace}/sheets/{id}/dashboards",
             get(list_workbook_dashboards),
         )
@@ -293,6 +297,7 @@ where
         read_cells,
         run_viz,
         drill_viz,
+        run_pivots,
         list_workbook_dashboards,
         get_refresh,
         put_refresh,
@@ -419,6 +424,13 @@ where
         TableSize,
         ChartPx,
         PivotExtent,
+        PivotPart,
+        PivotPartStyle,
+        PivotView,
+        PivotState,
+        PivotToggleCell,
+        PivotsRunRequest,
+        PivotsRunResponse,
         VizSource,
         RangeSource,
         VizRunRequest,

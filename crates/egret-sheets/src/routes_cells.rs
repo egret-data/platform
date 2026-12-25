@@ -357,6 +357,33 @@ fn point_warnings(
     out
 }
 
+/// A pivot no run has answered for this viewer. G4 T5 reads the viewer's results here.
+fn pivot_not_run(viz: &crate::dto::SheetViz) -> crate::dto::PivotView {
+    use crate::dto::PivotState;
+    let none = |zone: &str| {
+        let fields = viz.params.pointer(&format!("/spec/{zone}"));
+        fields.and_then(Value::as_array).is_none_or(Vec::is_empty)
+    };
+    // The rule of `viz::layout`: no value field, or nothing to group by.
+    let empty = none("metrics") || (none("dimensions") && none("columns"));
+    crate::dto::PivotView {
+        state: if empty {
+            PivotState::Empty
+        } else {
+            PivotState::Pending
+        },
+        message: None,
+        code: None,
+        extent: None,
+        header_rows: 0,
+        label_cols: 0,
+        toggles: Vec::new(),
+        warnings: Vec::new(),
+        masked_fields: Vec::new(),
+        data_as_of: None,
+    }
+}
+
 /// The headers of the objects on `tab` for `open` (G2 T4): a table's columns come from a
 /// describe of its source as the viewer, so the engine's masks and row filters apply; a
 /// failed describe (or a source the viewer cannot resolve) leaves `columns` empty and the
@@ -415,6 +442,10 @@ async fn object_headers(
             data_as_of,
             pinned,
             error,
+            pivot: match obj {
+                SheetObject::Pivot { viz, .. } => Some(pivot_not_run(viz)),
+                _ => None,
+            },
         }
     }))
     .await
@@ -522,10 +553,11 @@ enum OpsOutcome {
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
+        (status = 501, description = "`pivot_toggle` is not built yet (`not_implemented`); nothing is stored", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
@@ -563,6 +595,14 @@ pub(crate) async fn apply_ops(
         && req.ops.iter().any(ops::is_object_op)
     {
         return Err(domain(SheetsHttpError::DocSchema));
+    }
+    // G4 T3 froze the op; T6 implements it.
+    if req
+        .ops
+        .iter()
+        .any(|op| matches!(op, CellOp::PivotToggle { .. }))
+    {
+        return Err(domain(SheetsHttpError::NotImplemented));
     }
     precheck_sources(&st, &ctx, &wb.doc, &mut req.ops).await?;
     if !ws_settings.paste_allowed() {
@@ -880,6 +920,8 @@ pub(crate) async fn apply_ops(
                 })
             })
             .collect(),
+        // G4 T5 fills it.
+        headers: Vec::new(),
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }
