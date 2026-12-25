@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { CellRange, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, Workbook } from "@/api/generated/model";
+import type { CellRange, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabWarning, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { MenuBar } from "@/components/sheets/shell/MenuBar";
@@ -46,6 +46,7 @@ import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDia
 import { IMPORT_ACCEPT, useImport } from "@/components/sheets/import/useImport";
 import { isSaved } from "@/components/sheets/import/pendingImport";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
+import { OpenNotices } from "@/components/sheets/OpenNotices";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
 import { useSidePanel, GRID_TEST_ID, type PanelKind } from "@/components/sheets/shell/panels";
@@ -404,8 +405,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // The server reads sort and filters from the saved tab: a different key is a different session.
   const sessionKey = sortFilterKey(savedTab);
 
+  // What the last open of a tab said about its data; a session that expired is opened again by the source on its own.
+  const [notices, setNotices] = useState<{ tab: string; warnings: readonly TabWarning[] } | null>(null);
   const source = useMemo(
-    () => new ServerWindowSource({ ws, workbookId: id, tab: activeKey }),
+    () => new ServerWindowSource({ ws, workbookId: id, tab: activeKey, onOpen: opened => setNotices({ tab: activeKey, warnings: opened.warnings }) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [ws, id, activeKey, sessionKey, retries],
   );
@@ -997,6 +1000,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         }}
       >
         <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
+          {!vizTab && <OpenNotices warnings={notices?.tab === activeKey ? notices.warnings : undefined} onDismissed={() => (sheetGrid === null ? giveFocusToGrid() : sheetGrid.focus())} />}
           {vizTab && tab.kind === "chart" ? (
             <ChartPane
               editorHost={vizPanelOpen ? editorHost : null}
@@ -1046,6 +1050,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               onRange={setSheetRange}
               onStats={onSheetStats}
               onApi={setSheetGrid}
+              onNotices={setNotices}
               gridlines={gridlines}
               zoom={zoom / 100}
               tabNames={tabsNow.map(t => t.name)}

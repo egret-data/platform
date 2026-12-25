@@ -1,0 +1,75 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { installKeymapScreen, openPlan, perms, renderScreen, server } from "./keymapHarness";
+
+vi.mock("@/hooks/useWorkspaceFeatures", () => ({
+  useWorkspacePermission: () => (p: string | readonly string[] | undefined) =>
+    p === undefined || (typeof p === "string" ? perms.current.has(p) : p.some(x => perms.current.has(x))),
+  useWorkspaceFeatures: () => ["sheets"],
+}));
+
+installKeymapScreen();
+
+const PARTIAL = { code: "point_partial", message: "Part of this data is newer than the last refresh." };
+const STALE = { code: "stale_refs", message: "2 settings refer to columns that are no longer in sales.orders." };
+/** The next opens answer with these notes. */
+const openWith = (...replies: { code: string; message: string }[][]) => {
+  const real = server.handle.bind(server);
+  let n = 0;
+  server.handle = (method, url, body, headers) => {
+    const reply = real(method, url, body, headers);
+    if (method !== "POST" || !url.endsWith("/open") || reply.status !== 200) return reply;
+    return { ...reply, body: { ...(reply.body as object), warnings: replies[Math.min(n++, replies.length - 1)] } };
+  };
+};
+const strip = () => document.querySelector<HTMLElement>('[data-name="open-notices"]')!;
+
+describe("notices about the data a tab opened with", () => {
+  it("a data tab shows the server's sentences above the grid, the same one once, in a live region that was there before", async () => {
+    let release = () => {};
+    server.delay = (_m, path) => (path.endsWith("/open") ? new Promise<void>(r => (release = r)) : null);
+    openWith([PARTIAL, STALE, { ...PARTIAL }]);
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(strip()).not.toBeNull());
+    // A screen reader reads what is added to a live region that is already on the page.
+    const region = strip();
+    expect(region).toHaveAttribute("aria-live", "polite");
+    expect(region).toBeEmptyDOMElement();
+    await waitFor(() => expect(server.requests.some(r => r.path.endsWith("/open"))).toBe(true));
+    act(() => release());
+    await waitFor(() => expect(within(region).getAllByRole("listitem").map(li => li.textContent)).toEqual([PARTIAL.message, STALE.message]));
+    expect(strip()).toBe(region);
+  });
+
+  it("Dismiss hides them for this open; opening the tab again shows them again", async () => {
+    openWith([PARTIAL]);
+    await openPlan();
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+    fireEvent.click(within(strip()).getByRole("button", { name: "Dismiss" }));
+    expect(strip()).toBeEmptyDOMElement();
+    // Focus does not fall off the page with the button.
+    await waitFor(() => expect(document.querySelector('[data-name="sheet-tab-grid"]')!.contains(document.activeElement)).toBe(true));
+    fireEvent.click(screen.getByRole("tab", { name: /Before/ }));
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+  });
+
+  it("nothing to say: nothing shown; and one tab's notices never show on the next", async () => {
+    openWith([PARTIAL], []);
+    await openPlan();
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+    fireEvent.click(screen.getByRole("tab", { name: /Before/ }));
+    expect(strip()).toBeEmptyDOMElement();
+    await waitFor(() => expect(server.openedTabs.at(-1)).toBe("t8"));
+    await act(async () => void (await new Promise(r => setTimeout(r, 30))));
+    expect(strip()).toBeEmptyDOMElement();
+  });
+
+  it("a data tab whose session expired and was opened again quietly shows what the new open says", async () => {
+    openWith([], [STALE]);
+    server.onWindow = call => (call === 1 ? { status: 410, body: { error: "gone", code: "session_expired" } } : null);
+    renderScreen();
+    await waitFor(() => expect(server.opens).toBe(2));
+    await waitFor(() => expect(strip()).toHaveTextContent(STALE.message));
+  });
+});
