@@ -93,7 +93,7 @@ export default function CommentsPanel({ comments, target, tabName, onShow, focus
     // Runs again as threads arrive or the filter changes, until the thread is on screen.
   }, [reveal, filter, comments.open, comments.resolved]);
   const next = filter === "resolved" ? comments.resolvedNext : comments.openNext;
-  const actions: ThreadActions = { reply: comments.reply, resolve: comments.resolve, edit: comments.edit, remove: comments.remove, show: onShow, findPeople: comments.findPeople, onShare };
+  const actions: ThreadActions = { reply: comments.reply, resolve: comments.resolve, edit: comments.edit, remove: comments.remove, show: onShow, findPeople: comments.findPeople, onShare, readOnly: !comments.canComment };
 
   const choose = (f: Filter) => {
     setFilter(f);

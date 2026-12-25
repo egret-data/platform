@@ -76,10 +76,12 @@ describe("MentionsMenu", () => {
     expect(container).toBeTruthy();
   });
 
-  it("says when there are none", async () => {
-    renderMenu(client({ list: vi.fn(async () => ({ mentions: [], next: null, unread_count: 0 })) }));
-    await userEvent.click(await screen.findByRole("button", { name: "Mentions" }));
-    expect(await screen.findByText("No one has mentioned you yet.")).toBeInTheDocument();
+  it("is hidden while the person has no mentions at all (empty list, unread_count 0)", async () => {
+    const c = client({ list: vi.fn(async () => ({ mentions: [], next: null, unread_count: 0 })) });
+    renderMenu(c);
+    await waitFor(() => expect(c.list).toHaveBeenCalled());
+    await new Promise(r => setTimeout(r, 30));
+    expect(screen.queryByRole("button", { name: /^Mentions/ })).toBeNull();
   });
 
   it("loads more", async () => {

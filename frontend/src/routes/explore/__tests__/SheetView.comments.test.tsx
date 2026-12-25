@@ -126,24 +126,41 @@ afterEach(() => {
 const toggle = () => document.querySelector("[data-name='comments-toggle']");
 const ctrlAltM = () => fireEvent.keyDown(window, { key: "m", code: "KeyM", ctrlKey: true, altKey: true });
 
-describe("workbook screen: comments while EditState.can.comment is false (until B6)", () => {
-  it("shows and reaches nothing of comments: toggle, pane, cell marks, Ctrl+Alt+M, ?comment= link", async () => {
+describe("workbook screen: comments while EditState.can.comment is false (plan F4: hidden only with no threads)", () => {
+  it("no threads: shows and reaches nothing of comments: toggle, pane, cell marks, Ctrl+Alt+M", async () => {
     server.canComment = false;
-    server.open = [thread()]; // even a server that sends threads
-    renderScreen(`/explore/${WS}/sheets/${WORKBOOK}?comment=${THREAD_ID}`);
+    server.open = [];
+    renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
     await waitFor(() => expect(server.commentGets).toBeGreaterThan(0));
     await wait(100);
     expect(toggle()).toBeNull();
     expect(screen.queryByRole("button", { name: /^Comments/ })).toBeNull();
-    expect(screen.queryByText("Old comment")).toBeNull();
-    expect(screen.queryByRole("article")).toBeNull();
-    // No marks were even computed for the grid.
     expect(h.marks).not.toHaveBeenCalled();
     ctrlAltM();
     await wait(100);
     expect(screen.queryByRole("textbox", { name: /^Comment/ })).toBeNull();
     expect(toggle()).toBeNull();
+  });
+
+  it("with threads: a reader who cannot comment reads them, with no box, reply, resolve or edit, and Ctrl+Alt+M opens no box", async () => {
+    server.canComment = false;
+    // Even a server whose `can` says yes: the reader's own flag decides what is offered.
+    server.open = [thread({ comments: [{ ...thread().comments[0], can: { edit: true, delete: true } }], can: { reply: true, resolve: true } })];
+    renderScreen(`/explore/${WS}/sheets/${WORKBOOK}?comment=${THREAD_ID}`);
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    expect(await screen.findByText("Old comment")).toBeInTheDocument();
+    expect(toggle()).not.toBeNull();
+    await waitFor(() => expect(h.marks).toHaveBeenCalled());
+    expect(screen.queryByRole("textbox", { name: /^Comment/ })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: /^Reply/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Reply/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Resolve|Reopen) thread/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Edit/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Delete/ })).toBeNull();
+    ctrlAltM();
+    await wait(100);
+    expect(screen.queryByRole("textbox", { name: /^Comment/ })).toBeNull();
   });
 
   it("with the flag on, the same screen shows the toggle, the marks, the thread and Ctrl+Alt+M (control)", async () => {

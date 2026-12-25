@@ -18,6 +18,8 @@ export interface ThreadActions {
   findPeople?: FindPeople | null;
   /** Only for people who may share the workbook. */
   onShare?: () => void;
+  /** The reader may not comment (`can.comment` false): threads are read-only whatever the server's per-thread `can` says. */
+  readOnly?: boolean;
 }
 
 export interface Part {
@@ -231,7 +233,7 @@ function CommentItem({ thread, comment, actions }: { thread: string; comment: Co
       ) : (
         <CommentText body={comment.body} people={comment.mentions} />
       )}
-      {!editing && (comment.can.edit || comment.can.delete) && (
+      {!editing && actions.readOnly !== true && (comment.can.edit || comment.can.delete) && (
         <div className="mt-1 flex gap-1">
           {comment.can.edit && (
             <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs" aria-label={`Edit comment by ${who}`} onClick={() => setEditing(true)}>
@@ -293,7 +295,7 @@ export function CommentThreadView({ thread, tabName, actions }: { thread: Commen
             </button>
           )}
         </h3>
-        {thread.can.resolve && (
+        {thread.can.resolve && actions.readOnly !== true && (
           <Button
             type="button"
             size="sm"
@@ -317,7 +319,7 @@ export function CommentThreadView({ thread, tabName, actions }: { thread: Commen
           <CommentItem key={c.id} thread={thread.id} comment={c} actions={actions} />
         ))}
       </ul>
-      {thread.can.reply && (
+      {thread.can.reply && actions.readOnly !== true && (
         <TextForm
           label="Reply"
           submitLabel="Reply"

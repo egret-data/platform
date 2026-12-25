@@ -22,7 +22,9 @@ export function MentionsMenu({ ws, client }: MentionsMenuProps) {
   const api = useMemo(() => client ?? createMentionsClient(ws), [client, ws]);
   const mentions = useMentions(api);
   const [open, setOpen] = useState(false);
+  // Nothing on the server (501, 404, a wrong answer), or nothing for this person yet: no button.
   if (mentions.status === "unavailable" || mentions.status === "loading") return null;
+  if (mentions.status === "ready" && mentions.items.length === 0 && mentions.unread === 0) return null;
   const label = mentions.unread > 0 ? `Mentions, ${mentions.unread} unread` : "Mentions";
   const badge = mentions.unread > 99 ? "99+" : String(mentions.unread);
 
