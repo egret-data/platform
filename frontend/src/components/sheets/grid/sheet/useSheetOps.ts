@@ -450,13 +450,6 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     // `edit_locked` and `edit_lost` are about control, not the version: the document is not stale, nothing to reload.
     const lease = leaseCode(error);
     if (lease !== null && error instanceof ApiError) optionsRef.current.gate?.refused(lease, error.body);
-    // `details.applied`: the answer to this write was lost and its retry found it already landed. Nothing is unsent; the screen reads the workbook again.
-    if (error instanceof ApiError && error.status === 409 && lease === null && appliedOf(error.body)) {
-      keep([], 0);
-      setPending(0);
-      void reopen();
-      return;
-    }
     const conflict = error instanceof ApiError && error.status === 409 && lease === null;
     if (conflict) {
       // The write that beat ours moved the workbook on, and its document may be newer than ours: nothing sends its revision before a Reload has read both.
@@ -484,7 +477,37 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     setProblem(next);
     setPending(0);
     keep(unsent, baseRef.current, next.uncertain === true);
-  }, [keep, list, reopen, waiting]);
+  }, [keep, list, waiting]);
+
+  /**
+   * `details.applied`: the answer to this write was lost and its retry found it already landed. That one request is done; the workbook
+   * and the tab are read again (the next write needs the new revision), and what was typed behind it waits for that and is sent.
+   */
+  const landedAlready = useCallback(
+    (batch: Batch, ops: CellOp[]) => {
+      const { source, reloadWorkbook, refreshRev } = optionsRef.current;
+      const rest = ops.slice(MAX_OPS_PER_REQUEST);
+      const now = steps.current;
+      if (rest.length > 0 && batch.kind === "edit") queue.current[0] = { ...batch, ops: rest };
+      else {
+        const top = batch.kind === "undo" ? now.undo.at(-1) : batch.kind === "redo" ? now.redo[0] : undefined;
+        if (rest.length > 0 && top?.kind === "cells") {
+          setSteps(batch.kind === "undo" ? { ...now, undo: [...now.undo.slice(0, -1), { ...top, undo: rest }] } : { ...now, redo: [{ ...top, redo: rest }, ...now.redo.slice(1)] });
+        } else {
+          queue.current.shift();
+          // Its inverse was in the lost answer, so the step cannot go to the other side; left where it is, it would be sent a second time.
+          if (batch.kind === "undo") setSteps({ ...now, undo: now.undo.slice(0, -1) });
+          else if (batch.kind === "redo") setSteps({ ...now, redo: now.redo.slice(1) });
+        }
+      }
+      source.clearPending();
+      source.setPending(queue.current.flatMap(b => (b.kind === "edit" ? b.ops.flatMap(cellsOf) : [])));
+      keep(waiting(), baseRef.current);
+      setPending(queue.current.length);
+      void reopenAfter(reloadWorkbook ?? refreshRev);
+    },
+    [keep, reopenAfter, waiting],
+  );
 
   const postOne = useCallback(async (ops: CellOp[], madeOn: number): Promise<ApplyOpsResponse> => {
     const { ws, workbookId, tab } = optionsRef.current;
@@ -605,10 +628,14 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         try {
           response = await post(ops, batch.epoch);
         } catch (error) {
-          if (error instanceof ChunkFailure) {
-            keepApplied(batch, ops, error.replies);
-            fail(error.cause);
-          } else fail(error);
+          const chunked = error instanceof ChunkFailure;
+          const cause = chunked ? error.cause : error;
+          if (chunked) keepApplied(batch, ops, error.replies);
+          if (cause instanceof ApiError && leaseCode(cause) === null && cause.status === 409 && appliedOf(cause.body)) {
+            landedAlready(batch, chunked ? ops.slice(error.replies.length * MAX_OPS_PER_REQUEST) : ops);
+            continue;
+          }
+          fail(cause);
           return;
         }
         queue.current.shift();
@@ -654,7 +681,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         for (const resolve of waiters) resolve();
       }
     }
-  }, [fail, keep, keepApplied, post, reopen, waiting]);
+  }, [fail, keep, keepApplied, landedAlready, post, reopen, waiting]);
 
   // A refused paste (`paste_blocked`, an admin's rule) applied nothing and is not waiting to be sent: it has its own notice and
   // must not keep the sheet "unsent", or Done editing, a hand-over and the idle release would fail with nothing to say why.

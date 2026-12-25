@@ -34,6 +34,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const landedAlready = (current_version = 8) => new ApiError(409, "changed", "version_conflict", { details: { applied: true, current_version } });
+const ifMatch = (i: number) => new Headers(calls[i]!.init.headers).get("If-Match");
+const opsSent = (i: number) => (JSON.parse(calls[i]!.init.body as string) as { ops: CellOp[] }).ops;
+
 interface Over { user?: string | null; rev?: number; layoutRev?: number; gate?: LeaseGate; tabNames?: string[]; tabKeys?: string[] }
 function setup(over: Over = {}) {
   const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
@@ -202,6 +206,92 @@ describe("a write that landed (S5 §5.2)", () => {
     expect(hook.result.current.kept).toBeNull();
     expect(loadUnsent("u1", "wb1")).toBeNull();
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("a write that landed: what comes after it (QA S3)", () => {
+  /** As the app wires it: the workbook read brings the revision, `source` and `layoutRev` follow. */
+  function wired(layoutAfter = 0) {
+    const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+    const server = { rev: 5, layout: 0 };
+    const reloadWorkbook = vi.fn(async () => {
+      server.rev = 8;
+      server.layout = layoutAfter;
+    });
+    const onReload = vi.fn(async () => undefined);
+    const hook = renderHook(() =>
+      useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "s", rev: server.rev, source, onReload, user: "u1", currentRev: () => server.rev, onRev: r => { server.rev = r; }, layoutRev: () => server.layout, tabNames: () => ["Sheet 1"], reloadWorkbook }),
+    );
+    return { hook, onReload, reloadWorkbook };
+  }
+
+  it("the revision is read again, so the next write does not show a false conflict", async () => {
+    const { hook, onReload, reloadWorkbook } = wired();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(landedAlready()));
+    expect(reloadWorkbook).toHaveBeenCalledTimes(1);
+    expect(onReload).toHaveBeenCalledTimes(1);
+    act(() => void hook.result.current.submit([set(1, 0, "b")]));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(ifMatch(1)).toBe("8");
+  });
+
+  it("the cells typed behind it are sent after the re-read, in order, not dropped", async () => {
+    const { hook } = wired();
+    act(() => {
+      void hook.result.current.submit([set(0, 0, "a")]);
+      void hook.result.current.submit([set(1, 0, "b")]);
+      void hook.result.current.submit([set(2, 0, "c")]);
+    });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(landedAlready()));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(opsSent(1)).toEqual([set(1, 0, "b")]);
+    expect(ifMatch(1)).toBe("8");
+    await act(async () => calls[1]!.resolve(reply({ rev: 9 })));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(opsSent(2)).toEqual([set(2, 0, "c")]);
+    await act(async () => calls[2]!.resolve(reply({ rev: 10 })));
+    expect(hook.result.current.pending).toBe(0);
+    expect(hook.result.current.settled()).toBe(true);
+    expect(loadUnsent("u1", "wb1")).toBeNull();
+  });
+
+  it("the cells typed behind an insert that landed are listed: their rows moved", async () => {
+    const { hook } = wired(8);
+    act(() => {
+      void hook.result.current.submit([{ op: "insert_rows", at: 0, count: 1 } as CellOp]);
+      void hook.result.current.submit([set(1, 0, "b")]);
+    });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(landedAlready()));
+    await waitFor(() => expect(hook.result.current.kept?.rows.map(r => r.text)).toEqual(["b"]));
+    expect(hook.result.current.kept?.canReapply).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("the second request of a large paste landed: its third is still sent", async () => {
+    const { hook } = wired();
+    const big = Array.from({ length: 1100 }, (_, i) => set(i, 0, `v${i}`));
+    act(() => void hook.result.current.submit(big));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.reject(landedAlready()));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(opsSent(2)).toEqual(big.slice(1000));
+  });
+
+  it("an undo that landed is off the stack: Undo again does not send it twice", async () => {
+    const { hook } = wired();
+    act(() => void hook.result.current.submit([{ op: "insert_rows", at: 0, count: 1 } as CellOp]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [{ op: "delete_rows", at: 0, count: 1 } as CellOp] })));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.reject(landedAlready()));
+    expect(hook.result.current.canUndo).toBe(false);
   });
 });
 
