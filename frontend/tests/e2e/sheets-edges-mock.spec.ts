@@ -200,4 +200,41 @@ test.describe("keys and presses in a real browser (mock)", () => {
     await expect.poll(() => width("status")).toBeLessThan(140);
     expect(width("status")).toBeGreaterThanOrEqual(80);
   });
+
+  test("size box: Enter with nothing typed goes back to the grid and writes nothing, also after a refused size", async ({ page }) => {
+    const posted = await openSheet(page);
+    await goTo(page, "B2");
+    const size = page.getByRole("combobox", { name: "Font size" });
+    await size.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => inGrid(page)).toBe(true);
+    await size.focus();
+    await page.keyboard.type("99");
+    await page.keyboard.press("Enter");
+    await expect(size).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => inGrid(page)).toBe(true);
+    await page.waitForTimeout(300);
+    expect(posted).toEqual([]);
+  });
+
+  test("size box: Enter and Space on + and - keep the focus there; a click gives it to the grid", async ({ page }) => {
+    const posted = await openSheet(page);
+    await goTo(page, "B2");
+    const plus = page.getByRole("button", { name: "Increase font size" });
+    const minus = page.getByRole("button", { name: "Decrease font size" });
+    await plus.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await expect.poll(() => posted.length).toBe(2);
+    await page.waitForTimeout(300);
+    await expect(plus).toBeFocused();
+    await minus.focus();
+    await page.keyboard.press("Space");
+    await expect.poll(() => posted.length).toBe(3);
+    await page.waitForTimeout(300);
+    await expect(minus).toBeFocused();
+    await plus.click();
+    await expect.poll(() => inGrid(page)).toBe(true);
+  });
 });

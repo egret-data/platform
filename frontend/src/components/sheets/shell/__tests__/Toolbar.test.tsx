@@ -160,6 +160,19 @@ describe("Toolbar: font and size", () => {
     expect(sizeBox().value).toBe("12");
   });
 
+  it("Enter with nothing typed sends nothing and goes back to the grid, also right after a refused size", async () => {
+    const { ctx, u } = setup({ sheetGrid: sized({ size: 12 }) });
+    await u.tripleClick(sizeBox());
+    await u.keyboard("{Enter}");
+    expect(ctx.sheetGrid!.focus).toHaveBeenCalledTimes(1);
+    await u.tripleClick(sizeBox());
+    await u.keyboard("99{Enter}");
+    expect(ctx.sheetGrid!.focus).toHaveBeenCalledTimes(1);
+    await u.keyboard("{Enter}");
+    expect(ctx.sheetGrid!.focus).toHaveBeenCalledTimes(2);
+    expect(ctx.sheetGrid!.format).not.toHaveBeenCalled();
+  });
+
   it("Escape and a blur without Enter restore the old size and send nothing", async () => {
     const { ctx, u } = setup({ sheetGrid: sized({ size: 12 }) });
     await u.tripleClick(sizeBox());

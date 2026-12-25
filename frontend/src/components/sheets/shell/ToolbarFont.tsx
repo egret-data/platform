@@ -1,5 +1,5 @@
 import { ChevronDown, Minus, Plus } from "lucide-react";
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
@@ -51,7 +51,7 @@ export function ActionDropdown({ label, ctx, list, trigger, className, contentCl
   );
 }
 
-/** The font box: the active cell's font by name, or "Default" for the grid's own system font. */
+/** The font box: the active cell's font by name, or "Default" for the grid's own, which is the app's. */
 export function FontBox({ ctx, list }: { ctx: ShellContext; list: readonly ShellAction[] }) {
   const font = ctx.sheetGrid?.style.font ?? null;
   return (
@@ -88,7 +88,13 @@ export function SizeBox({ ctx }: { ctx: ShellContext }) {
   };
   const toGrid = () => ctx.sheetGrid?.focus();
   const commit = () => {
-    const next = draft === null ? size : parseSize(draft);
+    // Nothing typed: nothing to apply, least of all the active cell's size to a selection of mixed ones.
+    if (draft === null) {
+      setOpen(false);
+      toGrid();
+      return;
+    }
+    const next = parseSize(draft);
     setDraft(null);
     if (next === null) {
       input.current?.select();
@@ -130,10 +136,12 @@ export function SizeBox({ ctx }: { ctx: ShellContext }) {
     }
   };
 
-  const step = (by: number) => {
+  const step = (by: number, event: MouseEvent<HTMLButtonElement>) => {
     const next = size + by;
     if (next < MIN_FONT_SIZE || next > MAX_FONT_SIZE) return;
     apply(next);
+    // A format gives the grid the focus. Pressed with Enter or Space (a click with no pointer: detail 0) the button keeps it, to be pressed again.
+    if (event.detail === 0) event.currentTarget.focus();
   };
   const stepWhy = (by: number) => why ?? (size + by < MIN_FONT_SIZE || size + by > MAX_FONT_SIZE ? `Font size is ${size}, the ${by < 0 ? "smallest" : "largest"} there is` : null);
 
@@ -141,7 +149,7 @@ export function SizeBox({ ctx }: { ctx: ShellContext }) {
     <Popover open={open && why === null} onOpenChange={setOpen}>
       <PopoverAnchor asChild>
         <div className="flex items-center">
-          <StepButton label="Decrease font size" why={stepWhy(-1)} onClick={() => step(-1)}>
+          <StepButton label="Decrease font size" why={stepWhy(-1)} onClick={event => step(-1, event)}>
             <Minus aria-hidden className="h-3.5 w-3.5" />
           </StepButton>
           <input
@@ -168,7 +176,7 @@ export function SizeBox({ ctx }: { ctx: ShellContext }) {
             }}
             onKeyDown={onKeyDown}
           />
-          <StepButton label="Increase font size" why={stepWhy(1)} onClick={() => step(1)}>
+          <StepButton label="Increase font size" why={stepWhy(1)} onClick={event => step(1, event)}>
             <Plus aria-hidden className="h-3.5 w-3.5" />
           </StepButton>
         </div>
@@ -206,9 +214,9 @@ export function SizeBox({ ctx }: { ctx: ShellContext }) {
   );
 }
 
-function StepButton({ label, why, onClick, children }: { label: string; why: string | null; onClick: () => void; children: React.ReactNode }) {
+function StepButton({ label, why, onClick, children }: { label: string; why: string | null; onClick: (event: MouseEvent<HTMLButtonElement>) => void; children: React.ReactNode }) {
   return (
-    <button type="button" data-toolbar-item aria-label={label} aria-disabled={why !== null ? true : undefined} title={why ?? label} className={cn(TOOLBAR_BUTTON, "h-6 min-w-6 px-0")} onClick={() => why === null && onClick()}>
+    <button type="button" data-toolbar-item aria-label={label} aria-disabled={why !== null ? true : undefined} title={why ?? label} className={cn(TOOLBAR_BUTTON, "h-6 min-w-6 px-0")} onClick={event => why === null && onClick(event)}>
       {children}
     </button>
   );
