@@ -170,6 +170,53 @@ pub fn to_precision_str(value: f64, precision: usize) -> String {
     text.to_string()
 }
 
+// EGRET PATCH (num-text): Excel's General number-to-text rule, used wherever a number becomes text.
+/// Writes a number the way Excel turns it into text (`&`, CONCAT, LEN, LEFT, TEXTJOIN ...):
+/// at most 15 significant digits; plain digits while the exponent is at most 19 and, below 1,
+/// while `0.` plus the leading zeros and digits fit in 20 characters; otherwise `1.5E+20` /
+/// `6.66666666666667E-08` (exponent sign always, at least two digits). `-0` and numbers below
+/// the smallest normal double are `0`. Rule and examples: Apache POI `NumberToTextConverter`.
+pub fn to_excel_text(value: f64) -> String {
+    if !value.is_finite() {
+        return format!("{value}");
+    }
+    if value.abs() < f64::MIN_POSITIVE {
+        return "0".to_string();
+    }
+    // `d.dddddddddddddde<exp>`, rounded to 15 significant digits.
+    let sci = format!("{:.14e}", value.abs());
+    let (mantissa, exponent) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let mut exponent: i32 = exponent.parse().unwrap_or(0);
+    let mut digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.starts_with('0') {
+        // Not reachable for a normal non-zero double; keeps the shape safe.
+        digits = digits.trim_start_matches('0').to_string();
+        exponent -= 1;
+    }
+    let digits = digits.trim_end_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
+    let count = digits.len() as i32;
+    let scientific = exponent > 19 || (exponent < 0 && 2 + (-exponent - 1) + count > 20);
+    let body = if scientific {
+        let (first, rest) = digits.split_at(1);
+        let sign = if exponent < 0 { '-' } else { '+' };
+        let dot = if rest.is_empty() { "" } else { "." };
+        format!("{first}{dot}{rest}E{sign}{:02}", exponent.abs())
+    } else if exponent < 0 {
+        format!("0.{}{digits}", "0".repeat((-exponent - 1) as usize))
+    } else if count <= exponent + 1 {
+        format!("{digits}{}", "0".repeat((exponent + 1 - count) as usize))
+    } else {
+        let (int, frac) = digits.split_at((exponent + 1) as usize);
+        format!("{int}.{frac}")
+    };
+    if value < 0.0 {
+        format!("-{body}")
+    } else {
+        body
+    }
+}
+
 pub fn format_number(value: f64, format_code: &str, locale: &str) -> Formatted {
     let locale = match get_locale(locale) {
         Ok(l) => l,
@@ -187,6 +234,48 @@ pub fn format_number(value: f64, format_code: &str, locale: &str) -> Formatted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // EGRET PATCH (num-text): rows from Apache POI's NumberToTextConverter table (Excel's output).
+    #[test]
+    fn excel_text_matches_the_poi_table() {
+        let rows: &[(f64, &str)] = &[
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1.0, "1"),
+            (1.0001, "1.0001"),
+            (7.56, "7.56"),
+            (123.45678901234568, "123.456789012346"),
+            (1.2345678901234568E-5, "1.23456789012346E-05"),
+            (1.2345678901234567E-4, "0.000123456789012346"),
+            (1.23456789E-5, "0.0000123456789"),
+            (5.6789012345E-8, "0.000000056789012345"),
+            (5.67890123456E-8, "5.67890123456E-08"),
+            (9.999999999999123E-98, "9.99999999999912E-98"),
+            (2.0E-50, "2E-50"),
+            (1.2345678901234568E13, "12345678901234.6"),
+            (1.2345678901234567E14, "123456789012346"),
+            (1.2345678901234568E15, "1234567890123460"),
+            (1.2345678901234567E19, "12345678901234600000"),
+            (1.2345678901234568E20, "1.23456789012346E+20"),
+            (-1.2345678901234568E20, "-1.23456789012346E+20"),
+            (2.0E50, "2E+50"),
+            (1.234999999999999E20, "1.235E+20"),
+            (123499.9999999999, "123500"),
+            (9.999999999999999E20, "1E+21"),
+            (999999.9999999999, "1000000"),
+            (9.999999999999999E-9, "0.00000001"),
+            (9.999999999999999E-19, "0.000000000000000001"),
+            (9.999999999999999E-20, "1E-19"),
+            (-9.999999999999999E-19, "-0.000000000000000001"),
+            (2.225073858507201E-308, "0"),
+            (0.1 + 0.2, "0.3"),
+            (1E15, "1000000000000000"),
+            (1E-10, "0.0000000001"),
+        ];
+        for (value, text) in rows {
+            assert_eq!(to_excel_text(*value), *text, "{value:e}");
+        }
+    }
 
     // The default table is indexed by `numFmtId`: `get_num_fmt(id, &[])` must return the
     // ECMA-376 §18.8.30 built-in code for that id.

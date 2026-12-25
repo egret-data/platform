@@ -308,7 +308,10 @@ impl<'a> Model<'a> {
         for arg in args {
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::String(value) => result = format!("{result}{value}"),
-                CalcResult::Number(value) => result = format!("{result}{value}"),
+                // EGRET PATCH (num-text): Excel's text form of a number.
+                CalcResult::Number(value) => {
+                    result = format!("{result}{}", crate::number_format::to_excel_text(value))
+                }
                 CalcResult::EmptyCell | CalcResult::EmptyArg => {}
                 CalcResult::Boolean(value) => {
                     if value {
@@ -336,7 +339,13 @@ impl<'a> Model<'a> {
                                 CalcResult::String(value) => {
                                     result = format!("{result}{value}");
                                 }
-                                CalcResult::Number(value) => result = format!("{result}{value}"),
+                                // EGRET PATCH (num-text): Excel's text form of a number.
+                                CalcResult::Number(value) => {
+                                    result = format!(
+                                        "{result}{}",
+                                        crate::number_format::to_excel_text(value)
+                                    )
+                                }
                                 CalcResult::Boolean(value) => {
                                     if value {
                                         result = format!("{result}TRUE");
@@ -612,7 +621,8 @@ impl<'a> Model<'a> {
     pub(crate) fn fn_unicode(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() == 1 {
             let s = match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::Number(v) => format!("{v}"),
+                // EGRET PATCH (num-text): Excel's text form of a number.
+                CalcResult::Number(v) => crate::number_format::to_excel_text(v),
                 CalcResult::String(v) => v,
                 CalcResult::Boolean(b) => {
                     if b {
@@ -1010,7 +1020,10 @@ impl<'a> Model<'a> {
         let mut values = Vec::new();
         for arg in &args[2..] {
             match self.evaluate_node_in_context(arg, cell) {
-                CalcResult::Number(value) => values.push(format!("{value}")),
+                // EGRET PATCH (num-text): Excel's text form of a number.
+                CalcResult::Number(value) => {
+                    values.push(crate::number_format::to_excel_text(value))
+                }
                 CalcResult::Range { left, right } => {
                     if left.sheet != right.sheet {
                         return CalcResult::new_error(
@@ -1038,7 +1051,8 @@ impl<'a> Model<'a> {
                                 column,
                             }) {
                                 CalcResult::Number(value) => {
-                                    values.push(format!("{value}"));
+                                    // EGRET PATCH (num-text): Excel's text form of a number.
+                                    values.push(crate::number_format::to_excel_text(value));
                                 }
                                 CalcResult::String(value) => values.push(value),
                                 CalcResult::Boolean(value) => {

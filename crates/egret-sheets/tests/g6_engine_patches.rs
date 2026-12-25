@@ -1,0 +1,115 @@
+//! G6 engine patches (third_party/ironcalc_base, EGRET_PATCHES.md), checked through the sheet
+//! model the way a workbook runs, not only in the formula crate.
+//!
+//! - num-text: a number turned into text (&, CONCAT, LEN, LEFT, TEXTJOIN ...) has at most 15
+//!   significant digits, Excel's text form (Apache POI's NumberToTextConverter table; Microsoft KB
+//!   269370 for the 15 digits). IronCalc 0.9.1 wrote Rust's shortest form: 0.30000000000000004.
+
+use egret_sheets::sheet::content::{Grid, GridCell, StyleAttrs};
+use egret_sheets::sheet::model::SheetModel;
+use egret_sheets::{Cell, CellRange};
+
+/// One sheet: `inputs` in column B (row 0 down), `formulas` in column A from row 10.
+fn model(inputs: &[&str], formulas: &[&str]) -> SheetModel {
+    let mut g = Grid::default();
+    for (i, v) in inputs.iter().enumerate() {
+        g.cells.insert(
+            (i as u32, 1),
+            GridCell {
+                input: (*v).to_string(),
+                style: StyleAttrs::default(),
+            },
+        );
+    }
+    for (i, f) in formulas.iter().enumerate() {
+        g.cells.insert(
+            (10 + i as u32, 0),
+            GridCell {
+                input: (*f).to_string(),
+                style: StyleAttrs::default(),
+            },
+        );
+    }
+    SheetModel::build(vec![("t1".into(), "Sheet1".into(), g)]).expect("the open does not fail")
+}
+
+fn value(m: &SheetModel, r: u32) -> Cell {
+    m.read(
+        "t1",
+        CellRange {
+            r0: r,
+            c0: 0,
+            r1: r,
+            c1: 0,
+        },
+    )
+    .unwrap()
+    .pop()
+    .map(|x| x.v)
+    .unwrap_or(Cell::Null)
+}
+
+fn s(v: &str) -> Cell {
+    Cell::S { v: v.into() }
+}
+
+fn n(v: &str) -> Cell {
+    Cell::N { v: v.into() }
+}
+
+/// Runs each `(formula, expected)` in one workbook and compares every result.
+fn expect(inputs: &[&str], cases: &[(&str, Cell)]) {
+    let formulas: Vec<&str> = cases.iter().map(|(f, _)| *f).collect();
+    let m = model(inputs, &formulas);
+    for (i, (f, want)) in cases.iter().enumerate() {
+        assert_eq!(&value(&m, 10 + i as u32), want, "{f}");
+    }
+}
+
+#[test]
+fn numbers_become_text_with_fifteen_significant_digits() {
+    // B1 = 0.1+0.2, B2 = 1/3, B3 = 10.5, B4 = 2^53, B5 = 1E20, B6 = 2/3*1E-7
+    let inputs = ["=0.1+0.2", "=1/3", "10.5", "=2^53", "=1E20", "=2/3*1E-7"];
+    expect(
+        &inputs,
+        &[
+            ("=\"\"&B1", s("0.3")),
+            ("=CONCAT(B1)", s("0.3")),
+            ("=CONCATENATE(B1,\"|\",B2)", s("0.3|0.333333333333333")),
+            ("=LEN(B1)", n("3")),
+            ("=LEN(B2)", n("17")),
+            ("=LEFT(B2,5)", s("0.333")),
+            ("=RIGHT(B1,1)", s("3")),
+            ("=MID(B2,3,3)", s("333")),
+            ("=SUBSTITUTE(B1,\".\",\",\")", s("0,3")),
+            ("=TEXTJOIN(\"-\",TRUE,B1,B2)", s("0.3-0.333333333333333")),
+            ("=TEXTJOIN(\"-\",TRUE,B1:B2)", s("0.3-0.333333333333333")),
+            ("=\"Total \"&B3*1.1", s("Total 11.55")),
+            ("=\"Avg \"&B2*5", s("Avg 1.66666666666667")),
+            ("=\"\"&B4", s("9007199254740990")),
+            ("=\"\"&(0-B4)", s("-9007199254740990")),
+            ("=\"\"&B5", s("1E+20")),
+            ("=LEN(B5)", n("5")),
+            ("=\"\"&B6", s("6.66666666666667E-08")),
+            ("=\"\"&1E15", s("1000000000000000")),
+            ("=\"\"&1E-10", s("0.0000000001")),
+            ("=\"\"&(0*-1)", s("0")),
+            ("=\"\"&123456789012345", s("123456789012345")),
+            ("=UNICODE(0.1+0.2)", n("48")),
+        ],
+    );
+}
+
+#[test]
+fn text_that_is_not_a_number_and_exact_numbers_keep_their_form() {
+    expect(
+        &["abc", "42", "-7.25"],
+        &[
+            ("=\"x\"&B1", s("xabc")),
+            ("=\"\"&B2", s("42")),
+            ("=\"\"&B3", s("-7.25")),
+            ("=LEN(B3)", n("5")),
+            ("=CONCAT(TRUE,1)", s("TRUE1")),
+        ],
+    );
+}
