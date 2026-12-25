@@ -271,7 +271,7 @@ describe("SheetTabPane: ways out of a re-open that has not landed", () => {
     expect(sent).toEqual([]);
     expect(keptTexts()).toEqual(["one"]);
     const list = await again();
-    expect(list).toHaveTextContent("B2: one");
+    expect(list).toHaveTextContent("Budget!B2: one");
     expect(screen.queryByRole("button", { name: "Reapply" })).toBeNull();
   });
 

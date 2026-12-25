@@ -807,7 +807,9 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     const { mine, mineSent } = splitByTab(kept, tabNow);
     if (mine.length === 0) return null;
     const nows = mine.flatMap(op => nowOf(op, tabNow, sourceNow));
-    const rows = describeOps(mine).map((row, i): KeptRow => ({ ...row, now: nows[i] ?? "" }));
+    // The person knows the tab by its name; the op holds its key.
+    const nameOf = (key: string) => tabNamesNow[tabKeysNow.indexOf(key)] ?? key;
+    const rows = describeOps(mine).map((row, i): KeptRow => ({ ...row, tab: nameOf(row.tab), now: nows[i] ?? "" }));
     const moved = !canReapply(kept, { layout_rev: layoutNow });
     const gone = !moved && namesGoneTab({ ...kept, ops: mine }, tabNamesNow, tabKeysNow);
     const twice = !moved && !gone && mine.some((op, i) => mineSent[i] === true && NOT_REPEATABLE.has(op.op));

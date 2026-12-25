@@ -800,4 +800,41 @@ describe("LeaseController: what the re-read says counts like an event", () => {
     expect(client.start).toHaveBeenCalledTimes(1);
     expect(lease.getSnapshot().status).toBe("holder");
   });
+
+  it("a slow re-read does not overwrite an event that came after it was asked", async () => {
+    let answer!: (s: EditState) => void;
+    const client = fakeClient({ get: vi.fn(() => new Promise<EditState>(r => { answer = r; })) });
+    const { lease } = make({ client });
+    lease.setLive(heldByLan());
+    await vi.advanceTimersByTimeAsync(3_100);
+    lease.setLive(editState());
+    expect(lease.blocked()).toBe(false);
+    answer(heldByLan());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lease.blocked()).toBe(false);
+  });
+
+  it("a re-read that was overtaken does not end the re-reading", async () => {
+    let answer!: (s: EditState) => void;
+    const client = fakeClient({ get: vi.fn(() => new Promise<EditState>(r => { answer = r; })) });
+    const { lease } = make({ client });
+    lease.setLive(heldByLan());
+    await vi.advanceTimersByTimeAsync(3_100);
+    lease.setLive(heldByLan({ rev: 11 }));
+    answer(editState());
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(client.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("a blocked write's own slow read does not overwrite a newer event either", async () => {
+    let answer!: (s: EditState) => void;
+    const client = fakeClient({ get: vi.fn(() => new Promise<EditState>(r => { answer = r; })) });
+    const { lease } = make({ client });
+    lease.setLive(heldByLan());
+    const write = lease.ensure();
+    lease.setLive(heldByLan({ rev: 12 }));
+    answer(editState({ rev: 10 }));
+    expect(await write).toBe(false);
+    expect(client.start).not.toHaveBeenCalled();
+  });
 });

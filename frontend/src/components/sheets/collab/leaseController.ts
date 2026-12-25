@@ -105,6 +105,8 @@ export class LeaseController implements LeaseGate {
   private lastInput = Date.now();
   /** The last sign of a reader, scrolling included: only the re-read uses it, scrolling does not keep control. */
   private lastSeen = Date.now();
+  /** Goes up with every state taken in: an answer to a read asked before the last of them is old and is dropped. */
+  private heard = 0;
   private disposed = false;
   private watchTimer: ReturnType<typeof setTimeout> | null = null;
   private checkedAt = -RECHECK_MS;
@@ -217,6 +219,7 @@ export class LeaseController implements LeaseGate {
 
   private setView(state: EditState) {
     this.view = state;
+    this.heard += 1;
     // Any state of the server answers what a loss without one left open.
     this.lostPending = false;
     if (this.waker !== null && (state.handover?.this_client !== true || state.handover.ready)) this.waker();
@@ -224,6 +227,13 @@ export class LeaseController implements LeaseGate {
     if (this.askId !== null && !state.requests.some(r => r.id === this.askId)) this.askId = null;
     this.emit();
     this.watchOther();
+  }
+
+  /** Reads the lease. Null when something newer was heard while the answer was on its way. */
+  private async read(): Promise<EditState | null> {
+    const asked = this.heard;
+    const state = await this.deps.client.get();
+    return this.heard === asked ? state : null;
   }
 
   /** Nobody looks at this page: it is hidden, or had no input for 30 minutes. */
@@ -243,8 +253,11 @@ export class LeaseController implements LeaseGate {
       this.watchTimer = null;
       if (this.unwatched()) return;
       this.checkedAt = Date.now();
-      this.deps.client.get().then(
-        state => this.setLive(state),
+      this.read().then(
+        state => {
+          if (state === null) this.watchOther();
+          else this.setLive(state);
+        },
         () => this.watchOther(),
       );
     }, delay);
@@ -279,9 +292,9 @@ export class LeaseController implements LeaseGate {
     if ((!this.lostPending && this.viewStatus() !== "other") || this.leaseId !== null || Date.now() - this.checkedAt < RECHECK_MS) return false;
     this.checkedAt = Date.now();
     try {
-      const state = await this.deps.client.get();
+      const state = await this.read();
       if (this.disposed) return false;
-      this.setView(state);
+      if (state !== null) this.setView(state);
     } catch {
       return false;
     }
@@ -427,10 +440,13 @@ export class LeaseController implements LeaseGate {
     // No state came with it: what this tab knew said it held the lease, which is no longer true. Until the lease is read again
     // only `lostPending` blocks typing, and the refusal says why.
     else if (this.view !== null) this.view = { ...this.view, status: "free", holder: null };
+    this.heard += 1;
     this.emit();
     if (state === null) {
-      void this.deps.client.get().then(
-        fresh => this.setView(fresh),
+      void this.read().then(
+        fresh => {
+          if (fresh !== null) this.setView(fresh);
+        },
         // Not known yet: the next live state or the next write's own read says.
         () => undefined,
       );

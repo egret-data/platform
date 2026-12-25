@@ -295,6 +295,27 @@ describe("a write that landed: what comes after it (QA S3)", () => {
   });
 });
 
+describe("a re-open waits for the request already on its way", () => {
+  it("the tab is not opened before that request is answered, so its cells are in the new snapshot", async () => {
+    const { hook, onReload } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    act(() => void hook.result.current.reopen());
+    await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+    expect(onReload).not.toHaveBeenCalled();
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("the list names the tab as the person sees it", () => {
+  it("shows the tab's name, not its key", () => {
+    saveUnsent("u1", "wb1", { baseRev: 5, ops: [{ op: "set", tab: "Sheet 1", r: 0, c: 0, input: "x" }] });
+    const { hook } = setup({ layoutRev: 5, tabNames: ["Budget"], tabKeys: ["Sheet 1"] });
+    expect(hook.result.current.kept?.rows[0]?.tab).toBe("Budget");
+  });
+});
+
 describe("offline, typed, taken over, online (S5 §5.3)", () => {
   it("every typed value is in the list and in the kept copy, and Reapply is off while someone else holds control", async () => {
     const g = { blocked: false };
