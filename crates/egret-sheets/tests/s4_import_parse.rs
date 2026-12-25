@@ -1011,3 +1011,53 @@ fn shared_strings_declared_size_is_not_trusted() {
     declare_size(&mut small, "xl/sharedStrings.xml", 200 << 20);
     assert!(reads(&small));
 }
+
+// The same part under another spelling is the same part to calamine, so it is held to the same
+// cap (QA S2-A): case and `\` for `/` change nothing.
+fn rename_in_place(b: &mut [u8], from: &str, to: &str) -> usize {
+    assert_eq!(from.len(), to.len());
+    let (f, t) = (from.as_bytes(), to.as_bytes());
+    let mut hits = 0;
+    for i in 0..=b.len() - f.len() {
+        if &b[i..i + f.len()] == f {
+            b[i..i + t.len()].copy_from_slice(t);
+            hits += 1;
+        }
+    }
+    hits
+}
+
+#[test]
+fn a_case_variant_styles_part_is_held_to_the_limit() {
+    let mut b = xlsx_with(&[("xl/styles.xml", styles(64 * MIB))], &[]);
+    assert_eq!(rename_in_place(&mut b, "xl/styles.xml", "XL/STYLES.XML"), 2);
+    assert!(refused(&b) && !reads(&b));
+}
+
+#[test]
+fn a_backslash_styles_part_is_held_to_the_limit() {
+    let mut b = xlsx_with(&[("xl/styles.xml", styles(64 * MIB))], &[]);
+    assert_eq!(
+        rename_in_place(&mut b, "xl/styles.xml", "xl\\styles.xml"),
+        2
+    );
+    assert!(refused(&b) && !reads(&b));
+}
+
+#[test]
+fn an_exact_part_plus_a_case_variant_of_it_is_refused() {
+    let mut b = xlsx_with(&[], &[("xl/styles.xmZ", styles(64 * MIB))]);
+    assert_eq!(rename_in_place(&mut b, "xl/styles.xmZ", "XL/STYLES.XML"), 2);
+    assert!(refused(&b) && !reads(&b));
+}
+
+#[test]
+fn an_exact_workbook_plus_a_case_variant_workbook_is_refused() {
+    let wb = padded("xl/workbook.xml", "</workbook>", 64 * MIB);
+    let mut b = xlsx_with(&[], &[("xl/workbook.xmZ", wb)]);
+    assert_eq!(
+        rename_in_place(&mut b, "xl/workbook.xmZ", "XL/WORKBOOK.XML"),
+        2
+    );
+    assert!(refused(&b) && !reads(&b));
+}
