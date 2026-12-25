@@ -71,6 +71,29 @@ describe("LeaseController: a server without the lease routes (501)", () => {
     expect(client.get).not.toHaveBeenCalled();
   });
 
+  it("a 404 or 405 on start is not for good: no lease and no bar for a minute, then the next write asks again", async () => {
+    for (const status of [404, 405]) {
+      const client = fakeClient({ start: vi.fn(async () => Promise.reject(new ApiError(status, "no route"))) });
+      const { lease } = make({ client });
+      expect(await lease.ensure()).toBe(true);
+      expect(await lease.ensure()).toBe(true);
+      expect(client.start).toHaveBeenCalledTimes(1);
+      expect(lease.getSnapshot().status).toBe("unavailable");
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(await lease.ensure()).toBe(true);
+      expect(client.start).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("a 501 stays unavailable however long it takes", async () => {
+    const client = fakeClient({ start: vi.fn(async () => Promise.reject(new ApiError(501, "not implemented", "not_implemented"))) });
+    const { lease } = make({ client });
+    await lease.ensure();
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000);
+    await lease.ensure();
+    expect(client.start).toHaveBeenCalledTimes(1);
+  });
+
   it("a live state after that changes nothing (no request, no bar)", async () => {
     const client = fakeClient({ start: vi.fn(async () => Promise.reject(new ApiError(501, "x"))) });
     const { lease } = make({ client });
@@ -207,6 +230,23 @@ describe("LeaseController: keeping and losing control", () => {
     expect(lease.getSnapshot()).toMatchObject({ status: "lost", blocked: false });
   });
 
+  it("while the lease is read again after an edit_lost with no state, typing stays blocked with the lost sentence", async () => {
+    let answer: (s: EditState) => void = () => undefined;
+    const client = fakeClient({
+      renew: vi.fn(async () => Promise.reject(new ApiError(409, "lost", "edit_lost"))),
+      get: vi.fn(() => new Promise<EditState>(r => { answer = r; })),
+    });
+    const { lease } = make({ client });
+    await lease.ensure();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(lease.blocked()).toBe(true);
+    expect(lease.refusal()).toBe(TEXT.lost);
+    expect(lease.getSnapshot()).toMatchObject({ blocked: true, canEdit: false });
+    answer(editState());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lease.blocked()).toBe(false);
+  });
+
   it("a guarded write that answers edit_lost does the same", async () => {
     const { lease } = make();
     await lease.ensure();
@@ -261,11 +301,43 @@ describe("LeaseController: handing control over", () => {
     await vi.advanceTimersByTimeAsync(9_000);
     expect(deps.flushAll).toHaveBeenCalledTimes(4);
     expect(client.release).not.toHaveBeenCalled();
-    expect(lease.getSnapshot().status).toBe("handover");
+    // Not stuck: the person is back at the bar with Done editing and is told what happened.
+    expect(lease.getSnapshot()).toMatchObject({ status: "holder", notice: TEXT.handover_unsaved, handingTo: null });
     // The deadline passes, the receiver is granted: the next renewal says so.
     client.renew.mockRejectedValueOnce(new ApiError(409, "lost", "edit_lost", { state: heldByLan() }));
     await vi.advanceTimersByTimeAsync(15_000);
     expect(lease.getSnapshot().status).toBe("lost");
+  });
+
+  it("after a failed hand-over Done editing works again, and a later live state of the same hand-over does not loop the saves", async () => {
+    const flushAll = vi.fn(async () => false);
+    const { lease, client } = make({ deps: { flushAll } });
+    await lease.ensure();
+    lease.setLive(handoverTo());
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(flushAll).toHaveBeenCalledTimes(4);
+    lease.setLive(handoverTo());
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(flushAll).toHaveBeenCalledTimes(4);
+    // The network is back: Done editing saves and lets go.
+    flushAll.mockResolvedValue(true);
+    await lease.done();
+    expect(client.release).toHaveBeenCalledWith("lease-1");
+    expect(lease.getSnapshot().status).not.toBe("handover");
+  });
+
+  it("typing is blocked while control is being handed over, so the screen switches its toolbars off", async () => {
+    let finish: (v: boolean) => void = () => undefined;
+    const { lease } = make({ deps: { flushAll: vi.fn(() => new Promise<boolean>(r => { finish = r; })) } });
+    await lease.ensure();
+    expect(lease.blocked()).toBe(false);
+    lease.setLive(handoverTo());
+    expect(lease.getSnapshot()).toMatchObject({ status: "handover", blocked: true, canEdit: false });
+    expect(lease.blocked()).toBe(true);
+    // The save in flight still goes out with the lease: the gate lets the holder's own writes through.
+    expect(await lease.ensure()).toBe(true);
+    finish(true);
+    await vi.advanceTimersByTimeAsync(0);
   });
 
   it("a save that throws is a save that failed", async () => {
@@ -420,6 +492,19 @@ describe("LeaseController: leaving and idling", () => {
     await lease.ensure();
     lease.leave();
     expect(client.releaseOnLeave).toHaveBeenCalledWith("lease-1");
+  });
+
+  it("pagehide lets go of the lease here too: a page restored from the back-forward cache asks again instead of writing with a dead lease", async () => {
+    const { lease, client } = make();
+    await lease.ensure();
+    lease.leave();
+    expect(lease.headers({})["X-Egret-Sheet-Lease"]).toBeUndefined();
+    expect(lease.getSnapshot().status).not.toBe("holder");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.renew).not.toHaveBeenCalled();
+    // The page comes back and the person types: a new lease is asked for.
+    expect(await lease.ensure()).toBe(true);
+    expect(client.start).toHaveBeenCalledTimes(2);
   });
 
   it("pagehide without control sends nothing", () => {

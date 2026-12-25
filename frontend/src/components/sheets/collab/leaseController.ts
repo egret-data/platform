@@ -13,6 +13,8 @@ export const TEXT = {
   too_many_requests: "Too many people are asking to edit. Try again in a minute.",
   request_closed: "This request is no longer open.",
   unsaved: "Your changes are not saved yet, so control stays with you. Try again in a moment.",
+  handover_unsaved: "Your changes could not be saved, so control was not handed over. They are still in this tab; control passes at the deadline unless Done editing saves them first.",
+  handing_over: "Control is being handed over. Your change was not made.",
   forbidden: "You do not have permission to do that.",
   failed: "That did not work. Try again.",
 } as const;
@@ -55,6 +57,8 @@ const IDLE_CHECK_MS = 30_000;
 const FLUSH_RETRY_MS = 2_000;
 const FLUSH_TRIES = 4;
 const DEFAULT_RENEW_MS = 15_000;
+/** A 404 or 405 on start is a proxy or a deploy that does not know the routes yet, not the server's own "not built" (501): ask again after this. */
+const ROUTES_MISSING_RETRY_MS = 60_000;
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -63,7 +67,8 @@ function stateOf(body: unknown): EditState | null {
   return typeof state === "object" && state !== null && "status" in state && "can" in state ? (state as EditState) : null;
 }
 
-const noRoutes = (error: unknown) => error instanceof ApiError && (error.status === 501 || error.status === 404 || error.status === 405);
+const notBuilt = (error: unknown) => error instanceof ApiError && error.status === 501;
+const routesMissing = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 405);
 
 /**
  * One browser tab's side of the edit lease (spec §4): it asks for control on the first edit, keeps it with renewals,
@@ -71,7 +76,12 @@ const noRoutes = (error: unknown) => error instanceof ApiError && (error.status 
  * to the screen. A server without the routes (501) makes it `unavailable` for good, and then it sends nothing and blocks nothing.
  */
 export class LeaseController implements LeaseGate {
+  /** The server does not have the lease routes (501): for good. */
   private unavailable = false;
+  /** A 404 or 405 on start: no lease until this time, then the next write asks again. */
+  private unavailableUntil = 0;
+  /** A hand-over whose saves all failed: it is not started again until the live view says the hand-over is over. */
+  private handOverStalled = false;
   private leaseId: string | null = null;
   private view: EditState | null = null;
   private flight: Promise<boolean> | null = null;
@@ -119,8 +129,13 @@ export class LeaseController implements LeaseGate {
     return "other";
   }
 
+  /** No lease routes now: for good (501) or for a minute (404, 405). */
+  private off(): boolean {
+    return this.unavailable || Date.now() < this.unavailableUntil;
+  }
+
   private status(): LeaseStatus {
-    if (this.unavailable) return "unavailable";
+    if (this.off()) return "unavailable";
     if (this.leaseId !== null) return this.handingOut ? "handover" : "holder";
     if (this.lostNotice !== null) return "lost";
     if (this.flight !== null) return "starting";
@@ -128,7 +143,9 @@ export class LeaseController implements LeaseGate {
   }
 
   blocked = (): boolean => {
-    if (this.unavailable || this.leaseId !== null) return false;
+    if (this.off()) return false;
+    // Handing control over: this tab still holds the lease (its own saves go through) but typing is off, the toolbars too.
+    if (this.leaseId !== null) return this.handingOut;
     if (this.lostPending) return true;
     const s = this.viewStatus();
     return s === "other" || s === "other_tab";
@@ -140,7 +157,8 @@ export class LeaseController implements LeaseGate {
 
   refusal = (): string | null => {
     if (!this.blocked()) return null;
-    if (this.lostPending && this.viewStatus() !== "other" && this.viewStatus() !== "other_tab") return TEXT.lost;
+    if (this.leaseId !== null) return TEXT.handing_over;
+    if (this.lostPending) return TEXT.lost;
     if (this.viewStatus() === "other_tab") return TEXT.another_tab;
     return `${this.who() ?? "Someone"} is editing this workbook.`;
   };
@@ -165,13 +183,14 @@ export class LeaseController implements LeaseGate {
 
   private setView(state: EditState) {
     this.view = state;
+    if (state.handover === null || state.handover === undefined) this.handOverStalled = false;
     if (this.askId !== null && !state.requests.some(r => r.id === this.askId)) this.askId = null;
     this.emit();
   }
 
   // --- the gate the writers use -----------------------------------------------------------------------------------------
   ensure = (): Promise<boolean> => {
-    if (this.unavailable || this.disposed) return Promise.resolve(true);
+    if (this.off() || this.disposed) return Promise.resolve(true);
     if (this.flight !== null) return this.flight;
     if (this.leaseId !== null) return Promise.resolve(true);
     if (this.blocked()) return Promise.resolve(false);
@@ -179,7 +198,7 @@ export class LeaseController implements LeaseGate {
   };
 
   headers = (owner: object, slot = 0): Record<string, string> => {
-    if (this.unavailable) return {};
+    if (this.off()) return {};
     const headers: Record<string, string> = { "X-Egret-Sheet-Write": writeIdFor(owner, slot) };
     if (this.leaseId !== null) headers["X-Egret-Sheet-Lease"] = this.leaseId;
     return headers;
@@ -213,8 +232,13 @@ export class LeaseController implements LeaseGate {
         grant = await this.deps.client.start();
       } catch (error) {
         if (this.disposed) return false;
-        if (noRoutes(error)) {
+        if (notBuilt(error)) {
           this.goUnavailable();
+          return true;
+        }
+        if (routesMissing(error)) {
+          this.unavailableUntil = Date.now() + ROUTES_MISSING_RETRY_MS;
+          this.emit();
           return true;
         }
         if (error instanceof ApiError && error.status === 409) {
@@ -299,6 +323,9 @@ export class LeaseController implements LeaseGate {
     this.lostNotice = TEXT.lost;
     this.lostPending = state === null;
     if (state !== null) this.view = state;
+    // No state came with it: what this tab knew said it held the lease, which is no longer true. Until the lease is read again
+    // only `lostPending` blocks typing, and the refusal says why.
+    else if (this.view !== null) this.view = { ...this.view, status: "free", holder: null };
     this.emit();
     if (state === null) {
       void this.deps.client.get().then(
@@ -313,7 +340,7 @@ export class LeaseController implements LeaseGate {
 
   // --- the live view tells ----------------------------------------------------------------------------------------------
   setLive(state: EditState | null) {
-    if (state === null || this.unavailable || this.disposed) return;
+    if (state === null || this.off() || this.disposed) return;
     this.setView(state);
     if (this.leaseId !== null) {
       this.maybeHandOver();
@@ -357,7 +384,7 @@ export class LeaseController implements LeaseGate {
 
   private maybeHandOver() {
     const handover = this.view?.handover;
-    if (this.leaseId !== null && !this.handingOut && handover !== null && handover !== undefined && !handover.this_client) void this.handOver();
+    if (this.leaseId !== null && !this.handingOut && !this.handOverStalled && handover !== null && handover !== undefined && !handover.this_client) void this.handOver();
   }
 
   private async handOver() {
@@ -375,6 +402,14 @@ export class LeaseController implements LeaseGate {
       if (this.leaseId !== lease) return;
       await sleep(FLUSH_RETRY_MS);
     }
+    // Nothing was saved. This tab keeps its lease (the server hands control over at the deadline, and the next renewal says so),
+    // but it must not sit in "handover" with Done editing hidden: the person gets the bar back and is told.
+    if (this.leaseId === lease) {
+      this.handingOut = false;
+      this.handOverStalled = true;
+      this.notice = TEXT.handover_unsaved;
+      this.emit();
+    }
   }
 
   /** Done editing. */
@@ -382,6 +417,7 @@ export class LeaseController implements LeaseGate {
     const lease = this.leaseId;
     if (lease === null || this.handingOut) return;
     this.handingOut = true;
+    this.notice = null;
     this.emit();
     if (await this.saved()) {
       if (this.leaseId === lease) await this.giveUp(lease);
@@ -396,7 +432,16 @@ export class LeaseController implements LeaseGate {
 
   /** `pagehide`: give control up in a request that outlives the page. */
   leave = (): void => {
-    if (this.leaseId !== null) this.deps.client.releaseOnLeave(this.leaseId);
+    const lease = this.leaseId;
+    if (lease === null) return;
+    this.deps.client.releaseOnLeave(lease);
+    // The server has the release now. A page restored from the back-forward cache must not go on with a dead lease (renewals
+    // and writes would answer `edit_lost`): it holds none, and the next write asks for a new one.
+    this.stopTimers();
+    this.leaseId = null;
+    this.handingOut = false;
+    if (this.view !== null) this.view = { ...this.view, status: this.view.handover === null ? "free" : "reserved", holder: null };
+    this.emit();
   };
 
   /** The screen mounted it (again: StrictMode runs an effect, cleans it up and runs it again on the same controller). */
