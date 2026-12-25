@@ -15,6 +15,7 @@ use common::{fixture_with, Fixture};
 use s5_common::*;
 
 type At = (String, Option<i32>, Option<i32>, Option<String>);
+type Row = (Uuid, String, Option<i32>, Option<i32>, Option<String>);
 
 async fn fx() -> Fixture {
     fixture_with(|st| st.sheets.doc_schema = 2).await
@@ -134,7 +135,7 @@ fn off(tab: &str, r: i32, c: Option<i32>, why: &str) -> At {
 }
 
 async fn places_of(f: &Fixture, wb: Uuid) -> Vec<(Uuid, At)> {
-    let rows: Vec<(Uuid, String, Option<i32>, Option<i32>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, tab, r, c, detached FROM sheets.comment_threads \
           WHERE workbook_id = $1 ORDER BY id",
     )

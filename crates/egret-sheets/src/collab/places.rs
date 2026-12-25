@@ -418,11 +418,13 @@ fn follow_homes(rows: &mut [Row], prev: &Homes, now: &Homes) {
                 p.detached = Some(PlaceDetached::TabDeleted);
                 row.detached_ref = had.map(str::to_string);
             }
-            (None, Some(back)) if p.detached == Some(PlaceDetached::TabDeleted) => {
-                if back.is_some() && back == row.detached_ref.as_deref() {
-                    p.detached = None;
-                    row.detached_ref = None;
-                }
+            (None, Some(back))
+                if p.detached == Some(PlaceDetached::TabDeleted)
+                    && back.is_some()
+                    && back == row.detached_ref.as_deref() =>
+            {
+                p.detached = None;
+                row.detached_ref = None;
             }
             _ => {}
         }
@@ -471,6 +473,9 @@ pub async fn on_save(
     Ok(())
 }
 
+/// A place row: thread, tab, r, c, detached.
+type PlaceRow = (Uuid, String, Option<i32>, Option<i32>, Option<String>);
+
 /// A restore of `from_version` as version `next`: each thread goes to its place as of that
 /// version; a thread made after it stays if its tab or table is in the restored document,
 /// else detaches (`restored`).
@@ -485,7 +490,7 @@ pub async fn on_restore(
     if before.is_empty() {
         return Ok(());
     }
-    let then: Vec<(Uuid, String, Option<i32>, Option<i32>, Option<String>)> = sqlx::query_as(
+    let then: Vec<PlaceRow> = sqlx::query_as(
         "SELECT DISTINCT ON (p.thread_id) p.thread_id, p.tab, p.r, p.c, p.detached \
            FROM sheets.comment_places p \
            JOIN sheets.comment_threads t ON t.id = p.thread_id \
