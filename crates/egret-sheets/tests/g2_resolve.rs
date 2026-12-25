@@ -545,6 +545,7 @@ async fn a_host_sheet_key_is_not_its_table() {
 async fn opening_the_host_lists_the_table_header_for_the_viewer() {
     let f = fixture().await;
     let wb = f.workbook().await;
+    f.engine.clear();
     let (s, v) = f.open(&f.app2, wb, "s1", &f.viewer_tok).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let h = &v["objects"][0];

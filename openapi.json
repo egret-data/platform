@@ -22518,7 +22518,7 @@
             }
           },
           "403": {
-            "description": "Missing sheet:write",
+            "description": "Missing sheet:write; `source_forbidden` (the document names a source the caller may not read; nothing is stored and no column name or count is sent), or SQL without `query:run`",
             "content": {
               "application/json": {
                 "schema": {

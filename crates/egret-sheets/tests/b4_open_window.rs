@@ -463,6 +463,8 @@ impl Fixture {
             )
             .await;
         assert_eq!(s, StatusCode::CREATED, "{v}");
+        // The create read each source as the owner (G3 A6); a test looks at what follows.
+        self.engine.clear();
         (
             Uuid::parse_str(v["id"].as_str().unwrap()).unwrap(),
             v["version"].as_i64().unwrap(),
