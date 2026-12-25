@@ -199,7 +199,7 @@ export const FONT_SIZES = [6, 7, 8, 9, 10, 11, 12, 14, 18, 24, 36] as const;
 export const DEFAULT_FONT_SIZE = 10;
 export const MIN_FONT_SIZE = 6;
 export const MAX_FONT_SIZE = 72;
-/** What the font box shows for a cell without a font: the grid draws it in the system UI font, which has no one name. */
+/** What the font box shows for a cell without a font: the grid draws it in the app's own font. */
 export const DEFAULT_FONT_LABEL = "Default";
 export const FONTS = ["Arial", "Calibri", "Courier New", "Georgia", "Roboto Mono", "Times New Roman", "Verdana"] as const;
 

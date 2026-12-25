@@ -1,4 +1,5 @@
 import { getDefaultTheme, type Theme } from "@glide-grid";
+import { resolveFontFamily } from "@/components/chart/echarts/palette";
 import type { ColumnType } from "../source/FakeWindowSource.js";
 
 export type SheetThemeMode = "light" | "dark";
@@ -9,8 +10,6 @@ export const SHEET_HEADER_HEIGHT = 44;
 export const SHEET_FONT_SIZE = "13px";
 export const SHEET_CELL_HORIZONTAL_PADDING = 8;
 export const SHEET_MIN_TIMESTAMP_WIDTH = 150;
-export const SHEET_FONT_FAMILY =
-  'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
 export const SHEET_ACCENT_COLOR = "#1a73e8";
 export const SHEET_DARK_ACCENT_COLOR = "#8ab4f8";
 
@@ -62,7 +61,6 @@ const LIGHT_PALETTE: Partial<Theme> = {
   headerFontStyle: "600 13px",
   baseFontStyle: SHEET_FONT_SIZE,
   markerFontStyle: "12px",
-  fontFamily: SHEET_FONT_FAMILY,
   editorFontSize: SHEET_FONT_SIZE,
   lineHeight: 1.25,
   checkboxMaxSize: 16,
@@ -99,7 +97,6 @@ const DARK_PALETTE: Partial<Theme> = {
   headerFontStyle: "600 13px",
   baseFontStyle: SHEET_FONT_SIZE,
   markerFontStyle: "12px",
-  fontFamily: SHEET_FONT_FAMILY,
   editorFontSize: SHEET_FONT_SIZE,
   lineHeight: 1.25,
   checkboxMaxSize: 16,
@@ -115,7 +112,8 @@ export interface SheetTokens {
 }
 
 export function sheetTheme(mode: SheetThemeMode, tokens?: SheetTokens | null): Theme {
-  const base = { ...getDefaultTheme(), ...(mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE) };
+  // The app's own font (`--font-sans`), resolved as the charts do: a canvas cannot read a CSS variable.
+  const base = { ...getDefaultTheme(), ...(mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE), fontFamily: resolveFontFamily() };
   if (tokens === undefined || tokens === null) return base;
   return {
     ...base,
@@ -167,10 +165,11 @@ function defaultTextMeasure(text: string): number {
   let context = measureContext;
   if (context === undefined) {
     context = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
-    if (context !== null) context.font = `${SHEET_FONT_SIZE} ${SHEET_FONT_FAMILY}`;
     measureContext = context;
   }
   if (context === null) return text.length * 7;
+  // Set on each call: the font the grid paints in can change with the theme, and the two must be the same.
+  context.font = `${SHEET_FONT_SIZE} ${resolveFontFamily()}`;
   return context.measureText(text).width;
 }
 

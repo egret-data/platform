@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveFontFamily } from "@/components/chart/echarts/palette";
 import {
   cellName,
   columnLetter,
@@ -50,13 +51,13 @@ describe("sheet geometry and name box", () => {
 });
 
 describe("sheet theme", () => {
-  it("uses a 13 px system font and distinct light/dark palettes with one accent colour each", () => {
+  it("uses 13 px in the app's font and distinct light/dark palettes with one accent colour each", () => {
     const light = sheetTheme("light");
     const dark = sheetTheme("dark");
     for (const theme of [light, dark]) {
       expect(theme.baseFontStyle).toBe("13px");
       expect(theme.editorFontSize).toBe("13px");
-      expect(theme.fontFamily.toLowerCase()).toContain("system-ui");
+      expect(theme.fontFamily).toBe(resolveFontFamily());
       expect(theme.accentColor).toMatch(/^#[0-9a-f]{6}$/i);
       expect(theme.borderColor).toBeTruthy();
       expect(theme.bgHeader).toBeTruthy();

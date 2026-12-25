@@ -1,5 +1,6 @@
 import type { ColumnType } from "@/api/generated/model";
-import { SHEET_CELL_HORIZONTAL_PADDING, SHEET_FONT_FAMILY } from "./theme/sheetTheme";
+import { resolveFontFamily } from "@/components/chart/echarts/palette";
+import { SHEET_CELL_HORIZONTAL_PADDING } from "./theme/sheetTheme";
 
 /** Narrowest and widest a fitted column gets: a header must stay readable, a long comment must not take the screen. */
 export const FIT_MIN_WIDTH = 80;
@@ -38,7 +39,9 @@ let headerContext: CanvasRenderingContext2D | null | undefined;
 export function measureHeaderText(text: string): number {
   if (headerContext === undefined) {
     headerContext = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
-    if (headerContext !== null) headerContext.font = `600 13px ${SHEET_FONT_FAMILY}`;
   }
-  return headerContext === null ? text.length * 7.5 : headerContext.measureText(text).width;
+  if (headerContext === null) return text.length * 7.5;
+  // The header's own font, in the family the grid paints in.
+  headerContext.font = `600 13px ${resolveFontFamily()}`;
+  return headerContext.measureText(text).width;
 }
