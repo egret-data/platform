@@ -400,6 +400,59 @@ async fn refused_ops_leave_every_place_unchanged() {
     assert_eq!(places_of(&f, wb).await, before, "edit_locked");
 }
 
+/// The places are written in the write's transaction: when writing them fails, the cells and
+/// the version roll back with them.
+#[tokio::test]
+async fn a_failed_place_write_rolls_the_whole_write_back() {
+    let f = fx().await;
+    let wb = sheet_workbook(&f).await;
+    let th = thread_at(&f, wb, cell("s1", 5, 2)).await;
+    // Each test process has its own database clone: from now on refuse every place write.
+    sqlx::query(
+        "CREATE FUNCTION sheets.b6_refuse() RETURNS trigger LANGUAGE plpgsql AS \
+         $$BEGIN RAISE EXCEPTION 'b6 refuse'; END$$",
+    )
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER b6_refuse BEFORE INSERT OR UPDATE ON sheets.comment_places \
+         FOR EACH ROW EXECUTE FUNCTION sheets.b6_refuse()",
+    )
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let state = |f: &Fixture| {
+        let pool = f.db.pool.clone();
+        async move {
+            let row: (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT rev FROM sheets.workbooks WHERE id = $1)::bigint, \
+                        (SELECT count(*) FROM sheets.workbook_versions WHERE workbook_id = $1)",
+            )
+            .bind(wb)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            row
+        }
+    };
+    let before = (state(&f).await, doc_of(&f, wb).await);
+    let (s, v) = ops_as(
+        &f,
+        wb,
+        "s1",
+        &f.owner_tok,
+        &[],
+        json!([{ "op": "set", "r": 0, "c": 0, "input": "x" },
+               { "op": "insert_rows", "at": 0, "count": 2 }]),
+    )
+    .await;
+    assert!(s.is_server_error(), "{s} {v}");
+    let after = (state(&f).await, doc_of(&f, wb).await);
+    assert_eq!(after, before, "nothing of the write stayed");
+    assert_eq!(place(&f, th).await, on("s1", 5, Some(2)));
+}
+
 #[tokio::test]
 async fn a_replayed_write_does_not_shift_twice() {
     let f = fx().await;
