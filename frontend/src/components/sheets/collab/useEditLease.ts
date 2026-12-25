@@ -97,6 +97,7 @@ export function useGateProxy(): { gate: LeaseGate; bind: (to: LeaseGate) => void
         ensure: () => target.current.ensure(),
         blocked: () => target.current.blocked(),
         refusal: () => target.current.refusal(),
+        lost: () => target.current.lost?.() === true,
         headers: (owner, slot) => target.current.headers(owner, slot),
         settle: owner => target.current.settle(owner),
         refused: (code, body) => target.current.refused(code, body),
