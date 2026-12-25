@@ -15,6 +15,7 @@ import type { SheetGridApi } from "@/components/sheets/shell/gridApi";
 import type { MergeMode } from "@/components/sheets/grid/sheet/types";
 import { buildActions, type ShellContext } from "@/components/sheets/shell/menuModel";
 import { runShortcut } from "@/components/sheets/shell/shortcuts";
+import { stepRegion } from "@/components/sheets/shell/regions";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
 import { insertChoices } from "@/components/sheets/chrome/InsertMenu";
 import { selectionFromGrid } from "@/components/sheets/chrome/selection";
@@ -869,12 +870,23 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     importFile: () => importInput.current?.click(),
   };
   // Bound shortcuts (Ctrl+B …) run from anywhere on the screen, never while a field or the cell editor has the key.
+  // Alt+Shift+letter, which opens a menu, is the menu bar's own listener.
   const shellRef = useRef(shell);
   useEffect(() => {
     shellRef.current = shell;
   });
   useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent) => void runShortcut(event, shellActions, shellRef.current);
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      // F6 and Shift+F6 move between the menu bar, toolbar, name box, grid, side panel and sheet tabs.
+      const focusGrid = () => {
+        const grid = shellRef.current.sheetGrid ?? gridHandle.current;
+        if (grid === null || grid === undefined) return false;
+        grid.focus();
+        return true;
+      };
+      if (stepRegion(event, { focusGrid })) return;
+      runShortcut(event, shellActions, shellRef.current);
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [shellActions]);

@@ -5,12 +5,7 @@ import { availability, type ShellAction, type ShellContext } from "./menuModel";
  * Keys in the map that do nothing in this build, so neither the shortcuts dialog nor a menu may show them:
  * comments arrive with S5; the menu and region keys are wired by later commits of G6.
  */
-export const NOT_BOUND: ReadonlySet<string> = new Set([
-  "comment.add",
-  "shell.region-next",
-  "shell.region-prev",
-  ...["file", "edit", "view", "insert", "format", "data", "help"].map(m => `menu.${m}`),
-]);
+export const NOT_BOUND: ReadonlySet<string> = new Set(["comment.add"]);
 
 /** The rows of the Keyboard shortcuts dialog: every chord of the keymap that does something, in the map's order. */
 export function shortcutRows(mac: boolean): { id: string; label: string; keys: string[] }[] {

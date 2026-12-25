@@ -103,7 +103,7 @@ export const KEYMAP: readonly KeyBinding[] = [
     mac: [{ key: "F10", shift: true }],
   },
   { id: "help.shortcuts", scope: "shell", label: "Keyboard shortcuts", ...both([{ code: "Slash", mod: true }]) },
-  // F6 from the formula bar (leaving the editor for the next region) belongs to G6 T9; this table only names the key.
+  // F6 cycles the regions (shell/regions.ts); inside the cell editor or the formula bar it is held so no text is lost.
   { id: "shell.region-next", scope: "shell", label: "Next region", ...both([{ key: "F6" }]) },
   { id: "shell.region-prev", scope: "shell", label: "Previous region", ...both([{ key: "F6", shift: true }]) },
   { id: "grid.edit-cell", scope: "grid", label: "Edit the cell", ...both([{ key: "F2" }, { key: "Enter" }]) },
@@ -193,6 +193,18 @@ export function match(event: KeyboardEvent, scope: KeyScope, mac: boolean): stri
     if (chords.some(c => chordMatches(event, c, mac) && (!windowsCtrlAlt || ctrlAltAllowed(event, c)))) return binding.id;
   }
   return null;
+}
+
+/**
+ * True when a key press is one of the chords of action `id`, wherever focus is: unlike `match`, a text field may have
+ * the key. Still never while an input method composes or for AltGr. F6 uses it to leave (or hold) an editor.
+ */
+export function pressed(event: KeyboardEvent, id: string, mac: boolean): boolean {
+  if (event.isComposing || event.keyCode === 229 || altGraphNamed(event)) return false;
+  const binding = BY_ID.get(id);
+  if (binding === undefined) return false;
+  const windowsCtrlAlt = !mac && event.ctrlKey && event.altKey;
+  return (mac ? binding.mac : binding.win).some(c => chordMatches(event, c, mac) && (!windowsCtrlAlt || ctrlAltAllowed(event, c)));
 }
 
 const KEY_NAMES: Record<string, string> = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", ContextMenu: "Menu", Backslash: "\\", Slash: "/", PageDown: "PgDn", PageUp: "PgUp" };

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MenuBar } from "../MenuBar";
 import { buildActions } from "../menuModel";
 import { makeCtx } from "./ctx";
@@ -281,4 +281,175 @@ describe("MenuBar: the Format menu is grouped", () => {
     expect(entry).toHaveAccessibleDescription("Select a cell on a sheet tab to format it");
   });
 });
+});
+
+describe("MenuBar keyboard access (G6 T9)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** The menu bar beside a stand-in for the grid's focused cell, where a chord starts. */
+  function withCell(over: Parameters<typeof makeCtx>[0] = {}) {
+    const ctx = makeCtx(over);
+    const u = userEvent.setup();
+    render(
+      <>
+        <button type="button">Cell B2</button>
+        <MenuBar actions={buildActions()} ctx={ctx} />
+      </>,
+    );
+    const cell = screen.getByRole("button", { name: "Cell B2" });
+    cell.focus();
+    return { ctx, u, cell };
+  }
+
+  it.each([
+    ["F", "File"],
+    ["E", "Edit"],
+    ["V", "View"],
+    ["I", "Insert"],
+    ["O", "Format"],
+    ["D", "Data"],
+    ["H", "Help"],
+  ])("Alt+Shift+%s opens the %s menu with its first item focused", async (letter, menu) => {
+    const { u } = withCell();
+    await u.keyboard(`{Alt>}{Shift>}${letter}{/Shift}{/Alt}`);
+    const open = await screen.findByRole("menu");
+    expect(within(bar()).getByRole("menuitem", { name: menu })).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(open.contains(document.activeElement)).toBe(true));
+    expect(document.activeElement).toHaveAttribute("role", expect.stringMatching(/^menuitem/));
+  });
+
+  it("on a Mac, Ctrl+Option+letter opens the menu (read from the key's place, Option changes the letter)", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const { cell } = withCell();
+    fireEvent.keyDown(cell, { key: "ƒ", code: "KeyF", ctrlKey: true, altKey: true });
+    await screen.findByRole("menu");
+    expect(within(bar()).getByRole("menuitem", { name: "File" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("Alt+Shift+letter does nothing while a text field has the key", async () => {
+    const ctx = makeCtx();
+    const u = userEvent.setup();
+    render(
+      <>
+        <input aria-label="Field" />
+        <MenuBar actions={buildActions()} ctx={ctx} />
+      </>,
+    );
+    await u.click(screen.getByRole("textbox", { name: "Field" }));
+    await u.keyboard("{Alt>}{Shift>}F{/Shift}{/Alt}");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("a typed letter moves to the matching item", async () => {
+    const { u } = withCell({ canUndo: true, canRedo: true });
+    await u.keyboard("{Alt>}{Shift>}E{/Shift}{/Alt}");
+    await screen.findByRole("menu");
+    await u.keyboard("r");
+    await waitFor(() => expect(document.activeElement).toHaveAccessibleName("Redo"));
+    await new Promise(r => setTimeout(r, 1100));
+    // The same letter again moves on to the next item that starts with it (letters typed within a second add up).
+    await u.keyboard("c");
+    await waitFor(() => expect(document.activeElement).toHaveAccessibleName("Cut"));
+    await u.keyboard("c");
+    await waitFor(() => expect(document.activeElement).toHaveAccessibleName("Copy"));
+  });
+
+  it("Esc closes a menu opened by its chord and gives focus back to the same cell", async () => {
+    const { u, cell } = withCell();
+    await u.keyboard("{Alt>}{Shift>}O{/Shift}{/Alt}");
+    await screen.findByRole("menu");
+    await u.keyboard("{ArrowRight}");
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(cell).toHaveFocus();
+  });
+
+  it("Esc after moving to a neighbour menu still gives focus back to the cell", async () => {
+    const { u, cell } = withCell();
+    await u.keyboard("{Alt>}{Shift>}F{/Shift}{/Alt}");
+    await screen.findByRole("menu");
+    await u.keyboard("{ArrowRight}");
+    await waitFor(() => expect(within(bar()).getByRole("menuitem", { name: "Edit" })).toHaveAttribute("aria-expanded", "true"));
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(cell).toHaveFocus();
+  });
+
+  it("ArrowRight on a submenu's row opens that submenu, not the next menu", async () => {
+    const { u } = withCell();
+    await u.keyboard("{Alt>}{Shift>}O{/Shift}{/Alt}");
+    await screen.findByRole("menu");
+    await u.keyboard("n");
+    await waitFor(() => expect(document.activeElement).toHaveAccessibleName("Number"));
+    await u.keyboard("{ArrowRight}");
+    await waitFor(() => expect(screen.getAllByRole("menu")).toHaveLength(2));
+    expect(within(bar()).getByRole("menuitem", { name: "Format" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("Esc returns focus through the grid's own focus when the key was pressed on the grid", async () => {
+    const ctx = makeCtx();
+    const u = userEvent.setup();
+    render(
+      <>
+        <div data-name="sheet-tab-grid">
+          <canvas tabIndex={0} aria-label="Cells" />
+        </div>
+        <MenuBar actions={buildActions()} ctx={ctx} />
+      </>,
+    );
+    screen.getByLabelText("Cells").focus();
+    await u.keyboard("{Alt>}{Shift>}F{/Shift}{/Alt}");
+    await screen.findByRole("menu");
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(ctx.sheetGrid?.focus).toHaveBeenCalledOnce();
+  });
+
+  it("a menu opened from the bar itself still returns to its trigger on Esc", async () => {
+    const { u } = setup();
+    const file = within(bar()).getByRole("menuitem", { name: "File" });
+    file.focus();
+    await u.keyboard("{Enter}");
+    await screen.findByRole("menu");
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(file).toHaveFocus());
+  });
+
+  it("a disabled item can be reached with the arrows and says why; Enter does not run it", async () => {
+    const { ctx, u } = withCell({ writable: false });
+    await u.keyboard("{Alt>}{Shift>}E{/Shift}{/Alt}");
+    await screen.findByRole("menu");
+    await waitFor(() => expect(document.activeElement).toHaveAccessibleName("Undo"));
+    const undo = document.activeElement as HTMLElement;
+    expect(undo).toHaveAttribute("aria-disabled", "true");
+    expect(undo).toHaveAccessibleDescription("You can view this workbook but not edit it");
+    await u.keyboard("{Enter}");
+    expect(ctx.undo).not.toHaveBeenCalled();
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    await u.keyboard("{ArrowDown}");
+    expect(document.activeElement).toHaveAccessibleName("Redo");
+    expect(document.activeElement).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("a click on a disabled item neither runs it nor closes the menu", async () => {
+    const { ctx, u } = withCell({ writable: false });
+    await u.keyboard("{Alt>}{Shift>}E{/Shift}{/Alt}");
+    await u.click(await screen.findByRole("menuitem", { name: "Delete values" }));
+    expect(ctx.sheetGrid?.clear).not.toHaveBeenCalled();
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+  });
+
+  it("each menu names its opening chord in aria-keyshortcuts", () => {
+    setup();
+    expect(within(bar()).getByRole("menuitem", { name: "File" })).toHaveAttribute("aria-keyshortcuts", "Alt+Shift+F");
+    expect(within(bar()).getByRole("menuitem", { name: "Format" })).toHaveAttribute("aria-keyshortcuts", "Alt+Shift+O");
+  });
+
+  it("every item with a bound key names it in aria-keyshortcuts", async () => {
+    const { u } = withCell();
+    await u.keyboard("{Alt>}{Shift>}E{/Shift}{/Alt}");
+    await screen.findByRole("menu");
+    expect(screen.getByRole("menuitem", { name: "Undo" })).toHaveAttribute("aria-keyshortcuts", "Control+Z");
+    expect(screen.getByRole("menuitem", { name: "Delete values" })).toHaveAttribute("aria-keyshortcuts", "Delete");
+  });
 });

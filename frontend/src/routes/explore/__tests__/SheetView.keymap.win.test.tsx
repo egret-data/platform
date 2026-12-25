@@ -1,5 +1,6 @@
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { chordsFor, perms, pressAndRecord, installKeymapScreen } from "./keymapHarness";
+import { chordsFor, openPlan, perms, pressAndRecord, installKeymapScreen } from "./keymapHarness";
 
 // G6 T8 step 4 (Windows and Linux): every chord of the keyboard map pressed on the real grid, and what it did. The handlers
 // behind the chords may change; a change to this table is a change in behaviour and is named in its commit.
@@ -43,15 +44,15 @@ const EXPECTED: Record<string, string> = {
   "grid.edit-cell#0": "prevented; editor",
   "grid.edit-cell#1": "editor",
   "help.shortcuts#0": "prevented; dialog Keyboard shortcuts",
-  "menu.data#0": "nothing",
-  "menu.edit#0": "nothing",
-  "menu.file#0": "nothing",
-  "menu.format#0": "nothing",
-  "menu.help#0": "nothing",
-  "menu.insert#0": "nothing",
-  "menu.view#0": "nothing",
-  "shell.region-next#0": "nothing",
-  "shell.region-prev#0": "nothing",
+  "menu.data#0": "prevented; menu Data",
+  "menu.edit#0": "prevented; menu Edit",
+  "menu.file#0": "prevented; menu File",
+  "menu.format#0": "prevented; menu Format",
+  "menu.help#0": "prevented; menu Help",
+  "menu.insert#0": "prevented; menu Insert",
+  "menu.view#0": "prevented; menu View",
+  "shell.region-next#0": "prevented; focus tabs",
+  "shell.region-prev#0": "prevented; focus namebox",
   "tabs.next#0": "prevented; tab Data tabOrders; cell A1",
   "tabs.next#1": "prevented; tab Data tabOrders; cell A1",
   "tabs.prev#0": "prevented; tab Sheet tabBefore; cell A1",
@@ -114,5 +115,45 @@ describe("where a shortcut must do nothing", () => {
 
   it("AltGr named by the browser with B is not Ctrl+B", async () => {
     expect(await pressAndRecord({ key: "b", mod: true, alt: true }, false, "format.bold", { altGraph: true })).toBe("nothing");
+  });
+
+  it("Alt+Shift+F inside the cell editor opens no menu", async () => {
+    expect(await pressAndRecord({ key: "f", alt: true, shift: true }, false, "menu.file", { target: "editor" })).not.toMatch(/menu/);
+  });
+});
+
+describe("F6 and the menu keys on the real screen (G6 T9)", () => {
+  const F6 = { key: "F6" } as const;
+
+  it.each([
+    ["F6", "editor"],
+    ["F6", "formula-bar"],
+    ["Shift+F6", "editor"],
+    ["Shift+F6", "formula-bar"],
+  ] as const)("%s inside the %s is held: the text stays, nothing is sent, focus stays", async (keys, target) => {
+    const shift = keys === "Shift+F6";
+    expect(await pressAndRecord(shift ? { key: "F6", shift } : F6, false, shift ? "shell.region-prev" : "shell.region-next", { target })).toBe("prevented");
+  });
+
+  it("F6 in the name box moves on to the grid", async () => {
+    expect(await pressAndRecord(F6, false, "shell.region-next", { target: "name-box" })).toBe("prevented; focus grid");
+  });
+
+  it("F6 from the sheet tabs, the last region, is left to the browser", async () => {
+    await openPlan();
+    const tab = screen.getByRole("tab", { name: /Plan/ });
+    act(() => tab.focus());
+    expect(fireEvent.keyDown(tab, { key: "F6", code: "F6" })).toBe(true);
+    expect(tab).toHaveFocus();
+  });
+
+  it("Esc closes a menu opened from the grid and gives focus back to the same cell", async () => {
+    const grid = await openPlan();
+    fireEvent.keyDown(grid, { key: "O", code: "KeyO", altKey: true, shiftKey: true });
+    await screen.findByRole("menu");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(grid).toHaveFocus();
+    expect((screen.getByRole("textbox", { name: "Name box" }) as HTMLInputElement).value).toBe("A1:B2");
   });
 });

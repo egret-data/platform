@@ -7,6 +7,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeSheetsServer, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
 import { KEYMAP, type Chord } from "@/components/sheets/shell/keymap";
+import { regionOf } from "@/components/sheets/shell/regions";
 import SheetView from "../SheetView";
 
 // G6 T8 step 4: the harness that presses one chord of the keyboard map on the real workbook screen (a sheet tab, its
@@ -135,7 +136,7 @@ export async function pressAndRecord(chord: Chord, mac: boolean, id: string, opt
     }
   }
   const at = await targetFor(grid, options.target);
-  const before = { ops: opsSent().length, tab: activeTab(), cell: nameBox(), editor: document.activeElement?.getAttribute("aria-label") === "Formula" };
+  const before = { ops: opsSent().length, tab: activeTab(), cell: nameBox(), editor: document.activeElement?.getAttribute("aria-label") === "Formula", region: regionOf(document.activeElement) };
   const event = createEvent.keyDown(at, { ...eventFor(chord, mac), ...options.init });
   if (options.altGraph === true) Object.defineProperty(event, "getModifierState", { value: (k: string) => k === "AltGraph" });
   fireEvent(at, event);
@@ -156,6 +157,8 @@ export async function pressAndRecord(chord: Chord, mac: boolean, id: string, opt
   const editorNow = screen.queryByRole("textbox", { name: "Formula" }) !== null && document.activeElement?.getAttribute("aria-label") === "Formula";
   if (editorNow !== before.editor) notes.push(editorNow ? "editor" : "editor closed");
   if (nameBox() !== before.cell && !editorNow && options.target !== "name-box") notes.push(`cell ${nameBox()}`);
+  const region = screen.queryByRole("menu") === null ? regionOf(document.activeElement) : before.region;
+  if (region !== null && region !== before.region) notes.push(`focus ${region}`);
   const dialog = screen.queryByRole("dialog");
   if (dialog !== null) notes.push(`dialog ${dialog.getAttribute("aria-labelledby") === null ? "" : (document.getElementById(dialog.getAttribute("aria-labelledby")!)?.textContent ?? "")}`);
   const menu = screen.queryByRole("menu");
