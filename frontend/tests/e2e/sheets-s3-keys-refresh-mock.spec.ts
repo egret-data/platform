@@ -55,6 +55,7 @@ async function mockApi(page: Page, st: State) {
     }
     if (path === `${SHEETS}/functions`) return json([]); // the formula catalogue: not under test
     if (path === `${SHEETS}/${WB}/versions`) return json({ items: [] });
+    if (path === `${SHEETS}/${WB}/comments`) return json({ code: "not_implemented" }, 501); // no comments on this server
     if (path === `${SHEETS}/${WB}/dashboards`) return json({ items: [] });
     if (method === "POST" && path === `${SHEETS}/${WB}/tabs/t1/open`) {
       st.opens += 1;

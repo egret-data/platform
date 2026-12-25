@@ -12,7 +12,7 @@ import { Api, ADMIN, WS, loginAs, cellAt, type Json } from "./sheetsS2Real";
  * second read and compares it with the writes the server accepted (`accepted`).
  * Times are measured and logged (`[time]` lines); no limit was loosened to make a run pass.
  *
- * The comment-follows-cell and connected-table scenarios wait for B6 and G3 and stay `test.fixme`.
+ * The connected-table scenario waits for G3 and stays `test.fixme`.
  */
 const ENABLED = process.env.EGRET_E2E_SHEETS_S5 === "1";
 const COL_W = 90;
@@ -67,6 +67,15 @@ async function type(page: Page, at: string, text: string, commit = true) {
   await page.keyboard.type(text);
   if (commit) await page.keyboard.press("Enter");
 }
+/** Amber pixels in the top-right corner of a cell: the comment marker. */
+async function marker(page: Page, r: number, c: number, up = 0): Promise<number> {
+  return (await pixels(page, GUTTER + (c + 1) * COL_W - 9, HEADER + r * ROW_H - up, 9, 9)).filter(([red, green, blue]) => red! > 200 && green! > 120 && green! < 200 && blue! < 110).length;
+}
+const commentsToggle = (page: Page) => page.locator('[data-name="comments-toggle"]');
+async function cellMenu(page: Page, r: number, c: number) {
+  const box = (await page.locator('[data-name="sheet-tab-grid"] canvas').first().boundingBox())!;
+  await page.mouse.click(box.x + GUTTER + c * COL_W + COL_W / 2, box.y + HEADER + r * ROW_H + ROW_H / 2, { button: "right" });
+}
 /** Right-click on a row number, then the menu's insert item (one row). */
 async function insertRowAbove(page: Page, row: number) {
   const box = (await page.locator('[data-name="sheet-tab-grid"] canvas').first().boundingBox())!;
@@ -110,6 +119,19 @@ test.describe("Sheets S5 hand-over and live view (real server, two browsers, two
     await lan?.dispose();
     await ada?.dispose();
   });
+
+  /** A new local user with one role in the workspace, deleted at the end. */
+  async function person(name: string, role: string): Promise<Who> {
+    const email = `s5-q1-${randomBytes(4).toString("hex")}@egret.local`;
+    const password = `Pw-${randomBytes(12).toString("hex")}`;
+    const created = await ada.call("POST", "/api/control-plane/users", { email, name, password });
+    expect(created.status, JSON.stringify(created.body)).toBeLessThan(300);
+    // First in the list: the user goes before the role they hold.
+    cleanup.unshift(() => ada.call("DELETE", `/api/control-plane/users/${created.body.id}`));
+    const member = await ada.call("POST", `/api/ws/${WS}/members`, { principal_type: "user", principal_id: created.body.id, role });
+    expect(member.status, JSON.stringify(member.body)).toBeLessThan(300);
+    return { email, password };
+  }
 
   /** A workbook with one sheet tab of 14 columns x 40 rows, 90 x 30 px each. */
   async function make(name: string) {
@@ -531,6 +553,110 @@ test.describe("Sheets S5 hand-over and live view (real server, two browsers, two
     await closing(id, accepted);
   });
 
-  test.fixme("7. a comment follows its cell when rows are inserted above (waits for B6)", async () => {});
+  test("7. a comment follows its cell when another person inserts a row above, for both, and goes back with the undo", async ({ browser }) => {
+    const id = await make("s5q1 comment");
+    const a = await open(browser, ADMIN, id);
+    const b = await open(browser, lanLogin, id);
+    const accepted: Record<string, string> = {};
+    try {
+      await type(a.page, "B4", "asked about");
+      accepted.B4 = "asked about";
+      await saved(id, "B4", "asked about");
+      // B, who does not hold control, comments on B4: a comment needs no control
+      await expect(bar(b.page)).toContainText("is editing", { timeout: 10_000 });
+      await commentsToggle(b.page).click();
+      await select(b.page, "B4");
+      const box = b.page.getByRole("textbox", { name: "Comment on Budget!B4" });
+      await box.fill("is this right?");
+      await b.page.getByRole("button", { name: "Comment", exact: true }).click();
+      await expect(b.page.getByRole("button", { name: "Show Budget!B4" })).toBeVisible({ timeout: 10_000 });
+      await commentsToggle(a.page).click();
+      await expect(a.page.getByRole("button", { name: "Show Budget!B4" })).toBeVisible({ timeout: 10_000 });
+      for (const [who, p] of [["A", a.page], ["B", b.page]] as const) {
+        await expect.poll(() => marker(p, 3, 1), { timeout: 10_000, message: `${who} sees the marker on B4` }).toBeGreaterThan(0);
+      }
+      // `up`: an inserted row has the default 21 px, so what is below it sits 9 px higher than 30 px rows would
+      const shown = async (at: string, r: number, gone: number, up: number) => {
+        for (const [who, p] of [["A", a.page], ["B", b.page]] as const) {
+          await expect(p.getByRole("button", { name: `Show Budget!${at}` }), `${who}'s pane says ${at}`).toBeVisible({ timeout: 10_000 });
+          await expect.poll(() => marker(p, r, 1, up), { timeout: 10_000, message: `${who} sees the marker on ${at}` }).toBeGreaterThan(0);
+          expect(await marker(p, gone, 1, up), `${who} sees no marker where it was`).toBe(0);
+          await expect.poll(() => ink(p, r, 1, up), { timeout: 10_000, message: `${who} sees the text on ${at}` }).toBeGreaterThan(0);
+        }
+      };
+      const t0 = Date.now();
+      await insertRowAbove(a.page, 1);
+      await shown("B5", 4, 3, ROW_H - 21);
+      log("7 the comment is on its moved cell for both", Date.now() - t0);
+      delete accepted.B4;
+      accepted.B5 = "asked about";
+      await saved(id, "B5", "asked about");
+      await select(a.page, "D1");
+      await a.page.locator('[data-name="sheet-tab-grid"] canvas').first().focus();
+      await a.page.keyboard.press("Control+z");
+      await shown("B4", 3, 4, 0);
+      delete accepted.B5;
+      accepted.B4 = "asked about";
+      // The person who wrote it goes on in the same thread
+      await b.page.getByRole("textbox", { name: "Reply" }).fill("found it");
+      await b.page.getByRole("button", { name: "Reply to thread at Budget!B4" }).click();
+      await expect(a.page.getByText("found it")).toBeVisible({ timeout: 10_000 });
+    } finally {
+      await a.context.close();
+      await b.context.close();
+    }
+    await closing(id, accepted);
+  });
+
+  test("7b. a view-only person: with the comment right they comment and cannot edit; without it they read the threads and get no box", async ({ browser }) => {
+    const id = await make("s5q1 viewers");
+    const none = await make("s5q1 no threads");
+    const role = await ada.call("POST", "/api/control-plane/access/roles", { scope: "workspace", name: `s5_q1_read_${randomBytes(3).toString("hex")}` });
+    expect(role.status, JSON.stringify(role.body)).toBeLessThan(300);
+    cleanup.push(() => ada.call("DELETE", `/api/control-plane/access/roles/${role.body.id}`));
+    const set = await ada.call("PUT", `/api/control-plane/access/roles/${role.body.id}/permissions`, { permissions: ["sheet:read"] });
+    expect(set.status, JSON.stringify(set.body)).toBeLessThan(300);
+    const vera = await person("Vera", "ws_viewer");
+    const rae = await person("Rae", role.body.name as string);
+    const v = await open(browser, vera, id);
+    const r = await open(browser, rae, id);
+    try {
+      // No thread yet: the one who may comment has the button, the other has no comments at all
+      await expect(commentsToggle(v.page)).toBeVisible({ timeout: 10_000 });
+      await expect(commentsToggle(r.page)).toHaveCount(0);
+      await commentsToggle(v.page).click();
+      await select(v.page, "C3");
+      await v.page.getByRole("textbox", { name: "Comment on Budget!C3" }).fill("from a viewer");
+      await v.page.getByRole("button", { name: "Comment", exact: true }).click();
+      await expect(v.page.getByRole("button", { name: "Show Budget!C3" })).toBeVisible({ timeout: 10_000 });
+      await expect.poll(() => marker(v.page, 2, 2), { timeout: 10_000 }).toBeGreaterThan(0);
+      // Commenting is not editing: no control, and typing writes nothing
+      await expect(bar(v.page).getByRole("button", { name: /Done editing|Take over|Ask to edit/ })).toHaveCount(0);
+      await type(v.page, "C3", "nope");
+      expect(v.cellWrites()).toBe(0);
+      // The thread reaches the reader without the right: marker and text, nothing to write with
+      await expect(commentsToggle(r.page)).toBeVisible({ timeout: 10_000 });
+      await commentsToggle(r.page).click();
+      await expect(r.page.getByText("from a viewer")).toBeVisible();
+      await expect.poll(() => marker(r.page, 2, 2), { timeout: 10_000 }).toBeGreaterThan(0);
+      const pane = r.page.locator('[data-name="comments-panel"]');
+      await expect(pane.getByRole("textbox")).toHaveCount(0);
+      await expect(pane.getByRole("button", { name: /Reply|Resolve thread|Edit comment|Delete comment/ })).toHaveCount(0);
+      await cellMenu(r.page, 2, 2);
+      await expect(r.page.getByRole("menuitem", { name: "Add comment" })).toHaveCount(0);
+      await r.page.keyboard.press("Escape");
+      const reader = await Api.login("rae", rae);
+      try {
+        const held0 = await reader.call("GET", `/api/v1/ws/${WS}/sheets/${none}/edit?client=${crypto.randomUUID()}`);
+        expect(held0.body.can.comment).toBe(false);
+      } finally {
+        await reader.dispose();
+      }
+    } finally {
+      await v.context.close();
+      await r.context.close();
+    }
+    await closing(id, {});
+  });
   test.fixme("8. a formula over a connected table: each user sees their own totals (waits for G3)", async () => {});
 });
