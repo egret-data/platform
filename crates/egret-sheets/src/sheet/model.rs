@@ -49,6 +49,8 @@ pub struct SheetModel {
     quarantined: BTreeMap<(u32, u32, u32), String>,
     /// Full IronCalc evaluations run so far (tests pin the quarantine's cost with it).
     evaluations: usize,
+    /// The evaluation count at which the running quarantine's budget is spent.
+    quarantine_end: usize,
     /// Weighted calls of every formula fed to IronCalc, with the input fed (G6 T2).
     costs: HashMap<(u32, u32, u32), Costed>,
     /// Formulas the cost guard set aside as `#NUM!` in the IronCalc model only: the input to
@@ -88,8 +90,13 @@ const DATE_BUILDERS: [&str; 4] = ["DATE(", "EDATE(", "EOMONTH(", "DATEVALUE("];
 /// more than the 200,000 cells a workbook holds).
 const MAX_QUARANTINE_ROUNDS: u32 = 20;
 
-/// Extra IronCalc evaluations one build or one edit may spend finding panicking cells.
+/// Extra IronCalc evaluations one build or one edit may spend finding panicking cells. Past
+/// it, the formulas not yet proven fine stay set aside with [`NOT_CALCULATED`].
 const QUARANTINE_BUDGET: usize = 64;
+
+/// Note on a cell the quarantine set aside unproven because its budget ran out.
+pub(super) const NOT_CALCULATED: &str =
+    "This formula was not calculated: too many formulas in this workbook fail to calculate";
 
 /// What a set-aside formula evaluates to in the IronCalc model: `#NUM!`.
 const QUARANTINE_SUBSTITUTE: &str = "=SQRT(-1)";
@@ -252,6 +259,7 @@ impl SheetModel {
             lift: LiftState::new(env),
             quarantined: BTreeMap::new(),
             evaluations: 0,
+            quarantine_end: 0,
             costs: HashMap::new(),
             too_costly: BTreeMap::new(),
             dirty: BTreeSet::new(),
@@ -434,9 +442,25 @@ impl SheetModel {
             self.dirty.clear();
             return Ok(());
         }
-        self.quarantine_panicking_cells()?;
+        let start = self.evaluations;
+        let out = self.quarantine_panicking_cells();
         self.dirty.clear();
-        Ok(())
+        let (panics, first) = whitelist::take_caught_panics();
+        let unproven = self
+            .quarantined
+            .keys()
+            .filter(|k| self.notes.get(*k).map(String::as_str) == Some(NOT_CALCULATED))
+            .count();
+        tracing::warn!(
+            panics,
+            set_aside = self.quarantined.len(),
+            unproven,
+            extra_evaluations = self.evaluations - start,
+            first = first.as_deref().unwrap_or("?"),
+            failed = out.is_err(),
+            "sheet model: IronCalc panicked during evaluation; panicking cells set aside"
+        );
+        out
     }
 
     /// Sum every fed formula's worst case over the workbook ([`cost::check_workbook_with`])
@@ -493,7 +517,9 @@ impl SheetModel {
     /// did not panic (all formulas when that is not enough), evaluate the rest, then bring them
     /// back by bisection (about k·log n evaluations for k bad ones of n, at most
     /// [`MAX_QUARANTINE_ROUNDS`] rounds deep, past which the whole group stays aside): one that
-    /// panics on its own becomes `#NUM!` with a sentence, the others keep their values. Only the
+    /// panics on its own becomes `#NUM!` with a sentence, the others keep their values. The
+    /// whole search spends at most [`QUARANTINE_BUDGET`] evaluations; formulas not yet tried
+    /// when it runs out stay `#NUM!` with [`NOT_CALCULATED`], never a number. Only the
     /// IronCalc model holds the substitute; the grid keeps the user's input and the next
     /// evaluation retries the real formula.
     fn quarantine_panicking_cells(&mut self) -> Result<(), String> {
@@ -514,6 +540,8 @@ impl SheetModel {
             }
             out
         };
+        // The panicking evaluation that led here counts as the first of the budget.
+        self.quarantine_end = self.evaluations - 1 + QUARANTINE_BUDGET;
         let changed = formulas(self, &mut self.dirty.clone().into_iter());
         let mut suspects = changed;
         let mut widened = false;
@@ -545,11 +573,14 @@ impl SheetModel {
     }
 
     /// Set a formula aside: `#NUM!` in the model, the real one kept for the next evaluation.
-    fn set_aside(&mut self, k: (u32, u32, u32), f: &str) {
+    /// `proven` says it panicked on its own; otherwise the budget ran out before it was tried.
+    fn set_aside(&mut self, k: (u32, u32, u32), f: &str, proven: bool) {
         self.set_model_input(k, QUARANTINE_SUBSTITUTE);
         self.quarantined.insert(k, f.to_string());
         let up = f.to_ascii_uppercase();
-        let note = if DATE_BUILDERS.iter().any(|s| up.contains(s)) {
+        let note = if !proven {
+            NOT_CALCULATED
+        } else if DATE_BUILDERS.iter().any(|s| up.contains(s)) {
             DATE_OUT_OF_RANGE
         } else {
             CALCULATION_FAILED
@@ -570,6 +601,13 @@ impl SheetModel {
         if group.is_empty() {
             return false;
         }
+        // One evaluation stays in reserve for the final one in `quarantine_panicking_cells`.
+        if !known_bad && self.evaluations + 1 >= self.quarantine_end {
+            for (k, f) in group {
+                self.set_aside(*k, f, false);
+            }
+            return false;
+        }
         if !known_bad {
             for (k, f) in group {
                 self.set_model_input(*k, f);
@@ -583,7 +621,7 @@ impl SheetModel {
         }
         if group.len() == 1 || round >= MAX_QUARANTINE_ROUNDS {
             for (k, f) in group {
-                self.set_aside(*k, f);
+                self.set_aside(*k, f, true);
             }
             return false;
         }

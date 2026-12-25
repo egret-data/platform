@@ -263,9 +263,53 @@ fn qualified_call_or_long_column(formula: &str) -> bool {
     false
 }
 
-/// Run one IronCalc call; a panic inside IronCalc comes back as `Err(())`.
+thread_local! {
+    /// Set while [`parse_guarded`] runs on this thread: the panic hook stays quiet.
+    static GUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Panics [`parse_guarded`] caught since the last [`take_caught_panics`], and where the
+    /// first one happened.
+    static CAUGHT: std::cell::RefCell<(usize, Option<String>)> =
+        const { std::cell::RefCell::new((0, None)) };
+}
+
+/// Wrap the process panic hook once: a panic inside [`parse_guarded`] is counted, not printed
+/// (a workbook with many panicking cells logged one stderr block per panic); any other panic
+/// goes to the previous hook unchanged.
+fn install_quiet_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if GUARDED.with(|g| g.get()) {
+                CAUGHT.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.0 += 1;
+                    if c.1.is_none() {
+                        c.1 = info
+                            .location()
+                            .map(|l| format!("{}:{}", l.file(), l.line()));
+                    }
+                });
+                return;
+            }
+            previous(info)
+        }));
+    });
+}
+
+/// Run one IronCalc call; a panic inside IronCalc comes back as `Err(())`, counted for
+/// [`take_caught_panics`] instead of printed.
 pub(crate) fn parse_guarded<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| ())
+    install_quiet_hook();
+    let outer = GUARDED.with(|g| g.replace(true));
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| ());
+    GUARDED.with(|g| g.set(outer));
+    out
+}
+
+/// Panics caught on this thread since the last call, and where the first one happened.
+pub(crate) fn take_caught_panics() -> (usize, Option<String>) {
+    CAUGHT.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
 /// Parse `formula` (without its `=`) and walk the tree.
