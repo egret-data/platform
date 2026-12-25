@@ -177,7 +177,10 @@ test.describe("Sheets S2 (real stack)", () => {
     }
   });
 
-  test("(f) lost update: B saves the doc, A's cell op gets 409, A sees the banner, nothing is overwritten", async ({ page }) => {
+  test("(f) lost update: B saves the doc before A types; A's grant brings A up to date, so A's cell lands and B's rename survives", async ({ page }) => {
+    // S5 changed this case. A used to send its cell with a stale ETag and get a 409 (the banner and the kept list are covered by the
+    // mock specs, sheets-s5-f3b-recovery). Now the first edit asks for control, and the grant carries the latest revision: A reads
+    // the workbook up to date before its cell goes out, so nothing is lost either way.
     const id = await make(admin, "s2 conflict", [sheetTab("ta", "Calc")]);
     await loginLocalAdmin(page);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -194,28 +197,19 @@ test.describe("Sheets S2 (real stack)", () => {
     } finally {
       await b.dispose();
     }
-    // user A types into a cell with the stale ETag
-    const conflict = page.waitForResponse((r) => r.url().includes("/cells") && r.request().method() === "POST");
+    // user A types into a cell, with a document that is one revision behind
+    const written = page.waitForResponse((r) => r.url().includes("/cells") && r.request().method() === "POST");
     const bar = page.locator('[data-name="sheet-formula-bar"]').locator("input, textarea").last();
     await bar.click();
     await bar.fill("777");
     await bar.press("Enter");
-    expect((await conflict).status()).toBe(409);
-    const banner = page.locator('[data-name="sheet-ops-banner"]');
-    await expect(banner).toContainText("This sheet was changed by someone else");
-    await banner.getByRole("button", { name: "Reload" }).click();
-    // The save problem is gone, but A's unsent 777 is kept and listed (S5 F3b): the list is the banner now, not a Copy/Dismiss pair.
-    await expect(banner.getByRole("alert")).toBeHidden();
-    const kept = banner.getByRole("region", { name: "Unsaved changes" });
-    await expect(kept).toContainText("777");
-    await kept.getByRole("button", { name: "Discard" }).click();
-    await banner.getByRole("button", { name: "Yes, discard" }).click();
-    await expect(banner).toBeHidden();
-    // B's change survived and A's value never reached the server
+    expect((await written).status()).toBe(200);
+    await expect(page.locator('[data-name="sheet-ops-banner"]')).toBeHidden();
+    // both changes are in the workbook: B's rename and A's value
     const after = await admin.workbook(id);
     expect(after.doc.tabs[0].name).toBe("Renamed by B");
     const o = await admin.open(id, "ta");
     const read = await admin.read(id, "ta", o.body.session, { r0: 0, c0: 0, r1: 5, c1: 3 });
-    expect(JSON.stringify(read.body.cells)).not.toContain("777");
+    expect(JSON.stringify(read.body.cells)).toContain("777");
   });
 });
