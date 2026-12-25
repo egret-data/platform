@@ -518,14 +518,19 @@ impl<'a> Model<'a> {
         let field_column_name = match self.evaluate_node_in_context(field_arg, cell) {
             CalcResult::String(s) => s.to_lowercase(),
             CalcResult::Number(index) => {
-                let index = index.floor() as i32;
-                if index < 1 || db_left.column + index - 1 > db_right.column {
+                // EGRET PATCH (dstar-field): compare with the database's width in f64 so a huge
+                // field is out of range instead of overflowing `db_left.column + index - 1`
+                // (EGRET_PATCHES.md). NaN fails `>= 1.0` too.
+                let index = index.floor();
+                let width = (db_right.column - db_left.column + 1) as f64;
+                if !(index >= 1.0 && index <= width) {
                     return Err(CalcResult::Error {
                         error: Error::VALUE,
                         origin: cell,
                         message: "Field index out of range".to_string(),
                     });
                 }
+                let index = index as i32;
                 return Ok(db_left.column + index - 1);
             }
             CalcResult::Boolean(b) => {
