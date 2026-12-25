@@ -894,6 +894,14 @@ async fn a_third_start_is_429_before_any_planning_or_query() {
     f.start_ok(wb, "t1", &f.a_tok, csv()).await;
     f.start_ok(wb, "t1", &f.a_tok, csv()).await;
     let session = f.open(wb, "t1", &f.a_tok).await;
+    // Both running jobs have asked the engine before the calls are counted.
+    for _ in 0..500 {
+        if f.engine.calls().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(f.engine.calls().len(), 2);
     let (executed, streamed) = (
         f.engine.executes.lock().unwrap().len(),
         f.engine.calls().len(),
