@@ -1,7 +1,7 @@
 //! Cross-tab layout (G4 T2): a pivot's ROLLUP result laid out as cells from its anchor.
 //!
 //! Pure: no engine, no I/O. The order of rows, columns, totals and percentages matches the
-//! browser's `buildPivot` (`frontend/src/components/chart/pivot/engine.ts`); the golden
+//! browser's `buildPivot` (`engine.ts` of the chart pivot component); the golden
 //! fixtures in `tests/fixtures/pivot` hold both sides to it.
 //!
 //! The grid, Excel's tabular form without merges:
