@@ -29,11 +29,15 @@ export function sourceTabs(doc: WorkbookDoc): SheetTab[] {
   return (doc.tabs ?? []).flatMap(tab => {
     if (tab.kind === "data") return [tab];
     return (tab.objects ?? []).flatMap((o): SheetTab[] => {
-      if (o.type !== "table") return [];
-      const { type: _type, id, anchor: _anchor, size: _size, fill_sheet: _fill, ...rest } = o;
-      return [{ key: id, kind: "data", ...rest }];
+      return o.type === "table" ? [tableTab(o)] : [];
     });
   });
+}
+
+/** A connected table shaped as the data tab it reads like (key = object id): its columns, order, sort and filters. */
+export function tableTab(table: TableObject): SheetTab {
+  const { type: _type, id, anchor: _anchor, size: _size, fill_sheet: _fill, styles: _styles, ...rest } = table;
+  return { key: id, kind: "data", ...rest };
 }
 
 /** The first `oN` that no tab key and no object id uses: routes take either as the same path part. */

@@ -82,7 +82,9 @@ export function useSheetClipboard(options: UseSheetClipboardOptions) {
     const owns = () => {
       const { frameRef, editing } = optionsRef.current;
       const frame = frameRef.current;
-      return !editing && frame !== null && frame.contains(document.activeElement);
+      const active = document.activeElement;
+      // A table, pivot or chart over the cells has the focus: what is copied or pasted there is not about the cells under the selection.
+      return !editing && frame !== null && frame.contains(active) && active?.closest("[data-object-id]") == null;
     };
 
     const onCopy = (kind: "copy" | "cut") => (event: ClipboardEvent) => {

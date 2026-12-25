@@ -19,6 +19,8 @@ export interface ObjectLayerProps {
   renderObject: (o: SheetObject, box: Box, s: { selected: boolean; visible: boolean }) => ReactNode;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
+  /** The viewer's zoom. The axes, the marker and the header are already drawn sizes; only a chart's own pixels are scaled here. */
+  zoom?: number;
 }
 
 /** Tables and charts take every pointer event. A pivot's cells belong to the host grid, so only its border is its own. */
@@ -56,7 +58,7 @@ function canScroll(el: Element, dx: number, dy: number): boolean {
  * starts after the row numbers, the header and the frozen columns, so it goes under them. An object anchored in the frozen
  * columns stays put sideways; when it reaches past them it is cut where its last cell has scrolled to, and covers no other cell.
  */
-export function ObjectLayer({ objects, rows, cols, frozenCols, marker, header, scroller, renderObject, selectedId, onSelect }: ObjectLayerProps) {
+export function ObjectLayer({ objects, rows, cols, frozenCols, marker, header, scroller, renderObject, selectedId, onSelect, zoom = 1 }: ObjectLayerProps) {
   const root = useRef<HTMLDivElement | null>(null);
   const nodes = useRef(new Map<string, HTMLElement>());
   const frozenWidth = cols.offset(frozenCols);
@@ -66,11 +68,11 @@ export function ObjectLayer({ objects, rows, cols, frozenCols, marker, header, s
     return ordered.map(object => {
       const range = footprintOf(object);
       const { r, c } = object.anchor;
-      const box = range === null || object.type === "chart" ? { x: cols.offset(c), y: rows.offset(r), w: object.type === "chart" ? object.px.w : 0, h: object.type === "chart" ? object.px.h : 0 } : boxOf(range, rows, cols);
+      const box = range === null || object.type === "chart" ? { x: cols.offset(c), y: rows.offset(r), w: object.type === "chart" ? Math.round(object.px.w * zoom) : 0, h: object.type === "chart" ? Math.round(object.px.h * zoom) : 0 } : boxOf(range, rows, cols);
       const pinned = (range?.c0 ?? c) < frozenCols;
       return { object, box, pinned, loose: pinned && range !== null ? Math.max(0, box.x + box.w - frozenWidth) : 0 };
     });
-  }, [objects, rows, cols, frozenCols, frozenWidth]);
+  }, [objects, rows, cols, frozenCols, frozenWidth, zoom]);
 
   /** Mounted objects, each with whether it is on screen. State changes only when one comes near, goes away or crosses the edge. */
   const [shown, setShown] = useState<ReadonlyMap<string, boolean>>(() => new Map());

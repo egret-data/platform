@@ -1382,6 +1382,7 @@ function Workbench({
               onNotices={onNotices}
               gridlines={gridlines}
               zoom={zoom / 100}
+              objects={tab?.objects}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
               onJumpTab={jumpToTab}

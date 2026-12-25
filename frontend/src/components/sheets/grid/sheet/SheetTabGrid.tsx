@@ -763,7 +763,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           }}
         />
       )}
-      {objectLayer?.({ frame: frameRef, columns, rowCount: source.rowCount(), defaultRowHeight: zoomedSize(SHEET_ROW_HEIGHT, zoom), sizedRows: source.sizedRows(), rowHeight, frozenCols: source.frozen.columns, marker: markerWidth, header: headerHeight })}
+      {objectLayer?.({ frame: frameRef, columns, rowCount: source.rowCount(), defaultRowHeight: SHEET_ROW_HEIGHT, sizedRows: source.sizedRows(), rowHeight, frozenCols: source.frozen.columns, marker: MARKER_WIDTH, header: HEADER_HEIGHT, zoom })}
       <SheetOpsBanner ops={ops} />
       {loadError !== null && (
         <div role="alert" className="absolute inset-x-0 bottom-0 z-30 flex items-center gap-2 border-t bg-background p-2 text-sm">

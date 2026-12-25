@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FUNCTIONS } from "../../formula/fixtures";
 import { OPEN_GATE, type LeaseGate } from "../../collab/gate";
@@ -85,5 +85,27 @@ describe("SheetTabGrid: every write of the grid (format, clear format, borders, 
     act(() => writeAll(stale));
     expect(submit).not.toHaveBeenCalled();
     expect(api().paint).toBe("off");
+  });
+});
+
+describe("SheetTabGrid: the clipboard while an object over the cells has the focus", () => {
+  it("a paste or cut in a table does not touch the cells selected under it; one on the grid does", async () => {
+    const submit = vi.fn(async (_ops: CellOp[]) => {});
+    const ops = { submit, problem: null, unsavedCopy: null, pending: 0, canUndo: false, canRedo: false } as unknown as SheetOps;
+    const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+    render(
+      <SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 1, col: 1 }}
+        objectLayer={() => <><div data-object-id="o1"><button type="button">in the table</button></div><button type="button">on the grid</button></>} />,
+    );
+    const paste = async (name: string) => {
+      screen.getByRole("button", { name }).focus();
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.assign(event, { clipboardData: { getData: (t: string) => (t === "text/plain" ? "a\tb" : "") } });
+      await act(async () => void window.dispatchEvent(event));
+    };
+    await paste("in the table");
+    expect(submit).not.toHaveBeenCalled();
+    await paste("on the grid");
+    expect(submit).toHaveBeenCalledTimes(1);
   });
 });

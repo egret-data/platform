@@ -1,0 +1,374 @@
+import type { ReactNode } from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createRef } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ObjectHeader } from "@/api/generated/model";
+import { COLUMNS, FakeSheetsServer, WB_URL, WORKBOOK, WS } from "../../grid/__tests__/fakeSheetsServer";
+import type { TableObject as TableObjectDoc } from "../../doc/objects";
+import { TableObject, type TableHandle, type TableObjectProps } from "../TableObject";
+
+/** The grid's props as the table hands them over; the grid itself is the real one. */
+const grids = vi.hoisted(() => ({ last: new Map<string, Record<string, unknown>>() }));
+vi.mock("@glide-grid", async load => {
+  const real = await load<typeof import("@glide-grid")>();
+  const { createElement, forwardRef } = await import("react");
+  return {
+    ...real,
+    DataEditor: forwardRef((props: Record<string, unknown>, ref) => {
+      grids.last.set((props.columns as { id: string }[]).map(c => c.id).join(), props);
+      grids.last.set("last", props);
+      return createElement(real.DataEditor as never, { ...props, ref } as never);
+    }),
+  };
+});
+const grid = () => grids.last.get("last") as { columns: { id: string; title: string; width: number; hasMenu: boolean }[]; rows: number; rowHeight: number; headerHeight: number; width: number; height: number; theme: Record<string, unknown>; gridSelection: { current?: { cell: [number, number] } }; getCellContent: (at: [number, number]) => { displayData?: string; kind: string }; onGridSelectionChange: (s: unknown) => void; onVisibleRegionChanged: (r: object) => void; onHeaderMenuClick: (col: number, r: object) => void; freezeColumns: number };
+
+const table = (over: Partial<TableObjectDoc> = {}): TableObjectDoc => ({
+  type: "table",
+  id: "o1",
+  name: "Orders",
+  anchor: { r: 2, c: 1 },
+  size: { rows: 10, cols: 3 },
+  source: { type: "table", database_id: "db1", catalog: "iceberg", schema: "sales", table: "orders" },
+  ...over,
+});
+const header = (over: Partial<ObjectHeader> = {}): ObjectHeader => ({ id: "o1", type: "table", name: "Orders", anchor: { r: 2, c: 1 }, footprint: null, columns: [...COLUMNS], data_as_of: null, pinned: false, ...over });
+
+let server: FakeSheetsServer;
+let restore: () => void;
+beforeEach(() => {
+  server = new FakeSheetsServer();
+  server.installFetch(vi.stubGlobal);
+  grids.last.clear();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly cb: ResizeObserverCallback) {}
+    observe(target: Element) {
+      this.cb([{ target, contentRect: { width: 300, height: 230 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
+    unobserve() {}
+    disconnect() {}
+  });
+  const rect = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 300, bottom: 230, width: 300, height: 230, toJSON: () => ({}) }) as DOMRect;
+  Element.prototype.scrollTo = vi.fn() as never;
+  restore = () => { HTMLElement.prototype.getBoundingClientRect = rect; };
+});
+afterEach(() => {
+  restore();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const base: TableObjectProps = { ws: WS, workbookId: WORKBOOK, table: table(), header: header(), box: { x: 0, y: 0, w: 300, h: 252 }, captionHeight: 21, headerHeight: 21, colWidths: [100, 90, 110], mode: "light", canWrite: true, active: false };
+const wrap = (ui: ReactNode) => <MemoryRouter>{ui}</MemoryRouter>;
+function mount(over: Partial<TableObjectProps> = {}) {
+  const view = render(wrap(<TableObject {...base} {...over} />));
+  return { ...view, update: (next: Partial<TableObjectProps>) => view.rerender(wrap(<TableObject {...base} {...over} {...next} />)) };
+}
+const sent = (what: string, id = "o1") => server.requests.filter(r => r.path === `${WB_URL}/tabs/${id}/${what}`);
+const loaded = (id = "o1") => waitFor(() => expect(sent("window", id).length).toBeGreaterThan(0));
+const count = () => document.querySelector("[data-name='table-row-count']")?.textContent;
+const text = (col: number, row: number) => grid().getCellContent([col, row]).displayData;
+const reply409 = { status: 409, body: { error: "moved on", code: "version_conflict" } };
+
+describe("TableObject: the caption", () => {
+  it("shows the name, the source and counting… until the server counted, then the rows", async () => {
+    let counted!: () => void;
+    server.total = null;
+    server.trueTotal = 12_000_000;
+    server.countReplyDelay = () => new Promise<void>(r => (counted = r));
+    mount();
+    const caption = document.querySelector("[data-name='table-caption']")!;
+    expect(caption).toHaveTextContent("Orders");
+    expect(caption).toHaveTextContent("iceberg.sales.orders");
+    expect(count()).toBe("counting…");
+    await loaded();
+    await waitFor(() => expect(text(0, 0), "the rows do not wait for the count").toMatch(/\d/));
+    expect(count()).toBe("counting…");
+    await act(async () => counted());
+    await waitFor(() => expect(count()).toBe("12,000,000 rows"));
+  });
+
+  it("says when there is no row count, and one row is one row", async () => {
+    server.total = null;
+    server.trueTotal = 5_000;
+    server.onCount = () => ({ status: 500, body: { error: "no", code: "x" } });
+    const view = mount();
+    await waitFor(() => expect(count()).toBe("row count unavailable"));
+    view.unmount();
+    server.total = 1;
+    server.onCount = null;
+    mount();
+    await waitFor(() => expect(count()).toBe("1 row"));
+  });
+
+  it.each([
+    [{ type: "sql", database_id: "d", sql: "select secret" } as const, "SQL query"],
+    [{ type: "dataset", dataset_id: "x" } as const, "Dataset"],
+    [{ type: "saved_query", query_id: "x" } as const, "Saved query"],
+  ])("names a %o source", (source, label) => {
+    mount({ table: table({ source }) });
+    expect(document.querySelector("[data-name='table-caption']")).toHaveTextContent(label);
+  });
+});
+
+describe("TableObject: columns", () => {
+  it("headers use the document's labels, order and hidden columns, before and after the open", async () => {
+    mount({ table: table({ columns: [{ id: "status", width: 80, label: "State" }, { id: "paid", width: 80, hidden: true }], order: ["status", "order_id"] }) });
+    expect(grid().columns.map(c => c.title)).toEqual(["State", "order_id", "day", "created"]);
+    await loaded();
+    expect(grid().columns.map(c => c.title)).toEqual(["State", "order_id", "day", "created"]);
+    await waitFor(() => expect(text(1, 0)).toMatch(/\d/));
+  });
+
+  it("the first columns are as wide as the sheet's under them; the ones past the box keep their own width", async () => {
+    mount({ table: table({ columns: [{ id: "day", width: 222 }] }) });
+    expect(grid().columns.map(c => c.width).slice(0, 4)).toEqual([100, 90, 110, 222]);
+    await loaded();
+  });
+
+  it("a masked column keeps its mark", async () => {
+    server.columns = COLUMNS.map(c => ({ ...c, masked: c.id === "status" }));
+    mount({ header: null });
+    expect(await screen.findByRole("list", { name: "Masked columns" })).toHaveTextContent("status");
+  });
+
+  it("500 columns, and a footprint of one row and one column", async () => {
+    server.columns = Array.from({ length: 500 }, (_, i) => ({ ...COLUMNS[0]!, id: `c${i}`, title: `c${i}` }));
+    mount({ header: null, table: table({ size: { rows: 1, cols: 1 } }), box: { x: 0, y: 0, w: 100, h: 63 }, colWidths: [100] });
+    await loaded();
+    expect(grid().columns).toHaveLength(500);
+    expect([grid().width, grid().height, grid().headerHeight]).toEqual([100, 42, 21]);
+  });
+});
+
+describe("TableObject: its session", () => {
+  it("opens once per mount with the object's id, reads its windows there, and lets go on unmount", async () => {
+    server.countReplyDelay = () => new Promise(() => {});
+    const view = mount();
+    await loaded();
+    view.update({ active: true });
+    view.update({ mode: "dark" });
+    view.update({ table: table({ name: "Renamed", columns: [{ id: "status", width: 80, label: "x", format: { kind: "text" } as never }], anchor: { r: 9, c: 9 } }) });
+    expect(sent("open")).toHaveLength(1);
+    expect(server.requests.every(r => !r.path.includes("/tabs/") || r.path.includes("/tabs/o1/"))).toBe(true);
+    await waitFor(() => expect(sent("count")).toHaveLength(1));
+    const { signal } = sent("count")[0]!;
+    expect(signal!.aborted).toBe(false);
+    view.unmount();
+    expect(signal!.aborted).toBe(true);
+    const before = server.requests.length;
+    await act(async () => void (await new Promise(r => setTimeout(r, 30))));
+    expect(server.requests).toHaveLength(before);
+  });
+
+  it("two tables on one source have their own sessions and scroll apart", async () => {
+    render(wrap(<><TableObject {...base} /><TableObject {...base} table={table({ id: "o2", name: "Again" })} header={header({ id: "o2" })} /></>));
+    await loaded("o1");
+    await loaded("o2");
+    const session = (id: string) => (sent("window", id)[0]!.body as { session: string }).session;
+    expect(session("o1")).not.toBe(session("o2"));
+    // the last grid rendered is one table's; its scroll asks only that table
+    const [a, b] = [sent("window", "o1").length, sent("window", "o2").length];
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 700, width: 3, height: 10 }));
+    await waitFor(() => expect(sent("window", "o1").length + sent("window", "o2").length).toBeGreaterThan(a + b));
+    expect([sent("window", "o1").length > a, sent("window", "o2").length > b].filter(Boolean)).toHaveLength(1);
+  });
+
+  it("a sort change opens a new session, and a late reply of the old one is dropped", async () => {
+    let late!: () => void;
+    server.windowReplyDelay = () => new Promise<void>(r => (late = r));
+    const view = mount();
+    await waitFor(() => expect(sent("window")).toHaveLength(1));
+    const old = late;
+    server.windowReplyDelay = null;
+    server.total = 7;
+    view.update({ table: table({ sort: [{ column: "order_id", dir: "desc" }] }) });
+    await waitFor(() => expect(count()).toBe("7 rows"));
+    await waitFor(() => expect(text(0, 0)).toMatch(/\d/));
+    const shown = text(0, 0);
+    expect(sent("open")).toHaveLength(2);
+    await act(async () => old());
+    expect([text(0, 0), count()]).toEqual([shown, "7 rows"]);
+  });
+
+  it("an expired session (410) is opened again once, without a word", async () => {
+    server.onWindow = call => (call === 1 ? { status: 410, body: { error: "gone", code: "session_expired" } } : null);
+    mount();
+    await waitFor(() => expect(text(0, 0)).toMatch(/\d/));
+    expect(sent("open")).toHaveLength(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a refresh that pinned newer data reads the table again; a new describe time of an unpinned one does not", async () => {
+    const view = mount({ header: header({ pinned: true, data_as_of: "2026-12-26T01:00:00Z" }) });
+    await loaded();
+    view.update({ header: header({ pinned: true, data_as_of: "2026-12-26T02:00:00Z" }) });
+    await waitFor(() => expect(sent("open")).toHaveLength(2));
+    view.update({ header: header({ pinned: false, data_as_of: "2026-12-26T03:00:00Z" }) });
+    await waitFor(() => expect(sent("open")).toHaveLength(3));
+    view.update({ header: header({ pinned: false, data_as_of: "2026-12-26T04:00:00Z" }) });
+    await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+    expect(sent("open")).toHaveLength(3);
+  });
+});
+
+describe("TableObject: when the source cannot be read", () => {
+  it("a refused source (403 on open) shows the access message in the box and asks nothing more", async () => {
+    server.onOpen = () => ({ status: 403, body: { error: "no", code: "source_forbidden", object: "iceberg.sales.orders" } });
+    mount({ header: null });
+    expect(await screen.findByRole("alert")).toHaveTextContent("You do not have access to iceberg.sales.orders");
+    expect(sent("window")).toHaveLength(0);
+    expect(count()).toBeUndefined();
+  });
+
+  it("the sheet's open already said source_forbidden: the same message, and the source is not opened", async () => {
+    mount({ header: header({ columns: [], error: "source_forbidden" }) });
+    expect(screen.getByRole("alert")).toHaveTextContent("You do not have access to iceberg.sales.orders");
+    await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+    expect(sent("open")).toHaveLength(0);
+  });
+
+  it("source_error shows its sentence, never an empty table; Retry reads it", async () => {
+    mount({ header: header({ columns: [], error: "source_error" }) });
+    expect(screen.getByRole("alert")).toHaveTextContent("This table could not be read from its source.");
+    expect(screen.queryByText("No rows")).toBeNull();
+    expect(sent("open")).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(text(0, 0)).toMatch(/\d/));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("version_conflict in the header is read again by the table's own open", async () => {
+    mount({ header: header({ columns: [], error: "version_conflict" }) });
+    await waitFor(() => expect(text(0, 0)).toMatch(/\d/));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a 409 on open is asked again quietly; when it goes on, the sentence with Try again, and that brings the rows", async () => {
+    vi.useFakeTimers();
+    server.onOpen = call => (call <= 4 ? reply409 : null);
+    mount();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_100)));
+    expect(sent("open")).toHaveLength(3);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_600)));
+    expect(sent("open")).toHaveLength(4);
+    expect(screen.getByRole("alert")).toHaveTextContent("The workbook changed while it was being read");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(50)));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(text(0, 0)).toMatch(/\d/);
+  });
+
+  it("a 409 on a window that goes on: the grid, its rows and the selection stay, and Try again reads the window", async () => {
+    vi.useFakeTimers();
+    mount({ active: true });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20)));
+    const first = text(0, 0);
+    act(() => grid().onGridSelectionChange({ columns: grid().gridSelection, rows: grid().gridSelection, current: { cell: [1, 3], range: { x: 1, y: 3, width: 1, height: 1 }, rangeStack: [] } }));
+    server.onWindow = () => reply409;
+    const before = sent("window").length;
+    await act(async () => {
+      grid().onVisibleRegionChanged({ x: 0, y: 600, width: 3, height: 10 });
+      await vi.advanceTimersByTimeAsync(2_700);
+    });
+    expect(sent("window").length - before).toBe(4);
+    expect(screen.getByRole("alert")).toHaveTextContent("The workbook changed while it was being read");
+    expect(text(0, 0)).toBe(first);
+    expect(grid().gridSelection.current?.cell).toEqual([1, 3]);
+    server.onWindow = null;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(50)));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(text(0, 600)).toMatch(/\d/);
+    expect(grid().gridSelection.current?.cell).toEqual([1, 3]);
+  });
+
+  it("another failed window shows Retry under the rows that are there", async () => {
+    server.onWindow = call => (call === 1 ? { status: 503, body: { error: "x", code: "window_build_unavailable" } } : null);
+    mount();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The rows could not be prepared right now");
+    await userEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(text(0, 0)).toMatch(/\d/);
+  });
+
+  it("a table with no rows says so", async () => {
+    server.total = 0;
+    mount();
+    expect(await screen.findByText("No rows")).toBeInTheDocument();
+    expect(count()).toBe("0 rows");
+  });
+});
+
+describe("TableObject: control, focus and zoom", () => {
+  it("while someone else edits, the table still reads; its headers offer no menu and it says nothing of its own about control", async () => {
+    const onHeaderMenu = vi.fn();
+    const view = mount({ canWrite: false, onHeaderMenu });
+    await waitFor(() => expect(text(0, 0)).toMatch(/\d/));
+    expect(grid().columns.every(c => !c.hasMenu)).toBe(true);
+    act(() => grid().onHeaderMenuClick(0, {}));
+    expect(onHeaderMenu).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(server.requests.some(r => r.method === "PUT" || r.path.endsWith("/cells"))).toBe(false);
+    view.update({ canWrite: true });
+    act(() => grid().onHeaderMenuClick(1, { x: 1 }));
+    expect(onHeaderMenu).toHaveBeenCalledWith("status", { x: 1 });
+    expect(sent("open")).toHaveLength(1);
+  });
+
+  it("keys pressed in the table do not reach the sheet, except undo and redo", async () => {
+    const onKey = vi.fn();
+    render(wrap(<div onKeyDown={e => onKey(e.key)}><TableObject {...base} /></div>));
+    await loaded();
+    const inside = document.querySelector("[data-name='table-object']")!;
+    for (const init of [{ key: "Delete" }, { key: "x" }, { key: "b", ctrlKey: true }, { key: "z", ctrlKey: true }, { key: "y", metaKey: true }]) fireEvent.keyDown(inside, init);
+    expect(onKey.mock.calls.flat()).toEqual(["z", "y"]);
+  });
+
+  it("a press anywhere on the table takes the focus at once, so the next key is not the sheet's", async () => {
+    mount();
+    await loaded();
+    fireEvent.pointerDown(document.querySelector("[data-name='table-caption']")!);
+    expect(document.querySelector("[data-name='table-object']")!.contains(document.activeElement)).toBe(true);
+  });
+
+  it("the selection shows only while the table is the selected object, and is kept meanwhile", async () => {
+    const onSelection = vi.fn();
+    const ref = createRef<TableHandle>();
+    const view = mount({ active: true, onSelection, handleRef: ref });
+    await loaded();
+    act(() => ref.current!.enter({ row: 4, col: 2 }));
+    expect(grid().gridSelection.current?.cell).toEqual([2, 4]);
+    expect(onSelection).toHaveBeenLastCalledWith(expect.objectContaining({ current: expect.objectContaining({ cell: [2, 4] }) }));
+    view.update({ active: false });
+    expect(grid().gridSelection.current).toBeUndefined();
+    expect(onSelection).toHaveBeenLastCalledWith(null);
+    view.update({ active: true });
+    expect(grid().gridSelection.current?.cell).toEqual([2, 4]);
+  });
+
+  it("scrollToRow asks for the rows there at once", async () => {
+    server.total = 12_000_000;
+    const ref = createRef<TableHandle>();
+    mount({ handleRef: ref });
+    await loaded();
+    act(() => ref.current!.scrollToRow(5_000_000));
+    await waitFor(() => expect(sent("window").some(r => { const b = r.body as { offset: number; limit: number }; return b.offset <= 5_000_000 && b.offset + b.limit > 5_000_000; })).toBe(true));
+  });
+
+  it.each([[0.5, 11, "6.5px", 50], [1, 21, "13px", 100], [2, 42, "26px", 200]])("at zoom %s: rows, font and widths are drawn scaled", async (zoom, row, font, width) => {
+    const px = (n: number) => Math.round(n * zoom);
+    mount({ zoom, table: table({ columns: [{ id: "day", width: 200 }] }), box: { x: 0, y: 0, w: px(300), h: px(252) }, captionHeight: px(21), headerHeight: px(21), colWidths: [px(100), px(90), px(110)] });
+    await loaded();
+    expect([grid().rowHeight, grid().headerHeight, grid().theme.baseFontStyle]).toEqual([row, px(21), font]);
+    expect(grid().columns.map(c => c.width).slice(0, 4)).toEqual([width, px(90), px(110), px(200)]);
+    expect(grid().height).toBe(px(252) - px(21));
+    // 200 px at 100 % hold the same text at every zoom
+    await waitFor(() => expect(text(0, 0)).toMatch(/\d/));
+    expect(document.querySelector<HTMLElement>("[data-name='table-caption']")!.style.fontSize).toBe(font);
+  });
+});
