@@ -76,11 +76,14 @@ describe("where a shortcut must do nothing", () => {
     ["format.num.currency", { code: "Digit4", mod: true, shift: true }],
     ["format.clear", { code: "Backslash", mod: true }],
     ["edit.fill-down", { key: "d", mod: true }],
+    ["edit.delete", { key: "Delete" }],
   ] as const;
+  // Glide keeps Delete from the browser whoever presses it.
+  const VIEWER = { "edit.delete": "prevented" } as Record<string, string>;
 
   it.each(FORMAT_KEYS)("a viewer pressing %s changes nothing", async (id, chord) => {
     perms.current = new Set(["sheet:read"]);
-    expect(await pressAndRecord(chord, false, id)).toBe("nothing");
+    expect(await pressAndRecord(chord, false, id)).toBe(VIEWER[id] ?? "nothing");
   });
 
   it.each([
