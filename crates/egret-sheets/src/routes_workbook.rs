@@ -1214,7 +1214,7 @@ pub(crate) async fn list_workbooks(
         (status = 201, description = "Workbook created", body = Workbook),
         (status = 400, description = "Invalid name or workbook document", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing sheet:write", body = ErrorBody),
+        (status = 403, description = "Missing sheet:write; `source_forbidden` (the document names a source the caller may not read; nothing is stored and no column name or count is sent), or SQL without `query:run`", body = ErrorBody),
         (status = 404, description = "Folder not in this workspace", body = ErrorBody),
         (status = 409, description = "`doc_schema`: a schema-2 document while the server keeps documents at schema 1", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1238,6 +1238,8 @@ pub(crate) async fn create_workbook(
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
     }
+    // A6: every source of a new document must be readable by its creator.
+    probe_sources(&st, &ctx, &doc).await?;
     let wb = store::create(
         &st.db,
         ctx.workspace_id,
@@ -2727,6 +2729,27 @@ pub(crate) async fn probe_source(
         }
         Err(_) => Ok(None),
     }
+}
+
+/// [`probe_source`] for every source of `doc`, each once and four at a time. The first refusal in
+/// document order is the answer.
+async fn probe_sources(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    doc: &WorkbookDoc,
+) -> SheetsResult<()> {
+    use futures_util::{StreamExt, TryStreamExt};
+    let mut sources: Vec<TabSource> = Vec::new();
+    for src in source::sources_of(doc) {
+        if !sources.contains(src) {
+            sources.push(src.clone());
+        }
+    }
+    futures_util::stream::iter(sources)
+        .map(|src| async move { probe_source(st, ctx, &src, false).await })
+        .buffered(4)
+        .try_for_each(|_| async { Ok(()) })
+        .await
 }
 
 fn snapshot_id(v: &Value) -> Option<i64> {

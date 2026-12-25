@@ -692,3 +692,114 @@ async fn drill_on_schema_1_is_unchanged() {
     assert_eq!(tab.kind, TabKind::Data);
     assert!(tab.source.is_some() && tab.objects.is_empty());
 }
+
+// ── A6 on whole documents: create refuses, duplicate and restore do not ─────────────────────
+
+/// Everything `tok` can learn about table `t1` of workbook `id`: the header, the open, the rows
+/// and the count. None of it holds a row, a column name or a number of rows.
+async fn assert_source_closed(t: &T, tok: &str, id: Uuid) {
+    let post = |path: String, body: Value| {
+        let app = &t.f.app;
+        let path = format!("/v1/ws/{}/sheets/{id}/tabs/{path}", t.f.slug);
+        async move { send(app, "POST", &path, Some(tok), &[], Some(body)).await }
+    };
+    let (s, _, b) = post("s1/open".into(), json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let h = &b["objects"][0];
+    assert_eq!(h["id"], "t1", "{b}");
+    assert_eq!(h["error"], "source_forbidden", "{b}");
+    assert_eq!(h["columns"], json!([]), "{b}");
+    assert_no_leak(&b);
+    for (path, body) in [
+        ("t1/open", json!({})),
+        ("t1/window", json!({ "offset": 0, "limit": 5 })),
+        ("t1/count", json!({})),
+        ("t1/summary", json!({ "column": "c0", "rows": "all" })),
+    ] {
+        let (s, _, b) = post(path.into(), body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{path}: {b}");
+        assert_eq!(b["code"], "source_forbidden", "{path}: {b}");
+        assert_no_leak(&b);
+        assert!(b.get("rows").is_none() && b.get("total").is_none(), "{b}");
+    }
+}
+
+#[tokio::test]
+async fn create_refuses_a_source_the_creator_may_not_read() {
+    let t = T::new(3).await;
+    t.forbid(t.f.editor);
+    let host = |objects: Value| {
+        json!({ "schema": 2, "active_tab": "s1", "tabs": [
+        { "key": "s1", "name": "Sheet 1", "kind": "sheet", "objects": objects } ] })
+    };
+    let with_table = host(json!([t.table("t1", "Orders", 0, t.source("orders"))]));
+    let mut data_tab = doc_with_tabs(vec![json!({
+        "key": "t1", "name": "Orders", "kind": "data", "source": t.source("orders"),
+        "columns": [], "order": [], "frozen": { "columns": 0 }, "sort": [], "filters": [] })]);
+    data_tab["schema"] = json!(1);
+    data_tab["active_tab"] = json!("t1");
+    let rows = workbook_rows(&t.f).await;
+    let create = |tok: String, doc: Value| {
+        let f = &t.f;
+        async move {
+            let body = json!({ "name": format!("wb {}", Uuid::new_v4()), "doc": doc });
+            let path = format!("/v1/ws/{}/sheets", f.slug);
+            let (s, _, b) = send(&f.app, "POST", &path, Some(&tok), &[], Some(body)).await;
+            (s, b)
+        }
+    };
+    for doc in [&with_table, &data_tab] {
+        let (s, b) = create(t.f.editor_tok.clone(), doc.clone()).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+        assert_eq!(b["code"], "source_forbidden", "{b}");
+        assert_no_leak(&b);
+    }
+    assert_eq!(workbook_rows(&t.f).await, rows, "nothing was stored");
+    // SQL text needs `query:run`, and the engine is not asked before that.
+    t.probe.calls.store(0, Ordering::SeqCst);
+    let sql = host(json!([t.table("t1", "Orders", 0, t.sql_source())]));
+    let (s, b) = create(t.writer_tok.clone(), sql).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(t.probe.calls.load(Ordering::SeqCst), 0);
+    // Whoever reads the source creates it, and a document without a source asks nothing.
+    for doc in [with_table, data_tab] {
+        let (s, b) = create(t.f.owner_tok.clone(), doc).await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+    }
+    let (s, b) = create(t.f.editor_tok.clone(), host(json!([]))).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+}
+
+#[tokio::test]
+async fn a_duplicate_keeps_a_forbidden_source_closed() {
+    let mut t = T::new(3).await;
+    let t1 = t.table("t1", "Orders", 0, t.source("orders"));
+    t.ok(json!([{ "op": "object_insert", "object": t1 }])).await;
+    t.forbid(t.f.editor);
+    let (s, b) = duplicate(&t.f, &t.f.editor_tok, t.id, "Copy").await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let copy = b["id"].as_str().unwrap().parse().unwrap();
+    assert_source_closed(&t, &t.f.editor_tok, copy).await;
+}
+
+#[tokio::test]
+async fn a_restored_version_keeps_a_forbidden_source_closed() {
+    let mut t = T::new(3).await;
+    let t1 = t.table("t1", "Orders", 0, t.source("orders"));
+    let v = t.ok(json!([{ "op": "object_insert", "object": t1 }])).await["version"]
+        .as_i64()
+        .unwrap();
+    t.forbid(t.f.editor);
+    // Another author's save is a new version: the table is gone from the current document.
+    let (s, b) = t
+        .ops_as(
+            &t.f.editor_tok,
+            json!([{ "op": "object_delete", "id": "t1" }]),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(b["version"].as_i64().unwrap() > v, "{b}");
+    let (s, b) = restore(&t.f, &t.f.editor_tok, t.id, v).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_source_closed(&t, &t.f.editor_tok, t.id).await;
+}
