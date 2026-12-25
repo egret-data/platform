@@ -15,6 +15,7 @@ import { GRID_TEST_ID, useSidePanel, type PanelKind } from "@/components/sheets/
 import { stepRegion } from "@/components/sheets/shell/regions";
 import { SidePanel } from "@/components/sheets/shell/SidePanel";
 import { Toolbar } from "@/components/sheets/shell/Toolbar";
+import { readZoom, writeZoom } from "@/components/sheets/shell/zoom";
 import { TabStrip } from "@/components/sheets/TabStrip";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -24,6 +25,8 @@ const actions = buildActions();
 const params = new URLSearchParams(location.search);
 const dark = params.get("theme") === "dark";
 const readOnly = params.get("readonly") === "1";
+// `full=1` lets the shell take the whole window, for toolbar screenshots at each width.
+const WIDTH = params.get("full") === "1" ? "100%" : "min(1100px, 100%)";
 document.documentElement.classList.toggle("dark", dark);
 
 const snapshot: SheetSnapshot = {
@@ -53,6 +56,11 @@ function Harness() {
   const side = useSidePanel();
   const [grid, setGrid] = useState<SheetGridApi | null>(null);
   const [active, setActive] = useState("t1");
+  const [zoom, setZoomState] = useState(() => readZoom());
+  const setZoom = (percent: number) => {
+    setZoomState(percent);
+    writeZoom(percent);
+  };
   // F6 and Shift+F6 as the workbook screen wires them (SheetView): the grid region takes focus through the grid's API.
   const gridNow = useRef(grid);
   useEffect(() => {
@@ -68,6 +76,7 @@ function Harness() {
     writable: !readOnly, canCreate: true, canTrash: false, trashing: false, tab: "sheet", canUndo: false, canRedo: false, undo: noop, redo: noop,
     sheetGrid: grid, panel: side.panel?.kind ?? null,
     togglePanel: (kind: PanelKind) => (side.panel?.kind === kind ? side.close() : side.open({ kind })), gridlines: true, setGridlines: noop,
+    zoom, setZoom,
     insert: { pivot: { why: "Not in this harness", sourceKey: null }, chart: { why: "Not in this harness", source: null } },
     tabLimitWhy: null, insertPivot: noop, insertChart: noop, insertSheet: noop, insertDataTab: noop, canRefresh: false, refresh: noop,
     canGoToRow: false, goToRow: noop, newWorkbook: noop, openList: noop, makeCopy: noop, moveToTrash: noop, customFormat: noop, confirmMerge: noop,
@@ -75,17 +84,17 @@ function Harness() {
   };
   return (
     <TooltipProvider>
-      <div style={{ width: "min(1100px, 100%)" }} className="flex flex-wrap items-center">
+      <div style={{ width: WIDTH }} className="flex flex-wrap items-center">
         <MenuBar actions={actions} ctx={ctx} />
         <Toolbar actions={actions} ctx={ctx} />
       </div>
-      <div style={{ width: "min(1100px, 100%)", height: 620 }} className="flex border">
+      <div style={{ width: WIDTH, height: 620 }} className="flex border">
         <div data-testid={GRID_TEST_ID} tabIndex={-1} className="min-w-0 flex-1 outline-none">
-        <SheetTabGrid ws="acme" workbookId="wb1" source={source} ops={ops} tab="t1" mode={dark ? "dark" : "light"} canWrite={!readOnly} functions={FUNCTIONS} onApi={setGrid} />
+        <SheetTabGrid ws="acme" workbookId="wb1" source={source} ops={ops} tab="t1" mode={dark ? "dark" : "light"} canWrite={!readOnly} functions={FUNCTIONS} zoom={zoom / 100} onApi={setGrid} />
         </div>
         <SidePanel panel={side.panel} onClose={side.close}><p className="p-3 text-sm">Panel body</p></SidePanel>
       </div>
-      <div style={{ width: "min(1100px, 100%)" }}>
+      <div style={{ width: WIDTH }}>
         <TabStrip
           tabs={[{ key: "t0", name: "Orders", kind: "data" }, { key: "t1", name: "Plan", kind: "sheet" }]}
           activeKey={active}
