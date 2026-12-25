@@ -1785,9 +1785,9 @@ pub(crate) async fn get_version(
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
         (status = 400, description = "`invalid_input`: the restored document is over a workspace limit lowered since it was saved; `details.field` names it (`tabs`, `tabs[i].calculated` for `sheets.max_calc_columns`, `tabs[i].content` for a sheet tab using a row past `sheets.max_sheet_rows`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "No write access to this workbook", body = ErrorBody),
+        (status = 403, description = "No write access to this workbook, or `forbidden`: the version holds a SQL source the current document does not, and you lack `query:run`", body = ErrorBody),
         (status = 404, description = "No such workbook or version", body = ErrorBody),
-        (status = 409, description = "S5: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `version_conflict` when `If-Match` is stale (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)", body = ErrorBody),
+        (status = 409, description = "S5: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `version_conflict` when `If-Match` is stale, or when the workbook was saved while the restore was checked (nothing was restored, read it again and retry) (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)", body = ErrorBody),
         (status = 413, description = "`sheet_too_large` (`details.kind: filled`, `limit`, `would`): the sheet tabs would hold more filled cells than the workspace's `sheets.max_cells`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
@@ -1809,8 +1809,23 @@ pub(crate) async fn restore_version(
     };
     let guard = write_guard(&ctx, &headers)?;
     let caps = doc_caps(&st, &limits);
-    match store::restore_version(&st.db, ctx.workspace_id, wb.id, &guard, expected, v, &caps)
+    // The version is checked against the document it would replace, as a PUT is; the store then
+    // restores only if the workbook has not moved since (`wb.rev`).
+    let version = store::get_version(&st.db, ctx.workspace_id, wb.id, v)
         .await?
+        .ok_or_else(|| Error::NotFound("version".into()))?;
+    source::require_sql_authoring(&*st.pdp, &ctx, &version, Some(&wb.doc)).await?;
+    match store::restore_version(
+        &st.db,
+        ctx.workspace_id,
+        wb.id,
+        &guard,
+        expected,
+        v,
+        &caps,
+        wb.rev,
+    )
+    .await?
     {
         store::RestoreOutcome::Restored(mut wb) => {
             at_schema(&st, &mut wb.doc);

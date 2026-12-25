@@ -1201,7 +1201,9 @@ pub async fn get_version(
 
 /// Restore `from_version`'s document as a new version labelled "Restored from v{v}" (spec §3 S1-2),
 /// unless it is over one of the workspace's `caps`.
-/// S5: guarded by the edit lease; `expected_rev` is the optional `If-Match`.
+/// S5: guarded by the edit lease; `expected_rev` is the optional `If-Match`. `checked_rev` is
+/// the rev the caller checked the version against (G2: SQL authoring); a save since is a conflict.
+#[allow(clippy::too_many_arguments)]
 pub async fn restore_version(
     db: &Db,
     ws: WorkspaceId,
@@ -1210,6 +1212,7 @@ pub async fn restore_version(
     expected_rev: Option<i64>,
     from_version: i64,
     caps: &DocCaps,
+    checked_rev: i64,
 ) -> Result<RestoreOutcome> {
     let author = guard.user;
     let mut tx = db.pool.begin().await.map_err(row_err)?;
@@ -1243,7 +1246,8 @@ pub async fn restore_version(
         }
         LeaseCheck::Free | LeaseCheck::Held => {}
     }
-    if expected_rev.is_some_and(|e| e != rev) {
+    // A stale `If-Match`, or a save since the caller checked the version (G2: SQL authoring).
+    if expected_rev.is_some_and(|e| e != rev) || rev != checked_rev {
         let applied = lease::applied(&mut tx, workbook_id, guard).await?;
         return Ok(RestoreOutcome::VersionConflict {
             current_rev: rev,
