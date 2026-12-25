@@ -10,7 +10,6 @@ import { readSheetTokens } from "../theme/cssTokens";
 import { columnLetter, measureSheetText, sheetTheme, SHEET_ROW_HEIGHT, type SheetThemeMode } from "../theme/sheetTheme";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
 import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintOverlay, textPlan, type Painted } from "./cellPaint";
-import { formatShortcut } from "./formats";
 import { HeaderMenu } from "./HeaderMenus";
 import type { SheetGridApi } from "../../shell/gridApi";
 import { WorkbookFormulaBar } from "../../shell/WorkbookFormulaBar";
@@ -472,14 +471,6 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         moveTo(to.row, to.col);
         return;
       }
-      if (canWrite) {
-        const op = formatShortcut(event, range, source.style(activeCell.row, activeCell.col));
-        if (op !== null) {
-          event.cancel();
-          send([op]);
-          return;
-        }
-      }
       if (!canWrite || mod || event.altKey) return;
       const base = setSelection(syncCell(edit.current, activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col)), range);
       const printable = event.key.length === 1;
@@ -498,7 +489,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         startEditing(activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col), "edit");
       }
     },
-    [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, painter, selection, send, source, startEditing],
+    [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, painter, selection, source, startEditing],
   );
 
   const marqueeBox = clip.region(theme.accentLight ?? theme.accentColor);
