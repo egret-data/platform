@@ -82,9 +82,18 @@ describe("useSheetOps with the edit lease", () => {
     act(() => void hook.result.current.submit([set(0, 0, "a")]));
     await waitFor(() => expect(calls).toHaveLength(1));
     await act(async () => calls[0]!.reject(new ApiError(409, "Your editing session ended.", "edit_lost", { details: { state: heldByLan } })));
-    expect(hook.result.current.problem?.kind).toBe("error");
     expect(onConflict).not.toHaveBeenCalled();
     expect(lease.getSnapshot()).toMatchObject({ status: "lost", canEdit: false });
+  });
+
+  it("edit_lost puts what was not answered in the unsent list at once, without a Reload and without an error banner", async () => {
+    const { hook, onReload } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(new ApiError(409, "Your editing session ended.", "edit_lost", { details: { state: heldByLan } })));
+    expect(hook.result.current.problem).toBeNull();
+    expect(hook.result.current.kept?.rows.map(r => r.text)).toEqual(["a"]);
+    expect(onReload).not.toHaveBeenCalled();
   });
 
   it("a version_conflict keeps meaning conflict", async () => {

@@ -349,12 +349,23 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       unsent,
       uncertain: !(error instanceof ApiError && error.status < 500),
     };
+    // What was not answered stays in this tab's storage: a reload, a sign-in again or a tab that lost control finds it there.
+    if (lease === "edit_lost" && unsent.length > 0) {
+      // Control went to someone else: nothing here is wrong to retry. The typed values are listed now (with Copy all), not after a Reload.
+      problemRef.current = null;
+      setProblem(null);
+      setPending(0);
+      keep(unsent, baseRef.current, next.uncertain === true);
+      const { user, workbookId, tab, tabNames, tabKeys } = optionsRef.current;
+      const stored = user == null ? null : loadUnsent(user, workbookId);
+      setKept(stored ?? { baseRev: baseRef.current, ops: unsent.flat().map((op): CellOp => (op.tab == null ? { ...op, tab } : op)), tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }) });
+      return;
+    }
     problemRef.current = next;
     setProblem(next);
     setPending(0);
-    // What was not answered stays in this tab's storage: a reload, a sign-in again or a tab that lost control finds it there.
     keep(unsent, baseRef.current, next.uncertain === true);
-  }, [keep, waiting]);
+  }, [keep, setKept, waiting]);
 
   const postOne = useCallback(async (ops: CellOp[]): Promise<ApplyOpsResponse> => {
     const { ws, workbookId, tab, session, exclusive } = optionsRef.current;
