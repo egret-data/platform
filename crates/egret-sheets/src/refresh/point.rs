@@ -560,9 +560,10 @@ pub async fn run_point(
     let mut pins = BTreeMap::new();
     let mut failures = Vec::new();
     let mut tabs = 0usize;
-    for tab in wb.doc.tabs.iter().filter(|t| t.kind == TabKind::Data) {
+    // Schema-1 data tabs and the table objects of schema-2 sheets (key = object id).
+    for tab in crate::doc::data_sources(&wb.doc) {
         tabs += 1;
-        match validate_tab(st, ctx, &wb, tab).await {
+        match validate_tab(st, ctx, &wb, &tab).await {
             Ok(p) => pins.extend(p),
             Err(f) => failures.push(f),
         }
