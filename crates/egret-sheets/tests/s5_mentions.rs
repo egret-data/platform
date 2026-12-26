@@ -1046,18 +1046,32 @@ async fn a_person_who_left_the_workspace_shows_as_a_former_user() {
     );
 }
 
-/// Statements this test database has run so far (every autocommit statement is a transaction).
-async fn statements(f: &Fixture) -> i64 {
-    sqlx::query("SELECT pg_stat_force_next_flush()")
-        .execute(&f.db.pool)
-        .await
-        .ok();
-    sqlx::query_scalar(
-        "SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()",
-    )
-    .fetch_one(&f.db.pool)
-    .await
-    .unwrap()
+/// Counts the statements sqlx finishes on this thread while it is the default subscriber.
+///
+/// `pg_stat_database.xact_commit` cannot be used for this, even in a database of its own: a
+/// pooled connection reports its commits up to seconds later, so the seeding of a test was
+/// counted in the request that came after it (#1352: 337 for a request that runs 41).
+#[derive(Clone, Default)]
+struct StatementCount(Arc<std::sync::atomic::AtomicUsize>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StatementCount {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().target() == "sqlx::query" {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// What `run` answers and the statements it cost. The test runtime has one thread, so every
+/// task the request starts is counted and no other test is.
+async fn counting_statements<T>(run: impl std::future::Future<Output = T>) -> (T, usize) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let count = StatementCount::default();
+    let subscriber = tracing_subscriber::registry().with(count.clone());
+    let guard = tracing::subscriber::set_default(subscriber);
+    let out = run.await;
+    drop(guard);
+    (out, count.0.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// With many members who cannot read, the people who can are still found, the answer is not
@@ -1081,9 +1095,7 @@ async fn qa_readers_are_found_behind_many_non_readers() {
         .unwrap();
     }
     rebuild(&mut f).await;
-    let before = statements(&f).await;
-    let (s, v) = candidates(&f, wb, &f.editor_tok, "").await;
-    let spent = statements(&f).await - before;
+    let ((s, v), spent) = counting_statements(candidates(&f, wb, &f.editor_tok, "")).await;
     eprintln!("candidates cost {spent} statements");
     assert_eq!(s, StatusCode::OK, "{v}");
     let found = people(&v);
@@ -1093,6 +1105,7 @@ async fn qa_readers_are_found_behind_many_non_readers() {
         found.len() <= 4,
         "nobody of the 320 who cannot read is shown: {v}"
     );
+    assert!(spent > 0, "the statements of the request were not counted");
     assert!(spent < 60, "one key press cost {spent} statements");
 }
 
