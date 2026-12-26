@@ -38,6 +38,7 @@ fn every_op_literal() -> Vec<Value> {
         json!({ "op": "unmerge", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 } }),
         json!({ "op": "object_insert", "object": { "type": "chart", "id": "o3", "name": "Chart 1", "anchor": { "r": 1, "c": 7 }, "px": { "w": 640, "h": 360 }, "viz": { "source": { "tab": "t1" }, "viz_type": "bar", "params": {}, "filters": [] } } }),
         json!({ "op": "object_move", "id": "o3", "anchor": { "r": 4, "c": 4 }, "to_tab": null }),
+        json!({ "op": "object_order", "id": "o3", "index": 0 }),
         json!({ "op": "object_resize", "id": "o3", "size": null, "px": { "w": 480, "h": 300 } }),
         json!({ "op": "object_update", "object": { "type": "chart", "id": "o3", "name": "Chart 1", "anchor": { "r": 1, "c": 7 }, "px": { "w": 640, "h": 360 }, "viz": { "source": { "tab": "t1" }, "viz_type": "bar", "params": {}, "filters": [] } } }),
         json!({ "op": "object_delete", "id": "o3" }),

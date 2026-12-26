@@ -435,6 +435,7 @@ where
         Anchor,
         TableSize,
         ChartPx,
+        ChartHome,
         PivotExtent,
         PivotPart,
         PivotPartStyle,

@@ -23307,7 +23307,7 @@
             }
           },
           "400": {
-            "description": "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`. A new sheet tab copying stored content that uses a row past `sheets.max_sheet_rows` is refused as `tabs[i].content`",
+            "description": "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`. A new sheet tab copying stored content that uses a row past `sheets.max_sheet_rows` is refused as `tabs[i].content`. A chart with `fill_sheet`: `A chart that fills its sheet must be alone on it`, `A chart that fills its sheet needs an empty sheet` (no typed cells), as `tabs[i].objects[j].fill_sheet`; `home` without it as `….home`",
             "content": {
               "application/json": {
                 "schema": {
@@ -28168,7 +28168,7 @@
             }
           },
           "409": {
-            "description": "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28209,6 +28209,16 @@
           },
           "429": {
             "description": "`too_many_large_edits`: a body over about 1 MB while the caller's last one is not finished, or while the server has 2 going. It is read only after the permission, the lease and the rev are checked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented`, nothing is stored: `object_order`, `index` of `object_move`, and object ops on a chart that fills its sheet (save the document instead)",
             "content": {
               "application/json": {
                 "schema": {
@@ -90042,7 +90052,7 @@
           },
           {
             "type": "object",
-            "description": "Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it\nis now. The inverse is `object_move` back.",
+            "description": "Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it\nis now. `index` is its new place in the target sheet's `objects` (G5; clamped to the end),\nleft out: the end of another sheet, or the place it has. The inverse is `object_move` back,\nwith the old `index` after a move to another sheet. `index` is 501 `not_implemented` for\nnow.",
             "required": [
               "id",
               "anchor",
@@ -90071,10 +90081,49 @@
                 "type": "boolean",
                 "description": "As in `object_insert`."
               },
+              "index": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
               "op": {
                 "type": "string",
                 "enum": [
                   "object_move"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Put an object at `index` of its sheet's `objects`, the stacking order (G5): 0 is the\nbottom, past the end is the top. The inverse is `object_order` to the old index. 501\n`not_implemented` for now.",
+            "required": [
+              "id",
+              "index",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "index": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_order"
                 ]
               }
             }
@@ -90126,7 +90175,7 @@
           },
           {
             "type": "object",
-            "description": "Replace an object's definition (table settings, viz); same id, type and anchor. The\ninverse is `object_update` with the previous definition.",
+            "description": "Replace an object's definition (table settings, viz); same id, type and anchor. A chart's\nsize, `fill_sheet` and `home` are not part of it: resize with `object_resize`, move to or\nfrom an own sheet by saving the document. The inverse is `object_update` with the previous definition.",
             "required": [
               "object",
               "op"
@@ -90855,6 +90904,22 @@
           },
           "bookmarked": {
             "type": "boolean"
+          }
+        }
+      },
+      "ChartHome": {
+        "type": "object",
+        "description": "The place a chart had before it got a sheet of its own (G5). `tab` may name a sheet that was\ndeleted since.",
+        "required": [
+          "tab",
+          "anchor"
+        ],
+        "properties": {
+          "tab": {
+            "type": "string"
+          },
+          "anchor": {
+            "$ref": "#/components/schemas/Anchor"
           }
         }
       },
@@ -116759,7 +116824,10 @@
           "footprint",
           "columns",
           "data_as_of",
-          "pinned"
+          "pinned",
+          "px",
+          "fill_sheet",
+          "viz_type"
         ],
         "properties": {
           "id": {
@@ -116804,6 +116872,28 @@
           "pinned": {
             "type": "boolean",
             "description": "Whether the table's Iceberg tables are pinned to the session's snapshot ids."
+          },
+          "px": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChartPx",
+                "description": "A chart's size (G5); `null` for other objects."
+              }
+            ]
+          },
+          "fill_sheet": {
+            "type": "boolean",
+            "description": "Whether a chart fills its sheet (G5); `false` for other objects, a filling table too."
+          },
+          "viz_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A chart's type, one of `egret_sheets::viz::CHART_TYPES` (G5); `null` for other objects."
           },
           "error": {
             "oneOf": [
@@ -123205,7 +123295,7 @@
           },
           {
             "type": "object",
-            "description": "A floating chart; never blocks cells.",
+            "description": "A floating chart; never blocks cells, unless it fills its sheet. The order of a sheet's\n`objects` is the stacking order of its charts, the last on top; charts lie above tables\nand pivots.",
             "required": [
               "id",
               "name",
@@ -123229,6 +123319,21 @@
               },
               "viz": {
                 "$ref": "#/components/schemas/SheetViz"
+              },
+              "fill_sheet": {
+                "type": "boolean",
+                "description": "The chart fills the whole sheet and is alone on it, on an otherwise empty sheet (G5).\nSet and taken back by saving the document; omitted when false."
+              },
+              "home": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChartHome",
+                    "description": "Where \"Move back\" puts a chart that fills its sheet; omitted when unset, and only\nallowed with `fill_sheet`."
+                  }
+                ]
               },
               "type": {
                 "type": "string",

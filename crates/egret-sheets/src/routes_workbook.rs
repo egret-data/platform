@@ -1370,7 +1370,7 @@ pub(crate) async fn get_workbook(
     responses(
         (status = 200, description = "Saved as a new version", body = Workbook,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
-        (status = 400, description = "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`. A new sheet tab copying stored content that uses a row past `sheets.max_sheet_rows` is refused as `tabs[i].content`", body = ErrorBody),
+        (status = 400, description = "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`. A new sheet tab copying stored content that uses a row past `sheets.max_sheet_rows` is refused as `tabs[i].content`. A chart with `fill_sheet`: `A chart that fills its sheet must be alone on it`, `A chart that fills its sheet needs an empty sheet` (no typed cells), as `tabs[i].objects[j].fill_sheet`; `home` without it as `….home`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),

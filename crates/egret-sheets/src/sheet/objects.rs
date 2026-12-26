@@ -3,7 +3,10 @@
 use std::collections::HashSet;
 
 use crate::doc::Limits;
-use crate::dto::{Anchor, CellRange, SheetObject, TabKind, ValidationError, WorkbookDoc};
+use crate::dto::{
+    Anchor, CellRange, ChartHome, SheetObject, TabKind, ValidationError, WorkbookDoc,
+};
+use crate::sheet::charts;
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
 use crate::sheet::shift::Axis;
 
@@ -13,7 +16,9 @@ pub const MAX_OBJECTS_PER_DOC: usize = 200;
 
 /// Cells a table object shows in the grid: a caption line, a header line, then `size.rows` data
 /// rows. `fill_sheet` takes the whole sheet; a pivot takes its anchor cell, because how far its
-/// output reaches differs per viewer (`PivotView.extent`) and is not in the document; a chart floats and has none. `sheet_limits` is (rows, columns) of a sheet.
+/// output reaches differs per viewer (`PivotView.extent`) and is not in the document; a chart
+/// floats and has none, unless it fills its sheet (G5). `sheet_limits` is (rows, columns) of a
+/// sheet.
 pub fn footprint(obj: &SheetObject, sheet_limits: (u32, u32)) -> Option<CellRange> {
     match obj {
         SheetObject::Table {
@@ -23,12 +28,7 @@ pub fn footprint(obj: &SheetObject, sheet_limits: (u32, u32)) -> Option<CellRang
             ..
         } => {
             if *fill_sheet {
-                return Some(CellRange {
-                    r0: 0,
-                    c0: 0,
-                    r1: sheet_limits.0.saturating_sub(1),
-                    c1: sheet_limits.1.saturating_sub(1),
-                });
+                return Some(whole_sheet(sheet_limits));
             }
             Some(CellRange {
                 r0: anchor.r,
@@ -43,8 +43,31 @@ pub fn footprint(obj: &SheetObject, sheet_limits: (u32, u32)) -> Option<CellRang
             r1: anchor.r,
             c1: anchor.c,
         }),
-        SheetObject::Chart { .. } => None,
+        SheetObject::Chart { fill_sheet, .. } => fill_sheet.then(|| whole_sheet(sheet_limits)),
     }
+}
+
+fn whole_sheet((rows, cols): (u32, u32)) -> CellRange {
+    CellRange {
+        r0: 0,
+        c0: 0,
+        r1: rows.saturating_sub(1),
+        c1: cols.saturating_sub(1),
+    }
+}
+
+/// Whether `obj` takes the whole sheet: a filling table, or a chart on its own sheet (G5).
+pub fn fills_sheet(obj: &SheetObject) -> bool {
+    matches!(
+        obj,
+        SheetObject::Table {
+            fill_sheet: true,
+            ..
+        } | SheetObject::Chart {
+            fill_sheet: true,
+            ..
+        }
+    )
 }
 
 fn meets(a: &CellRange, b: &CellRange) -> bool {
@@ -218,13 +241,7 @@ pub fn shift_anchors_in(
                 Axis::Rows => (fp.r0, fp.r1),
                 Axis::Cols => (fp.c0, fp.c1),
             };
-            let fill = matches!(
-                o,
-                SheetObject::Table {
-                    fill_sheet: true,
-                    ..
-                }
-            );
+            let fill = fills_sheet(o);
             if insert {
                 if fill || (f0 < at && at <= f1) {
                     return Err(Conflict {
@@ -332,6 +349,14 @@ pub fn validate_objects(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Valida
                 ),
             ));
         }
+        if let Some(j) = tab.objects.iter().position(charts::fills) {
+            if tab.objects.len() > 1 {
+                return Err(ValidationError::new(
+                    format!("tabs[{i}].objects[{j}].fill_sheet"),
+                    charts::MUST_BE_ALONE,
+                ));
+            }
+        }
         for (j, obj) in tab.objects.iter().enumerate() {
             let at = format!("tabs[{i}].objects[{j}]");
             let id = obj.id();
@@ -420,7 +445,15 @@ pub fn validate_objects(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Valida
                     }
                     crate::doc::validate_calc_columns(&at, columns, order, calculated)?;
                 }
-                SheetObject::Chart { px, .. } => {
+                SheetObject::Chart {
+                    px,
+                    fill_sheet,
+                    home,
+                    ..
+                } => {
+                    if let Some(home) = home {
+                        check_home(&at, *fill_sheet, home)?;
+                    }
                     if !(120..=4000).contains(&px.w) {
                         return Err(ValidationError::new(
                             format!("{at}.px.w"),
@@ -443,13 +476,7 @@ pub fn validate_objects(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Valida
                 | SheetObject::Pivot { anchor, .. }
                 | SheetObject::Chart { anchor, .. } => anchor,
             };
-            let fill = matches!(
-                obj,
-                SheetObject::Table {
-                    fill_sheet: true,
-                    ..
-                }
-            );
+            let fill = fills_sheet(obj);
             let own = footprint(obj, (MAX_ROWS, MAX_COLS));
             let past = anchor.r >= MAX_ROWS
                 || anchor.c >= MAX_COLS
@@ -472,6 +499,29 @@ pub fn validate_objects(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Valida
         }
     }
     check_object_viz(doc)
+}
+
+/// `home` of the chart at `at`: only with `fill_sheet`. The sheet it names may be gone.
+fn check_home(at: &str, fill_sheet: bool, home: &ChartHome) -> Result<(), ValidationError> {
+    if !fill_sheet {
+        return Err(ValidationError::new(
+            format!("{at}.home"),
+            charts::HOME_WITHOUT_FILL,
+        ));
+    }
+    if !crate::doc::valid_tab_key(&home.tab) {
+        return Err(ValidationError::new(
+            format!("{at}.home.tab"),
+            "tab key must match [a-z0-9]{1,16}",
+        ));
+    }
+    if home.anchor.r >= MAX_ROWS || home.anchor.c >= MAX_COLS {
+        return Err(ValidationError::new(
+            format!("{at}.home.anchor"),
+            format!("that is outside the sheet ({MAX_ROWS} rows × {MAX_COLS} columns)"),
+        ));
+    }
+    Ok(())
 }
 
 /// Pivot and chart objects: the same source rules as pivot and chart tabs.

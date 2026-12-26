@@ -3,6 +3,7 @@
 
 pub mod borders;
 pub mod cache;
+pub mod charts;
 pub mod cond;
 pub mod content;
 pub mod cost;

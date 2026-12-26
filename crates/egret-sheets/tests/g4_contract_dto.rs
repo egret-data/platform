@@ -141,7 +141,8 @@ fn a_bad_part_style_names_its_path() {
 fn header(pivot: Value) -> Value {
     json!({ "id": "p1", "type": "pivot", "name": "Pivot 1", "anchor": { "r": 19, "c": 0 },
             "footprint": { "r0": 19, "c0": 0, "r1": 58, "c1": 5 }, "columns": [],
-            "data_as_of": null, "pinned": false, "pivot": pivot })
+            "data_as_of": null, "pinned": false, "px": null, "fill_sheet": false,
+            "viz_type": null, "pivot": pivot })
 }
 
 #[test]

@@ -75,6 +75,7 @@ pub fn op_tab<'a>(op: &'a CellOp, default_tab: &'a str) -> &'a str {
         | CellOp::Unmerge { tab, .. } => tab,
         CellOp::ObjectInsert { tab, .. }
         | CellOp::ObjectMove { tab, .. }
+        | CellOp::ObjectOrder { tab, .. }
         | CellOp::ObjectResize { tab, .. }
         | CellOp::ObjectUpdate { tab, .. }
         | CellOp::ObjectDelete { tab, .. } => tab,
@@ -118,6 +119,7 @@ pub fn cells_touched(ops: &[CellOp]) -> u64 {
             // Objects hold no cells (G2): they count as ops, not as cells touched.
             CellOp::ObjectInsert { .. }
             | CellOp::ObjectMove { .. }
+            | CellOp::ObjectOrder { .. }
             | CellOp::ObjectResize { .. }
             | CellOp::ObjectUpdate { .. }
             | CellOp::ObjectDelete { .. }
@@ -187,6 +189,7 @@ pub fn is_object_op(op: &CellOp) -> bool {
         op,
         CellOp::ObjectInsert { .. }
             | CellOp::ObjectMove { .. }
+            | CellOp::ObjectOrder { .. }
             | CellOp::ObjectResize { .. }
             | CellOp::ObjectUpdate { .. }
             | CellOp::ObjectDelete { .. }
@@ -1289,6 +1292,7 @@ fn object_op(
                 anchor: old,
                 to_tab: (target != host).then_some(host),
                 blocked: may_be_blocked(env, &before),
+                index: None,
             }]
         }
         CellOp::ObjectResize { id, size, px, .. } => {
@@ -1407,6 +1411,10 @@ fn object_op(
                 at: None,
                 key: Some(key),
             }]
+        }
+        // G5 contract: `charts::refuse` answers 501 before ops apply.
+        CellOp::ObjectOrder { .. } => {
+            return Err(invalid(index, "Objects cannot be restacked yet"))
         }
         _ => unreachable!("only object ops reach here"),
     };
@@ -1803,6 +1811,7 @@ fn one_tab(
         // implements these.
         CellOp::ObjectInsert { .. }
         | CellOp::ObjectMove { .. }
+        | CellOp::ObjectOrder { .. }
         | CellOp::ObjectResize { .. }
         | CellOp::ObjectUpdate { .. }
         | CellOp::ObjectDelete { .. }
@@ -1918,6 +1927,7 @@ fn shift_objects(
             anchor: ch.from,
             to_tab: None,
             blocked: false,
+            index: None,
         })
         .collect())
 }

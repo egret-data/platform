@@ -6455,6 +6455,11 @@ export type sheetsApplyOpsResponse429 = {
   status: 429
 }
 
+export type sheetsApplyOpsResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
 export type sheetsApplyOpsResponse503 = {
   data: ErrorBody
   status: 503
@@ -6463,7 +6468,7 @@ export type sheetsApplyOpsResponse503 = {
 export type sheetsApplyOpsResponseSuccess = (sheetsApplyOpsResponse200) & {
   headers: Headers;
 };
-export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse408 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse429 | sheetsApplyOpsResponse503) & {
+export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse408 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse429 | sheetsApplyOpsResponse501 | sheetsApplyOpsResponse503) & {
   headers: Headers;
 };
 

@@ -815,8 +815,8 @@ async fn tab_rows_breach(
 /// The limits a PUT shares with the object ops (G3 B4), for each table or pivot that is new or
 /// whose sheet or footprint changed since `previous`: its last row stays within `max_rows` (one
 /// already past a lowered limit may only move up or shrink, on whichever sheet it lands), and it
-/// covers no filled cell of its sheet. Objects left where they were are not re-checked, so an
-/// older document keeps saving.
+/// covers no filled cell of its sheet. A chart that fills its sheet (G5) needs it empty too.
+/// Objects left where they were are not re-checked, so an older document keeps saving.
 async fn objects_breach(
     conn: &mut sqlx::PgConnection,
     workbook_id: Uuid,
@@ -824,8 +824,7 @@ async fn objects_breach(
     previous: &WorkbookDoc,
     max_rows: u32,
 ) -> Result<Option<UpdateOutcome>> {
-    use crate::dto::SheetObject;
-    use crate::sheet::objects::footprint;
+    use crate::sheet::objects::{fills_sheet, footprint};
     use crate::sheet::{content::MAX_COLS, content::MAX_ROWS};
     let limits = (MAX_ROWS, MAX_COLS);
     // Where the object stood: its host tab's key and its footprint.
@@ -838,9 +837,7 @@ async fn objects_breach(
     for (i, tab) in doc.tabs.iter().enumerate() {
         let mut grid: Option<Grid> = None;
         for (j, obj) in tab.objects.iter().enumerate() {
-            if matches!(obj, SheetObject::Chart { .. }) {
-                continue;
-            }
+            // A floating chart has none.
             let Some(fp) = footprint(obj, limits) else {
                 continue;
             };
@@ -849,14 +846,7 @@ async fn objects_breach(
                 continue;
             }
             let old = was_here.map(|(_, f)| f);
-            let fill = matches!(
-                obj,
-                SheetObject::Table {
-                    fill_sheet: true,
-                    ..
-                }
-            );
-            if !fill && fp.r1 >= max_rows {
+            if !fills_sheet(obj) && fp.r1 >= max_rows {
                 let stays = old.is_some_and(|o| o.r1 >= max_rows && fp.r1 <= o.r1);
                 if !stays {
                     return Ok(Some(UpdateOutcome::Invalid(ValidationError::new(
@@ -885,6 +875,12 @@ async fn objects_breach(
                 .as_ref()
                 .is_some_and(|g| crate::sheet::ops::filled_in(g, &fp))
             {
+                if crate::sheet::charts::fills(obj) {
+                    return Ok(Some(UpdateOutcome::Invalid(ValidationError::new(
+                        format!("tabs[{i}].objects[{j}].fill_sheet"),
+                        crate::sheet::charts::NEEDS_EMPTY_SHEET,
+                    ))));
+                }
                 return Ok(Some(UpdateOutcome::ObjectOverlap {
                     index: j,
                     message: crate::sheet::ops::filled_message(&fp),

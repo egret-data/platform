@@ -818,6 +818,7 @@ fn cell_op_is_one_of_by_op_with_every_spec_variant() {
         "unmerge",
         "object_insert",
         "object_move",
+        "object_order",
         "object_resize",
         "object_update",
         "object_delete",

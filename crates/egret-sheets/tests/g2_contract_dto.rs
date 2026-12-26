@@ -251,6 +251,9 @@ fn open_response_objects_are_skipped_when_empty_and_headers_spell_type() {
         columns: Vec::new(),
         data_as_of: None,
         pinned: false,
+        px: None,
+        fill_sheet: false,
+        viz_type: None,
         error: None,
         pivot: None,
     });

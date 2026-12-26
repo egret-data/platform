@@ -136,6 +136,7 @@ export * from './changesPage';
 export * from './chartDataBody';
 export * from './chartDataResponse';
 export * from './chartDto';
+export * from './chartHome';
 export * from './chartPx';
 export * from './chartRunResponse';
 export * from './chartRunResponseRowsItemItem';

@@ -406,13 +406,23 @@ pub enum SheetObject {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         styles: Vec<PivotPartStyle>,
     },
-    /// A floating chart; never blocks cells.
+    /// A floating chart; never blocks cells, unless it fills its sheet. The order of a sheet's
+    /// `objects` is the stacking order of its charts, the last on top; charts lie above tables
+    /// and pivots.
     Chart {
         id: String,
         name: String,
         anchor: Anchor,
         px: ChartPx,
         viz: SheetViz,
+        /// The chart fills the whole sheet and is alone on it, on an otherwise empty sheet (G5).
+        /// Set and taken back by saving the document; omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fill_sheet: bool,
+        /// Where "Move back" puts a chart that fills its sheet; omitted when unset, and only
+        /// allowed with `fill_sheet`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        home: Option<ChartHome>,
     },
 }
 
@@ -439,6 +449,14 @@ pub enum PivotPart {
     Values,
     Subtotal,
     GrandTotal,
+}
+
+/// The place a chart had before it got a sheet of its own (G5). `tab` may name a sheet that was
+/// deleted since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ChartHome {
+    pub tab: String,
+    pub anchor: Anchor,
 }
 
 /// How a connected table looks (G3 C2). The patches take fill, font, colour and alignment: the
@@ -476,7 +494,7 @@ pub const OBJECT_TYPES: &[&str] = &["table", "pivot", "chart"];
 
 /// Check the shape of an object literal the way a client sent it and name the failing field.
 /// serde loses the path inside an internally tagged enum, so the tag and the small structs
-/// (`anchor`, `size`, `px`, a pivot's `styles`) are checked here with their paths, under `base`
+/// (`anchor`, `size`, `px`, `home`, a pivot's `styles`) are checked here with their paths, under `base`
 /// (`ops[2].object`, `tabs[0].objects[1]`). It leaves the rest (`source`, `viz`, …) to the
 /// caller's `serde_path_to_error`, which reports `base` for those.
 pub fn check_object_json(value: &serde_json::Value, base: &str) -> Result<(), ValidationError> {
@@ -524,7 +542,10 @@ pub fn check_object_json(value: &serde_json::Value, base: &str) -> Result<(), Va
             part::<Vec<PivotPartStyle>>(value, base, "styles", false)?;
             check_part_metrics(value, base)?;
         }
-        _ => part::<ChartPx>(value, base, "px", true)?,
+        _ => {
+            part::<ChartPx>(value, base, "px", true)?;
+            part::<ChartHome>(value, base, "home", false)?;
+        }
     }
     Ok(())
 }
@@ -570,6 +591,18 @@ pub struct ObjectHeader {
     #[serde(default)]
     #[schema(required = true)]
     pub pinned: bool,
+    /// A chart's size (G5); `null` for other objects.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub px: Option<ChartPx>,
+    /// Whether a chart fills its sheet (G5); `false` for other objects, a filling table too.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub fill_sheet: bool,
+    /// A chart's type, one of `egret_sheets::viz::CHART_TYPES` (G5); `null` for other objects.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub viz_type: Option<String>,
     /// Why `columns` is empty when the describe failed (G3 C8); omitted when it worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ObjectHeaderError>,
@@ -1837,7 +1870,10 @@ pub enum CellOp {
         blocked: bool,
     },
     /// Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it
-    /// is now. The inverse is `object_move` back.
+    /// is now. `index` is its new place in the target sheet's `objects` (G5; clamped to the end),
+    /// left out: the end of another sheet, or the place it has. The inverse is `object_move` back,
+    /// with the old `index` after a move to another sheet. `index` is 501 `not_implemented` for
+    /// now.
     ObjectMove {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
@@ -1848,6 +1884,17 @@ pub enum CellOp {
         /// As in `object_insert`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         blocked: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// Put an object at `index` of its sheet's `objects`, the stacking order (G5): 0 is the
+    /// bottom, past the end is the top. The inverse is `object_order` to the old index. 501
+    /// `not_implemented` for now.
+    ObjectOrder {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        id: String,
+        index: u32,
     },
     /// Resize a table (`size`) or a chart (`px`); the other is ignored. The inverse is
     /// `object_resize` to the previous size.
@@ -1860,8 +1907,9 @@ pub enum CellOp {
         #[serde(default)]
         px: Option<ChartPx>,
     },
-    /// Replace an object's definition (table settings, viz); same id, type and anchor. The
-    /// inverse is `object_update` with the previous definition.
+    /// Replace an object's definition (table settings, viz); same id, type and anchor. A chart's
+    /// size, `fill_sheet` and `home` are not part of it: resize with `object_resize`, move to or
+    /// from an own sheet by saving the document. The inverse is `object_update` with the previous definition.
     ObjectUpdate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
@@ -2236,6 +2284,7 @@ pub const CELL_OP_TAGS: &[&str] = &[
     "unmerge",
     "object_insert",
     "object_move",
+    "object_order",
     "object_resize",
     "object_update",
     "object_delete",

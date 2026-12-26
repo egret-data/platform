@@ -423,13 +423,27 @@ pub(crate) async fn object_headers(
     let gate = tokio::sync::Semaphore::new(DESCRIBE_AT_ONCE);
     let gate = &gate;
     futures_util::future::join_all(tab.objects.iter().map(|obj| async move {
-        let footprint = crate::sheet::objects::footprint(
-            obj,
-            (
-                crate::sheet::content::MAX_ROWS,
-                crate::sheet::content::MAX_COLS,
+        // `null` for every chart, one that fills its sheet too: `fill_sheet` says that.
+        let (footprint, px, fill_sheet, viz_type) = match obj {
+            SheetObject::Chart {
+                px,
+                fill_sheet,
+                viz,
+                ..
+            } => (None, Some(*px), *fill_sheet, Some(viz.viz_type.clone())),
+            _ => (
+                crate::sheet::objects::footprint(
+                    obj,
+                    (
+                        crate::sheet::content::MAX_ROWS,
+                        crate::sheet::content::MAX_COLS,
+                    ),
+                ),
+                None,
+                false,
+                None,
             ),
-        );
+        };
         let shown = placed.get(obj.id());
         let footprint = shown.map_or(footprint, |p| Some(p.footprint));
         let (kind, anchor) = match obj {
@@ -459,6 +473,9 @@ pub(crate) async fn object_headers(
             columns,
             data_as_of,
             pinned,
+            px,
+            fill_sheet,
+            viz_type,
             error,
             pivot: shown.map(|p| p.view.clone()),
         }
@@ -618,12 +635,13 @@ enum OpsOutcome {
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent; or an extract of a table the caller may not read); `extract_forbidden` (an extract op without `sheet:export`); `extract_blocked` (an extract op while `sheets.paste_from_data = block`); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`, or a `copy` of cells of a pivot, whose values are data too; nothing is written. Advisory for `set_range`: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`extract_too_large` (`details {cells, limit}`, or `details {max_bytes}` when its texts are over 16 MB together); `sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large`: a body over about 1 MB that does not say its size (`Content-Length`), or any over 20 MB", body = ErrorBody),
         (status = 408, description = "`body_timeout`: a body over about 1 MB took more than 2 minutes to arrive", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
         (status = 429, description = "`too_many_large_edits`: a body over about 1 MB while the caller's last one is not finished, or while the server has 2 going. It is read only after the permission, the lease and the rev are checked", body = ErrorBody),
+        (status = 501, description = "`not_implemented`, nothing is stored: `object_order`, `index` of `object_move`, and object ops on a chart that fills its sheet (save the document instead)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
@@ -673,6 +691,21 @@ pub(crate) async fn apply_ops(
     {
         return Err(domain(SheetsHttpError::DocSchema));
     }
+    crate::sheet::charts::refuse(&wb.doc, &tab, &req.ops).map_err(|r| {
+        use crate::sheet::charts::Refused;
+        domain(match r {
+            Refused::NotBuilt => SheetsHttpError::NotImplemented,
+            Refused::Overlap {
+                index,
+                object,
+                reason,
+            } => SheetsHttpError::ObjectOverlap {
+                index,
+                object: Some(object),
+                reason,
+            },
+        })
+    })?;
     precheck_sources(&st, &ctx, &wb.doc, &mut req.ops).await?;
     let paste_allowed = ws_settings.paste_allowed();
     if !paste_allowed {

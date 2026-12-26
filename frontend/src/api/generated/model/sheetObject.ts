@@ -7,6 +7,7 @@
  */
 import type { Anchor } from './anchor';
 import type { CalcColumn } from './calcColumn';
+import type { ChartHome } from './chartHome';
 import type { ChartPx } from './chartPx';
 import type { FilterSpec } from './filterSpec';
 import type { FrozenConfig } from './frozenConfig';
@@ -57,5 +58,11 @@ export type SheetObject = {
   anchor: Anchor;
   px: ChartPx;
   viz: SheetViz;
+  /**
+     * The chart fills the whole sheet and is alone on it, on an otherwise empty sheet (G5).
+     * Set and taken back by saving the document; omitted when false.
+     */
+  fill_sheet?: boolean;
+  home?: null | ChartHome;
   type: 'chart';
 };

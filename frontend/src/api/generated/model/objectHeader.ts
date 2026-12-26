@@ -7,6 +7,7 @@
  */
 import type { Anchor } from './anchor';
 import type { CellRange } from './cellRange';
+import type { ChartPx } from './chartPx';
 import type { ObjectHeaderError } from './objectHeaderError';
 import type { PivotView } from './pivotView';
 import type { SheetColumnMeta } from './sheetColumnMeta';
@@ -31,6 +32,14 @@ export interface ObjectHeader {
   data_as_of: string | null;
   /** Whether the table's Iceberg tables are pinned to the session's snapshot ids. */
   pinned: boolean;
+  px: null | ChartPx;
+  /** Whether a chart fills its sheet (G5); `false` for other objects, a filling table too. */
+  fill_sheet: boolean;
+  /**
+     * A chart's type, one of `egret_sheets::viz::CHART_TYPES` (G5); `null` for other objects.
+     * @nullable
+     */
+  viz_type: string | null;
   error?: null | ObjectHeaderError;
   pivot?: null | PivotView;
 }

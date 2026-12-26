@@ -1606,3 +1606,141 @@ async fn a_tile_dropped_while_it_waits_for_a_slot_leaves_no_waiting_place() {
     assert_eq!(again.len(), 4, "a slot was taken by a tile that is gone");
     assert!(f.engine.viz_calls().is_empty());
 }
+
+// ── G5 T1: a card keeps its chart wherever the chart is moved ───────────────────────────────
+
+/// A write to workbook `wb` as the owner, over its current revision.
+async fn write(f: &Fixture, method: &str, wb: Uuid, path: &str, body: Value) {
+    let send = |method: String, path: String, rev: Option<String>, body: Body| {
+        let mut req = Request::builder()
+            .method(method.as_str())
+            .uri(format!("/v1/ws/{}/sheets/{wb}{path}", f.slug))
+            .header("Cookie", format!("egret_session={}", f.owner_tok))
+            .header("content-type", "application/json");
+        if let Some(rev) = rev {
+            req = req.header("If-Match", rev);
+        }
+        f.app.clone().oneshot(req.body(body).unwrap())
+    };
+    let read = send("GET".into(), String::new(), None, Body::empty())
+        .await
+        .unwrap();
+    let rev = read.headers()["etag"].to_str().unwrap().to_string();
+    let body = Body::from(body.to_string());
+    let resp = send(method.into(), path.into(), Some(rev), body)
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+        .await
+        .unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{method} {path}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+#[tokio::test]
+async fn a_card_survives_every_move_of_its_chart() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let answer = |v: &Value| (v["columns"].clone(), v["rows"].clone());
+    let (s, v) = f.tile(wb, "t4", &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let from_table = answer(&v);
+
+    // The upgrade keeps the key of the chart tab as the object's id. A second chart reads cells
+    // of its home sheet.
+    let (_, v) = f
+        .req("GET", &f.slug, &format!("/{wb}"), &f.owner_tok, None)
+        .await;
+    let old = serde_json::from_value(v["doc"].clone()).unwrap();
+    let mut doc = serde_json::to_value(egret_sheets::doc::upgrade(old)).unwrap();
+    let sheet = |key: &str, objects: Value| {
+        json!({ "key": key, "name": key, "kind": "sheet", "columns": [], "order": [],
+                "frozen": { "columns": 0 }, "sort": [], "filters": [], "objects": objects })
+    };
+    let cells = json!({ "range": { "tab": "home", "headers": true,
+                                   "range": { "r0": 0, "c0": 0, "r1": 2, "c1": 1 } } });
+    let over_cells = json!({ "type": "chart", "id": "r1", "name": "Cells",
+        "anchor": { "r": 5, "c": 5 }, "px": { "w": 480, "h": 300 },
+        "viz": viz_json(cells, "bar", spec(json!(["sum:amount"]), json!(["name"])), json!([])) });
+    let tabs = doc["tabs"].as_array_mut().unwrap();
+    tabs.push(sheet("home", json!([over_cells])));
+    tabs.push(sheet("other", json!([])));
+    sqlx::query("UPDATE sheets.workbook_versions SET doc = $2 WHERE workbook_id = $1")
+        .bind(wb)
+        .bind(&doc)
+        .execute(&f.db.pool)
+        .await
+        .expect("write the upgraded document");
+    let typed = json!({ "ops": [{ "op": "set_range", "r": 0, "c": 0,
+        "inputs": [["name", "amount"], ["a", "1"], ["b", "2"]] }] });
+    write(&f, "POST", wb, "/tabs/home/cells", typed).await;
+    let (s, v) = f.tile(wb, "r1", &f.a_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let from_cells = answer(&v);
+    assert_eq!(from_cells.1.as_array().unwrap().len(), 2, "{v}");
+
+    let same = async |when: &str| {
+        for (id, want) in [("t4", &from_table), ("r1", &from_cells)] {
+            let (s, v) = f.check(wb, id, &f.a_tok).await;
+            assert_eq!(s, StatusCode::OK, "check {id} {when}: {v}");
+            let (s, v) = f.tile(wb, id, &f.a_tok).await;
+            assert_eq!(s, StatusCode::OK, "run {id} {when}: {v}");
+            assert_eq!(&answer(&v), want, "{id} {when}");
+        }
+    };
+    same("after the upgrade").await;
+    for id in ["t4", "r1"] {
+        let (_, v) = f
+            .req("GET", &f.slug, &format!("/{wb}"), &f.owner_tok, None)
+            .await;
+        let start = v["doc"].clone();
+        let has = |t: &Value| {
+            t["objects"]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|o| o["id"] == id))
+        };
+        let tabs = start["tabs"].as_array().unwrap();
+        let host = tabs.iter().find(|t| has(t)).expect("its sheet")["key"].clone();
+        let host = host.as_str().unwrap();
+        let step = |from: &str, to: &str| {
+            json!({ "ops": [{ "op": "object_move", "id": id, "tab": from, "to_tab": to,
+                              "anchor": { "r": 9, "c": 9 } }] })
+        };
+        write(
+            &f,
+            "POST",
+            wb,
+            &format!("/tabs/{host}/cells"),
+            step(host, "other"),
+        )
+        .await;
+        same("on another sheet").await;
+        write(&f, "POST", wb, "/tabs/other/cells", step("other", host)).await;
+
+        // One save moves it to its own sheet, one moves it back.
+        let mut own = start.clone();
+        let mut chart = Value::Null;
+        for t in own["tabs"].as_array_mut().unwrap() {
+            if let Some(list) = t.get_mut("objects").and_then(Value::as_array_mut) {
+                if let Some(at) = list.iter().position(|o| o["id"] == id) {
+                    chart = list.remove(at);
+                }
+            }
+        }
+        chart["home"] = json!({ "tab": host, "anchor": chart["anchor"] });
+        chart["fill_sheet"] = json!(true);
+        own["tabs"]
+            .as_array_mut()
+            .unwrap()
+            .push(sheet("own", json!([chart])));
+        write(&f, "PUT", wb, "", json!({ "doc": own })).await;
+        same("on its own sheet").await;
+        write(&f, "PUT", wb, "", json!({ "doc": start })).await;
+        same("back home").await;
+    }
+}

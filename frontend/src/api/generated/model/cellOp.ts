@@ -176,7 +176,19 @@ export type CellOp = {
   to_tab?: string | null;
   /** As in `object_insert`. */
   blocked?: boolean;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  index?: number | null;
   op: 'object_move';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  id: string;
+  /** @minimum 0 */
+  index: number;
+  op: 'object_order';
 } | {
   /** @nullable */
   tab?: string | null;
