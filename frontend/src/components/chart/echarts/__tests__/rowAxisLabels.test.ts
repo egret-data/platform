@@ -342,17 +342,20 @@ describe("a row chart's axes fit what they draw", () => {
    * 166px, `Doohickey Trading` (108.7px) put the title at x -1, `Doohickey Trading Co` at -6, and a
    * 223px name at -100.
    *
-   * The title then falls back to the flat 28 and OVERLAPS its labels, which is this PR's own defect
-   * — and is deliberately the accepted outcome, because before this PR the title was always drawn
-   * that way and a reader could still read it. An invisible title is the worse failure of the two.
-   * Both halves are asserted so that "it fell back" cannot be satisfied by drawing nothing.
+   * The labels are cut to what the card can hold (`rowLabelCap`, #1350), so the title stays on the
+   * canvas AND clears them, and the bars keep room. Before that the title fell back to a flat 28 and
+   * was drawn across the labels.
    */
-  it("keeps a title on the canvas when its labels are too wide for the card", () => {
-    const svg = render(buildCartesianOption(cols, longNameRows, rowCfg, CARD), CARD);
+  it("keeps a title on the canvas, clear of labels that are too wide for the card", () => {
+    const option = buildCartesianOption(cols, longNameRows, rowCfg, CARD) as {
+      yAxis: { nameGap: number; axisLabel: { width?: number; overflow?: string } };
+    };
+    const svg = render(option as Parameters<typeof render>[0], CARD);
     const title = axisTitle(svg);
     expect(inkX(title, familyOf(svg))[0]).toBeGreaterThanOrEqual(0);
-    expect((buildCartesianOption(cols, longNameRows, rowCfg, CARD) as { yAxis: { nameGap: number } })
-      .yAxis.nameGap).toBe(28);
+    expect(option.yAxis.axisLabel.overflow).toBe("truncate");
+    expect(option.yAxis.nameGap).toBeGreaterThan(option.yAxis.axisLabel.width!);
+    expect(parseTexts(svg).some((t) => t.text === LONG_NAME)).toBe(false);
   });
 
   /**

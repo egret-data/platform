@@ -97,4 +97,28 @@ test.describe("#1350 chart and dashboard layout, mock API", () => {
       }
     });
   }
+
+  for (const theme of THEMES) for (const width of [1100, 1280]) {
+    test(`narrow row chart: bars stay readable and the title clears the labels, ${width}px ${theme}`, async ({ page }) => {
+      await open(page, "dashboards/d1", theme, width);
+      const svg = page.locator("svg").filter({ has: page.locator("text", { hasText: /^clerk$/ }) }).last();
+      await expect(svg).toBeVisible({ timeout: 60_000 });
+      await page.waitForTimeout(1500);
+      await page.screenshot({ path: `${SHOTS}/row-${width}-${theme}.png` });
+      const title = await box(svg.locator("text", { hasText: /^clerk$/ }));
+      const labels = await svg.locator("text", { hasText: /^Clerk#/ }).all();
+      expect(labels.length).toBe(10);
+      for (const l of labels) expect(title.right, "title ends before the labels").toBeLessThanOrEqual((await box(l)).x);
+      // Bars grow in: wait for the final width.
+      const barSel = "path[fill='#F9D45C'], path[fill='#f9d45c'], path[fill='rgb(249,212,92)']";
+      await expect(svg.locator(barSel)).toHaveCount(10);
+      await page.waitForTimeout(1500);
+      for (const b of await svg.locator(barSel).all()) expect((await box(b)).width).toBeGreaterThanOrEqual(12);
+      // A shortened label is still named in full by the tooltip.
+      const first = await box(svg.locator(barSel).first());
+      await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+      await expect(page.locator("body")).toContainText(/Clerk#000000\d{3}/);
+      await page.screenshot({ path: `${SHOTS}/row-tooltip-${width}-${theme}.png` });
+    });
+  }
 });
