@@ -325,6 +325,15 @@ describe("TableObject: when the source cannot be read", () => {
     expect(sent("open")).toHaveLength(0);
   });
 
+  it("a source changed after the sheet's open said source_forbidden is read", async () => {
+    const view = mount({ header: header({ columns: [], error: "source_forbidden" }) });
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    view.update({ table: table({ source: { type: "table", database_id: "db1", catalog: "iceberg", schema: "sales", table: "public_orders" } }) });
+    await waitFor(() => expect(text(0, 0)).toMatch(/\d/));
+    expect(sent("open")).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("source_error shows its sentence, never an empty table; Retry reads it", async () => {
     mount({ header: header({ columns: [], error: "source_error" }) });
     expect(screen.getByRole("alert")).toHaveTextContent("This table could not be read from its source.");

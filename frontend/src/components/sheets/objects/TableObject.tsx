@@ -68,9 +68,15 @@ const OPEN_FAILED = "This table could not be read from its source.";
 export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, onSelection, onHeaderMenu, gridlines = true, zoom = 1 }: TableObjectProps) {
   // The server could not describe the table for this viewer. Someone without access is not asked again; after another failure
   // Retry asks; a save that got in between is simply read again.
-  const refused = header?.error === "source_forbidden";
+  // What it said holds for the source the table had then: one changed since is asked itself.
+  const said = JSON.stringify(header);
+  const from = JSON.stringify(table.source);
+  const [judged, setJudged] = useState({ said, from });
+  if (judged.said !== said) setJudged({ said, from });
+  const holds = judged.said !== said || judged.from === from;
+  const refused = holds && header?.error === "source_forbidden";
   const [retried, setRetried] = useState(false);
-  const unread = header?.error === "source_error" && !retried;
+  const unread = holds && header?.error === "source_error" && !retried;
   const { source, ready, meta, error: openError, retry } = useTableSource({ ws, workbookId, table, header, enabled: !refused && !unread });
   const [windowError, setWindowError] = useState<{ source: CellSource; error: unknown } | null>(null);
   const failedWindow = windowError !== null && windowError.source === source ? windowError.error : null;
