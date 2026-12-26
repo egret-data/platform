@@ -26453,6 +26453,16 @@
               }
             }
           },
+          "429": {
+            "description": "`too_many_imports`: the server is reading other files; try again after `Retry-After` seconds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -26592,6 +26602,16 @@
           },
           "410": {
             "description": "`import_expired`: this upload has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`too_many_imports`: the server is reading other files; try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -26863,6 +26883,16 @@
           },
           "410": {
             "description": "`import_expired`: this upload has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`too_many_imports`: the server is reading other files; try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
