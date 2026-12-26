@@ -253,13 +253,80 @@ impl SheetModel {
 
     /// Every formula whose value rests on an unknown cell.
     fn reading_unknown(&mut self) -> BTreeSet<Key> {
-        let mut out = BTreeSet::new();
         if self.unknown.areas.is_empty() {
+            return BTreeSet::new();
+        }
+        let areas = std::mem::take(&mut self.unknown.areas);
+        let out = self.resting_on(
+            |sheet| areas.contains_key(&sheet),
+            |sheet, range, filled| {
+                let areas = areas.get(&sheet).into_iter().flatten();
+                areas.into_iter().any(|u| u.meets(sheet, range, filled))
+            },
+        );
+        self.unknown.areas = areas;
+        out
+    }
+
+    /// The formulas whose value rests on the output of a pivot, with the pivot: copied as values
+    /// they are its data. `wanted`: the cells somebody copies.
+    pub(crate) fn resting_on_pivots(
+        &mut self,
+        wanted: &[(String, CellRange)],
+    ) -> BTreeMap<String, BTreeMap<(u32, u32), String>> {
+        let mut out: BTreeMap<String, BTreeMap<_, _>> = BTreeMap::new();
+        let mut placed: Vec<(u32, CellRange, String)> = Vec::new();
+        for (sheet, o) in &self.overlays {
+            placed.extend(
+                o.placed_by()
+                    .map(|(id, range)| (*sheet, range, id.to_string())),
+            );
+        }
+        if placed.is_empty() {
             return out;
         }
+        let wanted: Vec<(u32, &str, CellRange)> = wanted
+            .iter()
+            .filter_map(|(tab, range)| Some((self.tab(tab)?.sheet, tab.as_str(), *range)))
+            .collect();
+        let copied = |k: &Key| {
+            let at = wanted.iter().find(|(s, _, r)| {
+                *s == k.0 && r.r0 <= k.1 && k.1 <= r.r1 && r.c0 <= k.2 && k.2 <= r.c1
+            });
+            at.map(|(_, tab, _)| *tab)
+        };
+        let reads = |of: &[(u32, CellRange, String)], sheet: u32, range: &CellRange| {
+            let mut on = of.iter().filter(|p| p.0 == sheet);
+            on.any(|p| overlap(&p.1, range).is_some())
+        };
+        // All at once first: most copies have none.
+        let any = self.resting_on(|_| false, |s, r, _| reads(&placed, s, r));
+        if !any.iter().any(|k| copied(k).is_some()) {
+            return out;
+        }
+        for one in &placed {
+            let of = std::slice::from_ref(one);
+            for k in self.resting_on(|_| false, |s, r, _| reads(of, s, r)) {
+                if let Some(tab) = copied(&k) {
+                    let cells = out.entry(tab.to_string()).or_default();
+                    cells.entry((k.1, k.2)).or_insert_with(|| one.2.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// The formulas that read a cell for which `direct` holds (sheet, range, the filled cells of
+    /// the `watched` sheets), or read a formula that does.
+    fn resting_on(
+        &mut self,
+        watched: impl Fn(u32) -> bool,
+        direct: impl Fn(u32, &CellRange, &Columns) -> bool,
+    ) -> BTreeSet<Key> {
+        let mut out = BTreeSet::new();
         let (mut filled, mut formulas) = (Columns::new(), Columns::new());
         for t in &self.tabs {
-            let watched = self.unknown.areas.contains_key(&t.sheet);
+            let watched = watched(t.sheet);
             for ((r, c), cell) in &t.grid.cells {
                 if cell.input.is_empty() {
                     continue;
@@ -304,11 +371,8 @@ impl SheetModel {
             .collect();
         let reads = &self.unknown.reads;
         for k in &keys {
-            let direct = reads[k].iter().any(|(sheet, range)| {
-                let areas = self.unknown.areas.get(sheet).into_iter().flatten();
-                areas.into_iter().any(|u| u.meets(*sheet, range, &filled))
-            });
-            if direct {
+            let found = reads[k].iter().any(|(s, range)| direct(*s, range, &filled));
+            if found {
                 known.insert(*k, Some(true));
             }
         }

@@ -2025,6 +2025,10 @@ fn shifting(
                         }
                         CopyMode::Values => {
                             let v = if cell.input.starts_with('=') {
+                                let derived = env.pivots.derived.get(&src.tab);
+                                if let Some(id) = derived.and_then(|m| m.get(&from)) {
+                                    *pasted.entry(id.as_str()).or_default() += 1;
+                                }
                                 values
                                     .and_then(|m| m.get(&from))
                                     .cloned()

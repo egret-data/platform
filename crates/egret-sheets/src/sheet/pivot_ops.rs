@@ -151,6 +151,9 @@ pub struct Pivots {
     /// The cells of pivots that `copy` reads: by object id, then from the pivot's anchor, because
     /// an op before the copy may move it.
     pub cells: BTreeMap<String, BTreeMap<(u32, u32), PivotCell>>,
+    /// The formulas over a pivot whose values `copy` pastes, by sheet and cell before the edit (as
+    /// the values are): the pivot's object id.
+    pub derived: BTreeMap<String, BTreeMap<(u32, u32), String>>,
 }
 
 impl std::fmt::Debug for Pivots {

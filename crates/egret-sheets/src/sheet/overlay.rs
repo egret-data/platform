@@ -124,6 +124,21 @@ impl SheetOverlays {
         })
     }
 
+    /// The pivots whose values are shown: object id and cells.
+    pub(super) fn placed_by(&self) -> impl Iterator<Item = (&str, CellRange)> + '_ {
+        let shown = |o: &&Overlay| matches!(o.outcome, OverlayOutcome::Placed(_));
+        self.list.iter().filter(shown).map(|o| {
+            let (rows, cols) = o.size();
+            let range = CellRange {
+                r0: o.anchor.r,
+                c0: o.anchor.c,
+                r1: o.anchor.r + rows - 1,
+                c1: o.anchor.c + cols - 1,
+            };
+            (o.object.as_str(), range)
+        })
+    }
+
     /// The row and column after the last covered cell.
     pub(super) fn end(&self) -> (u32, u32) {
         self.list.iter().fold((0, 0), |(r, c), o| {

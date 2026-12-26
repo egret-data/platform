@@ -362,8 +362,8 @@ async fn copying_from_a_pivot_pastes_values_and_is_a_data_paste() {
         let seen = pastes(&t.f.drain_audit().await);
         assert_eq!(
             seen[0],
-            json!({ "tab": "s1", "from_data_tab": "p1", "cells": 6 }),
-            "{mode}"
+            json!({ "tab": "s1", "from_data_tab": "p1", "cells": if mode == "values" { 7 } else { 6 } }),
+            "{mode}: the value of the formula beside it is its data too"
         );
     }
     // Onto another sheet, repeated.
@@ -412,6 +412,19 @@ async fn copying_from_a_pivot_pastes_values_and_is_a_data_paste() {
         assert_eq!(r.1["details"]["index"], 1);
     }
     assert_eq!(stored(&t).await, doc);
+    // A formula over the pivot, or over such a formula, as values: the same data.
+    let cells = json!([[0, 6, "=C3"], [0, 7, "=G1+1"], [0, 8, "=1+1"]]);
+    t.set(&tok, "s1", Some(&s), cells).await;
+    let values = |c: u32| {
+        json!([{ "op": "copy", "mode": "values", "src": { "tab": "s1", "range": range(0, c, 0, c) },
+                 "dst": range(41, 10, 41, 10) }])
+    };
+    for c in [6, 7] {
+        let r = t.ops(&tok, "s1", Some(&s), values(c)).await;
+        assert_eq!(r.0, StatusCode::FORBIDDEN, "column {c}: {}", r.1);
+        assert_eq!(r.1["code"], "paste_blocked");
+    }
+    t.ops(&tok, "s1", Some(&s), values(8)).await.ok();
     // Beside the pivot it is an ordinary copy.
     t.ops(&tok, "s1", Some(&s), copy("all", range(2, 3, 2, 3), 40))
         .await
