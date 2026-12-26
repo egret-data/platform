@@ -751,6 +751,22 @@ describe("a tab left with a write on its way (QA S3)", () => {
     expect(b.result.current.kept?.total).toBe(1);
   });
 
+  it("what the left tab keeps only later is not dropped by a tab that opened before", async () => {
+    const a = open("Sheet 1");
+    act(() => void a.result.current.submit([set(0, 0, "x".repeat(1024 * 1024 + 1))]));
+    act(() => void a.result.current.submit([set(1, 0, "small")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    a.unmount();
+    // Too large together: nothing is in the copy when the other tab opens.
+    expect(kept()).toBeNull();
+    const b = open("Sheet 2");
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    act(() => void b.result.current.submit([set(1, 1, "b")]));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(kept()).toEqual([on("Sheet 1", 1, 0, "small"), on("Sheet 2", 1, 1, "b")]);
+  });
+
   it("Discard keeps the edit that is still being sent", async () => {
     saveUnsent("u1", "wb1", { baseRev: 5, ops: [on("Sheet 1", 0, 0, "old")] });
     const a = open("Sheet 1");
