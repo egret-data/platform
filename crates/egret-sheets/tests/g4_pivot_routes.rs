@@ -1096,3 +1096,75 @@ async fn open_says_when_a_pivot_of_another_sheet_is_pending() {
     let v = t.set(&tok, "s1", None, json!([[5, 0, "1"]])).await;
     assert_eq!(v["pivots_pending"], true, "{v}");
 }
+
+/// The platform's own policy, less `query:run` once `on` is set.
+struct Deny {
+    inner: Arc<dyn egret_core::authz::Pdp>,
+    on: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl egret_core::authz::Pdp for Deny {
+    async fn authorize(
+        &self,
+        s: &egret_core::authz::Subject,
+        action: &str,
+        r: &egret_core::authz::Resource,
+    ) -> egret_core::Result<egret_core::authz::Decision> {
+        if self.on.load(Ordering::SeqCst) && action == "query:run" {
+            return Ok(egret_core::authz::Decision {
+                allow: false,
+                reasons: vec![],
+            });
+        }
+        self.inner.authorize(s, action, r).await
+    }
+}
+
+/// The platform takes the right to the source away: at once, cached result and model or not.
+#[tokio::test]
+async fn qa_a_platform_revoke_takes_effect_at_once() {
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let on2 = on.clone();
+    let t = T::with(
+        vec![pivot("p1", 0, 0)],
+        vec![pivot("p9", 0, 0)],
+        move |st| {
+            st.pdp = Arc::new(Deny {
+                inner: st.pdp.clone(),
+                on: on2,
+            });
+        },
+    )
+    .await;
+    let tok = t.f.editor_tok.clone();
+    t.sees(t.f.editor, &[("secretville", 4321)]);
+    let source = json!({ "type": "sql", "database_id": t.f.database,
+                         "sql": "SELECT * FROM sales.orders" });
+    let ops = json!([{ "op": "object_update", "object": table("t1", "Orders", 0, 0, source) }]);
+    t.ops(&t.f.owner_tok, "data", None, ops).await.ok();
+    let cells = json!([[0, 5, "=B2+1"], [1, 5, "=Two!B2+2"]]);
+    t.set(&t.f.owner_tok, "s1", None, cells).await;
+    let (_, s) = t.open(&tok, "s1").await;
+    let v = t.run(&tok, "s1", &s, &[]).await.ok();
+    assert_eq!(at(&v["sheet"]["cells"], 0, 5), "4322", "{v}");
+    on.store(true, Ordering::SeqCst);
+    let read = t.read(&tok, "s1", Some(&s)).await;
+    let run = t.run(&tok, "s1", &s, &[]).await.ok();
+    let (opened, _) = t.open(&tok, "s1").await;
+    let two = t.read(&tok, "s2", None).await;
+    for (what, v) in [
+        ("read", &read),
+        ("run", &run),
+        ("open", &opened),
+        ("s2", &two),
+    ] {
+        let text = v.to_string();
+        for x in ["secretville", "4321", "4322", "4323"] {
+            assert!(!text.contains(x), "{what}: {text}");
+        }
+    }
+    let p = header(&run["objects"], "p1");
+    assert_eq!(p["code"], "source_forbidden", "{p}");
+    assert_eq!(p["extent"], Value::Null);
+}
