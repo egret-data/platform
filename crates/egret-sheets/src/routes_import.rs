@@ -13,6 +13,7 @@
 //! of the `file` part as they arrive, and the rest of the body is left unread once it is passed.
 
 use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::multipart::{Multipart, MultipartError, MultipartRejection};
@@ -27,6 +28,7 @@ use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::WsContext;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
 use crate::collab::lease::{self, LeaseCheck};
@@ -53,7 +55,14 @@ pub(crate) enum ImportHttpError {
         code: &'static str,
         message: String,
     },
+    /// 429 `too_many_imports`: this server is reading as many files as it may.
+    Busy,
 }
+
+/// What an import that got no turn is told.
+const BUSY_MESSAGE: &str = "Other files are being imported right now. Try again in a minute.";
+/// `Retry-After` of that answer.
+const BUSY_RETRY_AFTER_SECS: &str = "30";
 
 type ImportRes<T> = Result<T, ImportHttpError>;
 
@@ -97,6 +106,16 @@ impl IntoResponse for ImportHttpError {
     fn into_response(self) -> Response {
         match self {
             Self::Api(e) => e.into_response(),
+            Self::Busy => (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, BUSY_RETRY_AFTER_SECS)],
+                Json(ErrorBody {
+                    error: BUSY_MESSAGE.into(),
+                    code: Some("too_many_imports".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
             Self::Import {
                 status,
                 code,
@@ -229,9 +248,11 @@ async fn receive(
 }
 
 /// Parse `path` off the async runtime under the service's time limit. The spool stays with the
-/// caller, so a parse that runs over the limit cannot keep its temp file alive.
+/// caller, so a parse that runs over the limit cannot keep its temp file alive; it does keep
+/// `slot`, because it still holds its memory until it notices.
 async fn parse(
     svc: &ImportService,
+    slot: &Arc<OwnedSemaphorePermit>,
     path: &FsPath,
     opts: ReadOpts,
     mut limits: Limits,
@@ -239,7 +260,9 @@ async fn parse(
     limits.deadline = Some(Instant::now() + svc.parse_timeout);
     let delay = svc.parse_delay;
     let path = path.to_path_buf();
+    let slot = slot.clone();
     let task = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         if let Some(d) = delay {
             std::thread::sleep(d);
         }
@@ -343,6 +366,7 @@ fn csv_opts(encoding: Option<&str>, delimiter: Option<&str>) -> ImportRes<CsvOpt
         (status = 404, description = "No such workbook", body = ErrorBody),
         (status = 413, description = "`import_too_large`: the file is over the workspace's `import_max_mb`", body = ErrorBody),
         (status = 415, description = "`import_format`: not an XLSX, CSV or TSV file", body = ErrorBody),
+        (status = 429, description = "`too_many_imports`: the server is reading other files; try again after `Retry-After` seconds", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "`sheets_not_enabled`; `import_timeout`: reading the file took more than 120 seconds; `import_unavailable`: imports are not set up on this server", body = ErrorBody),
     ),
@@ -369,8 +393,11 @@ pub(crate) async fn upload_import(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
     let bytes = receive(mp, &spool, max_bytes, content_length).await?;
+    // Held to the end of the request, as the rows are.
+    let slot = svc.read_slot().await.ok_or(ImportHttpError::Busy)?;
     let parsed = parse(
         svc,
+        &slot,
         &spool.path,
         ReadOpts {
             keep_formats: true,
@@ -431,6 +458,7 @@ pub(crate) async fn upload_import(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 404, description = "No such upload for you", body = ErrorBody),
         (status = 410, description = "`import_expired`: this upload has expired", body = ErrorBody),
+        (status = 429, description = "`too_many_imports`: the server is reading other files; try again after `Retry-After` seconds", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "`sheets_not_enabled`; `import_timeout`: reading the file took more than 120 seconds; `import_unavailable`: imports are not set up on this server", body = ErrorBody),
     ),
@@ -448,6 +476,8 @@ pub(crate) async fn get_import(
     let delimiter = query.delimiter.as_deref().or(up.csv_delimiter.as_deref());
     let csv = csv_opts(encoding, delimiter)?;
     let spool = download(&st.sheets.imports, &up).await?;
+    let slot = st.sheets.imports.read_slot().await;
+    let slot = slot.ok_or(ImportHttpError::Busy)?;
     let opts = ReadOpts {
         sheet: query.sheet.clone(),
         csv,
@@ -455,6 +485,7 @@ pub(crate) async fn get_import(
     };
     let parsed = parse(
         &st.sheets.imports,
+        &slot,
         &spool.path,
         opts,
         preview_limits(&limits, &st),
@@ -506,6 +537,7 @@ pub(crate) async fn get_import(
         (status = 404, description = "No such upload for you", body = ErrorBody),
         (status = 409, description = "S5: refused early, nothing stored: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "`import_expired`: this upload has expired", body = ErrorBody),
+        (status = 429, description = "`too_many_imports`: the server is reading other files; try again after `Retry-After` seconds", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "`sheets_not_enabled`; `import_timeout`: reading the file took more than 120 seconds; `import_unavailable`: imports are not set up on this server", body = ErrorBody),
     ),
@@ -542,13 +574,14 @@ pub(crate) async fn commit_import(
     let existing = store::doc_sheet_cells(&st.db, wb.id, &wb.doc).await?;
     let csv = csv_opts(up.csv_encoding.as_deref(), up.csv_delimiter.as_deref())?;
     let spool = download(svc, &up).await?;
+    let slot = svc.read_slot().await.ok_or(ImportHttpError::Busy)?;
     let opts = ReadOpts {
         sheet: req.sheet.clone(),
         csv,
         keep_formats: req.keep_formats,
     };
     let full = Limits::new(u64::from(limits.import_max_mb), max_cells);
-    let parsed = parse(svc, &spool.path, opts, full)
+    let parsed = parse(svc, &slot, &spool.path, opts, full)
         .await?
         .map_err(|e| reread_err(e, "sheet"))?;
     drop(spool);

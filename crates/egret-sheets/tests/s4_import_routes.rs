@@ -1144,6 +1144,86 @@ async fn a_parse_over_the_time_limit_is_503_and_leaves_no_temp_file() {
     assert!(t.store.keys().is_empty());
 }
 
+/// Reading a file takes memory, so only a few are read at once; past a short wait the answer is
+/// "try again", and the upload leaves nothing behind.
+#[tokio::test]
+async fn too_many_files_read_at_once_is_429_try_again() {
+    let t = setup_with(|svc| svc.parse_delay = Some(Duration::from_secs(12))).await;
+    let wb = t.workbook().await;
+    let file = csv_rows(3);
+    let one = || t.upload_to(wb, &t.f.editor_tok, "r.csv", &file);
+    let (a, b, c) = tokio::join!(one(), one(), one());
+    let mut all = [a, b, c];
+    all.sort_by_key(|(s, _)| s.as_u16());
+    assert_eq!(all[0].0, StatusCode::CREATED, "{}", all[0].1);
+    assert_eq!(all[1].0, StatusCode::CREATED, "{}", all[1].1);
+    let (s, v) = &all[2];
+    assert_eq!(*s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["code"], "too_many_imports");
+    assert_eq!(
+        v["error"],
+        "Other files are being imported right now. Try again in a minute."
+    );
+    assert!(t.temp_files().is_empty(), "{:?}", t.temp_files());
+    assert_eq!(t.uploads().await, 2);
+}
+
+/// A preview and a commit wait for a turn too; refused, the upload is still there to try again.
+#[tokio::test]
+async fn a_refused_preview_or_commit_can_be_tried_again() {
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let given = slots.clone();
+    let t = setup_with(move |svc| {
+        svc.read_slots = given;
+        svc.read_wait = Duration::from_millis(100);
+    })
+    .await;
+    let wb = t.workbook().await;
+    let tok = &t.f.editor_tok;
+    let (s, p) = t.upload_to(wb, tok, "r.csv", &csv_rows(3)).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let path = format!("/{wb}/imports/{}", id_of(&p));
+    let held = slots.clone().acquire_owned().await.unwrap();
+    let (s, h, v) = t.send("GET", &path, tok, &[], Body::empty()).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(h["retry-after"], "30");
+    let commit = format!("{path}/commit");
+    let (s, v) = t.json("POST", &commit, tok, Some(accept(&p, "New"))).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["code"], "too_many_imports");
+    assert!(t.temp_files().is_empty(), "{:?}", t.temp_files());
+    drop(held);
+    let (s, v) = t.json("POST", &commit, tok, Some(accept(&p, "New"))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(slots.available_permits(), 1, "every turn is given back");
+}
+
+/// A read past the time limit goes on until it notices, and still holds its memory: so does its
+/// turn.
+#[tokio::test]
+async fn a_read_that_timed_out_keeps_its_turn_until_it_stops() {
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let given = slots.clone();
+    let t = setup_with(move |svc| {
+        svc.read_slots = given;
+        svc.read_wait = Duration::from_millis(100);
+        svc.parse_timeout = Duration::from_millis(200);
+        svc.parse_delay = Some(Duration::from_secs(2));
+    })
+    .await;
+    let wb = t.workbook().await;
+    let tok = &t.f.editor_tok;
+    let (_, v) = t.upload_to(wb, tok, "r.csv", &csv_rows(3)).await;
+    assert_eq!(v["code"], "import_timeout");
+    let (_, v) = t.upload_to(wb, tok, "r.csv", &csv_rows(3)).await;
+    assert_eq!(v["code"], "too_many_imports");
+    let back = tokio::time::timeout(Duration::from_secs(10), slots.acquire());
+    assert!(
+        back.await.is_ok(),
+        "the turn comes back when the read stops"
+    );
+}
+
 #[tokio::test]
 async fn sweeper_deletes_expired_uploads_objects_and_rows() {
     let t = setup().await;
