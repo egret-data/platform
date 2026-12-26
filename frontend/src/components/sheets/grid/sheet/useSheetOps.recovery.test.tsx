@@ -767,6 +767,42 @@ describe("a tab left with a write on its way (QA S3)", () => {
     expect(kept()).toEqual([on("Sheet 1", 1, 0, "small"), on("Sheet 2", 1, 1, "b")]);
   });
 
+  it("the only edit, saved after its tab was left, leaves no copy behind", async () => {
+    const a = open("Sheet 1");
+    act(() => void a.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(kept()).toEqual([on("Sheet 1", 0, 0, "a")]);
+    a.unmount();
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    expect(kept()).toBeNull();
+  });
+
+  it("an answer for what was typed after the list came up does not take the listed edits with it", async () => {
+    const a = open("Sheet 1");
+    act(() => void a.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(conflict()));
+    act(() => a.result.current.reload());
+    await waitFor(() => expect(a.result.current.kept?.rows.map(r => r.text)).toEqual(["a"]));
+    act(() => void a.result.current.submit([set(2, 0, "c")]));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    // The tab is left while "c" is on its way; "c" is saved, "a" never was.
+    a.unmount();
+    await act(async () => calls[1]!.resolve(reply({ rev: 7 })));
+    expect(kept()).toEqual([on("Sheet 1", 0, 0, "a")]);
+  });
+
+  it("a left tab's failed write joins the other tab's kept edits on the older of the two revisions", async () => {
+    const a = open("Sheet 1", 9);
+    act(() => void a.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    a.unmount();
+    // Another tab keeps an edit typed on an older revision meanwhile: whether rows moved since is judged from that one.
+    saveUnsent("u1", "wb1", { baseRev: 5, ops: [on("Sheet 2", 1, 1, "b")] });
+    await act(async () => calls[0]!.reject(new ApiError(500, "boom")));
+    expect(loadUnsent("u1", "wb1")).toMatchObject({ baseRev: 5, ops: [on("Sheet 2", 1, 1, "b"), on("Sheet 1", 0, 0, "a")] });
+  });
+
   it("Discard keeps the edit that is still being sent", async () => {
     saveUnsent("u1", "wb1", { baseRev: 5, ops: [on("Sheet 1", 0, 0, "old")] });
     const a = open("Sheet 1");
