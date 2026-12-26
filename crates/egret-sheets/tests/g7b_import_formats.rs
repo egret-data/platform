@@ -646,7 +646,7 @@ fn csv_import_is_unchanged() {
 // ── times ───────────────────────────────────────────────────────────────────
 
 /// [`styles`] and 13 `h:mm` (built-in 20), 14 `[h]:mm`, 15 `dd/mm/yyyy hh:mm`, 16 `h:mm AM/PM`
-/// (built-in 18), 17 `[$-409]hh:mm:ss`.
+/// (built-in 18), 17 `[$-409]hh:mm:ss`, 18 `mm:ss` (built-in 45), 19 `mm:ss.0` (built-in 47).
 fn time_styles() -> String {
     styles()
         .replace(
@@ -655,7 +655,7 @@ fn time_styles() -> String {
         )
         .replace(
             "</cellXfs>",
-            r#"<xf numFmtId="20"/><xf numFmtId="173"/><xf numFmtId="174"/><xf numFmtId="18"/><xf numFmtId="175"/></cellXfs>"#,
+            r#"<xf numFmtId="20"/><xf numFmtId="173"/><xf numFmtId="174"/><xf numFmtId="18"/><xf numFmtId="175"/><xf numFmtId="45"/><xf numFmtId="47"/></cellXfs>"#,
         )
 }
 
@@ -689,6 +689,8 @@ fn time_cells() -> Vec<Time> {
         (n("E1", 14, 0.375), "0.375", "[h]:mm", "9:00"),
         (n("F1", 16, 0.75), "0.75", "h:mm AM/PM", "6:00 PM"),
         (n("G1", 17, 0.375), "0.375", "[$-409]hh:mm:ss", "09:00:00"),
+        (n("H1", 18, 0.00390625), "0.00390625", "mm:ss", "05:38"),
+        (n("I1", 19, 0.00390625), "0.00390625", "mm:ss.0", "05:37.5"),
     ]
 }
 
@@ -714,6 +716,32 @@ fn times_stay_times_in_both_date_systems() {
             }
         }
         assert_eq!(w, [], "1904 {date1904}");
+    }
+}
+
+/// A sheet cannot hold a format of more than 100 characters: the time stays a time, in `h:mm:ss`.
+#[test]
+fn a_time_with_a_format_too_long_to_keep_is_still_shown_as_a_time() {
+    let long = |len: usize| format!("h:mm\\ {}", "x".repeat(len - 6)).replace('x', "-");
+    for (len, fits) in [(100, true), (101, false)] {
+        let code = long(len);
+        assert_eq!(code.chars().count(), len);
+        let styles = time_styles().replace("[$-409]hh:mm:ss", &code);
+        let body = format!("<sheetData>{}</sheetData>", row(1, &[n("A1", 17, 0.375)]));
+        let file = book_with(&styles, &sheet(&body));
+        let (with, _, _) = import(&file);
+        let t = tmp(&file);
+        let (_, plain) = read_xlsx(&t.0, None, &lim()).unwrap();
+        let (content, _) = convert(&plain, &commit_of(&plain, None)).unwrap();
+        let values = Grid::from_content(&content).unwrap();
+        for (g, how) in [(&with, "with formats"), (&values, "values only")] {
+            let want = if fits { code.as_str() } else { "h:mm:ss" };
+            assert_eq!(input(g, 0, 0), "0.375", "{how}");
+            assert_eq!(style(g, 0, 0).num_fmt.as_deref(), Some(want), "{how}");
+            if !fits {
+                assert_eq!(shown(g, 0, 0), "9:00:00", "{how}");
+            }
+        }
     }
 }
 

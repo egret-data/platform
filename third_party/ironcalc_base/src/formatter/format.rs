@@ -244,8 +244,8 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
         ParsePart::Date(p) => {
             let tokens = &p.tokens;
             let mut text = "".to_string();
-            // EGRET PATCH (time-round): whole milliseconds first, and whole seconds when the
-            // format shows them. `minute / 1440` is rarely exact, and flooring the double itself
+            // EGRET PATCH (time-round): whole milliseconds first, and the last digit of the
+            // seconds when the format shows them. `minute / 1440` is rarely exact, and flooring the double itself
             // showed 00:13 as 0:12 and 0:12:60.
             const DAY_MS: i64 = 86_400_000;
             let shows_seconds = tokens.iter().any(|t| {
@@ -259,8 +259,15 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
             });
             // The day and the time apart, so a large day takes no digits from the time.
             let mut time_ms = (value.fract() * DAY_MS as f64).round() as i64;
+            let digits = tokens.iter().find_map(|t| match t {
+                TextToken::SecondFraction(digits) => Some(*digits),
+                _ => None,
+            });
+            // Milliseconds in the last digit shown.
+            let digit_ms = |digits: usize| 10_i64.pow(3 - digits.min(3) as u32);
             if shows_seconds {
-                time_ms = (time_ms as f64 / 1000.0).round() as i64 * 1000;
+                let step = digit_ms(digits.unwrap_or(0));
+                time_ms = (time_ms as f64 / step as f64).round() as i64 * step;
             }
             let days = (value.trunc() as i64).saturating_add(time_ms / DAY_MS);
             time_ms %= DAY_MS;
@@ -482,6 +489,11 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                     TextToken::SecondPadded => {
                         let second = seconds as i32;
                         text = format!("{text}{second:02}");
+                    }
+                    TextToken::SecondFraction(digits) => {
+                        let part = time_ms.rem_euclid(1000) / digit_ms(*digits);
+                        let point = &locale.numbers.symbols.decimal;
+                        text = format!("{text}{point}{part:0digits$}");
                     }
                     TextToken::AMPM => {
                         let ampm = if hours < 12.0 { "AM" } else { "PM" };
@@ -757,6 +769,7 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                     TextToken::MinutePadded => {}
                     TextToken::Second => {}
                     TextToken::SecondPadded => {}
+                    TextToken::SecondFraction(_) => {}
                     TextToken::AMPM => {}
                     TextToken::ElapsedHour => {}
                     TextToken::ElapsedHourPadded => {}

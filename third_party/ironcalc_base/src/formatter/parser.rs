@@ -39,6 +39,8 @@ pub enum TextToken {
     ElapsedMinutePadded,
     ElapsedSecond,
     ElapsedSecondPadded,
+    // EGRET PATCH (second-fraction): `.0` to `.000` after the seconds, with its digits
+    SecondFraction(usize),
     AMPM,
 }
 pub struct NumberPart {
@@ -118,6 +120,34 @@ impl ParsePart {
     }
 }
 
+fn is_second(token: &TextToken) -> bool {
+    matches!(
+        token,
+        TextToken::Second
+            | TextToken::SecondPadded
+            | TextToken::ElapsedSecond
+            | TextToken::ElapsedSecondPadded
+    )
+}
+
+// EGRET PATCH (second-fraction): `m` or `mm` right before the seconds is the minute, also when
+// no hour comes first (`mm:ss`, `mm:ss.0`). It was read as the month.
+fn month_is_minute(tokens: &mut [TextToken]) {
+    let text = |t: &TextToken| {
+        matches!(
+            t,
+            TextToken::Literal(_) | TextToken::Text(_) | TextToken::Ghost(_) | TextToken::Spacer(_)
+        )
+    };
+    if let Some(t) = tokens.iter_mut().rev().find(|t| !text(t)) {
+        match t {
+            TextToken::Month => *t = TextToken::Minute,
+            TextToken::MonthPadded => *t = TextToken::MinutePadded,
+            _ => {}
+        }
+    }
+}
+
 // Numbers:
 // [integer section][decimal point][fractional section][optional exponent]
 // So #,##0.00 is valid but 0.00#,## is not.
@@ -160,6 +190,17 @@ impl Parser {
 
         while token != Token::EOF && token != Token::Separator {
             let next_token = self.lexer.next_token();
+            // EGRET PATCH (second-fraction): the zeros of `ss.000` belong to the time.
+            if let (Token::Zero, Some(TextToken::SecondFraction(digits))) =
+                (&token, tokens.last_mut())
+            {
+                *digits += 1;
+                if *digits > 3 {
+                    return ParsePart::Error(ErrorPart {});
+                }
+                token = next_token;
+                continue;
+            }
             let token_is_digit = token.is_digit();
             is_number = is_number || token_is_digit;
             let next_token_is_digit = next_token.is_digit();
@@ -196,7 +237,9 @@ impl Parser {
                     percent += 1;
                 }
                 Token::Period => {
-                    if is_number && !found_decimal_dot {
+                    if next_token == Token::Zero && tokens.last().is_some_and(is_second) {
+                        tokens.push(TextToken::SecondFraction(0));
+                    } else if is_number && !found_decimal_dot {
                         tokens.push(TextToken::Period);
                         found_decimal_dot = true;
                         if number.is_integer() {
@@ -322,11 +365,13 @@ impl Parser {
                 Token::Second => {
                     is_date = true;
                     is_time = true;
+                    month_is_minute(&mut tokens);
                     tokens.push(TextToken::Second);
                 }
                 Token::SecondPadded => {
                     is_date = true;
                     is_time = true;
+                    month_is_minute(&mut tokens);
                     tokens.push(TextToken::SecondPadded);
                 }
                 Token::AMPM => {

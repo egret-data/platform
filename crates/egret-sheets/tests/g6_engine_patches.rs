@@ -564,3 +564,76 @@ fn a_format_with_only_a_locale_is_read() {
         ]
     );
 }
+
+/// Patch `second-fraction`: Excel's `mm:ss.0` (its built-in format 47) and `mm:ss` (45).
+#[test]
+fn minutes_and_parts_of_a_second_are_shown() {
+    let day = |s: f64| (s / 86_400.0).to_string();
+    let v = day(9.0 * 3600.0 + 5.0 * 60.0 + 7.26);
+    assert_eq!(
+        shown(&[
+            (&v, "mm:ss"),
+            (&v, "m:s"),
+            (&v, "mm:ss.0"),
+            (&v, "h:mm:ss.00"),
+            (&v, "hh:mm:ss.000"),
+            (&v, "[ss].0"),
+            (&v, "mm:ss.0 AM/PM"),
+            // The last digit shown rounds and carries, up to the hour.
+            (&day(3599.96), "h:mm:ss.0"),
+            (&day(3599.94), "h:mm:ss.0"),
+            ("45350.5", "yyyy-mm-dd hh:mm:ss.000"),
+            // A month stays a month.
+            ("45350.5", "mm/yyyy"),
+            // Four digits are more than Excel has.
+            ("0.5", "mm:ss.0000"),
+        ]),
+        [
+            "05:07",
+            "5:7",
+            "05:07.3",
+            "9:05:07.26",
+            "09:05:07.260",
+            "32707.3",
+            "05:07.3 AM",
+            "1:00:00.0",
+            "0:59:59.9",
+            "2024-02-28 12:00:00.000",
+            "02/2024",
+            "0.5",
+        ]
+    );
+}
+
+/// A cell shows the time that HOUR, MINUTE and SECOND answer for it: every whole hour on several
+/// dates, a minute and a second past it, and the last instant of a day.
+#[test]
+fn the_time_shown_is_the_time_hour_minute_and_second_answer() {
+    for day in [0, 36525, 45350, 45351, 46382] {
+        let mut seconds: Vec<f64> = (0..24)
+            .flat_map(|h| [0, 60, 3599].map(|s| f64::from(h * 3600 + s)))
+            .collect();
+        seconds.push(86_399.999_6);
+        let values: Vec<String> = seconds
+            .iter()
+            .map(|s| (f64::from(day) + s / 86_400.0).to_string())
+            .collect();
+        let cells: Vec<(&str, &str)> = values.iter().map(|v| (v.as_str(), "h:m:s")).collect();
+        let parts: Vec<(String, Cell)> = values
+            .iter()
+            .zip(shown(&cells))
+            .map(|(v, text)| {
+                let f = format!("=HOUR({v})&\":\"&MINUTE({v})&\":\"&SECOND({v})");
+                (f, s(&text))
+            })
+            .collect();
+        let parts: Vec<(&str, Cell)> = parts.iter().map(|(f, c)| (f.as_str(), c.clone())).collect();
+        expect(&[], &parts);
+        let want: Vec<String> = seconds
+            .iter()
+            .map(|s| s.round() as u32 % 86_400)
+            .map(|s| format!("{}:{}:{}", s / 3600, s / 60 % 60, s % 60))
+            .collect();
+        assert_eq!(shown(&cells), want, "{day}");
+    }
+}

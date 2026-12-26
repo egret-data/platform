@@ -1228,7 +1228,7 @@ pub(super) fn builtin_num_fmt(id: u32) -> Option<&'static str> {
         40 => "#,##0.00;[Red](#,##0.00)",
         45 => "mm:ss",
         46 => "[h]:mm:ss",
-        47 => "mmss.0",
+        47 => "mm:ss.0",
         48 => "##0.0E+0",
         49 => "@",
         _ => return None,
