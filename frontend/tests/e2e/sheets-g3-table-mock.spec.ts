@@ -211,6 +211,40 @@ test.describe("Sheets G3 connected table on the workbook page (mock API)", () =>
     await shot(page, "page");
   });
 
+  const forbidden = (path: string): Reply | null => (path === `${WB_URL}/tabs/o1/open` ? { status: 403, body: { error: "no", code: "source_forbidden", object: "iceberg.sales.orders" } } : null);
+  for (const [spot, x, first] of [
+    ["caption", 20, undefined],
+    ["row count in the caption", -20, undefined],
+    ["caption of a table the person may not read", 20, forbidden],
+  ] as const) {
+    test(`after a click on the ${spot}, Delete, typing and a paste do not touch the sheet cell selected before`, async ({ page }) => {
+      const server = newServer();
+      await workbook(page, server, first);
+      if (first === undefined) await expect.poll(() => firstColumn(page)).toContain("11");
+      else await expect(box(page).getByRole("alert")).toBeVisible();
+      await cell(page, 0);
+      const b = (await box(page).boundingBox())!;
+      await page.mouse.click(x > 0 ? b.x + x : b.x + b.width + x, b.y + 10);
+      expect(await page.evaluate(() => document.activeElement?.closest("[data-object-id]")?.getAttribute("data-object-id"))).toBe("o1");
+      await page.keyboard.press("Delete");
+      await page.keyboard.type("oops");
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("ControlOrMeta+b");
+      await page.evaluate(() => {
+        const data = new DataTransfer();
+        data.setData("text/plain", "pasted");
+        document.activeElement!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      });
+      await page.waitForTimeout(500);
+      expect(server.sheetOps).toEqual([]);
+      // back on the sheet, the same cell takes the keys again
+      await cell(page, 0);
+      await page.keyboard.type("mine");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => ops(server)).toEqual([{ op: "set", r: 0, c: 0, input: "mine" }]);
+    });
+  }
+
   test("a save that keeps landing during the table's open: retried, then Try again; the draft open in the sheet is kept", async ({ page }) => {
     const server = newServer();
     let refuse = true;

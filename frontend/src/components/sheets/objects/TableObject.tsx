@@ -1,5 +1,5 @@
 import { CompactSelection, DataEditor, type DataEditorProps, type DataEditorRef, type GridSelection, type Item, type Rectangle } from "@glide-grid";
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type Ref } from "react";
 import { sourceForbiddenObject } from "@/api/sheets";
 import type { ObjectHeader } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
@@ -180,6 +180,11 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   // In the press itself: the grid takes the focus only after the click, and a key pressed before that would go to the sheet, whose
   // cell editor then keeps everything typed.
   const takeFocus = () => gridRef.current?.focus();
+  // A press on the caption, or on a message in place of the grid, lands on the table itself (`tabIndex`), not on the page behind:
+  // there the sheet would take the next key. The grid gets it when there is one.
+  const onFocus = (event: FocusEvent) => {
+    if (event.target === event.currentTarget) takeFocus();
+  };
 
   const forbidden = refused ? sourceLabel(table.source) : openError === null ? null : sourceForbiddenObject(openError);
   const failed = forbidden !== null || unread || openError !== null;
@@ -190,7 +195,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   return (
     // The grid inside carries the keyboard; this only keeps its keys from the sheet behind.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
-    <div data-name="table-object" className="relative flex size-full flex-col overflow-hidden" style={{ background: theme.bgCell, letterSpacing: 0 }} onPointerDown={takeFocus} onKeyDown={onKeyDown}>
+    <div data-name="table-object" tabIndex={-1} className="relative flex size-full flex-col overflow-hidden outline-none" style={{ background: theme.bgCell, letterSpacing: 0 }} onPointerDown={takeFocus} onFocus={onFocus} onKeyDown={onKeyDown}>
       <TableCaption name={table.name} from={table.source} source={source} failed={failed} height={captionHeight} theme={theme} />
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {forbidden !== null ? (
