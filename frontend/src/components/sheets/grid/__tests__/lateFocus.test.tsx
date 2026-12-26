@@ -25,7 +25,11 @@ beforeEach(() => {
   frames = [];
   vi.spyOn(window, "requestAnimationFrame").mockImplementation(cb => frames.push(cb));
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+  // The grid sets its focus state 5 ms later; let that timer fire while the environment still exists.
+  await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
+  vi.restoreAllMocks();
+});
 const nextFrame = () => act(() => frames.splice(0).forEach(cb => cb(0)));
 
 function clickCell() {
