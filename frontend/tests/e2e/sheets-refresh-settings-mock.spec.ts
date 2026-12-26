@@ -75,6 +75,8 @@ async function mockApi(page: Page, st: State) {
     }
     if (call === `POST ${SHEETS}/${WB}/tabs/t1/window`) return json({ offset: 0, rows: ROWS, total: 3, total_exact: true, session: `sess-${st.opens}`, data_as_of: st.asOf });
     if (call === `POST ${SHEETS}/${WB}/tabs/t1/count`) return json({ total: 3, exact: true });
+    // The live view and the comments (S5): a server without them answers 501, and the screen stays quiet.
+    if (["stream", "edit", "comments"].some((r) => call === `GET ${SHEETS}/${WB}/${r}`)) return json({ error: "The live view is not built.", code: "not_built" }, 501);
     st.unmocked.push(call);
     return json([]);
   });
