@@ -62,9 +62,9 @@ describe("notices about the data a tab opened with", () => {
     openWith([PARTIAL]);
     await openPlan();
     await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
-    fireEvent.click(within(strip()).getByRole("button", { name: "Dismiss" }));
+    // A real click takes the focus to the button first; it does not fall off the page with it.
+    await userEvent.click(within(strip()).getByRole("button", { name: "Dismiss" }));
     expect(strip()).toBeEmptyDOMElement();
-    // Focus does not fall off the page with the button.
     await waitFor(() => expect(document.querySelector('[data-name="sheet-tab-grid"]')!.contains(document.activeElement)).toBe(true));
     fireEvent.click(screen.getByRole("tab", { name: /Before/ }));
     await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
