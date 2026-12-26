@@ -78,12 +78,13 @@ describe("shortcuts", () => {
     expect(ctx.openShortcuts).toHaveBeenCalled();
   });
 
-  it("the shortcuts dialog lists every chord of the map once", () => {
+  it("the shortcuts dialog lists every chord of the map once, and Add comment only for a person who can comment", () => {
     for (const mac of [false, true]) {
-      const rows = shortcutRows(mac);
+      const rows = shortcutRows(mac, true);
       const ids = rows.map(r => r.id);
       expect(new Set(ids).size).toBe(ids.length);
       expect(ids).toEqual(KEYMAP.map(b => b.id));
+      expect(shortcutRows(mac).map(r => r.id)).toEqual(ids.filter(id => id !== "comment.add"));
       for (const r of rows) expect(r.keys.length).toBe((mac ? KEYMAP.find(b => b.id === r.id)!.mac : KEYMAP.find(b => b.id === r.id)!.win).length);
     }
     expect(shortcutRows(false).find(r => r.id === "edit.redo")!.keys).toEqual(["Ctrl+Y", "Ctrl+Shift+Z"]);

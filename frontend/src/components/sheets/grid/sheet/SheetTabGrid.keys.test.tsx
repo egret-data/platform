@@ -536,3 +536,19 @@ describe("SheetTabGrid: Ctrl/Cmd+arrow goes to the edge of the data", () => {
     expect(shortcutText("grid.edge-down", true)).toBe("⌘↓");
   });
 });
+
+describe("Add comment from the keyboard (S5 on the keymap)", () => {
+  it("Shift+F10 opens the active cell's menu with Add comment, for that cell", async () => {
+    const onAddComment = vi.fn();
+    const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+    const { container } = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={fakeOps()} tab="Sheet 1" mode="light" canWrite={false} functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} onAddComment={onAddComment} />);
+    const canvas = await vi.waitFor(() => {
+      const el = container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.keyDown(canvas, { key: "F10", shiftKey: true });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add comment" }));
+    expect(onAddComment).toHaveBeenCalledWith({ kind: "cell", r: 4, c: 2 });
+  });
+});

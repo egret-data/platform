@@ -1518,7 +1518,7 @@ function Workbench({
         )}
         <CustomFormatDialog open={customOpen} initial={sheetGrid?.style.num_fmt ?? ""} onApply={code => sheetGrid?.format({ num_fmt: code })} onOpenChange={setCustomOpen} />
         <MergeConfirmDialog open={pendingMerge !== null} onConfirm={() => pendingMerge !== null && sheetGrid?.merge(pendingMerge)} onOpenChange={open => !open && setPendingMerge(null)} />
-        <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} comments={comments.visible && comments.canComment} />
         <SidePanel panel={sidePanel.panel} onClose={sidePanel.close}>
           {historyOpen && (
             <VersionHistory

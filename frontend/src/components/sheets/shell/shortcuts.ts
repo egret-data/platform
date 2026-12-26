@@ -2,9 +2,12 @@ import { isMacPlatform, KEYMAP, match, shortcutTexts } from "./keymap";
 import { availability, type ShellAction, type ShellContext } from "./menuModel";
 import { overlayOpen } from "./overlay";
 
-/** The rows of the Keyboard shortcuts dialog: every chord of the keymap, in the map's order. */
-export function shortcutRows(mac: boolean): { id: string; label: string; keys: string[] }[] {
-  return KEYMAP.map(b => ({ id: b.id, label: b.label, keys: shortcutTexts(b.id, mac) }));
+/**
+ * The rows of the Keyboard shortcuts dialog: every chord of the keymap that does something, in the map's order.
+ * `comments`: this person can comment here; without it "Add comment" does nothing and is not listed.
+ */
+export function shortcutRows(mac: boolean, comments = false): { id: string; label: string; keys: string[] }[] {
+  return KEYMAP.filter(b => comments || b.id !== "comment.add").map(b => ({ id: b.id, label: b.label, keys: shortcutTexts(b.id, mac) }));
 }
 
 /**
