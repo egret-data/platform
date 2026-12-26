@@ -821,6 +821,26 @@ fn a_column_of_times_can_be_read_as_another_type() {
     assert_eq!(warning(&w, W::ImportTypeMismatch).unwrap().count, Some(2));
 }
 
+#[test]
+fn frozen_columns_follow_the_chosen_columns() {
+    let file = book(&format!(
+        r#"<sheetViews><sheetView workbookViewId="0"><pane xSplit="3" ySplit="1" topLeftCell="D2" state="frozen"/></sheetView></sheetViews><sheetData>{}</sheetData>"#,
+        row(1, &["A1", "B1", "C1", "D1", "E1"].map(|r| n(r, 2, 1.0))),
+    ));
+    let frozen = |keep: &[usize]| {
+        let (g, _, _) = import_with(&file, |c| {
+            c.columns = keep.iter().map(|&i| c.columns[i].clone()).collect();
+        });
+        (g.frozen.rows, g.frozen.columns)
+    };
+    assert_eq!(frozen(&[0, 1, 2, 3, 4]), (1, 3), "all of them");
+    assert_eq!(frozen(&[0, 2, 3, 4]), (1, 2), "B, a frozen one, left out");
+    assert_eq!(frozen(&[0, 1, 2, 4]), (1, 3), "D, not frozen, left out");
+    assert_eq!(frozen(&[3, 4]), (1, 0), "no frozen one is left");
+    // The pane is a run from the left: it ends at the first column that was not frozen.
+    assert_eq!(frozen(&[0, 3, 1, 2]), (1, 1));
+}
+
 // ── over HTTP: upload, preview, commit ──────────────────────────────────────
 
 async fn setup() -> Fixture {

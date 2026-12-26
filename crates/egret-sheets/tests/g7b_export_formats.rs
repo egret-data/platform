@@ -746,6 +746,34 @@ fn a_selection_takes_only_its_own_part() {
     assert_eq!(at(&bytes, 2, 2), Data::Float(22.0), "C3 is still C3");
     assert_eq!(at(&bytes, 0, 0), Data::Empty);
     assert_eq!(at(&bytes, 4, 4), Data::Float(44.0));
+    // Nothing outside C3:E5 is in the file, neither a cell nor a column's width.
+    let mut book: Xlsx<_> = Xlsx::new(Cursor::new(bytes.clone())).unwrap();
+    let name = book.sheet_names()[0].clone();
+    let mut cells = book.worksheet_cells_reader(&name).unwrap();
+    let mut seen = Vec::new();
+    while let Some(c) = cells.next_cell().unwrap() {
+        seen.push(c.get_position());
+    }
+    // D3 is hidden under its merge and has no style: there is nothing to write.
+    let want: Vec<(u32, u32)> = (2..=4)
+        .flat_map(|r| (2..=4).map(move |c| (r, c)))
+        .filter(|&k| k != (2, 3))
+        .collect();
+    assert_eq!(seen, want);
+    let xml = sheet_xml(&bytes);
+    let cols: Vec<(u32, u32)> = xml
+        .split("<col ")
+        .skip(1)
+        .map(|c| {
+            let n = |key: &str| {
+                let v = c.split_once(&format!("{key}=\"")).unwrap().1;
+                v.split('"').next().unwrap().parse().unwrap()
+            };
+            (n("min"), n("max"))
+        })
+        .collect();
+    assert!(!cols.is_empty(), "{xml}");
+    assert!(cols.iter().all(|&(a, b)| a >= 3 && b <= 5), "{cols:?}");
 }
 
 #[test]
