@@ -17,4 +17,9 @@ export interface CommentPage {
   next: string | null;
   /** @minimum 0 */
   open_count: number;
+  /**
+     * Only on `…/comments/rows`: the rows could not be looked up now, so `threads` is empty
+     * whether or not there are any. Omitted when false.
+     */
+  unavailable?: boolean;
 }

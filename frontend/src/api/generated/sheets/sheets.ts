@@ -707,7 +707,7 @@ export const getSheetsMarkMentionsReadUrl = (ws: string,) => {
 }
 
 /**
- * These comments' mentions of the caller, or all when `comments` is empty.
+ * These comments' mentions of the caller, or all when `comments` is empty. All leaves out mentions on rows of connected tables that the caller does not see now, or that could not be checked in time: they stay unread.
  * @summary Mark mentions read
  */
 export const sheetsMarkMentionsRead = async (ws: string,
@@ -1919,7 +1919,7 @@ export const getSheetsListRowCommentsUrl = (ws: string,
 }
 
 /**
- * Threads of one connected table, open and resolved, newest activity first. A thread on a row the caller cannot see is left out and never counted: not in `open_count`, not by `next`. `anchor.key` finds the row among loaded rows; `anchor.row` is its place in the session's window order, null for an unsorted and unfiltered table and when it is not known. Needs read.
+ * Threads of one connected table, open and resolved, newest activity first. A thread on a row the caller cannot see is left out and never counted: not in `open_count`, not by `next`. `unavailable`: the rows could not be looked up now; it says nothing of whether there are threads. `anchor.key` finds the row among loaded rows; `anchor.row` is its place in the session's window order, null for an unsorted and unfiltered table and when it is not known. Needs read.
  * @summary Comment threads on rows of a connected table
  */
 export const sheetsListRowComments = async (ws: string,

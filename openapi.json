@@ -22755,7 +22755,7 @@
           "sheets"
         ],
         "summary": "Mark mentions read",
-        "description": "These comments' mentions of the caller, or all when `comments` is empty.",
+        "description": "These comments' mentions of the caller, or all when `comments` is empty. All leaves out mentions on rows of connected tables that the caller does not see now, or that could not be checked in time: they stay unread.",
         "operationId": "mark_mentions_read",
         "parameters": [
           {
@@ -23803,7 +23803,7 @@
           "sheets"
         ],
         "summary": "Comment threads on rows of a connected table",
-        "description": "Threads of one connected table, open and resolved, newest activity first. A thread on a row the caller cannot see is left out and never counted: not in `open_count`, not by `next`. `anchor.key` finds the row among loaded rows; `anchor.row` is its place in the session's window order, null for an unsorted and unfiltered table and when it is not known. Needs read.",
+        "description": "Threads of one connected table, open and resolved, newest activity first. A thread on a row the caller cannot see is left out and never counted: not in `open_count`, not by `next`. `unavailable`: the rows could not be looked up now; it says nothing of whether there are threads. `anchor.key` finds the row among loaded rows; `anchor.row` is its place in the session's window order, null for an unsorted and unfiltered table and when it is not known. Needs read.",
         "operationId": "list_row_comments",
         "parameters": [
           {
@@ -27963,7 +27963,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input`: 1 to 4 columns, unknown column, a type that cannot be a key, a column you see masked; `unsupported_engine`",
+            "description": "`invalid_input`: 1 to 4 columns, unknown column, a type that cannot be a key, a column you see masked or for which Egret cannot tell; `unsupported_engine`",
             "content": {
               "application/json": {
                 "schema": {
@@ -91229,6 +91229,10 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "unavailable": {
+            "type": "boolean",
+            "description": "Only on `…/comments/rows`: the rows could not be looked up now, so `threads` is empty\nwhether or not there are any. Omitted when false."
           }
         }
       },
