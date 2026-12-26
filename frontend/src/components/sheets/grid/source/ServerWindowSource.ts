@@ -149,7 +149,7 @@ function planWindows(requests: readonly PendingRequest[], maxRows: number): Plan
 }
 
 function headerOf(column: SheetColumnMeta): ColumnHeader {
-  return { id: column.id, title: column.title, width: DEFAULT_WIDTHS[column.type] };
+  return { id: column.id, title: column.title, width: DEFAULT_WIDTHS[column.type], holds: `${column.type}${column.masked === true ? " masked" : ""}` };
 }
 
 /**
@@ -617,8 +617,9 @@ export class ServerWindowSource implements CellSource {
     const opened = response.data;
     this.sessionToken = opened.session ?? null;
     const header = opened.columns.map(headerOf);
-    if (this.header.length > 0 && (this.header.length !== header.length || this.header.some((c, i) => c.id !== header[i]!.id))) {
-      // Rows are kept as lists in column order: under other columns their values would stand under the wrong header.
+    if (this.header.length > 0 && (this.header.length !== header.length || this.header.some((c, i) => c.id !== header[i]!.id || c.holds !== header[i]!.holds))) {
+      // Rows are kept as lists in column order: under other columns their values would stand under the wrong header. Those of a
+      // column masked since are not the reader's any more.
       this.cache.clear();
       this.columnsRev += 1;
     }

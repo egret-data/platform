@@ -328,7 +328,7 @@ export function SheetGrid({
   }, [request]);
 
   // The source opened an expired session again and the columns changed: it dropped its rows, so what is on screen is read again.
-  const sourceColumns = source.columns.map(c => c.id).join("\n");
+  const sourceColumns = source.columns.map(c => `${c.id} ${c.holds ?? ""}`).join("\n");
   const readUnder = useRef({ source, columns: sourceColumns });
   useEffect(() => {
     const before = readUnder.current;

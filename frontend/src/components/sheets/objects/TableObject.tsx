@@ -127,7 +127,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     return () => reading.current?.abort();
   }, [request]);
   // The source opened an expired session again and the columns changed: it dropped its rows, so what is on screen is read again.
-  const sourceColumns = read.columns.map(c => c.id).join("\n");
+  const sourceColumns = read.columns.map(c => `${c.id} ${c.holds ?? ""}`).join("\n");
   const readUnder = useRef({ source, columns: sourceColumns });
   useEffect(() => {
     const before = readUnder.current;
