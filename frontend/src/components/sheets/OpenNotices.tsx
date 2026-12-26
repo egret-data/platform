@@ -1,18 +1,25 @@
 import { Info } from "lucide-react";
-import { useState } from "react";
 import type { TabWarning } from "@/api/generated/model";
 
 const NONE: readonly TabWarning[] = [];
 
+export interface OpenNoticesProps {
+  warnings?: readonly TabWarning[];
+  dismissed: readonly string[];
+  /** Dismiss was pressed: the codes of the notices on screen. */
+  onDismiss: (codes: string[]) => void;
+}
+
 /**
  * What the server says about the data a tab opened with ("Part of this data is newer than the last refresh."), in its own
- * words, above the grid. Each sentence shows once. Dismiss lasts for this open: the next one brings a new `warnings`.
+ * words, above the grid. Each sentence shows once. `dismissed` holds the codes the user has hidden; a notice with another
+ * code still shows.
  * The live region stays on the page while empty: a screen reader reads what is added to it, not one that arrives full. It is
  * not `role="status"`: the save state owns that role on this screen.
  */
-export function OpenNotices({ warnings = NONE, onDismissed }: { warnings?: readonly TabWarning[]; onDismissed: () => void }) {
-  const [dismissed, setDismissed] = useState<readonly TabWarning[] | null>(null);
-  const messages = dismissed === warnings ? [] : [...new Set(warnings.map(w => w.message))];
+export function OpenNotices({ warnings = NONE, dismissed, onDismiss }: OpenNoticesProps) {
+  const shown = warnings.filter(w => !dismissed.includes(w.code));
+  const messages = [...new Set(shown.map(w => w.message))];
   return (
     <div aria-live="polite" data-name="open-notices">
       {messages.length > 0 && (
@@ -26,10 +33,7 @@ export function OpenNotices({ warnings = NONE, onDismissed }: { warnings?: reado
           <button
             type="button"
             className="shrink-0 rounded px-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => {
-              setDismissed(warnings);
-              onDismissed();
-            }}
+            onClick={() => onDismiss(shown.map(w => w.code))}
           >
             Dismiss
           </button>

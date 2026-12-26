@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { installKeymapScreen, openPlan, perms, renderScreen, server } from "./keymapHarness";
 
@@ -25,6 +26,18 @@ const openWith = (...replies: { code: string; message: string }[][]) => {
 /** A sheet tab "Plan" after the data tab, which stays the one shown first. */
 const addPlan = () => server.workbook.doc.tabs!.push({ key: "t3", name: "Plan", kind: "sheet", content: "c-plan" });
 const settle = () => act(async () => void (await new Promise(r => setTimeout(r, 80))));
+/** Sorts the data tab by its first column from the header menu, and waits for the new session's open. */
+const sortFirstColumn = async (item = /Sort A/) => {
+  const grid = document.querySelector<HTMLElement>("canvas[data-testid='data-grid-canvas']")!;
+  const before = server.opens;
+  act(() => grid.focus());
+  fireEvent.keyDown(grid, { key: "ArrowDown", code: "ArrowDown" });
+  fireEvent.keyDown(grid, { key: "F10", code: "F10", shiftKey: true });
+  fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+  await waitFor(() => expect(server.opens).toBeGreaterThan(before));
+  await settle();
+};
+const dataTabShown = () => waitFor(() => expect(document.querySelector("canvas[data-testid='data-grid-canvas']")).not.toBeNull());
 const strip = () => document.querySelector<HTMLElement>('[data-name="open-notices"]')!;
 
 describe("notices about the data a tab opened with", () => {
@@ -101,6 +114,35 @@ describe("notices about the data a tab opened with", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Plan/ }));
     fireEvent.click(screen.getAllByRole("tab").find(t => !/Plan/.test(t.textContent ?? ""))!);
     await screen.findByRole("alert");
+    expect(strip()).toBeEmptyDOMElement();
+  });
+
+  it("a dismissed notice stays hidden through a sort, and is back when the tab is opened again", async () => {
+    addPlan();
+    openWith([PARTIAL]);
+    renderScreen();
+    await dataTabShown();
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+    await userEvent.click(within(strip()).getByRole("button", { name: "Dismiss" }));
+    await sortFirstColumn();
+    expect(strip()).toBeEmptyDOMElement();
+    fireEvent.click(screen.getByRole("tab", { name: /Plan/ }));
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+    fireEvent.click(screen.getAllByRole("tab").find(t => !/Plan/.test(t.textContent ?? ""))!);
+    expect(strip()).toBeEmptyDOMElement();
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+  });
+
+  it("after Dismiss, a notice with another code still shows, alone; dismissing it hides both", async () => {
+    openWith([PARTIAL], [PARTIAL, STALE]);
+    renderScreen();
+    await dataTabShown();
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+    await userEvent.click(within(strip()).getByRole("button", { name: "Dismiss" }));
+    await sortFirstColumn();
+    expect(within(strip()).getAllByRole("listitem").map(li => li.textContent)).toEqual([STALE.message]);
+    await userEvent.click(within(strip()).getByRole("button", { name: "Dismiss" }));
+    await sortFirstColumn(/Sort Z/);
     expect(strip()).toBeEmptyDOMElement();
   });
 });

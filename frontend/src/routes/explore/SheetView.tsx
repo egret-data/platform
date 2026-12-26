@@ -200,6 +200,12 @@ export default function SheetView() {
   return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} />;
 }
 
+interface OpenNoticesState {
+  tab: string;
+  warnings: readonly TabWarning[];
+  dismissed: readonly string[];
+}
+
 interface OpenState {
   source: ServerWindowSource;
   meta: SheetColumnMeta[] | null;
@@ -407,9 +413,15 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
   // What the last open of a tab said about its data; a session that expired is opened again by the source on its own.
   // They belong to the tab on screen: a tab change clears them, and an open that answers after its tab was left is ignored.
-  const [notices, setNotices] = useState<{ tab: string; warnings: readonly TabWarning[] }>({ tab: activeKey, warnings: [] });
-  if (notices.tab !== activeKey) setNotices({ tab: activeKey, warnings: [] });
-  const onNotices = useCallback((opened: { tab: string; warnings: readonly TabWarning[] }) => setNotices(n => (n.tab === opened.tab ? opened : n)), []);
+  // `dismissed` holds the codes hidden since then: a sort, a filter or an expired session opens the tab again but shows only new ones.
+  const [notices, setNotices] = useState<OpenNoticesState>({ tab: activeKey, warnings: [], dismissed: [] });
+  if (notices.tab !== activeKey) setNotices({ tab: activeKey, warnings: [], dismissed: [] });
+  const onNotices = useCallback((opened: { tab: string; warnings: readonly TabWarning[] }) => setNotices(n => (n.tab === opened.tab ? { ...n, warnings: opened.warnings } : n)), []);
+  const dismissNotices = (codes: string[]) => {
+    setNotices(n => ({ ...n, dismissed: [...n.dismissed, ...codes] }));
+    if (sheetGrid === null) giveFocusToGrid();
+    else sheetGrid.focus();
+  };
   const source = useMemo(
     () => new ServerWindowSource({ ws, workbookId: id, tab: activeKey, onOpen: opened => onNotices({ tab: activeKey, warnings: opened.warnings }) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1003,7 +1015,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         }}
       >
         <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
-          {!vizTab && <OpenNotices warnings={notices.warnings} onDismissed={() => (sheetGrid === null ? giveFocusToGrid() : sheetGrid.focus())} />}
+          {!vizTab && <OpenNotices warnings={notices.warnings} dismissed={notices.dismissed} onDismiss={dismissNotices} />}
           {vizTab && tab.kind === "chart" ? (
             <ChartPane
               editorHost={vizPanelOpen ? editorHost : null}
