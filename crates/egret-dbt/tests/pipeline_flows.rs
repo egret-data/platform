@@ -7354,17 +7354,17 @@ async fn create_legacy_run(w: &W, name: &str, yaml: &str) -> Uuid {
         .unwrap()
 }
 
-/// A legacy JobRunner on its own one-connection pool with a statement timeout: a lock held on
-/// `dbt.asset_partitions` makes the wait step's asset check fail with a DB error.
-async fn legacy_jobs_with_statement_timeout(w: &W) -> egret_dbt::JobRunner {
+/// A legacy JobRunner on its own one-connection pool with a lock timeout: a lock held on
+/// `dbt.asset_partitions` makes the wait step's asset check fail with a DB error. Not a statement
+/// timeout: that also ends the runner's other statements when the server is slow, and a run whose
+/// final status could not be written stays `running`.
+async fn legacy_jobs_with_lock_timeout(w: &W) -> egret_dbt::JobRunner {
     let url = egret_test_db::url().await.expect("test database");
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .after_connect(|conn, _meta| {
             Box::pin(async move {
-                sqlx::query("SET statement_timeout = 50")
-                    .execute(conn)
-                    .await?;
+                sqlx::query("SET lock_timeout = 50").execute(conn).await?;
                 Ok(())
             })
         })
@@ -7678,7 +7678,7 @@ async fn a_cancel_after_a_continued_failure_cancels_the_run() {
 #[tokio::test]
 async fn a_continued_wait_failure_goes_on_to_the_next_step() {
     let (w, _rec) = world().await;
-    let jobs = legacy_jobs_with_statement_timeout(&w).await;
+    let jobs = legacy_jobs_with_lock_timeout(&w).await;
 
     let run = create_legacy_run(&w, "waitcontinue", WAITCONTINUE).await;
     let lock = lock_asset_partitions(&w).await;
