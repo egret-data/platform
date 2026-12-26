@@ -344,6 +344,46 @@ describe("a write that landed: what comes after it (QA S3)", () => {
     await waitFor(() => expect(calls).toHaveLength(4));
     expect(opsSent(3)).toEqual([set(0, 0, "x")]);
   });
+
+  it("a redo that landed leaves the redo list and can be undone: Redo again sends nothing", async () => {
+    const { hook } = wired();
+    await edited(hook, [set(0, 0, "new")], [set(0, 0, "old")]);
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: [set(0, 0, "new")] })));
+    act(() => void hook.result.current.redo());
+    await waitFor(() => expect(calls).toHaveLength(3));
+    await act(async () => calls[2]!.reject(landedAlready()));
+    expect(hook.result.current.canRedo).toBe(false);
+    act(() => void hook.result.current.redo());
+    expect(calls).toHaveLength(3);
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(4));
+    expect(opsSent(3)).toEqual([set(0, 0, "old")]);
+  });
+
+  it("the rest of a big undo or redo whose first request landed is sent, not the whole again", async () => {
+    const { hook } = wired();
+    const typed = big("new", 700);
+    act(() => void hook.result.current.submit(typed));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [] })));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    const back = big("old", 700);
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: back })));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(3));
+    await act(async () => calls[2]!.reject(landedAlready()));
+    await waitFor(() => expect(calls).toHaveLength(4));
+    expect(opsSent(3)).toEqual(back.slice(500));
+    await act(async () => calls[3]!.resolve(reply({ rev: 9, inverse: [] })));
+    act(() => void hook.result.current.redo());
+    await waitFor(() => expect(calls).toHaveLength(5));
+    expect(opsSent(4)).toEqual(typed.slice(0, 500));
+    await act(async () => calls[4]!.reject(landedAlready(10)));
+    await waitFor(() => expect(calls).toHaveLength(6));
+    expect(opsSent(5)).toEqual(typed.slice(500));
+  });
 });
 
 describe("a re-open waits for the request already on its way", () => {
