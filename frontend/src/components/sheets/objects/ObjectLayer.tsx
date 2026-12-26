@@ -2,7 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { PivotExtent, SheetObject } from "@/api/generated/model";
 import { cn } from "@/lib/utils";
 import { footprintOf } from "../doc/objects";
+import type { CellOp } from "../grid/sheet/types";
 import { boxOf, type Axis, type Box } from "./geometry";
+import { ObjectHandles } from "./ObjectHandles";
 import { useHostScroll } from "./useHostScroll";
 
 export interface ObjectLayerProps {
@@ -23,6 +25,8 @@ export interface ObjectLayerProps {
   onSelect: (id: string | null) => void;
   /** Asked first with each event of a press on a table or a chart; true when it was taken (a formula being typed points at it): nothing is selected. */
   onPress?: (event: SyntheticEvent, id: string) => boolean;
+  /** Given where a table may be moved and resized: takes each change on release. */
+  onDrop?: (op: CellOp) => Promise<unknown>;
   /** The viewer's zoom. The axes, the marker and the header are already drawn sizes; only a chart's own pixels are scaled here. */
   zoom?: number;
 }
@@ -62,7 +66,7 @@ function canScroll(el: Element, dx: number, dy: number): boolean {
  * starts after the row numbers, the header and the frozen columns, so it goes under them. An object anchored in the frozen
  * columns stays put sideways; when it reaches past them it is cut where its last cell has scrolled to, and covers no other cell.
  */
-export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, header, scroller, renderObject, selectedId, onSelect, onPress, zoom = 1 }: ObjectLayerProps) {
+export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, header, scroller, renderObject, selectedId, onSelect, onPress, onDrop, zoom = 1 }: ObjectLayerProps) {
   const root = useRef<HTMLDivElement | null>(null);
   const nodes = useRef(new Map<string, HTMLElement>());
   const frozenWidth = cols.offset(frozenCols);
@@ -179,6 +183,9 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
                 onClickCapture={ask}
               >
                 {renderObject(object, box, { selected: object.id === selectedId, visible })}
+                {onDrop !== undefined && object.type === "table" && object.fill_sheet !== true && (
+                  <ObjectHandles selected={object.id === selectedId} object={object} box={box} rows={rows} cols={cols} scroller={scroller} marker={marker} header={header} frozenWidth={frozenWidth} onCommit={onDrop} />
+                )}
                 {!all && Object.entries(EDGES).map(([edge, place]) => <div key={edge} aria-hidden data-edge={edge} className={cn("pointer-events-auto absolute", place)} onPointerDown={() => onSelect(object.id)} />)}
               </div>
             </div>

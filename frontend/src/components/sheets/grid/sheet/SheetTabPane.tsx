@@ -16,6 +16,9 @@ import type { Jump } from "../../shell/nameBoxParse";
 import type { LeaseGate } from "../../collab/gate";
 import type { TableObject as TableObjectDoc } from "../../doc/objects";
 import { SheetTables } from "../../objects/SheetTables";
+import { useMoveTable } from "../../objects/useMoveTable";
+import { useObjectChange } from "../../objects/useObjectChange";
+import { PHONE_VIEWPORT_PX, useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
 import { usePivotCells, type PivotCells } from "../../objects/pivot/usePivotCells";
 import { useExtractHost, useExtractLinks } from "../../extract/useExtractHost";
 import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
@@ -252,11 +255,15 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   }, [objects, selectedId]);
   const onCells = useCallback(() => setSelectedId(null), []);
   const tables = useMemo(() => objects.filter((o): o is TableObjectDoc => o.type === "table" && o.fill_sheet !== true), [objects]);
-  const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onApi, onRange });
+  const narrow = useIsNarrowViewport(PHONE_VIEWPORT_PX);
+  const { change, refusal, drop, dismiss } = useObjectChange(ops.change, gate);
+  const moveTable = useMoveTable({ tables, selectedId, canWrite, narrow, change, onApi });
+  const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onMove: moveTable.open, onApi: moveTable.onApi, onRange });
   return (
     <>
-      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={extract.onRange} onStats={onStats} onApi={extract.onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} tableMenu={extract.tableMenu} />} />
+      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={extract.onRange} onStats={onStats} onApi={extract.onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} />} />
       {extract.dialog}
+      {moveTable.dialog}
     </>
   );
 }

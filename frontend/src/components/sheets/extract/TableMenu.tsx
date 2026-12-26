@@ -4,9 +4,10 @@ import type { ExtractMode } from "@/api/generated/model";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { EXTRACT_LABEL } from "./extractActions";
 import { EXTRACT_FORBIDDEN_WHY } from "./extractErrors";
+import { MOVE_TABLE_LABEL } from "../objects/moveActions";
 
 /** The menu of a connected table, in its caption; a right click anywhere on the caption opens it too. */
-export function TableMenu({ name, canExport, onPick }: { name: string; canExport: boolean; onPick: (mode: ExtractMode) => void }) {
+export function TableMenu({ name, canExport, onPick, onMove }: { name: string; canExport: boolean; onPick: (mode: ExtractMode) => void; onMove?: () => void }) {
   const why = useId();
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement | null>(null);
@@ -59,6 +60,16 @@ export function TableMenu({ name, canExport, onPick }: { name: string; canExport
             {EXTRACT_LABEL[mode]}
           </DropdownMenuItem>
         ))}
+        {onMove !== undefined && (
+          <DropdownMenuItem
+            onSelect={() => {
+              picked.current = true;
+              onMove();
+            }}
+          >
+            {MOVE_TABLE_LABEL}
+          </DropdownMenuItem>
+        )}
         {!canExport && <p id={why} className="px-2 py-1.5 text-xs text-muted-foreground">{EXTRACT_FORBIDDEN_WHY}</p>}
       </DropdownMenuContent>
     </DropdownMenu>

@@ -89,7 +89,7 @@ export interface UseSheetOpsOptions {
 type Batch = ({ kind: "edit"; ops: CellOp[] } | { kind: "undo" } | { kind: "redo" }) & { epoch: number };
 
 /** Rows or columns moved between the typing and the request: "B7" is another cell now, so the batch is listed and never sent. */
-class LayoutMoved extends Error {}
+export class LayoutMoved extends Error {}
 
 /** One line of the recovery list: what I typed and what the cell holds now. */
 export interface KeptRow extends OpRow {
@@ -117,6 +117,11 @@ export interface SheetOps {
    * person: the op is never queued, kept in this browser or sent again, because it reads the table anew each time.
    */
   once: (op: ExtractOp) => Promise<ApplyOpsResponse>;
+  /**
+   * One change of an object (a move, a resize), sent once like `once` and refused to whoever asked; it can be redone. It names cells:
+   * refused with `LayoutMoved` when rows or columns moved while it waited.
+   */
+  change: (ops: CellOp[]) => Promise<ApplyOpsResponse>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
   canUndo: boolean;
@@ -916,19 +921,18 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     await submit(mine);
   }, [keptView, setKept, submit]);
 
-  const once = useCallback(
-    async (op: ExtractOp): Promise<ApplyOpsResponse> => {
+  const alone = useCallback(
+    async (ops: (CellOp | ExtractOp)[], redo: CellOp[], madeOn: number | null): Promise<ApplyOpsResponse> => {
       while (busy.current || (queue.current.length > 0 && problemRef.current === null)) await idle();
       if (problemRef.current !== null) throw new EarlierChange();
       busy.current = true;
       setPending(1);
       carry.current = null;
       try {
-        const response = await postOne([op], epoch.current);
+        const response = await postOne(ops, madeOn ?? epoch.current);
         baseRef.current = response.rev;
         gridRev.current = Math.max(gridRev.current, response.rev);
-        // Redo sends what the undo's answer recorded; without that answer there is nothing to send again.
-        setSteps(pushStep(steps.current, { kind: "cells", undo: response.inverse, redo: NO_REDO }));
+        setSteps(pushStep(steps.current, { kind: "cells", undo: response.inverse, redo }));
         const { source } = optionsRef.current;
         const merged = source.merge(response);
         // A pivot run on its way holds the cells of before this write: the pivots must hear of it.
@@ -954,10 +958,14 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     },
     [fail, idle, postOne, pump, reopen, reopenAfter],
   );
+  // Redo of an extract sends what the undo's answer recorded; without that answer there is nothing to send again.
+  const once = useCallback((op: ExtractOp) => alone([op], NO_REDO, null), [alone]);
+  const change = useCallback((ops: CellOp[]) => alone(ops, ops, epoch.current), [alone]);
 
   return {
     submit,
     once,
+    change,
     undo,
     redo,
     canUndo: canUndoStep(stepState),

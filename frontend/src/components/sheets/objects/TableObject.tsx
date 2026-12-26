@@ -58,6 +58,8 @@ export interface TableObjectProps {
   gridlines?: boolean;
   /** The viewer's zoom (1 is 100 %). `box`, the heights and `colWidths` have it already; row height, own widths and fonts get it here. */
   zoom?: number;
+  /** The caption is the grip that moves it (`ObjectHandles`). */
+  movable?: boolean;
   /** The menu in the caption (G6: Extract, Explode). */
   menu?: ReactNode;
 }
@@ -83,7 +85,7 @@ const OPEN_FAILED = "This table could not be read from its source.";
  * Its columns are as wide as the sheet's under it, so the sheet's letters line up; the ones past its last sheet column are
  * reached by scrolling sideways inside. Cells are read-only.
  */
-export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, bridge, onSelection, onSelect, onHeaderMenu, gridlines = true, zoom = 1, menu }: TableObjectProps) {
+export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, bridge, onSelection, onSelect, onHeaderMenu, gridlines = true, zoom = 1, movable, menu }: TableObjectProps) {
   // The server could not describe the table for this viewer. Someone without access is not asked again; after another failure
   // Retry asks; a save that got in between is simply read again.
   // What it said holds for the source the table had then: one changed since is asked itself.
@@ -362,7 +364,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     // The grid inside carries the keyboard; this only keeps its keys from the sheet behind.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
     <div ref={root} data-name="table-object" tabIndex={-1} className="relative flex size-full flex-col overflow-hidden outline-none" style={{ background: theme.bgCell, letterSpacing: 0 }} onPointerDown={takeFocus} onFocus={onFocus} onKeyDownCapture={onKeyDownCapture} onKeyDown={onKeyDown}>
-      <TableCaption name={table.name} from={table.source} source={source} failed={failed} height={captionHeight} theme={theme} menu={menu} />
+      <TableCaption name={table.name} from={table.source} source={source} failed={failed} height={captionHeight} theme={theme} movable={movable} menu={menu} />
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {forbidden !== null ? (
           <div className="h-full overflow-auto p-2">
