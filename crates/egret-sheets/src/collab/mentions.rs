@@ -598,6 +598,13 @@ pub(crate) async fn mark_read(
     if comments.len() > MAX_READ {
         return Err(invalid("comments", "name at most 1,000 comments"));
     }
+    // "All" is what the list shows: a mention on a table's row the caller does not see now stays
+    // unread for when they see it.
+    let rows_seen = if comments.is_empty() {
+        row_threads::visible_mentions(st, ctx).await?
+    } else {
+        Vec::new()
+    };
     sqlx::query(
         "UPDATE sheets.comment_mentions m SET read_at = now() \
            FROM sheets.comments c \
@@ -605,11 +612,13 @@ pub(crate) async fn mark_read(
            JOIN sheets.workbooks w ON w.id = t.workbook_id \
           WHERE c.id = m.comment_id AND w.workspace_id = $2 \
             AND m.user_id = $1 AND m.read_at IS NULL \
-            AND (cardinality($3::uuid[]) = 0 OR m.comment_id = ANY($3))",
+            AND (m.comment_id = ANY($3) OR (cardinality($3::uuid[]) = 0 \
+                  AND (t.kind <> 'table_row' OR t.id = ANY($4))))",
     )
     .bind(ctx.principal.user_id.0)
     .bind(ctx.workspace_id.0)
     .bind(&comments)
+    .bind(&rows_seen)
     .execute(&st.db.pool)
     .await
     .map_err(db)?;

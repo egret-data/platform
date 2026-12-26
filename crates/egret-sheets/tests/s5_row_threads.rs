@@ -44,6 +44,8 @@ struct RowEngine {
     refused: Mutex<HashSet<Uuid>>,
     /// Row lookups fail, with a value in the engine's message.
     broken: Mutex<bool>,
+    /// The check that a row key is unique is refused.
+    refuse_unique: Mutex<bool>,
     /// The next row lookup tells the first that it came and waits for the second.
     hold: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     snapshot: Mutex<i64>,
@@ -90,6 +92,7 @@ impl RowEngine {
             regions: Mutex::default(),
             refused: Mutex::default(),
             broken: Mutex::new(false),
+            refuse_unique: Mutex::new(false),
             hold: Mutex::default(),
             snapshot: Mutex::new(1),
             log: Mutex::default(),
@@ -155,6 +158,9 @@ impl RowEngine {
             return answer(vec![vec![json!(5)]]);
         }
         if sql.contains("HAVING count(*) > 1") {
+            if *self.refuse_unique.lock().unwrap() {
+                return Err(Error::Forbidden);
+            }
             let names = grouped(sql);
             let mut seen = HashSet::new();
             let twice = self
@@ -339,7 +345,48 @@ fn code(v: &Value) -> &str {
     v["code"].as_str().unwrap_or("")
 }
 
+/// The policy as the grants are now.
+async fn rebuild(f: &mut Fixture) {
+    f.state.pdp = Arc::new(
+        egret_auth::pdp::CedarPdp::build(f.db.clone(), &egret_events::EventBus::new())
+            .await
+            .unwrap(),
+    );
+    f.app = egret_sheets::sheets_app(f.state.clone());
+}
+
 impl World {
+    /// The mentions of the viewer: (comment ids shown, unread count).
+    async fn mentions(&self) -> (Vec<String>, u64) {
+        let (s, v) = self
+            .f
+            .call("GET", "/mentions", &self.f.viewer_tok, None)
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let ids = v["mentions"].as_array().unwrap().iter();
+        let ids = ids.map(|m| m["comment"].as_str().unwrap().to_string());
+        (ids.collect(), v["unread_count"].as_u64().unwrap())
+    }
+
+    /// A comment of the owner on this row that mentions the viewer.
+    async fn mention(&self, key: Value) -> String {
+        let body = format!("@[{}]", self.f.viewer);
+        let (s, v) = self
+            .post_with(&self.f.owner_tok, "", key, &body, &[self.f.viewer])
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        v["comments"][0]["id"].as_str().unwrap().to_string()
+    }
+
+    async fn read_all(&self) {
+        let body = Some(json!({ "comments": [] }));
+        let (s, v) = self
+            .f
+            .call("POST", "/mentions/read", &self.f.viewer_tok, body)
+            .await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    }
+
     async fn put_key(&self, tok: &str, columns: Value) -> (StatusCode, Value) {
         self.f
             .call(
@@ -1232,12 +1279,7 @@ async fn a_mention_in_a_workbook_one_can_no_longer_read_is_not_looked_up() {
     .execute(&w.f.db.pool)
     .await
     .unwrap();
-    w.f.state.pdp = Arc::new(
-        egret_auth::pdp::CedarPdp::build(w.f.db.clone(), &egret_events::EventBus::new())
-            .await
-            .unwrap(),
-    );
-    w.f.app = egret_sheets::sheets_app(w.f.state.clone());
+    rebuild(&mut w.f).await;
     assert_eq!(list(&w).await, (0, 0));
 }
 
@@ -1422,6 +1464,24 @@ async fn a_failed_mask_lookup_refuses() {
     assert!(s.is_server_error(), "{s} {v}");
     rename("catalogs_away", "catalogs").await;
     assert_eq!(w.row_ids(&f.owner_tok).await, vec![th]);
+}
+
+/// "Mark all read" is about the mentions one was shown: a mention on a hidden row is still unread
+/// when the row comes back.
+#[tokio::test]
+async fn marking_all_read_leaves_a_mention_on_a_hidden_row_unread() {
+    let w = world().await;
+    let f = &w.f;
+    w.keyed(json!(["id"])).await;
+    let hidden = w.mention(json!(["1"])).await;
+    let shown = w.mention(json!(["2"])).await;
+    assert_eq!(w.mentions().await, (vec![shown.clone()], 1));
+    w.read_all().await;
+    assert_eq!(w.mentions().await, (vec![shown.clone()], 0));
+    w.e.only(f.viewer, &["west", "east"]);
+    assert_eq!(w.mentions().await, (vec![shown.clone(), hidden.clone()], 1));
+    w.read_all().await;
+    assert_eq!(w.mentions().await, (vec![shown, hidden], 0));
 }
 
 // ── live events, limits ─────────────────────────────────────────────────────────────────────

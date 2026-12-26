@@ -440,7 +440,7 @@ pub(crate) async fn list_mentions(
     post,
     path = "/api/v1/ws/{ws}/sheets/mentions/read",
     summary = "Mark mentions read",
-    description = "These comments' mentions of the caller, or all when `comments` is empty.",
+    description = "These comments' mentions of the caller, or all when `comments` is empty. All leaves out mentions on rows of connected tables that the caller does not see now, or that could not be checked in time: they stay unread.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
