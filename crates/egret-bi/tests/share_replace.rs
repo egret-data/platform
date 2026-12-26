@@ -30,7 +30,11 @@ impl egret_analytics_api::engine_token::EngineTokenMinter for NoMinter {
     }
 }
 
-fn build_state(db: Db, pdp: Arc<dyn egret_core::authz::Pdp>) -> BiState {
+fn build_state(
+    db: Db,
+    pdp: Arc<dyn egret_core::authz::Pdp>,
+    audit: egret_audit::AuditSink,
+) -> BiState {
     BiState {
         db: db.clone(),
         users: egret_auth::users::UserRepo::new(db.clone()),
@@ -57,7 +61,7 @@ fn build_state(db: Db, pdp: Arc<dyn egret_core::authz::Pdp>) -> BiState {
         datasets: DatasetRepo::new(db.clone()),
         dashboards: DashboardRepo::new(db.clone()),
         folders: egret_bi::folder::FolderRepo::new(db),
-        audit: egret_audit::AuditSink::new(16).0,
+        audit,
     }
 }
 
@@ -79,6 +83,7 @@ struct Fixture {
     manager_tok: String,
     guest: Uuid,
     guest_tok: String,
+    audit: tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>,
 }
 
 async fn fixture() -> Option<Fixture> {
@@ -116,7 +121,8 @@ async fn fixture() -> Option<Fixture> {
             .await
             .expect("build CedarPdp"),
     );
-    let st = build_state(db.clone(), pdp);
+    let (sink, audit) = egret_audit::AuditSink::new(16);
+    let st = build_state(db.clone(), pdp, sink);
     let mut tokens = Vec::new();
     for uid in [manager, guest] {
         tokens.push(
@@ -142,6 +148,7 @@ async fn fixture() -> Option<Fixture> {
         guest_tok: tokens.pop().unwrap(),
         manager_tok: tokens.pop().unwrap(),
         guest,
+        audit,
     })
 }
 
@@ -207,6 +214,20 @@ impl Fixture {
         .fetch_all(&self.db.pool)
         .await
         .expect("grant rows")
+    }
+
+    /// `detail` of the one `object_grant:put` event emitted since the last call.
+    fn audited(&mut self) -> Value {
+        let mut puts = Vec::new();
+        while let Ok(ev) = self.audit.try_recv() {
+            if let egret_audit::AuditEvent::Mutation { action, detail, .. } = ev {
+                if action == "object_grant:put" {
+                    puts.push(detail);
+                }
+            }
+        }
+        assert_eq!(puts.len(), 1, "{puts:?}");
+        puts.remove(0)
     }
 
     async fn guest_reads(&self) -> StatusCode {
@@ -375,4 +396,39 @@ async fn concurrent_puts_leave_one_allow_row() {
         let rows = f.rows(guest).await;
         assert_eq!(rows.len(), 1, "round {round}: {rows:?}");
     }
+}
+
+/// The replace can take a role away and move the expiry, so the event names both.
+#[tokio::test]
+async fn the_audit_event_names_the_expiry_and_the_removed_roles() {
+    let Some(mut f) = fixture().await else { return };
+    let expiry = |v: &Value| {
+        v["expires_at"]
+            .as_str()
+            .map(|s| s.parse::<DateTime<Utc>>().unwrap())
+    };
+
+    f.share("ws_editor", "allow", None).await;
+    let first = f.audited();
+    assert_eq!(first["role"], "ws_editor");
+    assert_eq!(first["removed_roles"], json!([]));
+    assert_eq!(first.get("expires_at"), Some(&Value::Null));
+
+    let at = in_days(7);
+    f.share("ws_viewer", "allow", Some(at)).await;
+    let changed = f.audited();
+    assert_eq!(changed["role"], "ws_viewer");
+    assert_eq!(changed["removed_roles"], json!(["ws_editor"]));
+    assert_eq!(expiry(&changed), Some(at));
+
+    // The same role again takes nothing away; neither does a block.
+    f.share("ws_viewer", "allow", None).await;
+    let same = f.audited();
+    assert_eq!(same["removed_roles"], json!([]));
+    assert_eq!(same.get("expires_at"), Some(&Value::Null));
+    f.share("ws_editor", "deny", Some(at)).await;
+    let block = f.audited();
+    assert_eq!(block["effect"], "deny");
+    assert_eq!(block["removed_roles"], json!([]));
+    assert_eq!(expiry(&block), Some(at));
 }

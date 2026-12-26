@@ -437,20 +437,24 @@ async fn grant_put(
             .await,
     )?;
     // Allow rows only: a Blocked (deny) row is lifted by removing it, never by an allow.
+    let mut removed_roles: Vec<String> = Vec::new();
     if b.effect == "allow" {
-        db_try(
-            sqlx::query(
-                "DELETE FROM access_grants \
-                 WHERE principal_type = $1 AND principal_id = $2 AND role_id <> $3 \
-                   AND scope_type = 'object' AND scope_id = $4 AND effect = 'allow'",
+        removed_roles = db_try(
+            sqlx::query_scalar(
+                "DELETE FROM access_grants ag USING roles r \
+                 WHERE r.id = ag.role_id \
+                   AND ag.principal_type = $1 AND ag.principal_id = $2 AND ag.role_id <> $3 \
+                   AND ag.scope_type = 'object' AND ag.scope_id = $4 AND ag.effect = 'allow' \
+                 RETURNING r.name",
             )
             .bind(&b.principal_type)
             .bind(pid)
             .bind(role_id)
             .bind(id)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await,
         )?;
+        removed_roles.sort();
     }
     let (grant_id, expires_at): (Uuid, Option<chrono::DateTime<chrono::Utc>>) = db_try(
         sqlx::query_as(
@@ -485,6 +489,8 @@ async fn grant_put(
             "principal_id": b.principal_id,
             "role": b.role,
             "effect": b.effect,
+            "expires_at": expires_at,
+            "removed_roles": removed_roles,
         }),
     ));
 
