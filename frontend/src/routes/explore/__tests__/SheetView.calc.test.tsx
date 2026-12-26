@@ -8,7 +8,8 @@ import type { SheetColumnMeta } from "@/api/generated/model";
 import { AuthContext } from "@/auth/useAuth";
 import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { FakeSheetsServer, TAB, WORKBOOK, WS, COLUMNS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
+import { dataTabSchema, dataTabServer } from "@/components/sheets/grid/__tests__/dataTabServer";
+import { baseDoc, type FakeSheetsServer, TAB, WORKBOOK, WS, COLUMNS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
 import SheetView from "../SheetView";
 
 const h = vi.hoisted(() => ({ perms: new Set<string>() }));
@@ -49,6 +50,12 @@ const pastDebounce = () => act(async () => { await vi.advanceTimersByTimeAsync(1
 
 const BAD: SheetColumnMeta = { id: "c_bad", title: "Bad", type: "n", key: false, masked: false, calc: true, formula: "=[@Nope]", error: { code: "#REF!", message: "This formula refers to a column that does not exist: Nope." } };
 
+/** The data tab starts with these calculated columns, whatever the schema of the workbook. */
+function holdFormulas(calculated: { id: string; name: string; formula: string }[]) {
+  const doc = baseDoc();
+  server.workbook = { ...server.workbook, doc: { ...doc, tabs: [{ ...doc.tabs![0]!, calculated }] } };
+}
+
 /** Sheets is off for formula help: functions and check answer 503, as the contract says. */
 function stub503() {
   const real = globalThis.fetch;
@@ -78,7 +85,7 @@ beforeEach(() => {
   HTMLElement.prototype.getBoundingClientRect = () =>
     ({ x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400, toJSON: () => ({}) }) as DOMRect;
   h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
-  server = new FakeSheetsServer();
+  server = dataTabServer();
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -167,7 +174,7 @@ describe("workbook screen: calculated columns", () => {
 
   it("lists a broken formula and Fix selects that column and focuses the formula bar", async () => {
     const u = user();
-    server.workbook.doc.tabs![0]!.calculated = [{ id: "c_bad", name: "Bad", formula: "=[@Nope]" }];
+    holdFormulas([{ id: "c_bad", name: "Bad", formula: "=[@Nope]" }]);
     server.columns = [...COLUMNS, BAD];
     renderScreen();
     stub503();
@@ -180,12 +187,13 @@ describe("workbook screen: calculated columns", () => {
     await waitFor(() => expect(box).toHaveFocus());
   });
 
-  it("a 400 on save names the calculated column in details.field and shows the server's sentence on that row", async () => {
+  // On a filled sheet a refused change is not made, so no column holds it: FillTablePane.test.tsx.
+  it.skipIf(dataTabSchema() === 2)("a 400 on save names the calculated column in details.field and shows the server's sentence on that row", async () => {
     const u = user();
-    server.workbook.doc.tabs![0]!.calculated = [
+    holdFormulas([
       { id: "c_a", name: "Alpha", formula: "=1" },
       { id: "c_b", name: "Beta", formula: "=2" },
-    ];
+    ]);
     const calc = (id: string, title: string, formula: string): SheetColumnMeta => ({ id, title, type: "n", key: false, masked: false, calc: true, formula, error: null });
     server.columns = [...COLUMNS, calc("c_a", "Alpha", "=1"), calc("c_b", "Beta", "=2")];
     renderScreen();
@@ -212,7 +220,7 @@ describe("workbook screen: calculated columns", () => {
 
   it("answers 501 from the formula endpoints with a plain note, and the bar still saves", async () => {
     const u = user();
-    server.workbook.doc.tabs![0]!.calculated = [{ id: "c_bad", name: "Bad", formula: "=[@Nope]" }];
+    holdFormulas([{ id: "c_bad", name: "Bad", formula: "=[@Nope]" }]);
     server.columns = [...COLUMNS, BAD];
     renderScreen();
     stub503();

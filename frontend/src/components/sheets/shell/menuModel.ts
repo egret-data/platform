@@ -81,6 +81,8 @@ export interface ShellContext {
   insertSheet: () => void;
   insertDataTab: () => void;
   /** Insert > table when the workbook takes tables on sheets: its label, what it says under it, and why it is off. Without it the item adds a data tab. */
+  /** Data > Show as a table in the sheet: on a sheet one table fills; null elsewhere. */
+  unfill?: (() => void) | null;
   insertTable?: { label: string; note: string | null; why: string | null } | null;
   /** The active tab is a data tab whose grid is open. */
   canRefresh: boolean;
@@ -464,6 +466,7 @@ export function buildActions(): ShellAction[] {
     // A viewer may open it too: the dialog is read-only for them.
     { id: "data.refresh-settings", menu: "Data", label: "Refresh settings…", enabled: always, hidden: ctx => !ctx.hasRefreshSettings, run: ctx => ctx.openRefreshSettings() },
     { id: "data.columns", menu: "Data", label: "Columns…", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
+    { id: "data.unfill", menu: "Data", label: "Show as a table in the sheet", write: true, hidden: ctx => ctx.unfill == null, enabled: always, run: ctx => ctx.unfill?.() },
     ...extractActions(),
     moveTableAction,
     // Help

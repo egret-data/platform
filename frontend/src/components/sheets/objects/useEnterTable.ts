@@ -30,11 +30,8 @@ export function useEnterTable({ id, handle, request, onSelect, onEntered }: { id
     handle.current?.enter({ row: 0, col: 0 });
     const end = () => {
       clearInterval(timer);
-      document.removeEventListener("pointerdown", onPress, true);
+      document.removeEventListener("pointerdown", end, true);
       calls.current.onEntered();
-    };
-    const onPress = (event: Event) => {
-      if (!(event.target instanceof Node) || box?.contains(event.target) !== true) end();
     };
     const step = () => {
       const at = document.activeElement;
@@ -46,11 +43,12 @@ export function useEnterTable({ id, handle, request, onSelect, onEntered }: { id
       else if (!box.contains(at)) box.querySelector<HTMLElement>("[data-name='table-object']")?.focus();
     };
     const timer = setInterval(step, 50);
-    document.addEventListener("pointerdown", onPress, true);
+    // Any press ends it, one in the table too: a menu it opens would lose the focus again.
+    document.addEventListener("pointerdown", end, true);
     step();
     return () => {
       clearInterval(timer);
-      document.removeEventListener("pointerdown", onPress, true);
+      document.removeEventListener("pointerdown", end, true);
     };
   }, [id, seq, handle]);
 }

@@ -53,6 +53,8 @@ export interface ExtractHostOptions {
   once: SheetOps["once"];
   /** Opens "Move or resize…" for a table (G3 F8). */
   onMove?: (id: string) => void;
+  /** Make a table the whole sheet (G3 F6). */
+  onFill?: (id: string) => void;
   onApi?: (api: SheetGridApi | null) => void;
   onRange?: (range: CellRange | null) => void;
 }
@@ -61,7 +63,7 @@ export interface ExtractHostOptions {
  * Extract, Update extract and Explode on one sheet: adds them to the grid's API for the menu bar, gives each table a menu and holds the
  * dialog. It listens to the grid's selection and API on their way to the screen, so the grid itself knows nothing of it.
  */
-export function useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once, onMove, onApi, onRange }: ExtractHostOptions): {
+export function useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once, onMove, onFill, onApi, onRange }: ExtractHostOptions): {
   dialog: ReactNode;
   onApi: (api: SheetGridApi | null) => void;
   onRange: (range: CellRange | null) => void;
@@ -108,7 +110,7 @@ export function useExtractHost({ ws, workbookId, tab, objects, selectedId, links
   const close = useCallback(() => setAsked(null), []);
   const focusGrid = useCallback(() => grid.current?.focus(), []);
 
-  const tableMenu = useMemo(() => (canWrite && !narrow ? (table: TableObject) => <TableMenu name={table.name} canExport={canExport} onPick={mode => api.open(mode, table.id)} onMove={onMove === undefined ? undefined : () => onMove(table.id)} /> : undefined), [canWrite, canExport, narrow, api, onMove]);
+  const tableMenu = useMemo(() => (canWrite && !narrow ? (table: TableObject) => <TableMenu name={table.name} canExport={canExport} onPick={mode => api.open(mode, table.id)} onMove={onMove === undefined ? undefined : () => onMove(table.id)} onFill={onFill === undefined ? undefined : () => onFill(table.id)} /> : undefined), [canWrite, canExport, narrow, api, onMove, onFill]);
   const dialog = asked === null || !canWrite ? null : <ExtractDialog ws={ws} workbookId={workbookId} tab={tab} mode={asked.mode} tables={tables} tableId={tables.some(t => t.id === asked.tableId) ? asked.tableId : null} link={asked.link} active={asked.active} run={once} onClose={close} focusGrid={focusGrid} />;
   return { dialog, onApi: passApi, onRange: passRange, tableMenu };
 }

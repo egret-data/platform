@@ -60,6 +60,7 @@ export const INSERT_SQL_FORBIDDEN_TEXT = "You need permission to run queries to 
 export const CONNECTION_LOST_TEXT = "The connection was lost before the server answered. Try again: the change is made only once.";
 export const NOT_SENT_TEXT = "An earlier change on this sheet was not saved. Close this and deal with the message above the sheet, then try again.";
 export const CELLS_MOVED_TEXT = "Rows or columns moved while this was waiting, so nothing was changed. Try again.";
+export const DOC_TOO_LARGE_TEXT = "This workbook is too large to save, so nothing was changed. Remove some content, then try again.";
 export const CHANGED_ELSEWHERE_TEXT = "The workbook was changed elsewhere, so nothing was changed. The latest version is loaded now: check the sheet, then try again.";
 
 /** Why the server (or the edit control) refused an object op, for the dialog or the table that asked. */
@@ -85,6 +86,7 @@ export function objectRefusal(error: unknown, { control = null, sql = false, fal
   if (forbidden !== null) return say(errorText(error, fallback), { forbidden });
   if (error.status === 403 && sql) return say(INSERT_SQL_FORBIDDEN_TEXT);
   if (error.status === 409 && error.code === "version_conflict") return say(CHANGED_ELSEWHERE_TEXT, { stale: true });
+  if (error.status === 413 && error.code === "payload_too_large") return say(DOC_TOO_LARGE_TEXT);
   const reason = (error.body as { details?: { reason?: unknown } | null } | undefined)?.details?.reason;
   // One op was asked for, so "Change 1" would only puzzle.
   if ((error.code === "invalid_op" || error.code === "object_overlap") && typeof reason === "string") return say(/[.!?]$/.test(reason) ? reason : `${reason}.`);

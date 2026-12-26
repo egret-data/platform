@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthContext } from "@/auth/useAuth";
 import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { dataTabServer } from "@/components/sheets/grid/__tests__/dataTabServer";
 import { FakeSheetsServer, WB_URL, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
 import SheetView from "../SheetView";
 import { editState } from "@/components/sheets/collab/__tests__/fixtures";
@@ -119,7 +120,7 @@ beforeEach(() => {
   });
   HTMLElement.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400, toJSON: () => ({}) }) as DOMRect;
   h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
-  server = new FakeSheetsServer();
+  server = dataTabServer();
   liveInstalled = null;
 });
 afterEach(() => {

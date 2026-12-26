@@ -20,7 +20,7 @@ import { runCommentShortcut, runShortcut } from "@/components/sheets/shell/short
 import { focusMenuBar, stepRegion } from "@/components/sheets/shell/regions";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
 import { RefreshSettingsDialog } from "@/components/sheets/refresh/RefreshSettingsDialog";
-import { insertChoices } from "@/components/sheets/chrome/InsertMenu";
+import { insertChoices, type InsertChoices } from "@/components/sheets/chrome/InsertMenu";
 import { selectionFromGrid } from "@/components/sheets/chrome/selection";
 import { isUnsupportedEngine, StatusBar } from "@/components/sheets/chrome/StatusBar";
 import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
@@ -67,6 +67,7 @@ import {
   newSheetTab,
   newTabKey,
   patchTab,
+  defaultTabName,
   removeFilter,
   removeTabWithDependents,
   dataTabsOf,
@@ -79,15 +80,18 @@ import {
   sortFilterKey,
   tabByKey,
   tabKind,
+  takenIds,
   takenNames,
   removeTab,
   uniqueTabName,
   viewColumns,
 } from "@/components/sheets/doc/docOps";
-import { fillTable } from "@/components/sheets/doc/objects";
+import { editTable, fillTable, tableTab, unfilled } from "@/components/sheets/doc/objects";
 import { StepStore } from "@/components/sheets/doc/stepStore";
 import { useInsertTable } from "@/components/sheets/objects/useInsertTable";
 import type { InsertPlace } from "@/components/sheets/objects/insertTable";
+import { FillTablePane } from "@/components/sheets/objects/FillTablePane";
+import { useTableEdits, type ChangeTable } from "@/components/sheets/objects/useTableEdits";
 import { insertTableChoice } from "@/components/sheets/objects/insertChoice";
 import type { EnterRequest } from "@/components/sheets/objects/useEnterTable";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
@@ -145,6 +149,9 @@ function tableWords(filledBy: { name: string } | null): PickWords {
 
 const GRIDLINES_KEY = "egret.sheets.gridlines";
 const DOCS_URL = "https://egret-data.github.io/docs/platform/explore/sheets";
+
+const VIZ_LATER = "Pivot tables and charts cannot be added to this workbook yet.";
+const NO_VIZ_YET: InsertChoices = { pivot: { why: VIZ_LATER, sourceKey: null }, chart: { why: VIZ_LATER, source: null } };
 
 const NO_SELECTION: GridSelection = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
 
@@ -501,12 +508,21 @@ function Workbench({
   const docTabs = value.doc.tabs ?? [];
   // Another editor deleted the open tab (a re-open brought the new list): the reader moves to the next one and is told.
   const { activeKey, notice: movedNotice } = useActiveTab(docTabs, docActive);
-  const tab = tabByKey(value.doc, activeKey);
+  const hostTab = tabByKey(value.doc, activeKey);
+  // A sheet one table fills (schema 2; every data tab becomes one) is drawn and used as a data tab: `tab` is that table, shaped as
+  // one, and `dataKey` is what its rows are read by. What changes it is an op on the sheet instead of a save of the document.
+  const tableEdits = useTableEdits({ docNow: editor.docNow, ops: () => sheetOps.current, gate: leaseGate.gate });
+  const filled = fillTable(hostTab);
+  const shownFill = filled === null ? null : tableEdits.shown(filled);
+  const tab = useMemo(() => (shownFill === null ? hostTab : tableTab(shownFill)), [hostTab, shownFill]);
+  const dataKey = filled?.id ?? activeKey;
   // One undo stack per visit of a sheet, whatever draws it.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const steps = useMemo(() => new StepStore(), [activeKey]);
-  const copyOrigin = useMemo(() => ({ ws, workbook: id, tab: activeKey, kind: "data" as const }), [ws, id, activeKey]);
-  const savedTab = tabByKey(saved.doc, activeKey);
+  const copyOrigin = useMemo(() => ({ ws, workbook: id, tab: dataKey, kind: "data" as const }), [ws, id, dataKey]);
+  const savedHost = tabByKey(saved.doc, activeKey);
+  const savedFill = fillTable(savedHost);
+  const savedTab = useMemo(() => (filled === null ? savedHost : savedFill === null ? undefined : tableTab(savedFill)), [filled, savedHost, savedFill]);
   // A sheet tab has no source to open a session on: SheetTabPane opens it and mounts its cell grid (spec §9).
   const sheetTab = tab !== undefined && tabKind(tab) === "sheet";
   // A pivot or chart tab draws a viz/run result; it has no rows of its own to open (spec §5, §6).
@@ -608,8 +624,8 @@ function Workbench({
   }, [followPanel, vizKind, activeKey, panelOnSheet]);
   // `viz/run` and drill look the tab up in the saved document: a tab added a moment ago must be saved before it runs.
   const vizPersisted = tab === undefined || (savedTab !== undefined && tabKind(savedTab) === tabKind(tab));
-  /** What the source dialog adds: a data tab (schema 1), or a table on the sheet. */
-  const [picking, setPicking] = useState<"tab" | "table" | null>(null);
+  /** What the source dialog adds: a data tab (schema 1), a table on the sheet, or a sheet one table fills (schema 2's data tab). */
+  const [picking, setPicking] = useState<"tab" | "table" | "fill" | null>(null);
   // The sheet tab's selected range feeds Insert > Chart (a range source); it clears when the tab closes.
   // The same tab's count, sum and average for the status bar.
   const [sheetStats, setSheetStats] = useState<SelectionStats | null>(null);
@@ -626,7 +642,7 @@ function Workbench({
   // A copy of a sheet tab takes the content the server holds now: cell ops move it and their replies do not say where to.
   const duplicate = async (key: string) => {
     const source = tabByKey(value.doc, key);
-    if (source === undefined || tabKind(source) !== "sheet") {
+    if (source === undefined || tabKind(source) !== "sheet" || fillTable(source) !== null) {
       edit(c => ({ ...c, doc: duplicateTab(c.doc, key) }));
       return;
     }
@@ -673,7 +689,7 @@ function Workbench({
     const made: ServerWindowSource = new ServerWindowSource({
       ws,
       workbookId: id,
-      tab: activeKey,
+      tab: dataKey,
       onOpen: opened => {
         if (sourceNow.current === made) onNotices({ tab: activeKey, warnings: opened.warnings });
         // An expired session is opened again by the source itself: the columns, their masks and the time may have changed since.
@@ -682,22 +698,24 @@ function Workbench({
     });
     return made;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ws, id, activeKey, sessionKey, retries]);
+  }, [ws, id, dataKey, sessionKey, retries]);
   // Set before the effect below opens it: layout effects run first.
   useLayoutEffect(() => {
     sourceNow.current = source;
   }, [source]);
+  const notSaved = filled !== null && savedTab === undefined;
   useEffect(() => {
-    if (sheetTab || vizTab) return;
+    // A filled sheet that is not saved yet (a copy just made) has no table to read on the server.
+    if (sheetTab || vizTab || notSaved) return;
     let live = true;
     source
       .open()
       .then((opened: OpenTabResponse) => {
         if (!live) return;
         setOpen({ source, meta: opened.columns, asOf: opened.data_as_of, error: null });
-        if (opened.data_as_of != null) setAsOfByTab(m => (m[activeKey] === opened.data_as_of ? m : { ...m, [activeKey]: opened.data_as_of as string }));
+        if (opened.data_as_of != null) setAsOfByTab(m => (m[dataKey] === opened.data_as_of ? m : { ...m, [dataKey]: opened.data_as_of as string }));
         // The pivots and charts on this data tab read through the session its grid just opened (spec S3-7).
-        seedSource(queryClient, ws, id, activeKey, opened);
+        seedSource(queryClient, ws, id, dataKey, opened);
       })
       .catch((error: unknown) => {
         if (live) setOpen({ source, meta: null, asOf: null, error });
@@ -705,7 +723,7 @@ function Workbench({
     return () => {
       live = false;
     };
-  }, [source, sheetTab, vizTab, queryClient, ws, id, activeKey]);
+  }, [source, sheetTab, vizTab, notSaved, queryClient, ws, id, dataKey]);
   const loadError = failedLoad?.source === source ? failedLoad.error : null;
   const setLoadError = useCallback((error: unknown) => setFailedLoad({ source, error }), [source]);
   const current = open?.source === source ? open : null;
@@ -840,12 +858,12 @@ function Workbench({
   }, [pendingJump, activeKey, tab, sheetTab, vizTab, rowCount, landOn]);
   const jumpOnData = useCallback(
     (j: Jump) => {
-      if (j.kind === "tab" || (j.tab !== undefined && j.tab.toLowerCase() !== (tab?.name ?? "").toLowerCase())) return jumpToTab(j);
+      if (j.kind === "tab" || (j.tab !== undefined && j.tab.toLowerCase() !== (hostTab?.name ?? "").toLowerCase())) return jumpToTab(j);
       // On a data tab a range lands on its top-left cell: the grid has no programmatic range selection.
       if (j.kind === "cell") landOn(j.c, j.r);
       else landOn(j.c0, j.r0);
     },
-    [jumpToTab, landOn, tab?.name],
+    [jumpToTab, landOn, hostTab?.name],
   );
   const lastEdge = useRef<{ col: number; row: number; dir: EdgeDir } | null>(null);
   const onEdgeKey = useCallback(
@@ -870,10 +888,24 @@ function Workbench({
   );
   const titles = useMemo(() => new Map(columns.map(c => [c.id, columnTitle(c)])), [columns]);
 
+  const { change: changeTable } = tableEdits;
+  /** A table's change, with a refusal said above the grid. */
+  const askTable = useCallback(
+    async (key: string, fn: ChangeTable): Promise<boolean> => {
+      setTabNotice(null);
+      const refusal = await changeTable(key, fn);
+      if (refusal !== null) setTabNotice(refusal.text);
+      return refusal === null;
+    },
+    [changeTable],
+  );
+  const fillId = filled?.id ?? null;
   const change = useCallback(
-    (fn: (t: NonNullable<typeof tab>) => NonNullable<typeof tab>, now = false) =>
-      edit(c => ({ ...c, doc: patchTab(c.doc, activeKey, fn) }), { now }),
-    [activeKey, edit],
+    (fn: (t: NonNullable<typeof tab>) => NonNullable<typeof tab>, now = false) => {
+      if (fillId !== null) void askTable(fillId, table => editTable(table, fn));
+      else edit(c => ({ ...c, doc: patchTab(c.doc, activeKey, fn) }), { now });
+    },
+    [activeKey, askTable, edit, fillId],
   );
 
   // A sort pick remembers the sort before it and the menu it came from, so a refusal can undo it and say why there.
@@ -1057,7 +1089,10 @@ function Workbench({
     void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
   };
   const tabsNow = value.doc.tabs ?? [];
-  const choices = insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
+  // A sheet one table fills is a data tab to the person, in the strip too.
+  const stripTabs = tabsNow.map(t => (fillTable(t) === null ? t : { ...t, kind: "data" as const }));
+  // Pivots and charts of a schema-2 workbook are objects on a sheet (G4, G5): the tabs made here would be refused by the server.
+  const choices = value.doc.schema === 2 ? NO_VIZ_YET : insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
   // Export (S4 F3): File > Export and the tab menu, for a holder of sheet:export. A data tab's export reads the session on screen.
   const canExport = can("sheet:export");
   const exportJobs = useExportJobs(ws, id);
@@ -1069,7 +1104,7 @@ function Workbench({
       : null;
   const startExport = (key: string, format: ExportFormat, scope: ExportScope) => {
     const onData = key === activeKey && tab !== undefined && !sheetTab && !vizTab;
-    exportJobs.start({ tab: key, format, scope, selection: scope === "selection" ? exportSelection : null, session: onData ? source.session() : null });
+    exportJobs.start({ tab: fillTable(tabByKey(value.doc, key))?.id ?? key, format, scope, selection: scope === "selection" ? exportSelection : null, session: onData ? source.session() : null });
   };
   // Import (S4 F4): File > Import file… or a file dropped on the grid area → preview → a new sheet tab, one undo step.
   // The imported tab until a save holds it: a version conflict on that save reloads the workbook and appends it once more.
@@ -1080,7 +1115,7 @@ function Workbench({
       edit(
         c => {
           const tabs = c.doc.tabs ?? [];
-          const key = tabs.some(t => t.key === tab.key) ? newTabKey(c.doc) : tab.key;
+          const key = takenIds(c.doc).has(tab.key) ? newTabKey(c.doc) : tab.key;
           if (pendingImport.current?.tab === tab) pendingImport.current.key = key;
           return { ...c, doc: addTab(c.doc, { ...tab, key, name: uniqueTabName(tab.name, tabs) }) };
         },
@@ -1134,7 +1169,7 @@ function Workbench({
   };
   // Insert > Connected table (G3 F7): a workbook of schema 2 takes tables on its sheets; one of schema 1 gets a data tab, as before.
   const onSheets = value.doc.schema === 2;
-  const filledBy = onSheets ? fillTable(tab) : null;
+  const filledBy = filled;
   const tableChoice = onSheets ? insertTableChoice(filledBy, tabLimitWhy) : null;
   const maxRows = useSheetsMaxRows(ws);
   const [enterTable, setEnterTable] = useState<EnterRequest | null>(null);
@@ -1147,8 +1182,17 @@ function Workbench({
     ops: () => sheetOps.current,
     gate: leaseGate.gate,
     flush: () => editorRef.current.flushNow(),
-    place: (): InsertPlace => {
+    place: (name): InsertPlace => {
       const doc = editor.docNow();
+      const added = sheetAdded.current?.key;
+      const again = added !== undefined && tabByKey(doc, added) !== undefined ? { host: added, at: { r: 0, c: 0 }, maxRows } : null;
+      if (picking === "fill") {
+        if (again !== null) return { ...again, fill: true };
+        const made = { ...newSheetTab(doc), name: defaultTabName(name, takenNames(doc)) };
+        sheetAdded.current = { key: made.key, before: activeKey };
+        edit(c => ({ ...c, doc: addTab(c.doc, made) }), { now: true });
+        return { host: made.key, at: { r: 0, c: 0 }, maxRows, fill: true };
+      }
       const now = tabByKey(doc, doc.active_tab ?? "") ?? doc.tabs?.[0];
       if (now !== undefined && fillTable(now) === null) return { host: now.key, at: sheetGridRef.current?.activeCell?.() ?? { r: 0, c: 0 }, maxRows };
       const made = newSheetTab(doc);
@@ -1159,6 +1203,10 @@ function Workbench({
     onInserted: (id, place) => {
       sheetAdded.current = null;
       tableIn.current = true;
+      if (place.fill === true) {
+        refocusClaim.current = true;
+        return;
+      }
       // The place chosen may have scrolled away meanwhile.
       setPendingJump(p => ({ key: place.host, seq: (p?.seq ?? 0) + 1, r0: place.at.r, c0: place.at.c, r1: place.at.r, c1: place.at.c, object: id }));
       setEnterTable(e => ({ id, seq: (e?.seq ?? 0) + 1 }));
@@ -1171,6 +1219,22 @@ function Workbench({
     sheetAdded.current = null;
     if (added === null || (tabByKey(editor.docNow(), added.key)?.objects?.length ?? 0) > 0) return;
     edit(c => ({ ...c, doc: { ...removeTab(c.doc, added.key), active_tab: added.before } }));
+  };
+  /** One table between "the whole sheet" and "a table over its cells"; it keeps the focus. */
+  const setFill = (key: string, on: boolean) => {
+    const shownColumns = visible.length;
+    void askTable(key, t => (on ? { ...t, fill_sheet: true } : unfilled(t, shownColumns))).then(done => {
+      if (!done) return;
+      if (on) refocusClaim.current = true;
+      else setEnterTable(e => ({ id: key, seq: (e?.seq ?? 0) + 1 }));
+    });
+  };
+  // Formulas name a table by its own name (`Orders[Amount]`), which a data tab shared with its tab: both are renamed.
+  const renameTab = (key: string, name: string) => {
+    const renameHost = () => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }));
+    const table = fillTable(tabByKey(value.doc, key));
+    if (table === null || table.name === name) return renameHost();
+    void askTable(table.id, t => ({ ...t, name })).then(done => done && renameHost());
   };
   const shell: ShellContext = {
     // The toolbars and menus are off while someone else has control; typing in the grid is not (it waits in the editor).
@@ -1198,6 +1262,7 @@ function Workbench({
     insertSheet: () => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) })),
     insertDataTab: () => setPicking(onSheets ? "table" : "tab"),
     insertTable: tableChoice,
+    unfill: filled !== null && meta !== null ? () => setFill(filled.id, false) : null,
     // Refresh of the data tab: its grid opens a new session, and that open is handed to the pivots and charts reading
     // this tab (seedSource), so they re-run on it; no other tab is opened. Not refreshSource here: it would open the
     // tab a second time (a second audit row) and leave the grid and its pivots on different sessions (spec S3-7).
@@ -1399,7 +1464,7 @@ function Workbench({
               onDone: giveFocusToGrid,
             }}
             column={selectedColumn}
-            tab={activeKey}
+            tab={dataKey}
             functions={formulaTools.functions}
             check={formulaTools.check}
             canWrite={writable}
@@ -1438,7 +1503,31 @@ function Workbench({
           pickImportFile(event.dataTransfer.files);
         }}
       >
-        <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
+        <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col outline-none">
+          {filled !== null && (
+            <FillTablePane
+              key={activeKey}
+              ws={ws}
+              workbookId={id}
+              tab={activeKey}
+              currentRev={editor.currentRev}
+              onRev={editor.adoptRev}
+              onObjects={editor.adoptObjects}
+              onConflict={editor.noteConflict}
+              reloadWorkbook={editor.reload}
+              refreshRev={editor.refreshRev}
+              exclusive={editor.exclusive}
+              gate={leaseGate.gate}
+              user={me?.user_id ?? null}
+              layoutRev={layoutRevNow}
+              onDocStep={onDocStep}
+              onOps={onOps}
+              onReload={retry}
+              steps={steps}
+              tabNames={tabsNow.map(t => t.name)}
+              tabKeys={tabsNow.map(t => t.key)}
+            />
+          )}
           {!vizTab && <OpenNotices warnings={notices.warnings} dismissed={notices.dismissed} onDismiss={dismissNotices} />}
           {vizTab && tab.kind === "chart" ? (
             <ChartPane
@@ -1504,6 +1593,7 @@ function Workbench({
               canExport={canExport}
               enterTable={enterTable}
               onTableEntered={onTableEntered}
+              onFillTable={key => setFill(key, true)}
               steps={steps}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
@@ -1595,7 +1685,7 @@ function Workbench({
                   onGoToRowKey={() => setGoToOpen(true)}
                   jump={jump}
                   onCopy={onCopy}
-                  rowComments={{ object: activeKey, name: tab.name, source, columns, meta, onShow: goToRow }}
+                  rowComments={{ object: dataKey, name: tab.name, source, columns, meta, onShow: goToRow }}
                 />
               </div>
             </>
@@ -1623,7 +1713,7 @@ function Workbench({
         )}
         {addCalcAfter !== null && tab !== undefined && meta !== null && (
           <AddCalcColumn
-            tab={activeKey}
+            tab={dataKey}
             functions={formulaTools.functions}
             check={formulaTools.check}
             unavailable={formulaTools.unavailable}
@@ -1642,7 +1732,7 @@ function Workbench({
             open={picking !== null}
             onOpenChange={closePicker}
             onCreated={() => undefined}
-            tabs={picking === "table" ? takenNames(value.doc).map((t, i) => ({ key: String(i), name: t.name })) : (value.doc.tabs ?? [])}
+            tabs={picking === "table" || picking === "fill" ? takenNames(value.doc).map((t, i) => ({ key: String(i), name: t.name })) : (value.doc.tabs ?? [])}
             words={picking === "table" ? tableWords(filledBy) : undefined}
             onCloseAutoFocus={event => {
               // The new table takes the focus; the menu the dialog was opened from must not.
@@ -1650,7 +1740,7 @@ function Workbench({
               tableIn.current = false;
             }}
             onPicked={(picked, name) => {
-              if (picking === "table") return insertTable(picked, name);
+              if (picking === "table" || picking === "fill") return insertTable(picked, name);
               edit(c => ({
                 ...c,
                 doc: addTab(c.doc, { key: newTabKey(c.doc), name: uniqueTabName(name, c.doc.tabs ?? []), kind: "data", source: picked }),
@@ -1706,18 +1796,18 @@ function Workbench({
       </div>
       <div data-name="bottom-bar" className="flex min-w-0 items-center border-t">
         <TabStrip
-          tabs={value.doc.tabs ?? []}
+          tabs={stripTabs}
           activeKey={activeKey}
           writable={writable}
           onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
-          onRename={(key, name) => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }))}
+          onRename={renameTab}
           onDelete={deleteTabWithDependents}
           dependents={key => dependentsOf(value.doc, key).map(t => t.name)}
           deleteExtra={key => <DashboardWarnings workbookId={id} going={[tabByKey(value.doc, key), ...dependentsOf(value.doc, key)].filter((t): t is SheetTab => t !== undefined)} />}
           onDuplicate={key => void duplicate(key)}
           onMove={(key, toIndex) => edit(c => ({ ...c, doc: moveTab(c.doc, key, toIndex) }))}
           onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
-          onNewDataTab={() => setPicking("tab")}
+          onNewDataTab={() => setPicking(onSheets ? "fill" : "tab")}
           maxTabs={maxTabs}
           onDownload={canExport ? (key, format) => startExport(key, format, "tab") : undefined}
         />
@@ -1726,7 +1816,7 @@ function Workbench({
         ) : vizTab ? (
           <StatusBar kind="viz" asOf={dataTabsOf(value.doc, activeKey)[0] === undefined ? null : (asOfByTab[dataTabsOf(value.doc, activeKey)[0]!] ?? null)} />
         ) : (
-          <StatusBar selection={sheetSelection} rowCount={rowCount} countUnavailable={countUnavailable} summarize={summarize} onGoToRow={() => setGoToOpen(true)} asOf={current?.asOf ?? asOfByTab[activeKey] ?? null} />
+          <StatusBar selection={sheetSelection} rowCount={rowCount} countUnavailable={countUnavailable} summarize={summarize} onGoToRow={() => setGoToOpen(true)} asOf={current?.asOf ?? asOfByTab[dataKey] ?? null} />
         )}
       </div>
       {/* On a narrow screen the side panel is a bottom sheet pinned over the page: this room lets the tab bar scroll clear of it. */}

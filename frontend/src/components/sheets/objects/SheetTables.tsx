@@ -48,7 +48,7 @@ const NOTHING = () => undefined;
 
 /**
  * The connected tables of a sheet, over its cells, and what its pivots say of themselves: their values are cells of the sheet.
- * Charts (G5) and a table that fills its sheet (F6) are not drawn here yet.
+ * Charts (G5) are not drawn here yet; a table that fills its sheet is drawn as a data tab (`FillTablePane`).
  */
 export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, onDrop, refusal = null, onDismiss, tableMenu, enter = null, onEntered = NOTHING }: SheetTablesProps) {
   const placeOf = useMemo(() => new Map(places.map(p => [p.id, p] as const)), [places]);

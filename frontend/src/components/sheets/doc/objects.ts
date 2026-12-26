@@ -55,6 +55,15 @@ export function editTable(table: TableObject, change: (tab: SheetTab) => SheetTa
   return { ...table, name, ...own };
 }
 
+/**
+ * The table of a filled sheet as a table over its cells. A migrated data tab never had a width, so the server gave it one column:
+ * it then starts as wide as what it shows, and never wider than that.
+ */
+export function unfilled(table: TableObject, shownColumns: number): TableObject {
+  const cols = table.size.cols === 1 ? shownColumns : Math.min(table.size.cols, shownColumns);
+  return { ...table, fill_sheet: false, size: { ...table.size, cols: Math.max(1, Math.min(500, cols)) } };
+}
+
 /** The first `oN` that no tab key and no object id uses: routes take either as the same path part. */
 export function newObjectId(doc: WorkbookDoc): string {
   const used = takenIds(doc);

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { errorText } from "@/lib/errorText";
 
+import { sourceTabs } from "./doc/objects";
 import { copyOrRestoreErrorText } from "./sheetErrors";
 
 import type { UnsavedCopy } from "./doc/useWorkbookEditor";
@@ -13,9 +14,11 @@ import type { UnsavedCopy } from "./doc/useWorkbookEditor";
 /** One line about a document, for previews: tabs, hidden columns, sort and filters. */
 export function describeDoc(doc: WorkbookDoc): string {
   const tabs = doc.tabs ?? [];
-  const hidden = tabs.reduce((n, t) => n + (t.columns ?? []).filter(c => c.hidden === true).length, 0);
-  const sorts = tabs.reduce((n, t) => n + (t.sort ?? []).length, 0);
-  const filters = tabs.reduce((n, t) => n + (t.filters ?? []).length, 0);
+  // The tables on sheets (schema 2) count as the data tabs they were.
+  const read = sourceTabs(doc);
+  const hidden = read.reduce((n, t) => n + (t.columns ?? []).filter(c => c.hidden === true).length, 0);
+  const sorts = read.reduce((n, t) => n + (t.sort ?? []).length, 0);
+  const filters = read.reduce((n, t) => n + (t.filters ?? []).length, 0);
   const parts = [`${tabs.length} ${tabs.length === 1 ? "tab" : "tabs"}`];
   if (hidden > 0) parts.push(`${hidden} ${hidden === 1 ? "column" : "columns"} hidden`);
   if (sorts > 0) parts.push(`${sorts} sorted`);

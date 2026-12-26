@@ -271,6 +271,23 @@ export function duplicateTab(doc: WorkbookDoc, key: string, content?: string | n
   const copy: SheetTab = { ...structuredClone(tabs[at]!), key: newTabKey(doc), name: uniqueTabName(tabs[at]!.name, tabs) };
   // The copy takes `content` (the source tab's latest ref, read after its cell ops) when given; the source tab is not touched.
   if (content !== undefined && content !== null) copy.content = content;
+  if (copy.objects !== undefined) {
+    // Ids and table names are the workbook's, not the sheet's; the table that is its whole sheet keeps the sheet's name.
+    const ids = takenIds({ ...doc, tabs: [...tabs, { ...copy, objects: [] }] });
+    const names = [...takenNames(doc), copy];
+    const fresh = () => {
+      let n = 1;
+      while (ids.has(`o${n}`)) n++;
+      ids.add(`o${n}`);
+      return `o${n}`;
+    };
+    copy.objects = copy.objects.map(o => {
+      if (o.type !== "table") return { ...o, id: fresh() };
+      const name = o.fill_sheet === true ? copy.name : uniqueTabName(o.name, names);
+      names.push({ ...copy, name });
+      return { ...o, id: fresh(), name };
+    });
+  }
   return { ...doc, tabs: [...tabs.slice(0, at + 1), copy, ...tabs.slice(at + 1)], active_tab: copy.key };
 }
 
