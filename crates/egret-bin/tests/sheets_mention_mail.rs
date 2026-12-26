@@ -574,6 +574,36 @@ async fn a_row_that_cannot_be_asked_about_sends_nothing_and_ends_as_failed() {
     assert_eq!(w.fake.attempts(), 0);
 }
 
+/// The mail server's silence holds back a workspace's row mentions like its others: no try is
+/// counted for the ones that wait, and no engine is asked about them.
+#[tokio::test]
+async fn row_mentions_wait_too_while_the_mail_server_is_silent() {
+    let w = world().await;
+    let (mailer, engine, threads) = with_rows(&w, 2).await;
+    *engine.seen.lock().unwrap() = vec![(w.reader, Some(1))];
+    *w.fake.times_out.lock().unwrap() = true;
+    let first = w.mention_in(threads[0], w.reader, 3600).await;
+    let waiting = w.mention_in(threads[1], w.reader, 1800).await;
+    mailer.run_once().await;
+    assert_eq!(w.fake.attempts(), 1, "one try per round");
+    assert_eq!(w.state(first).await, ("due".into(), 1));
+    assert_eq!(w.state(waiting).await, ("due".into(), 0));
+    assert_eq!(engine.asked.lock().unwrap().len(), 1);
+}
+
+/// A table that cannot be asked says nothing about the mail server: the other mails still leave.
+#[tokio::test]
+async fn a_row_that_cannot_be_asked_about_does_not_hold_back_the_other_mails() {
+    let w = world().await;
+    let (mailer, engine, threads) = with_rows(&w, 1).await;
+    *engine.seen.lock().unwrap() = vec![(w.reader, None)];
+    let row = w.mention_in(threads[0], w.reader, 3600).await;
+    let cell = w.mention(120).await;
+    mailer.run_once().await;
+    assert_eq!(w.state(row).await, ("due".into(), 1));
+    assert_eq!(w.state(cell).await, ("sent".into(), 1));
+}
+
 // ── skipped ──────────────────────────────────────────────────────────────────────────────────
 
 async fn skipped_after(w: &World, c: Uuid) {
