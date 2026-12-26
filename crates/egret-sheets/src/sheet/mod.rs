@@ -12,6 +12,7 @@ pub mod merges;
 pub mod model;
 pub mod objects;
 pub mod ops;
+pub mod overlay;
 pub mod series;
 pub mod shift;
 pub mod whitelist;

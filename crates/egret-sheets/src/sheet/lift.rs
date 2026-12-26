@@ -1000,9 +1000,11 @@ fn cell_input(v: &LiftValue) -> String {
 }
 
 impl SheetModel {
-    /// When the engine values this model holds were read, or `None` when it holds none.
+    /// When the oldest engine values this model holds were read, lifted ones and pivot output
+    /// alike, or `None` when it holds none.
     pub fn lifted_since(&self) -> Option<std::time::Instant> {
-        self.lift.lifted_since
+        let all = [self.lift.lifted_since, self.overlaid_since()];
+        all.into_iter().flatten().min()
     }
 
     /// Whether a data tab this model knows failed to read in a way that may pass, so its cells
@@ -1042,6 +1044,9 @@ impl SheetModel {
             }
         }
         for (sheet, r, c, cell) in cells {
+            if self.overlay_cell((sheet, r, c)).is_some() {
+                continue;
+            }
             self.write_cell(sheet, r, c, Some(&cell))?;
         }
         Ok(())
