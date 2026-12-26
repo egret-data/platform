@@ -465,3 +465,10 @@ async fn a_burst_of_alerts_all_go_out_through_a_working_server(
         "{log:?}"
     );
 }
+
+/// `#[sqlx::test]` resolves `DATABASE_URL` through dotenvy; see
+/// `egret_test_db::assert_database_url_is_exported`.
+#[test]
+fn database_url_is_exported_rather_than_read_from_dotenv() {
+    egret_test_db::assert_database_url_is_exported();
+}

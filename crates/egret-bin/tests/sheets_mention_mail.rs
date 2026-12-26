@@ -78,6 +78,8 @@ struct Mailbox {
 struct Fake {
     mailbox: Arc<Mailbox>,
     fail: Arc<Mutex<bool>>,
+    /// The transport's own limit ends every send.
+    times_out: Arc<Mutex<bool>>,
     panic_after_send: Arc<Mutex<bool>>,
     delay: Duration,
 }
@@ -87,6 +89,7 @@ impl Fake {
         Self {
             mailbox: Arc::new(Mailbox::default()),
             fail: Arc::new(Mutex::new(false)),
+            times_out: Arc::new(Mutex::new(false)),
             panic_after_send: Arc::new(Mutex::new(false)),
             delay: Duration::ZERO,
         }
@@ -120,6 +123,9 @@ impl StepTransport for Fake {
     ) -> Result<(), EmailError> {
         *self.mailbox.attempts.lock().unwrap() += 1;
         tokio::time::sleep(self.delay).await;
+        if *self.times_out.lock().unwrap() {
+            return Err(EmailError::Timeout);
+        }
         if *self.fail.lock().unwrap() {
             return Err(EmailError::Transport(format!("down {CANARY}")));
         }
@@ -1055,6 +1061,25 @@ async fn a_stalled_server_leaves_its_other_mails_due_and_the_other_workspaces_ge
     *stalled.mode.lock().unwrap() = Smtp::Healthy;
     let round = round_ends(&real_sender(&w, SEND_LIMIT)).await;
     assert_eq!(round.sent, 50, "a full round: {round:?}");
+}
+
+/// The mail library's limit and the round's are both 30 s, and either may end the send first. When
+/// the library's does, it is the same silent server: the other mails wait for the next round.
+#[tokio::test]
+async fn a_send_ended_by_the_transports_own_limit_counts_as_a_stalled_server() {
+    let w = world().await;
+    *w.fake.times_out.lock().unwrap() = true;
+    let first = w.mention(3600).await;
+    let t = thread(&w.db, w.wb, w.author).await;
+    let waiting = w.mention_in(t, w.reader, 1800).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.fake.attempts(), 1, "one try per round");
+    assert_eq!(w.state(first).await, ("due".into(), 1));
+    assert_eq!(
+        w.state(waiting).await,
+        ("due".into(), 0),
+        "no try is counted"
+    );
 }
 
 /// A server that refuses at once costs nothing, so the other mails still get their try.

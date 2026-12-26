@@ -26,7 +26,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use egret_automation::deliver::smtp_config::SmtpConfigRepo;
+use egret_automation::deliver::{email::EmailError, smtp_config::SmtpConfigRepo};
 use egret_sheets::collab::mentions::{
     self, due_mails, lock_person_thread, mailed_lately, mark_mail, prune_mentions, DueMail,
     MailState, ReadAccess, MAIL_MAX_TRIES,
@@ -239,8 +239,13 @@ impl MentionMailer {
             Err(_) => return Defer,
         }
         let tries = mail.tries + 1;
+        // `Err(true)`: the transport's own limit ended the send, which is the same silent server.
         let send = async {
-            let password = self.smtp.resolve_password(&config).await.ok()?;
+            let password = self
+                .smtp
+                .resolve_password(&config)
+                .await
+                .map_err(|_| false)?;
             let link = format!(
                 "{}/explore/{}/sheets/{}",
                 self.base_url.trim_end_matches('/'),
@@ -252,7 +257,7 @@ impl MentionMailer {
             self.transport
                 .send_email(&config, password, &email_message(&to, &subject, body))
                 .await
-                .ok()
+                .map_err(|e| matches!(e, EmailError::Timeout))
         };
         let failed = if tries >= MAIL_MAX_TRIES {
             MailState::Failed
@@ -261,9 +266,9 @@ impl MentionMailer {
         };
         // Dropping the send at the limit closes its connection.
         match tokio::time::timeout(self.send_limit, send).await {
-            Ok(Some(())) => Settle(MailState::Sent, tries),
-            Ok(None) => Settle(failed, tries),
-            Err(_) => Stalled(failed, tries),
+            Ok(Ok(())) => Settle(MailState::Sent, tries),
+            Ok(Err(false)) => Settle(failed, tries),
+            Ok(Err(true)) | Err(_) => Stalled(failed, tries),
         }
     }
 }
