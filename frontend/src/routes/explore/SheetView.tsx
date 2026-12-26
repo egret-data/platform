@@ -417,7 +417,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // Refresh clears it.
   const [notices, setNotices] = useState<OpenNoticesState>({ tab: activeKey, warnings: [], dismissed: [] });
   if (notices.tab !== activeKey) setNotices({ tab: activeKey, warnings: [], dismissed: [] });
-  const onNotices = useCallback((opened: { tab: string; warnings: readonly TabWarning[] }) => setNotices(n => (n.tab === opened.tab ? { ...n, warnings: opened.warnings } : n)), []);
+  const onNotices = useCallback((opened: { tab: string; warnings?: readonly TabWarning[] }) => setNotices(n => (n.tab === opened.tab ? { ...n, warnings: opened.warnings ?? [] } : n)), []);
   const dismissNotices = (codes: string[]) => {
     setNotices(n => ({ ...n, dismissed: [...n.dismissed, ...codes] }));
     if (sheetGrid === null) giveFocusToGrid();
