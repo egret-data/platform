@@ -877,7 +877,9 @@ async fn broken_and_empty_pivots_say_so() {
     let ops = json!([{ "op": "object_insert", "object": table("t5", "Rocks", 40, 0, source) },
                      { "op": "object_insert", "object": rocks }]);
     t.ops(&tok, "s1", None, ops).await.ok();
-    let (_, s) = t.open(&tok, "s1").await;
+    let (v, s) = t.open(&tok, "s1").await;
+    let p = header(&v["objects"], "p4");
+    assert_eq!(p["state"], "error", "known without asking the engine: {p}");
     let v = t.run(&tok, "s1", &s, &[]).await.ok();
     assert_eq!(header(&v["objects"], "p2")["state"], "empty");
     assert_eq!(
