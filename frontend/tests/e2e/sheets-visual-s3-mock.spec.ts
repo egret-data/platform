@@ -426,6 +426,42 @@ test.describe("Sheets S3 visuals, mock API", () => {
     });
   }
 
+  // The chart's card keeps a least height: on a short window it scrolls inside the workbook area and never lies over the tabs.
+  test("at 1280 x 720 the chart scrolls in its area and the tabs under it can be clicked", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+    const page = await context.newPage();
+    await mockApi(page, newState());
+    await theme(page, "light");
+    await page.goto(`/explore/${WS}/sheets/${WB}`);
+    await expect(page.getByRole("textbox", { name: "Workbook name" })).toBeVisible({ timeout: 120_000 });
+    await page.getByRole("menuitem", { name: "Insert" }).click();
+    await page.getByRole("menuitem", { name: "Chart" }).click();
+    await page.getByRole("combobox").filter({ hasText: "Pick a dimension" }).first().click();
+    await page.getByRole("option").first().click();
+    await page.getByText("Add y-axis…").click();
+    await page.getByText("Sum of Amount", { exact: true }).click();
+    await page.keyboard.press("Escape");
+    const card = page.locator("[data-chart-card]");
+    await expect(card).toBeVisible({ timeout: 30_000 });
+    // What is under the pointer in the middle of each tab is that tab.
+    const covered = await page.getByRole("tab").evaluateAll(tabs =>
+      tabs.filter(t => {
+        const b = t.getBoundingClientRect();
+        const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+        return hit === null || !(t.contains(hit) || hit.contains(t));
+      }).map(t => t.textContent),
+    );
+    expect(covered, "no tab is under the chart").toEqual([]);
+    // The rest of the chart is reached by scrolling the area.
+    const area = (await page.locator('[data-name="workbook-grid-area"]').boundingBox())!;
+    await card.evaluate(el => el.scrollIntoView({ block: "end" }));
+    const end = (await card.boundingBox())!;
+    expect(end.y + end.height, "the chart's lower edge comes into the area").toBeLessThanOrEqual(area.y + area.height + 1);
+    await page.getByRole("tab", { name: "Plan" }).click({ timeout: 5_000 });
+    await expect(page.locator('[data-name="sheet-tab-grid"]')).toBeVisible();
+    await context.close();
+  });
+
   // G1 follow-up: at 768 px and below the editor is a bottom sheet under the result, never a column that covers it,
   // and a double-click on the result header brings it back after Close.
   for (const width of [768, 390] as const) {
