@@ -3,6 +3,7 @@
 
 mod common;
 mod g4_common;
+mod mask_common;
 
 use std::time::Duration;
 
@@ -1081,6 +1082,45 @@ async fn an_edit_does_not_describe_the_sheets_tables_again() {
     ] {
         assert_eq!(edit(who.clone(), s).await["error"], want);
     }
+}
+
+/// The columns of a table are kept for a minute, what is masked is not: an edit reads it again.
+#[tokio::test]
+async fn an_edit_reads_the_masks_of_a_kept_table_again() {
+    let (t, _) = placed(vec![]).await;
+    let (owner, editor) = (t.f.owner, t.f.editor);
+    let (db, slug, database) = (&t.f.db, &t.f.slug, t.f.database);
+    let catalog = mask_common::mask_column(db, slug, database, "region", editor, owner).await;
+    let mut source = t.f.table_source("orders");
+    source["catalog"] = json!(catalog);
+    let near = table("t2", "Near", 20, 0, source);
+    let add = json!([{ "op": "object_insert", "object": near }]);
+    t.ops(&t.f.owner_tok, "s1", None, add).await.ok();
+    let tok = t.f.editor_tok.clone();
+    let s = run_all(&t, &tok, "s1").await;
+    let edit = |n: &'static str| {
+        let (t, tok, s) = (&t, &tok, &s);
+        async move {
+            let before = t.e.log.lock().unwrap().len();
+            let v = t.set(tok, "s1", Some(s), json!([[10, 0, n]])).await;
+            assert_eq!(
+                t.e.log.lock().unwrap().len(),
+                before,
+                "the engine is not asked"
+            );
+            let columns = header_of(&v, "t2")["columns"].as_array().unwrap().clone();
+            let region = columns.into_iter().find(|c| c["id"] == "region");
+            region.unwrap()["masked"].clone()
+        }
+    };
+    assert_eq!(edit("1").await, true);
+    let undelegate = "UPDATE query.databases SET delegated = false WHERE id = $1";
+    let done = sqlx::query(undelegate)
+        .bind(database)
+        .execute(&db.pool)
+        .await;
+    assert_eq!(done.unwrap().rows_affected(), 1);
+    assert_eq!(edit("2").await, Value::Null, "nobody can tell any more");
 }
 
 #[tokio::test]
