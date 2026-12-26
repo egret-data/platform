@@ -124,6 +124,55 @@ describe("SheetTabGrid: the cell editor keeps focus", () => {
   });
 });
 
+describe("SheetTabGrid: a press on another cell while a cell is being edited", () => {
+  const clickCell = async (canvas: HTMLElement, row: number, col: number) => {
+    const at = { clientX: 46 + col * 100 + 30, clientY: 24 + row * 21 + 10, button: 0, bubbles: true };
+    await act(async () => {
+      // As mouse events: jsdom has no PointerEvent that carries a position.
+      for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) fireEvent(canvas, new MouseEvent(type, at));
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+  };
+  const draft = async (canvas: HTMLElement, text: string) => {
+    press(canvas, text[0]!);
+    const box = await screen.findByRole("textbox", { name: "Formula" });
+    await userEvent.type(box, text.slice(1));
+    expect(box).toHaveValue(text);
+    return box;
+  };
+
+  it("saves the draft in its own cell, selects the pressed cell, and the next key starts there", async () => {
+    const { ops, canvas } = await mount();
+    await draft(canvas, "note");
+    await clickCell(canvas, 9, 6);
+    expect(screen.queryByRole("textbox", { name: "Formula" })).toBeNull();
+    expect(ops.submit.mock.calls.map(c => c[0])).toEqual([[{ op: "set", r: 4, c: 2, input: "note" }]]);
+    // jsdom lays out no columns, so every press lands on A1; the e2e test presses a distant cell.
+    expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("A1");
+    const next = await draft(canvas, "nx");
+    fireEvent.keyDown(next, { key: "Enter" });
+    expect(ops.submit.mock.calls.at(-1)![0]).toEqual([{ op: "set", r: 0, c: 0, input: "nx" }]);
+  });
+
+  it("a finished formula is saved the same way", async () => {
+    const { ops, canvas } = await mount();
+    await draft(canvas, "=1+2");
+    await clickCell(canvas, 9, 6);
+    expect(ops.submit.mock.calls.map(c => c[0])).toEqual([[{ op: "set", r: 4, c: 2, input: "=1+2" }]]);
+  });
+
+  it("a formula that still waits for a reference stays open, keeps the focus and its cell, and sends nothing", async () => {
+    const { ops, canvas } = await mount();
+    const box = await draft(canvas, "=1+");
+    await clickCell(canvas, 9, 6);
+    expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("C5");
+    expect(box).toHaveFocus();
+    await userEvent.keyboard("2");
+    expect(box).toHaveValue("=1+2");
+    expect(ops.submit).not.toHaveBeenCalled();
+  });
+});
+
 describe("SheetTabGrid: Ctrl+Enter and Alt+Enter in the cell editor", () => {
   it("Ctrl+Enter fills the selection with the typed input as one set_all and closes the editor", async () => {
     const { ops, canvas } = await mount();

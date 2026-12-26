@@ -131,6 +131,23 @@ describe("SheetTabGrid with the edit lease", () => {
     expect(startFn).toHaveBeenCalledTimes(1);
   });
 
+  it("while someone else has control, a press on another cell leaves the draft open with the focus, and sends nothing", async () => {
+    const { controller } = lease(async () => {
+      throw new ApiError(409, "Lan is editing this workbook.", "edit_locked", { details: { state: editState({ status: "held", holder: { user: lan, you: false, this_client: false } }) } });
+    });
+    const { ops, canvas } = await mount(controller);
+    press(canvas, "h");
+    const box = await screen.findByRole("textbox", { name: "Formula" });
+    await vi.waitFor(() => expect(controller.getSnapshot().status).toBe("other"));
+    await act(async () => {
+      for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) fireEvent(canvas, new MouseEvent(type, { clientX: 676, clientY: 223, button: 0, bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue("h");
+    expect(ops.submit).not.toHaveBeenCalled();
+  });
+
   it("a server that answers 501: the cell commits like today and the lease is asked for once", async () => {
     const { startFn, controller } = lease(async () => {
       throw new ApiError(501, "not implemented", "not_implemented");

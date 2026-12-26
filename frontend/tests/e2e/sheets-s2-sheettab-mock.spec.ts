@@ -80,6 +80,33 @@ test.describe("sheet tab cell editor, menu bar, toolbar and formula bar (mock)",
     }
   });
 
+  test("a click on a distant cell saves the open draft, and what is typed next goes into the clicked cell", async ({ page }) => {
+    const api = await mockApi(page);
+    await open(page);
+    await clickCell(page, 0, 0);
+    await page.keyboard.type("first");
+    await clickCell(page, 14, 5);
+    await expect(page.locator('[data-name="cell-editor"]')).toHaveCount(0);
+    await page.keyboard.type("second");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => api.posted.flat()).toEqual([
+      { op: "set", r: 0, c: 0, input: "first" },
+      { op: "set", r: 14, c: 5, input: "second" },
+    ]);
+  });
+
+  test("a formula that waits for a reference stays open through a click, and typing goes on in it", async ({ page }) => {
+    const api = await mockApi(page);
+    await open(page);
+    await clickCell(page, 0, 0);
+    await page.keyboard.type("=1+");
+    await clickCell(page, 14, 5);
+    await page.waitForTimeout(200);
+    await page.keyboard.type("2");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => api.posted.flat()).toEqual([{ op: "set", r: 0, c: 0, input: "=1+2" }]);
+  });
+
   test("Alt+Enter puts a newline in the cell; Ctrl+Enter fills the whole selection", async ({ page }) => {
     const api = await mockApi(page);
     await open(page);

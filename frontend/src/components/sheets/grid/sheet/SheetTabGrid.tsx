@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { expandSelection, mergeDropsValue, ownerOf, step, type MergeIndex } from "./merges";
 import { useSheetClipboard } from "../clipboard/useSheetClipboard";
 import { FormulaEditor, type CommitMove } from "../../formula/FormulaEditor";
+import { canPoint } from "../../formula/pointMode";
 import type { EditorRef } from "../../formula/refColors";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
 import { readSheetTokens } from "../theme/cssTokens";
@@ -192,25 +193,28 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   // back to the editor: one `focusin` listener, so it holds however late the grid's own call comes. A press on the grid is the
   // user leaving the editor, and is left alone.
   const editorOpen = editing !== null;
+  /** True once the person left the open editor (a press on the grid, or a key that ends it). */
+  const leftEditor = useRef(false);
   useEffect(() => {
     if (!editorOpen) return;
     const frame = frameRef.current;
     if (frame === null) return;
     const editorBox = () => frame.querySelector<HTMLTextAreaElement>("[data-name='cell-editor'] textarea");
-    let pressed = false;
+    const pressed = leftEditor;
+    pressed.current = false;
     const onPress = () => {
-      pressed = true;
+      pressed.current = true;
     };
     const reclaim = (target: EventTarget | null) => {
       const box = editorBox();
-      if (box === null || pressed || !(target instanceof Node) || box.parentElement?.parentElement?.contains(target)) return;
+      if (box === null || pressed.current || !(target instanceof Node) || box.parentElement?.parentElement?.contains(target)) return;
       if (target === document.body || frame.contains(target)) box.focus();
     };
     const onFocusIn = (event: FocusEvent) => reclaim(event.target);
     frame.addEventListener("pointerdown", onPress, true);
     // Enter, Tab and Escape in the editor end it: the grid taking focus then is the commit or cancel, not a late call.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Enter" || event.key === "Tab" || event.key === "Escape") pressed = true;
+      if (event.key === "Enter" || event.key === "Tab" || event.key === "Escape") pressed.current = true;
     };
     frame.addEventListener("keydown", onKey, true);
     frame.addEventListener("focusin", onFocusIn);
@@ -498,7 +502,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   }, [setSel]);
 
   const commit = useCallback(
-    (value: string, move: CommitMove, flush = false) => {
+    (value: string, move: CommitMove, flush = false, to?: GridSelection) => {
       if (editing === null) return;
       // Someone else has control: the text stays in the editor (the bar says who), nothing is sent. A flush (the hand-over saving
       // what is typed before it lets go) is not new typing: this tab still holds the lease then, and the text must go out.
@@ -510,10 +514,34 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       applyIntent(next, draftEpoch.current);
       setEditing(null);
       setRefs([]);
-      moveTo(next.row, next.col);
+      if (to === undefined) moveTo(next.row, next.col);
+      else setSel(to);
       gridRef.current?.focus();
     },
-    [applyIntent, editing, gate, moveTo],
+    [applyIntent, editing, gate, moveTo, setSel],
+  );
+
+  /**
+   * The grid's own selection moved: a press, as keys go to the editor while it is open. A press on another cell saves the draft, as
+   * Enter does, and keeps the pressed cell. When the draft cannot be saved now (someone else has control) or is a formula whose
+   * caret still waits for a reference, the editor stays, with the focus: nothing typed next is lost.
+   */
+  const onGridSelection = useCallback(
+    (next: GridSelection) => {
+      if (editing !== null) {
+        const box = frameRef.current?.querySelector<HTMLTextAreaElement>("[data-name='cell-editor'] textarea") ?? null;
+        const value = bufferRef.current;
+        if (gate?.blocked() === true || canPoint(value, box?.selectionStart ?? value.length)) {
+          // Not left after all: when the grid takes the focus for this press, the listener above hands it back.
+          leftEditor.current = false;
+          return;
+        }
+        commit(value, { dRow: 1, dCol: 0 }, false, next);
+        return;
+      }
+      setSel(next);
+    },
+    [commit, editing, gate, setSel],
   );
 
   useEffect(() => {
@@ -691,7 +719,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           getCellsForSelection
           spanRangeBehavior="allowPartial"
           gridSelection={selection}
-          onGridSelectionChange={setSel}
+          onGridSelectionChange={onGridSelection}
           highlightRegions={regions}
           keybindings={{ copy: false, cut: false, paste: false }}
           fillHandle={canWrite}
