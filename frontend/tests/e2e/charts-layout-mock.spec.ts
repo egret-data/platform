@@ -98,6 +98,17 @@ test.describe("#1350 chart and dashboard layout, mock API", () => {
     });
   }
 
+  for (const theme of THEMES) {
+    test(`narrow row chart: three names with one long start read differently, ${theme}`, async ({ page }) => {
+      await open(page, "dashboards/d1", theme, 1100, ["East", "West", "South"].map((n) => `Northern Region Wholesale Accounts ${n}`));
+      const labels = page.locator("svg text", { hasText: /^N.*….*(East|West|South)$/ });
+      await expect(labels).toHaveCount(3, { timeout: 60_000 });
+      await page.waitForTimeout(1000);
+      await page.screenshot({ path: `${SHOTS}/row-same-start-${theme}.png` });
+      expect(new Set(await labels.allTextContents()).size).toBe(3);
+    });
+  }
+
   for (const theme of THEMES) for (const width of [1100, 1280]) {
     test(`narrow row chart: bars stay readable and the title clears the labels, ${width}px ${theme}`, async ({ page }) => {
       await open(page, "dashboards/d1", theme, width);
@@ -106,7 +117,7 @@ test.describe("#1350 chart and dashboard layout, mock API", () => {
       await page.waitForTimeout(1500);
       await page.screenshot({ path: `${SHOTS}/row-${width}-${theme}.png` });
       const title = await box(svg.locator("text", { hasText: /^clerk$/ }));
-      const labels = await svg.locator("text", { hasText: /^Clerk#/ }).all();
+      const labels = await svg.locator("text", { hasText: /^Cler/ }).all();
       expect(labels.length).toBe(10);
       for (const l of labels) expect(title.right, "title ends before the labels").toBeLessThanOrEqual((await box(l)).x);
       // Bars grow in: wait for the final width.

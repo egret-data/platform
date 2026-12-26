@@ -6,14 +6,14 @@ import { isNumericType, isTemporalType } from "../../format-types";
 import { formatValue, specifiesDateRendering } from "../../format";
 import { escapeHtml } from "@/lib/escapeHtml";
 import { ariaDescription, baseTextStyle, tooltipSurface } from "../base";
-import { AXIS_TITLE_ELLIPSIS, axisTitleExtents, axisTitleTooltip, categoryOverhangPx, fitAxisTitle } from "../axisTitle";
+import { axisTitleExtents, axisTitleTooltip, categoryOverhangPx, fitAxisTitle } from "../axisTitle";
 import { CHART_THEME, COLOR_FALLBACK, lineType, mixColor, resolveColor, symbolShape } from "../palette";
 import { colorsForKeys } from "../keyColors";
 import { isExtractUnit, temporalLabel } from "@/components/chart/temporal-units";
 import { boundarySteps, namesAPeriod, periodName } from "@/components/chart/temporal-period";
 import { foldTail, OTHER_LABEL } from "../fold";
 import {
-  AXIS_LABEL_MARGIN, bottomNameGapClearOf, categoryLabelBand, estimatePlotWidth, fitXLabels,
+  AXIS_LABEL_MARGIN, bottomNameGapClearOf, categoryLabelBand, cutRowLabels, estimatePlotWidth, fitXLabels,
   intervalThatFits, nameGapClearOf, PANEL_TITLE_FONT, plotHeightLessLabels, plotWidthLessGutter,
   rowLabelCap, splitPanelLayout, verticalValueAxisFit, widestLabelWidth, widestTickLabel,
   type XLabelFit,
@@ -2611,6 +2611,7 @@ function baseOption(
   // the author chose is left alone.
   const cap = horizontal && measurable && size && !explicitRotate ? rowLabelCap(size, Boolean(xTitle)) : undefined;
   const cutLabels = cap != null && measuredCategories > cap;
+  const cutText = cutLabels ? cutRowLabels(drawnCategories, cap) : undefined;
   const categoryGutter = measuredCategories > 0 ? (cutLabels ? cap : measuredCategories) : undefined;
   /**
    * How far the value axis runs — the distance an interval has to divide, and the magnitude its
@@ -3028,8 +3029,9 @@ function baseOption(
       show: fit?.kind !== "hide",
       // `drawLabel`, defined above so the FITTER measures this same string. Do not inline it back:
       // the two drifting apart is what made the fit rotate labels that would have fitted upright.
-      formatter: drawLabel,
-      ...(cutLabels ? { width: cap, overflow: "truncate" as const, ellipsis: AXIS_TITLE_ELLIPSIS } : {}),
+      // A cut row label is that same string, shortened (`cutRowLabels`). No `overflow: "truncate"` beside it: ECharts measures
+      // a hair wider, and would cut the end off again that tells two names apart.
+      formatter: cutText ? (v: string) => { const full = drawLabel(v); return cutText.get(full) ?? full; } : drawLabel,
     },
     // TWO different `show`s sit on this axis and they are not the same switch. `xAxisTicks` is the
     // axis LINE and the tick marks; the LABELS are `axisLabel.show` above, which only the measured

@@ -356,6 +356,54 @@ export function rowLabelCap(size: EChartsSize, hasAxisTitle: boolean): number | 
   return cap >= 24 ? cap : undefined;
 }
 
+/** How much of a middle-cut label its start keeps, tried in turn until the labels differ. */
+const HEAD_SHARES = [0.5, 0.25, 0];
+
+/**
+ * Labels wider than `cap`, cut to it, by their full text (#1356). A label is cut at its end; labels
+ * that would then read the same are cut in the middle, because names with a long shared start differ
+ * at their end, and a picture or a PDF has no tooltip to tell them apart. Cuts fall between code
+ * points, so an emoji stays whole.
+ */
+export function cutRowLabels(labels: string[], cap: number, measure: TextMeasurer = measureText): Map<string, string> {
+  const widthOf = (text: string) => measure(text, axisFont()).width;
+  /** The largest `n` in 0..max whose text fits; the text grows with `n`. */
+  const most = (max: number, text: (n: number) => string) => {
+    let lo = 0;
+    let hi = max;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (widthOf(text(mid)) <= cap) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  const cut = (chars: string[], headShare: number) => {
+    const join = (head: number, tail: number) =>
+      `${chars.slice(0, head).join("").trimEnd()}…${chars.slice(chars.length - tail).join("").trimStart()}`;
+    const kept = most(chars.length, (n) => join(n, 0));
+    const head = Math.floor(kept * headShare);
+    return join(head, headShare === 1 ? 0 : most(chars.length - head, (n) => join(head, n)));
+  };
+
+  const groups = new Map<string, string[]>();
+  for (const label of new Set(labels)) {
+    if (widthOf(label) <= cap) continue;
+    const end = cut(Array.from(label), 1);
+    groups.set(end, [...(groups.get(end) ?? []), label]);
+  }
+  const out = new Map<string, string>();
+  for (const [end, same] of groups) {
+    let texts = same.map(() => end);
+    for (const share of same.length > 1 ? HEAD_SHARES : []) {
+      texts = same.map((label) => cut(Array.from(label), share));
+      if (new Set(texts).size === same.length) break;
+    }
+    same.forEach((label, i) => out.set(label, texts[i]));
+  }
+  return out;
+}
+
 /** The widest of the labels an axis DRAWS, measured. The category-side counterpart of
  *  `widestTickLabel`, and unlike it nothing here is INVENTED — a category axis is handed its labels
  *  in full, so this measures the strings themselves rather than sampling values the axis might
