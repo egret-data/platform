@@ -61,7 +61,8 @@ utoipa.workspace = true
 # shared template. Replaces the shared `DATABASE_URL` database, which
 # nothing cleaned and every fixture paid for.
 egret-test-db.workspace = true
-tokio.workspace = true
+# `test-util`: `mail_stall.rs` moves the clock past the mail limit instead of waiting it out.
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 http-body-util = "0.1"
 egret-events.workspace = true

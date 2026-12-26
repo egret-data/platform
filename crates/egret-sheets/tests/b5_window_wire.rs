@@ -672,6 +672,9 @@ async fn fixture_with(builds: Builds) -> Fixture {
                 windows.with_build_engine(Arc::new(PortBuildEngine::new(engine.clone())), policy)
         }
     }
+    // An index is rebuilt in the next 10-minute policy window. These tests count builds and the
+    // stats calls of one build, so the window must not turn while one runs.
+    windows.policy_clock = || chrono::DateTime::UNIX_EPOCH;
     let st = SheetsApiState {
         db: db.clone(),
         sessions: sessions.clone(),
@@ -1265,6 +1268,8 @@ async fn many_waiters_share_one_stats_call_per_second() {
     }
     let elapsed = started.elapsed().as_secs() as usize;
     let calls = f.engine.progress_calls.load(Ordering::SeqCst);
+    let builds = f.engine.builds_started.load(Ordering::SeqCst);
+    assert_eq!(builds, 1, "one build, one poller");
     assert!(calls <= elapsed + 1, "{calls} stats calls in {elapsed}s");
     f.engine.gate.release();
 }
