@@ -14,6 +14,7 @@ import { SheetCellSource, type SelectionStats } from "./SheetCellSource";
 import { SheetTabGrid, type JumpRequest, type SheetTabGridProps } from "./SheetTabGrid";
 import type { Jump } from "../../shell/nameBoxParse";
 import type { LeaseGate } from "../../collab/gate";
+import type { TableObject as TableObjectDoc } from "../../doc/objects";
 import { SheetTables } from "../../objects/SheetTables";
 import { usePivotCells, type PivotCells } from "../../objects/pivot/usePivotCells";
 import { useExtractHost, useExtractLinks } from "../../extract/useExtractHost";
@@ -250,10 +251,11 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     return found === undefined ? null : { type: found.type, name: found.name };
   }, [objects, selectedId]);
   const onCells = useCallback(() => setSelectedId(null), []);
+  const tables = useMemo(() => objects.filter((o): o is TableObjectDoc => o.type === "table" && o.fill_sheet !== true), [objects]);
   const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onApi, onRange });
   return (
     <>
-      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={extract.onRange} onStats={onStats} onApi={extract.onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} pivots={pivots} objectLayer={objects.length === 0 ? undefined : host => <SheetTables host={host} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} tableMenu={extract.tableMenu} />} />
+      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={extract.onRange} onStats={onStats} onApi={extract.onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} tableMenu={extract.tableMenu} />} />
       {extract.dialog}
     </>
   );

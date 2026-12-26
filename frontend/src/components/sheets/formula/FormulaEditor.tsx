@@ -338,7 +338,8 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
       focus,
       // In the box at once: the focus that brought it reads the text from there.
       setText: text => flushSync(() => apply({ ...psRef.current, buffer: text, caret: text.length, pointing: false, ref: null })),
-      pickHeader: (pick: HeaderPick) => apply(reducePointHeader(psRef.current, { ...pick, tab: pick.tab === tab ? null : pick.tab })),
+      // In the box at once, from the caret of the box, as `pickCells` below.
+      pickHeader: (pick: HeaderPick) => flushSync(() => apply(reducePointHeader({ ...psRef.current, caret: boxRef.current?.selectionStart ?? psRef.current.caret }, { ...pick, tab: pick.tab === tab ? null : pick.tab }))),
       pickCells: (anchor, to) => {
         const box = boxRef.current;
         const now = psRef.current;

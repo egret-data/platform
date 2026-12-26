@@ -4,14 +4,18 @@ import { tableTab, type TableObject as TableObjectDoc } from "../doc/objects";
 import type { SheetThemeMode } from "../grid/theme/sheetTheme";
 import { pivotFieldsOf } from "../viz/PivotEditor";
 import type { Box } from "./geometry";
+import { hostCanvas } from "./hostCanvas";
 import { HostObjects, type HostGeometry } from "./HostObjects";
 import { PivotBadge } from "./pivot/PivotBadge";
 import type { PivotPlace } from "./pivot/pivotPlaces";
 import type { PivotCells } from "./pivot/usePivotCells";
 import { TableObject } from "./TableObject";
+import type { TableBridge } from "./useTableBridge";
 
 export interface SheetTablesProps {
   host: HostGeometry;
+  /** The way of the keys between the cells and the tables. */
+  bridge?: TableBridge;
   ws: string;
   workbookId: string;
   objects: readonly SheetObject[];
@@ -36,7 +40,7 @@ const NO_PLACES: readonly PivotPlace[] = [];
  * The connected tables of a sheet, over its cells, and what its pivots say of themselves: their values are cells of the sheet.
  * Charts (G5) and a table that fills its sheet (F6) are not drawn here yet.
  */
-export function SheetTables({ host, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, tableMenu }: SheetTablesProps) {
+export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, tableMenu }: SheetTablesProps) {
   const placeOf = useMemo(() => new Map(places.map(p => [p.id, p] as const)), [places]);
   const shown = useMemo(() => objects.filter(o => (o.type === "table" && o.fill_sheet !== true) || (o.type === "pivot" && placeOf.has(o.id))), [objects, placeOf]);
   const extents = useMemo(() => new Map(places.map((p): [string, PivotExtent] => [p.id, { rows: p.range.r1 - p.range.r0 + 1, cols: p.range.c1 - p.range.c0 + 1 }])), [places]);
@@ -48,7 +52,7 @@ export function SheetTables({ host, ws, workbookId, objects, headers, mode, canW
   // What is drawn on a badge's button goes with it: the keys belong to the sheet again.
   const run = (ids?: readonly string[]) => {
     pivots?.run(ids);
-    host.frame.current?.querySelector<HTMLElement>("canvas")?.focus();
+    hostCanvas(host.frame.current)?.focus();
   };
   if (shown.length === 0) return null;
   return (
@@ -58,18 +62,19 @@ export function SheetTables({ host, ws, workbookId, objects, headers, mode, canW
       extents={extents}
       selectedId={selectedId}
       onSelect={onSelect}
+      onPress={bridge?.hold}
       renderObject={(o, box, s) =>
         o.type === "pivot" ? (
           <PivotBadge ws={ws} place={placeOf.get(o.id)!} phase={pivots?.phase ?? "idle"} fields={"tab" in o.viz.source ? fieldsOf(o.viz.source.tab) : []} onRun={run} rowHeight={host.rowHeight(o.anchor.r)} />
         ) : (
-          <Placed table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} onSelect={onSelect} mode={mode} canWrite={canWrite} gridlines={gridlines} menu={tableMenu?.(o as TableObjectDoc)} />
+          <Placed bridge={bridge} table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} onSelect={onSelect} mode={mode} canWrite={canWrite} gridlines={gridlines} menu={tableMenu?.(o as TableObjectDoc)} />
         )
       }
     />
   );
 }
 
-function Placed({ table, box, host, active, ...rest }: { table: TableObjectDoc; box: Box; host: HostGeometry; active: boolean } & Pick<SheetTablesProps, "ws" | "workbookId" | "mode" | "canWrite" | "gridlines" | "onSelect"> & { header: ObjectHeader | null; menu?: ReactNode }) {
+function Placed({ table, box, host, active, ...rest }: { table: TableObjectDoc; box: Box; host: HostGeometry; active: boolean } & Pick<SheetTablesProps, "ws" | "workbookId" | "mode" | "bridge" | "canWrite" | "gridlines" | "onSelect"> & { header: ObjectHeader | null; menu?: ReactNode }) {
   const { r, c } = table.anchor;
   const { cols } = table.size;
   const { columns } = host;

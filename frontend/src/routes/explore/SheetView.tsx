@@ -90,6 +90,7 @@ import { createCommentsClient, useComments } from "@/components/sheets/collab/co
 import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
 import { commentMarks, NO_MARKS } from "@/components/sheets/collab/comments/commentMarkers";
 import { findObject } from "@/components/sheets/doc/objects";
+import { hostCanvas } from "@/components/sheets/objects/hostCanvas";
 import type { CommentTarget } from "@/components/sheets/collab/comments/CommentsPanel";
 import { RowSessions } from "@/components/sheets/collab/comments/RowSessions";
 import { activeTable, RowCommentsProvider, useRowState, useRowStore } from "@/components/sheets/collab/comments/rowStore";
@@ -993,7 +994,7 @@ function Workbench({
     const until = Date.now() + 3000;
     let frame = 0;
     const tryFocus = () => {
-      const canvas = gridArea.current?.querySelector<HTMLElement>('canvas[tabindex="0"]');
+      const canvas = hostCanvas(gridArea.current);
       if (canvas) {
         canvas.focus();
         focusGridFor.current = null;

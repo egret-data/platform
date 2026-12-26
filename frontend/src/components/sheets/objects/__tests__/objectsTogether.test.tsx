@@ -68,7 +68,7 @@ const selected = () => grid!.object?.type ?? "cells";
 
 async function mount({ pivot = header(), pending = false }: { pivot?: ObjectHeader; pending?: boolean } = {}, more: Partial<SheetTabPaneProps> = {}) {
   // The table's own open is left waiting: its caption and frame are what is pressed here.
-  api.open.mockReset().mockImplementation((_ws: string, _id: string, tab: string) => (tab === "t1" ? Promise.resolve({ status: 200, data: { session: "s1", warnings: [], sheet: { ...snap(pending ? [] : placedCells()), extracts: [link({ range: { r0: 0, c0: 5, r1: 3, c1: 6 } })] }, objects: [pivot], ...(pending ? { pivots_pending: true } : {}) } }) : new Promise(() => {})));
+  api.open.mockReset().mockImplementation((_ws: string, _id: string, tab: string) => (tab === "t1" ? Promise.resolve({ status: 200, data: { session: "s1", warnings: [], sheet: { ...snap(pending ? [] : placedCells()), extracts: [link({ range: { r0: 0, c0: 5, r1: 3, c1: 6 } }), link({ id: "x2", range: { r0: 6, c0: 1, r1: 6, c1: 1 } })] }, objects: [pivot], ...(pending ? { pivots_pending: true } : {}) } }) : new Promise(() => {})));
   const element = (props: Partial<SheetTabPaneProps>) => (
     <MemoryRouter>
       <SheetTabPane ws="ws" workbookId="wb1" tab="t1" mode="light" canWrite canExport functions={FUNCTIONS} user="u1" initialCell={{ row: 1, col: 5 }} objects={BOTH} workbookPivots currentRev={() => rev} onRev={r => { rev = r; }} onApi={a => { grid = a; }} onOps={o => { ops = o; }} onSource={s => { source = s; }} {...more} {...props} />
@@ -124,7 +124,7 @@ describe("one selection for cells, table and pivot", () => {
     expect(selected()).toBe("table");
   });
 
-  it("a table that was exploded is not selected any more: the linked block under the cells can be updated, also after an undo", async () => {
+  it("a table that was exploded is not selected any more: the cursor is where it began and a linked block there can be updated, also after an undo", async () => {
     const update = await mount();
     await press("o1");
     expect(grid!.extract!.onLink()).toBe(false);

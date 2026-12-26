@@ -3,6 +3,7 @@ import { marqueeRegion, reduceMarquee, type Marquee, type MarqueeEvent } from ".
 import type { CellOp, CellRange } from "../sheet/types";
 import { COPY_MAX_CELLS, CopyPayloadTooLarge, sheetCopyGrid, sheetCopyPayload, type SheetCopySource } from "./copySelection";
 import type { EgretOrigin } from "./egretAttrs";
+import { crossedBy, notCopiedText, withoutTables, type Covered } from "../../objects/mixedCopy";
 import { DATA_TAB_PASTE_NOTICE, pasteNoticeText, planPaste } from "./pasteParse";
 
 /** Decision O2: the data-tab paste notice is said once per browser. */
@@ -28,6 +29,8 @@ export interface UseSheetClipboardOptions {
   send: (ops: CellOp[]) => boolean | void;
   /** After a paste: select what it wrote. */
   onPasted?: (dst: CellRange) => void;
+  /** The tables over the cells: a copy across one takes the cells around it. */
+  covered?: () => readonly Covered[];
 }
 
 function seenNotice(): boolean {
@@ -90,7 +93,7 @@ export function useSheetClipboard(options: UseSheetClipboardOptions) {
 
     const onCopy = (kind: "copy" | "cut") => (event: ClipboardEvent) => {
       if (!owns()) return;
-      const { ws, workbookId, tab, source, range: rangeOf, canWrite } = optionsRef.current;
+      const { ws, workbookId, tab, source, range: rangeOf, canWrite, covered } = optionsRef.current;
       if (kind === "cut" && !canWrite) return;
       const range = rangeOf();
       event.preventDefault();
@@ -100,8 +103,11 @@ export function useSheetClipboard(options: UseSheetClipboardOptions) {
         setNotice({ tone: "alert", text: `This selection has ${cells.toLocaleString("en-US")} cells. Copy takes up to ${max}: select fewer cells.` });
         return;
       }
+      const crossed = crossedBy(range, covered?.() ?? []);
+      const left = notCopiedText(crossed);
+      const done: SheetClipboardNotice | null = left === null ? null : { tone: "status", text: left };
       const build = () => {
-        const read = sheetCopyGrid(source, range);
+        const read = sheetCopyGrid(withoutTables(source, crossed), range);
         if (read === null) return null;
         const origin: EgretOrigin = { ws, workbook: workbookId, tab, kind: "sheet", range, inputs: read.inputs };
         return sheetCopyPayload(read.grid, origin);
@@ -116,7 +122,7 @@ export function useSheetClipboard(options: UseSheetClipboardOptions) {
         if (payload !== null && event.clipboardData != null) {
           event.clipboardData.setData("text/plain", payload.text);
           event.clipboardData.setData("text/html", payload.html);
-          setNotice(null);
+          setNotice(done);
           dispatch({ type: kind, tab, range });
           return;
         }
@@ -131,7 +137,7 @@ export function useSheetClipboard(options: UseSheetClipboardOptions) {
           const payload = build();
           if (payload === null) throw new Error("rows did not load");
           await writeClipboard(payload);
-          setNotice(null);
+          setNotice(done);
           dispatch({ type: kind, tab, range });
         })
         .catch(refuse);

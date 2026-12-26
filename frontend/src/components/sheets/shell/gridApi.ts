@@ -16,6 +16,8 @@ export interface SheetGridApi {
   /** Cut or copy the selection through the grid's own clipboard handlers. */
   exec: (kind: "copy" | "cut") => void;
   focus: () => void;
+  /** Selects a data cell of a table on this sheet (its first one unless said) and gives the table the focus; false when it is not here. */
+  enterTable?: (id: string, cell?: { row: number; col: number }) => boolean;
   /** One `borders` op for the selection: a preset drawn with `side`, or `none` (no side) to remove. */
   borders: (preset: BorderPreset, side?: BorderSide) => void;
   merge: (mode: MergeMode) => void;
