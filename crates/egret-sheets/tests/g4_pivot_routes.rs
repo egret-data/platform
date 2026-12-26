@@ -401,7 +401,7 @@ async fn a_pivot_wider_or_longer_than_the_sheet_is_blocked() {
     let p = header(&v["objects"], "p2");
     assert_eq!(
         p["message"],
-        "This pivot needs 100810 rows; a sheet has 100000. Add a filter or move a field to Columns."
+        "This pivot needs 812 rows, but there is room for 2 from F99999 down. Move it up."
     );
     assert_eq!(p["state"], "blocked");
 }

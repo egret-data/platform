@@ -735,20 +735,33 @@ fn obstacle(
     anchor: Anchor,
     (rows, cols): (u32, u32),
 ) -> Option<String> {
-    let end = (
-        u64::from(anchor.r) + u64::from(rows),
-        u64::from(anchor.c) + u64::from(cols),
-    );
-    if end.1 > u64::from(MAX_COLS) {
+    if cols > MAX_COLS {
         return Some(format!(
-            "This pivot needs {} columns; a sheet has {MAX_COLS}. Add a filter or move a field to Rows.",
-            end.1
+            "This pivot needs {cols} columns; a sheet has {MAX_COLS}. Add a filter or move a field to Rows."
         ));
     }
-    if end.0 > u64::from(MAX_ROWS) {
+    if rows > MAX_ROWS {
         return Some(format!(
-            "This pivot needs {} rows; a sheet has {MAX_ROWS}. Add a filter or move a field to Columns.",
-            end.0
+            "This pivot needs {rows} rows; a sheet has {MAX_ROWS}. Add a filter or move a field to Columns."
+        ));
+    }
+    // It fits a sheet, only not from here.
+    let from = a1_range(&CellRange {
+        r0: anchor.r,
+        c0: anchor.c,
+        r1: anchor.r,
+        c1: anchor.c,
+    });
+    let room = MAX_COLS.saturating_sub(anchor.c);
+    if cols > room {
+        return Some(format!(
+            "This pivot needs {cols} columns, but there is room for {room} from {from} to the right. Move it to the left."
+        ));
+    }
+    let room = MAX_ROWS.saturating_sub(anchor.r);
+    if rows > room {
+        return Some(format!(
+            "This pivot needs {rows} rows, but there is room for {room} from {from} down. Move it up."
         ));
     }
     let own = CellRange {
