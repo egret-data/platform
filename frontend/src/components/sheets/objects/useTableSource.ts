@@ -41,8 +41,17 @@ export function useTableSource({ ws, workbookId, table, header, enabled }: { ws:
   const { id } = table;
   useEffect(() => {
     if (!enabled) return;
-    const source = new ServerWindowSource({ ws, workbookId, tab: id, retryMovedOn: true });
     let live = true;
+    const source: ServerWindowSource = new ServerWindowSource({
+      ws,
+      workbookId,
+      tab: id,
+      retryMovedOn: true,
+      // An expired session is opened again by the source itself: the columns and their masks may have changed since.
+      onOpen: reply => {
+        if (live) setOpened(before => (before?.source === source && before.ready ? { ...before, meta: reply.columns } : before));
+      },
+    });
     // The columns of the session before stay on screen until this one names its own.
     setOpened(before => ({ source, ready: false, meta: before?.meta ?? null, error: null }));
     source.open().then(

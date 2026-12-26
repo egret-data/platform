@@ -202,6 +202,65 @@ describe("TableObject: its session", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  /** The session ends on the next window read; `change` is what the table's columns became meanwhile. */
+  const expireOnce = (change: () => void) => {
+    let gone = false;
+    server.onWindow = () => {
+      if (gone) return null;
+      gone = true;
+      change();
+      return { status: 410, body: { error: "gone", code: "session_expired" } };
+    };
+  };
+  const scrollDown = () => act(async () => grid().onVisibleRegionChanged({ x: 0, y: 700, width: 3, height: 10 }));
+
+  it("opened again after a column was dropped, each value stands under its own header, rows read before included", async () => {
+    const cell = (r: number, c: number) => (c === 1 ? ({ t: "s", v: `status-${r}` } as const) : FakeSheetsServer.prototype.cellAt.call(server, r, c));
+    server.cellAt = cell;
+    mount();
+    await waitFor(() => expect(text(1, 0)).toBe("status-0"));
+    expireOnce(() => {
+      server.columns = COLUMNS.slice(1);
+      server.cellAt = (r, c) => cell(r, c + 1);
+    });
+    await scrollDown();
+    await waitFor(() => expect(text(0, 700)).toBe("status-700"));
+    expect(grid().columns.map(c => c.title)).toEqual(COLUMNS.slice(1).map(c => c.title));
+    expect(text(0, 0) ?? "").not.toMatch(/^\d/);
+  });
+
+  it("the rows on screen are read again when it was the count that found the session expired", async () => {
+    let expired = false;
+    const real = server.handle.bind(server);
+    let answer!: () => void;
+    server.countReplyDelay = () => new Promise<void>(r => (answer = r));
+    const cell = server.cellAt.bind(server);
+    server.handle = (method, path, body, headers) => {
+      if (!path.endsWith("/count") || expired) return real(method, path, body, headers);
+      expired = true;
+      return { status: 410, body: { error: "gone", code: "session_expired" } };
+    };
+    mount();
+    await waitFor(() => expect(text(1, 0)).toBe("status-0"));
+    server.columns = COLUMNS.slice(1);
+    server.cellAt = (r, c) => cell(r, c + 1);
+    server.countReplyDelay = null;
+    await act(async () => answer());
+    await waitFor(() => expect(sent("open")).toHaveLength(2));
+    await waitFor(() => expect(text(0, 0)).toBe("status-0"));
+  });
+
+  it("opened again after a column was masked, the column gets its mark", async () => {
+    mount();
+    await waitFor(() => expect(text(1, 0)).toBe("status-0"));
+    expect(screen.queryByRole("list", { name: "Masked columns" })).toBeNull();
+    expireOnce(() => {
+      server.columns = COLUMNS.map(c => ({ ...c, masked: c.id === "status" }));
+    });
+    await scrollDown();
+    expect(await screen.findByRole("list", { name: "Masked columns" })).toHaveTextContent("status");
+  });
+
   it("a refresh that pinned newer data reads the table again; a new describe time of an unpinned one does not", async () => {
     const view = mount({ header: header({ pinned: true, data_as_of: "2026-12-26T01:00:00Z" }) });
     await loaded();
