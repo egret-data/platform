@@ -51,3 +51,10 @@ g6_qa_price_04	PRICE	S	=PRICE(DATE(2024,3,15),DATE(2024,8,31),0.05,0.06,100,2,1)
 g6_qa_price_05	PRICE	S	=PRICE(DATE(2024,3,15),DATE(2024,8,31),0.05,0.06,100,2,0)	{}
 g6_qa_coup_10	COUPDAYBS	S	=COUPDAYBS(DATE(2019,4,30),DATE(2023,2,28),4,0)	{}
 g6_qa_price_06	PRICE	S	=PRICE(DATE(2019,4,30),DATE(2023,2,28),0.04,0.05,100,4,0)	{}
+# G6 follow-up: HOUR of a whole hour on a date. The double of such a moment is often just below the hour.
+g6_qa_hour_01	HOUR	S	=HOUR(DATE(2024,2,28)+TIME(7,0,0))	{}
+g6_qa_hour_02	HOUR	S	=HOUR(DATE(2024,2,28)+TIME(14,0,0))	{}
+g6_qa_hour_03	HOUR	S	=HOUR(DATE(2026,12,26)+TIME(23,0,0))	{}
+g6_qa_hour_04	HOUR	S	=HOUR(DATE(1999,12,31)+TIME(1,0,0))	{}
+g6_qa_hour_05	HOUR	S	=HOUR(45350+7/24)	{}
+g6_qa_hour_06	HOUR	S	=HOUR(DATE(2024,2,28)+TIME(6,59,59))	{}
