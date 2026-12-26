@@ -1,11 +1,12 @@
+import { canShowThread } from "@/components/sheets/collab/comments/CommentThreadView";
 import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Sheet } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeft, MessageSquare, Sheet } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { CellRange, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabWarning, Workbook } from "@/api/generated/model";
+import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabWarning, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { MenuBar } from "@/components/sheets/shell/MenuBar";
@@ -15,7 +16,7 @@ import type { SheetGridApi } from "@/components/sheets/shell/gridApi";
 import type { MergeMode } from "@/components/sheets/grid/sheet/types";
 import { buildActions, type ShellContext } from "@/components/sheets/shell/menuModel";
 import { readZoom, writeZoom } from "@/components/sheets/shell/zoom";
-import { runShortcut } from "@/components/sheets/shell/shortcuts";
+import { runCommentShortcut, runShortcut } from "@/components/sheets/shell/shortcuts";
 import { stepRegion } from "@/components/sheets/shell/regions";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
 import { insertChoices } from "@/components/sheets/chrome/InsertMenu";
@@ -79,6 +80,19 @@ import {
 } from "@/components/sheets/doc/docOps";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
+import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
+import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
+import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
+import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
+import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
+import { commentMarks, NO_MARKS } from "@/components/sheets/collab/comments/commentMarkers";
+import type { CommentTarget } from "@/components/sheets/collab/comments/CommentsPanel";
+import { columnLetter } from "@/components/sheets/grid/theme/sheetTheme";
+import { EditControlBar } from "@/components/sheets/collab/EditControlBar";
+import { EditRequestBanner } from "@/components/sheets/collab/EditRequestBanner";
+import { MergeNotice } from "@/components/sheets/collab/MergeNotice";
+import { useEditLease, useGateProxy } from "@/components/sheets/collab/useEditLease";
+import type { SheetCellSource } from "@/components/sheets/grid/sheet/SheetCellSource";
 import type { CopyOutcome } from "@/components/sheets/grid/clipboard/copySelection";
 import { SheetGrid, type SheetGridHandle } from "@/components/sheets/grid/SheetGrid";
 import { ServerWindowSource } from "@/components/sheets/grid/source/ServerWindowSource";
@@ -94,6 +108,10 @@ import { errorText } from "@/lib/errorText";
 import { cn } from "@/lib/utils";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 
+// The comments pane loads on demand (spec §10): nobody who never opens it downloads it.
+const CommentsPanel = lazy(() => import("@/components/sheets/collab/comments/CommentsPanel"));
+const ShareDialog = lazy(() => import("@/components/sharing/ShareDialog").then(m => ({ default: m.ShareDialog })));
+
 const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
   too_large: WORKBOOK_TOO_LARGE_TEXT,
   saved: "Saved",
@@ -101,6 +119,7 @@ const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
   saving: "Saving…",
   offline: "Not saved: reconnecting",
   readonly: "View only",
+  locked: "Someone else is editing, so this change was not saved.",
 };
 
 const GRIDLINES_KEY = "egret.sheets.gridlines";
@@ -166,12 +185,50 @@ function BackLink({ ws }: { ws: string }) {
   );
 }
 
-/** The workbook screen: loads the workbook, then hands it to the editor. */
+/** The workbook screen: loads the workbook, then hands it to the editor; the live view's "revoked" and "trashed" end it for good. */
 export default function SheetView() {
   const { workspace: ws = "", id = "" } = useParams();
+  const [closed, setClosed] = useState<{ ws: string; id: string; why: "revoked" | "trashed" } | null>(null);
+  const onClosed = useCallback((why: "revoked" | "trashed") => setClosed({ ws, id, why }), [ws, id]);
+  if (closed !== null && closed.ws === ws && closed.id === id) return <WorkbookClosed ws={ws} id={id} why={closed.why} />;
+  return <WorkbookLoader ws={ws} id={id} onClosed={onClosed} />;
+}
+
+/**
+ * Access taken away or the workbook trashed (the live view heard it): a full message. The loader and the workbook are gone
+ * from the tree first (nothing watches their queries any more), and then everything of the workbook is dropped from the cache.
+ */
+function WorkbookClosed({ ws, id, why }: { ws: string; id: string; why: "revoked" | "trashed" }) {
+  const queryClient = useQueryClient();
+  useEffect(() => forgetWorkbook(queryClient, ws, id), [queryClient, ws, id]);
+  return (
+    <PageContainer>
+      <BackLink ws={ws} />
+      <p role="alert" className="rounded-md border px-3 py-2 text-sm text-muted-foreground" data-name="workbook-closed">
+        {why === "revoked" ? "You no longer have access to this workbook." : "This workbook was moved to Trash."}
+      </p>
+    </PageContainer>
+  );
+}
+
+function WorkbookLoader({ ws, id, onClosed }: { ws: string; id: string; onClosed: (why: "revoked" | "trashed") => void }) {
   const query = useSheetsGetWorkbook(ws, id, { query: { retry: false, refetchOnWindowFocus: false } });
   const workbook = query.data && "name" in (query.data.data as object) ? (query.data.data as Workbook) : null;
+  // S5 §10: `?comment={thread}` opens that thread. A thread the person cannot see, or one that is gone, shows only the §7.4
+  // sentence: nothing of the workbook, not even its name.
+  const [params] = useSearchParams();
+  const linked = useLinkedThread(ws, id, params.get("comment"));
 
+  if (linked.status === "gone") {
+    return (
+      <PageContainer>
+        <BackLink ws={ws} />
+        <p role="alert" className="rounded-md border px-3 py-2 text-sm text-muted-foreground" data-name="comment-gone">
+          {THREAD_GONE_TEXT}
+        </p>
+      </PageContainer>
+    );
+  }
   if (query.isError) {
     return (
       <PageContainer>
@@ -188,7 +245,7 @@ export default function SheetView() {
       </PageContainer>
     );
   }
-  if (query.isLoading || workbook === null) {
+  if (query.isLoading || workbook === null || linked.status === "loading") {
     return (
       <PageContainer>
         <BackLink ws={ws} />
@@ -197,7 +254,7 @@ export default function SheetView() {
       </PageContainer>
     );
   }
-  return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} />;
+  return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} onClosed={onClosed} linkedThread={linked.status === "ok" ? linked.thread : null} />;
 }
 
 interface OpenNoticesState {
@@ -213,7 +270,25 @@ interface OpenState {
   error: unknown;
 }
 
-function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; etag: string | null }) {
+/** A random id for this browser tab's live view, so the server can tell two tabs of one person apart. */
+function newClientId(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `c-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+}
+
+function Workbench({
+  ws,
+  workbook,
+  etag,
+  onClosed,
+  linkedThread = null,
+}: {
+  ws: string;
+  workbook: Workbook;
+  etag: string | null;
+  onClosed: (why: "revoked" | "trashed") => void;
+  /** The thread a `?comment=` link named, once read: the pane opens on it. */
+  linkedThread?: CommentThread | null;
+}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const can = useWorkspacePermission();
@@ -225,18 +300,25 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const { trash, duplicate: copyWorkbook } = useWorkbookMutations(ws);
   const id = workbook.id;
 
+  // The edit lease (spec §4) is built after the editor and the ops, which it needs to save; they reach it through this gate.
+  const leaseGate = useGateProxy();
+  const sheetOps = useRef<SheetOps | null>(null);
   const editor = useWorkbookEditor({
     ws,
     workbook,
     canWrite,
     etag,
-    onSaved: () => void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) }),
+    gate: leaseGate.gate,
+    onSaved: () => {
+      sheetOps.current?.noteSave();
+      void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) });
+    },
   });
   const { value, saved, edit: editRaw } = editor;
-  // The open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
+  const layoutRevNow = useCallback(() => editor.shownRevs().layout_rev, [editor]);
+  // `sheetOps`, the open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
   // open goes on it too (spec §9). A change that only moves `active_tab`, or one coalesced into the previous (typing a name), stays in
   // the document's own history.
-  const sheetOps = useRef<SheetOps | null>(null);
   const [sheetUndo, setSheetUndo] = useState({ canUndo: false, canRedo: false });
   const applyingDocStep = useRef(false);
   const onOps = useCallback((ops: SheetOps | null) => {
@@ -259,6 +341,42 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     void refreshSources(queryClient, ws, id, dataTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
   }, [editor, queryClient, ws, id]);
   const [tabNotice, setTabNotice] = useState<string | null>(null);
+  // The live view (spec §6): the stream only says that something moved; this reader re-reads through its own routes.
+  const [clientId] = useState(newClientId);
+  const sheetSource = useRef<SheetCellSource | null>(null);
+  const onSource = useCallback((source: SheetCellSource | null) => {
+    sheetSource.current = source;
+  }, []);
+  const cellDraft = useRef(false);
+  const onEditing = useCallback((editing: boolean) => {
+    cellDraft.current = editing;
+  }, []);
+  const reloadAllRef = useRef(() => {});
+  const editorStatusRef = useRef<SaveStatus>("saved");
+  const liveShown = useRef({ rev: 0, layout_rev: 0, doc_rev: 0, tabKind: "data" as "sheet" | "data" | "other" });
+  const onCellsLive = useCallback(async (): Promise<"done" | "busy"> => {
+    const source = sheetSource.current;
+    if (source === null) return "busy";
+    const ops = sheetOps.current;
+    if (ops !== null && (ops.pending > 0 || ops.problem !== null)) return "busy";
+    const newStyle = await source.refreshVisible();
+    // A look the open session has not got can only come with a re-open.
+    if (newStyle) {
+      // The re-open would drop a cell the reader is typing in: wait for the commit, then it opens.
+      if (cellDraft.current) return "busy";
+      reloadAllRef.current();
+    }
+    return "done";
+  }, []);
+  const onReopenLive = useCallback(async (): Promise<"done" | "busy"> => {
+    const ops = sheetOps.current;
+    const own = editorStatusRef.current;
+    // A cell the reader is typing in lives only in the grid: a re-open would drop it, so wait until it is committed or cancelled.
+    if (cellDraft.current) return "busy";
+    if ((ops !== null && (ops.pending > 0 || ops.problem !== null)) || own === "dirty" || own === "saving" || own === "offline" || own === "conflict" || own === "too_large") return "busy";
+    reloadAllRef.current();
+    return "done";
+  }, []);
   const onDocStep = useCallback<NonNullable<UseSheetOpsOptions["onDocStep"]>>(
     (direction, step) => {
       const target = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
@@ -349,7 +467,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // A load error belongs to the session it came from; a new session starts clean.
   const [failedLoad, setFailedLoad] = useState<{ source: ServerWindowSource; error: unknown } | null>(null);
 
-  const activeKey = value.doc.active_tab ?? value.doc.tabs?.[0]?.key ?? "";
+  const docActive = value.doc.active_tab ?? value.doc.tabs?.[0]?.key ?? "";
+  const docTabs = value.doc.tabs ?? [];
+  // Another editor deleted the open tab (a re-open brought the new list): the reader moves to the next one and is told.
+  const { activeKey, notice: movedNotice } = useActiveTab(docTabs, docActive);
   const tab = tabByKey(value.doc, activeKey);
   const copyOrigin = useMemo(() => ({ ws, workbook: id, tab: activeKey, kind: "data" as const }), [ws, id, activeKey]);
   const savedTab = tabByKey(saved.doc, activeKey);
@@ -358,6 +479,84 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // A pivot or chart tab draws a viz/run result; it has no rows of its own to open (spec §5, §6).
   const vizTab = tab !== undefined && (tabKind(tab) === "pivot" || tabKind(tab) === "chart");
   // A pivot or chart tab opens its editor on arrival; closing it sticks until the tab is left and entered again.
+  const [sheetRange, setSheetRange] = useState<CellRange | null>(null);
+  // The live view (spec §6): the callbacks read the screen through refs, so the stream is not reopened by a re-render.
+  useEffect(() => {
+    reloadAllRef.current = reloadAll;
+    editorStatusRef.current = editor.status;
+    liveShown.current = { rev: editor.currentRev() ?? 0, ...editor.shownRevs(), tabKind: sheetTab ? "sheet" : vizTab ? "other" : "data" };
+  });
+  const getShown = useCallback(() => liveShown.current, []);
+  // A 401 on the stream or a poll: the same path a 401 anywhere takes; `me` answers null and the route guard goes to the sign-in page.
+  const onUnauthorized = useCallback(() => void queryClient.invalidateQueries({ queryKey: ["me"] }), [queryClient]);
+  // Comments (S5 F4): the stream's empty `comments` event and a layout move read the threads again.
+  const commentsRefresh = useRef<() => void>(() => undefined);
+  const onCommentsLive = useCallback(() => commentsRefresh.current(), []);
+  const live = useWorkbookLive(ws, id, clientId, { getShown, onCells: onCellsLive, onReopen: onReopenLive, onUnauthorized, onComments: onCommentsLive });
+  const commentsClient = useMemo(() => (ws === "" || id === "" ? null : createCommentsClient(ws, id)), [ws, id]);
+  // Read defensively: a proxy or an older server can answer the edit state with a body of another shape.
+  const liveCan = (live.state as { can?: { comment?: unknown } } | null)?.can;
+  const liveLayoutRev = (live.state as { layout_rev?: unknown } | null)?.layout_rev;
+  // Plan F4: with `can.comment` false the comments UI shows only while the workbook has threads, and then read-only.
+  const commentsOn = liveCan?.comment === true;
+  const comments = useComments({ client: commentsClient, canComment: commentsOn, layoutRev: typeof liveLayoutRev === "number" ? liveLayoutRev : undefined, rev: () => editor.currentRev() ?? 0 });
+  useEffect(() => {
+    commentsRefresh.current = comments.refresh;
+  });
+  // This tab's side of the edit lease. `flushAll` is what a hand-over runs first: commit the open cell editor, send the queued
+  // ops, save the document (spec §4.4). `syncTo` brings a new holder up to the revision its grant carries before it types.
+  const sheetGridRef = useRef<SheetGridApi | null>(null);
+  const editorRef = useRef(editor);
+  useEffect(() => {
+    editorRef.current = editor;
+  });
+  const flushAll = useCallback(async (): Promise<boolean> => {
+    sheetGridRef.current?.commitEditor();
+    await sheetOps.current?.idle();
+    const saved = await editorRef.current.flushNow();
+    return saved && (sheetOps.current?.settled() ?? true);
+  }, []);
+  const syncTo = useCallback(async (rev: number): Promise<void> => {
+    const known = editorRef.current.currentRev();
+    if (known !== null && rev <= known) return;
+    // A document change that is not saved yet (this very grant is for its save) would be moved into a hidden copy and the screen
+    // would show the old document: the save goes out as it is, and if the server is ahead the person gets the conflict banner,
+    // which keeps the change visible until they choose Reload.
+    if (editorStatusRef.current === "saved") await editorRef.current.reload();
+    const source = sheetSource.current;
+    // Moved rows or columns, or a look the open session lacks, need a re-open. The grid stays mounted, and what is typed from now on
+    // waits for it: `reopen` holds every request from this call on, before the grant lets the first one go.
+    if (sheetOps.current?.layoutMoved() === true) void sheetOps.current.reopen();
+    else if (source !== null && (await source.refreshVisible())) void sheetOps.current?.reopen();
+  }, []);
+  const isQuiet = useCallback(() => sheetGridRef.current?.editorOpen() !== true && (sheetOps.current?.settled() ?? true) && editorStatusRef.current === "saved", []);
+  const lease = useEditLease({ ws, id, clientId, live: live.state, flushAll, syncTo, isQuiet });
+  const bindGate = leaseGate.bind;
+  useEffect(() => {
+    bindGate(lease.gate);
+  }, [bindGate, lease.gate]);
+  // Control is back (or free) and a save was refused meanwhile: send it now.
+  const { flushNow } = editor;
+  const regained = lease.canEdit;
+  const editorLocked = editor.status === "locked";
+  useEffect(() => {
+    if (regained && editorLocked) void flushNow();
+  }, [regained, editorLocked, flushNow]);
+  const liveClosed = live.closed;
+  useEffect(() => {
+    if (liveClosed !== null) onClosed(liveClosed);
+  }, [liveClosed, onClosed]);
+  // The selected cell of each sheet tab, so a re-open (another editor changed the layout) keeps the reader's place.
+  const [placeByTab, setPlaceByTab] = useState<Record<string, { row: number; col: number }>>({});
+  const activeKeyRef = useRef(activeKey);
+  useEffect(() => {
+    activeKeyRef.current = activeKey;
+  });
+  const onSheetRange = useCallback((range: CellRange | null) => {
+    const key = activeKeyRef.current;
+    if (range !== null) setPlaceByTab(m => (m[key]?.row === range.r0 && m[key]?.col === range.c0 ? m : { ...m, [key]: { row: range.r0, col: range.c0 } }));
+    setSheetRange(range);
+  }, []);
   const vizKind = tab !== undefined && vizTab ? (tabKind(tab) as "pivot" | "chart") : null;
   // The result header's double-click and Edit button bring the editor back; with it open there is nothing to reopen.
   const reopenEditor = vizPanelOpen || vizKind === null ? undefined : () => sidePanel.open({ kind: vizKind, tabKey: activeKey });
@@ -369,7 +568,6 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const vizPersisted = tab === undefined || (savedTab !== undefined && tabKind(savedTab) === tabKind(tab));
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
   // The sheet tab's selected range feeds Insert > Chart (a range source); it clears when the tab closes.
-  const [sheetRange, setSheetRange] = useState<CellRange | null>(null);
   // The same tab's count, sum and average for the status bar.
   const [sheetStats, setSheetStats] = useState<SelectionStats | null>(null);
   const onSheetStats = useCallback(
@@ -423,6 +621,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     if (sheetGrid === null) giveFocusToGrid();
     else sheetGrid.focus();
   };
+  // Null until the first open of the source below has answered.
+  const [open, setOpen] = useState<OpenState | null>(null);
   // Only the source on screen speaks: an older one of the same tab (asked before a tab switch and back, a sort, a filter or a
   // Refresh) that answers late is ignored.
   const sourceNow = useRef<ServerWindowSource | null>(null);
@@ -433,6 +633,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       tab: activeKey,
       onOpen: opened => {
         if (sourceNow.current === made) onNotices({ tab: activeKey, warnings: opened.warnings });
+        // An expired session is opened again by the source itself: the columns, their masks and the time may have changed since.
+        setOpen(before => (before?.source === made && before.meta !== null ? { ...before, meta: opened.columns, asOf: opened.data_as_of } : before));
       },
     });
     return made;
@@ -442,7 +644,6 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   useLayoutEffect(() => {
     sourceNow.current = source;
   }, [source]);
-  const [open, setOpen] = useState<OpenState>({ source, meta: null, asOf: null, error: null });
   useEffect(() => {
     if (sheetTab || vizTab) return;
     let live = true;
@@ -464,7 +665,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   }, [source, sheetTab, vizTab, queryClient, ws, id, activeKey]);
   const loadError = failedLoad?.source === source ? failedLoad.error : null;
   const setLoadError = useCallback((error: unknown) => setFailedLoad({ source, error }), [source]);
-  const current = open.source === source ? open : null;
+  const current = open?.source === source ? open : null;
   const meta = current?.meta ?? null;
   const forbidden = current?.error === undefined || current?.error === null ? null : sourceForbiddenObject(current.error);
   // The session's sort refused by the server, on open or on a window read.
@@ -782,7 +983,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
   // The menu bar, the toolbar and the global shortcuts read one action table through one context (G1 T3).
   const shellActions = useMemo(() => buildActions(), []);
-  const [sheetGrid, setSheetGrid] = useState<SheetGridApi | null>(null);
+  const [sheetGrid, setSheetGridState] = useState<SheetGridApi | null>(null);
+  const setSheetGrid = useCallback((api: SheetGridApi | null) => {
+    sheetGridRef.current = api;
+    setSheetGridState(api);
+  }, []);
   const [gridlines, setGridlinesState] = useState(() => localStorage.getItem(GRIDLINES_KEY) !== "off");
   const setGridlines = useCallback((on: boolean) => {
     setGridlinesState(on);
@@ -874,7 +1079,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     else if (writable && importer.state.phase === "idle" && tabLimitWhy !== null) setTabNotice(tabLimitWhy);
   };
   const shell: ShellContext = {
-    writable,
+    // The toolbars and menus are off while someone else has control; typing in the grid is not (it waits in the editor).
+    writable: writable && !lease.blocked,
+    writeOffWhy: writable && lease.blocked ? lease.gate.refusal() : null,
     canCreate: canWrite,
     canTrash,
     trashing: trash.isPending,
@@ -921,6 +1128,59 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     canImport,
     importFile: () => importInput.current?.click(),
   };
+  // Comments: a new comment goes on the selected cell, or on the cell or row a menu's "Add comment" named until the
+  // selection moves. The box keeps its text whatever the target becomes (spec §7.1: pick the cell again).
+  type CommentPlace = { kind: "cell"; r: number; c: number } | { kind: "row"; r: number };
+  const [commentPin, setCommentPin] = useState<{ place: CommentPlace; range: CellRange | null } | null>(null);
+  const [commentFocus, setCommentFocus] = useState(0);
+  const canAddComment = comments.visible && comments.canComment && sheetTab;
+  const pinned = commentPin !== null && commentPin.range === sheetRange ? commentPin.place : null;
+  const commentPlace: CommentPlace | null = !sheetTab ? null : (pinned ?? (sheetRange === null ? null : { kind: "cell", r: sheetRange.r0, c: sheetRange.c0 }));
+  const commentTarget: CommentTarget | null =
+    commentPlace === null
+      ? null
+      : commentPlace.kind === "row"
+        ? { anchor: { kind: "row", tab: activeKey, r: commentPlace.r }, label: `Row ${commentPlace.r + 1}` }
+        : { anchor: { kind: "cell", tab: activeKey, r: commentPlace.r, c: commentPlace.c }, label: `${columnLetter(commentPlace.c)}${commentPlace.r + 1}` };
+  const openCommentBox = (place?: CommentPlace) => {
+    setCommentPin(place === undefined ? null : { place, range: sheetRange });
+    sidePanel.open({ kind: "comments" });
+    setCommentFocus(n => n + 1);
+  };
+  // Stable across renders, so the `?comment=` effect below and the comments pane do not see a new function each time.
+  const docNow = useRef(value.doc);
+  docNow.current = value.doc;
+  const showThread = useCallback(
+    (t: CommentThread) => {
+      const p = t.anchor;
+      if (!canShowThread(p, key => tabByKey(docNow.current, key) !== undefined) || p.r === null) return;
+      const r = p.r;
+      const c = p.c ?? 0;
+      setPendingJump(j => ({ key: p.tab, seq: (j?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c }));
+      if (p.tab !== activeKey) edit(x => ({ ...x, doc: { ...x.doc, active_tab: p.tab } }));
+    },
+    [activeKey, edit],
+  );
+  // The `?comment=` thread, once the comments are there: open the pane, go to its tab and cell, show it (spec §10).
+  const [reveal, setReveal] = useState<CommentThread | null>(null);
+  const linkedDone = useRef(false);
+  const openPanel = sidePanel.open;
+  useEffect(() => {
+    if (linkedDone.current || linkedThread === null || !comments.visible) return;
+    linkedDone.current = true;
+    openPanel({ kind: "comments" });
+    showThread(linkedThread);
+    setReveal(linkedThread);
+  }, [linkedThread, comments.visible, openPanel, showThread]);
+  const [shareOpen, setShareOpen] = useState(false);
+  // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as Trash (owner or sheet:manage).
+  const onShare = canTrash ? () => setShareOpen(true) : undefined;
+  const tabMarks = useMemo(() => (comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [comments.visible, comments.open, sheetTab, activeKey]);
+  const openCommentRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    openCommentRef.current = canAddComment ? () => openCommentBox() : null;
+  });
+
   // Bound shortcuts (Ctrl+B …) run from anywhere on the screen, never while a field or the cell editor has the key.
   // Alt+Shift+letter, which opens a menu, is the menu bar's own listener.
   const shellRef = useRef(shell);
@@ -937,6 +1197,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         return true;
       };
       if (stepRegion(event, { focusGrid })) return;
+      const openComment = openCommentRef.current;
+      if (openComment !== null && runCommentShortcut(event, openComment)) return;
       runShortcut(event, shellActions, shellRef.current);
     };
     window.addEventListener("keydown", onKey);
@@ -948,14 +1210,14 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     // stays on screen at any window height (a fixed calc() of the viewport ran past the footer at 1440×900).
     <PageContainer className="flex h-full min-h-0 flex-col">
       <BackLink ws={ws} />
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2" data-name="title-row">
         <Sheet aria-hidden className="h-5 w-5 text-primary" />
         <Input
           aria-label="Workbook name"
           value={value.name}
           readOnly={!writable}
           onChange={event => edit(c => ({ ...c, name: event.target.value }), { coalesce: "name" })}
-          className="h-9 w-72 text-base font-semibold"
+          className="h-9 w-44 text-base font-semibold sm:w-72"
         />
         <div role="status" className={cn("text-xs", status === "offline" || status === "conflict" || status === "too_large" ? "text-destructive" : "text-muted-foreground")}>
           {status === "conflict" ? (
@@ -969,6 +1231,22 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
             STATUS_TEXT[status]
           )}
         </div>
+        {comments.visible && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={cn("ml-auto h-7 gap-1 px-2", sidePanel.panel?.kind === "comments" && "bg-muted")}
+            aria-pressed={sidePanel.panel?.kind === "comments"}
+            aria-label={comments.openCount === 1 ? "Comments, 1 open" : `Comments, ${comments.openCount} open`}
+            data-name="comments-toggle"
+            onClick={() => togglePanel("comments")}
+          >
+            <MessageSquare aria-hidden className="h-4 w-4" />
+            <span className="hidden sm:inline">Comments</span>
+            {comments.openCount > 0 && <span className="rounded-full bg-primary px-1.5 text-xs leading-4 text-primary-foreground">{comments.openCount}</span>}
+          </Button>
+        )}
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 border-b pb-1" data-name="shell-bars">
         <MenuBar actions={shellActions} ctx={shell} />
@@ -979,6 +1257,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           {errorText(trash.error, "Failed to move the workbook to Trash.")}
         </p>
       )}
+      <EditControlBar lease={lease} canWrite={canWrite} />
+      <EditRequestBanner requests={lease.requests} answer={lease.answer} />
+      <MergeNotice lines={editor.mergeNotice} dismiss={editor.dismissMergeNotice} />
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}
 
       {tab !== undefined && !sheetTab && !vizTab && (
@@ -1014,9 +1295,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
-      {tabNotice !== null && (
+      {(tabNotice ?? movedNotice) !== null && (
         <p role="alert" className="mt-2 text-sm text-destructive" data-name="tab-notice">
-          {tabNotice}
+          {tabNotice ?? movedNotice}
         </p>
       )}
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area"
@@ -1079,17 +1360,26 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               reloadWorkbook={editor.reload}
               refreshRev={editor.refreshRev}
               exclusive={editor.exclusive}
+              gate={leaseGate.gate}
+              user={me?.user_id ?? null}
+              layoutRev={layoutRevNow}
               onDocStep={onDocStep}
               onOps={onOps}
-              onRange={setSheetRange}
+              onRange={onSheetRange}
+              onSource={onSource}
+              onEditing={onEditing}
+              initialCell={placeByTab[activeKey]}
               onStats={onSheetStats}
               onApi={setSheetGrid}
               onNotices={onNotices}
               gridlines={gridlines}
               zoom={zoom / 100}
               tabNames={tabsNow.map(t => t.name)}
+              tabKeys={tabsNow.map(t => t.key)}
               onJumpTab={jumpToTab}
               jumpRequest={pendingJump !== null && pendingJump.key === activeKey ? pendingJump : null}
+              commentMarks={tabMarks}
+              onAddComment={canAddComment ? openCommentBox : undefined}
             />
           ) : forbidden !== null ? (
             <div className="p-4">
@@ -1231,22 +1521,32 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         )}
         <CustomFormatDialog open={customOpen} initial={sheetGrid?.style.num_fmt ?? ""} onApply={code => sheetGrid?.format({ num_fmt: code })} onOpenChange={setCustomOpen} />
         <MergeConfirmDialog open={pendingMerge !== null} onConfirm={() => pendingMerge !== null && sheetGrid?.merge(pendingMerge)} onOpenChange={open => !open && setPendingMerge(null)} />
-        <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} comments={comments.visible && comments.canComment} />
         <SidePanel panel={sidePanel.panel} onClose={sidePanel.close}>
           {historyOpen && (
             <VersionHistory
               ws={ws}
               id={id}
               currentVersion={editor.version}
-              canRestore={writable && status === "saved"}
+              canRestore={writable && !lease.blocked && status === "saved"}
               unsavedCopies={editor.unsavedCopies}
               onRestore={editor.restoreVersion}
               onApplyCopy={editor.applyCopy}
             />
           )}
           {vizPanelOpen && <div ref={setEditorHost} data-name="viz-editor-host" />}
+          {sidePanel.panel?.kind === "comments" && comments.visible && (
+            <Suspense fallback={<p className="p-3 text-sm text-muted-foreground">Loading comments…</p>}>
+              <CommentsPanel comments={comments} target={commentTarget} tabName={key => tabByKey(value.doc, key)?.name} onShow={showThread} focusKey={commentFocus} reveal={reveal} onShare={onShare} />
+            </Suspense>
+          )}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>
+        {shareOpen && (
+          <Suspense fallback={null}>
+            <ShareDialog ws={ws} kind="sheet" id={id} name={value.name} open={shareOpen} onOpenChange={setShareOpen} />
+          </Suspense>
+        )}
       </div>
       <div data-name="bottom-bar" className="flex min-w-0 items-center border-t">
         <TabStrip

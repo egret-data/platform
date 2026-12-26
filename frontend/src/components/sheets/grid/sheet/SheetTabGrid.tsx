@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { expandSelection, mergeDropsValue, ownerOf, step, type MergeIndex } from "./merges";
 import { useSheetClipboard } from "../clipboard/useSheetClipboard";
 import { FormulaEditor, type CommitMove } from "../../formula/FormulaEditor";
+import { canPoint } from "../../formula/pointMode";
 import type { EditorRef } from "../../formula/refColors";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
 import { readSheetTokens } from "../theme/cssTokens";
@@ -11,8 +12,10 @@ import { columnLetter, measureSheetText, measureSheetTextToFit, sheetTheme, SHEE
 import { useFontRevision } from "../theme/textCanvas";
 import { MAX_DRAG_WIDTH, MIN_DRAG_WIDTH, useColumnDrag } from "../columnDrag";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
-import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintOverlay, textPlan, type Painted } from "./cellPaint";
+import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintCommentMark, paintOverlay, textPlan, type Painted } from "./cellPaint";
 import { HeaderMenu } from "./HeaderMenus";
+import type { LeaseGate } from "../../collab/gate";
+import { NO_MARKS, type CommentMarks } from "../../collab/comments/commentMarkers";
 import type { SheetGridApi } from "../../shell/gridApi";
 import { dataEdge } from "./dataEdge";
 import { browserKey, isMacPlatform, match, type GridKeyLike } from "../../shell/keymap";
@@ -49,6 +52,10 @@ export interface SheetTabGridProps {
   onStats?: (stats: SelectionStats | null) => void;
   /** The format, clear and clipboard calls for the menu bar and toolbar; null when the tab closes. */
   onApi?: (api: SheetGridApi | null) => void;
+  /** The edit lease (spec §4): the first edit asks it for control; while someone else has it a commit keeps the text in the editor. */
+  gate?: LeaseGate;
+  /** True while a cell editor is open (a draft that is not committed yet); false when it closes or the grid unmounts. */
+  onEditing?: (editing: boolean) => void;
   /** False hides the grid lines (View > Gridlines). */
   gridlines?: boolean;
   /** Every tab's name, for the name box's list and `Sheet2!C3`. */
@@ -61,6 +68,12 @@ export interface SheetTabGridProps {
   initialCell?: { row: number; col: number };
   /** The viewer's zoom (1 is 100 %): every size the grid is handed is scaled; sizes saved by a resize are at 100 %. */
   zoom?: number;
+  /** Where this tab's open comments sit (S5 F4): a marker in the cell corner or the row header. */
+  commentMarks?: CommentMarks;
+  /** "Add comment" in the cell and row menus; absent when this person cannot comment (or the server has no comments). */
+  onAddComment?: (place: { kind: "cell"; r: number; c: number } | { kind: "row"; r: number }) => void;
+  /** Changes when the tab was opened again under this grid: the rows on screen are asked for again. */
+  opened?: unknown;
 }
 
 interface Editing {
@@ -70,7 +83,7 @@ interface Editing {
   mode: "enter" | "edit";
 }
 
-type MenuState = { axis: "row" | "col"; from: number; to: number; x: number; y: number } | null;
+type MenuState = { axis: "row" | "col"; from: number; to: number; x: number; y: number; comment?: { kind: "cell"; r: number; c: number } | { kind: "row"; r: number } } | null;
 
 /** The header menu for column or row `index`, spanning the selection when the index sits inside it. */
 function headerMenuAt(selection: GridSelection, axis: "row" | "col", index: number, x: number, y: number): NonNullable<MenuState> {
@@ -102,7 +115,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1 }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -118,6 +131,11 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const setSel = useCallback((next: GridSelection) => setSelRaw(normaliseSelection(source.mergeLookup(), next)), [source]);
   const [editing, setEditing] = useState<Editing | null>(initialEdit ?? null);
   const [refs, setRefs] = useState<EditorRef[]>([]);
+  const draftOpen = editing !== null;
+  useEffect(() => {
+    onEditing?.(draftOpen);
+    return () => onEditing?.(false);
+  }, [draftOpen, onEditing]);
   const [menu, setMenu] = useState<MenuState>(null);
   const [anchorBounds, setAnchorBounds] = useState<Rectangle | null>(null);
   const edit = useRef<EditState>(createEditState({ rows: source.rowCount(), cols: source.colCount() }));
@@ -175,25 +193,28 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   // back to the editor: one `focusin` listener, so it holds however late the grid's own call comes. A press on the grid is the
   // user leaving the editor, and is left alone.
   const editorOpen = editing !== null;
+  /** True once the person left the open editor (a press on the grid, or a key that ends it). */
+  const leftEditor = useRef(false);
   useEffect(() => {
     if (!editorOpen) return;
     const frame = frameRef.current;
     if (frame === null) return;
     const editorBox = () => frame.querySelector<HTMLTextAreaElement>("[data-name='cell-editor'] textarea");
-    let pressed = false;
+    const pressed = leftEditor;
+    pressed.current = false;
     const onPress = () => {
-      pressed = true;
+      pressed.current = true;
     };
     const reclaim = (target: EventTarget | null) => {
       const box = editorBox();
-      if (box === null || pressed || !(target instanceof Node) || box.parentElement?.parentElement?.contains(target)) return;
+      if (box === null || pressed.current || !(target instanceof Node) || box.parentElement?.parentElement?.contains(target)) return;
       if (target === document.body || frame.contains(target)) box.focus();
     };
     const onFocusIn = (event: FocusEvent) => reclaim(event.target);
     frame.addEventListener("pointerdown", onPress, true);
     // Enter, Tab and Escape in the editor end it: the grid taking focus then is the commit or cancel, not a late call.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Enter" || event.key === "Tab" || event.key === "Escape") pressed = true;
+      if (event.key === "Enter" || event.key === "Tab" || event.key === "Escape") pressed.current = true;
     };
     frame.addEventListener("keydown", onKey, true);
     frame.addEventListener("focusin", onFocusIn);
@@ -230,6 +251,14 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     [source],
   );
 
+  const openedOnce = useRef(opened);
+  useEffect(() => {
+    if (openedOnce.current === opened) return;
+    openedOnce.current = opened;
+    const region = lastRegion.current;
+    if (region !== null) ensureRegion(region.y, region.height);
+  }, [opened, ensureRegion]);
+
   const paintGrid = useMemo(() => gridOf(source, zoom), [source, zoom]);
   const measure = useMemo(() => canvasMeasure({ baseFontPx: 13, zoom, fontFamily: theme.fontFamily, fallback: measureSheetText }), [theme.fontFamily, zoom]);
 
@@ -261,9 +290,16 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const drawCell = useMemo(() => {
     const draw: NonNullable<ComponentProps<typeof DataEditor>["drawCell"]> = (args, drawContent) => {
       const { col, row, cell, rect, ctx } = args;
+      // The row header (column -1) carries only the row's comment marker.
+      if (col < 0) {
+        drawContent();
+        paintCommentMark(ctx, rect, row, col, commentMarks, zoom);
+        return;
+      }
       if (cell.kind === GridCellKind.Text) painted.current.push({ row, col, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } });
       if (source.mergeAt(row, col) !== undefined) return;
       drawContent();
+      paintCommentMark(ctx, rect, row, col, commentMarks, zoom);
       if (!source.style(row, col).u || cell.kind !== GridCellKind.Text) return;
       const align = cell.contentAlign === "right" || cell.contentAlign === "center" ? cell.contentAlign : "left";
       drawUnderline(ctx, rect, cell.displayData, align, args.theme.textDark, zoom);
@@ -277,9 +313,17 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         return sel.r0 <= m.r1 && sel.r1 >= m.r0 && sel.c0 <= m.c1 && sel.c1 >= m.c0 ? (theme.accentLight ?? undefined) : undefined;
       };
       paintOverlay(ctx, paintGrid, cells, measure, { bg: theme.bgCell, text: theme.textDark, tint, baseFontPx: 13, fontFamily: theme.fontFamily });
+      // A merged area is filled by the overlay, so its comment marker (the anchor cell's) goes on top of that fill, in the area's own corner.
+      for (const { row, col, rect } of cells) {
+        const merge = source.mergeAt(row, col);
+        if (merge === undefined || merge.r0 !== row || merge.c0 !== col || !commentMarks.has(row, col)) continue;
+        let width = 0;
+        for (let c = merge.c0; c <= merge.c1; c++) width += paintGrid.width(c);
+        paintCommentMark(ctx, { x: rect.x, y: rect.y, width, height: rect.height }, row, col, commentMarks, zoom);
+      }
     };
     return draw;
-  }, [source, theme, paintGrid, measure, zoom]);
+  }, [source, theme, paintGrid, measure, zoom, commentMarks]);
 
   let frozenRowsHeight = 0;
   for (let r = 0; r < source.frozen.rows; r++) frozenRowsHeight += zoomedSize(source.size("row", r), zoom);
@@ -287,6 +331,11 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const errorLine = errorCell?.t === "e" && source.errorMessage(activeRow, activeCol) !== null ? `${errorCell.v} ${source.errorMessage(activeRow, activeCol)}` : null;
 
   const send = useCallback((list: CellOp[]) => void ops.submit(list), [ops]);
+  // A draft names its cell by address. When a re-open moved rows or columns under it, that address is another cell: it is listed.
+  const layoutEpoch = useCallback(() => ops.layoutEpoch?.() ?? 0, [ops]);
+  const draftEpoch = useRef(0);
+  const barEpoch = useRef(0);
+  const sendDraft = useCallback((list: CellOp[], begun: number) => (begun === layoutEpoch() ? send(list) : ops.setAside(list)), [layoutEpoch, ops, send]);
 
   // F5: clipboard and fill handle read the selection when they fire.
   const rangeNow = useRef<CellRange>(rangeOf(selection, activeCell));
@@ -312,17 +361,29 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   useEffect(() => () => onStats?.(null), [onStats]);
   // A screen reader hears where the cursor went ("B5, 1200"), once the cursor has rested 150 ms. Not role="status": the
   // cell-error note owns that role on this screen.
-  const spoken = `${shownAddress}, ${source.display(activeRow, activeCol)}`;
+  const noted = commentMarks.has(activeRow, activeCol) ? ", has a comment" : commentMarks.hasRow(activeRow) ? ", row has a comment" : "";
+  const spoken = `${shownAddress}, ${source.display(activeRow, activeCol)}${noted}`;
   const [announced, setAnnounced] = useState("");
   useEffect(() => {
     const timer = window.setTimeout(() => setAnnounced(spoken), 150);
     return () => window.clearTimeout(timer);
   }, [spoken]);
   // `send` changes whenever the ops object does; the handle reads it through a ref so the shell is not re-rendered for that.
+  // The open editor's text, for a hand-over that commits it from outside (the editor owns the buffer; `onChange` reports it).
+  const bufferRef = useRef("");
+  const commitNow = useRef<() => void>(() => undefined);
+  const editingNow = useRef<Editing | null>(null);
   const sendNow = useRef(send);
   useEffect(() => {
     sendNow.current = send;
   });
+  // Every write the toolbar, the menus and the keys can start asks this first: a reader, and someone who does not hold the edit
+  // lease, write nothing (the same rule as the shell's `writable`, read when the action runs, not when it was rendered).
+  const gateNow = useRef(gate);
+  useEffect(() => {
+    gateNow.current = gate;
+  });
+  const mayWrite = useCallback(() => canWrite && gateNow.current?.blocked() !== true, [canWrite]);
   // Paint format: armed with the range whose formats it carries; the next selection made on the grid receives them.
   const [painter, setPainter] = useState<{ src: CellRange; sticky: boolean } | null>(null);
   const selectionHasMerge = source.merges().some(m => m.r0 <= r1 && m.r1 >= r0 && m.c0 <= c1 && m.c1 >= c0);
@@ -332,6 +393,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     const onUp = (event: MouseEvent) => {
       // Only a press that ends on the grid paints: a click on the name box or a menu must not.
       if (!(event.target instanceof Node) || frameRef.current?.contains(event.target) !== true) return;
+      if (!mayWrite()) {
+        setPainter(null);
+        return;
+      }
       const dst = rangeNow.current;
       const same = dst.r0 === painter.src.r0 && dst.c0 === painter.src.c0 && dst.r1 === painter.src.r1 && dst.c1 === painter.src.c1;
       if (same) return;
@@ -340,7 +405,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     };
     window.addEventListener("mouseup", onUp);
     return () => window.removeEventListener("mouseup", onUp);
-  }, [painter, tab]);
+  }, [painter, tab, mayWrite]);
   // The menu bar and toolbar act on the selection through this; the style is the active cell's.
   const activeStyle = source.style(activeRow, activeCol);
   const styleKey = JSON.stringify(activeStyle);
@@ -349,12 +414,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       style: JSON.parse(styleKey) as SheetGridApi["style"],
       canWrite,
       format: patch => {
-        if (!canWrite) return;
+        if (!mayWrite()) return;
         sendNow.current([{ op: "format", range: rangeNow.current, style: patch }]);
         gridRef.current?.focus();
       },
       clear: what => {
-        if (!canWrite) return;
+        if (!mayWrite()) return;
         sendNow.current([{ op: "clear", range: rangeNow.current, what }]);
         gridRef.current?.focus();
       },
@@ -364,28 +429,30 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       },
       focus: () => gridRef.current?.focus(),
       borders: (preset, side) => {
-        if (!canWrite) return;
+        if (!mayWrite()) return;
         sendNow.current([{ op: "borders", range: rangeNow.current, preset, ...(side === undefined ? {} : { side }) }]);
         gridRef.current?.focus();
       },
       merge: mode => {
-        if (!canWrite) return;
+        if (!mayWrite()) return;
         sendNow.current([{ op: "merge", range: rangeNow.current, mode }]);
         gridRef.current?.focus();
       },
       unmerge: () => {
-        if (!canWrite) return;
+        if (!mayWrite()) return;
         sendNow.current([{ op: "unmerge", range: rangeNow.current }]);
         gridRef.current?.focus();
       },
       selection: { single: selectionIsSingle, merged: selectionHasMerge, hiddenValues: mode => mergeDropsValue(rangeNow.current, mode, (r, c) => source.input(r, c), r => source.peek(r, 0) !== undefined) },
       paint: painter === null ? "off" : painter.sticky ? "sticky" : "once",
       armPaint: sticky => {
-        if (canWrite) setPainter({ src: rangeNow.current, sticky });
+        if (mayWrite()) setPainter({ src: rangeNow.current, sticky });
       },
       disarmPaint: () => setPainter(null),
+      commitEditor: () => commitNow.current(),
+      editorOpen: () => editingNow.current !== null,
     }),
-    [styleKey, canWrite, selectionIsSingle, selectionHasMerge, painter, source],
+    [styleKey, canWrite, mayWrite, selectionIsSingle, selectionHasMerge, painter, source],
   );
   useEffect(() => {
     onApi?.(api);
@@ -417,15 +484,16 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const fill = useFillHandle({ canWrite, source, frameRef, range: () => rangeNow.current, send, onFilled: selectRange });
 
   const applyIntent = useCallback(
-    (state: EditState) => {
+    (state: EditState, begun?: number) => {
       const { intent } = state;
+      const send = (list: CellOp[]) => sendDraft(list, begun ?? layoutEpoch());
       if (intent === null) return;
       if (intent.kind !== "clear") clip.edited();
       if (intent.kind === "set") send([{ op: "set", r: intent.row, c: intent.col, input: intent.value }]);
       else if (intent.kind === "set_all") send([{ op: "set_all", range: intent.range, input: intent.value }]);
       else send([{ op: "clear", range: intent.range, what: "contents" }]);
     },
-    [clip, send],
+    [clip, layoutEpoch, sendDraft],
   );
 
   const moveTo = useCallback((row: number, col: number) => {
@@ -434,23 +502,61 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   }, [setSel]);
 
   const commit = useCallback(
-    (value: string, move: CommitMove) => {
+    (value: string, move: CommitMove, flush = false, to?: GridSelection) => {
       if (editing === null) return;
+      // Someone else has control: the text stays in the editor (the bar says who), nothing is sent. A flush (the hand-over saving
+      // what is typed before it lets go) is not new typing: this tab still holds the lease then, and the text must go out.
+      if (!flush && gate?.blocked() === true) return;
       const state: EditState = { ...edit.current, mode: editing.mode, row: editing.row, col: editing.col, original: editing.value, buffer: value, caret: value.length };
       const key = move.dCol !== 0 ? "Tab" : "Enter";
       const next = reduceEditKey(state, { key, shiftKey: move.dRow < 0 || move.dCol < 0 });
       edit.current = next;
-      applyIntent(next);
+      applyIntent(next, draftEpoch.current);
       setEditing(null);
       setRefs([]);
-      moveTo(next.row, next.col);
+      if (to === undefined) moveTo(next.row, next.col);
+      else setSel(to);
       gridRef.current?.focus();
     },
-    [applyIntent, editing, moveTo],
+    [applyIntent, editing, gate, moveTo, setSel],
   );
+
+  /**
+   * The grid's own selection moved: a press, as keys go to the editor while it is open. A press on another cell saves the draft, as
+   * Enter does, and keeps the pressed cell. When the draft cannot be saved now (someone else has control) or is a formula whose
+   * caret still waits for a reference, the editor stays, with the focus: nothing typed next is lost.
+   */
+  const onGridSelection = useCallback(
+    (next: GridSelection) => {
+      if (editing !== null) {
+        const box = frameRef.current?.querySelector<HTMLTextAreaElement>("[data-name='cell-editor'] textarea") ?? null;
+        const value = bufferRef.current;
+        if (gate?.blocked() === true || canPoint(value, box?.selectionStart ?? value.length)) {
+          // Not left after all: when the grid takes the focus for this press, the listener above hands it back.
+          leftEditor.current = false;
+          return;
+        }
+        commit(value, { dRow: 1, dCol: 0 }, false, next);
+        return;
+      }
+      setSel(next);
+    },
+    [commit, editing, gate, setSel],
+  );
+
+  useEffect(() => {
+    commitNow.current = () => {
+      if (editing !== null) commit(bufferRef.current, { dRow: 1, dCol: 0 }, true);
+    };
+    editingNow.current = editing;
+  });
 
   const startEditing = useCallback((hitRow: number, hitCol: number, value: string, kind: "enter" | "edit") => {
     if (!canWrite) return;
+    // The first edit asks for control, once: the answer is shared with every write that waits for it. Typing goes on meanwhile.
+    void gate?.ensure();
+    bufferRef.current = value;
+    draftEpoch.current = layoutEpoch();
     const { row, col } = ownerOf(source.mergeLookup(), hitRow, hitCol);
     // The editor mounts with this very keystroke (it takes focus in its mount effect), so keys typed right after the first
     // are not lost to the canvas. Its place is the cell's box when the grid can say it now, else it is measured next frame.
@@ -459,7 +565,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     const known = bounds !== undefined && frame !== undefined && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && bounds.width > 0;
     setAnchorBounds(known ? { x: bounds.x - frame.left, y: bounds.y - frame.top, width: bounds.width, height: bounds.height } : null);
     setEditing({ row, col, value, mode: kind });
-  }, [canWrite, source]);
+  }, [canWrite, gate, layoutEpoch, source]);
 
   const onKeyDown = useCallback(
     (event: GridKeyLike & { cancel: () => void; preventDefault: () => void }) => {
@@ -522,7 +628,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         event.cancel();
         event.preventDefault();
         const box = gridRef.current?.getBounds(activeCell.col, activeCell.row);
-        if (box !== undefined) setMenu(headerMenuAt(selection, "col", activeCell.col, box.x, box.y + box.height));
+        if (box !== undefined) setMenu({ ...headerMenuAt(selection, "col", activeCell.col, box.x, box.y + box.height), comment: { kind: "cell", r: activeCell.row, c: activeCell.col } });
         return;
       }
       if (!canWrite || mod || event.altKey) return;
@@ -548,7 +654,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     [activeCell, applyIntent, canWrite, clip, editing, fill, moveTo, ops, painter, selection, setSel, source, startEditing],
   );
 
-  const openMenu = (axis: "row" | "col", index: number, x: number, y: number) => setMenu(headerMenuAt(selection, axis, index, x, y));
+  const openMenu = (axis: "row" | "col", index: number, x: number, y: number, comment?: NonNullable<MenuState>["comment"]) => setMenu({ ...headerMenuAt(selection, axis, index, x, y), comment });
   const marqueeBox = clip.region(theme.accentLight ?? theme.accentColor);
   const regions = useMemo(() => {
     const list = editing === null ? [] : refRegions(refs, { tab, dark: mode === "dark", rows: source.rowCount(), cols: source.colCount() });
@@ -581,9 +687,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           functions={functions}
           check={check}
           canWrite={canWrite}
+          onDraft={() => {
+            barEpoch.current = layoutEpoch();
+          }}
           onCommit={(value, move) => {
             clip.edited();
-            send([{ op: "set", r: activeRow, c: activeCol, input: value }]);
+            sendDraft([{ op: "set", r: activeRow, c: activeCol, input: value }], barEpoch.current);
             moveTo(Math.max(0, Math.min(source.rowCount() - 1, activeRow + move.dRow)), Math.max(0, Math.min(source.colCount() - 1, activeCol + move.dCol)));
             gridRef.current?.focus();
           }}
@@ -610,7 +719,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           getCellsForSelection
           spanRangeBehavior="allowPartial"
           gridSelection={selection}
-          onGridSelectionChange={setSel}
+          onGridSelectionChange={onGridSelection}
           highlightRegions={regions}
           keybindings={{ copy: false, cut: false, paste: false }}
           fillHandle={canWrite}
@@ -643,7 +752,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           onCellContextMenu={([col, row], event) => {
             event.preventDefault();
             const target = contextTarget([col, row]);
-            openMenu(target.axis, target.index, event.bounds.x, event.bounds.y + event.bounds.height);
+            openMenu(target.axis, target.index, event.bounds.x, event.bounds.y + event.bounds.height, col < 0 ? { kind: "row", r: row } : { kind: "cell", r: row, c: col });
           }}
         />
       )}
@@ -689,13 +798,16 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
             functions={functions}
             check={check}
             onCommit={commit}
+            onChange={value => {
+              bufferRef.current = value;
+            }}
             multiline
             onFill={value => {
               const range = rangeNow.current;
               setEditing(null);
               setRefs([]);
               clip.edited();
-              send([{ op: "set_all", range, input: value }]);
+              sendDraft([{ op: "set_all", range, input: value }], draftEpoch.current);
               gridRef.current?.focus();
             }}
             onCancel={() => {
@@ -744,6 +856,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           canWrite={canWrite}
           sizes={source}
           onOps={send}
+          onAddComment={onAddComment !== undefined && menu.comment !== undefined ? () => onAddComment(menu.comment!) : undefined}
           onClose={() => setMenu(null)}
         />
       )}

@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 
-export type PanelKind = "history" | "columns" | "pivot" | "chart" | "connections";
+export type PanelKind = "history" | "columns" | "pivot" | "chart" | "connections" | "comments";
 
 export interface PanelState {
   kind: PanelKind;
@@ -14,6 +14,7 @@ export const PANEL_TITLES: Record<PanelKind, string> = {
   pivot: "Pivot table",
   chart: "Chart",
   connections: "Data connections",
+  comments: "Comments",
 };
 
 export const GRID_TEST_ID = "workbook-grid";

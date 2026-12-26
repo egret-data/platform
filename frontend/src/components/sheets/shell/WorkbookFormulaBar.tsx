@@ -27,6 +27,8 @@ export interface CellBarProps extends Shared {
   input: string;
   /** Enter or Tab on a changed input; `move` is where the active cell goes next. */
   onCommit: (value: string, move: CommitMove) => void;
+  /** The first change of a draft in the bar. */
+  onDraft?: () => void;
   /** Esc or a commit that moved on: the grid takes focus back. */
   onDone: () => void;
 }
@@ -79,15 +81,19 @@ function Frame({ name, nameBox, children, onFocus, onBlur }: { name: string; nam
   );
 }
 
-function CellBar({ nameBox, row, col, rows, cols, input, tab, functions, check, canWrite, onCommit, onDone }: CellBarProps) {
+function CellBar({ nameBox, row, col, rows, cols, input, tab, functions, check, canWrite, onCommit, onDraft, onDone }: CellBarProps) {
   const [reset, setReset] = useState(0);
+  // While the box holds unsaved text, a new value of the cell under it (someone else's, or a re-open's) must not replace the text.
+  const [draft, setDraft] = useState<{ at: string; over: string } | null>(null);
+  const at = `${row}:${col}:${reset}`;
+  const shown = draft?.at === at ? draft.over : input;
   return (
     <Frame name="sheet-formula-bar" nameBox={nameBox}>
       <div className="min-w-0 flex-1">
         {canWrite ? (
           <FormulaEditor
-            key={`${row}:${col}:${input}:${reset}`}
-            initialValue={input}
+            key={`${at}:${shown}`}
+            initialValue={shown}
             startMode="edit"
             tab={tab}
             at={{ r: row, c: col }}
@@ -97,11 +103,20 @@ function CellBar({ nameBox, row, col, rows, cols, input, tab, functions, check, 
             autoFocus={false}
             multiline
             label="Formula bar"
+            onChange={value => {
+              if (value === shown) setDraft(null);
+              else if (draft?.at !== at) {
+                setDraft({ at, over: shown });
+                onDraft?.();
+              }
+            }}
             onCommit={(value, move) => {
-              if (value !== input) onCommit(value, move);
+              setDraft(null);
+              if (value !== shown) onCommit(value, move);
               else onDone();
             }}
             onCancel={() => {
+              setDraft(null);
               setReset(n => n + 1);
               onDone();
             }}

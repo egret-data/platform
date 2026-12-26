@@ -1,38 +1,30 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { columnLetter } from "../theme/sheetTheme";
-import type { CellOp } from "./types";
 import type { SheetOps } from "./useSheetOps";
 
-/** What the user had typed that never reached the server, one `address<TAB>text` line per cell. */
-function unsavedLines(batches: readonly CellOp[][]): { address: string; text: string }[] {
-  const out: { address: string; text: string }[] = [];
-  for (const batch of batches) {
-    for (const op of batch) {
-      if (op.op === "set") out.push({ address: `${columnLetter(op.c)}${op.r + 1}`, text: op.input });
-      else if (op.op === "set_range") op.inputs.forEach((row, i) => row.forEach((text, j) => out.push({ address: `${columnLetter(op.c + j)}${op.r + i + 1}`, text })));
-      else if (op.op === "set_all") out.push({ address: `${columnLetter(op.range.c0)}${op.range.r0 + 1}:${columnLetter(op.range.c1)}${op.range.r1 + 1}`, text: op.input });
-    }
-  }
-  return out;
-}
-
-/** The two things a sheet tab must say out loud: a save that stopped (409 → Reload, anything else → its sentence) and the unsaved copy kept after Reload. */
+/**
+ * What a sheet tab must say out loud: a save that stopped (409 → Reload, anything else → its sentence), the edits it kept
+ * (a list with Reapply when that is safe, Copy all, and Discard that asks first), and that edits are not being kept.
+ */
 export function SheetOpsBanner({ ops }: { ops: SheetOps }) {
-  const { unsavedCopy } = ops;
+  const kept = ops.kept ?? null;
+  const keepFailed = ops.keepFailed === true;
   // A blocked paste has its own notice at the bottom of the grid; repeating it here would cover the column headers.
   const problem = ops.problem?.code === "paste_blocked" ? null : ops.problem;
-  const [copied, setCopied] = useState(false);
-  if (problem === null && unsavedCopy === null) return null;
-  const lines = unsavedCopy === null ? [] : unsavedLines(unsavedCopy);
-  const kept = problem === null ? 0 : unsavedLines(problem.unsent).length;
+  const [copied, setCopied] = useState<"no" | "yes" | "failed">("no");
+  // What was copied is the list as it was: once the list changes, "Copied" (or the failure) is about an older list.
+  const copyText = kept?.copyText ?? null;
+  useEffect(() => setCopied("no"), [copyText]);
+  const [asking, setAsking] = useState(false);
+  if (problem === null && kept === null && !keepFailed) return null;
+  const unsent = problem === null ? 0 : problem.unsent.reduce((n, batch) => n + batch.length, 0);
   return (
     <div data-name="sheet-ops-banner" className="absolute inset-x-0 top-0 z-30 flex flex-col gap-1 p-2">
       {problem !== null && (
         <div role="alert" className="flex items-center gap-2 rounded-md border border-destructive/40 bg-background p-2 text-sm shadow">
           <span className="flex-1">
             {problem.kind === "conflict" ? "This sheet was changed by someone else, so your last change was not saved. Reload to see the latest version." : problem.message}
-            {problem.kind === "conflict" && kept > 0 ? ` ${kept} unsaved ${kept === 1 ? "entry is" : "entries are"} kept for you to copy.` : ""}
+            {problem.kind === "conflict" && unsent > 0 ? ` ${unsent} unsaved ${unsent === 1 ? "entry is" : "entries are"} kept for you to copy.` : ""}
           </span>
           {(problem.kind === "conflict" || problem.code === "session_expired") && (
             <Button type="button" size="sm" onClick={ops.reload}>
@@ -44,31 +36,84 @@ export function SheetOpsBanner({ ops }: { ops: SheetOps }) {
           </Button>
         </div>
       )}
-      {unsavedCopy !== null && (
+      {keepFailed && (
+        <p role="status" className="rounded-md border bg-background p-2 text-sm shadow">
+          Your latest changes are not kept if this page reloads or closes, because this browser cannot store them. Keep typing as usual; they are saved as they are sent.
+        </p>
+      )}
+      {kept !== null && (
         <section aria-label="Unsaved changes" className="rounded-md border bg-background p-2 text-sm shadow">
-          <p className="font-medium">What you typed before the reload was not saved.</p>
+          <p className="font-medium">
+            {kept.total} unsaved {kept.total === 1 ? "change" : "changes"} that did not reach the workbook.
+          </p>
           <ul className="max-h-32 overflow-auto font-mono text-xs">
-            {lines.map((l, i) => (
+            {kept.rows.map((r, i) => (
               <li key={i}>
-                {l.address}: {l.text}
+                {r.tab === "" ? "" : `${r.tab}!`}
+                {r.cell}: {r.text}
+                {r.now !== "" && r.now !== r.text ? <span className="text-muted-foreground"> (now: {r.now})</span> : null}
               </li>
             ))}
           </ul>
-          <div className="mt-1 flex gap-2">
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => {
-                void navigator.clipboard.writeText(lines.map(l => `${l.address}\t${l.text}`).join("\n")).then(() => setCopied(true));
-              }}
-            >
-              Copy
-            </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={ops.dismissUnsavedCopy}>
-              Dismiss
-            </Button>
-            {copied && <span role="status" className="self-center text-xs text-muted-foreground">Copied</span>}
-          </div>
+          {kept.why !== null && <p className="mt-1 text-xs text-muted-foreground">{kept.why}</p>}
+          {asking ? (
+            <div role="alertdialog" aria-label="Discard unsaved changes" className="mt-1 flex flex-wrap items-center gap-2">
+              <span>
+                Discard {kept.total} unsaved {kept.total === 1 ? "change" : "changes"}? They cannot be brought back.
+                {copied === "failed" ? " They were not copied." : ""}
+              </span>
+              <Button type="button" size="sm" onClick={() => setAsking(false)}>
+                Keep them
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                onClick={() => {
+                  setAsking(false);
+                  ops.discardKept();
+                }}
+              >
+                Yes, discard
+              </Button>
+            </div>
+          ) : (
+            <div className="mt-1 flex flex-wrap gap-2">
+              {kept.canReapply && (
+                <Button type="button" size="sm" onClick={() => void ops.reapplyKept()}>
+                  Reapply
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant={kept.canReapply ? "outline" : "default"}
+                onClick={() => {
+                  const text = kept.copyText;
+                  const write = navigator.clipboard === undefined ? Promise.reject(new Error("no clipboard")) : navigator.clipboard.writeText(text);
+                  void write.then(
+                    () => setCopied("yes"),
+                    () => setCopied("failed"),
+                  );
+                }}
+              >
+                Copy all
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setAsking(true)}>
+                Discard
+              </Button>
+              {copied === "yes" && (
+                <span role="status" className="self-center text-xs text-muted-foreground">
+                  Copied
+                </span>
+              )}
+              {copied === "failed" && (
+                <span role="alert" className="self-center text-xs text-destructive">
+                  Could not copy: this browser did not allow it. Select the list above and copy it by hand before you discard it.
+                </span>
+              )}
+            </div>
+          )}
         </section>
       )}
     </div>

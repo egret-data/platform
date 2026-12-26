@@ -267,6 +267,51 @@ describe("ServerWindowSource: an expired session", () => {
     expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
   });
 
+  it("drops the rows read in the old column order when the columns changed, and keeps them when they did not", async () => {
+    const server = new FakeSheetsServer();
+    server.total = 5000;
+    const source = newSource(server);
+    await source.ensure(0, 10);
+    expect(source.peek(0, 0)).toBeDefined();
+    server.onWindow = call => (call === 2 ? { status: 410, body: { error: "gone", code: "session_expired" } } : null);
+    await source.ensure(600, 10);
+    expect(source.peek(0, 0)).toBeDefined();
+    server.onWindow = call => {
+      if (call !== 4) return null;
+      server.columns = server.columns.slice(1);
+      return { status: 410, body: { error: "gone", code: "session_expired" } };
+    };
+    await source.ensure(1200, 10);
+    expect(source.columns.map(c => c.id)).toEqual(server.columns.map(c => c.id));
+    expect(source.peek(0, 0)).toBeUndefined();
+    expect(source.peek(600, 0)).toBeUndefined();
+    expect(source.peek(1200, 0)).toBeDefined();
+  });
+
+  it("a window asked before the columns changed and answered after is read again, not stored in the old order", async () => {
+    const server = new FakeSheetsServer();
+    server.total = 5000;
+    const source = newSource(server);
+    await source.ensure(0, 10);
+    const cell = server.cellAt.bind(server);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    // The slow window's rows are made when it is asked, in the old order; its answer lands once the tab was opened again.
+    server.delay = (_m, path) => (path.endsWith("/window") && server.windows.length === 2 ? held : null);
+    const slow = source.ensure(600, 10);
+    await new Promise(r => setTimeout(r, 10));
+    server.onWindow = call => {
+      if (call !== 3) return null;
+      server.columns = server.columns.slice(1);
+      server.cellAt = (row, col) => cell(row, col + 1);
+      return { status: 410, body: { error: "gone", code: "session_expired" } };
+    };
+    await source.ensure(1200, 10);
+    release();
+    await slow;
+    expect(source.peek(600, 0)).toEqual(cell(600, 1));
+  });
+
   it("fails after the second 410 instead of reopening forever", async () => {
     const server = new FakeSheetsServer();
     server.maxWindowCalls = 4;

@@ -4,6 +4,10 @@ import { ApiError } from "@/api/client";
 import type { Workbook, WorkbookDoc } from "@/api/generated/model";
 import { sheetsGetWorkbook, sheetsRestoreVersion, sheetsUpdateWorkbook } from "@/api/generated/sheets/sheets";
 import { errorText } from "@/lib/errorText";
+import { OPEN_GATE, type LeaseGate } from "../collab/gate";
+import { mergeDoc } from "../collab/mergeDoc";
+import { describeConflicts } from "../collab/mergeNotice";
+import { appliedOf, leaseCode } from "../collab/leaseErrors";
 
 import { canRedo, canUndo, commit, createHistory, redo as redoHistory, undo as undoHistory } from "./docHistory";
 import { sortFilterKey, tabByKey } from "./docOps";
@@ -19,13 +23,18 @@ export interface EditorDoc {
   doc: WorkbookDoc;
 }
 
-export type SaveStatus = "saved" | "dirty" | "saving" | "offline" | "too_large" | "conflict" | "readonly";
+export type SaveStatus = "saved" | "dirty" | "saving" | "offline" | "too_large" | "conflict" | "readonly" | "locked";
+
+/** The save was not sent: somebody else has control of the workbook. The change stays in the editor and goes out when control is back. */
+class LeaseRefused extends Error {}
 
 /** A local edit that lost a version conflict; kept in memory so it can be previewed or reapplied. */
 export interface UnsavedCopy {
   id: number;
   at: Date;
   value: EditorDoc;
+  /** The document `value` was made from (what the server held when this tab last read or saved it): the base of the merge. */
+  base: EditorDoc;
 }
 
 export interface SaveRejection {
@@ -52,6 +61,8 @@ export interface WorkbookEditor {
   reload: () => Promise<void>;
   /** The workbook revision the next save sends, from the last `ETag`; null when unknown. Cell ops share this revision. */
   currentRev: () => number | null;
+  /** `layout_rev` and `doc_rev` of the workbook this editor last read or wrote (0 when the server sends none). */
+  shownRevs: () => { layout_rev: number; doc_rev: number };
   /** A cell-ops reply moved the workbook revision (our own write): the next document save must send the new one. */
   adoptRev: (rev: number) => void;
   /**
@@ -65,8 +76,13 @@ export interface WorkbookEditor {
   /** Runs one write to the workbook at a time (a document save or a cell-ops request), in the order asked, so none sends a token another is about to move. */
   exclusive: <T>(write: () => Promise<T>) => Promise<T>;
   restoreVersion: (version: number) => Promise<void>;
+  /** Saves now what is unsaved; true when the server holds the document as it stands. Waits for a save in flight. */
+  flushNow: () => Promise<boolean>;
   unsavedCopies: UnsavedCopy[];
   applyCopy: (id: number) => void;
+  /** What the last `applyCopy` could not merge cleanly, one plain sentence each; empty when all of it merged. */
+  mergeNotice: string[];
+  dismissMergeNotice: () => void;
 }
 
 interface Options {
@@ -80,6 +96,8 @@ interface Options {
   etag?: string | null;
   /** Called after every successful save or restore (the version list is stale then). */
   onSaved?: () => void;
+  /** The edit lease (spec §4): asked before a write, and its headers go with the write. Without one nothing changes. */
+  gate?: LeaseGate;
 }
 
 const asValue = (workbook: Workbook): EditorDoc => ({ name: workbook.name, doc: workbook.doc });
@@ -110,7 +128,7 @@ const keyOf = (value: EditorDoc) => sortFilterKey(tabByKey(value.doc, value.doc.
  * with a single request in flight, `If-Match` on every PUT, and the three ways a save can go wrong (a newer version
  * on the server, no permission, no network).
  */
-export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Options): WorkbookEditor {
+export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate = OPEN_GATE }: Options): WorkbookEditor {
   const id = workbook.id;
   const [history, setHistory] = useState(() => createHistory(asValue(workbook)));
   const [saved, setSaved] = useState(() => asValue(workbook));
@@ -125,6 +143,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
   const presentRef = useRef(history.present);
   const savedRef = useRef(saved);
   const versionRef = useRef(version);
+  const revsRef = useRef({ layout_rev: workbook.layout_rev ?? 0, doc_rev: workbook.doc_rev ?? 0 });
   // The concurrency token the next PUT sends; null means "unknown, fetch it first".
   const etagRef = useRef<string | null>(etag ?? null);
   // The revision a 409 reported, kept for when the next GET carries no ETag.
@@ -143,6 +162,10 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
   const writeTail = useRef<Promise<unknown>>(Promise.resolve());
   // Counts every change of the token by a write, so a slower read of the token can tell it was overtaken.
   const tokenEpoch = useRef(0);
+  const gateRef = useRef(gate);
+  useEffect(() => {
+    gateRef.current = gate;
+  });
   const onSavedRef = useRef(onSaved);
   useEffect(() => {
     onSavedRef.current = onSaved;
@@ -162,6 +185,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     const value = asValue(next);
     savedRef.current = value;
     versionRef.current = next.version;
+    revsRef.current = { layout_rev: next.layout_rev ?? revsRef.current.layout_rev, doc_rev: next.doc_rev ?? revsRef.current.doc_rev };
     setSaved(value);
     setVersion(next.version);
   }, []);
@@ -193,18 +217,22 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     saveNowRef.current = false;
     setStatusBoth("saving");
     try {
+      // Control first, outside the write queue: getting it may load the latest revision, which takes a turn of its own.
+      if (!(await gateRef.current.ensure())) throw new LeaseRefused();
       // The token is read inside the turn: a cell-ops request ahead of this one may have moved it.
       const response = await exclusive(async () => {
         const tag = etagRef.current ?? (await fetchEtag());
         // Generated fetcher, called directly: the `If-Match` header is per request, not per hook (FE-DATA-2 exception).
-        const sent = await sheetsUpdateWorkbook(ws, id, { name: sending.name, doc: sending.doc }, { headers: { "If-Match": tag } });
+        const sent = await sheetsUpdateWorkbook(ws, id, { name: sending.name, doc: sending.doc }, { headers: { "If-Match": tag, ...gateRef.current.headers(sending) } });
         etagRef.current = sent.headers?.get("etag") ?? null;
         tokenEpoch.current += 1;
         return sent;
       });
+      gateRef.current.settle(sending);
       const next = response.data as Workbook;
       savedRef.current = sending;
       versionRef.current = next.version;
+      revsRef.current = { layout_rev: next.layout_rev ?? revsRef.current.layout_rev, doc_rev: next.doc_rev ?? revsRef.current.doc_rev };
       setSaved(sending);
       setVersion(next.version);
       inFlight.current = false;
@@ -218,7 +246,29 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
       setRejection(null);
     } catch (error) {
       inFlight.current = false;
-      if (error instanceof ApiError && error.status === 409) {
+      const lease = leaseCode(error);
+      // A network failure or a 5xx is retried with the same write id; anything else is a different attempt next time.
+      if (!isNetworkTrouble(error)) gateRef.current.settle(sending);
+      if (error instanceof LeaseRefused) {
+        // Typing stays; the save goes out when control is back (`flushNow`) or the next edit asks again.
+        setStatusBoth("locked");
+      } else if (lease !== null && error instanceof ApiError) {
+        gateRef.current.refused(lease, error.body);
+        setStatusBoth("locked");
+      } else if (error instanceof ApiError && error.status === 409 && appliedOf(error.body)) {
+        // The answer to this very write was lost and it is retried: the server says it already landed (`details.applied`).
+        // Not a conflict: take its revision as the token and go on as after a save.
+        etagRef.current = currentTagOf(error.body);
+        tokenEpoch.current += 1;
+        savedRef.current = sending;
+        setSaved(sending);
+        onSavedRef.current?.();
+        if (presentRef.current !== sending) {
+          setStatusBoth("dirty");
+          timer.current = setTimeout(() => void flushRef.current(), saveNowRef.current ? 0 : AUTOSAVE_DEBOUNCE_MS);
+        } else setStatusBoth("saved");
+        setRejection(null);
+      } else if (error instanceof ApiError && error.status === 409) {
         conflictTagRef.current = currentTagOf(error.body);
         setStatusBoth("conflict");
       } else if (error instanceof ApiError && error.status === 403) {
@@ -242,6 +292,22 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
   useEffect(() => {
     flushRef.current = flush;
   }, [flush]);
+
+  const flushNow = useCallback(async (): Promise<boolean> => {
+    for (let round = 0; round < 4; round++) {
+      if (inFlight.current) {
+        await writeTail.current;
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        continue;
+      }
+      if (presentRef.current === savedRef.current) return true;
+      if (statusRef.current === "conflict" || statusRef.current === "readonly") return false;
+      await flushRef.current();
+      const after = statusRef.current as SaveStatus;
+      if (after === "locked" || after === "offline" || after === "too_large" || after === "conflict") return false;
+    }
+    return !inFlight.current && presentRef.current === savedRef.current;
+  }, []);
 
   const schedule = useCallback(
     (now: boolean) => {
@@ -290,6 +356,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     [history, schedule],
   );
 
+  const shownRevs = useCallback(() => revsRef.current, []);
   const currentRev = useCallback((): number | null => {
     const n = Number.parseInt((etagRef.current ?? "").replace(/[^0-9]/g, ""), 10);
     return Number.isFinite(n) ? n : null;
@@ -326,6 +393,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     clearTimer();
     // One response carries the document and its token, read in the write queue's turn so no write lands between them and us.
     const lost = presentRef.current;
+    const base = savedRef.current;
     const fresh = await exclusive(async () => {
       const got = await sheetsGetWorkbook(ws, id);
       etagRef.current = got.headers?.get("etag") ?? conflictTagRef.current ?? `"${(got.data as Workbook).version}"`;
@@ -334,7 +402,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     });
     if (lost !== savedRef.current) {
       copyId.current += 1;
-      setCopies(list => [{ id: copyId.current, at: new Date(), value: lost }, ...list]);
+      setCopies(list => [{ id: copyId.current, at: new Date(), value: lost, base }, ...list]);
     }
     adopt(fresh);
     const value = asValue(fresh);
@@ -347,7 +415,24 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
     async (target: number) => {
       if (!writableRef.current || statusRef.current !== "saved") return;
       const typedBefore = presentRef.current;
-      const response = await sheetsRestoreVersion(ws, id, target);
+      const baseBefore = savedRef.current;
+      const gate = gateRef.current;
+      if (!(await gate.ensure())) throw new ApiError(409, gate.refusal() ?? "Someone else is editing this workbook.", "edit_locked");
+      // One logical write: the same owner object for its headers. `If-Match` is the revision this tab shows (spec §4.5).
+      const owner = {};
+      let response;
+      try {
+        response = await exclusive(async () => {
+          const tag = etagRef.current ?? (await fetchEtag());
+          return sheetsRestoreVersion(ws, id, target, { headers: { "If-Match": tag, ...gate.headers(owner) } });
+        });
+      } catch (error) {
+        const lease = leaseCode(error);
+        if (lease !== null && error instanceof ApiError) gate.refused(lease, error.body);
+        if (!isNetworkTrouble(error)) gate.settle(owner);
+        throw error;
+      }
+      gate.settle(owner);
       const restored = response.data as Workbook;
       // The restore reply may not carry an ETag yet: ask for one, or the next save would send a stale token.
       etagRef.current = response.headers?.get("etag") ?? (await fetchEtag());
@@ -355,7 +440,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
       if (presentRef.current !== typedBefore) {
         const lost = presentRef.current;
         copyId.current += 1;
-        setCopies(list => [{ id: copyId.current, at: new Date(), value: lost }, ...list]);
+        setCopies(list => [{ id: copyId.current, at: new Date(), value: lost, base: baseBefore }, ...list]);
       }
       adopt(restored);
       const value = asValue(restored);
@@ -365,14 +450,24 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
       setStatusBoth("saved");
       onSavedRef.current?.();
     },
-    [adopt, clearTimer, fetchEtag, id, setStatusBoth, ws],
+    [adopt, clearTimer, exclusive, fetchEtag, id, setStatusBoth, ws],
   );
+
+  const [mergeNotice, setMergeNotice] = useState<string[]>([]);
+  const dismissMergeNotice = useCallback(() => setMergeNotice([]), []);
 
   const applyCopy = useCallback(
     (copy: number) => {
       const found = copies.find(c => c.id === copy);
       if (found === undefined) return;
-      edit(() => found.value, { now: keyOf(found.value) !== keyOf(presentRef.current) });
+      // Not the old document over the new one: that would undo what the other person did meanwhile. What only I changed comes
+      // back; what we both changed stays theirs (S5 §5.4).
+      const theirs = savedRef.current;
+      const merged = mergeDoc(found.base.doc, found.value.doc, theirs.doc);
+      const name = found.value.name !== found.base.name && theirs.name === found.base.name ? found.value.name : theirs.name;
+      const next: EditorDoc = { name, doc: merged.doc };
+      setMergeNotice(describeConflicts(merged.conflicts, found.value.doc, merged.doc));
+      edit(() => next, { now: keyOf(next) !== keyOf(presentRef.current) });
     },
     [copies, edit],
   );
@@ -403,14 +498,18 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
       redo,
       reload,
       currentRev,
+      shownRevs,
       adoptRev,
       noteConflict,
       refreshRev,
       exclusive,
       restoreVersion,
+      flushNow,
       unsavedCopies: copies,
       applyCopy,
+      mergeNotice,
+      dismissMergeNotice,
     }),
-    [adoptRev, applyCopy, copies, currentRev, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, saved, shown, undo, version],
+    [adoptRev, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
   );
 }

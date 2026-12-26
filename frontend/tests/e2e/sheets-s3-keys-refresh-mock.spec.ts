@@ -55,6 +55,7 @@ async function mockApi(page: Page, st: State) {
     }
     if (path === `${SHEETS}/functions`) return json([]); // the formula catalogue: not under test
     if (path === `${SHEETS}/${WB}/versions`) return json({ items: [] });
+    if (path === `${SHEETS}/${WB}/comments`) return json({ code: "not_implemented" }, 501); // no comments on this server
     if (path === `${SHEETS}/${WB}/dashboards`) return json({ items: [] });
     if (method === "POST" && path === `${SHEETS}/${WB}/tabs/t1/open`) {
       st.opens += 1;
@@ -74,6 +75,8 @@ async function mockApi(page: Page, st: State) {
       st.drills += 1;
       return json({ error: "The data changed.", code: "viz_source_changed" }, 410);
     }
+    // the live view and the comments (S5): a server without them answers 501, and the screen stays quiet
+    if (method === "GET" && ["stream", "edit", "comments"].some((r) => path === `${SHEETS}/${WB}/${r}`)) return json({ error: "The live view is not built.", code: "not_built" }, 501);
     // an autosave of the edited pivot is accepted and ignored: this spec reads the runs, not the document
     if (path === `${SHEETS}/${WB}` && method === "PUT") return json({ id: WB, name: "Revenue", version: 4, doc: DOC }, 200, { etag: '"4"' });
     st.unmocked.push(`${method} ${path}`);

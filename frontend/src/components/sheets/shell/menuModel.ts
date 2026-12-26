@@ -51,6 +51,8 @@ const NEEDS_DATA_WHY = "Open a data tab to use this";
 export interface ShellContext {
   /** This workbook can be edited. */
   writable: boolean;
+  /** Why the write actions are off when the reason is not "view only" (someone else has control): shown instead of READ_ONLY_WHY. */
+  writeOffWhy?: string | null;
   /** The person may create workbooks in this workspace (New workbook, Make a copy). */
   canCreate: boolean;
   canTrash: boolean;
@@ -150,13 +152,13 @@ export function isHidden(action: ShellAction, ctx: ShellContext): boolean {
 
 /** Why a format control outside the action table (the colour pickers) is off, or null. */
 export function formatAvailability(ctx: ShellContext): string | null {
-  if (!ctx.writable) return READ_ONLY_WHY;
+  if (!ctx.writable) return ctx.writeOffWhy ?? READ_ONLY_WHY;
   return ctx.sheetGrid === null ? NEEDS_SHEET_WHY : null;
 }
 
 /** The reason an action is off, or null when it can run. */
 export function availability(action: ShellAction, ctx: ShellContext): string | null {
-  if (action.write === true && !ctx.writable) return READ_ONLY_WHY;
+  if (action.write === true && !ctx.writable) return ctx.writeOffWhy ?? READ_ONLY_WHY;
   if (action.enabled(ctx)) return null;
   return action.why?.(ctx) ?? "Not available here";
 }

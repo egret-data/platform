@@ -48,8 +48,8 @@ export function CustomFormatDialog({ open, initial, onApply, onOpenChange }: { o
   );
 }
 
-/** Help > Keyboard shortcuts: the action table's shortcuts, one row each. */
-export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+/** Help > Keyboard shortcuts: the keymap's shortcuts, one row each; Add comment only when this person can comment. */
+export function ShortcutsDialog({ open, onOpenChange, comments = false }: { open: boolean; onOpenChange: (open: boolean) => void; comments?: boolean }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -59,7 +59,7 @@ export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenC
         </DialogHeader>
         <table className="w-full text-sm">
           <tbody>
-            {shortcutRows(isMacPlatform()).map(row => (
+            {shortcutRows(isMacPlatform(), comments).map(row => (
               <tr key={row.id} className="border-b last:border-0">
                 <th scope="row" className="py-1.5 pr-4 text-left font-normal">
                   {row.label}

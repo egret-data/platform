@@ -9,6 +9,7 @@ import {
     type Item,
     type CellList,
     GridCellKind,
+    InnerGridCellKind,
     type DrawCellCallback,
     isInnerOnlyCell,
     type GridCell,
@@ -542,7 +543,8 @@ export function drawCell(
             lastPrep = undefined;
         }
         const partialPrepResult = r.drawPrep?.(args, lastPrep);
-        if (drawCellCallback !== undefined && !isInnerOnlyCell(args.cell)) {
+        // Egret patch: row marker cells reach the callback too (the comment marker in the row header).
+        if (drawCellCallback !== undefined && (!isInnerOnlyCell(args.cell) || args.cell.kind === InnerGridCellKind.Marker)) {
             drawCellCallback(args as DrawArgs<GridCell>, () => r.draw(args, cell));
         } else {
             r.draw(args, cell);

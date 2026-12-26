@@ -141,7 +141,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
   );
 
   return (
-    <div data-testid="chart-pane" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 min-[769px]:flex-row min-[769px]:overflow-visible">
+    <div data-testid="chart-pane" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 min-[769px]:flex-row">
       {editorHost === undefined && writable && (
         <aside className="flex w-full shrink-0 flex-col gap-3 min-[769px]:w-72 min-[769px]:overflow-y-auto" aria-label="Chart editor">{editor}</aside>
       )}

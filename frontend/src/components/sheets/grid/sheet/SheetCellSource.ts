@@ -300,6 +300,33 @@ export class SheetCellSource implements CellSource {
     await this.ensure(this.lastRange.offset, this.lastRange.limit, signal);
   }
 
+  /**
+   * The live view: reads the rows the grid last showed again and swaps them in, whatever was cached, so another editor's change
+   * appears and a cell they emptied goes. The old cells stay on screen until the answer arrives (no flash), a cell the person
+   * is typing keeps its text, and an aborted read changes nothing. Returns true when an answered cell uses a style this source
+   * has not got (the editor made a new look): only a re-open brings the style table, so the caller asks for one.
+   */
+  async refreshVisible(signal?: AbortSignal): Promise<boolean> {
+    if (this.readCells === undefined || this.lastRange === null || this.cols === 0) return false;
+    const first = Math.max(0, this.lastRange.offset);
+    const last = Math.min(this.rows - 1, this.lastRange.offset + this.lastRange.limit - 1);
+    if (last < first) return false;
+    const fresh = await this.readCells({ r0: first, c0: 0, r1: last, c1: this.cols - 1 }, signal);
+    if (signal?.aborted === true) throw abortError();
+    for (const k of [...this.cells.keys()]) {
+      const row = Number(k.split(":")[0]);
+      if (row >= first && row <= last) this.cells.delete(k);
+    }
+    let unknownStyle = false;
+    for (const c of fresh) {
+      this.cells.set(key(c.r, c.c), c);
+      if (c.s !== 0 && !this.styles.has(c.s)) unknownStyle = true;
+    }
+    this.extra.push({ from: first, to: last });
+    this.notify(first, last);
+    return unknownStyle;
+  }
+
   /** Brings a successful `resize` or `freeze` op into the source (the reply does not carry them). */
   applyLayout(ops: readonly CellOp[]): void {
     let changed = false;

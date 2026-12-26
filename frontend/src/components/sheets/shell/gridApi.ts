@@ -23,4 +23,8 @@ export interface SheetGridApi {
   paint: "off" | "once" | "sticky";
   armPaint: (sticky: boolean) => void;
   disarmPaint: () => void;
+  /** Commits the open cell editor as Enter would (control is being handed over); does nothing when none is open. */
+  commitEditor: () => void;
+  /** A cell editor is open (its text is not sent yet). */
+  editorOpen: () => boolean;
 }

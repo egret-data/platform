@@ -1,0 +1,202 @@
+// S5 §5.1: the tab's own copy of writes the server has not acknowledged. It lives in sessionStorage (this tab only,
+// gone when the tab closes), keyed by user and workbook, and holds only that user's own typing. Every access is
+// wrapped: a full or forbidden storage never breaks the grid.
+import type { CellOp, WorkbookDoc } from "@/api/generated/model";
+
+export interface Unsent {
+  /** The workbook `rev` the ops were made on. */
+  baseRev: number;
+  ops: CellOp[];
+  /** A pending document change: the document it was made from, and mine. */
+  doc?: { base: WorkbookDoc; mine: WorkbookDoc };
+  /** The tab names of the workbook when the ops were made: a kept formula that names one that is gone is never reapplied. */
+  tabNames?: string[];
+  /** The tab keys, in the same order as `tabNames`: tells a name that now belongs to another tab. */
+  tabKeys?: string[];
+  /**
+   * Indices into `ops` of ops that were in a request when the copy was last written: the server may have applied them
+   * already, so an op that is not safe to do twice (a move, an insert…) is never offered again for them.
+   */
+  sent?: number[];
+  /**
+   * Who put each op here, in the order of `ops`: the write queue of one opened tab ("" for an op that is on a list and waits for nobody).
+   * A queue whose tab was left still gets its answers, and then takes out its own ops and no one else's.
+   */
+  by?: string[];
+}
+
+/** One kept op with what the copy says about it. */
+export interface UnsentEntry {
+  op: CellOp;
+  sent: boolean;
+  by: string;
+}
+
+export function entriesOf(u: Unsent | null): UnsentEntry[] {
+  if (u === null) return [];
+  const sent = new Set(u.sent ?? []);
+  return u.ops.map((op, i) => ({ op, sent: sent.has(i), by: u.by?.[i] ?? "" }));
+}
+
+/** What a copy says beside its ops. */
+export function aboutOf(u: Unsent): Omit<Unsent, "ops" | "sent" | "by"> {
+  return { baseRev: u.baseRev, doc: u.doc, tabNames: u.tabNames, tabKeys: u.tabKeys };
+}
+
+/** The copy that holds `entries`, or null when there are none. */
+export function unsentOf(entries: readonly UnsentEntry[], about: Omit<Unsent, "ops" | "sent" | "by">): Unsent | null {
+  if (entries.length === 0) return null;
+  const sent = entries.flatMap((e, i) => (e.sent ? [i] : []));
+  return { ...about, ops: entries.map(e => e.op), ...(sent.length > 0 ? { sent } : {}), ...(entries.some(e => e.by !== "") ? { by: entries.map(e => e.by) } : {}) };
+}
+
+/** 1 MB of UTF-8. Above it the copy is not kept and the screen says the changes are only in this tab. */
+export const UNSENT_MAX_BYTES = 1024 * 1024;
+
+const PREFIX = "egret:sheets:unsent:";
+const userPrefix = (user: string) => `${PREFIX}${encodeURIComponent(user)}:`;
+const keyOf = (user: string, wb: string) => `${userPrefix(user)}${encodeURIComponent(wb)}`;
+
+function storage(): Storage | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function remove(key: string): void {
+  try {
+    storage()?.removeItem(key);
+  } catch {
+    // Nothing to do: storage that cannot be written holds nothing of ours.
+  }
+}
+
+/**
+ * Keeps `u` for this user and workbook, replacing any earlier copy. `too_large` when it is over 1 MB or the storage
+ * is full or forbidden: the copy is then not kept, and an older copy is dropped because it no longer matches.
+ */
+export function saveUnsent(user: string, wb: string, u: Unsent): "saved" | "too_large" {
+  const key = keyOf(user, wb);
+  const text = JSON.stringify(u);
+  if (new TextEncoder().encode(text).length > UNSENT_MAX_BYTES) {
+    remove(key);
+    return "too_large";
+  }
+  try {
+    const s = storage();
+    if (s === null) return "too_large";
+    s.setItem(key, text);
+    return "saved";
+  } catch {
+    remove(key);
+    return "too_large";
+  }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+function isUnsent(v: unknown): v is Unsent {
+  if (!isObject(v)) return false;
+  if (typeof v.baseRev !== "number" || !Number.isInteger(v.baseRev) || v.baseRev < 0) return false;
+  if (!Array.isArray(v.ops) || !v.ops.every(op => isObject(op) && typeof op.op === "string")) return false;
+  if (v.tabNames !== undefined && !(Array.isArray(v.tabNames) && v.tabNames.every(n => typeof n === "string"))) return false;
+  if (v.tabKeys !== undefined && !(Array.isArray(v.tabKeys) && v.tabKeys.every(n => typeof n === "string"))) return false;
+  if (v.sent !== undefined && !(Array.isArray(v.sent) && v.sent.every(n => typeof n === "number" && Number.isInteger(n) && n >= 0))) return false;
+  if (v.by !== undefined && !(Array.isArray(v.by) && v.by.every(n => typeof n === "string"))) return false;
+  if (v.doc === undefined) return true;
+  return isObject(v.doc) && isObject(v.doc.base) && isObject(v.doc.mine);
+}
+
+/** This user's kept copy for the workbook, or null when there is none or it cannot be read. */
+export function loadUnsent(user: string, wb: string): Unsent | null {
+  try {
+    const raw = storage()?.getItem(keyOf(user, wb)) ?? null;
+    if (raw === null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isUnsent(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Drops this user's copy for one workbook, or every copy of this user when `wb` is left out (sign-out). */
+export function clearUnsent(user: string, wb?: string): void {
+  if (wb !== undefined) {
+    remove(keyOf(user, wb));
+    return;
+  }
+  try {
+    const s = storage();
+    if (s === null) return;
+    const prefix = userPrefix(user);
+    const mine: string[] = [];
+    for (let i = 0; i < s.length; i++) {
+      const key = s.key(i);
+      if (key?.startsWith(prefix) === true) mine.push(key);
+    }
+    for (const key of mine) s.removeItem(key);
+  } catch {
+    // As in remove().
+  }
+}
+
+function removeWhere(drop: (key: string) => boolean): void {
+  try {
+    const s = storage();
+    if (s === null) return;
+    const doomed: string[] = [];
+    for (let i = 0; i < s.length; i++) {
+      const key = s.key(i);
+      if (key?.startsWith(PREFIX) === true && drop(key)) doomed.push(key);
+    }
+    for (const key of doomed) s.removeItem(key);
+  } catch {
+    // As in remove().
+  }
+}
+
+/** Drops every kept copy of every user in this tab (sign-out). */
+export function clearAllUnsent(): void {
+  removeWhere(() => true);
+}
+
+/** Drops the kept copies of every user but `user` (another person signed in on this browser tab). */
+export function clearUnsentExcept(user: string): void {
+  const mine = userPrefix(user);
+  removeWhere(key => !key.startsWith(mine));
+}
+
+type LeftBehind = (user: string, wb: string, writer: string, entries: readonly UnsentEntry[]) => void;
+const listeners = new Set<LeftBehind>();
+
+/** Called when the write queue of a tab that was left has an answer: `entries` is what it still waits for. */
+export function onLeftBehind(listener: LeftBehind): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/**
+ * A queue whose tab was left tells what it still waits for. Only its own ops change: other queues have written since, and what
+ * they (and the list on screen) hold is theirs. `about` is used when the copy is new.
+ */
+export function updateLeftBehind(user: string, wb: string, writer: string, entries: readonly UnsentEntry[], about: Omit<Unsent, "ops" | "sent" | "by">): void {
+  const stored = loadUnsent(user, wb);
+  const others = entriesOf(stored).filter(e => e.by !== writer);
+  const base = others.length > 0 && stored !== null ? { ...about, baseRev: Math.min(stored.baseRev, about.baseRev) } : about;
+  const next = unsentOf([...others, ...entries], base);
+  if (next === null) clearUnsent(user, wb);
+  else saveUnsent(user, wb, next);
+  for (const listener of listeners) listener(user, wb, writer, entries);
+}
+
+/** The ops of `u` that belong to `tab` (an op without a tab belongs to it), which of them were in flight, and what is left for the other tabs. */
+export function splitByTab(u: Unsent, tab: string): { mine: CellOp[]; mineSent: boolean[]; rest: Unsent | null } {
+  const isMine = (e: UnsentEntry) => (e.op.tab ?? tab) === tab;
+  const entries = entriesOf(u);
+  const mine = entries.filter(isMine);
+  return { mine: mine.map(e => e.op), mineSent: mine.map(e => e.sent), rest: unsentOf(entries.filter(e => !isMine(e)), aboutOf(u)) };
+}

@@ -322,11 +322,20 @@ export function SheetGrid({
     [onLoadError, source],
   );
 
-  // First screen, and again whenever the source (a new session) or the column set changes.
+  // First screen, and again whenever the source (a new session) changes.
   useEffect(() => {
     request(visibleRef.current.y, visibleRef.current.height);
     return () => abortRef.current?.abort();
   }, [request]);
+
+  // The source opened an expired session again and the columns changed: it dropped its rows, so what is on screen is read again.
+  const sourceColumns = source.columns.map(c => c.id).join("\n");
+  const readUnder = useRef({ source, columns: sourceColumns });
+  useEffect(() => {
+    const before = readUnder.current;
+    readUnder.current = { source, columns: sourceColumns };
+    if (before.source === source && before.columns !== "" && before.columns !== sourceColumns) request(visibleRef.current.y, visibleRef.current.height);
+  }, [request, source, sourceColumns]);
 
   useEffect(
     () =>

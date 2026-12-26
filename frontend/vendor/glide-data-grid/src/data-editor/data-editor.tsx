@@ -1200,11 +1200,27 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
         if (immediate === true) {
             gridRef.current?.focus();
         } else {
+            const before = document.activeElement;
             window.requestAnimationFrame(() => {
+                // A key pressed since may have opened an editor that has the focus now: the keys that follow are for it.
+                const now = document.activeElement;
+                const taken =
+                    now !== before && now !== null && now !== document.body && canvasRef.current?.contains(now) !== true;
+                if (taken) return;
                 gridRef.current?.focus();
             });
         }
     }, []);
+
+    // A click takes the focus at once: pointerdown is prevented, so the browser does not, and a key typed before the
+    // next frame would go to the page. The frame's own focus stays, for the cell in the accessibility tree.
+    const isClickFocus = React.useRef(false);
+    const focusFromClick = React.useCallback(() => {
+        isClickFocus.current = true;
+        gridRef.current?.focus();
+        isClickFocus.current = false;
+        focus();
+    }, [focus]);
 
     const mangledRows = showTrailingBlankRow ? rows + 1 : rows;
 
@@ -1883,7 +1899,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                     }
 
                     setOverlay(undefined);
-                    focus();
+                    focusFromClick();
                     const isSelected = selectedRows.hasIndex(row);
 
                     const lastHighlighted = lastSelectedRowRef.current;
@@ -1978,7 +1994,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                                 "click"
                             );
                             lastSelectedRowRef.current = undefined;
-                            focus();
+                            focusFromClick();
                         } else {
                             setCurrent(
                                 {
@@ -1991,7 +2007,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                             );
                             lastSelectedRowRef.current = undefined;
                             setOverlay(undefined);
-                            focus();
+                            focusFromClick();
                         }
                     }
                 }
@@ -2007,7 +2023,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                         } else {
                             setSelectedRows(CompactSelection.empty(), undefined, isMultiKey);
                         }
-                        focus();
+                        focusFromClick();
                     }
                 } else {
                     const lastCol = lastSelectedColRef.current;
@@ -2047,14 +2063,14 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                         lastSelectedColRef.current = col;
                     }
                     lastSelectedRowRef.current = undefined;
-                    focus();
+                    focusFromClick();
                 }
             } else if (args.kind === groupHeaderKind) {
                 lastMouseSelectLocation.current = [col, row];
             } else if (args.kind === outOfBoundsKind && !args.isMaybeScrollbar) {
                 setGridSelection(emptyGridSelection, false);
                 setOverlay(undefined);
-                focus();
+                focusFromClick();
                 onSelectionCleared?.();
                 lastSelectedRowRef.current = undefined;
                 lastSelectedColRef.current = undefined;
@@ -2071,7 +2087,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
             rowMarkers,
             getMangledCellContent,
             onRowMoved,
-            focus,
+            focusFromClick,
             rowSelectionMode,
             columnSelectionMode,
             getCellRenderer,
@@ -4167,7 +4183,8 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
             gridSelection.current === undefined &&
             gridSelection.columns.length === 0 &&
             gridSelection.rows.length === 0 &&
-            mouseState === undefined
+            mouseState === undefined &&
+            !isClickFocus.current
         ) {
             setCurrent(
                 {

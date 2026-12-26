@@ -477,3 +477,28 @@ describe("New workbook (OpenSourceDialog)", () => {
     expect(dlg.getByLabelText("Table")).toHaveValue("orders");
   });
 });
+
+describe("Mentions entry (S5 §7.4)", () => {
+  const MENTION = { comment: "c1", thread: "t1", workbook: { id: "w1", name: "Sales Q4" }, author: { id: "u-lan", name: "Lan" }, at: "2026-12-25T09:00:00Z", read: false };
+
+  it("shows the unread count, and opening a mention marks it read and goes to its thread", async () => {
+    h.reply = (path, init) => {
+      if (path.includes("/sheets/mentions/read")) return undefined;
+      if (path.includes("/sheets/mentions")) return { mentions: [MENTION], next: null, unread_count: 1 };
+      return defaultReply(path, init);
+    };
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Mentions, 1 unread" }));
+    await userEvent.click(await screen.findByRole("link", { name: /Lan mentioned you in Sales Q4/ }));
+    expect(await screen.findByText("workbook screen")).toBeInTheDocument();
+    expect(posts()).toEqual([{ method: "POST", path: expect.stringContaining("/sheets/mentions/read"), body: { comments: ["c1"] } }]);
+  });
+
+  it("shows no Mentions entry when the server has none (501)", async () => {
+    h.reply = (path, init) => (path.includes("/sheets/mentions") ? new ApiError(501, "x", "not_implemented") : defaultReply(path, init));
+    renderPage();
+    await screen.findByText("Churn cohort");
+    await waitFor(() => expect(h.calls.some((c) => c.path.includes("/sheets/mentions"))).toBe(true));
+    expect(screen.queryByRole("button", { name: /Mentions/ })).toBeNull();
+  });
+});

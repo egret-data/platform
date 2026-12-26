@@ -2,10 +2,17 @@ import { onFontsLoaded, textCanvas } from "../theme/textCanvas";
 import { zoomedSize } from "../theme/sheetTheme";
 import type { BorderSide, CellRange, CellStyle } from "./types";
 
+import { drawCommentMarker, MARKER_COLOR, type CommentMarks } from "../../collab/comments/commentMarkers";
+
 /** The font a styled cell is drawn in, or null when the style adds nothing to the base font. */
 export function cellFontStyle(style: Pick<CellStyle, "b" | "i">, base: string): string | null {
   if (!style.b && !style.i) return null;
   return `${style.i ? "italic " : ""}${style.b ? "bold " : ""}${base}`;
+}
+
+/** A comment's marker (S5 F4): in the cell's corner, or in the row header (`col < 0`) for a row comment. */
+export function paintCommentMark(ctx: Parameters<typeof drawCommentMarker>[0], rect: { x: number; y: number; width: number; height: number }, row: number, col: number, marks: CommentMarks, zoom = 1): void {
+  if (col < 0 ? marks.hasRow(row) : marks.has(row, col)) drawCommentMarker(ctx, rect, MARKER_COLOR, zoom);
 }
 
 const PAD = 8;

@@ -32,7 +32,10 @@ import type { ObjectGrantDto } from "@/api/generated/model";
 import { errorText } from "@/lib/errorText";
 
 /** Object kinds that support object-scoped sharing. */
-export type ShareKind = "dashboard" | "chart" | "dataset" | "folder" | "saved_query" | "app" | "workflow" | "alert";
+export type ShareKind = "dashboard" | "chart" | "dataset" | "folder" | "saved_query" | "app" | "workflow" | "alert" | "sheet";
+
+/** The word for the object in the dialog's sentences: a sheet is shared as a whole workbook. */
+const NOUN: Partial<Record<ShareKind, string>> = { sheet: "workbook" };
 
 /** Workspace roles offered when sharing. */
 const ROLE_OPTIONS = [
@@ -129,6 +132,7 @@ interface Props {
  */
 export function ShareDialog({ ws, kind, id, folderId, name, open, onOpenChange }: Props) {
   const qc = useQueryClient();
+  const noun = NOUN[kind] ?? kind;
 
   const directKey = getSharesGrantListQueryKey(ws, kind, id);
   const directQ = useSharesGrantList(ws, kind, id, {
@@ -182,7 +186,7 @@ export function ShareDialog({ ws, kind, id, folderId, name, open, onOpenChange }
         <DialogHeader>
           <DialogTitle>Share{name ? ` "${name}"` : ""}</DialogTitle>
           <DialogDescription>
-            Grant people and groups access to this {kind}.
+            Grant people and groups access to this {noun}.
           </DialogDescription>
         </DialogHeader>
 
@@ -192,7 +196,7 @@ export function ShareDialog({ ws, kind, id, folderId, name, open, onOpenChange }
           </div>
         ) : forbidden ? (
           <p className="py-6 text-sm text-muted-foreground" role="alert">
-            You don&apos;t have permission to manage sharing for this {kind}.
+            You don&apos;t have permission to manage sharing for this {noun}.
           </p>
         ) : directQ.isError ? (
           <p className="py-6 text-sm text-destructive" role="alert">

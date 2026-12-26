@@ -133,9 +133,9 @@ describe("useSheetOps: conflicts and errors", () => {
     act(() => hook.result.current.reload());
     expect(onReload).toHaveBeenCalledTimes(1);
     expect(hook.result.current.problem).toBeNull();
-    expect(hook.result.current.unsavedCopy).toEqual(copy);
-    act(() => hook.result.current.dismissUnsavedCopy());
-    expect(hook.result.current.unsavedCopy).toBeNull();
+    expect(hook.result.current.kept?.rows.map(r => r.text)).toEqual(copy.flat().map(o => (o as { input: string }).input));
+    act(() => hook.result.current.discardKept());
+    expect(hook.result.current.kept).toBeNull();
   });
 
   it("another failure keeps the plain message and the unsent ops, and stops the queue", async () => {

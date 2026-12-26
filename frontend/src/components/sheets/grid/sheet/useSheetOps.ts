@@ -1,13 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, apiFetch } from "@/api/client";
 import { pasteProblemText } from "../clipboard/pasteParse";
+import { cellName } from "../theme/sheetTheme";
 import { canRedoStep, canUndoStep, createSteps, popRedoStep, popUndoStep, pushStep, type Step, type StepHistory } from "../../doc/docHistory";
 import type { SheetCellSource } from "./SheetCellSource";
 import { sheetOpsErrorText } from "./sheetOpsErrors";
+import { OPEN_GATE, type LeaseGate } from "../../collab/gate";
+import { TEXT } from "../../collab/leaseController";
+import { appliedOf, leaseCode } from "../../collab/leaseErrors";
+import type { WorkbookDoc } from "@/api/generated/model";
+import { splitKeptOps, tabNamesIn } from "../../collab/keptFormulas";
+import { canReapply, describeOps, MERGE_TEXT, UNMERGE_TEXT, type OpRow } from "../../collab/reapply";
+import { isSignedOut, onSignOut } from "../../collab/signOutSync";
+import { aboutOf, clearUnsent, clearUnsentExcept, entriesOf, loadUnsent, onLeftBehind, saveUnsent, splitByTab, unsentOf, updateLeftBehind, type Unsent, type UnsentEntry } from "../../collab/unsentStore";
 import type { ApplyOpsResponse, CellOp } from "./types";
 
 /** `POST …/cells` takes at most 500 ops. */
 const MAX_OPS_PER_REQUEST = 500;
+
+let writers = 0;
+/** Unique also after a page reload: a copy from before it is nobody's. */
+const newWriter = () => `${Date.now().toString(36)}.${++writers}`;
 
 /** `set_all` and `set_range` show their typed text at once only up to this many cells; larger ones wait for the reply. */
 const OPTIMISTIC_MAX_CELLS = 10_000;
@@ -19,6 +32,8 @@ export interface SheetOpsProblem {
   code?: string;
   /** Every batch not applied, in order: the failed one and the ones queued behind it. */
   unsent: CellOp[][];
+  /** The request for the first of them got no answer (the network or the server failed): the server may have applied it. */
+  uncertain?: boolean;
 }
 
 export interface UseSheetOpsOptions {
@@ -42,13 +57,48 @@ export interface UseSheetOpsOptions {
   refreshRev?: () => Promise<number | null>;
   /** Runs one workbook write at a time, shared with the document's autosave: both move the same `If-Match`. */
   exclusive?: <T>(write: () => Promise<T>) => Promise<T>;
-  /** The server asked for a re-open (`reload: true`, or the user chose Reload after a conflict). */
-  onReload: () => void;
+  /**
+   * The server asked for a re-open (`reload: true`, or the user chose Reload after a conflict). A promise resolves once the new
+   * snapshot is in `source` and `session` is the new one: until then nothing is sent, and what is typed waits.
+   */
+  onReload: () => void | Promise<void>;
+  /** The edit lease (spec §4): asked before a batch is sent, and its headers go with the request. Without one nothing changes. */
+  gate?: LeaseGate;
+  /** Who is signed in. The ops not yet answered are kept for this user and workbook (S5 §5.1); `null` keeps nothing. */
+  user?: string | null;
+  /** The workbook's `layout_rev` as this tab last read it: kept ops are reapplied only when nothing moved since (S5 §5.3). */
+  layoutRev?: () => number;
+  /** The workbook's tab names now: a kept formula naming one that is gone is listed, never reapplied. */
+  tabNames?: () => string[];
+  /** The keys of the tabs, in the order of `tabNames`. */
+  tabKeys?: () => string[];
   /** The top of the mixed undo stack is a doc change: the workbook editor applies it. */
   onDocStep?: (direction: "undo" | "redo", step: Extract<Step<unknown, CellOp>, { kind: "doc" }>) => void;
 }
 
-type Batch = { kind: "edit"; ops: CellOp[] } | { kind: "undo" } | { kind: "redo" };
+/** `epoch`: the layout the batch was made on (see `SheetOps.layoutEpoch`). */
+type Batch = ({ kind: "edit"; ops: CellOp[] } | { kind: "undo" } | { kind: "redo" }) & { epoch: number };
+
+/** Rows or columns moved between the typing and the request: "B7" is another cell now, so the batch is listed and never sent. */
+class LayoutMoved extends Error {}
+
+/** One line of the recovery list: what I typed and what the cell holds now. */
+export interface KeptRow extends OpRow {
+  now: string;
+}
+
+/** What the tab kept of unsent edits, for the recovery banner. */
+export interface KeptView {
+  rows: KeptRow[];
+  /** How many changes there are, also past the 500 rows listed. */
+  total: number;
+  /** `address<TAB>text` for every change, for Copy all. */
+  copyText: string;
+  /** Nothing moved since, and this tab may write: Reapply is offered. */
+  canReapply: boolean;
+  /** Why Reapply is not offered, or null. */
+  why: string | null;
+}
 
 export interface SheetOps {
   /** Sends one batch as one request and one undo step (a paste or fill is one batch). Refused while a problem stands. */
@@ -60,15 +110,32 @@ export interface SheetOps {
   /** Batches typed but not yet answered. */
   pending: number;
   problem: SheetOpsProblem | null;
-  /** After Reload: what the user typed that never reached the server, kept for them to bring back. */
-  unsavedCopy: CellOp[][] | null;
+  /** What the user typed that never reached the server, kept for them to bring back: after Reload, and after the page was reloaded. */
+  kept: KeptView | null;
+  /** The browser could not store the unsent edits: they are lost if the page reloads, and typing goes on. */
+  keepFailed: boolean;
+  /** Sends the kept ops again; does nothing unless `kept.canReapply`. */
+  reapplyKept: () => Promise<void>;
+  /** Drops the kept edits (the banner asks first). */
+  discardKept: () => void;
   reload: () => void;
+  /** Opens the tab again in place. Nothing is sent meanwhile; what is typed waits and goes out on the new session. */
+  reopen: () => Promise<void>;
+  /** Rows, columns or tabs moved since this grid's cells were read: the tab must be opened again before anything typed is sent. */
+  layoutMoved: () => boolean;
+  /** This tab's own document save landed: it was made on this very grid, so a layout it moved (a tab added or renamed) is not a move under what is typed. */
+  noteSave: () => void;
+  /** Goes up each time a re-open brought moved rows or columns: a draft begun before it belongs to another layout. */
+  layoutEpoch: () => number;
+  /** Lists ops for the person to enter again (Copy all) instead of sending them: their cells moved. */
+  setAside: (ops: CellOp[]) => void;
   /** Resolves once every queued batch has been answered (or the queue stopped on a problem): what must wait for the server's latest state. */
   idle: () => Promise<void>;
+  /** Nothing is waiting, in flight or refused: every batch the user made has been answered. Reads the live state, not the last render's. */
+  settled: () => boolean;
   /** Puts a document change (a tab added, renamed, moved…) on the same undo stack as the cell batches. */
   recordDocStep: (before: unknown, after: unknown) => void;
   dismissProblem: () => void;
-  dismissUnsavedCopy: () => void;
 }
 
 /** A chunk failed after earlier chunks of the same batch were applied: carries their replies. */
@@ -103,6 +170,76 @@ function cellsOf(op: CellOp): { r: number; c: number; input: string }[] {
   return [];
 }
 
+const countOf = (op: CellOp): number => (op.op === "set_range" ? op.inputs.reduce((n, row) => n + row.length, 0) : 1);
+
+/** The text each cell of an op holds now, in the order `describeOps` lists them: for an op that is not a set, its first target cell; "" where there is none. */
+function nowOf(op: CellOp, tab: string, source: SheetCellSource): string[] {
+  if ((op.tab ?? tab) !== tab) return op.op === "set_range" ? op.inputs.flatMap(row => row.map(() => "")) : [""];
+  const first = (r: { r0: number; c0: number; r1: number; c1: number }) => [source.input(Math.min(r.r0, r.r1), Math.min(r.c0, r.c1))];
+  switch (op.op) {
+    case "set":
+      return [source.input(op.r, op.c)];
+    case "set_range":
+      return op.inputs.flatMap((row, i) => row.map((_, j) => source.input(op.r + i, op.c + j)));
+    case "set_all":
+    case "clear":
+      return first(op.range);
+    case "copy":
+    case "fill":
+      return first(op.dst);
+    case "move":
+      return [source.input(op.dst.r, op.dst.c)];
+    case "merge": {
+      const at = source.mergeAt(Math.min(op.range.r0, op.range.r1), Math.min(op.range.c0, op.range.c1));
+      return [at === undefined ? "Not merged" : MERGE_TEXT[op.mode]];
+    }
+    case "unmerge":
+      return [source.mergeAt(Math.min(op.range.r0, op.range.r1), Math.min(op.range.c0, op.range.c1)) === undefined ? UNMERGE_TEXT : "Still merged"];
+    default:
+      return [""];
+  }
+}
+
+/**
+ * Doing these twice is not the same as doing them once: a move empties its source, an insert or delete shifts rows again,
+ * and a copy (a paint format is a copy of formats) can read cells that its first run already changed.
+ * Everything else sets an absolute state (typed text, a style patch, a border preset, a merge or unmerge of a range, a
+ * clear, a resize, a freeze), so a second run leaves the sheet as the first did.
+ */
+const NOT_REPEATABLE = new Set<string>(["move", "copy", "insert_rows", "insert_cols", "delete_rows", "delete_cols"]);
+
+/** Every change of the ops as `address<TAB>text`, with no cap. */
+function copyTextOf(ops: readonly CellOp[]): string {
+  const lines: string[] = [];
+  const typed = (r: number, c: number, input: string) => lines.push(`${cellName(r, c)}\t${input === "" ? "Empty" : input}`);
+  for (const op of ops) {
+    if (op.op === "set") typed(op.r, op.c, op.input);
+    else if (op.op === "set_range") op.inputs.forEach((row, i) => row.forEach((input, j) => typed(op.r + i, op.c + j, input)));
+    else for (const row of describeOps([op])) lines.push(`${row.cell}\t${row.text}`);
+  }
+  return lines.join("\n");
+}
+
+const foldName = (name: string) => name.trim().normalize("NFC").toLowerCase();
+
+/** Typed text of ops that is a formula. */
+function formulaInputs(ops: readonly CellOp[]): string[] {
+  return ops.flatMap(op => (op.op === "set" || op.op === "set_all" ? [op.input] : op.op === "set_range" ? op.inputs.flat() : [])).filter(i => i.startsWith("="));
+}
+
+/** A kept formula that names a tab that existed when it was typed and is not there now (renamed or deleted). Formulas are never rewritten. */
+function namesGoneTab(kept: Unsent, tabNamesNow: readonly string[], tabKeysNow: readonly string[]): boolean {
+  if (kept.tabNames === undefined) return false;
+  if (kept.tabKeys !== undefined && kept.tabKeys.length === kept.tabNames.length && tabKeysNow.length === tabNamesNow.length) {
+    // Names against keys, then and now: a name that changed tab, a name that is gone, or a formula that may name a tab by text.
+    const doc = (names: readonly string[], keys: readonly string[]) => ({ tabs: names.map((name, i) => ({ key: keys[i], name })) }) as unknown as WorkbookDoc;
+    return splitKeptOps(kept.ops, doc(kept.tabNames, kept.tabKeys), doc(tabNamesNow, tabKeysNow)).list.length > 0;
+  }
+  const then = new Set(kept.tabNames.map(foldName));
+  const now = new Set(tabNamesNow.map(foldName));
+  return formulaInputs(kept.ops).some(input => tabNamesIn(input).names.some(n => then.has(n) && !now.has(n)));
+}
+
 /**
  * Sends cell ops to `POST …/tabs/{tab}/cells`: one request in flight at a time with `If-Match: rev`, later batches
  * queued in order, the typed text shown at once and the server's value merged on reply. A 409 or any error stops the queue and
@@ -119,11 +256,31 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const steps = useRef<StepHistory<unknown, CellOp>>(createSteps());
   const problemRef = useRef<SheetOpsProblem | null>(null);
   const idleWaiters = useRef<(() => void)[]>([]);
-  /** Inverse of the chunks of an undo/redo that already went through before a later chunk failed; added to the step's other side once the rest lands. */
-  const carry = useRef<{ kind: "undo" | "redo"; inverse: CellOp[] } | null>(null);
+  /**
+   * The requests of a big undo/redo that already went through while a later one is still to be sent. `ops`: what they sent, so the
+   * step is whole again once the rest lands. `inverse`: what undoes them; null once one landed without an answer to read it from.
+   */
+  const carry = useRef<{ kind: "undo" | "redo"; ops: CellOp[]; inverse: CellOp[] | null } | null>(null);
   const [pending, setPending] = useState(0);
   const [problem, setProblem] = useState<SheetOpsProblem | null>(null);
-  const [unsavedCopy, setUnsavedCopy] = useState<CellOp[][] | null>(null);
+  const [kept, setKeptState] = useState<Unsent | null>(() => {
+    const { user, workbookId } = options;
+    if (user == null || isSignedOut()) return null;
+    // Another person signed in on this browser tab since: their kept edits are not ours to keep either.
+    clearUnsentExcept(user);
+    const found = loadUnsent(user, workbookId);
+    return found !== null && found.ops.length > 0 ? found : null;
+  });
+  const keptRef = useRef(kept);
+  const [keepFailed, setKeepFailed] = useState(false);
+  /** The workbook revision the ops waiting in the queue were made on: the reply of my own last write moves it on. */
+  const baseRef = useRef(0);
+  /** The revision up to which the grid's rows and columns are known to be right: its open, then each reply to our own writes. */
+  const gridRev = useRef(options.rev ?? 0);
+  const epoch = useRef(0);
+  /** A re-open in progress; every request waits for it. */
+  const hold = useRef<{ done: Promise<void>; release: () => void; count: number; landed: boolean } | null>(null);
+  const sending = useRef<Promise<unknown> | null>(null);
   const [stepState, setStepState] = useState<StepHistory<unknown, CellOp>>(() => createSteps());
 
   useEffect(
@@ -131,6 +288,11 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       const waiters = idleWaiters.current;
       idleWaiters.current = [];
       for (const resolve of waiters) resolve();
+      // The tab was left before its re-open landed. Whether rows moved is not known, and the write would carry the revision the workbook
+      // read brought, so the server could not refuse an old address: nothing is sent, what waits stays in the kept copy.
+      if (hold.current !== null) epoch.current += 1;
+      hold.current?.release();
+      hold.current = null;
     },
     [],
   );
@@ -139,24 +301,207 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     if (!busy.current) revRef.current = options.rev;
   }, [options.rev]);
 
+  /** Marks this queue's ops in the kept copy. A new one each time its ops move to the list: from then on they wait for no answer. */
+  const writer = useRef<string>(newWriter());
+  /** The tab was left; requests on their way still get their answers. */
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+    };
+  }, []);
+
+  const setKept = useCallback((next: Unsent | null) => {
+    keptRef.current = next;
+    setKeptState(next);
+    writer.current = newWriter();
+  }, []);
+
+  // A tab that was left (this one, opened again since, or another) got an answer: its saved edits leave the list.
+  useEffect(
+    () =>
+      onLeftBehind((user, wb, from, entries) => {
+        const now = keptRef.current;
+        if (now === null || user !== optionsRef.current.user || wb !== optionsRef.current.workbookId) return;
+        const before = entriesOf(now);
+        if (!before.some(e => e.by === from)) return;
+        const next = unsentOf([...before.filter(e => e.by !== from), ...entries], aboutOf(now));
+        keptRef.current = next;
+        setKeptState(next);
+      }),
+    [],
+  );
+
+  const typedEntries = useCallback((batches: readonly CellOp[][], inFlight: boolean): UnsentEntry[] => {
+    const { tab } = optionsRef.current;
+    // The first batch is the one in a request (or the one whose request just failed without an answer): the server may have it.
+    return batches.flatMap((ops, b) => ops.map((op): UnsentEntry => ({ op: op.tab == null ? { ...op, tab } : op, sent: inFlight && b === 0, by: writer.current })));
+  }, []);
+
+  /**
+   * The kept copy as it should be now: this tab's list on screen, then `batches`, beside what the other tabs keep. Theirs is read
+   * again each time: a tab that was left gets its answers meanwhile, and writing back the copy this tab found when it opened would
+   * list edits that are saved.
+   */
+  const compose = useCallback((batches: readonly CellOp[][], baseRev: number, inFlight: boolean): { next: Unsent | null; others: Unsent | null } => {
+    const { user, workbookId, tab, tabNames, tabKeys } = optionsRef.current;
+    const stored = user == null ? null : loadUnsent(user, workbookId);
+    const others = stored === null ? null : splitByTab(stored, tab).rest;
+    const listed = entriesOf(keptRef.current).filter(e => (e.op.tab ?? tab) === tab);
+    const typed = typedEntries(batches, inFlight);
+    const bases = [...(others === null ? [] : [others.baseRev]), ...(listed.length === 0 ? [] : [keptRef.current!.baseRev]), ...(typed.length === 0 ? [] : [baseRev])];
+    const about = { baseRev: Math.min(...bases), tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }) };
+    return { next: unsentOf([...entriesOf(others), ...listed, ...typed], about), others };
+  }, [typedEntries]);
+
+  /** Keeps `batches` (and the list on screen) for this user and workbook; nothing when none is signed in. */
+  const keep = useCallback((batches: readonly CellOp[][], baseRev: number, inFlight = false) => {
+    const { user, workbookId, tabNames, tabKeys } = optionsRef.current;
+    if (user == null || isSignedOut()) return;
+    if (left.current) {
+      updateLeftBehind(user, workbookId, writer.current, typedEntries(batches, inFlight), { baseRev, tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }) });
+      return;
+    }
+    const { next, others } = compose(batches, baseRev, inFlight);
+    if (next === null) clearUnsent(user, workbookId);
+    // Too large or refused: the older copy went with it, and what the other tabs keep must not.
+    else if (saveUnsent(user, workbookId, next) === "too_large") {
+      if (others !== null) saveUnsent(user, workbookId, others);
+      setKeepFailed(batches.length > 0);
+      return;
+    }
+    setKeepFailed(false);
+  }, [compose, typedEntries]);
+
+  /** The ops not yet answered, batch by batch, in the order they will be sent. */
+  const waiting = useCallback((): CellOp[][] => {
+    const out: CellOp[][] = [];
+    for (const batch of queue.current) {
+      if (batch.kind === "edit") out.push(batch.ops);
+      else {
+        const step = batch.kind === "undo" ? steps.current.undo.at(-1) : steps.current.redo[0];
+        if (step?.kind === "cells") out.push(batch.kind === "undo" ? step.undo : step.redo);
+      }
+    }
+    return out;
+  }, []);
+
+  useEffect(
+    () =>
+      onSignOut(() => {
+        // Signing out here or in another tab: the list and the kept copy are the previous person's, and so is what waits for a re-open.
+        if (hold.current !== null) {
+          epoch.current += 1;
+          queue.current = [];
+        }
+        keptRef.current = null;
+        setKeptState(null);
+        setKeepFailed(false);
+      }),
+    [],
+  );
+
   const setSteps = (next: StepHistory<unknown, CellOp>) => {
     steps.current = next;
     setStepState(next);
   };
 
+  const layoutMoved = useCallback(() => (optionsRef.current.layoutRev?.() ?? 0) > gridRev.current, []);
+
+  /** The re-open is in: what waits goes on, unless rows or columns moved under it. */
+  const landed = useCallback(() => {
+    const { source, currentRev } = optionsRef.current;
+    if (layoutMoved()) {
+      carry.current = null;
+      epoch.current += 1;
+      steps.current = createSteps();
+      baseRef.current = gridRev.current;
+    } else {
+      // The document was read again too, so its own steps would bring an old one back; the cells' steps still fit.
+      const cells = (list: Step<unknown, CellOp>[]) => list.filter(s => s.kind === "cells");
+      steps.current = { ...steps.current, undo: cells(steps.current.undo), redo: cells(steps.current.redo) };
+      source.setPending(queue.current.flatMap(b => (b.kind === "edit" ? b.ops.flatMap(cellsOf) : [])));
+    }
+    setStepState(steps.current);
+    gridRev.current = Math.max(gridRev.current, currentRev?.() ?? revRef.current ?? 0);
+  }, [layoutMoved]);
+
+  /** Opens the tab again (after `read`, which reads the workbook) with every request on hold from this moment. */
+  const reopenAfter = useCallback(
+    async (read?: () => Promise<unknown>): Promise<void> => {
+      if (hold.current === null) {
+        let release = () => {};
+        const done = new Promise<void>(resolve => {
+          release = resolve;
+        });
+        hold.current = { done, release, count: 0, landed: false };
+      }
+      const mine = hold.current;
+      mine.count += 1;
+      try {
+        // A request already on its way changes what the new snapshot must hold.
+        if (sending.current !== null) await sending.current.catch(() => undefined);
+        if (read !== undefined) await read().catch(() => undefined);
+        await optionsRef.current.onReload();
+        mine.landed = true;
+      } catch {
+        // No new snapshot: the screen says why. What waited must not go out on the old grid.
+        mine.landed = false;
+      } finally {
+        mine.count -= 1;
+        if (mine.count === 0 && hold.current === mine) {
+          if (mine.landed) landed();
+          else epoch.current += 1;
+          hold.current = null;
+          mine.release();
+        }
+      }
+    },
+    [landed],
+  );
+  const reopen = useCallback(() => reopenAfter(), [reopenAfter]);
+
+  /** Keeps `batches` and shows them in the list (with Copy all) at once; `base` says which revision they were typed on. */
+  const list = useCallback(
+    (batches: CellOp[][], base: number, uncertain: boolean) => {
+      keep(batches, base, uncertain);
+      setKept(compose(batches, base, uncertain).next);
+    },
+    [compose, keep, setKept],
+  );
+  /** The revision of the grid the ops now being typed belong to: while a re-open is on its way the workbook's own revision is ahead of it. */
+  const typedOn = useCallback((): number => {
+    const now = optionsRef.current.currentRev?.() ?? revRef.current ?? 0;
+    return hold.current !== null || layoutMoved() ? Math.min(now, gridRev.current) : now;
+  }, [layoutMoved]);
+  /** A revision older than the last move, so the list says why it is not offered to be sent again. */
+  const beforeMove = useCallback(() => Math.max(0, Math.min(baseRef.current, (optionsRef.current.layoutRev?.() ?? 0) - 1)), []);
+
+  const setAside = useCallback(
+    (ops: CellOp[]) => {
+      if (ops.length === 0) return;
+      list([ops], beforeMove(), false);
+      if (queue.current.length > 0) keep(waiting(), baseRef.current, busy.current);
+    },
+    [beforeMove, keep, list, waiting],
+  );
+
   const fail = useCallback((error: unknown) => {
     const { source } = optionsRef.current;
-    const unsent: CellOp[][] = [];
-    for (const batch of queue.current) {
-      if (batch.kind === "edit") unsent.push(batch.ops);
-      else {
-        const step = batch.kind === "undo" ? steps.current.undo.at(-1) : steps.current.redo[0];
-        if (step?.kind === "cells") unsent.push(batch.kind === "undo" ? step.undo : step.redo);
-      }
-    }
+    const unsent = waiting();
     queue.current = [];
     source.clearPending();
-    const conflict = error instanceof ApiError && error.status === 409;
+    if (error instanceof LayoutMoved) {
+      setPending(0);
+      // Never past the grid they were typed on: Reapply is offered only when the workbook read next shows that nothing moved.
+      if (unsent.length > 0) list(unsent, Math.min(baseRef.current, gridRev.current), false);
+      return;
+    }
+    // `edit_locked` and `edit_lost` are about control, not the version: the document is not stale, nothing to reload.
+    const lease = leaseCode(error);
+    if (lease !== null && error instanceof ApiError) optionsRef.current.gate?.refused(lease, error.body);
+    const conflict = error instanceof ApiError && error.status === 409 && lease === null;
     if (conflict) {
       // The write that beat ours moved the workbook on, and its document may be newer than ours: nothing sends its revision before a Reload has read both.
       const current = (error.body as { details?: { current_version?: unknown } } | undefined)?.details?.current_version;
@@ -165,43 +510,133 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     }
     const next: SheetOpsProblem = {
       kind: conflict ? "conflict" : "error",
-      message: pasteProblemText(error instanceof ApiError ? error.code : undefined) ?? sheetOpsErrorText(error, "The change did not save."),
+      message: lease !== null ? (lease === "edit_lost" ? TEXT.lost : ((optionsRef.current.gate ?? OPEN_GATE).refusal() ?? "Someone else is editing this workbook.")) : (pasteProblemText(error instanceof ApiError ? error.code : undefined) ?? sheetOpsErrorText(error, "The change did not save.")),
       code: error instanceof ApiError ? error.code : undefined,
       unsent,
+      uncertain: !(error instanceof ApiError && error.status < 500),
     };
+    // What was not answered stays in this tab's storage: a reload, a sign-in again or a tab that lost control finds it there.
+    if (lease === "edit_lost" && unsent.length > 0) {
+      // Control went to someone else: nothing here is wrong to retry. The typed values are listed now (with Copy all), not after a Reload.
+      problemRef.current = null;
+      setProblem(null);
+      setPending(0);
+      list(unsent, baseRef.current, next.uncertain === true);
+      return;
+    }
     problemRef.current = next;
     setProblem(next);
     setPending(0);
+    keep(unsent, baseRef.current, next.uncertain === true);
+  }, [keep, list, waiting]);
+
+  const carriedOps = useCallback((kind: "undo" | "redo"): CellOp[] => (carry.current?.kind === kind ? carry.current.ops : []), []);
+
+  /** The part of an undo/redo that is still to be sent stays on its side of the stack. */
+  const cutStep = useCallback((kind: "undo" | "redo", rest: CellOp[]) => {
+    const now = steps.current;
+    const top = kind === "undo" ? now.undo.at(-1) : now.redo[0];
+    if (top?.kind !== "cells") return;
+    setSteps(kind === "undo" ? { ...now, undo: [...now.undo.slice(0, -1), { ...top, undo: rest }] } : { ...now, redo: [{ ...top, redo: rest }, ...now.redo.slice(1)] });
   }, []);
 
-  const postOne = useCallback(async (ops: CellOp[]): Promise<ApplyOpsResponse> => {
-    const { ws, workbookId, tab, session, exclusive } = optionsRef.current;
+  /** An undo/redo is done: its step goes to the other side, whole, with what the server said undoes it (`sent` and `inverse` are the last request's). */
+  const crossOver = useCallback((kind: "undo" | "redo", sent: CellOp[], inverse: CellOp[]) => {
+    const now = steps.current;
+    const top = kind === "undo" ? now.undo.at(-1) : now.redo[0];
+    const before = carry.current?.kind === kind ? carry.current : null;
+    carry.current = null;
+    if (top?.kind !== "cells") return;
+    const done = [...(before?.ops ?? []), ...sent];
+    // One answer was lost, so the inverse is not complete: the step's own ops for that direction are.
+    const back = before === null ? inverse : before.inverse === null ? (kind === "undo" ? top.redo : top.undo) : [...inverse, ...before.inverse];
+    const popped = kind === "undo" ? popUndoStep(now, { kind: "cells", undo: done, redo: back }) : popRedoStep(now, { kind: "cells", undo: back, redo: done });
+    if (popped !== null) setSteps(popped.history);
+  }, []);
+
+  /**
+   * `details.applied`: the answer to this write was lost and its retry found it already landed. That one request is done; the workbook
+   * and the tab are read again (the next write needs the new revision), and what was typed behind it waits for that and is sent.
+   */
+  const landedAlready = useCallback(
+    (batch: Batch, ops: CellOp[]) => {
+      const { source, reloadWorkbook, refreshRev } = optionsRef.current;
+      const rest = ops.slice(MAX_OPS_PER_REQUEST);
+      if (batch.kind === "edit") {
+        if (rest.length > 0) queue.current[0] = { ...batch, ops: rest };
+        else queue.current.shift();
+      } else {
+        // Its inverse was in the lost answer: the step crosses over with the ops it already has for the other direction.
+        carry.current = { kind: batch.kind, ops: [...carriedOps(batch.kind), ...ops.slice(0, MAX_OPS_PER_REQUEST)], inverse: null };
+        if (rest.length > 0) cutStep(batch.kind, rest);
+        else {
+          queue.current.shift();
+          crossOver(batch.kind, [], []);
+        }
+      }
+      source.clearPending();
+      source.setPending(queue.current.flatMap(b => (b.kind === "edit" ? b.ops.flatMap(cellsOf) : [])));
+      keep(waiting(), baseRef.current);
+      setPending(queue.current.length);
+      void reopenAfter(reloadWorkbook ?? refreshRev);
+    },
+    [carriedOps, crossOver, cutStep, keep, reopenAfter, waiting],
+  );
+
+  const postOne = useCallback(async (ops: CellOp[], madeOn: number): Promise<ApplyOpsResponse> => {
+    const { ws, workbookId, tab } = optionsRef.current;
     const path = `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(workbookId)}/tabs/${encodeURIComponent(tab)}/cells`;
+    const gate = optionsRef.current.gate ?? OPEN_GATE;
+    // Control first, outside the write queue: getting it may load the latest revision, which needs a turn of that queue.
+    for (;;) {
+      if (!(await gate.ensure())) throw new ApiError(409, gate.refusal() ?? "Someone else is editing this workbook.", "edit_locked");
+      if (hold.current === null) break;
+      // The tab is being opened again: the request waits, then goes with the new session, or not at all when its cells moved.
+      while (hold.current !== null) await hold.current.done;
+      if (madeOn !== epoch.current) break;
+      // Control may have gone while it waited: ask again.
+    }
+    if (madeOn !== epoch.current) throw new LayoutMoved();
+    const { session, exclusive } = optionsRef.current;
     const send = async (): Promise<ApplyOpsResponse> => {
       const { currentRev, refreshRev } = optionsRef.current;
+      // It waited its turn behind a read of the workbook that brought moved rows: the revision is new, the address is not.
+      if (madeOn !== epoch.current || layoutMoved()) throw new LayoutMoved();
       let rev = currentRev?.() ?? revRef.current;
       if (rev === null && refreshRev !== undefined) rev = await refreshRev();
+      // From here the server may have it, whatever happens to the page: a reload must not offer a move or an insert again.
+      keep(waiting(), baseRef.current, true);
       const res = await apiFetch(path, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "If-Match": String(rev) },
+        headers: { "Content-Type": "application/json", "If-Match": String(rev), ...gate.headers(ops) },
         body: JSON.stringify({ session, ops }),
       });
+      gate.settle(ops);
       const body = (await res.json()) as ApplyOpsResponse;
       revRef.current = body.rev;
       optionsRef.current.onRev?.(body.rev);
       return body;
     };
-    const reply = await (exclusive === undefined ? send() : exclusive(send));
-    return reply;
-  }, []);
+    try {
+      const request = exclusive === undefined ? send() : exclusive(send);
+      sending.current = request;
+      return await request;
+    } catch (error) {
+      // A reply that says no ends this write; a lost connection leaves its id for the same write sent again.
+      if (error instanceof ApiError && error.status < 500) gate.settle(ops);
+      throw error;
+    } finally {
+      sending.current = null;
+    }
+  }, [keep, layoutMoved, waiting]);
 
   /** One batch as one undo step, sent in requests of at most 500 ops; the inverse of the whole is the chunks' inverses, last chunk first. */
   const post = useCallback(
-    async (ops: CellOp[]): Promise<ApplyOpsResponse> => {
-      if (ops.length <= MAX_OPS_PER_REQUEST) return postOne(ops);
+    async (ops: CellOp[], madeOn: number): Promise<ApplyOpsResponse> => {
+      if (ops.length <= MAX_OPS_PER_REQUEST) return postOne(ops, madeOn);
       const replies: ApplyOpsResponse[] = [];
       try {
-        for (let i = 0; i < ops.length; i += MAX_OPS_PER_REQUEST) replies.push(await postOne(ops.slice(i, i + MAX_OPS_PER_REQUEST)));
+        for (let i = 0; i < ops.length; i += MAX_OPS_PER_REQUEST) replies.push(await postOne(ops.slice(i, i + MAX_OPS_PER_REQUEST), madeOn));
       } catch (error) {
         throw new ChunkFailure(error, replies);
       }
@@ -222,19 +657,15 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     if (combined.reload && source.canRead) void source.reloadVisible().catch(() => undefined);
     if (batch.kind !== "edit") {
       const earlier = carry.current?.kind === batch.kind ? carry.current.inverse : [];
-      carry.current = { kind: batch.kind, inverse: [...combined.inverse, ...earlier] };
+      carry.current = { kind: batch.kind, ops: [...carriedOps(batch.kind), ...appliedOps], inverse: earlier === null ? null : [...combined.inverse, ...earlier] };
     }
+    baseRef.current = done[done.length - 1]!.rev;
+    gridRev.current = Math.max(gridRev.current, baseRef.current);
     if (batch.kind === "edit") {
       setSteps(pushStep(steps.current, { kind: "cells", undo: combined.inverse, redo: appliedOps }));
-      queue.current[0] = { kind: "edit", ops: rest };
-    } else if (batch.kind === "undo") {
-      const top = steps.current.undo.at(-1);
-      if (top?.kind === "cells") setSteps({ ...steps.current, undo: [...steps.current.undo.slice(0, -1), { ...top, undo: rest }] });
-    } else {
-      const top = steps.current.redo[0];
-      if (top?.kind === "cells") setSteps({ ...steps.current, redo: [{ ...top, redo: rest }, ...steps.current.redo.slice(1)] });
-    }
-  }, []);
+      queue.current[0] = { kind: "edit", ops: rest, epoch: batch.epoch };
+    } else cutStep(batch.kind, rest);
+  }, [carriedOps, cutStep]);
 
   const pump = useCallback(async (): Promise<void> => {
     if (busy.current) return;
@@ -263,29 +694,28 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         }
         let response: ApplyOpsResponse;
         try {
-          response = await post(ops);
+          response = await post(ops, batch.epoch);
         } catch (error) {
-          if (error instanceof ChunkFailure) {
-            keepApplied(batch, ops, error.replies);
-            fail(error.cause);
-          } else fail(error);
+          const chunked = error instanceof ChunkFailure;
+          const cause = chunked ? error.cause : error;
+          if (chunked) keepApplied(batch, ops, error.replies);
+          if (cause instanceof ApiError && leaseCode(cause) === null && cause.status === 409 && appliedOf(cause.body)) {
+            landedAlready(batch, chunked ? ops.slice(error.replies.length * MAX_OPS_PER_REQUEST) : ops);
+            continue;
+          }
+          fail(cause);
           return;
         }
         queue.current.shift();
         revRef.current = response.rev;
-        const { source, onReload } = optionsRef.current;
+        // My own write moved the workbook, and nobody wrote in between (`If-Match`): what still waits was made on this revision.
+        baseRef.current = response.rev;
+        gridRev.current = Math.max(gridRev.current, response.rev);
+        keep(waiting(), response.rev);
+        const { source } = optionsRef.current;
         const merged = source.merge(response);
-        const carried = batch.kind !== "edit" && carry.current?.kind === batch.kind ? carry.current.inverse : [];
-        if (batch.kind !== "edit") carry.current = null;
-        const inverse = carried.length > 0 ? [...response.inverse, ...carried] : response.inverse;
         if (batch.kind === "edit") setSteps(pushStep(steps.current, { kind: "cells", undo: response.inverse, redo: ops }));
-        else if (batch.kind === "undo") {
-          const popped = popUndoStep(steps.current, { kind: "cells", undo: ops, redo: inverse });
-          if (popped !== null) setSteps(popped.history);
-        } else {
-          const popped = popRedoStep(steps.current, { kind: "cells", undo: inverse, redo: ops });
-          if (popped !== null) setSteps(popped.history);
-        }
+        else crossOver(batch.kind, ops, response.inverse);
         if (merged.reload) {
           source.clearPending();
           if (source.canRead) {
@@ -295,7 +725,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
               fail(error);
               return;
             }
-          } else onReload();
+          } else void reopen();
         } else {
           source.applyLayout(ops);
           if (queue.current.length === 0) source.clearPending();
@@ -310,7 +740,11 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         for (const resolve of waiters) resolve();
       }
     }
-  }, [fail, keepApplied, post]);
+  }, [crossOver, fail, keep, keepApplied, landedAlready, post, reopen, waiting]);
+
+  // A refused paste (`paste_blocked`, an admin's rule) applied nothing and is not waiting to be sent: it has its own notice and
+  // must not keep the sheet "unsent", or Done editing, a hand-over and the idle release would fail with nothing to say why.
+  const settled = useCallback(() => !busy.current && queue.current.length === 0 && (problemRef.current === null || problemRef.current.code === "paste_blocked"), []);
 
   const idle = useCallback(
     () =>
@@ -324,25 +758,39 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
 
   const submit = useCallback(
     async (ops: CellOp[]) => {
-      if (problemRef.current !== null || ops.length === 0) return;
+      if (ops.length === 0) return;
+      const shown = problemRef.current;
+      if (shown !== null) {
+        // Typing goes on while the banner is up: the value joins the unsent list (and the kept copy) instead of being dropped.
+        if (shown.code === "paste_blocked") return;
+        const next: SheetOpsProblem = { ...shown, unsent: [...shown.unsent, ops] };
+        problemRef.current = next;
+        setProblem(next);
+        keep(next.unsent, baseRef.current, shown.uncertain === true);
+        return;
+      }
       optionsRef.current.source.setPending(ops.flatMap(cellsOf));
       carry.current = null;
-      queue.current.push({ kind: "edit", ops });
+      if (queue.current.length === 0) baseRef.current = typedOn();
+      queue.current.push({ kind: "edit", ops, epoch: epoch.current });
       setPending(queue.current.length);
+      keep(waiting(), baseRef.current);
       await pump();
     },
-    [pump],
+    [keep, pump, typedOn, waiting],
   );
 
   const enqueueHistory = useCallback(
     async (kind: "undo" | "redo") => {
       if (problemRef.current !== null) return;
       if (kind === "undo" ? !canUndoStep(steps.current) : !canRedoStep(steps.current)) return;
-      queue.current.push({ kind });
+      if (queue.current.length === 0) baseRef.current = typedOn();
+      queue.current.push({ kind, epoch: epoch.current });
       setPending(queue.current.length);
+      keep(waiting(), baseRef.current);
       await pump();
     },
-    [pump],
+    [keep, pump, typedOn, waiting],
   );
 
   const recordDocStep = useCallback((before: unknown, after: unknown) => {
@@ -354,24 +802,89 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const redo = useCallback(() => enqueueHistory("redo"), [enqueueHistory]);
 
   const reload = useCallback(() => {
-    const kept = problemRef.current?.unsent ?? [];
+    const failed = problemRef.current;
     carry.current = null;
     problemRef.current = null;
     setProblem(null);
-    if (kept.length > 0) setUnsavedCopy(kept);
+    if (failed !== null && failed.unsent.length > 0) setKept(compose(failed.unsent, baseRef.current, failed.uncertain === true).next);
     // Read the revision again first, so the ops after the re-open send the token the server holds now.
-    const { refreshRev, reloadWorkbook, onReload } = optionsRef.current;
-    const read = reloadWorkbook ?? refreshRev;
-    if (read === undefined) onReload();
-    else void read().then(onReload, onReload);
+    const { refreshRev, reloadWorkbook } = optionsRef.current;
+    void reopenAfter(reloadWorkbook ?? refreshRev);
+  }, [compose, reopenAfter, setKept]);
+
+  const noteSave = useCallback(() => {
+    if (hold.current === null) gridRev.current = Math.max(gridRev.current, optionsRef.current.currentRev?.() ?? 0);
   }, []);
+
+  const layoutEpoch = useCallback(() => epoch.current, []);
 
   const dismissProblem = useCallback(() => {
     problemRef.current = null;
     setProblem(null);
   }, []);
 
-  const dismissUnsavedCopy = useCallback(() => setUnsavedCopy(null), []);
+  const discardKept = useCallback(() => {
+    // Only this tab's ops: what other tabs of the workbook kept stays for them.
+    const current = keptRef.current;
+    setKept(current === null ? null : splitByTab(current, optionsRef.current.tab).rest);
+    setKeepFailed(false);
+    // What is still being sent, or stands under the banner, is not on the list and stays kept.
+    const failed = problemRef.current;
+    if (failed !== null) keep(failed.unsent, baseRef.current, failed.uncertain === true);
+    else keep(waiting(), baseRef.current, busy.current);
+  }, [keep, setKept, waiting]);
+
+  // Evaluated on each render: the layout revision and the lease move without this hook knowing.
+  const gate = options.gate ?? OPEN_GATE;
+  const layoutNow = options.layoutRev?.() ?? 0;
+  const tabNamesNow = options.tabNames?.() ?? [];
+  const tabKeysNow = options.tabKeys?.() ?? [];
+  const tabNamesKey = tabNamesNow.join("\u0000") + "\u0001" + tabKeysNow.join("\u0000");
+  const holds = gate.blocked();
+  const controlLost = gate.lost?.() === true;
+  // Control was lost after a write failed without an answer (offline): what that write held is listed, like after an `edit_lost` answer.
+  useEffect(() => {
+    const p = problemRef.current;
+    if (!controlLost || p === null || p.kind !== "error" || p.unsent.length === 0) return;
+    problemRef.current = null;
+    setProblem(null);
+    setKept(compose(p.unsent, baseRef.current, p.uncertain === true).next);
+  }, [compose, controlLost, problem, setKept]);
+  const { source: sourceNow, tab: tabNow } = options;
+  const keptView = useMemo((): KeptView | null => {
+    if (kept === null) return null;
+    // Kept edits are stored per workbook; this tab lists and reapplies only its own (an op without a tab is this tab's).
+    const { mine, mineSent } = splitByTab(kept, tabNow);
+    if (mine.length === 0) return null;
+    const nows = mine.flatMap(op => nowOf(op, tabNow, sourceNow));
+    // The person knows the tab by its name; the op holds its key.
+    const nameOf = (key: string) => tabNamesNow[tabKeysNow.indexOf(key)] ?? key;
+    const rows = describeOps(mine).map((row, i): KeptRow => ({ ...row, tab: nameOf(row.tab), now: nows[i] ?? "" }));
+    const moved = !canReapply(kept, { layout_rev: layoutNow });
+    const gone = !moved && namesGoneTab({ ...kept, ops: mine }, tabNamesNow, tabKeysNow);
+    const twice = !moved && !gone && mine.some((op, i) => mineSent[i] === true && NOT_REPEATABLE.has(op.op));
+    const why = moved
+      ? "Rows, columns, tabs or objects changed since you typed this, so a cell such as B7 may be another cell now. Copy the list and enter it again."
+      : gone
+        ? "A formula names a tab that was renamed or removed since you typed it. Copy the list and enter it again with the new name."
+        : twice
+          ? "Some of these changes were being sent when the page closed, so they may already be applied. Doing a move, copy, insert or delete twice would damage the sheet. Check the sheet, then copy the list and enter what is missing."
+          : holds
+            ? (gate.refusal() ?? "Someone else is editing this workbook.")
+            : null;
+    return { rows, total: mine.reduce((n, op) => n + countOf(op), 0), copyText: copyTextOf(mine), canReapply: why === null, why };
+    // `tabNamesNow` is a new array each render; `tabNamesKey` is its content.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kept, layoutNow, tabNamesKey, holds, gate, sourceNow, tabNow]);
+
+  const reapplyKept = useCallback(async () => {
+    const current = keptRef.current;
+    if (current === null || problemRef.current !== null || keptView?.canReapply !== true) return;
+    // The ops go through the queue like typing, which keeps them again until each is answered; other tabs' ops stay kept.
+    const { mine, rest } = splitByTab(current, optionsRef.current.tab);
+    setKept(rest);
+    await submit(mine);
+  }, [keptView, setKept, submit]);
 
   return {
     submit,
@@ -381,11 +894,19 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     canRedo: canRedoStep(stepState),
     pending,
     problem,
-    unsavedCopy,
+    kept: keptView,
+    keepFailed,
+    reapplyKept,
+    discardKept,
     reload,
+    reopen,
+    layoutMoved,
+    layoutEpoch,
+    noteSave,
+    setAside,
     idle,
+    settled,
     recordDocStep,
     dismissProblem,
-    dismissUnsavedCopy,
   };
 }
