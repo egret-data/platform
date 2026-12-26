@@ -1624,6 +1624,86 @@ async fn an_engine_error_makes_the_list_unavailable_whether_or_not_there_are_com
     assert_eq!(ask(true).await, none_broken, "a visible one");
 }
 
+/// A person refused the source itself is not suggested, whatever the engine would show them.
+#[tokio::test]
+async fn a_person_without_the_dataset_is_not_suggested() {
+    let mut w = world().await;
+    let role = format!("sheets_only_{}", Uuid::new_v4().simple());
+    let dataset: Uuid = sqlx::query_scalar(
+        "INSERT INTO analytics.datasets \
+           (workspace_id, database_id, name, catalog, schema_name, table_name) \
+         SELECT id, $2, 'b8 orders', 'iceberg', 'sales', 'orders' FROM workspaces WHERE slug = $1 \
+         RETURNING id",
+    )
+    .bind(&w.f.slug)
+    .bind(w.f.database)
+    .fetch_one(&w.f.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH r AS (INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 't') \
+                    RETURNING id) \
+         INSERT INTO role_permissions (role_id, permission) SELECT id, 'sheet:read' FROM r",
+    )
+    .bind(&role)
+    .execute(&w.f.db.pool)
+    .await
+    .unwrap();
+    let editor = w.f.editor;
+    set_ws_role(&w.f, editor, &role).await;
+    rebuild(&mut w.f).await;
+    let f = &w.f;
+    let suggested = async || {
+        let body = json!({ "anchor": { "kind": "table_row", "object": "t1", "session": "",
+                           "key": ["2"], "column": null } });
+        let path = format!("/{}/mention-candidates", w.wb);
+        let (s, v) = f.call("POST", &path, &f.owner_tok, Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v.to_string().contains(&editor.to_string())
+    };
+    w.keyed(json!(["id"])).await;
+    assert!(suggested().await, "the plain table asks the engine only");
+    let source = json!({ "type": "dataset", "dataset_id": dataset });
+    w.put_doc(|d| d["tabs"][0]["source"] = source).await;
+    assert!(!suggested().await, "no `dataset:read`");
+}
+
+#[tokio::test]
+async fn a_refused_uniqueness_check_sets_no_key() {
+    let w = world().await;
+    let f = &w.f;
+    *w.e.refuse_unique.lock().unwrap() = true;
+    let (s, v) = w.put_key(&f.owner_tok, json!(["id"])).await;
+    assert_eq!((s, code(&v)), (StatusCode::FORBIDDEN, "source_forbidden"));
+    let path = format!("/{}/tables/t1/row-key", w.wb);
+    let (_, v) = f.call("GET", &path, &f.owner_tok, None).await;
+    assert_eq!(v["columns"], json!([]), "nothing is stored");
+}
+
+/// The mail asks this. A detached thread is on no row, also when its table looks the same.
+#[tokio::test]
+async fn nobody_is_told_of_a_detached_row_thread() {
+    use egret_sheets::collab::mentions::ReadAccess;
+    use egret_sheets::collab::row_threads::row_access;
+    let w = world().await;
+    let f = &w.f;
+    w.keyed(json!(["id"])).await;
+    let th = Uuid::parse_str(&id_of(&w.thread(json!(["2"])).await)).unwrap();
+    let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+        .bind(&f.slug)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    let access = async || row_access(&f.state, ws, f.viewer, w.wb, th).await;
+    assert!(matches!(access().await, ReadAccess::Yes));
+    sqlx::query("UPDATE sheets.comment_threads SET detached = 'tab_deleted' WHERE id = $1")
+        .bind(th)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    assert!(matches!(access().await, ReadAccess::No));
+}
+
 // ── live events, limits ─────────────────────────────────────────────────────────────────────
 
 /// Every reader hears that some comment changed, and nothing else: not the kind, the thread or
