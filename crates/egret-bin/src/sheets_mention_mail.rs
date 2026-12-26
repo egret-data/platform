@@ -12,8 +12,8 @@
 //!   trashed workbook and a workspace without a mail server are `skipped` and never mailed
 //!   later, even if the cause ends. A lookup that *fails* is neither access nor refusal: the
 //!   mention stays `due`, costs no try, and is looked at again next round.
-//! * One mail per person and thread in 10 minutes, counted from the time the last one left; the
-//!   others are `skipped`.
+//! * One mail per person and thread in 10 minutes, counted from the time the last one left, also
+//!   when an edit took the person out of the comment and put them back; the others are `skipped`.
 //! * A failed send is tried 3 times, then `failed`. A send that takes longer than [`SEND_LIMIT`]
 //!   is a failed one, and the workspace's other mails stay `due`, with no try counted, until the
 //!   next round: a mail server that hangs costs a round one limit, not one per mail.
@@ -169,8 +169,7 @@ impl MentionMailer {
                         );
                         stalled.push(mail.workspace_id);
                     }
-                    let marked =
-                        mark_mail(&mut tx, mail.comment_id, mail.user_id, state, tries).await;
+                    let marked = mark_mail(&mut tx, &mail, state, tries).await;
                     if marked.is_err() || tx.commit().await.is_err() {
                         tracing::warn!(kind = "mark_failed", "sheets mention mail");
                         break;
