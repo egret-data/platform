@@ -161,6 +161,11 @@ export type CellOp = {
      * footprint. 403 `source_forbidden` when the caller cannot read the source.
      */
   auto_cols?: boolean;
+  /**
+     * Pivots only (G4), as an `inverse` gives it: the pivot had no room there, and may be
+     * put back without it. It shows `#SPILL!`; only the cell at its anchor must be free.
+     */
+  blocked?: boolean;
   op: 'object_insert';
 } | {
   /** @nullable */
@@ -169,6 +174,8 @@ export type CellOp = {
   anchor: Anchor;
   /** @nullable */
   to_tab?: string | null;
+  /** As in `object_insert`. */
+  blocked?: boolean;
   op: 'object_move';
 } | {
   /** @nullable */

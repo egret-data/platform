@@ -7214,7 +7214,7 @@ export const getSheetsRunPivotsUrl = (ws: string,
 }
 
 /**
- * Runs the pivots the sheet needs on the engine as the viewer, so masks and row filters apply, places their output and recalculates the sheet. Each pivot's outcome is the `pivot` of its object header; one that fails never fails the call. Nothing evaluated is stored. A pivot over 50,000 cells, headers included, or with a cut result is not shown: `Too many cells; add a filter`. One that does not fit is `blocked` and overwrites nothing: `This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.`, `This pivot needs A1:F40, which overlaps the table "Orders" (D1:H17). Move one of them.` or `This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to Rows.`
+ * Runs the pivots the sheet needs on the engine as the viewer, so masks and row filters apply, places their output and recalculates the sheet. Each pivot's outcome is the `pivot` of its object header; one that fails never fails the call. Nothing evaluated is stored. A pivot over 50,000 cells, headers included, or with a cut result is not shown: `Too many cells; add a filter`. One that does not fit is `blocked` and overwrites nothing: `This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.`, `This pivot needs A1:F40, which overlaps the table "Orders" (D1:H17). Move one of them.` `This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to Rows.` or `This pivot needs 812 rows, but there is room for 2 from F99999 down. Move it up.`
  * @summary Compute the pivots of a sheet
  */
 export const sheetsRunPivots = async (ws: string,
@@ -7676,6 +7676,11 @@ export type sheetsRunVizResponse404 = {
   status: 404
 }
 
+export type sheetsRunVizResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type sheetsRunVizResponse410 = {
   data: ErrorBody
   status: 410
@@ -7709,7 +7714,7 @@ export type sheetsRunVizResponse503 = {
 export type sheetsRunVizResponseSuccess = (sheetsRunVizResponse200) & {
   headers: Headers;
 };
-export type sheetsRunVizResponseError = (sheetsRunVizResponse400 | sheetsRunVizResponse401 | sheetsRunVizResponse403 | sheetsRunVizResponse404 | sheetsRunVizResponse410 | sheetsRunVizResponse422 | sheetsRunVizResponse429 | sheetsRunVizResponse500 | sheetsRunVizResponse501 | sheetsRunVizResponse503) & {
+export type sheetsRunVizResponseError = (sheetsRunVizResponse400 | sheetsRunVizResponse401 | sheetsRunVizResponse403 | sheetsRunVizResponse404 | sheetsRunVizResponse409 | sheetsRunVizResponse410 | sheetsRunVizResponse422 | sheetsRunVizResponse429 | sheetsRunVizResponse500 | sheetsRunVizResponse501 | sheetsRunVizResponse503) & {
   headers: Headers;
 };
 

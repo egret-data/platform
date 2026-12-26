@@ -28961,7 +28961,7 @@
           "sheets"
         ],
         "summary": "Compute the pivots of a sheet",
-        "description": "Runs the pivots the sheet needs on the engine as the viewer, so masks and row filters apply, places their output and recalculates the sheet. Each pivot's outcome is the `pivot` of its object header; one that fails never fails the call. Nothing evaluated is stored. A pivot over 50,000 cells, headers included, or with a cut result is not shown: `Too many cells; add a filter`. One that does not fit is `blocked` and overwrites nothing: `This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.`, `This pivot needs A1:F40, which overlaps the table \"Orders\" (D1:H17). Move one of them.` or `This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to Rows.`",
+        "description": "Runs the pivots the sheet needs on the engine as the viewer, so masks and row filters apply, places their output and recalculates the sheet. Each pivot's outcome is the `pivot` of its object header; one that fails never fails the call. Nothing evaluated is stored. A pivot over 50,000 cells, headers included, or with a cut result is not shown: `Too many cells; add a filter`. One that does not fit is `blocked` and overwrites nothing: `This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.`, `This pivot needs A1:F40, which overlaps the table \"Orders\" (D1:H17). Move one of them.` `This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to Rows.` or `This pivot needs 812 rows, but there is room for 2 from F99999 down. Move it up.`",
         "operationId": "run_pivots",
         "parameters": [
           {
@@ -29599,7 +29599,7 @@
             }
           },
           "403": {
-            "description": "No read access to the workbook or its source (`source_forbidden`), or the session belongs to another user (`session_forbidden`)",
+            "description": "No read access to the workbook or its source, or to the source of a pivot in a chart's range (`source_forbidden`), or the session belongs to another user (`session_forbidden`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29610,6 +29610,16 @@
           },
           "404": {
             "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The range of a chart holds a pivot that is pending, blocked, failed or without a result (`pivot_unavailable`); the message is the pivot's own, `details.pivot` its `id`, `state` and `code`",
             "content": {
               "application/json": {
                 "schema": {
@@ -89868,6 +89878,10 @@
                 "type": "boolean",
                 "description": "Tables only (G3 C1): the server describes the source as the caller and sets\n`size.cols` to the number of columns it shows, at most 500, before it checks the\nfootprint. 403 `source_forbidden` when the caller cannot read the source."
               },
+              "blocked": {
+                "type": "boolean",
+                "description": "Pivots only (G4), as an `inverse` gives it: the pivot had no room there, and may be\nput back without it. It shows `#SPILL!`; only the cell at its anchor must be free."
+              },
               "op": {
                 "type": "string",
                 "enum": [
@@ -89902,6 +89916,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "blocked": {
+                "type": "boolean",
+                "description": "As in `object_insert`."
               },
               "op": {
                 "type": "string",
