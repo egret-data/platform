@@ -23,6 +23,8 @@ export interface CellBarProps extends Shared {
   col: number;
   rows: number;
   cols: number;
+  /** What the cell is when nothing can be typed in it (a pivot's output); said in place of the box. */
+  readOnly?: string;
   /** The active cell's typed input (a formula keeps its `=`). */
   input: string;
   /** Enter or Tab on a changed input; `move` is where the active cell goes next. */
@@ -85,7 +87,7 @@ function Frame({ name, nameBox, children, onFocus, onBlur }: { name: string; nam
   );
 }
 
-function CellBar({ nameBox, row, col, rows, cols, input, tab, functions, check, canWrite, onCommit, onDraft, onText, onFocus, editorRef, onDone }: CellBarProps) {
+function CellBar({ nameBox, readOnly, row, col, rows, cols, input, tab, functions, check, canWrite, onCommit, onDraft, onText, onFocus, editorRef, onDone }: CellBarProps) {
   const [reset, setReset] = useState(0);
   // While the box holds unsaved text, a new value of the cell under it (someone else's, or a re-open's) must not replace the text.
   const [draft, setDraft] = useState<{ at: string; over: string } | null>(null);
@@ -94,7 +96,9 @@ function CellBar({ nameBox, row, col, rows, cols, input, tab, functions, check, 
   return (
     <Frame name="sheet-formula-bar" nameBox={nameBox}>
       <div className="min-w-0 flex-1" onFocus={canWrite ? onFocus : undefined}>
-        {canWrite ? (
+        {readOnly !== undefined ? (
+          <p className="py-1 text-muted-foreground">{readOnly}</p>
+        ) : canWrite ? (
           <FormulaEditor
             key={`${at}:${shown}`}
             initialValue={shown}

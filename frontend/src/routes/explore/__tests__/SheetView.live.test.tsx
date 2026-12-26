@@ -54,6 +54,8 @@ interface Live {
   /** Every `cells/read` body, in order, and what it answers. */
   reads: unknown[];
   readAnswer: () => unknown[];
+  /** Every `pivots/run` body, in order. */
+  runs: unknown[];
   push: (event: string, data: unknown) => void;
 }
 
@@ -69,6 +71,7 @@ function install(stream: Live["stream"]): Live {
     edits: 0,
     reads: [],
     readAnswer: () => [],
+    runs: [],
     push: (event, data) => controller?.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)),
   };
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -87,6 +90,10 @@ function install(stream: Live["stream"]): Live {
     if (path.endsWith("/cells/read") && init?.method === "POST") {
       live.reads.push(JSON.parse(String(init.body)));
       return json(200, { cells: live.readAnswer() });
+    }
+    if (path.endsWith("/pivots/run") && init?.method === "POST") {
+      live.runs.push(JSON.parse(String(init.body)));
+      return json(200, { sheet: { rows: 100, cols: 26, cells: [], styles: [], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false, merges: [] }, objects: [] });
     }
     return base(input, init);
   });
@@ -153,6 +160,30 @@ describe("workbook screen: live view (S5 F1)", () => {
     live.push("rev", { rev: server.rev + 1, version: 3, layout_rev: 2, doc_rev: 4, refresh_min_ms: 1000 });
     await wait(5000);
     expect(live.reads.length).toBe(before + 1);
+  });
+
+  it.each([
+    ["on the open sheet", true, 1],
+    ["on another sheet, which a formula here may read", false, 1],
+    ["nowhere in the workbook", null, 0],
+  ] as const)("a rev event with a pivot %s: calculated again with this reader's own session, once", async (_name, onPlan, times) => {
+    withPlanTab();
+    const pivot = { type: "pivot" as const, id: "p1", name: "Pivot 1", anchor: { r: 1, c: 1 }, viz: { source: { tab: "o1" }, viz_type: "pivot_table", params: {}, filters: [] } as never };
+    const doc = server.workbook.doc;
+    const other = { key: "s8", name: "Other", kind: "sheet" as const, content: "c-other", ...(onPlan === false ? { objects: [pivot] } : {}) };
+    server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!.map(t => (t.key === PLAN && onPlan === true ? { ...t, objects: [pivot] } : t)), other] } };
+    const live = install("open");
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(live.streams).toBe(1));
+    await waitFor(() => expect(grid()).not.toBeNull());
+    await wait(100);
+    live.push("hello", editState({ rev: server.rev }));
+    await wait(100);
+    expect(live.runs).toEqual([]);
+    live.push("rev", { rev: server.rev + 1, version: 3, layout_rev: 2, doc_rev: 4, refresh_min_ms: 1000 });
+    await wait(1000);
+    expect(live.runs).toEqual(Array.from({ length: times }, () => ({ session: server.sessions.at(-1), pivots: [] })));
   });
 
   it("another editor deleted the open tab: the reader moves to the next tab and is told, without a PUT", async () => {

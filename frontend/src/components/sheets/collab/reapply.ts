@@ -136,6 +136,8 @@ function rowsOf(op: CellOp, room: number): OpRow[] {
       return one(cellName(op.anchor.r, op.anchor.c), "Moved a table, pivot or chart here");
     case "object_resize":
       return one("", "Resized a table, pivot or chart");
+    case "pivot_toggle":
+      return one("", "Opened or closed a group of a pivot");
     case "object_delete":
       return one("", "Deleted a table, pivot or chart");
     default:

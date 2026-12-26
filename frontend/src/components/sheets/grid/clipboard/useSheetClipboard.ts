@@ -24,7 +24,8 @@ export interface UseSheetClipboardOptions {
   editing: boolean;
   /** The selection Ctrl+C copies and a paste starts at. */
   range: () => CellRange;
-  send: (ops: CellOp[]) => void;
+  /** False when the grid refused the ops (they reach into a pivot): nothing was pasted. */
+  send: (ops: CellOp[]) => boolean | void;
   /** After a paste: select what it wrote. */
   onPasted?: (dst: CellRange) => void;
 }
@@ -153,7 +154,7 @@ export function useSheetClipboard(options: UseSheetClipboardOptions) {
         setNotice(text === null ? null : { tone: "alert", text });
         return;
       }
-      send(plan.ops);
+      if (send(plan.ops) === false) return;
       if (plan.usedCut) dispatch({ type: "escape" });
       else dispatch({ type: "pasted" });
       if (plan.fromDataTab !== null && !seenNotice()) {

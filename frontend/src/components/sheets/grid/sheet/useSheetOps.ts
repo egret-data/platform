@@ -52,6 +52,8 @@ export interface UseSheetOpsOptions {
   onRev?: (rev: number) => void;
   /** A reply carried the objects (tables, pivots, charts) of the sheets it changed, each list in full, at this revision. */
   onObjects?: (rev: number, changed: readonly TabObjects[]) => void;
+  /** After a reply is in the source: what it says of the pivots (`headers`, `pivots_pending`) for the sheet to calculate them. */
+  onReply?: (reply: ApplyOpsResponse) => void;
   /** A request lost a version conflict (with the revision the server reports, when it does): the document must not take that revision, only a Reload may. */
   onConflict?: (currentVersion?: number) => void;
   /** Re-reads the workbook, document and token together, for Reload after a conflict; runs before the tab is re-opened. */
@@ -206,10 +208,11 @@ function nowOf(op: CellOp, tab: string, source: SheetCellSource): string[] {
 /**
  * Doing these twice is not the same as doing them once: a move empties its source, an insert or delete shifts rows again,
  * and a copy (a paint format is a copy of formats) can read cells that its first run already changed.
+ * Opening a group again closes it.
  * Everything else sets an absolute state (typed text, a style patch, a border preset, a merge or unmerge of a range, a
  * clear, a resize, a freeze), so a second run leaves the sheet as the first did.
  */
-const NOT_REPEATABLE = new Set<string>(["move", "copy", "insert_rows", "insert_cols", "delete_rows", "delete_cols"]);
+const NOT_REPEATABLE = new Set<string>(["pivot_toggle", "move", "copy", "insert_rows", "insert_cols", "delete_rows", "delete_cols"]);
 
 /** Every change of the ops as `address<TAB>text`, with no cap. */
 function copyTextOf(ops: readonly CellOp[]): string {
@@ -513,7 +516,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     }
     const next: SheetOpsProblem = {
       kind: conflict ? "conflict" : "error",
-      message: lease !== null ? (lease === "edit_lost" ? TEXT.lost : ((optionsRef.current.gate ?? OPEN_GATE).refusal() ?? "Someone else is editing this workbook.")) : (pasteProblemText(error instanceof ApiError ? error.code : undefined) ?? sheetOpsErrorText(error, "The change did not save.")),
+      message: lease !== null ? (lease === "edit_lost" ? TEXT.lost : ((optionsRef.current.gate ?? OPEN_GATE).refusal() ?? "Someone else is editing this workbook.")) : (pasteProblemText(error instanceof ApiError && unsent[0]?.some(op => op.op === "set_range" && op.from_data_tab != null) === true ? error.code : undefined) ?? sheetOpsErrorText(error, "The change did not save.")),
       code: error instanceof ApiError ? error.code : undefined,
       unsent,
       uncertain: !(error instanceof ApiError && error.status < 500),
@@ -659,6 +662,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     const combined = combine(done);
     source.merge(combined);
     source.applyLayout(appliedOps);
+    optionsRef.current.onReply?.(combined);
     if (combined.reload && source.canRead) void source.reloadVisible().catch(() => undefined);
     if (batch.kind !== "edit") {
       const earlier = carry.current?.kind === batch.kind ? carry.current.inverse : [];
@@ -719,6 +723,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         keep(waiting(), response.rev);
         const { source } = optionsRef.current;
         const merged = source.merge(response);
+        optionsRef.current.onReply?.(response);
         if (batch.kind === "edit") setSteps(pushStep(steps.current, { kind: "cells", undo: response.inverse, redo: ops }));
         else crossOver(batch.kind, ops, response.inverse);
         if (merged.reload) {
