@@ -1407,7 +1407,10 @@ impl<'a> Model<'a> {
     // Auto-generated TIME part helpers (HOUR / MINUTE / SECOND)
     // -----------------------------------------------------------------------
 
-    time_part_fn!(fn_hour, |v: f64| (v.rem_euclid(1.0) * 24.0).floor());
+    // EGRET PATCH (hour-round): HOUR takes the same rounded time of day as MINUTE
+    // and SECOND. The double of 07:00 on a date is often just below the hour, and
+    // flooring it answered 6.
+    time_part_fn!(fn_hour, |v: f64| ((seconds_of_day(v) / 3600) % 24) as f64);
     // MINUTE and SECOND round the time of day to the nearest millisecond
     // before taking it apart, as Excel does: MINUTE(0.520833333) is 30
     // (12:29:59.99997 is 12:30:00.000), SECOND(TIME(14,30,45.999)) stays 45.

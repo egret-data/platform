@@ -297,6 +297,40 @@ fn textjoin_ignore_empty_skips_empty_text_and_blank_cells() {
     );
 }
 
+/// Patch `hour-round`: HOUR takes the time of day apart as MINUTE and SECOND do. It cut the
+/// double itself, and a third of the whole hours on a date answered one too low
+/// (HOUR(DATE(2024,2,28)+TIME(7,0,0)) was 6, with MINUTE 0).
+#[test]
+fn hour_minute_and_second_agree_on_every_hour_of_a_day() {
+    let days = [
+        "0",
+        "1",
+        "DATE(1999,12,31)",
+        "DATE(2024,2,28)",
+        "DATE(2024,2,29)",
+        "DATE(2026,12,26)",
+        "DATE(9999,12,31)",
+    ];
+    let parts = |v: &str| format!("=HOUR({v})*10000+MINUTE({v})*100+SECOND({v})");
+    let mut cases = Vec::new();
+    for day in days {
+        for h in 0..24 {
+            for (m, sec) in [(0, 0), (13, 0), (59, 59)] {
+                let want = (h * 10_000 + m * 100 + sec).to_string();
+                cases.push((parts(&format!("{day}+TIME({h},{m},{sec})")), n(&want)));
+                // The same moment as an import or a typed date and time stores it.
+                let secs = h * 3600 + m * 60 + sec;
+                cases.push((parts(&format!("({day}+{secs}/86400)")), n(&want)));
+            }
+        }
+        // Less than half a millisecond before midnight is midnight for all three.
+        cases.push((parts(&format!("({day}+86399.9996/86400)")), n("0")));
+        cases.push((parts(&format!("({day}+86399.999/86400)")), n("235959")));
+    }
+    let cases: Vec<(&str, Cell)> = cases.iter().map(|(f, c)| (f.as_str(), c.clone())).collect();
+    expect(&[], &cases);
+}
+
 #[test]
 fn factdouble_of_any_negative_number_is_num() {
     let num_error = Cell::E {
