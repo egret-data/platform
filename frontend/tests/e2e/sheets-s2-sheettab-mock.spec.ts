@@ -64,6 +64,22 @@ test.describe("sheet tab cell editor, menu bar, toolbar and formula bar (mock)",
     expect(api.posted[0]).toEqual([{ op: "set", r: 8, c: 3, input: "hello world 123" }]);
   });
 
+  test("on a slow machine the first key right after the click is kept too", async ({ page }) => {
+    const api = await mockApi(page);
+    await open(page);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 20 });
+    for (const [n, row] of [3, 6, 9].entries()) {
+      // The focus is elsewhere before each click, as when the page has just opened.
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await clickCell(page, row, 3);
+      await page.keyboard.type("5");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => api.posted.length, { timeout: 20_000 }).toBe(n + 1);
+      expect(api.posted[n]).toEqual([{ op: "set", r: row, c: 3, input: "5" }]);
+    }
+  });
+
   test("Alt+Enter puts a newline in the cell; Ctrl+Enter fills the whole selection", async ({ page }) => {
     const api = await mockApi(page);
     await open(page);
