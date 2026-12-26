@@ -52,6 +52,8 @@ struct Engine {
     hidden: Mutex<Option<(Uuid, &'static str)>>,
     /// The current snapshot cannot be read.
     no_snapshot: Mutex<bool>,
+    /// A describe of the latest data times out (a source with no pins).
+    live_describe_times_out: Mutex<bool>,
     log: Mutex<Vec<(Uuid, String)>>,
 }
 
@@ -113,7 +115,13 @@ impl QueryExecPort for Engine {
         who: UserId,
         sql: &str,
     ) -> Result<Vec<ColumnMeta>, Error> {
-        self.check(who, sql)?;
+        let at = self.check(who, sql)?;
+        if *self.live_describe_times_out.lock().unwrap()
+            && pinned_ids(&[sql.to_string()]).is_empty()
+        {
+            let _ = at;
+            return Err(Error::InvalidInput("query timed out".into()));
+        }
         Ok(vec![
             col("amount", "decimal(12, 2)"),
             col("name", "varchar"),
@@ -234,6 +242,7 @@ impl T {
             forbidden: Default::default(),
             hidden: Default::default(),
             no_snapshot: Default::default(),
+            live_describe_times_out: Default::default(),
             log: Default::default(),
         });
         let engine = e.clone();
@@ -1067,6 +1076,20 @@ async fn a_passing_failure_at_the_point_is_not_an_expired_point() {
         );
         assert_eq!(t.open_sheet(&t.f.owner_tok).await.0, n(10), "{why:?}");
     }
+}
+
+/// A describe of the latest data that times out is a passing failure, not a source that is gone:
+/// the model of that open is not kept, and the same session reads right once the source recovers.
+#[tokio::test]
+async fn a_describe_timeout_on_the_latest_data_is_not_kept_for_the_session() {
+    let t = T::new().await;
+    assert_eq!(t.write_formula(None).await, n(10));
+    *t.e.live_describe_times_out.lock().unwrap() = true;
+    let (cell, session) = t.open_sheet(&t.f.owner_tok).await;
+    assert_ne!(cell, n(10), "{cell}");
+    *t.e.live_describe_times_out.lock().unwrap() = false;
+    assert_eq!(t.read(Some(&session)).await, n(10), "the same session");
+    assert_eq!(t.open_sheet(&t.f.owner_tok).await.0, n(10));
 }
 
 /// A source that could not be pinned when the sheet was opened is read live by that session, so

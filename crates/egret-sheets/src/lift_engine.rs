@@ -574,7 +574,7 @@ pub(crate) async fn prepare(
                 continue;
             }
             Err(e) => {
-                unsettled |= !matches!(e, Error::NotFound(_) | Error::InvalidInput(_));
+                unsettled |= !matches!(e, Error::NotFound(_));
                 continue;
             }
         };
