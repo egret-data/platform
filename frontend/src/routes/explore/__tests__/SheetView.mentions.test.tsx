@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,6 +59,10 @@ class Server extends FakeSheetsServer {
         const threads = query.includes("status=resolved") ? this.resolved : this.open;
         return new Response(JSON.stringify({ threads, next: null, open_count: this.open.length }), { status: 200, headers: { "content-type": "application/json" } });
       }
+      if (path === `${WB_URL}/mention-candidates`) {
+        return new Response(JSON.stringify({ people: [{ id: "u2", name: "Lan Pham", hint: null }] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (path!.includes("/objects/")) return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
       return inner(input, init);
     });
   }
@@ -65,10 +70,10 @@ class Server extends FakeSheetsServer {
 
 let server: Server;
 
-function renderScreen(url = `/explore/${WS}/sheets/${WORKBOOK}?comment=${THREAD_ID}`) {
+function renderScreen(url = `/explore/${WS}/sheets/${WORKBOOK}?comment=${THREAD_ID}`, userId = "u1") {
   server.installCommentFetch(vi.stubGlobal);
   return render(
-    <AuthContext.Provider value={{ me: { user_id: "u1", email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>
+    <AuthContext.Provider value={{ me: { user_id: userId, email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <ThemeProvider defaultTheme="light">
           <TooltipProvider>
@@ -197,5 +202,38 @@ describe("workbook screen: ?comment= link (S5 §7.4, §10)", () => {
     renderScreen(`/explore/${WS}/sheets/${WORKBOOK}`);
     await screen.findByRole("textbox", { name: "Workbook name" });
     expect(server.requests.some(r => r.path.includes(`/comments/${THREAD_ID}`))).toBe(false);
+  });
+});
+
+describe("workbook screen: the share link under the people to mention (S5 §7.4)", () => {
+  /** Types `@la` in the linked thread's reply box and waits for the list. */
+  async function mention(u: ReturnType<typeof userEvent.setup>) {
+    const article = await screen.findByRole("article", { name: /B2/ });
+    await u.type(within(article).getByRole("textbox"), "@la");
+    await within(article).findByRole("option", { name: /Lan Pham/ });
+  }
+
+  beforeEach(() => {
+    const t = linkedThread();
+    server.thread = { status: 200, body: t };
+    server.open = [t];
+  });
+
+  // The share routes ask for sheet:manage alone: the workbook's creator (u1) would only get a 403 in the dialog.
+  it("is not offered to the workbook's creator without sheet:manage", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write"]);
+    const u = userEvent.setup();
+    renderScreen();
+    await mention(u);
+    expect(screen.queryByRole("button", { name: "Not here? Share the workbook" })).toBeNull();
+  });
+
+  it("opens the one share dialog for a sheet:manage holder who did not create the workbook", async () => {
+    const u = userEvent.setup();
+    renderScreen(undefined, "u9");
+    await mention(u);
+    await u.click(screen.getByRole("button", { name: "Not here? Share the workbook" }));
+    expect(await screen.findByRole("dialog", { name: `Share "${server.workbook.name}"` })).toBeInTheDocument();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
   });
 });

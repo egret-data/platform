@@ -1197,8 +1197,8 @@ function Workbench({
     showThread(linkedThread);
     setReveal(linkedThread);
   }, [linkedThread, comments.visible, openPanel, showThread]);
-  // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as Trash (owner or sheet:manage).
-  const onShare = canTrash ? () => setShareOpen(true) : undefined;
+  // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as the Share button.
+  const onShare = canShare ? () => setShareOpen(true) : undefined;
   const tabMarks = useMemo(() => (comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [comments.visible, comments.open, sheetTab, activeKey]);
   const openCommentRef = useRef<(() => void) | null>(null);
   useEffect(() => {
