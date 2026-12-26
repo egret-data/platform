@@ -217,11 +217,18 @@ impl SheetModel {
     /// [`Self::set_overlays_on`] without the evaluation, for a [`Self::settle`] or [`Self::sync`]
     /// that follows.
     pub fn put_overlays_on(&mut self, sheets: Vec<(String, Vec<Overlay>)>) -> Result<(), String> {
+        let mut left = Vec::with_capacity(sheets.len());
         for (tab, overlays) in sheets {
             let Some(sheet) = self.tab(&tab).map(|t| t.sheet) else {
                 return Err(format!("no sheet {tab} to show a pivot on"));
             };
-            self.stale |= self.replace_overlays(sheet, overlays)?;
+            left.push((sheet, overlays));
+        }
+        left.reverse();
+        while let Some((sheet, overlays)) = left.pop() {
+            // What the sheets still to come show now is about to go: it takes no room.
+            let going: BTreeSet<u32> = left.iter().map(|(s, _)| *s).collect();
+            self.stale |= self.replace_overlays(sheet, overlays, &going)?;
         }
         Ok(())
     }
@@ -316,10 +323,12 @@ impl SheetModel {
         cells.map(|(v, _)| 512 + text(v) * 4).sum()
     }
 
-    /// `overlays` made to fit the sheet as its grid is now, in their order.
-    fn fitted(&self, sheet: u32, overlays: Vec<Overlay>) -> Vec<Overlay> {
+    /// `overlays` made to fit the sheet as its grid is now, in their order, beside those of the
+    /// other sheets but the ones that are `going`.
+    fn fitted(&self, sheet: u32, overlays: Vec<Overlay>, going: &BTreeSet<u32>) -> Vec<Overlay> {
         let grid = &self.tabs[sheet as usize].grid;
-        let elsewhere = self.overlays.iter().filter(|(s, _)| **s != sheet);
+        let elsewhere = self.overlays.iter();
+        let elsewhere = elsewhere.filter(|(s, _)| **s != sheet && !going.contains(s));
         let mut left = MAX_OVERLAY_CELLS.saturating_sub(
             elsewhere
                 .flat_map(|(_, o)| &o.list)
@@ -370,8 +379,13 @@ impl SheetModel {
 
     /// Puts `overlays` into IronCalc in place of the sheet's old ones, without evaluating.
     /// `false`: they show the same cells, only their age may differ.
-    fn replace_overlays(&mut self, sheet: u32, overlays: Vec<Overlay>) -> Result<bool, String> {
-        let list = self.fitted(sheet, overlays);
+    fn replace_overlays(
+        &mut self,
+        sheet: u32,
+        overlays: Vec<Overlay>,
+        going: &BTreeSet<u32>,
+    ) -> Result<bool, String> {
+        let list = self.fitted(sheet, overlays, going);
         let same = |a: &Overlay, b: &Overlay| {
             a.object == b.object
                 && a.anchor == b.anchor

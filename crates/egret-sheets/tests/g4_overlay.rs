@@ -586,3 +586,43 @@ fn a_blank_of_a_styled_part_has_the_look_and_no_value() {
     let stored = m.tab("s1").unwrap().grid.to_content();
     assert!(!serde_json::to_string(&stored).unwrap().contains("ffeedd"));
 }
+
+/// Three pivots of 25,000 rows by 2: 150,000 cells of the workbook's 200,000.
+fn three_large() -> Vec<Overlay> {
+    (0..3)
+        .map(|i| at(&format!("b{i}"), 0, i * 3, numbered(24_998)))
+        .collect()
+}
+
+fn shown_on(m: &SheetModel, tab: &str) -> usize {
+    let shown = |o: &&Overlay| matches!(o.outcome, OverlayOutcome::Placed(_));
+    m.overlays(tab).iter().filter(shown).count()
+}
+
+/// Two sheets swap a large and a small pivot in one call: 150k cells at most in total.
+#[test]
+fn qa_cap_does_not_depend_on_what_was_there_before() {
+    let small = || vec![at("s", 1, 0, numbered(1))];
+    let mut m = model(&[]);
+    m.set_overlays_on(vec![("s1".into(), small()), ("s2".into(), three_large())])
+        .unwrap();
+    for _ in 0..2 {
+        m.set_overlays_on(vec![("s1".into(), three_large()), ("s2".into(), small())])
+            .unwrap();
+        assert_eq!((shown_on(&m, "s1"), shown_on(&m, "s2")), (3, 1));
+    }
+}
+
+/// What one sheet of the call got counts for the next: the workbook's limit holds.
+#[test]
+fn the_cell_limit_counts_the_sheets_placed_before_in_the_same_call() {
+    let mut m = model(&[]);
+    for _ in 0..2 {
+        m.set_overlays_on(vec![
+            ("s1".into(), three_large()),
+            ("s2".into(), three_large()),
+        ])
+        .unwrap();
+        assert_eq!((shown_on(&m, "s1"), shown_on(&m, "s2")), (3, 1));
+    }
+}
