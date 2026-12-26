@@ -58,7 +58,7 @@ describe("keeping unsent ops (S5 §5.1)", () => {
     const { hook } = setup();
     act(() => void hook.result.current.submit([set(0, 0, "a")]));
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(loadUnsent("u1", "wb1")).toEqual({ baseRev: 5, ops: [stamped(0, 0, "a")], tabNames: ["Sheet 1"], sent: [0] });
+    expect(loadUnsent("u1", "wb1")).toEqual({ baseRev: 5, ops: [stamped(0, 0, "a")], tabNames: ["Sheet 1"], sent: [0], by: [expect.any(String)] });
     await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
     expect(loadUnsent("u1", "wb1")).toBeNull();
   });
@@ -72,7 +72,7 @@ describe("keeping unsent ops (S5 §5.1)", () => {
     await waitFor(() => expect(calls).toHaveLength(1));
     await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(loadUnsent("u1", "wb1")).toEqual({ baseRev: 6, ops: [stamped(1, 0, "b")], tabNames: ["Sheet 1"], sent: [0] });
+    expect(loadUnsent("u1", "wb1")).toEqual({ baseRev: 6, ops: [stamped(1, 0, "b")], tabNames: ["Sheet 1"], sent: [0], by: [expect.any(String)] });
   });
 
   it("keeps nothing without a signed-in user, and nothing for another user's key", async () => {
@@ -677,5 +677,87 @@ describe("a request that got no answer (QA S3)", () => {
     await act(async () => calls[0]!.reject(conflict()));
     first.hook.unmount();
     expect(setup({ layoutRev: 5 }).hook.result.current.kept?.canReapply).toBe(true);
+  });
+});
+
+describe("a tab left with a write on its way (QA S3)", () => {
+  /** One opened tab of the workbook, as the screen mounts it: another tab is another hook on the same kept copy. */
+  function open(tab: string, rev = 5) {
+    const source = new SheetCellSource(snap(), { tab });
+    return renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab, session: "s", rev, source, onReload: vi.fn(), user: "u1", layoutRev: () => 0, tabNames: () => ["Sheet 1", "Sheet 2"] }));
+  }
+  const kept = () => loadUnsent("u1", "wb1")?.ops ?? null;
+  const on = (tab: string, r: number, c: number, input: string): CellOp => ({ op: "set", tab, r, c, input });
+
+  it("its saved edit is gone from the copy although another tab wrote meanwhile, and the tab opened again lists nothing", async () => {
+    const a = open("Sheet 1");
+    act(() => void a.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    a.unmount();
+    const b = open("Sheet 2");
+    act(() => void b.result.current.submit([set(1, 1, "b")]));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    // B's edit, still on its way, is kept; A's is saved.
+    expect(kept()).toEqual([on("Sheet 2", 1, 1, "b")]);
+    await act(async () => calls[1]!.resolve(reply({ rev: 7 })));
+    expect(kept()).toBeNull();
+    b.unmount();
+    const again = open("Sheet 1", 7);
+    expect(again.result.current.kept).toBeNull();
+  });
+
+  it("the tab opened again before the answer drops the edit from its list when the answer comes, and keeps what was typed since", async () => {
+    const a = open("Sheet 1");
+    act(() => void a.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    a.unmount();
+    const again = open("Sheet 1");
+    expect(again.result.current.kept?.rows.map(r => r.text)).toEqual(["a"]);
+    act(() => void again.result.current.submit([set(2, 0, "c")]));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    expect(again.result.current.kept).toBeNull();
+    expect(kept()).toEqual([on("Sheet 1", 2, 0, "c")]);
+    await act(async () => calls[1]!.resolve(reply({ rev: 7 })));
+    expect(kept()).toBeNull();
+  });
+
+  it("a write that fails after its tab was left stays kept, beside the other tab's", async () => {
+    const a = open("Sheet 1");
+    act(() => void a.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    a.unmount();
+    const b = open("Sheet 2");
+    act(() => void b.result.current.submit([set(1, 1, "b")]));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[0]!.reject(new ApiError(500, "boom")));
+    await act(async () => calls[1]!.resolve(reply({ rev: 6 })));
+    expect(kept()).toEqual([on("Sheet 1", 0, 0, "a")]);
+    b.unmount();
+    expect(open("Sheet 1").result.current.kept?.rows.map(r => r.text)).toEqual(["a"]);
+  });
+
+  it("a write too large to keep does not take the other tab's kept edits with it, and is still listed after Reload", async () => {
+    saveUnsent("u1", "wb1", { baseRev: 5, ops: [on("Sheet 1", 0, 0, "a")] });
+    const b = open("Sheet 2");
+    const huge = "x".repeat(1024 * 1024 + 1);
+    act(() => void b.result.current.submit([set(1, 1, huge)]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(b.result.current.keepFailed).toBe(true);
+    expect(kept()).toEqual([on("Sheet 1", 0, 0, "a")]);
+    await act(async () => calls[0]!.reject(conflict()));
+    act(() => b.result.current.reload());
+    expect(b.result.current.kept?.total).toBe(1);
+  });
+
+  it("Discard keeps the edit that is still being sent", async () => {
+    saveUnsent("u1", "wb1", { baseRev: 5, ops: [on("Sheet 1", 0, 0, "old")] });
+    const a = open("Sheet 1");
+    act(() => void a.result.current.submit([set(2, 0, "c")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    act(() => a.result.current.discardKept());
+    expect(a.result.current.kept).toBeNull();
+    expect(kept()).toEqual([on("Sheet 1", 2, 0, "c")]);
   });
 });

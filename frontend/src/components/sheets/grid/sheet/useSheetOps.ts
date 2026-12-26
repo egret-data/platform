@@ -12,11 +12,15 @@ import type { WorkbookDoc } from "@/api/generated/model";
 import { splitKeptOps, tabNamesIn } from "../../collab/keptFormulas";
 import { canReapply, describeOps, MERGE_TEXT, UNMERGE_TEXT, type OpRow } from "../../collab/reapply";
 import { isSignedOut, onSignOut } from "../../collab/signOutSync";
-import { clearUnsent, clearUnsentExcept, loadUnsent, saveUnsent, splitByTab, type Unsent } from "../../collab/unsentStore";
+import { aboutOf, clearUnsent, clearUnsentExcept, entriesOf, loadUnsent, onLeftBehind, saveUnsent, splitByTab, unsentOf, updateLeftBehind, type Unsent, type UnsentEntry } from "../../collab/unsentStore";
 import type { ApplyOpsResponse, CellOp } from "./types";
 
 /** `POST …/cells` takes at most 500 ops. */
 const MAX_OPS_PER_REQUEST = 500;
+
+let writers = 0;
+/** Unique also after a page reload: a copy from before it is nobody's. */
+const newWriter = () => `${Date.now().toString(36)}.${++writers}`;
 
 /** `set_all` and `set_range` show their typed text at once only up to this many cells; larger ones wait for the reply. */
 const OPTIMISTIC_MAX_CELLS = 10_000;
@@ -297,30 +301,78 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     if (!busy.current) revRef.current = options.rev;
   }, [options.rev]);
 
+  /** Marks this queue's ops in the kept copy. A new one each time its ops move to the list: from then on they wait for no answer. */
+  const writer = useRef<string>(newWriter());
+  /** The tab was left; requests on their way still get their answers. */
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+    };
+  }, []);
+
   const setKept = useCallback((next: Unsent | null) => {
     keptRef.current = next;
     setKeptState(next);
+    writer.current = newWriter();
   }, []);
 
-  /** Keeps `batches` (and what a list on screen still holds) for this user and workbook; nothing when none is signed in. */
-  const keep = useCallback((batches: readonly CellOp[][], baseRev: number, inFlight = false) => {
+  // A tab that was left (this one, opened again since, or another) got an answer: its saved edits leave the list.
+  useEffect(
+    () =>
+      onLeftBehind((user, wb, from, entries) => {
+        const now = keptRef.current;
+        if (now === null || user !== optionsRef.current.user || wb !== optionsRef.current.workbookId) return;
+        const before = entriesOf(now);
+        if (!before.some(e => e.by === from)) return;
+        const next = unsentOf([...before.filter(e => e.by !== from), ...entries], aboutOf(now));
+        keptRef.current = next;
+        setKeptState(next);
+      }),
+    [],
+  );
+
+  const typedEntries = useCallback((batches: readonly CellOp[][], inFlight: boolean): UnsentEntry[] => {
+    const { tab } = optionsRef.current;
+    // The first batch is the one in a request (or the one whose request just failed without an answer): the server may have it.
+    return batches.flatMap((ops, b) => ops.map((op): UnsentEntry => ({ op: op.tab == null ? { ...op, tab } : op, sent: inFlight && b === 0, by: writer.current })));
+  }, []);
+
+  /**
+   * The kept copy as it should be now: this tab's list on screen, then `batches`, beside what the other tabs keep. Theirs is read
+   * again each time: a tab that was left gets its answers meanwhile, and writing back the copy this tab found when it opened would
+   * list edits that are saved.
+   */
+  const compose = useCallback((batches: readonly CellOp[][], baseRev: number, inFlight: boolean): { next: Unsent | null; others: Unsent | null } => {
     const { user, workbookId, tab, tabNames, tabKeys } = optionsRef.current;
+    const stored = user == null ? null : loadUnsent(user, workbookId);
+    const others = stored === null ? null : splitByTab(stored, tab).rest;
+    const listed = entriesOf(keptRef.current).filter(e => (e.op.tab ?? tab) === tab);
+    const typed = typedEntries(batches, inFlight);
+    const bases = [...(others === null ? [] : [others.baseRev]), ...(listed.length === 0 ? [] : [keptRef.current!.baseRev]), ...(typed.length === 0 ? [] : [baseRev])];
+    const about = { baseRev: Math.min(...bases), tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }) };
+    return { next: unsentOf([...entriesOf(others), ...listed, ...typed], about), others };
+  }, [typedEntries]);
+
+  /** Keeps `batches` (and the list on screen) for this user and workbook; nothing when none is signed in. */
+  const keep = useCallback((batches: readonly CellOp[][], baseRev: number, inFlight = false) => {
+    const { user, workbookId, tabNames, tabKeys } = optionsRef.current;
     if (user == null || isSignedOut()) return;
-    const earlier = keptRef.current;
-    if (batches.length === 0) {
-      // Nothing waits: what is kept is the list on screen (other tabs' ops, or what a reload brought back), or nothing.
-      if (earlier === null) clearUnsent(user, workbookId);
-      else saveUnsent(user, workbookId, earlier);
-      setKeepFailed(false);
+    if (left.current) {
+      updateLeftBehind(user, workbookId, writer.current, typedEntries(batches, inFlight), { baseRev, tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }) });
       return;
     }
-    const ops = [...(earlier?.ops ?? []), ...batches.flat().map((op): CellOp => (op.tab == null ? { ...op, tab } : op))];
-    // The first batch is the one in a request (or the one whose request just failed without an answer): the server may have it.
-    const from = earlier?.ops.length ?? 0;
-    const sent = [...(earlier?.sent ?? []), ...(inFlight ? Array.from({ length: batches[0]!.length }, (_, i) => from + i) : [])];
-    const result = saveUnsent(user, workbookId, { baseRev: earlier === null ? baseRev : Math.min(earlier.baseRev, baseRev), ops, tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }), ...(sent.length > 0 ? { sent } : {}) });
-    setKeepFailed(result === "too_large");
-  }, []);
+    const { next, others } = compose(batches, baseRev, inFlight);
+    if (next === null) clearUnsent(user, workbookId);
+    // Too large or refused: the older copy went with it, and what the other tabs keep must not.
+    else if (saveUnsent(user, workbookId, next) === "too_large") {
+      if (others !== null) saveUnsent(user, workbookId, others);
+      setKeepFailed(batches.length > 0);
+      return;
+    }
+    setKeepFailed(false);
+  }, [compose, typedEntries]);
 
   /** The ops not yet answered, batch by batch, in the order they will be sent. */
   const waiting = useCallback((): CellOp[][] => {
@@ -413,14 +465,10 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   /** Keeps `batches` and shows them in the list (with Copy all) at once; `base` says which revision they were typed on. */
   const list = useCallback(
     (batches: CellOp[][], base: number, uncertain: boolean) => {
-      const earlier = keptRef.current;
       keep(batches, base, uncertain);
-      const { user, workbookId, tab, tabNames, tabKeys } = optionsRef.current;
-      const stored = user == null ? null : loadUnsent(user, workbookId);
-      const mine = batches.flat().map((op): CellOp => (op.tab == null ? { ...op, tab } : op));
-      setKept(stored ?? { baseRev: earlier === null ? base : Math.min(earlier.baseRev, base), ops: [...(earlier?.ops ?? []), ...mine], tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }) });
+      setKept(compose(batches, base, uncertain).next);
     },
-    [keep, setKept],
+    [compose, keep, setKept],
   );
   /** The revision of the grid the ops now being typed belong to: while a re-open is on its way the workbook's own revision is ahead of it. */
   const typedOn = useCallback((): number => {
@@ -754,20 +802,15 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const redo = useCallback(() => enqueueHistory("redo"), [enqueueHistory]);
 
   const reload = useCallback(() => {
-    const unsent = problemRef.current?.unsent ?? [];
+    const failed = problemRef.current;
     carry.current = null;
     problemRef.current = null;
     setProblem(null);
-    if (unsent.length > 0) {
-      // The copy kept when the write failed; when the browser could not store it, the ops the screen still holds.
-      const { user, workbookId, tab, tabNames, tabKeys } = optionsRef.current;
-      const stored = user == null ? null : loadUnsent(user, workbookId);
-      setKept(stored ?? { baseRev: baseRef.current, ops: unsent.flat().map((op): CellOp => (op.tab == null ? { ...op, tab } : op)), tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }) });
-    }
+    if (failed !== null && failed.unsent.length > 0) setKept(compose(failed.unsent, baseRef.current, failed.uncertain === true).next);
     // Read the revision again first, so the ops after the re-open send the token the server holds now.
     const { refreshRev, reloadWorkbook } = optionsRef.current;
     void reopenAfter(reloadWorkbook ?? refreshRev);
-  }, [reopenAfter, setKept]);
+  }, [compose, reopenAfter, setKept]);
 
   const noteSave = useCallback(() => {
     if (hold.current === null) gridRev.current = Math.max(gridRev.current, optionsRef.current.currentRev?.() ?? 0);
@@ -781,17 +824,15 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   }, []);
 
   const discardKept = useCallback(() => {
-    const { user, workbookId } = optionsRef.current;
     // Only this tab's ops: what other tabs of the workbook kept stays for them.
     const current = keptRef.current;
-    const rest = current === null ? null : splitByTab(current, optionsRef.current.tab).rest;
-    if (user != null) {
-      if (rest === null) clearUnsent(user, workbookId);
-      else saveUnsent(user, workbookId, rest);
-    }
-    setKept(rest);
+    setKept(current === null ? null : splitByTab(current, optionsRef.current.tab).rest);
     setKeepFailed(false);
-  }, [setKept]);
+    // What is still being sent, or stands under the banner, is not on the list and stays kept.
+    const failed = problemRef.current;
+    if (failed !== null) keep(failed.unsent, baseRef.current, failed.uncertain === true);
+    else keep(waiting(), baseRef.current, busy.current);
+  }, [keep, setKept, waiting]);
 
   // Evaluated on each render: the layout revision and the lease move without this hook knowing.
   const gate = options.gate ?? OPEN_GATE;
@@ -805,12 +846,10 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   useEffect(() => {
     const p = problemRef.current;
     if (!controlLost || p === null || p.kind !== "error" || p.unsent.length === 0) return;
-    const { user, workbookId, tab, tabNames, tabKeys } = optionsRef.current;
-    const stored = user == null ? null : loadUnsent(user, workbookId);
     problemRef.current = null;
     setProblem(null);
-    setKept(stored ?? { baseRev: baseRef.current, ops: p.unsent.flat().map((op): CellOp => (op.tab == null ? { ...op, tab } : op)), tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }) });
-  }, [controlLost, problem, setKept]);
+    setKept(compose(p.unsent, baseRef.current, p.uncertain === true).next);
+  }, [compose, controlLost, problem, setKept]);
   const { source: sourceNow, tab: tabNow } = options;
   const keptView = useMemo((): KeptView | null => {
     if (kept === null) return null;

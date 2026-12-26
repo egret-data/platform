@@ -18,6 +18,36 @@ export interface Unsent {
    * already, so an op that is not safe to do twice (a move, an insert…) is never offered again for them.
    */
   sent?: number[];
+  /**
+   * Who put each op here, in the order of `ops`: the write queue of one opened tab ("" for an op that is on a list and waits for nobody).
+   * A queue whose tab was left still gets its answers, and then takes out its own ops and no one else's.
+   */
+  by?: string[];
+}
+
+/** One kept op with what the copy says about it. */
+export interface UnsentEntry {
+  op: CellOp;
+  sent: boolean;
+  by: string;
+}
+
+export function entriesOf(u: Unsent | null): UnsentEntry[] {
+  if (u === null) return [];
+  const sent = new Set(u.sent ?? []);
+  return u.ops.map((op, i) => ({ op, sent: sent.has(i), by: u.by?.[i] ?? "" }));
+}
+
+/** What a copy says beside its ops. */
+export function aboutOf(u: Unsent): Omit<Unsent, "ops" | "sent" | "by"> {
+  return { baseRev: u.baseRev, doc: u.doc, tabNames: u.tabNames, tabKeys: u.tabKeys };
+}
+
+/** The copy that holds `entries`, or null when there are none. */
+export function unsentOf(entries: readonly UnsentEntry[], about: Omit<Unsent, "ops" | "sent" | "by">): Unsent | null {
+  if (entries.length === 0) return null;
+  const sent = entries.flatMap((e, i) => (e.sent ? [i] : []));
+  return { ...about, ops: entries.map(e => e.op), ...(sent.length > 0 ? { sent } : {}), ...(entries.some(e => e.by !== "") ? { by: entries.map(e => e.by) } : {}) };
 }
 
 /** 1 MB of UTF-8. Above it the copy is not kept and the screen says the changes are only in this tab. */
@@ -74,6 +104,7 @@ function isUnsent(v: unknown): v is Unsent {
   if (v.tabNames !== undefined && !(Array.isArray(v.tabNames) && v.tabNames.every(n => typeof n === "string"))) return false;
   if (v.tabKeys !== undefined && !(Array.isArray(v.tabKeys) && v.tabKeys.every(n => typeof n === "string"))) return false;
   if (v.sent !== undefined && !(Array.isArray(v.sent) && v.sent.every(n => typeof n === "number" && Number.isInteger(n) && n >= 0))) return false;
+  if (v.by !== undefined && !(Array.isArray(v.by) && v.by.every(n => typeof n === "string"))) return false;
   if (v.doc === undefined) return true;
   return isObject(v.doc) && isObject(v.doc.base) && isObject(v.doc.mine);
 }
@@ -137,23 +168,35 @@ export function clearUnsentExcept(user: string): void {
   removeWhere(key => !key.startsWith(mine));
 }
 
+type LeftBehind = (user: string, wb: string, writer: string, entries: readonly UnsentEntry[]) => void;
+const listeners = new Set<LeftBehind>();
+
+/** Called when the write queue of a tab that was left has an answer: `entries` is what it still waits for. */
+export function onLeftBehind(listener: LeftBehind): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/**
+ * A queue whose tab was left tells what it still waits for. Only its own ops change: other queues have written since, and what
+ * they (and the list on screen) hold is theirs. `about` is used when the copy is new.
+ */
+export function updateLeftBehind(user: string, wb: string, writer: string, entries: readonly UnsentEntry[], about: Omit<Unsent, "ops" | "sent" | "by">): void {
+  const stored = loadUnsent(user, wb);
+  const others = entriesOf(stored).filter(e => e.by !== writer);
+  const base = others.length > 0 && stored !== null ? { ...about, baseRev: Math.min(stored.baseRev, about.baseRev) } : about;
+  const next = unsentOf([...others, ...entries], base);
+  if (next === null) clearUnsent(user, wb);
+  else saveUnsent(user, wb, next);
+  for (const listener of listeners) listener(user, wb, writer, entries);
+}
+
 /** The ops of `u` that belong to `tab` (an op without a tab belongs to it), which of them were in flight, and what is left for the other tabs. */
 export function splitByTab(u: Unsent, tab: string): { mine: CellOp[]; mineSent: boolean[]; rest: Unsent | null } {
-  const sent = new Set(u.sent ?? []);
-  const mine: CellOp[] = [];
-  const mineSent: boolean[] = [];
-  const rest: CellOp[] = [];
-  const restSent: number[] = [];
-  u.ops.forEach((op, i) => {
-    if ((op.tab ?? tab) === tab) {
-      mine.push(op);
-      mineSent.push(sent.has(i));
-    } else {
-      if (sent.has(i)) restSent.push(rest.length);
-      rest.push(op);
-    }
-  });
-  const { sent: _drop, ...others } = u;
-  void _drop;
-  return { mine, mineSent, rest: rest.length === 0 ? null : { ...others, ops: rest, ...(restSent.length > 0 ? { sent: restSent } : {}) } };
+  const isMine = (e: UnsentEntry) => (e.op.tab ?? tab) === tab;
+  const entries = entriesOf(u);
+  const mine = entries.filter(isMine);
+  return { mine: mine.map(e => e.op), mineSent: mine.map(e => e.sent), rest: unsentOf(entries.filter(e => !isMine(e)), aboutOf(u)) };
 }
