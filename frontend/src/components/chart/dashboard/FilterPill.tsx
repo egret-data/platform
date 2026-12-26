@@ -237,9 +237,9 @@ export function FilterControl({ param, value, options, onChange }: Props) {
   if (param.type === "date" && param.operator === "range") {
     const [start, end] = Array.isArray(value) ? (value as string[]) : ["", ""];
     return (
-      <div className="flex items-center gap-1">
+      // Stacked, as `DateFilterPicker` stacks its "between" pair: two date buttons do not fit side by side in the popover.
+      <div className="flex flex-col gap-1">
         <DateField aria-label={`${param.name} min`} className="h-8 text-sm" value={start ?? ""} onChange={(v) => onChange([v, end ?? ""])} />
-        <span className="text-muted-foreground">–</span>
         <DateField aria-label={`${param.name} max`} className="h-8 text-sm" value={end ?? ""} onChange={(v) => onChange([start ?? "", v])} />
       </div>
     );
