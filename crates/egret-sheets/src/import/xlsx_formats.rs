@@ -393,9 +393,9 @@ fn read_all(
 
 /// Counts the bytes taken since the last event; refuses to read once one event passes
 /// [`MAX_EVENT_BYTES`], so a huge attribute or text run is never buffered whole.
-struct Capped<R> {
-    inner: R,
-    used: Rc<Cell<u64>>,
+pub(super) struct Capped<R> {
+    pub(super) inner: R,
+    pub(super) used: Rc<Cell<u64>>,
 }
 
 impl<R: Read> Read for Capped<R> {

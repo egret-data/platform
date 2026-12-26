@@ -6,23 +6,26 @@
 //! 2. [`Layout::scan`] finds the workbook where `_rels/.rels` points, as calamine does, so the
 //!    per-part caps apply to the parts calamine will read (`.xlsb`/`.ods` refused); then every
 //!    zip entry is inflated into a counting sink under `max_uncompressed` (declared sizes are not
-//!    trusted);
+//!    trusted), and a worksheet or the shared strings with a run over [`MAX_RUN`] is refused;
 //! 3. calamine streams the chosen sheet's cells (`worksheet_cells_reader`, never
 //!    `worksheet_range`, which allocates the declared dimension) into a [`Builder`] that counts
 //!    against the cell and grid limits.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::rc::Rc;
 
 use calamine::{DataRef, Reader, SheetType, SheetVisible, Xlsx};
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use quick_xml::events::{BytesStart, Event};
 
 use super::xlsx_formats::{
-    builtin_num_fmt, read_format_parts, read_formats, RawFormats, MAX_NUM_FMT,
+    builtin_num_fmt, read_format_parts, read_formats, Capped, RawFormats, MAX_EVENT_BYTES,
+    MAX_NUM_FMT,
 };
 use super::{
     sniff, text_cell, Builder, Format, ImportError, ImportSheetInfo, ImportWarning,
@@ -42,6 +45,15 @@ const MAX_SMALL_PART: u64 = 4 * 1024 * 1024;
 /// `sharedStrings.xml` in the workbook folder, unpacked: calamine holds every shared string in
 /// memory at once.
 const MAX_SHARED_STRINGS_PART: u64 = 128 * 1024 * 1024;
+/// The most one tag, comment or run of text of a worksheet or of the shared strings may span, and
+/// the most text one cell may hold in all. An XML reader keeps each whole, so without a limit a
+/// small file of spaces costs hundreds of megabytes. Real files stay far below: Excel's longest
+/// text is 32,767 characters, 230 KB with every one written as a character reference.
+const MAX_RUN: u64 = MAX_EVENT_BYTES;
+/// The most text a worksheet's cells may hold in all. Each cell gets its own copy of a shared
+/// string, so one string of 32 KB used by 200,000 cells would be 6.5 GB. As much as the shared
+/// strings part may hold: a file that uses each string once never meets it first.
+const MAX_SHEET_TEXT: u64 = MAX_SHARED_STRINGS_PART;
 /// How a time without a date is shown when its own format needs one.
 const TIME_FORMAT: &str = "h:mm:ss";
 /// Bytes inflated per read in the guard pass.
@@ -340,6 +352,125 @@ pub(super) fn inflate(
     }
 }
 
+/// Counts what it passes on in `total`, and fails once that is over `cap`.
+struct Counted<'a, R> {
+    inner: R,
+    total: &'a mut u64,
+    cap: u64,
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        *self.total += n as u64;
+        if *self.total > self.cap {
+            return Err(std::io::Error::other("part too large"));
+        }
+        Ok(n)
+    }
+}
+
+/// [`inflate`] for a part calamine reads as XML while it holds each event whole: also refused at
+/// the first event, or the first cell's text, over [`MAX_RUN`]. The same parser as calamine's
+/// decides where an event ends.
+fn inflate_xml(
+    entry: &mut impl Read,
+    buf: &mut [u8],
+    budget: u64,
+    limit: Option<u64>,
+    limits: &Limits,
+) -> Result<u64, ImportError> {
+    let mut total = 0;
+    let used = Rc::new(Cell::new(0));
+    let part = Counted {
+        inner: entry,
+        total: &mut total,
+        cap: limit.map_or(budget, |l| l.min(budget)),
+    };
+    let mut reader = quick_xml::Reader::from_reader(Capped {
+        inner: BufReader::with_capacity(INFLATE_BUF, part),
+        used: used.clone(),
+    });
+    // As calamine sets it, so it does not stop earlier than calamine does.
+    let config = reader.config_mut();
+    config.check_end_names = false;
+    config.check_comments = false;
+    let mut event = Vec::new();
+    // The text of the open `<c>` or `<si>`, which may come in many pieces.
+    let mut text: Option<u64> = None;
+    let mut seen: u64 = 0;
+    loop {
+        event.clear();
+        used.set(0);
+        seen += 1;
+        if seen.is_multiple_of(CHECK_EVERY) {
+            limits.check_deadline()?;
+        }
+        let read = reader.read_event_into(&mut event);
+        if used.get() > MAX_RUN {
+            return Err(ImportError::format());
+        }
+        let is_cell = |name: &str| matches!(name, "c" | "si");
+        match read {
+            Ok(Event::Start(e)) if is_cell(e.local_name().as_ref()) => text = Some(0),
+            Ok(Event::End(e)) if is_cell(e.local_name().as_ref()) => text = None,
+            Ok(Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)) => {
+                if let Some(n) = &mut text {
+                    *n += used.get();
+                    if *n > MAX_RUN {
+                        return Err(ImportError::format());
+                    }
+                }
+            }
+            // Not XML from here on, so no reader gets further; what is left still counts.
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    let mut rest = reader.into_inner().inner;
+    inflate(&mut rest, buf, u64::MAX, None, false, limits)?;
+    drop(rest);
+    Ok(total)
+}
+
+/// The [`part_key`]s of the parts the workbook's `<sheet>` elements name (see [`sheet_path`]).
+fn sheet_keys(workbook: &[u8], rels: &[u8], dir: &str) -> HashSet<Vec<u8>> {
+    let each = |xml: &[u8], name: &str, f: &mut dyn FnMut(&BytesStart<'_>)| {
+        let mut reader = quick_xml::Reader::from_reader(xml);
+        let mut buf = Vec::new();
+        loop {
+            match reader.read_event_into(&mut buf) {
+                Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.local_name().as_ref() == name => {
+                    f(&e)
+                }
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+    };
+    let mut ids = HashSet::new();
+    each(workbook, "sheet", &mut |e| ids.extend(attr(e, "id")));
+    let mut out = HashSet::new();
+    each(rels, "Relationship", &mut |e| {
+        if attr(e, "Id").is_some_and(|id| ids.contains(&id)) {
+            if let Some(target) = attr(e, "Target") {
+                out.insert(part_key(target_path(&target, dir).as_bytes()));
+            }
+        }
+    });
+    out
+}
+
+/// A relationship's target as a zip path: an absolute one without its `/`, a relative one joined
+/// to the workbook folder, as calamine joins it.
+fn target_path(target: &str, dir: &str) -> String {
+    match target.strip_prefix('/') {
+        Some(abs) => abs.to_string(),
+        None => format!("{dir}{target}"),
+    }
+}
+
 /// Inflate every entry under the byte budget, after [`Layout::scan`]; keep the small parts this
 /// module reads itself.
 fn guard_zip(path: &Path, limits: &Limits) -> Result<Parts, ImportError> {
@@ -352,7 +483,12 @@ fn guard_zip(path: &Path, limits: &Limits) -> Result<Parts, ImportError> {
         dir: layout.dir.clone(),
         ..Parts::default()
     };
-    for i in 0..zip.len() {
+    // The workbook and its relationships first: they name the worksheets.
+    let mut order: Vec<usize> = (0..zip.len()).collect();
+    let names: Vec<Vec<u8>> = zip.file_names_raw().map(part_key).collect();
+    order.sort_by_key(|&i| names[i] != layout.workbook && names[i] != layout.workbook_rels);
+    let mut sheets: Option<HashSet<Vec<u8>>> = None;
+    for i in order {
         limits.check_deadline()?;
         if i == layout.package_rels {
             continue;
@@ -362,6 +498,14 @@ fn guard_zip(path: &Path, limits: &Limits) -> Result<Parts, ImportError> {
             continue;
         }
         let key = part_key(entry.name_raw());
+        if key != layout.workbook && key != layout.workbook_rels {
+            let sheets =
+                sheets.get_or_insert_with(|| sheet_keys(&parts.workbook, &parts.rels, &parts.dir));
+            if key == layout.shared_strings || sheets.contains(&key) {
+                budget -= inflate_xml(&mut entry, &mut buf, budget, layout.limit(&key), limits)?;
+                continue;
+            }
+        }
         let slot = if key == layout.workbook {
             Some(&mut parts.workbook)
         } else if key == layout.workbook_rels {
@@ -449,6 +593,7 @@ fn read_inner(
     {
         let mut reader = wb.worksheet_cells_reader(&chosen.name).map_err(fmt)?;
         let mut seen: u64 = 0;
+        let mut text: u64 = 0;
         while let Some(cell) = reader.next_cell().map_err(fmt)? {
             seen += 1;
             if seen.is_multiple_of(CHECK_EVERY) {
@@ -480,6 +625,12 @@ fn read_inner(
                 DataRef::Error(e) => RawCell::Error(e.to_string()),
                 DataRef::Empty => RawCell::Empty,
             };
+            if let RawCell::Text(s) = &raw {
+                text += s.len() as u64;
+                if text > MAX_SHEET_TEXT {
+                    return Err(ImportError::format());
+                }
+            }
             b.note_truncated(col, cut);
             b.put(row, col, raw);
         }
@@ -798,8 +949,7 @@ fn coded_styles(styles: &[u8]) -> HashMap<u32, String> {
     out
 }
 
-/// The zip path of a sheet, through the workbook part and its relationships: an absolute target
-/// without its `/`, a relative one joined to the workbook folder `dir`, as calamine joins it.
+/// The zip path of a sheet, through the workbook part and its relationships ([`target_path`]).
 fn sheet_path(workbook: &[u8], rels: &[u8], dir: &str, name: &str) -> Option<String> {
     let mut rid = None;
     let mut reader = quick_xml::Reader::from_reader(workbook);
@@ -827,10 +977,7 @@ fn sheet_path(workbook: &[u8], rels: &[u8], dir: &str, name: &str) -> Option<Str
                     && attr(&e, "Id").as_deref() == Some(rid.as_str()) =>
             {
                 let target = attr(&e, "Target")?;
-                return Some(match target.strip_prefix('/') {
-                    Some(abs) => abs.to_string(),
-                    None => format!("{dir}{target}"),
-                });
+                return Some(target_path(&target, dir));
             }
             Ok(Event::Eof) | Err(_) => return None,
             _ => {}
@@ -1091,7 +1238,9 @@ mod tests {
         for (name, head, size) in entries {
             w.start_file(*name, o).unwrap();
             w.write_all(head).unwrap();
-            let chunk = vec![b' '; 1 << 20];
+            // A tag in every MiB: a run without one has a limit of its own.
+            let mut chunk = vec![b' '; 1 << 20];
+            chunk[..4].copy_from_slice(b"<x/>");
             let mut left = size.saturating_sub(head.len());
             while left > 0 {
                 let n = left.min(chunk.len());
