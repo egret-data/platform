@@ -1,6 +1,7 @@
 # R5 Egret Sheets on StarRocks — design
 
-Date: 2026-12-26. Status: **draft for the owner** (Egret Lead). Open questions in §13.
+Date: 2026-12-26, revised 2026-12-27 after QA measured StarRocks 4.2.0. Status: **draft for
+the owner** (Egret Lead). Open questions in §13.
 
 Decision behind it (owner, 2026-12-26): StarRocks is added to Sheets after all other Sheets work. Order: remaining
 Sheets features, real-time co-editing, **StarRocks**, then Airflow. This spec is written early so it can be approved
@@ -11,10 +12,12 @@ branches were read at `batch/sheets-g4-be` @ `e497c6473`, `batch/sheets-be-2` @ 
 `feat/r5-sheets-g6-extract` @ `62f624024`, `feat/r5-sheets-g5-t1` @ `e534e1b91`, `batch/sheets-g7b-xlsx` @ `77f40fa38`.
 
 StarRocks facts come from its documentation and source at the **4.2.0** tag, the version Egret provisions by default
-(`docs/en/guides/engine-versions.md`). Sources are listed in §14. Nothing here was measured on a running StarRocks:
-every claim that needs one is a numbered spike (§11), and each says which design choice it can change.
+(`docs/en/guides/engine-versions.md`). Sources are listed in §14. QA then measured part of them on Egret's all-in-one
+image 4.2.0: one node, native grants. **Not measured:** Ranger policies, Iceberg time travel, several FEs, JWT login.
+Every claim that still needs a running StarRocks is a numbered spike (§11), and each says which choice it can change.
 
-Marks: **[Today]** read in the code, **[Doc]** StarRocks documentation or source, **[Spike n]** must be measured.
+Marks: **[Today]** read in the code, **[Doc]** StarRocks documentation or source,
+**[Measured]** by QA on 4.2.0, **[Spike n]** must be measured.
 
 ## 1. Goal and exit
 
@@ -41,9 +44,9 @@ rules; StarRocks older than 4.1; making a StarRocks internal table readable at a
 | # | Finding | Consequence |
 |---|---|---|
 | F1 | **Bound parameters skip masks and row filters on the official StarRocks images.** They travel as `COM_STMT_PREPARE` (`egret-query/src/execution/connector/starrocks.rs:318-349`), and `docs/en/guides/engine-versions.md:30` records that such statements get no mask and no row filter. Only Egret's patched FE closes it, and an external engine may run any image | Sheets never binds on StarRocks. Values are written as escaped literals and sent as text (§7.2) |
-| F2 | **A refusal by StarRocks is not recognised.** The connector returns every server error as untyped text (`starrocks.rs:277-280, 386-388`), the port maps that to `InvalidInput` (`port_impl.rs:72, 143`), and Sheets answers 500 (`routes_workbook.rs:2642-2650`). So a viewer without a grant sees an internal error, and `probe_source` treats the refusal as "could not check" and **stores the source** (`routes_workbook.rs:2742-2749`) | Typed errors come first (slice R0). This is a defect on `main` today |
+| F2 | **A refusal by StarRocks is not recognised. [Measured]** The connector returns every server error as untyped text (`starrocks.rs:277-280, 386-388`), the port maps that to `InvalidInput` (`port_impl.rs:72, 143`), and Sheets answers 500 (`routes_workbook.rs:2642-2650`). A reader without a grant sees an internal error, and `probe_source` treats the refusal as "could not check" and **stores the source** with 201 (`routes_workbook.rs:2742-2749`); Trino answers 403. No row and no engine text leaked | A defect on `main`, fixed separately in issue #1365. R0 builds on that fix |
 | F3 | **Column types arrive incomplete.** The connector reports the wire type name only: `decimal` without precision and scale, no boolean, unknown types as `string` (`starrocks.rs:664-684`). `calc.rs:118-126` then reads `decimal` as `DECIMAL(38,0)` and `lift_engine.rs:323-324` drops the column; `datetime` is not a formula type at all (`calc.rs:128-133`) | Real types are read once per open (§5.2, slice R0) |
-| F4 | **Scrolling may already be wrong.** Rows past the first page use `LIMIT n OFFSET m` without `ORDER BY` (`window.rs:39`). The 4.2 documentation says OFFSET without ORDER BY is *ignored*; the 4.2 planner source carries the offset. They disagree | **[Spike 1]**, first task of R0. Whatever it says, the target orders every page after the first |
+| F4 | **Pages past the first do not fit together. [Measured]** They use `LIMIT n OFFSET m` without `ORDER BY` (`window.rs:39`). StarRocks applies the offset, against its own documentation, but in no fixed order: 50 pages of 100 rows over a 5,000-row table held only 2,350 to 2,598 different rows. With `ORDER BY` all 5,000 came back. The first 500 rows, all that `main` opens today, were complete in 30 of 30 runs, but nothing guarantees it | Also in issue #1365. Rows past 500 must **never** be opened with this SQL: half the table would be missing without a word |
 | F5 | **Iceberg time travel exists.** `VERSION AS OF` for Iceberg catalogs is documented from **v3.4.0** (labelled beta), and metadata tables such as `$history` from **v3.4.1** | Iceberg tables on StarRocks can be pinned like on Trino (§6). Internal tables cannot |
 | F6 | **`\|\|` is logical OR** in StarRocks' default SQL mode, `"x"` is a string, and there is no `TRY_CAST`, `IS_FINITE`, `LIKE … ESCAPE`, `IS NOT DISTINCT FROM` or `TIMESTAMP '…'` in its grammar or function list | The compiler needs semantic building blocks per engine, not renamed functions (§4) |
 | F7 | **Explore charts already run on StarRocks**: `chartquery::build(database.engine, …)` (`egret-bi/src/routes.rs:2670`) with StarRocks forms for dates, quartiles and null-safe equality (`chartquery.rs:259-296, 690-701`). Sheets passes a hard-coded `Engine::Trino` (`viz/plan.rs:278-279`) | Pivots and charts are mostly plumbing plus the relation under them |
@@ -208,9 +211,9 @@ by `dup`. That stays correct on StarRocks, with one gain: Primary Key tables **d
 probe (`deep.rs:374-377`). A row filter only removes rows, so the key stays unique. Views, SQL and Duplicate Key tables
 keep the probe.
 
-Pages of the unsorted first screen have no `ORDER BY` on either engine, so two pages can overlap when StarRocks reads
-tablets in another order. Target for StarRocks: the first page stays unordered and fast; any page with an offset goes
-through the ordered path. The client asks for the first page again in that order when the user scrolls past it.
+Pages of the unsorted first screen have no `ORDER BY` on either engine, and on StarRocks such pages overlap (F4). Target
+for StarRocks: the first page stays unordered and fast; any page with an offset goes through the ordered path. The
+client asks for the first page again in that order when the user scrolls past it.
 
 ## 6. Consistency
 
@@ -226,14 +229,20 @@ through the ordered path. The client asks for the first page again in that order
 Documentation: *Time Travel with Iceberg Catalog*, "supported from v3.4.0 onwards", marked beta (§14). At 4.2.0 the
 analyzer wraps the **same** table reference when it applies a mask or row filter
 (`SecurityPolicyRewriteRule.buildView`), so the version clause should survive. Because a mistake here would show data
-without its filter, it is **[Spike 7]** and a permanent live test, not an assumption.
+that is hidden from the reader, it is **[Spike 7]** and a permanent live test, not an assumption.
 
 Rules for the pin:
 
-- The id is read by the connection's service identity, then by the viewer if that fails: today's order
-  (`routes_workbook.rs:2799-2841`). `current_snapshot_as_service` answers nothing for StarRocks today
-  (`port_impl.rs:468-470`). Egret's patched FE checks grants on metadata tables, so the viewer's read may be refused;
-  then the table opens live, as on Trino.
+- **The reader's own `describe` of the current table comes first**, as today (`routes_workbook.rs:2814-2816`). Only when
+  it succeeds is the id read, by the connection's service identity, then by the viewer if that fails
+  (`routes_workbook.rs:2817-2840`). A refused person never triggers the service read.
+- `current_snapshot_as_service` answers nothing for StarRocks today (`port_impl.rs:468-470`). Egret's patched FE checks
+  grants on metadata tables, so the viewer's read may be refused; then the table opens live, as on Trino.
+- **The policy of now applies to the data of then.** A mask or filter added after the pin was taken must hold at the old
+  snapshot. The harder case is a masked column that was renamed: the policy names the new column, the old snapshot has
+  the old one. Until spike 7 shows that StarRocks covers this, a pin is used only when the table's columns (names and
+  types) are the same at the snapshot and now. Otherwise the latest data is read, with a warning like the one for
+  an expired point. Two columns that swapped names pass that comparison, so spike 7 includes them.
 - **Key.** Pins are keyed `catalog.schema.table` (`source.rs:86-91`) and stored in sessions and refresh points. Two
   connections can use one catalog name for different catalogs. StarRocks keys are written
   `starrocks:<database id>:<catalog>.<schema>.<table>`. Trino keys do not change, so old sessions and points stay valid.
@@ -253,7 +262,9 @@ Rules for the pin:
 
 To shorten the 10 minutes for internal tables, the index key can carry a **change mark**: the newest
 `VISIBLE_VERSION_TIME` from `information_schema.partitions_meta` **[Doc]**. It is not a pin. It only makes an old index
-unusable after a load. Whether a viewer or the service user may read it is **[Spike 8]**; without it the 10 minutes stay.
+unusable after a **load**; it does not move when a policy changes. After a new row filter, a cached index or count can
+stay up to 10 minutes old, as on Trino today. Rows do not: every window still runs as the reader, under the policy of
+that moment. Whether a viewer or the service user may read it is **[Spike 8]**; without it the 10 minutes stay.
 
 ### 6.3 What the screen says
 
@@ -282,9 +293,11 @@ row filters, and a copy per viewer would store governed data outside the engine.
   only is therefore "unknown". Safe, but vague. Target: ask the profile of the engine behind this connection. If that
   engine has no profile, keep the all-agree rule. Internal tables have no registered catalog, so the answer stays
   unknown.
-- **Refusals** become `Forbidden`: codes 5203 and 5204, both already recorded in this repository
-  (`engine_sql_starrocks.rs:1820`, `engine-versions.md:64`). The engine's words go to the log only, as for Trino
-  (`port_impl.rs:32-35`).
+- **Refusals** become `Forbidden`, but only when they answer **the reader's own statement**: code 5203 **[Measured]**
+  and 5204 (views, `engine-versions.md:64`; not measured). `EXECUTE AS` without the IMPERSONATE right answers 5203 too
+  **[Measured]**. That is a setup fault: login, `EXECUTE AS` and `SET` keep an error of their own, so a broken service
+  login never tells every reader that they have no access. A missing table is 5502 **[Measured]** and becomes "not
+  found". The engine's words go to the log only, as for Trino (`port_impl.rs:32-35`).
 
 ### 7.2 Values in SQL
 
@@ -298,6 +311,13 @@ doubles `\` before `'` for StarRocks (`dialect.rs:22-29`).
   at `:158-165` guards it. The refusal is removed in the **same commit** that switches this line to `quote_string`.
 - Source SQL has already passed the read-only gate, which refuses the comment and quoting forms two lexers could read
   differently (`readonly.rs:18-28`).
+- **What an escaping mistake would cost.** `execute` has no guard against a second statement
+  (`starrocks.rs:104-110`), and StarRocks runs every statement it is sent. So one mistake is a second statement, not
+  only a wrong filter. A test renders every kind of Sheets statement with `;`, `\'` and a trailing `\` in its values and
+  proves that the result parses as **exactly one read-only statement**.
+- **`describe` refuses any `;`**, also inside text (`starrocks.rs:129-138, 370`). A statement with values written in must
+  not go through it, or a filter on `a;b` fails. Sheets describes the bare source only; the types of calculated columns
+  come from the compiler. A source whose own SQL holds a `;` inside text stays refused, as today.
 - On StarRocks, Sheets calls only verbs without parameters. A test fails if a Sheets path passes parameters to a
   StarRocks connection.
 - A side effect: StarRocks TIME columns, refused with bound parameters (`starrocks.rs:513-527`), and midnight
@@ -306,26 +326,40 @@ doubles `\` before `'` for StarRocks (`dialect.rs:22-29`).
 ### 7.3 Session
 
 StarRocks sessions run on server defaults today; the connector sets nothing after login (`starrocks.rs:267-280`).
-Sheets sets, after `EXECUTE AS` and before its one statement:
+Sheets sets, after `EXECUTE AS` and before its one statement, in this order. A user without rights could set
+`query_timeout` and `lower_upper_support_utf8`; `SET GLOBAL` was refused **[Measured]**. Except for
+`lower_upper_support_utf8`, a setting that fails stops the read.
 
 | Setting | Value | Why |
 |---|---|---|
+| `sql_dialect` | `starrocks` | Under `trino` a `\` in text is no longer an escape **[Measured]**: `'a\\b'` has 4 characters instead of 3. Doubled quotes keep the text closed, but every value with a `\` changes and filters match the wrong rows |
+| `sql_select_limit` | `9223372036854775807` (StarRocks' own default) | With a limit of 3, a read returned 3 rows and no error while the count said 5,000 **[Measured]**. A server-wide limit would cut tables and exports silently |
 | `sql_mode` | `ONLY_FULL_GROUP_BY` (StarRocks' own default) | An operator's global `ALLOW_THROW_EXCEPTION` would turn `#VALUE!` into a failed query. `PIPES_AS_CONCAT` and `MODE_DOUBLE_LITERAL` stay off so a saved query means the same as in SQL Lab |
 | `query_timeout` | The request's own limit, at least 1 s | A dropped client is noticed, but the server should stop by itself |
 | `time_zone` | `UTC` | `window.rs` reads zone-less times as UTC. `now()` in a source is then UTC |
-| `lower_upper_support_utf8` | `true` | Unicode case, as on Trino. The one setting that changes a user function (`upper`, `lower`) in a source. If the FE does not know it, go on and warn (§4.4) |
+| `lower_upper_support_utf8` | `true` | Unicode case, as on Trino. The one setting that changes a user function (`upper`, `lower`) in a source. An ordinary user may set it **[Measured]**. If the FE does not know it, go on and warn (§4.4) |
 | `query_mem_limit`, `enable_spill` | For index builds only | §5.2 |
 
-`/*+` in a StarRocks source is refused with "optimizer hints are not allowed in sheet sources" (F8). It applies when a
-source is saved **and** when it is read, because old workbooks may hold one.
+`quote_string` holds under every mode tried: `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` did not change how `\` and `''` are
+read **[Measured]**.
+
+**Hints.** A `SET_VAR` hint inside a subquery did change `query_timeout` and `sql_dialect` **[Measured]**, so it can undo
+the table above. `/*+` in a StarRocks source is refused with "optimizer hints are not allowed in sheet sources" (F8).
+The check runs on the source text **as written**, before any value is put in, both when a source is saved and at
+**every read**: old workbooks, saved queries and datasets can hold one or gain one later.
 
 ### 7.4 Limits and cancel
 
 - Every read keeps its outer timeout (`port_impl.rs:577-594`). Dropping the connection stops the query on StarRocks;
   that was measured on 4.1.6 and is pinned by tests (`starrocks.rs:313-317`).
 - "Cancel" for index builds needs an id. Sheets keeps the connection id and sends `KILL QUERY <id>` from a second
-  connection **with the same login**. The documentation says `KILL` needs no privilege, so the id is never taken from
-  a request: it stays in the server's table of its own queries, like Trino's ids (`tracked.rs:18-39`).
+  connection **with the same login**. That works with and without `EXECUTE AS` **[Measured]**. Another login gets 5203
+  and needs the OPERATE right **[Measured]**, although the documentation says `KILL` needs none.
+- **Who may use an id.** All readers of an impersonated connection share the service login, so StarRocks would let any of
+  them stop any other's query. In Sheets, Egret alone prevents it: the id is never taken from a request or sent to a client. It
+  stays in the server's own table (as Trino's ids do, `tracked.rs:18-39`), tied to workspace, user and connection, and
+  a cancel looks it up by those. A test proves that another person cannot cancel it.
+  SQL Lab uses the same login; whether a user can send `KILL` there is outside this spec and was not checked.
 - No progress figure; the client already shows a plain "building" state without one.
 
 ### 7.5 Places that assume Trino
@@ -378,7 +412,7 @@ before pivots, because otherwise pivots would ship with a promise that changes l
 
 | Slice | Content | Size | Needs |
 |---|---|---|---|
-| **R0 Foundation** | Spikes 1, 2, 4. Typed errors (refused, missing, timeout, memory). Real column types. Session profile. `render_text`. Hint refusal. Correct pages past the first | M | — |
+| **R0 Foundation** | Spikes 2 and 4. Typed errors beyond #1365 (missing, timeout, memory, setup). Real column types. Session settings. `render_text`. Hint refusal at every read | M | #1365 merged |
 | **R1 Read** | Dialect in seek, filters, windows. Sort, filter, deep rows, count, summary, Ctrl+Arrow. Declared key. `KILL QUERY`. Live mark | L | R0 |
 | **R2 Take out** | Row stream from StarRocks with cancel, export to the workspace limit, extract to cells | M | R1, G6 on main |
 | **R3 Hold still** | Iceberg pins, refresh points, expired snapshots, change mark | M | R1, spikes 7 and 8 |
@@ -386,7 +420,7 @@ before pivots, because otherwise pivots would ship with a promise that changes l
 | **R5 Formulas** | R5a: dialect trait, Trino text unchanged (M). R5b: StarRocks row functions (M). R5c: whole-column, conditional, lookup (L). R5d: formulas in cells, formula check (S). R5e: pivots over calculated columns (S) | L | R1; spikes 3 and 5 |
 | **R6 Close** | Performance run, docs sweep, removal of `unsupported_engine` | S | All |
 
-- R0 is worth doing **before** its turn: F2 and possibly F4 are defects users can meet today. See Q1.
+- The refusal and the page order are fixed before this phase, in issue #1365. If page order is not in it, R0 takes it.
 - R2, R3 and R5a can run in parallel after R1.
 - Until R5c, a StarRocks table with a calculated column shows its rows and one sentence in that column, instead of
   failing as a whole. That is part of R1.
@@ -407,11 +441,14 @@ runner becomes engine-neutral:
   1900-03-01, accented and four-byte characters, `\`, `'`, `` ` ``, `"`, `%`, `_`, trailing spaces.
 
 **Without an engine** (every CI run): SQL snapshots for both dialects, the injection suite with StarRocks payloads
-(`\'`, trailing `\`), "no parameters on StarRocks", "no engine function outside `dialect/`".
+(`\'`, trailing `\`, `;`), "a rendered statement is exactly one read-only statement", "hints are refused at every
+read", "no parameters on StarRocks", "no engine function outside `dialect/`".
 
 **Live, StarRocks only** (`EGRET_TEST_STARROCKS_URL`, as `connector_starrocks*.rs` and `serving_starrocks_live.rs`):
 windows against a full `ORDER BY` with ties, blanks, descending keys and a composite key; two viewers with Ranger, a row
-filter and a mask across every function; the same two viewers at a **pinned** snapshot; expired snapshot; cancel.
+filter and a mask across every function; the same two viewers at a **pinned** snapshot, also after a policy change and
+a rename; expired snapshot; cancel, also by another person; a refused reader against a service login without
+IMPERSONATE; a filter on `a;b`; server defaults set to a row limit of 3 and the `trino` dialect.
 
 **In CI.** There is one local runner, and the note at `justfile:420` says CI has no engine. The `rust` job stays
 without one. A separate `sheets-starrocks` job:
@@ -431,13 +468,13 @@ Run on StarRocks 4.2.0 (Egret's all-in-one image), in a container of its own. Ea
 
 | # | Question | Statement | Decides |
 |---|---|---|---|
-| 1 | Is OFFSET without ORDER BY ignored? | `CREATE TABLE s.t (id INT) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 8 PROPERTIES("replication_num"="1"); INSERT INTO s.t SELECT generate_series FROM TABLE(generate_series(1,5000)); SELECT id FROM s.t LIMIT 5; SELECT id FROM s.t LIMIT 5 OFFSET 200;` and with 2 rows left to skip. Also `SELECT id FROM s.big ORDER BY id` over 100,000 rows without LIMIT: the documentation says 65,535 rows are returned by default | Whether `main` needs a fix now; whether export must always send a LIMIT |
+| 1 | Is OFFSET without ORDER BY ignored? | **Closed 2026-12-27.** `LIMIT 5 OFFSET 200` gives other rows than `LIMIT 5`; offset 4998 of 5,000 gives 2 rows; `EXPLAIN` shows the offset. Pages without `ORDER BY` overlap (F4). `ORDER BY` over 100,000 rows without LIMIT returns all 100,000, not the documented 65,535 | Every page with an offset is ordered. Export needs no LIMIT of its own, but `sql_select_limit` must be pinned |
 | 2 | What does the wire say about types? | `SELECT CAST(1.5 AS DECIMAL(20,4)), TRUE, CAST(1 AS LARGEINT), [1], map{1:2}, PARSE_JSON('{}'), CAST('a' AS CHAR(3)), CAST('2026-01-01 00:00:00.123456' AS DATETIME)`; compare column type, length, decimals with `SELECT COLUMN_NAME, COLUMN_TYPE, COLUMN_KEY FROM information_schema.columns WHERE TABLE_SCHEMA='s'`, for an internal and an Iceberg table | §5.2 |
 | 3 | Do values match Trino? | `SELECT CAST('abc' AS DOUBLE), CAST('NaN' AS DOUBLE), CAST('1d' AS DOUBLE), CAST(' 12 ' AS DOUBLE), CAST('1e999' AS DOUBLE), 1e308*10, POW(10,400), POW(0,-1), ROUND(2.5,0), ROUND(-2.5,0), ROUND(CAST(1234.5 AS DECIMAL(38,12)),-2), CHAR_LENGTH('hà'), 'a%b' LIKE 'a\\%b', 'a\\b' LIKE 'a\\\\b', JODATIME_FORMAT('2026-03-05 15:04:05','EEEE d MMM yyyy hh:mm a'), 'a' < 'B', 'é' > 'z'; SET lower_upper_support_utf8=true; SELECT UPPER('hà nội');` then `MIN_BY(e, o) OVER ()` | §4.3 |
 | 4 | Times with zone | On an Iceberg table with a `timestamptz`: `SET time_zone='UTC'; SELECT ts FROM ice.s.t; SET time_zone='Asia/Ho_Chi_Minh'; SELECT ts FROM ice.s.t;` | `time_zone`, filters on such columns |
 | 5 | Does compiled SQL plan? | `SELECT * FROM (SELECT 1 AS a) t LEFT JOIN (SELECT COUNT(*) AS n FROM s.t) j ON TRUE`; then generated SQL with 10, 32 and 64 layers and 0.5, 1 and 2 MB: time of `EXPLAIN` | Joins, limits |
 | 6 | Cost of an index | The boundary statement of §5.2 on 10M and 100M rows, with and without `enable_spill`: time and peak memory | Timeouts, memory limit |
-| 7 | Pins under a policy | As a user with a row filter and a mask: `` SELECT snapshot_id FROM ice.s.`t$history` WHERE is_current_ancestor ORDER BY made_current_at DESC LIMIT 1 ``; `SELECT * FROM ice.s.t FOR VERSION AS OF <old id>`; the same after a column was renamed; `… AS OF 42`; a snapshot written by Trino one second earlier | §6.1. If a filter or mask is lost, R3 stops and StarRocks stays live |
+| 7 | Pins under a policy | As a user with a row filter and a mask: `` SELECT snapshot_id FROM ice.s.`t$history` WHERE is_current_ancestor ORDER BY made_current_at DESC LIMIT 1 ``; `SELECT * FROM ice.s.t FOR VERSION AS OF <old id>`; the same after a column was renamed; **after a row filter or mask was added once the pin was taken; a masked column renamed, then read at the old snapshot under its old name; two columns that swapped names, one masked;** `… AS OF 42`; a snapshot written by Trino one second earlier | §6.1. If a filter or mask is lost in any case, R3 stops and StarRocks stays live |
 | 8 | Change mark | As an ordinary user and as the service user: `SELECT MAX(VISIBLE_VERSION_TIME) FROM information_schema.partitions_meta WHERE DB_NAME='s' AND TABLE_NAME='t'` before and after an insert | §6.2 |
 | 9 | Memory in CI | Peak memory of the all-in-one image while the golden suite runs with FE heap 2 GB and BE limits of 2, 4 and 6 GB | §10 |
 
@@ -445,7 +482,7 @@ Run on StarRocks 4.2.0 (Egret's all-in-one image), in a container of its own. Ea
 
 | Risk | Answer |
 |---|---|
-| A value reaches StarRocks badly escaped | One escaper, one renderer, injection suite, live test with hostile text |
+| A value reaches StarRocks badly escaped | One escaper, one renderer, pinned dialect, the "exactly one statement" test, injection suite, live test with hostile text |
 | An external engine runs an official FE image, which has other holes (`engine-versions.md:22-40`) | Sheets avoids the prepared-statement and `PIVOT` holes (the gate allows neither table functions nor `PIVOT`, `readonly.rs`). The rest applies to every Egret feature; the engine page already warns |
 | Quiet wrong results from `"name"` read as text | Quoting only through the dialect. Live tests compare filtered counts with known answers |
 | Time travel is marked beta | Pins only after spike 7. If a pin fails, the table is live and says so |
@@ -456,9 +493,11 @@ Run on StarRocks 4.2.0 (Egret's all-in-one image), in a container of its own. Ea
 
 ## 13. Open questions for the owner
 
+Q2, Q3 and Q4 are open.
+
 | # | Question | Default |
 |---|---|---|
-| Q1 | Fix the two defects found here (F2: a refusal shows as an internal error and a refused source is stored; F4 if spike 1 confirms it) now, as a small PR, or wait for the StarRocks phase? | **Now.** They affect StarRocks tables in the version people use today |
+| Q1 | Fix the two defects found here now, or wait for the StarRocks phase? | **Answered: now**, separately, in issue #1365 |
 | Q2 | When a slice merges, does it work for everyone at once, or behind a workspace switch until the end? | **At once.** Each slice is complete by itself, and nothing that works today is taken away |
 | Q3 | Internal StarRocks tables cannot be frozen. Is "always live, clearly marked" enough for scheduled workbooks, or should scheduling be refused when a workbook has such a table? | **Live and marked.** Refusing would also block the workbook's Iceberg tables |
 | Q4 | If a function gives a different result on StarRocks and cannot be fixed, refuse it or show the different result with a note? | **Refuse**, with one sentence. A wrong number that looks right is worse than a missing one |
