@@ -52,7 +52,7 @@ export interface ServerWindowSourceOptions {
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** Every `202 building` reply's progress, so the screen can say what it is waiting for. */
   onProgress?: (building: WindowBuilding) => void;
-  /** The open reply, for the "Data as of" chip and the pinned flag. */
+  /** Every open reply, also of an open the source made on its own after a 410: the columns and the "Data as of" time may differ. */
   onOpen?: (opened: OpenTabResponse) => void;
   /** How long the count route may take before it is given up on (default `COUNT_TIMEOUT_MS`). */
   countTimeoutMs?: number;
@@ -181,6 +181,8 @@ export class ServerWindowSource implements CellSource {
   private dataAsOfValue: string | null = null;
   private total: number | null = null;
   private header: readonly ColumnHeader[] = [];
+  /** Counts the opens that changed the columns: a row's cells are in the column order of the open it was read under. */
+  private columnsRev = 0;
   private readonly countTimeoutMs: number;
   private countStatus: CountState = "pending";
   private counting = false;
@@ -425,11 +427,15 @@ export class ServerWindowSource implements CellSource {
 
   private async readWindow(from: number, limit: number, signal: AbortSignal): Promise<void> {
     let window: WindowResponse;
+    let askedUnder = this.columnsRev;
     try {
       window = await this.call<WindowResponse>(
         "window",
         // The generated fetcher, not a hook: one abort signal per window request (FE-DATA-2 exception).
-        session => sheetsReadWindow(this.ws, this.workbookId, this.tab, { offset: from, limit, session }, { signal }),
+        session => {
+          askedUnder = this.columnsRev;
+          return sheetsReadWindow(this.ws, this.workbookId, this.tab, { offset: from, limit, session }, { signal });
+        },
         signal,
       );
     } catch (error) {
@@ -443,6 +449,8 @@ export class ServerWindowSource implements CellSource {
       }
       return;
     }
+    // Another read opened the tab again meanwhile and the columns changed: these rows are in the old order.
+    if (askedUnder !== this.columnsRev) return this.readWindow(from, limit, signal);
     this.applyWindow(window, limit);
   }
 
@@ -583,7 +591,13 @@ export class ServerWindowSource implements CellSource {
     if (response.status !== 200) throw new Error(`the open route answered ${response.status}`);
     const opened = response.data;
     this.sessionToken = opened.session ?? null;
-    this.header = opened.columns.map(headerOf);
+    const header = opened.columns.map(headerOf);
+    if (this.header.length > 0 && (this.header.length !== header.length || this.header.some((c, i) => c.id !== header[i]!.id))) {
+      // Rows are kept as lists in column order: under other columns their values would stand under the wrong header.
+      this.cache.clear();
+      this.columnsRev += 1;
+    }
+    this.header = header;
     this.dataAsOfValue = opened.data_as_of;
     this.onOpen?.(opened);
     this.startCount();

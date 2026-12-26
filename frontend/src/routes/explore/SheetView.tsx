@@ -621,6 +621,8 @@ function Workbench({
     if (sheetGrid === null) giveFocusToGrid();
     else sheetGrid.focus();
   };
+  // Null until the first open of the source below has answered.
+  const [open, setOpen] = useState<OpenState | null>(null);
   // Only the source on screen speaks: an older one of the same tab (asked before a tab switch and back, a sort, a filter or a
   // Refresh) that answers late is ignored.
   const sourceNow = useRef<ServerWindowSource | null>(null);
@@ -631,6 +633,8 @@ function Workbench({
       tab: activeKey,
       onOpen: opened => {
         if (sourceNow.current === made) onNotices({ tab: activeKey, warnings: opened.warnings });
+        // An expired session is opened again by the source itself: the columns, their masks and the time may have changed since.
+        setOpen(before => (before?.source === made && before.meta !== null ? { ...before, meta: opened.columns, asOf: opened.data_as_of } : before));
       },
     });
     return made;
@@ -640,7 +644,6 @@ function Workbench({
   useLayoutEffect(() => {
     sourceNow.current = source;
   }, [source]);
-  const [open, setOpen] = useState<OpenState>({ source, meta: null, asOf: null, error: null });
   useEffect(() => {
     if (sheetTab || vizTab) return;
     let live = true;
@@ -662,7 +665,7 @@ function Workbench({
   }, [source, sheetTab, vizTab, queryClient, ws, id, activeKey]);
   const loadError = failedLoad?.source === source ? failedLoad.error : null;
   const setLoadError = useCallback((error: unknown) => setFailedLoad({ source, error }), [source]);
-  const current = open.source === source ? open : null;
+  const current = open?.source === source ? open : null;
   const meta = current?.meta ?? null;
   const forbidden = current?.error === undefined || current?.error === null ? null : sourceForbiddenObject(current.error);
   // The session's sort refused by the server, on open or on a window read.
