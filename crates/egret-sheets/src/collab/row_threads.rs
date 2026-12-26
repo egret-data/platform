@@ -52,7 +52,7 @@ const MAX_KEY_COLUMNS: usize = 4;
 const MAX_KEY_CHARS: usize = 256;
 /// Keys one lookup statement asks about.
 const LOOKUP_ROWS: usize = 200;
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
+pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// The uniqueness check when a row key is chosen groups the whole table.
 const UNIQUE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A row's place needs the whole table sorted, so a table known to be larger gives none.

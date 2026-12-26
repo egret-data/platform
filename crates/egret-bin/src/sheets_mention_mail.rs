@@ -13,9 +13,10 @@
 //!   later, even if the cause ends. A lookup that *fails* is neither access nor refusal: the
 //!   mention stays `due`, costs no try, and is looked at again next round.
 //! * A mention on a row of a connected table is mailed only to a person who sees that row now,
-//!   asked of the engine as that person. A row they do not see is `skipped`. An engine that does
-//!   not answer counts as a failed try, so a table that stays broken ends as `failed`, with no
-//!   mail, and never holds up the others for ever.
+//!   asked of the engine as that person. A row they do not see is `skipped`. A check
+//!   that fails counts as a failed try, so a table that stays broken ends as `failed`, with no
+//!   mail. An engine that says nothing for [`ROW_LIMIT`] is treated as a silent mail server is:
+//!   a failed try, and the workspace's other mails wait for the next round.
 //! * One mail per person and thread in 10 minutes, counted from the time the last one left, also
 //!   when an edit took the person out of the comment and put them back; the others are `skipped`.
 //! * A failed send is tried 3 times, then `failed`. A send that takes longer than [`SEND_LIMIT`]
@@ -50,6 +51,10 @@ const BATCH: usize = 50;
 /// library limits only the connect, so without this a server that goes silent, or drips bytes,
 /// holds the row lock, the person's lock and the transaction for ever.
 pub const SEND_LIMIT: Duration = Duration::from_secs(30);
+/// The longest the check of one row may take. Below the 15 s after which a lookup ends by itself
+/// (`row_threads::LOOKUP_TIMEOUT`): that end is an ordinary error, and a silent engine must not
+/// be taken for one.
+pub const ROW_LIMIT: Duration = Duration::from_secs(10);
 /// The longest a name is shown.
 const NAME_CHARS: usize = 80;
 
@@ -75,6 +80,8 @@ pub struct MentionMailer {
     pub base_url: String,
     /// [`SEND_LIMIT`]; shorter in tests.
     pub send_limit: Duration,
+    /// [`ROW_LIMIT`]; shorter in tests.
+    pub row_limit: Duration,
 }
 
 /// A name for one line of a mail: no control, format or bidi characters (so no line break, no
@@ -132,9 +139,9 @@ pub fn message(author: &str, workbook: &str, link: &str) -> (String, String) {
 enum Verdict {
     /// Write this state and number of tries.
     Settle(MailState, i16),
-    /// The same, and the workspace's mail server did not answer in time: no more of its mails in
-    /// this round.
-    Stalled(MailState, i16),
+    /// The same, and the workspace's mail server or engine did not answer in time: no more of its
+    /// mails in this round. The last is the `kind` of the warning.
+    Stalled(MailState, i16, &'static str),
     /// Leave the mention as it is.
     Defer,
 }
@@ -165,10 +172,10 @@ impl MentionMailer {
                     round.deferred += 1;
                     // Dropping the transaction rolls it back and frees the lock.
                 }
-                verdict @ (Verdict::Settle(state, tries) | Verdict::Stalled(state, tries)) => {
-                    if matches!(verdict, Verdict::Stalled(..)) {
+                verdict @ (Verdict::Settle(state, tries) | Verdict::Stalled(state, tries, _)) => {
+                    if let Verdict::Stalled(_, _, kind) = verdict {
                         tracing::warn!(
-                            kind = "send_timed_out",
+                            kind,
                             workspace = %mail.workspace_id,
                             "sheets mention mail"
                         );
@@ -256,10 +263,11 @@ impl MentionMailer {
             mail.workbook_id,
             mail.thread_id,
         );
-        match tokio::time::timeout(self.send_limit, sees).await {
+        match tokio::time::timeout(self.row_limit, sees).await {
             Ok(ReadAccess::Yes) => {}
             Ok(ReadAccess::No) => return skip,
-            Ok(ReadAccess::Unknown) | Err(_) => return Settle(failed, tries),
+            Ok(ReadAccess::Unknown) => return Settle(failed, tries),
+            Err(_) => return Stalled(failed, tries, "row_check_timed_out"),
         }
         // `Err(true)`: the transport's own limit ended the send, which is the same silent server.
         let send = async {
@@ -285,7 +293,7 @@ impl MentionMailer {
         match tokio::time::timeout(self.send_limit, send).await {
             Ok(Ok(())) => Settle(MailState::Sent, tries),
             Ok(Err(false)) => Settle(failed, tries),
-            Ok(Err(true)) | Err(_) => Stalled(failed, tries),
+            Ok(Err(true)) | Err(_) => Stalled(failed, tries, "send_timed_out"),
         }
     }
 }

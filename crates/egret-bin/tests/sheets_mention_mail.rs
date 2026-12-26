@@ -10,7 +10,7 @@ use std::time::Duration;
 use egret_automation::deliver::email::{EmailError, EmailMessage};
 use egret_automation::deliver::smtp_config::{SmtpConfig, SmtpConfigRepo};
 use egret_bin::dbt_notify::{RealTransport, StepTransport};
-use egret_bin::sheets_mention_mail::{message, MentionMailer, Round, SEND_LIMIT};
+use egret_bin::sheets_mention_mail::{message, MentionMailer, Round, ROW_LIMIT, SEND_LIMIT};
 use egret_core::authz::{Decision, Pdp, Resource, Subject};
 use egret_core::ids::{UserId, WorkspaceId};
 use egret_metastore::Db;
@@ -279,6 +279,7 @@ async fn world_named(name: &str, smtp: bool) -> World {
         transport: Arc::new(fake.clone()),
         base_url: "https://egret.example".into(),
         send_limit: SEND_LIMIT,
+        row_limit: ROW_LIMIT,
     });
     World {
         db,
@@ -427,6 +428,8 @@ async fn the_mail_goes_to_the_mentioned_person_and_holds_no_comment_text() {
 struct Rows {
     seen: Mutex<Vec<(Uuid, Option<u64>)>>,
     asked: Mutex<Vec<Uuid>>,
+    /// Lookups never answer.
+    silent: Mutex<bool>,
 }
 
 #[async_trait::async_trait]
@@ -465,6 +468,9 @@ impl egret_query_api::QueryExecPort for Rows {
         _limits: egret_query_api::Limits,
     ) -> egret_core::Result<egret_core::TabularResult> {
         self.asked.lock().unwrap().push(who.0);
+        if *self.silent.lock().unwrap() {
+            std::future::pending::<()>().await;
+        }
         let seen = self.seen.lock().unwrap();
         match seen.iter().find(|(p, _)| *p == who.0).map(|(_, n)| *n) {
             Some(Some(n)) if n > 0 => Ok(egret_core::TabularResult {
@@ -522,6 +528,7 @@ async fn with_rows(w: &World, n: usize) -> (MentionMailer, Arc<Rows>, Vec<Uuid>)
     let engine = Arc::new(Rows {
         seen: Mutex::default(),
         asked: Mutex::default(),
+        silent: Mutex::default(),
     });
     let mailer = MentionMailer {
         st: SheetsApiState {
@@ -532,6 +539,7 @@ async fn with_rows(w: &World, n: usize) -> (MentionMailer, Arc<Rows>, Vec<Uuid>)
         transport: w.mailer.transport.clone(),
         base_url: w.mailer.base_url.clone(),
         send_limit: SEND_LIMIT,
+        row_limit: ROW_LIMIT,
     };
     (mailer, engine, threads)
 }
@@ -602,6 +610,49 @@ async fn a_row_that_cannot_be_asked_about_does_not_hold_back_the_other_mails() {
     mailer.run_once().await;
     assert_eq!(w.state(row).await, ("due".into(), 1));
     assert_eq!(w.state(cell).await, ("sent".into(), 1));
+}
+
+/// An engine that says nothing costs a round one limit, not one per mention, and holds back only
+/// its own workspace.
+#[tokio::test]
+async fn a_silent_engine_costs_one_limit_and_the_other_workspaces_get_their_mail() {
+    let w = world().await;
+    let (mailer, engine, threads) = with_rows(&w, 8).await;
+    let mailer = MentionMailer {
+        row_limit: Duration::from_millis(300),
+        ..mailer
+    };
+    *engine.silent.lock().unwrap() = true;
+    let mut rows = Vec::new();
+    for t in &threads {
+        rows.push(w.mention_in(*t, w.reader, 3600).await);
+    }
+    let other = world().await;
+    let theirs = other.mention(120).await;
+    let round = round_ends(&mailer).await;
+    assert_eq!((round.sent, round.retry), (1, 1), "{round:?}");
+    assert_eq!(engine.asked.lock().unwrap().len(), 1, "one try per round");
+    let mut states = Vec::new();
+    for c in &rows {
+        states.push(w.state(*c).await);
+    }
+    states.sort();
+    let mut want = vec![("due".to_string(), 0); 7];
+    want.push(("due".into(), 1));
+    assert_eq!(states, want, "no try is counted for the ones that wait");
+    assert_eq!(other.state(theirs).await, ("sent".into(), 1));
+    // The engine answers again: the next round mails them.
+    *engine.silent.lock().unwrap() = false;
+    *engine.seen.lock().unwrap() = vec![(w.reader, Some(1))];
+    let round = round_ends(&mailer).await;
+    assert_eq!(round.sent, 8, "{round:?}");
+}
+
+/// A lookup that ends by its own limit comes back as an ordinary error, so the row check must
+/// stop first.
+#[test]
+fn a_row_check_ends_before_the_lookups_own_limit() {
+    assert!(ROW_LIMIT < egret_sheets::collab::row_threads::LOOKUP_TIMEOUT);
 }
 
 // ── skipped ──────────────────────────────────────────────────────────────────────────────────
@@ -1155,6 +1206,7 @@ async fn two_senders_send_each_mail_once() {
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
             send_limit: SEND_LIMIT,
+            row_limit: ROW_LIMIT,
         })
     };
     let (a, b) = (make(&w), make(&w));
@@ -1193,6 +1245,7 @@ async fn a_sender_does_not_wait_for_a_row_another_sender_is_sending() {
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
             send_limit: SEND_LIMIT,
+            row_limit: ROW_LIMIT,
         })
     };
     let (a, b) = (make(&w), make(&w));
@@ -1229,6 +1282,7 @@ async fn two_senders_on_one_person_and_thread_send_one_mail() {
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
             send_limit: SEND_LIMIT,
+            row_limit: ROW_LIMIT,
         })
     };
     let (a, b) = (make(&w), make(&w));
@@ -1359,6 +1413,7 @@ fn real_sender(w: &World, limit: Duration) -> MentionMailer {
         transport: Arc::new(RealTransport),
         base_url: "https://egret.example".into(),
         send_limit: limit,
+        row_limit: ROW_LIMIT,
     }
 }
 
