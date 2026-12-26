@@ -14,6 +14,7 @@ import type { CellSource } from "../grid/source/CellSource";
 import { SHEET_ROW_HEIGHT, sheetTheme, zoomTheme, type SheetThemeMode } from "../grid/theme/sheetTheme";
 import { sheetErrorText } from "../sheetErrors";
 import { SourceForbidden } from "../SourceForbidden";
+import { useRowCommentGrid } from "../collab/comments/useRowCommentGrid";
 import type { Box } from "./geometry";
 import { sourceLabel, TableCaption } from "./TableCaption";
 import { useTableSource } from "./useTableSource";
@@ -44,6 +45,8 @@ export interface TableObjectProps {
   active: boolean;
   handleRef?: Ref<TableHandle>;
   onSelection?: (selection: GridSelection | null) => void;
+  /** Makes this the selected object of its sheet (a comment's row is shown). */
+  onSelect?: (id: string) => void;
   onHeaderMenu?: (columnId: string, at: MenuAnchor) => void;
   gridlines?: boolean;
   /** The viewer's zoom (1 is 100 %). `box`, the heights and `colWidths` have it already; row height, own widths and fonts get it here. */
@@ -67,7 +70,7 @@ const OPEN_FAILED = "This table could not be read from its source.";
  * Its columns are as wide as the sheet's under it, so the sheet's letters line up; the ones past its last sheet column are
  * reached by scrolling sideways inside. Cells are read-only.
  */
-export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, onSelection, onHeaderMenu, gridlines = true, zoom = 1, menu }: TableObjectProps) {
+export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, onSelection, onSelect, onHeaderMenu, gridlines = true, zoom = 1, menu }: TableObjectProps) {
   // The server could not describe the table for this viewer. Someone without access is not asked again; after another failure
   // Retry asks; a save that got in between is simply read again.
   // What it said holds for the source the table had then: one changed since is asked itself.
@@ -92,13 +95,13 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   const height = Math.max(0, Math.round(box.h) - captionHeight);
   const width = Math.round(box.w);
 
+  const allColumns = useMemo((): ViewColumn[] => (meta === null ? [] : viewColumns(tableTab(table), meta)), [meta, table]);
   const columns = useMemo((): ViewColumn[] => {
-    if (meta === null) return [];
     // A column over a sheet column takes that one's width; text is fitted at 100 %, as the header is drawn.
-    return viewColumns(tableTab(table), meta)
+    return allColumns
       .filter(c => !c.hidden)
       .map((c, i) => ({ ...c, width: (colWidths[i] ?? Math.round(c.width * zoom)) / zoom }));
-  }, [meta, table, colWidths, zoom]);
+  }, [allColumns, colWidths, zoom]);
   const gridColumns = useMemo(() => dataGridColumns(columns, (c, i) => colWidths[i] ?? Math.round(c.width * zoom), canWrite && onHeaderMenu !== undefined), [columns, colWidths, zoom, canWrite, onHeaderMenu]);
   const sorts = useMemo(() => new Map((table.sort ?? []).map(s => [s.column, s.dir] as const)), [table.sort]);
   const filtered = useMemo(() => new Set((table.filters ?? []).map(f => f.column)), [table.filters]);
@@ -158,21 +161,36 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     },
     [rowHeight, height, headerHeight, request],
   );
-  useImperativeHandle(
-    handleRef,
-    () => ({
-      enter: ({ row, col }) => {
-        setSelection({ ...NOTHING, current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } });
-        const { y, height: count } = visible.current;
-        if (row < y || row >= y + count) scrollToRow(row);
-        // After React has given the grid the selection: focused without one it picks its first cell.
-        requestAnimationFrame(() => gridRef.current?.focus());
-      },
-      focus: () => gridRef.current?.focus(),
-      scrollToRow,
-    }),
-    [scrollToRow],
+  const select = useCallback((row: number, col: number) => setSelection({ ...NOTHING, current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } }), []);
+  const enter = useCallback(
+    ({ row, col }: { row: number; col: number }) => {
+      select(row, col);
+      const { y, height: count } = visible.current;
+      if (row < y || row >= y + count) scrollToRow(row);
+      // After React has given the grid the selection: focused without one it picks its first cell.
+      requestAnimationFrame(() => gridRef.current?.focus());
+    },
+    [select, scrollToRow],
   );
+  useImperativeHandle(handleRef, () => ({ enter, focus: () => gridRef.current?.focus(), scrollToRow }), [enter, scrollToRow]);
+  const at = selection.current?.cell;
+  const rowComments = useRowCommentGrid({
+    object: table.id,
+    name: table.name,
+    source: ready ? source : null,
+    columns: allColumns,
+    meta,
+    row: at?.[1] ?? null,
+    active,
+    markAt: 0,
+    zoom,
+    show: row => {
+      onSelect?.(table.id);
+      if (row !== null) enter({ row, col: 0 });
+    },
+    select,
+    focus: () => gridRef.current?.focus(),
+  });
 
   const drawHeader = useCallback<NonNullable<DataEditorProps["drawHeader"]>>(
     (args, drawContent) => {
@@ -189,6 +207,8 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   // Keys pressed in the table are the table's: Delete, typing or Ctrl+B must not reach the sheet cells selected under it. Undo and
   // redo are the sheet's own, wherever the focus is.
   const onKeyDown = (event: KeyboardEvent) => {
+    const cell = at === undefined ? undefined : gridRef.current?.getBounds(at[0], at[1]);
+    if (rowComments.onKeyDown(event, cell === undefined ? null : { x: cell.x, y: cell.y + cell.height })) return event.stopPropagation();
     const key = event.key.toLowerCase();
     if (!((event.ctrlKey || event.metaKey) && (key === "z" || key === "y"))) event.stopPropagation();
   };
@@ -247,6 +267,8 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
                 smoothScrollX
                 smoothScrollY
                 drawHeader={drawHeader}
+                drawCell={rowComments.drawCell}
+                onCellContextMenu={rowComments.onCellContextMenu}
                 getCellsForSelection
                 spanRangeBehavior="allowPartial"
                 gridSelection={active ? selection : NOTHING}
@@ -277,6 +299,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
         )}
       </div>
       {forbidden === null && <MaskedColumnsA11y columns={columns} />}
+      {rowComments.extra}
       <div aria-hidden className="pointer-events-none absolute inset-0 border" style={{ borderColor: active ? theme.accentColor : theme.headerBottomBorderColor }} />
     </div>
   );

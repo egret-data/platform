@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { MentionCandidate } from "@/api/generated/model";
 import { CommentBox } from "../CommentBox";
-import type { FindPeople } from "../MentionPicker";
+import { narrow, useMentionPicker, type FindPeople } from "../MentionPicker";
 import { encodeMentions, type MentionDraft } from "../mentionText";
 
 const LAN: MentionCandidate = { id: "11111111-1111-4111-8111-111111111111", name: "Lan Pham", hint: null };
@@ -212,5 +212,48 @@ describe("mention picker", () => {
     await userEvent.type(box(), "@la");
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(box()).toHaveValue("@la");
+  });
+});
+
+describe("the people of one row of a connected table", () => {
+  const people = [{ id: "1", name: "Lan Trần", hint: null }, { id: "2", name: "Lâm Phạm", hint: null }, { id: "3", name: "Đỗ Minh", hint: "minh.do" }];
+  function RowBox({ find }: { find: FindPeople }) {
+    const [draft, setDraft] = useState<MentionDraft>({ text: "", spans: [] });
+    const box = useRef<HTMLTextAreaElement>(null);
+    const picker = useMentionPicker({ draft, onDraft: setDraft, find, box });
+    return (
+      <>
+        <textarea aria-label="Box" ref={box} value={draft.text} {...picker.inputProps} onKeyDown={picker.onKeyDown} />
+        {picker.list}
+      </>
+    );
+  }
+  it("the list there is stays, narrowed to what is typed, while the next answer is waited for; nothing is said of the wait", async () => {
+    const asked: string[] = [];
+    const find: FindPeople = Object.assign((q: string) => {
+      asked.push(q);
+      return q === "" ? Promise.resolve(people) : new Promise<never>(() => undefined);
+    }, { row: true as const });
+    render(<RowBox find={find} />);
+    const box = screen.getByRole("textbox", { name: "Box" });
+    await userEvent.type(box, "@");
+    expect(await screen.findAllByRole("option")).toHaveLength(3);
+    await userEvent.type(box, "la");
+    expect(screen.getAllByRole("option").map(o => o.textContent)).toEqual(["Lan Trần", "Lâm Phạm"]);
+    expect(screen.queryByRole("status")).toBeNull();
+    await userEvent.type(box, "m{Enter}");
+    expect(box).toHaveValue("@Lâm Phạm ");
+    expect(asked).toEqual(["", "l", "la", "lam"]);
+  });
+
+  it("an empty answer does not say who can open the workbook", async () => {
+    render(<RowBox find={Object.assign(async () => [], { row: true as const })} />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Box" }), "@z");
+    expect(await screen.findByText("No one found.")).toBeInTheDocument();
+  });
+
+  it("đ and accents are looked past", () => {
+    expect(narrow(people, "do").map(p => p.id)).toEqual(["3"]);
+    expect(narrow(people, "TRAN").map(p => p.id)).toEqual(["1"]);
   });
 });

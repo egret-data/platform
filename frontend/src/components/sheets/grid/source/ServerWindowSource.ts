@@ -299,6 +299,11 @@ export class ServerWindowSource implements CellSource {
     return this.sessionToken;
   }
 
+  /** The numbers of the rows held now. */
+  loadedRows(): Iterable<number> {
+    return this.cache.keys();
+  }
+
   peek(row: number, col: number): Cell | undefined {
     if (!Number.isInteger(row) || !Number.isInteger(col)) return undefined;
     if (row < 0 || col < 0 || col >= this.header.length) return undefined;

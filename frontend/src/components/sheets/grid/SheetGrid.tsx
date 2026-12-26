@@ -1,4 +1,5 @@
 import {
+  CompactSelection,
   DataEditor,
   type DataEditorRef,
   type GridCell,
@@ -8,7 +9,9 @@ import {
   type Rectangle,
 } from "@glide-grid";
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from "react";
-import type { FilterSpec, SortSpec } from "@/api/generated/model";
+import type { FilterSpec, SheetColumnMeta, SortSpec } from "@/api/generated/model";
+import { useRowCommentGrid } from "../collab/comments/useRowCommentGrid";
+import type { RowSource } from "../collab/comments/rowStore";
 import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
 import { cellDisplayText } from "./cellMapping";
@@ -85,6 +88,8 @@ export interface SheetGridProps {
   onCopy?: (outcome: CopyOutcome) => void;
   /** Where a copy comes from (S2 F5): the HTML carries it so a sheet tab's paste knows it came from a data tab. */
   copyOrigin?: Omit<EgretOrigin, "range" | "inputs">;
+  /** The tab as comments on its rows need it (S5 F6): its key and name, its session's rows, and all its columns, hidden ones too. */
+  rowComments?: { object: string; name: string; source: RowSource; columns: readonly ViewColumn[]; meta: readonly SheetColumnMeta[]; onShow: (row: number) => void };
 }
 
 export interface SheetGridHandle {
@@ -150,6 +155,7 @@ export function SheetGrid({
   handleRef,
   onCopy,
   copyOrigin,
+  rowComments,
 }: SheetGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   useImperativeHandle(handleRef, () => ({ focus: () => gridRef.current?.focus() }), []);
@@ -400,6 +406,23 @@ export function SheetGrid({
     [columns, onEdgeKey, onGoToRowKey, onHeaderMenu],
   );
 
+  const commentGrid = useRowCommentGrid({
+    object: rowComments?.object ?? "",
+    name: rowComments?.name ?? "",
+    source: rowComments?.source ?? null,
+    columns: rowComments?.columns ?? columns,
+    meta: rowComments?.meta ?? null,
+    row: copySource?.current?.cell[1] ?? copySource?.rows.first() ?? null,
+    active: true,
+    markAt: -1,
+    zoom,
+    show: row => {
+      if (row !== null) rowComments?.onShow(row);
+    },
+    select: (row, col) => onGridSelectionChange({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } }),
+    focus: () => gridRef.current?.focus(),
+  });
+
   // What the grid lays out: the stored width, else the one fitted to the data, else the type's default.
   const shown = useMemo(
     () => columns.map(c => (c.widthStored ? c : { ...c, width: fitted[c.id] ?? c.width })),
@@ -472,7 +495,13 @@ export function SheetGrid({
     [shown, resizing, zoom],
   );
 
-  const getCellContent = useCallback((item: Item): GridCell => dataGridCell(source, shown, item, zoom), [shown, source, zoom]);
+  const { drawCell } = commentGrid;
+  const getCellContent = useCallback(
+    (item: Item): GridCell => dataGridCell(source, shown, item, zoom),
+    // A new painter needs a new function here too: the grid repaints for one, not for the other.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [shown, source, zoom, drawCell],
+  );
 
   // The total arrives after the first window on a real stack: size by the provisional count meanwhile (never 0).
   const rows = useGridRows(source);
@@ -541,6 +570,8 @@ export function SheetGrid({
           smoothScrollX
           smoothScrollY
           drawHeader={drawHeader}
+          drawCell={drawCell}
+          onCellContextMenu={commentGrid.onCellContextMenu}
           // Past the last column the grid's own blank strip carried header fill and row rules, which read as an extra
           // empty column. Cover it plain, as Google Sheets does: header surface on the header row only, cell surface below.
           rightElement={
@@ -618,6 +649,7 @@ export function SheetGrid({
         />
       )}
       <MaskedColumnsA11y columns={columns} />
+      {commentGrid.extra}
       {activeError !== null && (
         <div
           id={errorLineId}

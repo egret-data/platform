@@ -1,11 +1,30 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CommentAnchor, CommentThread } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { CommentBox } from "./CommentBox";
+import { CommentBox, NO_CELL_TEXT } from "./CommentBox";
 import { CommentThreadView, type ThreadActions } from "./CommentThreadView";
+import type { FindPeople } from "./MentionPicker";
 import { encodeMentions, type MentionDraft } from "./mentionText";
 import { PLACE_MOVED_TEXT, type Comments } from "./useComments";
+
+/** What is different when the threads are those of one connected table's rows (S5 F6). */
+export interface RowsMode<T> {
+  /** Where a new comment goes: the selected row; null when none can take one. */
+  target: T | null;
+  /** Why there is no target. */
+  noTarget: string;
+  placeText: (target: T) => string;
+  create: (target: T, body: string, mentions: string[]) => Promise<string | null>;
+  findPeople: (target: T | null) => FindPeople | null;
+  actions: Pick<ThreadActions, "findPeopleFor" | "placeText">;
+  /** Shown over the box: the row key. */
+  head: ReactNode;
+  /** Shown over the list: why the comments cannot be shown. */
+  notice: ReactNode;
+  /** The list says nothing of its own (it would read as "there are none"). */
+  quiet: boolean;
+}
 
 export interface CommentTarget {
   anchor: Extract<CommentAnchor, { kind: "cell" | "row" }>;
@@ -49,7 +68,31 @@ function filterOf(t: CommentThread): Filter {
 const EMPTY: Record<Filter, string> = { open: "No open comments.", resolved: "No resolved comments.", detached: "No detached comments." };
 
 /** The comments pane (spec §10): a box for a new comment, the Open / Resolved / Detached filter, the threads and paging. */
-export default function CommentsPanel({ comments, target, tabName, onShow, focusKey, onShare, reveal = null }: CommentsPanelProps) {
+export default function CommentsPanel(props: CommentsPanelProps) {
+  const { comments, target, tabName } = props;
+  return (
+    <ThreadList
+      {...props}
+      mode={{
+        target,
+        noTarget: NO_CELL_TEXT,
+        placeText: t => placeText(t, tabName),
+        create: (t, body, mentions) => comments.create(t.anchor, body, mentions),
+        findPeople: () => comments.findPeople,
+        actions: {},
+        head: null,
+        notice: null,
+        quiet: false,
+      }}
+    />
+  );
+}
+
+const ROW_READERS = "Everyone who can see this row can read this.";
+
+/** The box, the filter and the threads, for cells and rows of sheets (`CommentsPanel`) and for rows of a connected table (`rows`). */
+export function ThreadList<T extends object>({ comments, mode, rows = false, tabName, onShow, focusKey, backToBox = 0, onShare, reveal = null }: Omit<CommentsPanelProps, "target"> & { mode: RowsMode<T>; rows?: boolean; /** Each new number puts the focus back in the box; a text in it stays with its place. */ backToBox?: number }) {
+  const { target } = mode;
   const [filter, setFilter] = useState<Filter>("open");
   const [seenReveal, setSeenReveal] = useState<string | null>(null);
   if (reveal !== null && reveal.id !== seenReveal) {
@@ -59,7 +102,7 @@ export default function CommentsPanel({ comments, target, tabName, onShow, focus
     if (f === "resolved") void comments.loadResolved();
   }
   // Text being typed stays on the place it was typed for, whatever is selected next (cleared, sent, or reset below).
-  const [held, setHeld] = useState<CommentTarget | null>(null);
+  const [held, setHeld] = useState<T | null>(null);
   const [seenFocus, setSeenFocus] = useState(focusKey);
   if (focusKey !== seenFocus) {
     // Add comment or Ctrl+Alt+M named a place on purpose: the kept text moves there.
@@ -93,7 +136,7 @@ export default function CommentsPanel({ comments, target, tabName, onShow, focus
     // Runs again as threads arrive or the filter changes, until the thread is on screen.
   }, [reveal, filter, comments.open, comments.resolved]);
   const next = filter === "resolved" ? comments.resolvedNext : comments.openNext;
-  const actions: ThreadActions = { reply: comments.reply, resolve: comments.resolve, edit: comments.edit, remove: comments.remove, show: onShow, findPeople: comments.findPeople, onShare, readOnly: !comments.canComment };
+  const actions: ThreadActions = { ...mode.actions, reply: comments.reply, resolve: comments.resolve, edit: comments.edit, remove: comments.remove, show: onShow, findPeople: comments.findPeople, onShare, readOnly: !comments.canComment };
 
   const choose = (f: Filter) => {
     setFilter(f);
@@ -102,25 +145,29 @@ export default function CommentsPanel({ comments, target, tabName, onShow, focus
   const filters: { id: Filter; label: string }[] = [
     { id: "open", label: `Open (${attached.length})` },
     { id: "resolved", label: "Resolved" },
-    { id: "detached", label: `Detached (${detached.length})` },
+    // A row of a connected table is never detached: gone from the source, nobody gets its thread.
+    ...(rows ? [] : [{ id: "detached" as const, label: `Detached (${detached.length})` }]),
   ];
 
   return (
     <div ref={panelRef} data-name="comments-panel" className="flex min-h-0 flex-col">
+      {mode.head}
       {comments.canComment && (
         <CommentBox
-          target={place === null ? null : placeText(place, tabName)}
+          target={place === null ? null : mode.placeText(place)}
           value={comments.draft}
           spans={comments.draftDoc.spans}
           onChange={onDraft}
           onDraft={onDraftDoc}
-          findPeople={comments.findPeople}
+          findPeople={mode.findPeople(place)}
+          noTarget={mode.noTarget}
+          readers={rows ? ROW_READERS : undefined}
           onShare={onShare}
-          focusKey={focusKey}
+          focusKey={(focusKey ?? 0) + backToBox}
           onSubmit={async () => {
-            if (place === null) return "Select a cell on a sheet tab to comment on it.";
+            if (place === null) return mode.noTarget;
             const { body, mentions } = encodeMentions(comments.draftDoc);
-            const answer = await comments.create(place.anchor, body, mentions);
+            const answer = await mode.create(place, body, mentions);
             // Spec §7.1: after the sheet moved, the person picks the cell again, so the box follows the selection.
             if (answer === PLACE_MOVED_TEXT) setHeld(null);
             return answer;
@@ -134,6 +181,7 @@ export default function CommentsPanel({ comments, target, tabName, onShow, focus
           </Button>
         ))}
       </div>
+      {mode.notice}
       {comments.error !== null && (
         <p role="alert" className="p-3 text-sm text-destructive">
           {comments.error}
@@ -141,7 +189,7 @@ export default function CommentsPanel({ comments, target, tabName, onShow, focus
       )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {shown.length === 0 && comments.error === null ? (
-          <p className="p-3 text-sm text-muted-foreground">{filter === "resolved" && comments.resolved === null ? "Loading…" : EMPTY[filter]}</p>
+          !mode.quiet && <p className="p-3 text-sm text-muted-foreground">{filter === "resolved" && comments.resolved === null ? "Loading…" : EMPTY[filter]}</p>
         ) : (
           shown.map(t => <CommentThreadView key={t.id} thread={t} tabName={tabName} actions={actions} />)
         )}

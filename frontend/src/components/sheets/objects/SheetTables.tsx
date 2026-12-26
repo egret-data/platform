@@ -62,14 +62,14 @@ export function SheetTables({ host, ws, workbookId, objects, headers, mode, canW
         o.type === "pivot" ? (
           <PivotBadge ws={ws} place={placeOf.get(o.id)!} phase={pivots?.phase ?? "idle"} fields={"tab" in o.viz.source ? fieldsOf(o.viz.source.tab) : []} onRun={run} rowHeight={host.rowHeight(o.anchor.r)} />
         ) : (
-          <Placed table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} mode={mode} canWrite={canWrite} gridlines={gridlines} menu={tableMenu?.(o as TableObjectDoc)} />
+          <Placed table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} onSelect={onSelect} mode={mode} canWrite={canWrite} gridlines={gridlines} menu={tableMenu?.(o as TableObjectDoc)} />
         )
       }
     />
   );
 }
 
-function Placed({ table, box, host, active, ...rest }: { table: TableObjectDoc; box: Box; host: HostGeometry; active: boolean } & Pick<SheetTablesProps, "ws" | "workbookId" | "mode" | "canWrite" | "gridlines"> & { header: ObjectHeader | null; menu?: ReactNode }) {
+function Placed({ table, box, host, active, ...rest }: { table: TableObjectDoc; box: Box; host: HostGeometry; active: boolean } & Pick<SheetTablesProps, "ws" | "workbookId" | "mode" | "canWrite" | "gridlines" | "onSelect"> & { header: ObjectHeader | null; menu?: ReactNode }) {
   const { r, c } = table.anchor;
   const { cols } = table.size;
   const { columns } = host;

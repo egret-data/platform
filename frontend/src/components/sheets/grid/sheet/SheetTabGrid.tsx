@@ -527,6 +527,14 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     if (jumpRequest === null || lastJump.current === jumpRequest.seq) return;
     lastJump.current = jumpRequest.seq;
     jumpTo({ kind: "range", ...jumpRequest });
+    // A link's jump comes before the grid is laid out, a few frames after it is mounted: until then it does not scroll.
+    const { c0, r0 } = jumpRequest;
+    const drawn = () => (gridRef.current?.getBounds(c0, r0)?.width ?? 0) > 0;
+    const scroll = (frames: number) => {
+      if (drawn()) gridRef.current?.scrollTo(c0, r0);
+      else if (frames > 0) requestAnimationFrame(() => scroll(frames - 1));
+    };
+    if (!drawn()) scroll(120);
   }, [jumpRequest, jumpTo]);
   const clip = useSheetClipboard({ ws, workbookId, tab, canWrite, source, frameRef, editing: editing !== null, range: () => rangeNow.current, send, onPasted: selectRange });
   const fill = useFillHandle({ canWrite, source, frameRef, range: () => rangeNow.current, send, onFilled: selectRange });
