@@ -104,6 +104,23 @@ describe("notices about the data a tab opened with", () => {
     expect(strip()).toHaveTextContent(PARTIAL.message);
   });
 
+  it("a late first open of the tab on screen, asked before a tab switch and back, does not replace what the current open says", async () => {
+    addPlan();
+    let release = () => {};
+    let dataOpens = 0;
+    server.delay = (_m, path) => (path.endsWith("/open") && !path.includes("/tabs/t3/") && dataOpens++ === 0 ? new Promise<void>(r => (release = r)) : null);
+    // The first open of the data tab answers last, with nothing to say; the later one (after Plan and back) has a notice.
+    openWith([], [], [PARTIAL]);
+    renderScreen();
+    fireEvent.click(await screen.findByRole("tab", { name: /Plan/ }));
+    await waitFor(() => expect(server.openedTabs.at(-1)).toBe("t3"));
+    fireEvent.click(screen.getAllByRole("tab").find(t => !/Plan/.test(t.textContent ?? ""))!);
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+    act(() => release());
+    await settle();
+    expect(strip()).toHaveTextContent(PARTIAL.message);
+  });
+
   it("a tab that fails to open again shows no notice of its earlier open, even when the tab between never answered", async () => {
     addPlan();
     server.delay = (_m, path) => (path.endsWith("/tabs/t3/open") ? new Promise<void>(() => {}) : null);
@@ -131,6 +148,29 @@ describe("notices about the data a tab opened with", () => {
     fireEvent.click(screen.getAllByRole("tab").find(t => !/Plan/.test(t.textContent ?? ""))!);
     expect(strip()).toBeEmptyDOMElement();
     await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+  });
+
+  it("Data → Refresh opens the tab again: a dismissed notice is back", async () => {
+    openWith([PARTIAL]);
+    renderScreen();
+    await dataTabShown();
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+    await userEvent.click(within(strip()).getByRole("button", { name: "Dismiss" }));
+    expect(strip()).toBeEmptyDOMElement();
+    const before = server.opens;
+    await userEvent.click(screen.getByRole("menuitem", { name: "Data" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Refresh" }));
+    await waitFor(() => expect(server.opens).toBeGreaterThan(before));
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+  });
+
+  it("Dismiss on a data tab hands the focus to its grid", async () => {
+    openWith([PARTIAL]);
+    renderScreen();
+    await dataTabShown();
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+    await userEvent.click(within(strip()).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector("canvas[data-testid='data-grid-canvas']")));
   });
 
   it("after Dismiss, a notice with another code still shows, alone; dismissing it hides both", async () => {
