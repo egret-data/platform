@@ -1544,6 +1544,49 @@ async fn an_engine_error_leaves_row_mentions_out_of_the_list() {
     assert_eq!(w.mentions().await, (vec![comment], 1));
 }
 
+/// Two authorization profiles serve the catalog and disagree, so Egret cannot say whether the
+/// engine masks the key: it counts as masked. A catalog no profile serves is one whose masks
+/// Egret does not manage, and row comments work there.
+#[tokio::test]
+async fn an_undecided_mask_counts_as_masked_and_an_unmanaged_catalog_does_not() {
+    let w = world().await;
+    let f = &w.f;
+    let pool = &f.db.pool;
+    w.keyed(json!(["code"])).await;
+    let th = id_of(&w.thread(json!(["two"])).await);
+    mask_code(&w).await;
+    let second = egret_policy::PolicyStore::new(f.db.clone())
+        .create_service("sr_b8_two", "starrocks", &json!({}))
+        .await
+        .unwrap();
+    sqlx::query(
+        "WITH e AS (INSERT INTO engine_mgmt.engines (name, type, namespace, spec, authz_service_id) \
+             SELECT 'b8two', type, namespace, spec, $1 FROM engine_mgmt.engines WHERE name = 'b8' \
+             RETURNING id) \
+         INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) \
+             SELECT e.id, a.catalog_id FROM e, registry.engine_catalog_attachments a LIMIT 1",
+    )
+    .bind(second.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(w.row_ids(&f.viewer_tok).await.is_empty(), "undecided");
+    let (s, v) = w.get(&f.viewer_tok, &th).await;
+    assert_eq!((s, code(&v)), (StatusCode::NOT_FOUND, "comment_gone"));
+    let (s, v) = w.put_key(&f.editor_tok, json!(["code"])).await;
+    assert_eq!((s, code(&v)), (StatusCode::BAD_REQUEST, "invalid_input"));
+    assert_eq!(
+        w.row_ids(&f.owner_tok).await,
+        vec![th.clone()],
+        "both clear"
+    );
+    sqlx::query("DELETE FROM registry.engine_catalog_attachments")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(w.row_ids(&f.viewer_tok).await, vec![th], "no profile");
+}
+
 // ── live events, limits ─────────────────────────────────────────────────────────────────────
 
 /// Every reader hears that some comment changed, and nothing else: not the kind, the thread or

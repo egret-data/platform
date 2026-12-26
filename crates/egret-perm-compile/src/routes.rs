@@ -105,7 +105,7 @@ pub use people::{
     ExplainPrincipalRequest, ExplainPrincipalResponse, PeoplePage, PeopleQuery, PersonKind,
     PersonRow, EXPLAIN_MEMBER_LIMIT,
 };
-pub use viewer_masks::column_masks_for_user;
+pub use viewer_masks::{column_mask_answers, column_masks_for_user, ColumnMask};
 
 /// State for the `perm` router. Both stores must reach the SAME physical
 /// Postgres database — `perm.*` and `policy.*` are two schemas in it, and the

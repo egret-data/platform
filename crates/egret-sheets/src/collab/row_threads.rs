@@ -24,6 +24,7 @@ use std::time::Duration;
 use egret_core::authz::AuthTarget as _;
 use egret_core::http::ApiError;
 use egret_core::{ColumnMeta, Error, WorkspaceContext};
+use egret_perm_compile::ColumnMask;
 use egret_query_api::{Engine, Limits, Param};
 use egret_workspace::context::{for_user, ContextError};
 use futures_util::StreamExt;
@@ -294,7 +295,9 @@ impl Table {
             .map_err(plain)
     }
 
-    /// Those of `columns` that `ctx` reads masked. A lookup that fails is an error, not "none".
+    /// Those of `columns` that `ctx` reads masked, or may: profiles that serve the catalog and give
+    /// no single answer count as a mask. A catalog no profile serves has no masks Egret knows of.
+    /// A lookup that fails is an error, not "none".
     async fn masked(
         &self,
         st: &SheetsApiState,
@@ -307,7 +310,7 @@ impl Table {
         Ok(columns
             .iter()
             .zip(flags.unwrap_or_default())
-            .filter(|(_, m)| *m == Some(true))
+            .filter(|(_, m)| matches!(m, ColumnMask::Masked | ColumnMask::Undecided))
             .map(|(c, _)| c.clone())
             .collect())
     }
@@ -559,7 +562,10 @@ pub(crate) async fn put_key(
         }
     }
     if !table.masked(st, ctx, &columns).await?.is_empty() {
-        return Err(invalid("columns", "you see one of these columns masked"));
+        return Err(invalid(
+            "columns",
+            "you see one of these columns masked, or Egret cannot tell",
+        ));
     }
     let quoted: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
     let filled: Vec<String> = quoted.iter().map(|c| format!("{c} IS NOT NULL")).collect();

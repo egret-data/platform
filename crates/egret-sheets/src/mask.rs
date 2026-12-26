@@ -1,7 +1,7 @@
 //! `SheetColumnMeta.masked`: whether the viewer reads a column masked.
 //!
 //! The engine applies masks and does not say which columns it masked, so the
-//! flag is asked of `egret_perm_compile::column_masks_for_user`: the same
+//! flag is asked of `egret_perm_compile::column_mask_answers`: the same
 //! evaluation `POST /perm/explain` gives, over the artifact each engine profile
 //! downloads. Metastore reads only, once per `open` / `refresh`; never per window.
 //!
@@ -21,6 +21,7 @@
 //! answer is undecidable, missing or split (see that function's doc).
 
 use egret_core::WorkspaceContext;
+use egret_perm_compile::ColumnMask;
 use uuid::Uuid;
 
 use crate::source::ResolvedSource;
@@ -33,7 +34,7 @@ pub async fn flags(
     columns: &[String],
 ) -> Vec<Option<bool>> {
     match lookup(pool, ctx, src, columns).await {
-        Ok(Some(flags)) => flags,
+        Ok(Some(answers)) => answers.into_iter().map(ColumnMask::known).collect(),
         Ok(None) => vec![None; columns.len()],
         Err(e) => {
             tracing::warn!(error = %e, "sheets: column mask flags unknown");
@@ -42,14 +43,14 @@ pub async fn flags(
     }
 }
 
-/// [`flags`] that tells a failed lookup from "cannot say" (`None`), for a caller that must not
-/// take the one for the other.
+/// [`flags`] that tells a failed lookup, and profiles without one answer, from "cannot say"
+/// (`None`), for a caller that must not take the one for the other.
 pub(crate) async fn lookup(
     pool: &sqlx::PgPool,
     ctx: &WorkspaceContext,
     src: &ResolvedSource,
     columns: &[String],
-) -> anyhow::Result<Option<Vec<Option<bool>>>> {
+) -> anyhow::Result<Option<Vec<ColumnMask>>> {
     let Some(target) = src.pin_target() else {
         return Ok(None);
     };
@@ -89,7 +90,7 @@ pub(crate) async fn lookup(
         return Ok(None);
     };
     let mut conn = pool.acquire().await?;
-    let flags = egret_perm_compile::column_masks_for_user(
+    let flags = egret_perm_compile::column_mask_answers(
         &mut conn,
         &username,
         catalog_id,
