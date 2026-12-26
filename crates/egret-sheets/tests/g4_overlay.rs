@@ -522,3 +522,41 @@ fn the_pivot_that_passes_the_cap_is_not_shown() {
     assert_eq!(value(&m, 3, 21), Cell::Null);
     assert_eq!(value(&m, 1, 0), s("g00000"));
 }
+
+#[test]
+fn a_loop_count_in_a_pivot_cell_is_counted_in_full() {
+    let mut m = model(&[
+        (0, 5, "=FACT(B2)"),
+        (1, 5, "=FACT(B3)"),
+        (2, 5, "=FACT(B4)"),
+    ]);
+    let rows = [
+        (json!("a"), json!("1000000000000")),
+        (json!("b"), json!("5")),
+        (json!("c"), Value::Null),
+    ];
+    let t = Instant::now();
+    m.set_overlays("s1", vec![at("p1", 0, 0, pivot(&rows, None))])
+        .unwrap();
+    assert!(t.elapsed() < Duration::from_secs(5), "it was evaluated");
+    let refused = value(&m, 0, 5);
+    let Cell::E { v, m: Some(why) } = &refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(v, "#NUM!");
+    assert!(why.starts_with("FACT would take too long"), "{why}");
+    assert_eq!(value(&m, 1, 5), n("120"), "a small count still computes");
+    assert_eq!(value(&m, 2, 5), n("1"), "a blank of the pivot is 0");
+    // The large count goes: the formula computes again.
+    let rows = [(json!("a"), json!("4"))];
+    m.set_overlays("s1", vec![at("p1", 0, 0, pivot(&rows, None))])
+        .unwrap();
+    assert_eq!(value(&m, 0, 5), n("24"));
+    // An error is no loop count: the formula shows it.
+    let error = Overlay {
+        outcome: OverlayOutcome::Error("#N/A"),
+        ..at("p1", 1, 1, numbered(1))
+    };
+    m.set_overlays("s1", vec![error]).unwrap();
+    assert!(matches!(value(&m, 0, 5), Cell::E { v, .. } if v == "#N/A"));
+}

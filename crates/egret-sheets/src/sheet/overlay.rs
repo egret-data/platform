@@ -7,10 +7,8 @@
 //!
 //! Every change goes through [`SheetModel::evaluate_lifted`], the one way to IronCalc. The cost
 //! guard (G6 T2, `guard_cost` in `model.rs`) runs there, before anything is evaluated, so a
-//! formula over 200,000 pivot cells is counted like one over typed cells. That guard reads a
-//! single-cell argument from the grid and takes a cell that is not there for 0; where the two
-//! meet it must ask [`SheetModel::overlay_cell`] first, or a loop count held by a pivot cell
-//! would be taken for 0.
+//! formula over 200,000 pivot cells is counted like one over typed cells, and a loop count held by
+//! a pivot cell ([`SheetModel::overlay_number`]) like a typed one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -179,6 +177,18 @@ impl SheetModel {
             Some(v) => Some(v.clone()),
             None => o.covers(r, c).then_some((Cell::Null, None)),
         }
+    }
+
+    /// The number a formula reads from a covered cell: `None` for text that is not one. Outer
+    /// `None`: no overlay covers the cell.
+    pub(super) fn overlay_number(&self, k: (u32, u32, u32)) -> Option<Option<f64>> {
+        Some(match self.overlay_cell(k)?.0 {
+            // An error ends the function that reads it before anything loops.
+            Cell::Null | Cell::E { .. } => Some(0.0),
+            Cell::B { v } => Some(f64::from(u8::from(v))),
+            Cell::D { v } => date_serial(&v),
+            Cell::N { v } | Cell::S { v } | Cell::Ts { v } => v.trim().parse().ok(),
+        })
     }
 
     /// When the oldest pivot output shown was read.

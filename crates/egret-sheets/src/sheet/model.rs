@@ -530,11 +530,14 @@ impl SheetModel {
     /// Sum every fed formula's worst case over the workbook ([`cost::check_workbook_with`])
     /// and hold the refused ones as `#NUM!` in the IronCalc model, before anything runs.
     /// Formulas refused earlier that now fit get their input back. A single-cell argument is
-    /// read from the grid when it holds a typed number.
+    /// read from the pivot that covers it, else from the grid when it holds a typed number.
     fn guard_cost(&mut self) {
         let refused: BTreeMap<(u32, u32, u32), String> = {
             let tabs = &self.tabs;
             let resolve = |s: u32, r: u32, c: u32| -> Option<f64> {
+                if let Some(n) = self.overlay_number((s, r, c)) {
+                    return n;
+                }
                 let tab = tabs.get(s as usize)?;
                 match tab.grid.cells.get(&(r, c)) {
                     None => Some(0.0),
