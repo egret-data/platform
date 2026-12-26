@@ -677,13 +677,14 @@ async fn sheet_plan(
     let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
     let gone = || Error::Internal(anyhow::anyhow!("export tab is not in the model"));
     if req.format == ExportFormat::Xlsx {
-        let (model, sheet) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
-            let sheet = m
-                .tab(&tab_key)
-                .map(|t| StyledSheet::new(&t.grid, |r, c| m.value(t, r, c), selection, cap));
-            Ok((m, sheet))
-        })
-        .await?;
+        let (model, sheet) =
+            with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
+                let sheet = m.tab(&tab_key).map(|t| {
+                    StyledSheet::new(&m.grid_shown(t), |r, c| m.value(t, r, c), selection, cap)
+                });
+                Ok((m, sheet))
+            })
+            .await?;
         st.sheets.cache.put(key, model);
         let sheet = sheet.ok_or_else(gone)?;
         let c0 = selection.map_or(0, |r| r.c0);
@@ -695,7 +696,7 @@ async fn sheet_plan(
     let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
         let cells = m
             .tab(&tab_key)
-            .map(|t| has_formats(&t.grid, range))
+            .map(|t| has_formats(&m.grid_shown(t), range))
             .zip(m.read(&tab_key, range));
         Ok((m, cells))
     })

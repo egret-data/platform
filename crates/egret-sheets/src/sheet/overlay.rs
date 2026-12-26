@@ -10,13 +10,14 @@
 //! formula over 200,000 pivot cells is counted like one over typed cells, and a loop count held by
 //! a pivot cell ([`SheetModel::overlay_number`]) like a typed one.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use ironcalc_base::types::Style;
 
 use crate::dto::{Anchor, Cell, CellRange, PivotPart, PivotPartStyle};
-use crate::sheet::content::{Grid, StyleAttrs, MAX_COLS, MAX_ROWS};
+use crate::sheet::content::{Grid, GridCell, StyleAttrs, MAX_COLS, MAX_ROWS};
 use crate::sheet::model::{Computed, ModelTab, SheetModel};
 use crate::sheet::ops::apply_patch;
 use crate::sheet::pivot_ops::PivotCell;
@@ -291,6 +292,22 @@ impl SheetModel {
             Grid::add_styles(&mut table, o.styles.iter());
         }
         table
+    }
+
+    /// The grid of `tab` as it looks: what a pivot covers has the pivot's looks and no input. Its
+    /// values are those of [`Self::value`]. For reading only, never to be stored.
+    pub fn grid_shown<'a>(&self, tab: &'a ModelTab) -> Cow<'a, Grid> {
+        let Some(o) = self.overlays.get(&tab.sheet).filter(|o| !o.list.is_empty()) else {
+            return Cow::Borrowed(&tab.grid);
+        };
+        let mut grid = tab.grid.clone();
+        grid.cells.retain(|(r, c), _| !o.covers(*r, *c));
+        for (r, c) in o.cells.keys() {
+            let style = o.look(*r, *c).cloned().unwrap_or_default();
+            let input = String::new();
+            grid.cells.insert((*r, *c), GridCell { input, style });
+        }
+        Cow::Owned(grid)
     }
 
     /// The look of a cell an overlay covers.

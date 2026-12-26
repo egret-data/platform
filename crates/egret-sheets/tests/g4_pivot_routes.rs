@@ -1316,3 +1316,72 @@ async fn qa_a_platform_revoke_takes_effect_at_once() {
     assert_eq!(p["code"], "source_forbidden", "{p}");
     assert_eq!(p["extent"], Value::Null);
 }
+
+/// The file of an export of `tab` that `tok` asked for, once it is done.
+async fn exported(t: &T, tok: &str, tab: &str, body: Value) -> Vec<u8> {
+    let job = t.post(tok, tab, "export", body).await;
+    assert_eq!(job.0, StatusCode::ACCEPTED, "{}", job.1);
+    let path = format!("/{}/exports/{}", t.wb, job.1["id"].as_str().unwrap());
+    for _ in 0..500 {
+        let (_, v) = t.f.call("GET", &path, tok, None).await;
+        if v["state"] == "done" {
+            break;
+        }
+        assert_ne!(v["state"], "failed", "{v}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let req = axum::http::Request::get(format!("/v1/ws/{}/sheets{path}/file", t.f.slug))
+        .header("Cookie", format!("egret_session={tok}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(t.f.app.clone(), req)
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await;
+    bytes.unwrap().to_vec()
+}
+
+/// An Excel file holds a pivot where the sheet shows it, with the values of whoever exports, and
+/// its error text when it has no result.
+#[tokio::test]
+async fn an_excel_export_holds_the_pivot_as_the_exporter_sees_it() {
+    use calamine::{Data, Reader, Xlsx};
+    let cell = |bytes: &[u8], r: u32, c: u32| -> Data {
+        let mut book: Xlsx<_> = Xlsx::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+        let sheet = book.worksheet_range_at(0).unwrap().unwrap();
+        sheet.get_value((r, c)).cloned().unwrap_or(Data::Empty)
+    };
+    let text = |s: &str| Data::String(s.into());
+    let t = T::new(vec![], vec![pivot("p9", 2, 1)]).await;
+    let tok = t.f.editor_tok.clone();
+    t.set(&t.f.owner_tok, "s2", None, json!([[0, 0, "typed"]]))
+        .await;
+    t.sees(t.f.editor, &[("theirs", 33), ("=1+1", 4)]);
+    t.sees(t.f.owner, &[("mine", 77)]);
+
+    let all = json!({ "format": "xlsx", "scope": "tab", "session": null });
+    let bytes = exported(&t, &tok, "s2", all.clone()).await;
+    assert_eq!(cell(&bytes, 0, 0), text("typed"));
+    let rows: Vec<_> = (3..5)
+        .map(|r| (cell(&bytes, r, 1), cell(&bytes, r, 2)))
+        .collect();
+    assert!(
+        rows.contains(&(text("theirs"), Data::Float(33.0))),
+        "{rows:?}"
+    );
+    assert!(rows.contains(&(text("=1+1"), Data::Float(4.0))), "{rows:?}");
+
+    // A selection that cuts the pivot: the part inside it, at its own address.
+    let part = json!({ "format": "xlsx", "scope": "selection", "session": null,
+                       "selection": { "r0": 3, "c0": 2, "r1": 3, "c1": 2 } });
+    let bytes = exported(&t, &tok, "s2", part).await;
+    assert!(matches!(cell(&bytes, 3, 2), Data::Float(_)));
+    assert_eq!(cell(&bytes, 3, 1), Data::Empty);
+
+    // No result: the code the sheet shows, not an empty place.
+    t.pass(Duration::from_secs(61));
+    *t.e.failing.lock().unwrap() = Some("down".into());
+    let bytes = exported(&t, &tok, "s2", all).await;
+    assert_eq!(cell(&bytes, 2, 1), text("#N/A"));
+}
