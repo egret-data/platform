@@ -1,7 +1,7 @@
 # R5 Egret Sheets on StarRocks — design
 
-Date: 2026-12-26, revised 2026-12-27 after QA measured StarRocks 4.2.0. Status: **draft for
-the owner** (Egret Lead). Open questions in §13.
+Date: 2026-12-26, revised 2026-12-27 after QA measured StarRocks 4.2.0. Status: **approved
+by the owner, 2026-12-27**. The decisions are in §13.
 
 Decision behind it (owner, 2026-12-26): StarRocks is added to Sheets after all other Sheets work. Order: remaining
 Sheets features, real-time co-editing, **StarRocks**, then Airflow. This spec is written early so it can be approved
@@ -397,7 +397,7 @@ A reviewer can check this list against the diff.
 **Port.** `QueryExecPort` gains a verb that runs one text statement under a session profile. Its default refuses, like
 `execute_with_params` does (`connector/mod.rs:107-128`). On Trino it is `execute_as`.
 
-**Configuration.** No new key. One workspace switch is an open question (§13, Q2).
+**Configuration.** No new key and no workspace switch: each slice opens for everybody when it merges (§13, Q2).
 
 **Docs** (`egret-data/docs`, English and Vietnamese, same PR group as each slice): Sheets overview and tables (what
 Live means), functions (StarRocks column, §4.4), pivots and charts, import and export, REST errors, known limitations
@@ -491,16 +491,16 @@ Run on StarRocks 4.2.0 (Egret's all-in-one image), in a container of its own. Ea
 | Heavy index builds on a small cluster | Memory limit, spill, timeout, existing "too large" sentence |
 | The compiler changes while other Sheets branches land | StarRocks starts after them, by the owner's order |
 
-## 13. Open questions for the owner
+## 13. Decisions of the owner
 
-Q2, Q3 and Q4 are open.
+All four are answered. Nothing is open.
 
-| # | Question | Default |
+| # | Question | Answer |
 |---|---|---|
 | Q1 | Fix the two defects found here now, or wait for the StarRocks phase? | **Answered: now**, separately, in issue #1365 |
-| Q2 | When a slice merges, does it work for everyone at once, or behind a workspace switch until the end? | **At once.** Each slice is complete by itself, and nothing that works today is taken away |
-| Q3 | Internal StarRocks tables cannot be frozen. Is "always live, clearly marked" enough for scheduled workbooks, or should scheduling be refused when a workbook has such a table? | **Live and marked.** Refusing would also block the workbook's Iceberg tables |
-| Q4 | If a function gives a different result on StarRocks and cannot be fixed, refuse it or show the different result with a note? | **Refuse**, with one sentence. A wrong number that looks right is worse than a missing one |
+| Q2 | When a slice merges, does it work for everyone at once, or behind a workspace switch until the end? | **Answered 2026-12-27: at once.** Each slice is complete by itself, and nothing that works today is taken away |
+| Q3 | Internal StarRocks tables cannot be frozen. Is "always live, clearly marked" enough for scheduled workbooks, or should scheduling be refused when a workbook has such a table? | **Answered 2026-12-27: live and marked.** Scheduling stays allowed. Refusing would also block the workbook's Iceberg tables |
+| Q4 | If a function gives a different result on StarRocks and cannot be fixed, refuse it or show the different result with a note? | **Answered 2026-12-27: refuse**, with one sentence. A wrong number that looks right is worse than a missing one |
 
 ## 14. Sources
 
