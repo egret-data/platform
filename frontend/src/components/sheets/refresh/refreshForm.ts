@@ -40,13 +40,13 @@ export function isDirty(form: RefreshForm, policy: RefreshPolicy): boolean {
   return JSON.stringify(updateFromForm(form)) !== JSON.stringify(updateFromForm(formFromPolicy(policy)));
 }
 
-export type RefreshField = "cadence" | "weekday" | "time" | "timezone";
+export type RefreshField = "cadence" | "weekday" | "hour" | "minute" | "timezone";
 
 const FIELD_OF: Record<string, RefreshField> = {
   "schedule.cadence": "cadence",
   "schedule.weekday": "weekday",
-  "schedule.hour": "time",
-  "schedule.minute": "time",
+  "schedule.hour": "hour",
+  "schedule.minute": "minute",
   "schedule.timezone": "timezone",
 };
 

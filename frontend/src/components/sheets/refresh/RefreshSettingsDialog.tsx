@@ -53,7 +53,7 @@ export interface RefreshSettingsDialogProps {
   onSheetTab: boolean;
   /** The refresh point moved: open what is on screen again. Called even when the dialog was closed during the run. */
   onRefreshed: () => void;
-  /** Puts the focus back on the grid; false when there is none, and the dialog returns it itself. */
+  /** Puts the focus back on the workbook: the grid, or the menu bar where there is none. True when it did. */
   onCloseFocus: () => boolean;
 }
 
@@ -80,7 +80,8 @@ export function RefreshSettingsDialog({ open, onOpenChange, onCloseFocus, ...bod
 /** Mounted while the dialog is open, so each opening starts from the server's values. */
 function Body({ ws, id, onClose, ...rest }: Omit<RefreshSettingsDialogProps, "open" | "onOpenChange" | "onCloseFocus"> & { onClose: () => void }) {
   const query = useSheetsGetRefresh(ws, id, { query: { retry: false, refetchOnWindowFocus: false, refetchOnMount: "always" } });
-  if (query.isError) {
+  // With values on screen a failed reload is said inside the form: replacing it would drop a draft and the last run's result.
+  if (query.isError && query.data === undefined) {
     return (
       <>
         <p role="alert" className="text-sm text-destructive">
@@ -95,8 +96,11 @@ function Body({ ws, id, onClose, ...rest }: Omit<RefreshSettingsDialogProps, "op
     );
   }
   if (query.data?.status !== 200) return <Skeleton className="h-48 w-full" data-name="refresh-settings-loading" />;
-  return <SettingsForm ws={ws} id={id} policy={query.data.data} onClose={onClose} {...rest} />;
+  return <SettingsForm ws={ws} id={id} policy={query.data.data} loadError={query.error} onClose={onClose} {...rest} />;
 }
+
+/** Ties a control to the error `Field` shows under it. */
+const errorProps = (id: string, error: string | null) => (error === null ? {} : { "aria-invalid": true, "aria-describedby": `${id}-error` });
 
 function Field({ id, label, error, children }: { id: string; label: string; error: string | null; children: ReactNode }) {
   return (
@@ -104,7 +108,7 @@ function Field({ id, label, error, children }: { id: string; label: string; erro
       <Label htmlFor={id}>{label}</Label>
       {children}
       {error !== null && (
-        <p role="alert" className="text-sm text-destructive">
+        <p id={`${id}-error`} role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
@@ -112,7 +116,7 @@ function Field({ id, label, error, children }: { id: string; label: string; erro
   );
 }
 
-function SettingsForm({ ws, id, policy, canWrite, tabs, onSheetTab, onRefreshed, onClose }: Omit<RefreshSettingsDialogProps, "open" | "onOpenChange" | "onCloseFocus"> & { policy: RefreshPolicy; onClose: () => void }) {
+function SettingsForm({ ws, id, policy, loadError, canWrite, tabs, onSheetTab, onRefreshed, onClose }: Omit<RefreshSettingsDialogProps, "open" | "onOpenChange" | "onCloseFocus"> & { policy: RefreshPolicy; loadError: unknown; onClose: () => void }) {
   const queryClient = useQueryClient();
   const queryKey = getSheetsGetRefreshQueryKey(ws, id);
   // Null follows the server's values; the first change makes a draft.
@@ -150,6 +154,8 @@ function SettingsForm({ ws, id, policy, canWrite, tabs, onSheetTab, onRefreshed,
   const scheduleLocked = !policy.can_edit_schedule;
   // A schedule is the owner's: anyone else may neither set one nor leave one.
   const locked = !editable || (scheduleLocked && policy.mode === "scheduled");
+  // Said to every control itself: a disabled <fieldset> does not stop a Radix select, which opens on pointerdown.
+  const off = locked || busy;
   const dirty = isDirty(form, policy);
 
   const change = (next: Partial<RefreshForm>) => {
@@ -182,10 +188,10 @@ function SettingsForm({ ws, id, policy, canWrite, tabs, onSheetTab, onRefreshed,
     // Not a <form>: inside one, Radix's radios and switch also send a plain `click` Event from a hidden input, and the grid's
     // document listener throws on a click that is not a MouseEvent.
     <div className="grid gap-4">
-      <RadioGroup aria-label="Refresh data" value={form.mode} disabled={locked || busy} onValueChange={mode => change({ mode: mode as RefreshMode })} className="gap-3">
+      <RadioGroup aria-label="Refresh data" value={form.mode} disabled={off} onValueChange={mode => change({ mode: mode as RefreshMode })} className="gap-3">
         {MODES.map(({ mode, label, hint }) => (
           <div key={mode} className="flex items-start gap-2">
-            <RadioGroupItem id={`refresh-mode-${mode}`} value={mode} aria-describedby={`refresh-mode-${mode}-hint`} disabled={locked || busy || (mode === "scheduled" && scheduleLocked)} className="mt-0.5" />
+            <RadioGroupItem id={`refresh-mode-${mode}`} value={mode} aria-describedby={`refresh-mode-${mode}-hint`} disabled={off || (mode === "scheduled" && scheduleLocked)} className="mt-0.5" />
             <div className="grid gap-1">
               <Label htmlFor={`refresh-mode-${mode}`}>{label}</Label>
               <p id={`refresh-mode-${mode}-hint`} className="text-xs text-muted-foreground">
@@ -198,12 +204,12 @@ function SettingsForm({ ws, id, policy, canWrite, tabs, onSheetTab, onRefreshed,
       {editable && scheduleLocked && <p className="text-xs text-muted-foreground">{OWNER_ONLY_TEXT}</p>}
 
       {form.mode === "scheduled" && (
-        <fieldset disabled={locked || busy} className="grid gap-3 rounded-md border p-3">
+        <fieldset disabled={off} className="grid gap-3 rounded-md border p-3">
           <legend className="px-1 text-sm font-medium">Schedule</legend>
           <div className="flex flex-wrap gap-3">
             <Field id="refresh-cadence" label="Repeat" error={errorAt("cadence")}>
-              <Select value={schedule.cadence} onValueChange={v => changeSchedule({ cadence: v as Cadence })}>
-                <SelectTrigger id="refresh-cadence" className="w-32">
+              <Select value={schedule.cadence} disabled={off} onValueChange={v => changeSchedule({ cadence: v as Cadence })}>
+                <SelectTrigger id="refresh-cadence" {...errorProps("refresh-cadence", errorAt("cadence"))} className="w-32">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -215,8 +221,8 @@ function SettingsForm({ ws, id, policy, canWrite, tabs, onSheetTab, onRefreshed,
             </Field>
             {schedule.cadence === "weekly" && (
               <Field id="refresh-weekday" label="Day" error={errorAt("weekday")}>
-                <Select value={schedule.weekday} onValueChange={v => changeSchedule({ weekday: v as Weekday })}>
-                  <SelectTrigger id="refresh-weekday" className="w-36">
+                <Select value={schedule.weekday} disabled={off} onValueChange={v => changeSchedule({ weekday: v as Weekday })}>
+                  <SelectTrigger id="refresh-weekday" {...errorProps("refresh-weekday", errorAt("weekday"))} className="w-36">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -230,18 +236,18 @@ function SettingsForm({ ws, id, policy, canWrite, tabs, onSheetTab, onRefreshed,
               </Field>
             )}
             {schedule.cadence !== "hourly" && (
-              <Field id="refresh-hour" label="Hour" error={null}>
-                <Select value={String(schedule.hour)} onValueChange={v => changeSchedule({ hour: Number(v) })}>
-                  <SelectTrigger id="refresh-hour" className="w-20">
+              <Field id="refresh-hour" label="Hour" error={errorAt("hour")}>
+                <Select value={String(schedule.hour)} disabled={off} onValueChange={v => changeSchedule({ hour: Number(v) })}>
+                  <SelectTrigger id="refresh-hour" {...errorProps("refresh-hour", errorAt("hour"))} className="w-20">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>{HOURS}</SelectContent>
                 </Select>
               </Field>
             )}
-            <Field id="refresh-minute" label="Minute" error={errorAt("time")}>
-              <Select value={String(schedule.minute)} onValueChange={v => changeSchedule({ minute: Number(v) })}>
-                <SelectTrigger id="refresh-minute" className="w-20">
+            <Field id="refresh-minute" label="Minute" error={errorAt("minute")}>
+              <Select value={String(schedule.minute)} disabled={off} onValueChange={v => changeSchedule({ minute: Number(v) })}>
+                <SelectTrigger id="refresh-minute" {...errorProps("refresh-minute", errorAt("minute"))} className="w-20">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>{MINUTES}</SelectContent>
@@ -249,10 +255,10 @@ function SettingsForm({ ws, id, policy, canWrite, tabs, onSheetTab, onRefreshed,
             </Field>
           </div>
           <Field id="refresh-timezone" label="Time zone" error={errorAt("timezone")}>
-            <TimezoneSelect id="refresh-timezone" value={schedule.timezone} onChange={timezone => changeSchedule({ timezone })} />
+            <TimezoneSelect id="refresh-timezone" value={schedule.timezone} disabled={off} {...errorProps("refresh-timezone", errorAt("timezone"))} onChange={timezone => changeSchedule({ timezone })} />
           </Field>
           <div className="flex items-center gap-2">
-            <Switch id="refresh-enabled" checked={form.enabled} onCheckedChange={enabled => change({ enabled })} />
+            <Switch id="refresh-enabled" checked={form.enabled} disabled={off} onCheckedChange={enabled => change({ enabled })} />
             <Label htmlFor="refresh-enabled">Run this schedule</Label>
             {!form.enabled && <span className="text-xs text-muted-foreground">Paused</span>}
           </div>
@@ -304,6 +310,11 @@ function SettingsForm({ ws, id, policy, canWrite, tabs, onSheetTab, onRefreshed,
       {run.data?.status === 200 && run.data.data.state !== "ok" && (
         <p role="alert" className="text-sm text-destructive">
           {run.data.data.state === "failed" ? "The refresh failed. The workbook keeps the data it had." : "Nothing was refreshed: this workbook now reads the latest data each time a tab opens."}
+        </p>
+      )}
+      {loadError !== null && (
+        <p role="alert" className="text-sm text-destructive">
+          The settings shown may be out of date. {errorText(loadError, "They could not be loaded again.")}
         </p>
       )}
       <p role="status" className="text-sm text-muted-foreground empty:hidden">

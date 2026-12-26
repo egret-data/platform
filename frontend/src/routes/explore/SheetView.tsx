@@ -17,7 +17,7 @@ import type { MergeMode } from "@/components/sheets/grid/sheet/types";
 import { buildActions, type ShellContext } from "@/components/sheets/shell/menuModel";
 import { readZoom, writeZoom } from "@/components/sheets/shell/zoom";
 import { runCommentShortcut, runShortcut } from "@/components/sheets/shell/shortcuts";
-import { stepRegion } from "@/components/sheets/shell/regions";
+import { focusMenuBar, stepRegion } from "@/components/sheets/shell/regions";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
 import { RefreshSettingsDialog } from "@/components/sheets/refresh/RefreshSettingsDialog";
 import { insertChoices } from "@/components/sheets/chrome/InsertMenu";
@@ -68,6 +68,7 @@ import {
   removeFilter,
   removeTabWithDependents,
   dataTabsOf,
+  sessionTabsOf,
   dependentsOf,
   addDrillTab,
   setColumnProp,
@@ -1005,14 +1006,14 @@ function Workbench({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const hasRefreshSettings = useHasRefreshSettings(ws, id);
   const [refreshSettingsOpen, setRefreshSettingsOpen] = useState(false);
-  // The refresh point moved: the open data tab opens again, or the data tab the open pivot or chart reads. Every other tab opens at
+  // The refresh point moved: the open data tab opens again, or the tab the open pivot or chart reads. Every other tab opens at
   // the new point when it is next shown, so the sessions kept for them are dropped rather than opened now (each open is audited).
   // The tab is read here, not when the run started: it may have changed since.
   const onRefreshed = () => {
     const doc = valueRef.current.doc;
     dropIdleSources(queryClient, ws, id);
     retry();
-    void refreshSources(queryClient, ws, id, dataTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
+    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
   };
   const tabsNow = value.doc.tabs ?? [];
   const choices = insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
@@ -1547,8 +1548,9 @@ function Workbench({
           onRefreshed={onRefreshed}
           onCloseFocus={() => {
             const grid = sheetTab ? sheetGrid : vizTab ? null : gridHandle.current;
-            grid?.focus();
-            return grid !== null;
+            if (grid === null) return focusMenuBar();
+            grid.focus();
+            return true;
           }}
         />
         <SidePanel panel={sidePanel.panel} onClose={sidePanel.close}>

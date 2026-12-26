@@ -69,6 +69,13 @@ function target(name: RegionName, root: ParentNode): HTMLElement | null {
   }
 }
 
+/** Focus on the menu bar's own tab stop (the menu last used), for a dialog opened from a menu; false when there is none. */
+export function focusMenuBar(root: ParentNode = document): boolean {
+  const el = target("menubar", root);
+  el?.focus();
+  return el !== null;
+}
+
 export interface StepOptions {
   root?: ParentNode;
   /** The shell's own way to focus the grid (it keeps the active cell); true when it did. */

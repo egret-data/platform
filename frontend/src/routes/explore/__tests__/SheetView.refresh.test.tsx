@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -17,6 +17,9 @@ vi.mock("@/hooks/useWorkspaceFeatures", () => ({
     p === undefined || (typeof p === "string" ? h.perms.has(p) : p.some((x) => h.perms.has(x))),
   useWorkspaceFeatures: () => ["sheets"],
 }));
+
+// The real renderer needs a canvas.
+vi.mock("@/components/chart/ChartRenderer", () => ({ ChartRenderer: () => <div data-testid="chart" /> }));
 
 let server: FakeSheetsServer;
 let vizSessions: string[];
@@ -72,6 +75,32 @@ const WEEKLY: Partial<RefreshPolicy> = {
   status: { state: "ok", at: "2026-12-25T00:31:00Z", via: "schedule", tabs: [] },
 };
 const setPolicy = (over: Partial<RefreshPolicy>) => { server.refreshPolicy = { ...server.refreshPolicy, ...over }; };
+const PIVOT = { source: { tab: TAB }, viz_type: "pivot_table", filters: [], params: { version: 2, spec: {}, settings: { "pivot.rows": ["status"], "pivot.cols": [], "pivot.metrics": ["count:*"] } } } as unknown as SheetViz;
+const RANGE_CHART = { source: { range: { tab: "s1", range: { r0: 0, c0: 0, r1: 4, c1: 1 }, headers: true } }, viz_type: "bar", filters: [], params: { version: 2, spec: { dimensions: ["status"], metrics: ["count:*"] }, settings: {} } } as unknown as SheetViz;
+/** A data tab, a sheet, a pivot on the data tab and a chart on a range of the sheet. */
+function vizWorkbook(active: "p1" | "c1") {
+  server.workbook.doc = {
+    ...server.workbook.doc,
+    active_tab: active,
+    tabs: [server.workbook.doc.tabs![0]!, { key: "s1", name: "Plan", kind: "sheet" }, { key: "p1", name: "By status", kind: "pivot", viz: PIVOT }, { key: "c1", name: "Plan chart", kind: "chart", viz: RANGE_CHART }],
+  };
+}
+/** Holds the replies of one route until the returned function is called. */
+function hold(method: string, end: string) {
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  server.delay = (m, path) => (m === method && path.endsWith(end) ? held : null);
+  return () => release();
+}
+/** A press that ignores the DOM's own `disabled`, as a real browser does for a select inside a disabled <fieldset>. */
+function expectSelectsClosed(boxes: HTMLElement[]) {
+  expect(boxes.length).toBeGreaterThan(0);
+  for (const box of boxes) {
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(box).toHaveAttribute("data-disabled");
+  }
+}
 const manual = () => setPolicy({ mode: "manual", point_at: "2026-12-25T00:30:00Z" });
 
 beforeEach(() => {
@@ -198,11 +227,58 @@ describe("Refresh settings: values and saving", () => {
     await u.click(d.getByRole("button", { name: "Save" }));
     const alert = await d.findByRole("alert");
     expect(alert).toHaveTextContent(/^timezone must be an IANA name/);
-    expect(alert.parentElement).toContainElement(d.getByRole("combobox", { name: "Time zone" }));
+    const zone = d.getByRole("combobox", { name: "Time zone" });
+    expect(alert.parentElement).toContainElement(zone);
+    expect(zone).toBeInvalid();
+    expect(zone).toHaveAccessibleDescription(/^timezone must be an IANA name/);
+    expect(d.getByRole("combobox", { name: "Minute" })).not.toHaveAttribute("aria-invalid");
     // The refused choice is still there to correct.
     expect(d.getByRole("combobox", { name: "Minute" })).toHaveTextContent("45");
     await pick(u, "Minute", "50");
     expect(d.queryByRole("alert")).not.toBeInTheDocument();
+    expect(d.getByRole("combobox", { name: "Time zone" })).not.toHaveAttribute("aria-invalid");
+  });
+
+  it.each([["cadence", "Repeat"], ["weekday", "Day"], ["hour", "Hour"], ["minute", "Minute"]])("a 400 on schedule.%s marks %s invalid and describes it", async (field, label) => {
+    setPolicy(WEEKLY);
+    server.refreshReply.put = { status: 400, body: { error: "invalid input: not that one", code: "invalid_input", details: { field: `schedule.${field}` } } };
+    const u = user();
+    renderScreen();
+    const d = await openSettings(u);
+    await u.click(d.getByRole("switch", { name: "Run this schedule" }));
+    await u.click(d.getByRole("button", { name: "Save" }));
+    await d.findByRole("alert");
+    expect(d.getByRole("combobox", { name: label })).toHaveAccessibleDescription("not that one");
+    expect(d.getAllByRole("combobox").filter(box => box.getAttribute("aria-invalid") === "true")).toEqual([d.getByRole("combobox", { name: label })]);
+  });
+
+  it("no select opens while Save is pending", async () => {
+    setPolicy(WEEKLY);
+    const release = hold("PUT", "/refresh");
+    const u = user();
+    renderScreen();
+    const d = await openSettings(u);
+    await u.click(d.getByRole("switch", { name: "Run this schedule" }));
+    await u.click(d.getByRole("button", { name: "Save" }));
+    await d.findByRole("button", { name: "Saving…" });
+    expect(d.getAllByRole("combobox")).toHaveLength(5);
+    expectSelectsClosed(d.getAllByRole("combobox"));
+    release();
+    await waitFor(() => expect(d.getByRole("status")).toHaveTextContent(/^Saved\./));
+    expect(d.getByRole("combobox", { name: "Hour" })).toBeEnabled();
+  });
+
+  it("each opening reads the server again and shows what changed since", async () => {
+    setPolicy(WEEKLY);
+    const u = user();
+    renderScreen();
+    const d = await openSettings(u);
+    expect(d.getByRole("combobox", { name: "Hour" })).toHaveTextContent("07");
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    setPolicy({ schedule: { ...WEEKLY.schedule!, hour: 21 } });
+    const again = await openSettings(u);
+    await waitFor(() => expect(again.getByRole("combobox", { name: "Hour" })).toHaveTextContent("21"));
   });
 });
 
@@ -243,8 +319,7 @@ describe("Refresh settings: Refresh now", () => {
 
   it("from a pivot, opens the data tab it reads again and re-runs the pivot on it", async () => {
     manual();
-    const viz = { source: { tab: TAB }, viz_type: "pivot_table", filters: [], params: { version: 2, spec: {}, settings: { "pivot.rows": ["status"], "pivot.cols": [], "pivot.metrics": ["count:*"] } } } as unknown as SheetViz;
-    server.workbook.doc = { ...server.workbook.doc, active_tab: "p1", tabs: [server.workbook.doc.tabs![0]!, { key: "p1", name: "By status", kind: "pivot", viz }] };
+    vizWorkbook("p1");
     const u = user();
     renderScreen();
     await waitFor(() => expect(vizSessions).toHaveLength(1));
@@ -253,6 +328,56 @@ describe("Refresh settings: Refresh now", () => {
     await u.click(d.getByRole("button", { name: "Refresh now" }));
     await waitFor(() => expect(server.opens).toBe(opened + 1));
     await waitFor(() => expect(vizSessions.at(-1)).toBe(`s${opened + 1}`));
+  });
+
+  it("from a chart on a sheet range, opens that sheet again and re-runs the chart on it", async () => {
+    manual();
+    vizWorkbook("c1");
+    const u = user();
+    renderScreen();
+    await waitFor(() => expect(vizSessions).toEqual(["s1"]));
+    expect(server.openedTabs).toEqual(["s1"]);
+    const d = await openSettings(u);
+    await u.click(d.getByRole("button", { name: "Refresh now" }));
+    await waitFor(() => expect(d.getByRole("status")).toHaveTextContent("Data refreshed."));
+    await waitFor(() => expect(vizSessions).toEqual(["s1", "s2"]));
+    expect(server.openedTabs).toEqual(["s1", "s1"]);
+  });
+
+  it("forgets the sessions of tabs not on screen: they open at the new point when next shown, not before", async () => {
+    manual();
+    vizWorkbook("c1");
+    const u = user();
+    renderScreen();
+    await waitFor(() => expect(vizSessions).toHaveLength(1));
+    await u.click(screen.getByRole("tab", { name: /By status/ }));
+    await waitFor(() => expect(server.openedTabs).toEqual(["s1", TAB]));
+    const d = await openSettings(u);
+    await u.click(d.getByRole("button", { name: "Refresh now" }));
+    await waitFor(() => expect(server.openedTabs).toEqual(["s1", TAB, TAB]));
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await u.click(screen.getByRole("tab", { name: /Plan chart/ }));
+    await waitFor(() => expect(server.openedTabs).toEqual(["s1", TAB, TAB, "s1"]));
+    await waitFor(() => expect(vizSessions.at(-1)).toBe("s4"));
+  });
+
+  it("a reload that fails after the run keeps the form, the notice and the draft, and says so", async () => {
+    setPolicy(WEEKLY);
+    const u = user();
+    renderScreen();
+    const d = await openSettings(u);
+    await pick(u, "Hour", "11");
+    server.refreshReply.get = { status: 500, body: { error: "boom" } };
+    await u.click(d.getByRole("button", { name: "Refresh now" }));
+    expect(await d.findByRole("alert")).toHaveTextContent(/^The settings shown may be out of date\. Something went wrong on the server/);
+    expect(d.getByRole("status")).toHaveTextContent("Data refreshed.");
+    expect(d.getByRole("combobox", { name: "Hour" })).toHaveTextContent("11");
+    expect(d.getByText("Succeeded, 2026-12-26 02:30 UTC")).toBeInTheDocument();
+    // The draft can still be saved, and the server's answer clears the error.
+    await u.click(d.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.refreshPuts).toHaveLength(1));
+    await waitFor(() => expect(d.queryByRole("alert")).not.toBeInTheDocument());
   });
 
   it("409: says a refresh is already running and opens nothing", async () => {
@@ -294,9 +419,20 @@ describe("Refresh settings: who may change them", () => {
     const d = await openSettings(u);
     for (const radio of d.getAllByRole("radio")) expect(radio).toBeDisabled();
     for (const box of d.getAllByRole("combobox")) expect(box).toBeDisabled();
+    expectSelectsClosed(d.getAllByRole("combobox"));
     expect(d.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(d.queryByRole("button", { name: "Refresh now" })).not.toBeInTheDocument();
     expect(d.getByText("2026-12-25 00:30 UTC")).toBeInTheDocument();
+  });
+
+  it("a viewer sees which tab failed, without the reason the server leaves out", async () => {
+    h.perms = new Set(["sheet:read"]);
+    manual();
+    setPolicy({ status: { state: "failed", at: "2026-12-26T02:30:00Z", via: "schedule", tabs: [{ key: TAB, code: "source_forbidden", message: "" }] } });
+    const u = user();
+    renderScreen();
+    const d = await openSettings(u);
+    expect(d.getByRole("listitem")).toHaveTextContent(/^Orders could not be refreshed$/);
   });
 
   it.each(["Refresh now", "Save"])("a 403 on %s says why and leaves the dialog read-only", async button => {
@@ -330,6 +466,7 @@ describe("Refresh settings: who may change them", () => {
     renderScreen();
     const d = await openSettings(u);
     for (const radio of d.getAllByRole("radio")) expect(radio).toBeDisabled();
+    expectSelectsClosed(d.getAllByRole("combobox"));
     expect(d.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(d.getByRole("button", { name: "Refresh now" })).toBeEnabled();
   });
@@ -343,6 +480,18 @@ describe("Refresh settings: who may change them", () => {
     await u.click(d.getByRole("button", { name: "Save" }));
     expect(await d.findByRole("alert")).toHaveTextContent("A workspace admin has turned off refresh schedules.");
     expect(d.getByRole("radio", { name: "Manually" })).toBeEnabled();
+  });
+});
+
+describe("Refresh settings: focus on close", () => {
+  it.each(["p1", "c1"] as const)("from %s, which has no grid, focus goes back to the Data menu", async active => {
+    vizWorkbook(active);
+    const u = user();
+    renderScreen();
+    await openSettings(u);
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("menuitem", { name: "Data" })).toHaveFocus());
   });
 });
 
@@ -361,12 +510,13 @@ describe("Refresh settings: not available", () => {
     expect(asked()).toBe(1);
   });
 
-  it("another load error is said in the dialog", async () => {
+  it("another load error, with nothing loaded yet, is all the dialog shows", async () => {
+    server.refreshReply.get = { status: 500, body: { error: "boom" } };
     const u = user();
     renderScreen();
     await screen.findByRole("textbox", { name: "Workbook name" });
-    server.refreshReply.get = { status: 500, body: { error: "boom" } };
     await menuItem(u, "Data", "Refresh settings…");
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Something went wrong on the server/);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Something went wrong on the server/);
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
   });
 });
