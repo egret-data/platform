@@ -635,26 +635,36 @@ pub async fn due_mails(
     .await
 }
 
-/// Settles one mention's mail: its state, the number of tries made and, once `sent`, the time (the
-/// clock's, not the transaction's: the send ran inside it).
+/// Settles one mention's mail: its state and the number of tries made. Once `sent`, the time is kept
+/// for the person and thread (the clock's, not the transaction's: the send ran inside it), apart
+/// from the mention, so an edit that removes the mention does not forget the mail.
 pub async fn mark_mail(
     conn: &mut PgConnection,
-    comment: Uuid,
-    user: Uuid,
+    mail: &DueMail,
     state: MailState,
     tries: i16,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE sheets.comment_mentions SET mail_state = $3, mail_tries = $4, \
-                mail_sent_at = CASE WHEN $3 = 'sent' THEN clock_timestamp() END \
+        "UPDATE sheets.comment_mentions SET mail_state = $3, mail_tries = $4 \
           WHERE comment_id = $1 AND user_id = $2",
     )
-    .bind(comment)
-    .bind(user)
+    .bind(mail.comment_id)
+    .bind(mail.user_id)
     .bind(state.as_str())
     .bind(tries)
     .execute(&mut *conn)
     .await?;
+    if state == MailState::Sent {
+        sqlx::query(
+            "INSERT INTO sheets.mention_mails (thread_id, user_id, sent_at) \
+             VALUES ($1, $2, clock_timestamp()) \
+             ON CONFLICT (thread_id, user_id) DO UPDATE SET sent_at = EXCLUDED.sent_at",
+        )
+        .bind(mail.thread_id)
+        .bind(mail.user_id)
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(())
 }
 
@@ -673,19 +683,17 @@ pub async fn lock_person_thread(
     Ok(())
 }
 
-/// Whether the person was mailed about another mention in this thread in the last
-/// [`MAIL_THREAD_WINDOW_SECS`]: the time since that mail left, whenever the mentions were written.
+/// Whether the person was mailed about this thread in the last [`MAIL_THREAD_WINDOW_SECS`]: the
+/// time since that mail left, whenever the mentions were written and whether or not the mention
+/// it was about still exists.
 pub async fn mailed_lately(conn: &mut PgConnection, mail: &DueMail) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM sheets.comment_mentions o \
-                          JOIN sheets.comments oc ON oc.id = o.comment_id \
-                         WHERE oc.thread_id = $1 AND o.user_id = $2 AND o.mail_state = 'sent' \
-                           AND o.comment_id <> $3 \
-                           AND o.mail_sent_at > clock_timestamp() - $4::float8 * interval '1 second')",
+        "SELECT EXISTS (SELECT 1 FROM sheets.mention_mails \
+                         WHERE thread_id = $1 AND user_id = $2 \
+                           AND sent_at > clock_timestamp() - $3::float8 * interval '1 second')",
     )
     .bind(mail.thread_id)
     .bind(mail.user_id)
-    .bind(mail.comment_id)
     .bind(MAIL_THREAD_WINDOW_SECS as f64)
     .fetch_one(&mut *conn)
     .await
@@ -696,7 +704,8 @@ pub async fn mailed_lately(conn: &mut PgConnection, mail: &DueMail) -> Result<bo
 // ---------------------------------------------------------------------------------------------
 
 /// Retention (§7.5): a mention read for 90 days, or any mention 180 days old, is deleted. The
-/// periodic task that sends mention mail (B7b) calls this. Returns the rows deleted.
+/// periodic task that sends mention mail (B7b) calls this. Returns the mentions deleted. Mail times
+/// a day old, long past [`MAIL_THREAD_WINDOW_SECS`], go too.
 pub async fn prune_mentions(db: &egret_metastore::Db) -> Result<u64, sqlx::Error> {
     let done = sqlx::query(
         "DELETE FROM sheets.comment_mentions \
@@ -705,6 +714,9 @@ pub async fn prune_mentions(db: &egret_metastore::Db) -> Result<u64, sqlx::Error
     )
     .execute(&db.pool)
     .await?;
+    sqlx::query("DELETE FROM sheets.mention_mails WHERE sent_at < now() - interval '1 day'")
+        .execute(&db.pool)
+        .await?;
     Ok(done.rows_affected())
 }
 

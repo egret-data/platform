@@ -18,6 +18,7 @@ use egret_sheets::dto::{SheetTab, WorkbookDoc};
 use egret_sheets::SheetsApiState;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 const CANARY: &str = "CANARY_7f3a";
@@ -633,14 +634,27 @@ async fn one_mail_per_person_and_thread_in_ten_minutes() {
     assert_eq!(t, "sent");
 }
 
-/// Moves the time the mail of `comment` left `secs` into the past.
-async fn sent_ago(w: &World, comment: Uuid, secs: i64) {
-    let done = sqlx::query(
-        "UPDATE sheets.comment_mentions \
-            SET mail_sent_at = clock_timestamp() - $2::float8 * interval '1 second' \
-          WHERE comment_id = $1 AND mail_sent_at IS NOT NULL",
+/// When the last mail to the reader about `thread` left.
+async fn last_mail(w: &World, thread: Uuid) -> Option<chrono::DateTime<chrono::Utc>> {
+    sqlx::query_scalar(
+        "SELECT sent_at FROM sheets.mention_mails WHERE thread_id = $1 AND user_id = $2",
     )
-    .bind(comment)
+    .bind(thread)
+    .bind(w.reader)
+    .fetch_optional(&w.db.pool)
+    .await
+    .unwrap()
+}
+
+/// Moves the time the last mail to the reader about `thread` left to `secs` ago.
+async fn sent_ago(w: &World, thread: Uuid, secs: i64) {
+    let done = sqlx::query(
+        "UPDATE sheets.mention_mails \
+            SET sent_at = clock_timestamp() - $3::float8 * interval '1 second' \
+          WHERE thread_id = $1 AND user_id = $2",
+    )
+    .bind(thread)
+    .bind(w.reader)
     .bind(secs as f64)
     .execute(&w.db.pool)
     .await
@@ -655,11 +669,11 @@ async fn a_mention_is_mailed_again_only_ten_minutes_after_the_last_mail_left() {
     let first = w.mention(3600).await;
     w.mailer.run_once().await;
     assert_eq!(w.state(first).await.0, "sent");
-    sent_ago(&w, first, 590).await;
+    sent_ago(&w, w.thread, 590).await;
     let inside = w.mention(120).await; // 58 min after the first was written
     w.mailer.run_once().await;
     assert_eq!(w.state(inside).await.0, "skipped");
-    sent_ago(&w, first, 601).await;
+    sent_ago(&w, w.thread, 601).await;
     let outside = w.mention(120).await;
     w.mailer.run_once().await;
     assert_eq!(w.state(outside).await.0, "sent");
@@ -683,29 +697,223 @@ async fn mentions_written_eleven_minutes_apart_and_sent_in_one_late_round_give_o
 async fn only_a_sent_mail_has_a_sent_time() {
     let w = world().await;
     let c = w.mention(300).await;
-    let sent_at = |c: Uuid| {
-        let pool = w.db.pool.clone();
-        async move {
-            sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
-                "SELECT mail_sent_at FROM sheets.comment_mentions WHERE comment_id = $1",
-            )
-            .bind(c)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        }
-    };
     *w.fake.fail.lock().unwrap() = true;
     w.mailer.run_once().await;
     assert_eq!(w.state(c).await, ("due".into(), 1));
-    assert!(sent_at(c).await.is_none());
+    assert!(last_mail(&w, w.thread).await.is_none());
     *w.fake.fail.lock().unwrap() = false;
     let second = w.mention(120).await;
     w.mailer.run_once().await;
     assert_eq!(w.state(c).await.0, "sent");
-    assert!(sent_at(c).await.is_some());
+    let left = last_mail(&w, w.thread).await;
+    assert!(left.is_some());
     assert_eq!(w.state(second).await.0, "skipped");
-    assert!(sent_at(second).await.is_none());
+    // A mention skipped in a later round does not make the ten minutes longer.
+    w.mention(120).await;
+    w.mailer.run_once().await;
+    assert_eq!(last_mail(&w, w.thread).await, left);
+}
+
+// ── the window through the edit route (#1341) ────────────────────────────────────────────────
+
+/// The Sheets HTTP app over the mailer's database and policy, called as the author.
+struct Web<'a> {
+    w: &'a World,
+    app: axum::Router,
+    token: String,
+}
+
+impl<'a> Web<'a> {
+    async fn new(w: &'a World) -> Self {
+        let sessions = egret_auth::session::SessionService::new(
+            w.db.clone(),
+            chrono::Duration::hours(1),
+            chrono::Duration::minutes(5),
+        );
+        let token = sessions
+            .create(UserId(w.author), "test", "127.0.0.1")
+            .await
+            .unwrap()
+            .token;
+        let app = egret_sheets::sheets_app(SheetsApiState {
+            sessions,
+            workspaces: egret_workspace::workspaces::WorkspaceRepo::new(w.db.clone()),
+            authz: egret_workspace::rbac::Authorizer::new(w.db.clone()),
+            ..w.mailer.st.clone()
+        });
+        Self { w, app, token }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: serde_json::Value) -> serde_json::Value {
+        let req = axum::http::Request::builder()
+            .method(method)
+            .uri(format!(
+                "/v1/ws/{}/sheets/{}/comments{path}",
+                self.w.slug, self.w.wb
+            ))
+            .header("Cookie", format!("egret_session={}", self.token))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert!(
+            status.is_success(),
+            "{method} {path}: {status} {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    /// Sets the text of `comment` to one that names exactly `people`.
+    async fn edit(&self, comment: Uuid, people: &[Uuid]) {
+        let thread: Uuid =
+            sqlx::query_scalar("SELECT thread_id FROM sheets.comments WHERE id = $1")
+                .bind(comment)
+                .fetch_one(&self.w.db.pool)
+                .await
+                .unwrap();
+        let marks: String = people.iter().map(|p| format!(" @[{p}]")).collect();
+        self.call(
+            "PUT",
+            &format!("/{thread}/replies/{comment}"),
+            serde_json::json!({ "body": format!("hey{marks}"), "mentions": people }),
+        )
+        .await;
+    }
+
+    /// Takes the reader out of `comment`, puts them back, and ends the hold of the new mention.
+    async fn name_again(&self, comment: Uuid) {
+        self.edit(comment, &[]).await;
+        assert_eq!(mentions_of(self.w, comment).await, 0, "the mention is gone");
+        self.edit(comment, &[self.w.reader]).await;
+        assert_eq!(self.w.state(comment).await, ("due".into(), 0));
+        self.w.age(comment, 120).await;
+    }
+}
+
+async fn mentions_of(w: &World, comment: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM sheets.comment_mentions WHERE comment_id = $1")
+        .bind(comment)
+        .fetch_one(&w.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn naming_a_person_again_by_editing_the_comment_does_not_mail_them_again() {
+    let w = world().await;
+    let web = Web::new(&w).await;
+    let c = w.mention(120).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.fake.sent().len(), 1);
+    for _ in 0..3 {
+        web.name_again(c).await;
+        w.mailer.run_once().await;
+        assert_eq!(w.state(c).await.0, "skipped");
+    }
+    assert_eq!(w.fake.sent().len(), 1, "one mail in the ten minutes");
+    // Just inside the ten minutes, then just past them.
+    sent_ago(&w, w.thread, 590).await;
+    web.name_again(c).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.fake.sent().len(), 1);
+    sent_ago(&w, w.thread, 601).await;
+    web.name_again(c).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.state(c).await.0, "sent");
+    assert_eq!(w.fake.sent().len(), 2);
+    // That mail starts a new ten minutes.
+    web.name_again(c).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.fake.sent().len(), 2);
+}
+
+#[tokio::test]
+async fn the_edit_route_window_holds_back_no_other_thread_and_no_other_person() {
+    let w = world().await;
+    let web = Web::new(&w).await;
+    let c = w.mention(120).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.fake.sent().len(), 1);
+    // The same edit adds another person: only they are mailed.
+    let hoa = user(&w.db, Some("Hoa")).await;
+    member(&w.db, w.ws, hoa).await;
+    web.edit(c, &[]).await;
+    web.edit(c, &[w.reader, hoa]).await;
+    w.age(c, 120).await;
+    // The same person, named by an edit in another thread.
+    let other = thread(&w.db, w.wb, w.author).await;
+    let elsewhere = w.mention_in(other, w.author, 120).await;
+    web.edit(elsewhere, &[w.reader]).await;
+    w.age(elsewhere, 120).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.state(c).await.0, "skipped");
+    assert_eq!(w.state(elsewhere).await.0, "sent");
+    let theirs: String = sqlx::query_scalar(
+        "SELECT mail_state FROM sheets.comment_mentions WHERE comment_id = $1 AND user_id = $2",
+    )
+    .bind(c)
+    .bind(hoa)
+    .fetch_one(&w.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(theirs, "sent");
+    assert_eq!(w.fake.sent().len(), 3);
+}
+
+/// An edit holds the thread and waits for the mention the sender holds. The sender must not then
+/// wait for the thread (a foreign key would make it): that is a deadlock, and the mail's time or
+/// the edit is lost.
+#[tokio::test]
+async fn an_edit_during_the_send_loses_neither_the_edit_nor_the_time_of_the_mail() {
+    let mut w = world().await;
+    w.fake.delay = Duration::from_millis(1500);
+    let sender = MentionMailer {
+        transport: Arc::new(w.fake.clone()),
+        ..real_sender(&w, SEND_LIMIT)
+    };
+    let c = w.mention(120).await;
+    let web = Web::new(&w).await;
+    let (round, during) = tokio::join!(sender.run_once(), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let during: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&w.db.pool)
+            .await
+            .unwrap();
+        web.edit(c, &[]).await;
+        during
+    });
+    assert_eq!(round.sent, 1, "{round:?}");
+    assert_eq!(mentions_of(&w, c).await, 0, "the edit is kept");
+    let left = last_mail(&w, w.thread)
+        .await
+        .expect("the mail has its time");
+    assert!(
+        left > during,
+        "the time the mail left, not the round's start"
+    );
+    web.name_again(c).await;
+    w.mailer.run_once().await;
+    assert_eq!(w.state(c).await.0, "skipped");
+    assert_eq!(w.fake.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn every_round_forgets_mail_times_older_than_a_day() {
+    let w = world().await;
+    let other = thread(&w.db, w.wb, w.author).await;
+    w.mention(120).await;
+    w.mention_in(other, w.reader, 120).await;
+    w.mailer.run_once().await;
+    sent_ago(&w, w.thread, 25 * 3600).await;
+    sent_ago(&w, other, 23 * 3600).await;
+    w.mailer.run_once().await;
+    assert!(last_mail(&w, w.thread).await.is_none());
+    assert!(last_mail(&w, other).await.is_some());
 }
 
 // ── failures: 3 tries, then failed ───────────────────────────────────────────────────────────
