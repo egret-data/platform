@@ -24,7 +24,7 @@ const keepIn = (event: SyntheticEvent) => event.stopPropagation();
  * A connected table with what its headers and its caption offer: the column menu, and filter chips before the table's own menu. A sort the
  * source cannot do is taken back and explained; all of it is kept per table, so what one does never shows on another.
  */
-export function TableWithMenus({ handle, onChange, menu: own, ...table }: TableWithMenusProps) {
+export function TableWithMenus({ handle, onChange, ...table }: TableWithMenusProps) {
   const { table: doc, canWrite, box, zoom = 1 } = table;
   const { id } = doc;
   const may = canWrite && onChange !== undefined;
@@ -84,16 +84,15 @@ export function TableWithMenus({ handle, onChange, menu: own, ...table }: TableW
   const giveFocus = () => setTimeout(() => handle.current?.focus(), 0);
 
   const shown = menu === null ? undefined : columns.find(c => c.id === menu.column);
-  const caption = (
+  const chips = (
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
     <div className="contents" onFocus={keepIn}>
       <TableFilters filters={doc.filters ?? []} titles={titles} canWrite={may} width={box.w} zoom={zoom} onRemove={column => void change(t => editTable(t, tab => removeFilter(tab, column)))} />
-      {own}
     </div>
   );
   return (
     <>
-      <TableObject {...table} handleRef={handle} menu={caption} onRead={setRead} onHeaderMenu={may ? openMenu : undefined} />
+      <TableObject {...table} handleRef={handle} chips={chips} onRead={setRead} onHeaderMenu={may ? openMenu : undefined} />
       {menu !== null &&
         shown !== undefined &&
         // On the page itself: the table sits in a moved (transformed) layer, where "fixed" is counted from that layer.
