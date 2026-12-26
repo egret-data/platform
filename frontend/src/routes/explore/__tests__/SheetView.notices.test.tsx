@@ -164,6 +164,20 @@ describe("notices about the data a tab opened with", () => {
     await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
   });
 
+  it("Data → Refresh does not show the old notice again while the new open is on its way", async () => {
+    openWith([PARTIAL], []);
+    renderScreen();
+    await dataTabShown();
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+    await userEvent.click(within(strip()).getByRole("button", { name: "Dismiss" }));
+    const before = server.opens;
+    await userEvent.click(screen.getByRole("menuitem", { name: "Data" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Refresh" }));
+    expect(strip()).toBeEmptyDOMElement();
+    await waitFor(() => expect(server.opens).toBeGreaterThan(before));
+    expect(strip()).toBeEmptyDOMElement();
+  });
+
   it("Dismiss on a data tab hands the focus to its grid", async () => {
     openWith([PARTIAL]);
     renderScreen();

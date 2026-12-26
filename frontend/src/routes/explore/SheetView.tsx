@@ -473,7 +473,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // Refresh and Try again open the tab again: what was dismissed shows again, as on any other open of the tab.
   const retry = useCallback(() => {
     setRetries(n => n + 1);
-    setNotices(n => (n.dismissed.length === 0 ? n : { ...n, dismissed: [] }));
+    setNotices(n => (n.warnings.length === 0 && n.dismissed.length === 0 ? n : { ...n, warnings: [], dismissed: [] }));
   }, []);
 
   // Serve the claim once the grid for the new session is on screen.
