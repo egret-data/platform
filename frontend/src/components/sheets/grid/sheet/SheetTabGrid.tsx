@@ -76,6 +76,10 @@ export interface SheetTabGridProps {
   onAddComment?: (place: { kind: "cell"; r: number; c: number } | { kind: "row"; r: number }) => void;
   /** Changes when the tab was opened again under this grid: the rows on screen are asked for again. */
   opened?: unknown;
+  /** The object selected over the cells; the toolbar, the menus and the keys leave the cells alone while there is one. */
+  object?: SheetGridApi["object"];
+  /** The cells take the focus: they are what is selected now. */
+  onCells?: () => void;
   /** What lies over the cells and scrolls with them (`HostObjects`): tables, pivots and charts. */
   objectLayer?: (host: HostGeometry) => ReactNode;
 }
@@ -119,7 +123,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, object = null, onCells }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -387,7 +391,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   useEffect(() => {
     gateNow.current = gate;
   });
-  const mayWrite = useCallback(() => canWrite && gateNow.current?.blocked() !== true, [canWrite]);
+  const mayWrite = useCallback(() => canWrite && object === null && gateNow.current?.blocked() !== true, [canWrite, object]);
   // Paint format: armed with the range whose formats it carries; the next selection made on the grid receives them.
   const [painter, setPainter] = useState<{ src: CellRange; sticky: boolean } | null>(null);
   const selectionHasMerge = source.merges().some(m => m.r0 <= r1 && m.r1 >= r0 && m.c0 <= c1 && m.c1 >= c0);
@@ -420,6 +424,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       format: patch => {
         if (!mayWrite()) return;
         sendNow.current([{ op: "format", range: rangeNow.current, style: patch }]);
+      object,
         gridRef.current?.focus();
       },
       clear: what => {
@@ -431,6 +436,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         gridRef.current?.focus();
         document.execCommand(kind);
       },
+        if (object !== null) return;
       focus: () => gridRef.current?.focus(),
       borders: (preset, side) => {
         if (!mayWrite()) return;
@@ -456,7 +462,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       commitEditor: () => commitNow.current(),
       editorOpen: () => editingNow.current !== null,
     }),
-    [styleKey, canWrite, mayWrite, selectionIsSingle, selectionHasMerge, painter, source],
+    [styleKey, canWrite, object, mayWrite, selectionIsSingle, selectionHasMerge, painter, source],
   );
   useEffect(() => {
     onApi?.(api);
@@ -707,7 +713,21 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         />
       </div>
     </div>
-    <div ref={frameRef} data-name="sheet-tab-grid" className="relative min-h-0 w-full flex-1 overflow-hidden bg-background" style={{ letterSpacing: 0 }}>
+    {/* The canvases inside carry the keyboard; this hears the keys a table leaves to the sheet, and which of the two has the focus. */}
+    {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
+    <div
+      ref={frameRef}
+      onFocus={event => {
+        if (object !== null && event.target.closest("[data-object-id]") === null) onCells?.();
+      }}
+      onKeyDown={event => {
+        if (!(event.target instanceof Element) || event.target.closest("[data-object-id]") === null || overlayOpen()) return;
+        const id = match(browserKey(event), "grid", isMacPlatform());
+        if (id !== "edit.undo" && id !== "edit.redo") return;
+        event.preventDefault();
+        void (id === "edit.undo" ? ops.undo() : ops.redo());
+      }}
+      data-name="sheet-tab-grid" className="relative min-h-0 w-full flex-1 overflow-hidden bg-background" style={{ letterSpacing: 0 }}>
       {size.width > 0 && size.height > 0 && (
         <DataEditor
           ref={gridRef}

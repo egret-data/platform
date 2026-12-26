@@ -211,5 +211,12 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     onSource?.(source);
     return () => onSource?.(null);
   }, [source, onSource]);
-  return <SheetTabGrid opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} objectLayer={objects.length === 0 ? undefined : host => <SheetTables host={host} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} />} />;
+  // One thing is selected at a time: cells of the sheet, or an object over them.
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedObject = useMemo(() => {
+    const found = objects.find(o => o.id === selectedId);
+    return found === undefined ? null : { type: found.type, name: found.name };
+  }, [objects, selectedId]);
+  const onCells = useCallback(() => setSelectedId(null), []);
+  return <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} objectLayer={objects.length === 0 ? undefined : host => <SheetTables host={host} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} />} />;
 }

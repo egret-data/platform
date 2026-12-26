@@ -57,7 +57,7 @@ describe("HostObjects at the viewer's zoom", () => {
 });
 
 describe("SheetTables", () => {
-  const show = (objects: SheetObject[], headers: ObjectHeader[] = []) => render(<MemoryRouter><SheetTables host={host(1)} ws={WS} workbookId={WORKBOOK} objects={objects} headers={headers} mode="light" canWrite /></MemoryRouter>);
+  const show = (objects: SheetObject[], headers: ObjectHeader[] = []) => render(<MemoryRouter><SheetTables host={host(1)} ws={WS} workbookId={WORKBOOK} objects={objects} headers={headers} mode="light" canWrite selectedId={null} onSelect={() => {}} /></MemoryRouter>);
   const opened = () => server.requests.filter(r => r.path.endsWith("/open")).map(r => r.path.split("/").at(-2));
   const settle = () => act(async () => void (await new Promise(r => setTimeout(r, 20))));
 

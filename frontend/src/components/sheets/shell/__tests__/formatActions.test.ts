@@ -1,11 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
-import { availability, buildActions, READ_ONLY_WHY } from "../menuModel";
+import { availability, buildActions, formatAvailability, READ_ONLY_WHY } from "../menuModel";
 import { runShortcut } from "../shortcuts";
 import { makeCtx, makeGrid } from "./ctx";
 
 const actions = buildActions();
 const byId = (id: string) => actions.find(a => a.id === id)!;
 const run = (id: string, ctx = makeCtx()) => byId(id).run(ctx);
+
+describe("a table is selected on the sheet", () => {
+  const ctx = makeCtx({ sheetGrid: makeGrid({ object: { type: "table", name: "Orders" }, selection: { single: false, merged: true, hiddenValues: () => false } }) });
+  it.each(["format.bold", "format.strike", "format.num.dec-more", "format.merge.all", "format.unmerge", "format.borders.all", "format.clear", "format.paint", "edit.cut", "edit.copy", "edit.delete"])("%s is off and says why: its cells are not on screen", id => {
+    expect(availability(byId(id), ctx)).toBe('"Orders" is selected. Select cells of the sheet first.');
+  });
+  it("the colour pickers too; Undo is not about the selection", () => {
+    expect(formatAvailability(ctx)).toMatch(/^"Orders" is selected/);
+    expect(availability(byId("edit.undo"), ctx)).toBeNull();
+  });
+});
 
 describe("Format actions: merge", () => {
   it("merges at once when no hidden cell holds a value", () => {

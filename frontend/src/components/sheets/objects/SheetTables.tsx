@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { ObjectHeader, SheetObject } from "@/api/generated/model";
 import type { TableObject as TableObjectDoc } from "../doc/objects";
 import type { SheetThemeMode } from "../grid/theme/sheetTheme";
@@ -16,23 +16,25 @@ export interface SheetTablesProps {
   mode: SheetThemeMode;
   canWrite: boolean;
   gridlines?: boolean;
+  /** The selected object of the sheet; null while its cells are what is selected. */
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
 }
 
 /**
  * The connected tables of a sheet, over its cells. Pivots and charts (G4, G5) and a table that fills its sheet (F6) are not
  * drawn here yet.
  */
-export function SheetTables({ host, ws, workbookId, objects, headers, mode, canWrite, gridlines }: SheetTablesProps) {
+export function SheetTables({ host, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect }: SheetTablesProps) {
   const tables = useMemo(() => objects.filter((o): o is TableObjectDoc => o.type === "table" && o.fill_sheet !== true), [objects]);
-  const [selected, setSelected] = useState<string | null>(null);
   const described = useMemo(() => new Map(headers.map(h => [h.id, h] as const)), [headers]);
   if (tables.length === 0) return null;
   return (
     <HostObjects
       {...host}
       objects={tables}
-      selectedId={selected}
-      onSelect={setSelected}
+      selectedId={selectedId}
+      onSelect={onSelect}
       renderObject={(o, box, s) => <Placed table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} mode={mode} canWrite={canWrite} gridlines={gridlines} />}
     />
   );

@@ -8,6 +8,8 @@ export interface SheetGridApi {
   /** The active cell's style, for the toggles' `aria-pressed`. */
   style: CellStyle;
   canWrite: boolean;
+  /** The object selected over the cells (a table), or null: while one is, nothing here acts on the cells hidden under it. */
+  object?: { type: string; name: string } | null;
   format: (patch: CellStylePatch) => void;
   clear: (what: "formats" | "all" | "contents") => void;
   /** Cut or copy the selection through the grid's own clipboard handlers. */
