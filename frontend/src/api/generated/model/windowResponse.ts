@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { Cell } from './cell';
+import type { WindowCond } from './windowCond';
 
 export interface WindowResponse {
   /** @minimum 0 */
@@ -21,4 +22,5 @@ export interface WindowResponse {
   /** @nullable */
   session?: string | null;
   data_as_of: string;
+  cond?: null | WindowCond;
 }

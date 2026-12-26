@@ -12,62 +12,93 @@
 //! - Formula and Scale never match here: B3 evaluates formulas, [`scale_color`] paints scales.
 //! - Rules run in list order; per property the first matching rule wins; `stop` ends the cell.
 //!
-//! B2 moves the types to `dto.rs` with schemas.
+//! The types are part of the API (B2) and are re-exported by `dto.rs`; what a stored rule may
+//! hold is checked in [`crate::sheet::cond_rules`].
 
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::dto::CellRange;
 
-/// `SheetContent.cond_formats` and `SheetObject::Table.cond_formats`; list order is priority,
-/// first wins.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One conditional formatting rule. A sheet tab has a list for its cells and every table its own;
+/// the list order is the priority: the first rule that sets a property wins it.
+///
+/// Everyone who can open the workbook can read its rules, thresholds included. The colours are
+/// worked out for each viewer from the values they may see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CondRule {
+    /// Made by the client, unique in its list: 1 to 32 characters of `a-z`, `0-9` and `_`, such
+    /// as `cf_1a2b3c4d`.
+    #[schema(min_length = 1, max_length = 32)]
     pub id: String,
     pub target: CondTarget,
     pub when: CondWhen,
+    /// What a matching cell looks like, at least one property; absent for a `scale`, which has
+    /// its own colours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<CondStyle>,
+    /// No later rule runs for a cell this one matches. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop: bool,
 }
 
-/// What a rule colours. `Columns` is for tables only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What a rule colours: `cells` in a sheet's list, `columns` in a table's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CondTarget {
-    Cells { ranges: Vec<CellRange> },
-    Columns { columns: Vec<String> },
+    Cells {
+        #[schema(min_items = 1, max_items = 20)]
+        ranges: Vec<CellRange>,
+    },
+    /// Source or calculated column ids of the table.
+    Columns {
+        #[schema(min_items = 1, max_items = 20)]
+        columns: Vec<String>,
+    },
 }
 
 /// When a rule applies.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CondWhen {
-    /// `a` and `b` are decimal strings; `b` only for `between` and `not_between`.
+    /// Numbers and dates (as serial numbers); never text, booleans, blanks or errors.
     Number {
         op: NumOp,
+        /// A decimal such as `50000` or `-1.5`, compared exactly.
         a: String,
+        /// The other end, for `between` and `not_between` only; both ends count as between and
+        /// may come in either order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         b: Option<String>,
     },
+    /// Text only, ignoring case; `*` and `?` are ordinary characters. At most 255 characters.
     Text {
         op: TextOp,
         value: String,
     },
+    /// A blank cell or `""`; a space is not empty.
     Empty,
     NotEmpty,
-    /// Cells only; written for the top-left cell of the first range.
+    /// Sheet cells only. Written for the top-left cell of the first range and shifted for the
+    /// others like a copied formula; `TRUE` or a number other than 0 matches. At most 255
+    /// characters, a cell reference counting as two however long it is.
     Formula {
         formula: String,
     },
+    /// Colours between two or three points. A table takes no `percentile`.
     Scale {
         min: ScalePoint,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         mid: Option<ScalePoint>,
         max: ScalePoint,
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = CondNumOp)]
 pub enum NumOp {
     Gt,
     Gte,
@@ -79,8 +110,9 @@ pub enum NumOp {
     NotBetween,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = CondTextOp)]
 pub enum TextOp {
     Contains,
     NotContains,
@@ -90,17 +122,22 @@ pub enum TextOp {
 }
 
 /// One end (or the middle) of a colour scale.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[schema(as = CondScalePoint)]
 pub struct ScalePoint {
     pub kind: PointKind,
-    /// Decimal string for `number`, `percent` and `percentile`; `None` for `min` and `max`.
+    /// A decimal for `number`, 0 to 100 for `percent` and `percentile`; absent for `min` and
+    /// `max`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     /// `#rrggbb`, lower case.
     pub color: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// `min` is only for the low end of a scale and `max` only for the high end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = CondPointKind)]
 pub enum PointKind {
     Min,
     Max,
@@ -109,22 +146,33 @@ pub enum PointKind {
     Percentile,
 }
 
-/// The properties a rule sets. Colours are `#rrggbb`, lower case.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The properties a rule sets; an absent one is left as it is. Colours are `#rrggbb`, lower case.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CondStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub b: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub i: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub u: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strike: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<String>,
 }
 
-/// `SheetContent.banding`, plain ranges only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Alternating colours of a range of sheet cells. The rows take `first` and `second` in turn,
+/// from the row after the header when there is one. Colours are `#rrggbb`, lower case.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Banding {
+    /// Made by the client, unique on the sheet: as [`CondRule::id`].
+    #[schema(min_length = 1, max_length = 32)]
     pub id: String,
     pub range: CellRange,
+    /// The colour of the first row, when that row is a header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
     pub first: String,
     pub second: String,

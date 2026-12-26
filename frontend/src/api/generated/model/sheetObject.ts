@@ -9,6 +9,7 @@ import type { Anchor } from './anchor';
 import type { CalcColumn } from './calcColumn';
 import type { ChartHome } from './chartHome';
 import type { ChartPx } from './chartPx';
+import type { CondRule } from './condRule';
 import type { FilterSpec } from './filterSpec';
 import type { FrozenConfig } from './frozenConfig';
 import type { PivotPartStyle } from './pivotPartStyle';
@@ -40,6 +41,12 @@ export type SheetObject = {
   calculated?: CalcColumn[];
   frozen?: FrozenConfig;
   styles?: null | TableStyles;
+  /**
+     * Conditional formatting of this table's columns, first rule first (G7b); absent when
+     * there is none.
+     * @maxItems 100
+     */
+  cond_formats?: CondRule[];
   type: 'table';
 } | {
   id: string;

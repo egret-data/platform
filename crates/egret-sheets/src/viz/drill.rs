@@ -250,6 +250,7 @@ pub fn drill_tab(
                 calculated: source.calculated.clone(),
                 frozen: source.frozen.clone(),
                 styles: None,
+                cond_formats: Vec::new(),
             }],
         });
     }

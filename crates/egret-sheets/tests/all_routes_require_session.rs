@@ -94,6 +94,10 @@ const ROUTES: &[(&str, &str)] = &[
         "POST",
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/extract/preview",
     ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/cells/format-view",
+    ),
     // S3 (B1 stubs until B3/B6/B8).
     (
         "POST",
@@ -264,9 +268,9 @@ const ROUTES: &[(&str, &str)] = &[
 async fn every_sheets_route_without_a_session_returns_401() {
     assert_eq!(
         ROUTES.len(),
-        63,
+        64,
         "precondition: 18 S1 operations + 4 S2 operations + 3 S3 operations + 12 S4 operations \
-         + 24 S5 operations + 1 G4 operation + 1 G6 operation"
+         + 24 S5 operations + 1 G4 operation + 1 G6 operation + the format view of G7b"
     );
     let app = sheets_app(SheetsApiState::default());
     let mut problems = Vec::new();

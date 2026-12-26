@@ -558,6 +558,7 @@ async fn rename_in_formulas(
                 changed = true;
             }
         }
+        changed |= crate::sheet::cond_rules::rename(&mut grid.cond_formats, &edit);
         if changed {
             let c = NewContent::of(grid.to_content(), grid.filled());
             put_content(conn, workbook_id, &c).await?;

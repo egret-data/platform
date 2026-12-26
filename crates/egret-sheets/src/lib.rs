@@ -18,6 +18,7 @@ pub mod audit;
 pub mod calc;
 pub mod cancel;
 pub mod collab;
+pub mod cond_dto;
 pub mod count;
 pub mod deep;
 pub mod describe_cache;
@@ -39,6 +40,7 @@ pub mod routes;
 pub mod routes_cells;
 pub mod routes_export;
 pub mod routes_extract;
+pub mod routes_format_view;
 pub mod routes_formula;
 pub mod routes_import;
 pub mod routes_refresh;
@@ -73,8 +75,14 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     // (`t`), so attach the discriminator before the fragment is merged.
     if let Some(components) = doc.components.as_mut() {
         // `CellOp` is internally tagged on `op` the same way (S2 spec §6.3), and
-        // `SheetObject` on `type` (G2).
-        for (name, tag) in [("Cell", "t"), ("CellOp", "op"), ("SheetObject", "type")] {
+        // `SheetObject` on `type` (G2), a rule's target and condition on `kind` (G7b).
+        for (name, tag) in [
+            ("Cell", "t"),
+            ("CellOp", "op"),
+            ("SheetObject", "type"),
+            ("CondTarget", "kind"),
+            ("CondWhen", "kind"),
+        ] {
             if let Some(RefOr::T(Schema::OneOf(one_of))) = components.schemas.get_mut(name) {
                 one_of.discriminator = Some(Discriminator::new(tag));
             }

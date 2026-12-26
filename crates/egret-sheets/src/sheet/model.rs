@@ -550,18 +550,7 @@ impl SheetModel {
     /// read from the pivot that covers it, else from the grid when it holds a typed number.
     fn guard_cost(&mut self) {
         let refused: BTreeMap<(u32, u32, u32), String> = {
-            let tabs = &self.tabs;
-            let resolve = |s: u32, r: u32, c: u32| -> Option<f64> {
-                if let Some(n) = self.overlay_number((s, r, c)) {
-                    return n;
-                }
-                let tab = tabs.get(s as usize)?;
-                match tab.grid.cells.get(&(r, c)) {
-                    None => Some(0.0),
-                    Some(cell) if cell.input.is_empty() => Some(0.0),
-                    Some(cell) => typed_number(&cell.input),
-                }
-            };
+            let resolve = |s, r, c| self.number_at((s, r, c));
             let items = self.costs.iter().map(|(k, c)| (*k, c.calls.as_slice()));
             match cost::check_workbook_with(items, resolve) {
                 Ok(()) => BTreeMap::new(),
@@ -673,6 +662,40 @@ impl SheetModel {
         self.notes.insert(k, note.to_string());
     }
 
+    /// The number a loop count in this cell holds, when it is known before anything runs: from the
+    /// pivot that covers it, else a typed one; an empty cell counts as 0.
+    fn number_at(&self, k: (u32, u32, u32)) -> Option<f64> {
+        if let Some(n) = self.overlay_number(k) {
+            return n;
+        }
+        let tab = self.tabs.get(k.0 as usize)?;
+        match tab.grid.cells.get(&(k.1, k.2)) {
+            None => Some(0.0),
+            Some(cell) if cell.input.is_empty() => Some(0.0),
+            Some(cell) => typed_number(&cell.input),
+        }
+    }
+
+    /// Whether the workbook's formulas and the `more` ones together fit the budget of one
+    /// evaluation ([`cost::MAX_LOOP_STEPS`]).
+    pub(super) fn affords<'a>(
+        &'a self,
+        more: impl Iterator<Item = ((u32, u32, u32), &'a [cost::Call])>,
+    ) -> bool {
+        let own = self
+            .costs
+            .iter()
+            .filter(|(k, _)| !self.too_costly.contains_key(k))
+            .map(|(k, c)| (*k, c.calls.as_slice()));
+        let resolve = |s, r, c| self.number_at((s, r, c));
+        cost::check_workbook_with(own.chain(more), resolve).is_ok()
+    }
+
+    /// IronCalc's sheet names in model order, the hidden sheet last.
+    pub(super) fn sheet_names(&self) -> &[String] {
+        &self.names
+    }
+
     /// Bring back a group of set-aside formulas, splitting it while it panics. `known_bad` says
     /// the group is already known to panic (its sibling restored cleanly), which saves an
     /// evaluation; `round` is the bisection depth. Returns whether the last evaluation ran on
@@ -726,7 +749,7 @@ impl SheetModel {
     }
 
     /// One full IronCalc evaluation; `false` when it panicked.
-    fn guarded_evaluate(&mut self) -> bool {
+    pub(super) fn guarded_evaluate(&mut self) -> bool {
         self.evaluations += 1;
         #[cfg(test)]
         let keys = test_panic::armed().then(|| self.all_cell_keys());
@@ -862,6 +885,8 @@ impl SheetModel {
             },
             merges: tab.grid.merges.clone(),
             extracts: tab.grid.extracts.iter().map(Into::into).collect(),
+            cond_formats: tab.grid.cond_formats.clone(),
+            banding: tab.grid.banding.clone(),
         })
     }
 

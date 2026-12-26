@@ -58,6 +58,17 @@ fn every_op_literal() -> Vec<Value> {
         json!({ "op": "extract_relink", "seal": "s" }),
         json!({ "op": "explode", "object": "o1", "source_session": null, "review": "r1",
                 "header": false, "skip_columns": [], "accept_unknown": [] }),
+        // G7b (plan 2026-12-25-r5-sheets-g7b-format-plan.md): rules and alternating colours.
+        json!({ "op": "cond_insert", "at": 0, "rule": { "id": "cf_1", "target": { "kind": "cells",
+                "ranges": [{ "r0": 0, "c0": 3, "r1": 9, "c1": 3 }] }, "when": { "kind": "number", "op": "gt",
+                "a": "50000" }, "style": { "fill": "#fde2e1" }, "stop": true } }),
+        json!({ "op": "cond_update", "object": "o1", "rule": { "id": "cf_2", "target": { "kind": "columns",
+                "columns": ["amount"] }, "when": { "kind": "not_empty" }, "style": { "b": true } } }),
+        json!({ "op": "cond_delete", "id": "cf_1" }),
+        json!({ "op": "cond_move", "tab": "t3", "id": "cf_1", "to": 2 }),
+        json!({ "op": "band_set", "band": { "id": "b1", "range": { "r0": 0, "c0": 0, "r1": 9, "c1": 3 },
+                "header": "#111827", "first": "#ffffff", "second": "#f3f4f6" } }),
+        json!({ "op": "band_delete", "id": "b1" }),
     ]
 }
 

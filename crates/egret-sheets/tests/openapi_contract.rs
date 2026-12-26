@@ -301,6 +301,7 @@ fn decimal_cell_never_serialises_as_a_json_number() {
         total_exact: false,
         session: None,
         data_as_of: Utc.with_ymd_and_hms(2026, 12, 21, 10, 15, 0).unwrap(),
+        cond: None,
     };
     let value = serde_json::to_value(&response).expect("serialise window");
     assert!(
@@ -829,6 +830,12 @@ fn cell_op_is_one_of_by_op_with_every_spec_variant() {
         "extract_unlink",
         "extract_relink",
         "explode",
+        "cond_insert",
+        "cond_update",
+        "cond_delete",
+        "cond_move",
+        "band_set",
+        "band_delete",
     ];
     expected.sort();
     assert_eq!(tags, expected);

@@ -2125,6 +2125,7 @@ pub(crate) async fn read_window(
         total_exact: false,
         session: req.session,
         data_as_of,
+        cond: None,
     })
     .into_response())
 }
@@ -2215,6 +2216,7 @@ async fn deep_window(
                 total_exact: total.is_some(),
                 session: req.session.clone(),
                 data_as_of,
+                cond: None,
             })
             .into_response())
         }

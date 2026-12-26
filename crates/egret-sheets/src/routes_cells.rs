@@ -43,6 +43,7 @@ use crate::routes_workbook::{
 use crate::session::SessionClaims;
 use crate::settings;
 use crate::sheet::cache::CacheKey;
+use crate::sheet::cond_ops;
 use crate::sheet::content::{self, Grid};
 use crate::sheet::gate::{EvalGate, GateError};
 use crate::sheet::large_body::{self, Place};
@@ -476,6 +477,12 @@ pub(crate) async fn object_headers(
             px,
             fill_sheet,
             viz_type,
+            // A rule names columns: a viewer refused the source gets none.
+            cond_formats: match (obj, error) {
+                (_, Some(crate::dto::ObjectHeaderError::SourceForbidden)) => Vec::new(),
+                (SheetObject::Table { cond_formats, .. }, _) => cond_formats.clone(),
+                _ => Vec::new(),
+            },
             error,
             pivot: shown.map(|p| p.view.clone()),
         }
@@ -603,6 +610,7 @@ enum OpsOutcome {
         extent: (u32, u32),
         extracts: Vec<LinkedBlock>,
         merges: Vec<TabMerges>,
+        cond: cond_ops::Outcome,
         objects: ops::ObjectMap,
         object_tabs: BTreeSet<String>,
         objects_changed: usize,
@@ -617,7 +625,7 @@ enum OpsOutcome {
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells",
     summary = "Apply edit ops to a sheet tab",
-    description = "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
+    description = "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`. The `cond_*` ops edit conditional formatting rules and the `band_*` ops alternating colours; inserting, deleting and moving cells carries both along, and `cond_formats` and `banding` then hold the full new lists.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -631,11 +639,11 @@ enum OpsOutcome {
     responses(
         (status = 200, description = "New rev and version, changed cells and the inverse ops", body = ApplyOpsResponse,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
-        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns; an extract with nothing to write); `extract_not_alone` (`extract`, `extract_update` or `explode` beside another op); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
+        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`; a rule or alternating colours that break a limit or name a colour, number, range or formula that is not allowed, with the field such as `ops[i].rule.when.a` in `details.field`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns; an extract with nothing to write); `extract_not_alone` (`extract`, `extract_update` or `explode` beside another op); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent; or an extract of a table the caller may not read); `extract_forbidden` (an extract op without `sheet:export`); `extract_blocked` (an extract op while `sheets.paste_from_data = block`); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`, or a `copy` of cells of a pivot, whose values are data too; nothing is written. Advisory for `set_range`: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells, merged cells or other alternating colours are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`extract_too_large` (`details {cells, limit}`, or `details {max_bytes}` when its texts are over 16 MB together); `sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large`: a body over about 1 MB that does not say its size (`Content-Length`), or any over 20 MB", body = ErrorBody),
         (status = 408, description = "`body_timeout`: a body over about 1 MB took more than 2 minutes to arrive", body = ErrorBody),
@@ -885,10 +893,12 @@ pub(crate) async fn apply_ops(
                     ranges: t.grid.merges.clone(),
                 })
                 .collect();
+            let cond = cond_ops::Outcome::of(model.tabs(), &applied);
             Ok(OpsOutcome::Done {
                 extract,
                 extracts,
                 merges,
+                cond,
                 filled: model.filled(),
                 model,
                 inverse: applied.inverse,
@@ -925,6 +935,7 @@ pub(crate) async fn apply_ops(
         extent,
         extracts,
         merges,
+        cond,
         objects: object_map,
         object_tabs,
         objects_changed,
@@ -953,6 +964,9 @@ pub(crate) async fn apply_ops(
                 field,
                 reason,
             },
+            OpFailure::Input { field, reason } => {
+                SheetsHttpError::Validation(ValidationError::new(field, reason))
+            }
             OpFailure::Merged { index, reason } => SheetsHttpError::MergedCell { index, reason },
             OpFailure::ObjectOverlap {
                 index,
@@ -1084,6 +1098,7 @@ pub(crate) async fn apply_ops(
             if objects_changed > 0 {
                 detail["objects_changed"] = json!(objects_changed);
             }
+            cond.audit(&mut detail);
             (audit::UPDATE, detail)
         }
     };
@@ -1151,6 +1166,8 @@ pub(crate) async fn apply_ops(
         pivots_pending: waits,
         extract: extract.map(|x| x.cells.report),
         extracts,
+        cond_formats: cond.cond_formats,
+        banding: cond.banding,
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }

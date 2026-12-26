@@ -804,6 +804,7 @@ pub fn upgrade(doc: WorkbookDoc) -> WorkbookDoc {
                     calculated: tab.calculated,
                     frozen: tab.frozen,
                     styles: None,
+                    cond_formats: Vec::new(),
                 }
             }
             TabKind::Pivot => SheetObject::Pivot {

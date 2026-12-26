@@ -13,6 +13,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+pub use crate::cond_dto::*;
+pub use crate::sheet::cond::{
+    Banding, CondRule, CondStyle, CondTarget, CondWhen, NumOp, PointKind, ScalePoint, TextOp,
+};
+
 /// Largest window a single request may ask for (spec §6 `limit≤500`).
 pub const WINDOW_MAX_ROWS: u32 = 500;
 
@@ -394,6 +399,11 @@ pub enum SheetObject {
         // Boxed: the patches are large and most tables have none.
         #[serde(default, skip_serializing_if = "styles_absent")]
         styles: Option<Box<TableStyles>>,
+        /// Conditional formatting of this table's columns, first rule first (G7b); absent when
+        /// there is none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schema(max_items = 100)]
+        cond_formats: Vec<CondRule>,
     },
     /// A pivot over a table (or another pivot), its output shown from the anchor.
     Pivot {
@@ -606,6 +616,10 @@ pub struct ObjectHeader {
     /// Why `columns` is empty when the describe failed (G3 C8); omitted when it worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ObjectHeaderError>,
+    /// A table's conditional formatting rules, first rule first (G7b); absent when there are
+    /// none, and with `error: source_forbidden`, because a rule names columns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cond_formats: Vec<CondRule>,
     /// This viewer's output of a pivot (G4); null for other objects. `footprint` is its range,
     /// one cell unless `state` is `ok`.
     #[serde(default)]
@@ -1055,6 +1069,9 @@ pub struct WindowResponse {
     pub total_exact: bool,
     pub session: Option<String>,
     pub data_as_of: DateTime<Utc>,
+    /// What the table's rules set on these rows for this viewer (G7b); absent when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cond: Option<WindowCond>,
 }
 
 /// 202 body while a sorted/filtered window is building beyond the time budget.
@@ -1552,6 +1569,13 @@ pub struct SheetSnapshot {
     /// Blocks extracted from a table with a link (G6); absent when the sheet has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extracts: Vec<LinkedBlock>,
+    /// Conditional formatting rules of the sheet's cells, first rule first (G7b); absent when none.
+    /// Ask `cells/format-view` for what they set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cond_formats: Vec<CondRule>,
+    /// Alternating colours, sorted by top-left cell (G7b); absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub banding: Vec<Banding>,
 }
 
 /// Source of an internal paste or move.
@@ -1992,6 +2016,59 @@ pub enum CellOp {
         tab: Option<String>,
         id: String,
     },
+    /// Add a conditional formatting rule at place `at` (0 is first, the number of rules is last)
+    /// (G7b). `object` is a table on the tab; absent means the sheet's own cells. The inverse is
+    /// `cond_delete`.
+    CondInsert {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        rule: CondRule,
+        #[schema(minimum = 0)]
+        at: u32,
+    },
+    /// Replace the rule with `rule.id`, in its place. The inverse is `cond_update`.
+    CondUpdate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        rule: CondRule,
+    },
+    /// Remove a rule. The inverse is `cond_insert` at its old place.
+    CondDelete {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        id: String,
+    },
+    /// Move a rule to place `to` of the list as it is without the rule. The inverse is
+    /// `cond_move`.
+    CondMove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        id: String,
+        #[schema(minimum = 0)]
+        to: u32,
+    },
+    /// Add alternating colours to a range, or replace those with the same `id` (G7b). 409
+    /// `object_overlap` (`object` null) when another one shares a cell. The inverse is
+    /// `band_delete` or `band_set`.
+    BandSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        band: Banding,
+    },
+    /// Remove alternating colours. The inverse is `band_set`.
+    BandDelete {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        id: String,
+    },
     /// G6: put a link back as it was; an `inverse` has it for whatever removed or changed one.
     /// Only the person who got that `inverse` can send it, unchanged, to the same sheet; anything
     /// else is `invalid_op`. It gives no right to the table: an update checks everything again as
@@ -2295,6 +2372,12 @@ pub const CELL_OP_TAGS: &[&str] = &[
     "extract_unlink",
     "extract_relink",
     "explode",
+    "cond_insert",
+    "cond_update",
+    "cond_delete",
+    "cond_move",
+    "band_set",
+    "band_delete",
 ];
 
 /// `POST …/tabs/{tab}/cells` (≤ 500 ops).
@@ -2405,6 +2488,13 @@ pub struct ApplyOpsResponse {
     /// The full object list of every sheet whose objects changed (G2); absent when none did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<TabObjects>,
+    /// The full rule list of every sheet whose rules changed, by an op on them or by moved rows,
+    /// columns or cells (G7b); absent when none did. A table's rules are in `objects`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cond_formats: Vec<TabCondFormats>,
+    /// The same for alternating colours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub banding: Vec<TabBanding>,
     /// The object headers of the path's sheet as `open` returns them, when that sheet shows or
     /// reads a pivot (G4): an edit can block one or make room for it. Absent otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
