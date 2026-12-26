@@ -33,6 +33,7 @@ import { WorkbookFormulaBar } from "@/components/sheets/shell/WorkbookFormulaBar
 import { formatAddress, type Jump } from "@/components/sheets/shell/nameBoxParse";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import type { SelectionStats } from "@/components/sheets/grid/sheet/SheetCellSource";
+import type { JumpRequest } from "@/components/sheets/grid/sheet/SheetTabGrid";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import { ChartPane } from "@/components/sheets/viz/ChartPane";
 import { dropIdleSources, refreshSources, seedSource } from "@/components/sheets/viz/linking";
@@ -798,7 +799,7 @@ function Workbench({
   const activeCol = gridSelection.current?.cell[0] ?? 0;
   const goToRow = useCallback((row: number) => landOn(activeCol, row), [activeCol, landOn]);
   // The name box (G1 T4). A jump to another tab switches there first; a cell on that tab is applied once it is open.
-  const [pendingJump, setPendingJump] = useState<{ key: string; seq: number; r0: number; c0: number; r1: number; c1: number } | null>(null);
+  const [pendingJump, setPendingJump] = useState<(JumpRequest & { key: string }) | null>(null);
   const jumpToTab = useCallback(
     (j: Jump) => {
       const name = (j.tab ?? "").toLowerCase();
@@ -1223,7 +1224,7 @@ function Workbench({
       const found = findObject(docNow.current, key);
       const host = found?.host.key ?? key;
       if (tabByKey(docNow.current, host) === undefined) return;
-      if (found !== null) setPendingJump(j => ({ key: host, seq: (j?.seq ?? 0) + 1, r0: found.object.anchor.r, c0: found.object.anchor.c, r1: found.object.anchor.r, c1: found.object.anchor.c }));
+      if (found !== null) setPendingJump(j => ({ key: host, seq: (j?.seq ?? 0) + 1, r0: found.object.anchor.r, c0: found.object.anchor.c, r1: found.object.anchor.r, c1: found.object.anchor.c, object: found.object.id }));
       edit(x => (x.doc.active_tab === host ? x : { ...x, doc: { ...x.doc, active_tab: host } }));
       return;
     }

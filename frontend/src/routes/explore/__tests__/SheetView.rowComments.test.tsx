@@ -386,6 +386,40 @@ describe("a table inside a sheet", () => {
     await waitFor(() => expect(grid().gridSelection?.current?.cell).toEqual([0, 4]));
     await waitFor(() => expect(document.querySelector(`[data-thread-id='${t.id}']`)).toBeInTheDocument());
   });
+
+  it("on a sheet with a pivot too, a ?comment= link selects the table and its row, not the pivot or the cell", async () => {
+    const s = withTable(new RowCommentsServer());
+    const [tab] = s.workbook.doc.tabs!;
+    tab!.objects!.unshift({ type: "pivot", id: "p1", name: "Pivot 1", anchor: { r: 0, c: 6 }, viz: { source: { tab: "o1" }, viz_type: "pivot_table", params: {}, filters: [] } } as never);
+    s.db.keys.o1 = ["order_id"];
+    const t = s.db.add("o1", ["order_id"], ["1004"], "linked");
+    open(s, `/explore/${WS}/sheets/${WORKBOOK}?comment=${t.id}`);
+    await ready();
+    expect(await screen.findByText("linked")).toBeInTheDocument();
+    await waitFor(() => expect(grid().gridSelection?.current?.cell).toEqual([0, 4]));
+    await act(async () => void (await new Promise(r => setTimeout(r, 100))));
+    expect(grid().gridSelection?.current?.cell).toEqual([0, 4]);
+  });
+
+  it("the menu keys open the row's menu from the rows, not from the caption's own menu", async () => {
+    h.perms.add("sheet:export");
+    const s = withTable(new RowCommentsServer());
+    s.db.keys.o1 = ["order_id"];
+    open(s);
+    await ready();
+    fireEvent.pointerDown(document.querySelector("[data-object-id='o1']")!);
+    await menuReady();
+    await pick(2);
+    const caption = await screen.findByRole("button", { name: "Actions for Orders" });
+    fireEvent.keyDown(caption, { key: "F10", shiftKey: true });
+    await userEvent.click(caption);
+    const extract = await screen.findByRole("menuitem", { name: "Extract to cells…" });
+    fireEvent.keyDown(extract, { key: "F10", shiftKey: true });
+    expect(screen.queryByRole("menuitem", { name: "Comment on this row" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    fireEvent.keyDown(document.querySelector("[data-name='table-object']")!, { key: "F10", shiftKey: true });
+    expect(await screen.findByRole("menuitem", { name: "Comment on this row" })).toBeInTheDocument();
+  });
 });
 
 it("a server without row comments: no menu, no button, no error", async () => {

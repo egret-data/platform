@@ -1,4 +1,5 @@
-import type { CellOp, CellRange } from "@/api/generated/model";
+import type { CellRange } from "@/api/generated/model";
+import type { CellOp } from "../../grid/sheet/types";
 import { intersects, within, type PivotPlace } from "./pivotPlaces";
 
 /** Said in the formula bar of a pivot's cell, and when something typed, pasted, filled or cleared would change one. */

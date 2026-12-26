@@ -930,7 +930,10 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         // Redo sends what the undo's answer recorded; without that answer there is nothing to send again.
         setSteps(pushStep(steps.current, { kind: "cells", undo: response.inverse, redo: NO_REDO }));
         const { source } = optionsRef.current;
-        if (source.merge(response).reload) {
+        const merged = source.merge(response);
+        // A pivot run on its way holds the cells of before this write: the pivots must hear of it.
+        optionsRef.current.onReply?.(response);
+        if (merged.reload) {
           if (source.canRead) await source.reloadVisible().catch(() => undefined);
           else void reopen();
         }

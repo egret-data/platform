@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import { sheetsRunPivots } from "@/api/generated/sheets/sheets";
-import type { ApplyOpsResponse, PivotState } from "@/api/generated/model";
+import type { PivotState } from "@/api/generated/model";
+import type { ApplyOpsResponse } from "../../grid/sheet/types";
 import { errorText } from "@/lib/errorText";
 import { retryMovedOn } from "../../grid/sheet/readRetry";
 import type { SheetCellSource } from "../../grid/sheet/SheetCellSource";

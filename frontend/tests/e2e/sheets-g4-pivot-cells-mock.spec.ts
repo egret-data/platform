@@ -1,7 +1,8 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
 import { FakeSheetsServer, WB_URL, WORKBOOK, WS } from "../../src/components/sheets/grid/__tests__/fakeSheetsServer";
 import { applied, failedView, gone, header, na, num, PENDING, PIVOT, snap, text, view } from "../../src/components/sheets/objects/pivot/__tests__/pivotFixtures";
-import type { ApplyOpsResponse, CellOp, ObjectHeader, PivotView, SheetCell } from "../../src/api/generated/model";
+import type { ObjectHeader, PivotView, SheetCell } from "../../src/api/generated/model";
+import type { ApplyOpsResponse, CellOp } from "../../src/components/sheets/grid/sheet/types";
 
 /**
  * Plan G4 T9: a pivot's output as cells of a sheet, on the workbook page over a mock API: open → pending → placed, the states, and

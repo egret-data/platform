@@ -206,9 +206,11 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   };
   // Keys pressed in the table are the table's: Delete, typing or Ctrl+B must not reach the sheet cells selected under it. Undo and
   // redo are the sheet's own, wherever the focus is.
+  // The caption's menu answers its own keys; what it opens lies elsewhere on the page, and React hands its keys on to here.
   const onKeyDown = (event: KeyboardEvent) => {
+    const inGrid = event.target === event.currentTarget || event.target instanceof HTMLCanvasElement;
     const cell = at === undefined ? undefined : gridRef.current?.getBounds(at[0], at[1]);
-    if (rowComments.onKeyDown(event, cell === undefined ? null : { x: cell.x, y: cell.y + cell.height })) return event.stopPropagation();
+    if (inGrid && rowComments.onKeyDown(event, cell === undefined ? null : { x: cell.x, y: cell.y + cell.height })) return event.stopPropagation();
     const key = event.key.toLowerCase();
     if (!((event.ctrlKey || event.metaKey) && (key === "z" || key === "y"))) event.stopPropagation();
   };

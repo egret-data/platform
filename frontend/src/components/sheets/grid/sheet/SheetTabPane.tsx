@@ -11,7 +11,7 @@ import { createReadCells } from "./readCells";
 import { isMovedOn, retryMovedOn, SHEET_MOVED_ON_TEXT } from "./readRetry";
 import type { SheetGridApi } from "../../shell/gridApi";
 import { SheetCellSource, type SelectionStats } from "./SheetCellSource";
-import { SheetTabGrid, type SheetTabGridProps } from "./SheetTabGrid";
+import { SheetTabGrid, type JumpRequest, type SheetTabGridProps } from "./SheetTabGrid";
 import type { Jump } from "../../shell/nameBoxParse";
 import type { LeaseGate } from "../../collab/gate";
 import { SheetTables } from "../../objects/SheetTables";
@@ -74,7 +74,7 @@ export interface SheetTabPaneProps {
   tabNames?: string[];
   tabKeys?: string[];
   onJumpTab?: (jump: Jump) => void;
-  jumpRequest?: { seq: number; r0: number; c0: number; r1: number; c1: number } | null;
+  jumpRequest?: JumpRequest | null;
   /** Comment markers and "Add comment" (S5 F4), handed to the grid. */
   commentMarks?: SheetTabGridProps["commentMarks"];
   onAddComment?: SheetTabGridProps["onAddComment"];
@@ -243,6 +243,8 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   }, [source, onSource]);
   // One thing is selected at a time: cells of the sheet, or an object over them.
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // An object that is gone (exploded, undone, deleted by someone else) is not selected any more, also when an undo brings it back.
+  if (selectedId !== null && !objects.some(o => o.id === selectedId)) setSelectedId(null);
   const selectedObject = useMemo(() => {
     const found = objects.find(o => o.id === selectedId);
     return found === undefined ? null : { type: found.type, name: found.name };

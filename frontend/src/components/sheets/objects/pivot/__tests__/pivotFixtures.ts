@@ -1,4 +1,5 @@
-import type { ApplyOpsResponse, ObjectHeader, PivotView, SheetCell, SheetObject, SheetSnapshot } from "@/api/generated/model";
+import type { ObjectHeader, PivotView, SheetCell, SheetObject, SheetSnapshot } from "@/api/generated/model";
+import type { ApplyOpsResponse } from "../../../grid/sheet/types";
 
 /** A pivot at B2: a header row, then North and South (both open groups) with a revenue. */
 export const PIVOT: Extract<SheetObject, { type: "pivot" }> = {

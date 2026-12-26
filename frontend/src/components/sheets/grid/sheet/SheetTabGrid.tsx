@@ -40,6 +40,16 @@ const MARKER_WIDTH = 46;
 /** How much of a group label's cell its open/close mark takes: a press there toggles the group. */
 const TOGGLE_WIDTH = 20;
 
+export interface JumpRequest {
+  seq: number;
+  r0: number;
+  c0: number;
+  r1: number;
+  c1: number;
+  /** The jump brings this object into view, and the object is what gets selected; without it the cells are. */
+  object?: string;
+}
+
 export interface SheetTabGridProps {
   /** Workspace and workbook: the clipboard's Egret origin (F5). */
   ws: string;
@@ -70,7 +80,7 @@ export interface SheetTabGridProps {
   /** The name box asked for another tab (a tab name or `Other!C3`): the workbook switches there. */
   onJumpTab?: (jump: Jump) => void;
   /** A jump that arrived with this tab (the name box on another tab asked for `Here!C3`); `seq` makes each one new. */
-  jumpRequest?: { seq: number; r0: number; c0: number; r1: number; c1: number } | null;
+  jumpRequest?: JumpRequest | null;
   /** Tests and screenshots: start with this cell selected (jsdom cannot click the canvas). */
   initialCell?: { row: number; col: number };
   /** The viewer's zoom (1 is 100 %): every size the grid is handed is scaled; sizes saved by a resize are at 100 %. */
@@ -526,16 +536,17 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   useEffect(() => {
     if (jumpRequest === null || lastJump.current === jumpRequest.seq) return;
     lastJump.current = jumpRequest.seq;
-    jumpTo({ kind: "range", ...jumpRequest });
+    const { r0, c0, r1, c1, object: shows } = jumpRequest;
+    jumpTo({ kind: "range", r0, c0, r1, c1 });
+    if (shows === undefined) onCells?.();
     // A link's jump comes before the grid is laid out, a few frames after it is mounted: until then it does not scroll.
-    const { c0, r0 } = jumpRequest;
     const drawn = () => (gridRef.current?.getBounds(c0, r0)?.width ?? 0) > 0;
     const scroll = (frames: number) => {
       if (drawn()) gridRef.current?.scrollTo(c0, r0);
       else if (frames > 0) requestAnimationFrame(() => scroll(frames - 1));
     };
     if (!drawn()) scroll(120);
-  }, [jumpRequest, jumpTo]);
+  }, [jumpRequest, jumpTo, onCells]);
   const clip = useSheetClipboard({ ws, workbookId, tab, canWrite, source, frameRef, editing: editing !== null, range: () => rangeNow.current, send, onPasted: selectRange });
   const fill = useFillHandle({ canWrite, source, frameRef, range: () => rangeNow.current, send, onFilled: selectRange });
 
