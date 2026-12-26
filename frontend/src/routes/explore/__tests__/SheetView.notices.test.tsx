@@ -22,6 +22,9 @@ const openWith = (...replies: { code: string; message: string }[][]) => {
     return { ...reply, body: { ...(reply.body as object), warnings: replies[Math.min(n++, replies.length - 1)] } };
   };
 };
+/** A sheet tab "Plan" after the data tab, which stays the one shown first. */
+const addPlan = () => server.workbook.doc.tabs!.push({ key: "t3", name: "Plan", kind: "sheet", content: "c-plan" });
+const settle = () => act(async () => void (await new Promise(r => setTimeout(r, 80))));
 const strip = () => document.querySelector<HTMLElement>('[data-name="open-notices"]')!;
 
 describe("notices about the data a tab opened with", () => {
@@ -71,5 +74,33 @@ describe("notices about the data a tab opened with", () => {
     renderScreen();
     await waitFor(() => expect(server.opens).toBe(2));
     await waitFor(() => expect(strip()).toHaveTextContent(STALE.message));
+  });
+
+  it("a slow open of the tab left behind does not wipe the notice of the tab on screen", async () => {
+    addPlan();
+    let release = () => {};
+    server.delay = (_m, path) => (path.endsWith("/open") && !path.includes("/tabs/t3/") ? new Promise<void>(r => (release = r)) : null);
+    // Asked first, answered last: the data tab has nothing to say, the sheet tab does.
+    openWith([], [PARTIAL]);
+    renderScreen();
+    fireEvent.click(await screen.findByRole("tab", { name: /Plan/ }));
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+    expect(server.openedTabs.at(-1)).toBe("t3");
+    act(() => release());
+    await settle();
+    expect(strip()).toHaveTextContent(PARTIAL.message);
+  });
+
+  it("a tab that fails to open again shows no notice of its earlier open, even when the tab between never answered", async () => {
+    addPlan();
+    server.delay = (_m, path) => (path.endsWith("/tabs/t3/open") ? new Promise<void>(() => {}) : null);
+    openWith([PARTIAL]);
+    renderScreen();
+    await waitFor(() => expect(strip()).toHaveTextContent(PARTIAL.message));
+    server.onOpen = () => ({ status: 500, body: { error: "boom", code: "internal" } });
+    fireEvent.click(screen.getByRole("tab", { name: /Plan/ }));
+    fireEvent.click(screen.getAllByRole("tab").find(t => !/Plan/.test(t.textContent ?? ""))!);
+    await screen.findByRole("alert");
+    expect(strip()).toBeEmptyDOMElement();
   });
 });

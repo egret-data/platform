@@ -406,9 +406,12 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const sessionKey = sortFilterKey(savedTab);
 
   // What the last open of a tab said about its data; a session that expired is opened again by the source on its own.
-  const [notices, setNotices] = useState<{ tab: string; warnings: readonly TabWarning[] } | null>(null);
+  // They belong to the tab on screen: a tab change clears them, and an open that answers after its tab was left is ignored.
+  const [notices, setNotices] = useState<{ tab: string; warnings: readonly TabWarning[] }>({ tab: activeKey, warnings: [] });
+  if (notices.tab !== activeKey) setNotices({ tab: activeKey, warnings: [] });
+  const onNotices = useCallback((opened: { tab: string; warnings: readonly TabWarning[] }) => setNotices(n => (n.tab === opened.tab ? opened : n)), []);
   const source = useMemo(
-    () => new ServerWindowSource({ ws, workbookId: id, tab: activeKey, onOpen: opened => setNotices({ tab: activeKey, warnings: opened.warnings }) }),
+    () => new ServerWindowSource({ ws, workbookId: id, tab: activeKey, onOpen: opened => onNotices({ tab: activeKey, warnings: opened.warnings }) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [ws, id, activeKey, sessionKey, retries],
   );
@@ -1000,7 +1003,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         }}
       >
         <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
-          {!vizTab && <OpenNotices warnings={notices?.tab === activeKey ? notices.warnings : undefined} onDismissed={() => (sheetGrid === null ? giveFocusToGrid() : sheetGrid.focus())} />}
+          {!vizTab && <OpenNotices warnings={notices.warnings} onDismissed={() => (sheetGrid === null ? giveFocusToGrid() : sheetGrid.focus())} />}
           {vizTab && tab.kind === "chart" ? (
             <ChartPane
               editorHost={vizPanelOpen ? editorHost : null}
@@ -1050,7 +1053,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               onRange={setSheetRange}
               onStats={onSheetStats}
               onApi={setSheetGrid}
-              onNotices={setNotices}
+              onNotices={onNotices}
               gridlines={gridlines}
               zoom={zoom / 100}
               tabNames={tabsNow.map(t => t.name)}
