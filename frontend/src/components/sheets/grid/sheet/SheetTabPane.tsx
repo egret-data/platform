@@ -15,7 +15,7 @@ import { SheetTabGrid, type JumpRequest, type SheetTabGridProps } from "./SheetT
 import type { Jump } from "../../shell/nameBoxParse";
 import type { LeaseGate } from "../../collab/gate";
 import type { TableObject as TableObjectDoc } from "../../doc/objects";
-import { SheetTables } from "../../objects/SheetTables";
+import { SheetTables, type SheetTablesProps } from "../../objects/SheetTables";
 import { useMoveTable } from "../../objects/useMoveTable";
 import { useObjectChange } from "../../objects/useObjectChange";
 import { PHONE_VIEWPORT_PX, useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
@@ -75,6 +75,11 @@ export interface SheetTabPaneProps {
   workbookPivots?: boolean;
   /** The person holds `sheet:export`, which copying a table into cells needs (G6). */
   canExport?: boolean;
+  /** Go into this table once it is drawn (Insert > Connected table); `onTableEntered` ends the request. */
+  enterTable?: SheetTablesProps["enter"];
+  onTableEntered?: () => void;
+  /** The sheet's undo stack, held by the screen so it outlives this grid. */
+  steps?: UseSheetOpsOptions["steps"];
   tabNames?: string[];
   tabKeys?: string[];
   onJumpTab?: (jump: Jump) => void;
@@ -190,7 +195,7 @@ function SheetTabSession(props: SheetTabPaneProps) {
   );
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, canExport = false, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, enterTable, onTableEntered, steps, canExport = false, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
   const session = useRef(opened.session);
   const reopenOps = useRef(onReopen);
   const source = useMemo(
@@ -218,8 +223,8 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   const pivotReply = useRef<PivotCells["onReply"]>(() => undefined);
   const onReply = useCallback<PivotCells["onReply"]>(reply => pivotReply.current(reply), []);
   const links = useExtractLinks(opened.snapshot);
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onExtracts: links.set, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onReply, onDocStep });
-  const { canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen } = ops;
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onExtracts: links.set, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onReply, onDocStep, steps });
+  const { ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen } = ops;
   // After the ops hook's own effects, so its next request already has the new session when the re-open is reported done.
   const shown = useRef(opened);
   useEffect(() => {
@@ -239,7 +244,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     onOps?.({ ...ops });
     // `ops` is a new object each render; what the screen uses is below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canUndo, canRedo, undo, redo, idle, settled, recordDocStep, onOps]);
+  }, [ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, onOps]);
   useEffect(() => () => onOps?.(null), [onOps]);
   useEffect(() => {
     onSource?.(source);
@@ -261,7 +266,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onMove: moveTable.open, onApi: moveTable.onApi, onRange });
   return (
     <>
-      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={extract.onRange} onStats={onStats} onApi={extract.onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} />} />
+      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={extract.onRange} onStats={onStats} onApi={extract.onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} enter={enterTable} onEntered={onTableEntered} />} />
       {extract.dialog}
       {moveTable.dialog}
     </>

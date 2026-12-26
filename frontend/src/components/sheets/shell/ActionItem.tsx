@@ -21,6 +21,7 @@ export function actsOnGrid(action: ShellAction): boolean {
 export function ActionItem({ action, ctx, onRan }: { action: ShellAction; ctx: ShellContext; onRan?: (action: ShellAction) => void }) {
   const id = useId();
   const why = availability(action, ctx);
+  const said = why ?? action.note?.(ctx) ?? null;
   const keys = actionKeys(action);
   const run = () => {
     action.run(ctx);
@@ -30,11 +31,11 @@ export function ActionItem({ action, ctx, onRan }: { action: ShellAction; ctx: S
     <>
       <span className="flex min-w-0 flex-col">
         <span id={`${id}-label`} style={action.labelStyle}>
-          {action.label}
+          {action.labelFor?.(ctx) ?? action.label}
         </span>
-        {why !== null && why !== "" && (
+        {said !== null && said !== "" && (
           <span id={`${id}-why`} className="max-w-56 text-xs text-muted-foreground">
-            {why}
+            {said}
           </span>
         )}
       </span>
@@ -57,7 +58,7 @@ export function ActionItem({ action, ctx, onRan }: { action: ShellAction; ctx: S
   const common = {
     "aria-disabled": why !== null ? true : undefined,
     "aria-labelledby": `${id}-label`,
-    "aria-describedby": why !== null && why !== "" ? `${id}-why` : undefined,
+    "aria-describedby": said !== null && said !== "" ? `${id}-why` : undefined,
     "aria-keyshortcuts": keys?.aria,
   };
   return (

@@ -71,6 +71,8 @@ export interface WorkbookEditor {
    * save that waits its turn and every undo step, so no later save or undo sends the old list. An older `rev` is ignored.
    */
   adoptObjects: (rev: number, changed: readonly TabObjects[]) => void;
+  /** The document as it stands this moment, also before React has drawn the last change. */
+  docNow: () => WorkbookDoc;
   /** A document kept outside this editor (the sheet's undo stack) brought up to date: schema 2 after the move, and the objects as they are now. */
   followDoc: (doc: WorkbookDoc) => WorkbookDoc;
   /**
@@ -408,6 +410,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     [history, schedule],
   );
 
+  const docNow = useCallback(() => presentRef.current.doc, []);
   const shownRevs = useCallback(() => revsRef.current, []);
   const currentRev = useCallback((): number | null => {
     const n = Number.parseInt((etagRef.current ?? "").replace(/[^0-9]/g, ""), 10);
@@ -576,6 +579,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       shownRevs,
       adoptRev,
       adoptObjects,
+      docNow,
       followDoc,
       noteConflict,
       refreshRev,
@@ -587,6 +591,6 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       mergeNotice,
       dismissMergeNotice,
     }),
-    [adoptObjects, adoptRev, followDoc, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
+    [adoptObjects, adoptRev, docNow, followDoc, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
   );
 }

@@ -192,15 +192,15 @@ export function tabKind(tab: { kind?: string }): TabKindName {
  * Why `name` cannot be a tab's name, in plain words, or `null` when it can. `selfKey` is the tab being renamed: it
  * may keep its own name in another case.
  */
-export function validateTabName(name: string, tabs: readonly { key: string; name: string }[], selfKey: string | null): string | null {
+export function validateTabName(name: string, tabs: readonly { key: string; name: string }[], selfKey: string | null, noun: "tab" | "table" = "tab"): string | null {
   const trimmed = name.trim();
-  if (trimmed === "") return "Type a name for the tab.";
-  if (letters(trimmed) > MAX_TAB_NAME) return `A tab name can be at most ${MAX_TAB_NAME} characters.`;
-  if (FORBIDDEN_TAB_CHARS.test(trimmed)) return "A tab name can't contain any of these characters: [ ] : * ? / \\";
-  if (trimmed.startsWith("__")) return "A tab name can't start with two underscores (__).";
-  if (trimmed.startsWith("'") || trimmed.endsWith("'")) return "A tab name can't start or end with an apostrophe (').";
+  if (trimmed === "") return `Type a name for the ${noun}.`;
+  if (letters(trimmed) > MAX_TAB_NAME) return `A ${noun} name can be at most ${MAX_TAB_NAME} characters.`;
+  if (FORBIDDEN_TAB_CHARS.test(trimmed)) return `A ${noun} name can't contain any of these characters: [ ] : * ? / \\`;
+  if (trimmed.startsWith("__")) return `A ${noun} name can't start with two underscores (__).`;
+  if (trimmed.startsWith("'") || trimmed.endsWith("'")) return `A ${noun} name can't start or end with an apostrophe (').`;
   const other = tabs.find(t => t.key !== selfKey && sameName(t.name, trimmed));
-  if (other !== undefined) return `Another tab is already called “${other.name}”. Choose a different name.`;
+  if (other !== undefined) return `Another tab${noun === "table" ? " or table" : ""} is already called “${other.name}”. Choose a different name.`;
   return null;
 }
 

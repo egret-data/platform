@@ -80,6 +80,8 @@ export interface ShellContext {
   insertChart: () => void;
   insertSheet: () => void;
   insertDataTab: () => void;
+  /** Insert > table when the workbook takes tables on sheets: its label, what it says under it, and why it is off. Without it the item adds a data tab. */
+  insertTable?: { label: string; note: string | null; why: string | null } | null;
   /** The active tab is a data tab whose grid is open. */
   canRefresh: boolean;
   refresh: () => void;
@@ -128,6 +130,10 @@ export interface ShellAction {
   label: string;
   /** Run by its keymap chord (keymap.ts, same id). Every action with a chord shows it in the menu either way. */
   bind?: boolean;
+  /** The label when it depends on the workbook; `label` otherwise. */
+  labelFor?: (ctx: ShellContext) => string;
+  /** Said under the label while the action is on. */
+  note?: (ctx: ShellContext) => string | null;
   /** Off for a viewer. */
   write?: boolean;
   enabled: (ctx: ShellContext) => boolean;
@@ -169,6 +175,8 @@ export function availability(action: ShellAction, ctx: ShellContext): string | n
 }
 
 const always = () => true;
+/** A table on a sheet needs no new tab; a data tab does. */
+const tableWhy = (ctx: ShellContext) => (ctx.insertTable == null ? ctx.tabLimitWhy : ctx.insertTable.why);
 /** Cells of a sheet are what is selected: not a table over them, whose hidden cells an action would change unseen. */
 const onSheet = (ctx: ShellContext) => ctx.sheetGrid !== null && ctx.sheetGrid.object == null;
 const sheetWhy = (ctx: ShellContext) => (ctx.sheetGrid?.object == null ? NEEDS_SHEET_WHY : `"${ctx.sheetGrid.object.name}" is selected. Select cells of the sheet first.`);
@@ -321,7 +329,17 @@ export function buildActions(): ShellAction[] {
     ...ZOOM_LEVELS.map(z => ({ id: `view.zoom.${z}`, menu: "View" as const, label: `${z}%`, sub: "Zoom", separatorBefore: z === ZOOM_LEVELS[0], enabled: always, run: (ctx: ShellContext) => ctx.setZoom(z), checked: (ctx: ShellContext) => ctx.zoom === z, toolbar: { icon: ZoomIn, group: "zoom" as const, overflow: "Zoom" as const } })),
     { id: "view.connections", menu: "View", label: "Data connections panel", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
     // Insert
-    { id: "insert.table", menu: "Insert", label: "Data table…", write: true, enabled: ctx => ctx.tabLimitWhy === null, why: ctx => ctx.tabLimitWhy ?? "", run: ctx => ctx.insertDataTab() },
+    {
+      id: "insert.table",
+      menu: "Insert",
+      label: "Data table…",
+      labelFor: ctx => ctx.insertTable?.label ?? "Data table…",
+      note: ctx => ctx.insertTable?.note ?? null,
+      write: true,
+      enabled: ctx => tableWhy(ctx) === null,
+      why: ctx => tableWhy(ctx) ?? "",
+      run: ctx => ctx.insertDataTab(),
+    },
     {
       id: "insert.pivot",
       menu: "Insert",

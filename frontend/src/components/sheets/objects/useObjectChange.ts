@@ -5,9 +5,9 @@ import type { LeaseGate } from "../collab/gate";
 import { leaseCode } from "../collab/leaseErrors";
 import { EARLIER_CHANGE_TEXT, EarlierChange, isUnanswered } from "../extract/extractErrors";
 import { isMovedOn } from "../grid/sheet/readRetry";
-import { sheetOpsErrorText } from "../grid/sheet/sheetOpsErrors";
+import { LayoutMoved, sheetOpsErrorText } from "../grid/sheet/sheetOpsErrors";
 import type { CellOp } from "../grid/sheet/types";
-import { LayoutMoved, type SheetOps } from "../grid/sheet/useSheetOps";
+import type { SheetOps } from "../grid/sheet/useSheetOps";
 
 const NOT_CHANGED = "The table was not changed.";
 

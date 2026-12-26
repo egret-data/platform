@@ -40,6 +40,21 @@ export function tableTab(table: TableObject): SheetTab {
   return { key: id, kind: "data", ...rest };
 }
 
+/** The table that fills this sheet, which then shows as a data tab does; null for a sheet of cells. */
+export function fillTable(tab: SheetTab | undefined): TableObject | null {
+  return tab?.kind === "sheet" ? (tab.objects?.find((o): o is TableObject => o.type === "table" && o.fill_sheet === true) ?? null) : null;
+}
+
+/** The table after a change of the data tab it reads like (`tableTab`): its place, size and looks stay. */
+export function editTable(table: TableObject, change: (tab: SheetTab) => SheetTab): TableObject {
+  const before = tableTab(table);
+  const after = change(before);
+  if (after === before) return table;
+  const { name, columns, order, sort, filters, calculated, frozen } = after;
+  const own = Object.fromEntries(Object.entries({ columns, order, sort, filters, calculated, frozen }).filter(([, v]) => v !== undefined));
+  return { ...table, name, ...own };
+}
+
 /** The first `oN` that no tab key and no object id uses: routes take either as the same path part. */
 export function newObjectId(doc: WorkbookDoc): string {
   const used = takenIds(doc);

@@ -444,7 +444,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
 
   // F5: clipboard and fill handle read the selection when they fire.
   const rangeNow = useRef<CellRange>(rangeOf(selection, activeCell));
+  const activeNow = useRef(activeCell);
   useEffect(() => {
+    activeNow.current = activeCell;
     rangeNow.current = rangeOf(selection, activeCell);
   }, [selection, activeCell]);
   const range = rangeOf(selection, activeCell);
@@ -548,6 +550,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     () => ({
       style: JSON.parse(styleKey) as SheetGridApi["style"],
       canWrite,
+      activeCell: () => ({ r: activeNow.current.row, c: activeNow.current.col }),
       object,
       format: patch => {
         if (!mayWrite()) return;
