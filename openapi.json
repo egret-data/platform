@@ -26454,7 +26454,7 @@
             }
           },
           "429": {
-            "description": "`too_many_imports`: the server is reading other files; try again after `Retry-After` seconds",
+            "description": "`too_many_imports`: you or others are importing other files; try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -26611,7 +26611,7 @@
             }
           },
           "429": {
-            "description": "`too_many_imports`: the server is reading other files; try again after `Retry-After` seconds",
+            "description": "`too_many_imports`: you or others are importing other files; try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -26892,7 +26892,7 @@
             }
           },
           "429": {
-            "description": "`too_many_imports`: the server is reading other files; try again after `Retry-After` seconds",
+            "description": "`too_many_imports`: you or others are importing other files; try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
