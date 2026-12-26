@@ -81,4 +81,20 @@ test.describe("#1350 chart and dashboard layout, mock API", () => {
       expect(await bg(links.and(page.locator("[aria-current=page]")))).not.toBe(await bg(links.first()));
     });
   }
+
+  for (const theme of THEMES) for (const width of [390, 1280]) {
+    test(`scatter: the Y-axis title is drawn inside the card, clear of its labels, ${width}px ${theme}`, async ({ page }) => {
+      await open(page, "dashboards/d1", theme, width);
+      const svg = page.locator("[data-chart-card] svg, [data-card-id] svg, svg").filter({ has: page.locator("text", { hasText: "avg_balance" }) }).last();
+      await expect(svg).toBeVisible({ timeout: 60_000 });
+      await svg.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${SHOTS}/scatter-${width}-${theme}.png` });
+      const title = await box(svg.locator("text", { hasText: /^customers$/ }));
+      const frame = await box(svg);
+      expect(title.x).toBeGreaterThanOrEqual(frame.x);
+      for (const t of await svg.locator("text", { hasText: /^[3-8]0$/ }).all()) {
+        expect(title.right, "title ends before the tick labels").toBeLessThanOrEqual((await box(t)).x);
+      }
+    });
+  }
 });

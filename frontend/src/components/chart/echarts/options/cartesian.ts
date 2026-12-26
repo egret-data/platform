@@ -15,7 +15,7 @@ import { foldTail, OTHER_LABEL } from "../fold";
 import {
   AXIS_LABEL_MARGIN, bottomNameGapClearOf, categoryLabelBand, estimatePlotWidth, fitXLabels,
   intervalThatFits, nameGapClearOf, PANEL_TITLE_FONT, plotHeightLessLabels, plotWidthLessGutter,
-  splitPanelLayout, verticalValueAxisFit, widestLabelWidth,
+  splitPanelLayout, verticalValueAxisFit, widestLabelWidth, widestTickLabel,
   type XLabelFit,
 } from "../axisLabelFit";
 
@@ -1584,10 +1584,14 @@ function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBui
     };
   }
 
-  const grid = { ...CHART_THEME.grid, bottom: (CHART_THEME.grid.bottom as number) + (xTitle != null ? 22 : 0) };
-  const plotWidth = size
-    ? estimatePlotWidth(size, widestOfMetric(1), axisFmt(yMetric, widestOfMetric(1)), Boolean(yTitle))
-    : undefined;
+  // The left title's 26px band, as `baseOption` reserves it: without it `nameGap` put the title off the card (#1350).
+  const grid = {
+    ...CHART_THEME.grid,
+    left: (CHART_THEME.grid.left as number) + (yTitle ? 26 : 0),
+    bottom: (CHART_THEME.grid.bottom as number) + (xTitle != null ? 22 : 0),
+  };
+  const yTickWidth = widestLabelWidth([widestTickLabel(widestOfMetric(1), axisFmt(yMetric, widestOfMetric(1)))]);
+  const plotWidth = size ? plotWidthLessGutter(size, yTickWidth, Boolean(yTitle)) : undefined;
   const plotHeight = size ? plotHeightLessLabels({ size, band: 0, grid }) : undefined;
   const xTitleFit = fitAxisTitle(xTitle, plotWidth);
   const yTitleFit = fitAxisTitle(yTitle, plotHeight);
@@ -1686,7 +1690,8 @@ function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBui
       name: yTitleFit?.name,
       // KI-256: ECharts' default `nameLocation` is "end" (the axis top, clipped); centre beside the axis
       // like every other cartesian value axis, clear of the tick labels.
-      nameLocation: "middle", nameGap: 44,
+      // Measured where it can be: a flat 44 is off the card when the labels are two digits (#1350).
+      nameLocation: "middle", nameGap: (size && yTickWidth > 0 ? nameGapClearOf(yTickWidth, size) : undefined) ?? 44,
       nameTextStyle: { color: axisLabelColor },
       axisLabel: { fontSize: CHART_THEME.axisFontSize, color: axisLabelColor, formatter: axisFmt(yMetric, widestOfMetric(1)) },
       axisLine: { show: cfg.yAxisTicks !== false, lineStyle: { color: gridLine } },
