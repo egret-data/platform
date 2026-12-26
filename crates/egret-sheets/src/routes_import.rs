@@ -28,7 +28,6 @@ use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::WsContext;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
 use crate::collab::lease::{self, LeaseCheck};
@@ -39,6 +38,7 @@ use crate::dto::{
 };
 use crate::import::commit::{self as imp, Parsed, ReadOpts};
 use crate::import::store::{self as uploads, ImportService, Upload};
+use crate::import::turns::{Reader, Turn};
 use crate::import::{CsvOpts, Format, ImportError, Limits, DETECT_SAMPLE};
 use crate::routes_workbook::{domain, resolve, SheetsApiState, SheetsHttpError, PERM_WRITE};
 use crate::sheet::content::Grid;
@@ -55,7 +55,7 @@ pub(crate) enum ImportHttpError {
         code: &'static str,
         message: String,
     },
-    /// 429 `too_many_imports`: this server is reading as many files as it may.
+    /// 429 `too_many_imports`: the caller, or this server, is reading as many files as it may.
     Busy,
 }
 
@@ -247,12 +247,21 @@ async fn receive(
     Ok(total)
 }
 
+/// The caller's turn to read a file.
+async fn read_turn(svc: &ImportService, ctx: &WorkspaceContext) -> ImportRes<Arc<Turn>> {
+    let reader = Reader {
+        workspace: ctx.workspace_id.0,
+        user: ctx.principal.user_id.0,
+    };
+    svc.read_turn(reader).await.ok_or(ImportHttpError::Busy)
+}
+
 /// Parse `path` off the async runtime under the service's time limit. The spool stays with the
 /// caller, so a parse that runs over the limit cannot keep its temp file alive; it does keep
 /// `slot`, because it still holds its memory until it notices.
 async fn parse(
     svc: &ImportService,
-    slot: &Arc<OwnedSemaphorePermit>,
+    slot: &Arc<Turn>,
     path: &FsPath,
     opts: ReadOpts,
     mut limits: Limits,
@@ -394,7 +403,7 @@ pub(crate) async fn upload_import(
         .and_then(|v| v.parse::<u64>().ok());
     let bytes = receive(mp, &spool, max_bytes, content_length).await?;
     // Held to the end of the request, as the rows are.
-    let slot = svc.read_slot().await.ok_or(ImportHttpError::Busy)?;
+    let slot = read_turn(svc, &ctx).await?;
     let parsed = parse(
         svc,
         &slot,
@@ -476,8 +485,7 @@ pub(crate) async fn get_import(
     let delimiter = query.delimiter.as_deref().or(up.csv_delimiter.as_deref());
     let csv = csv_opts(encoding, delimiter)?;
     let spool = download(&st.sheets.imports, &up).await?;
-    let slot = st.sheets.imports.read_slot().await;
-    let slot = slot.ok_or(ImportHttpError::Busy)?;
+    let slot = read_turn(&st.sheets.imports, &ctx).await?;
     let opts = ReadOpts {
         sheet: query.sheet.clone(),
         csv,
@@ -574,7 +582,7 @@ pub(crate) async fn commit_import(
     let existing = store::doc_sheet_cells(&st.db, wb.id, &wb.doc).await?;
     let csv = csv_opts(up.csv_encoding.as_deref(), up.csv_delimiter.as_deref())?;
     let spool = download(svc, &up).await?;
-    let slot = svc.read_slot().await.ok_or(ImportHttpError::Busy)?;
+    let slot = read_turn(svc, &ctx).await?;
     let opts = ReadOpts {
         sheet: req.sheet.clone(),
         csv,

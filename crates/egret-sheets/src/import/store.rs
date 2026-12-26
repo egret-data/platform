@@ -14,8 +14,9 @@ use chrono::{DateTime, Utc};
 use egret_core::{Error, Result};
 use egret_metastore::Db;
 use egret_storage::ObjectStore;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
+
+use super::turns::{ReadTurns, Reader, Turn};
 
 /// Object key prefix of uploads (spec §5.1).
 pub const DEFAULT_PREFIX: &str = "sheets-imports";
@@ -46,8 +47,8 @@ pub struct ImportService {
     pub prefix: String,
     pub ttl: chrono::Duration,
     pub parse_timeout: Duration,
-    /// One permit per file being read ([`MAX_PARALLEL_READS`]).
-    pub read_slots: Arc<Semaphore>,
+    /// One turn per file being read, at most [`MAX_PARALLEL_READS`] and one per person.
+    pub read_turns: ReadTurns,
     pub read_wait: Duration,
     /// Where uploads are spooled while they stream in and while they are parsed.
     pub temp_dir: PathBuf,
@@ -66,7 +67,7 @@ impl Default for ImportService {
             prefix: DEFAULT_PREFIX.into(),
             ttl: chrono::Duration::seconds(DEFAULT_TTL_SECS),
             parse_timeout: DEFAULT_PARSE_TIMEOUT,
-            read_slots: Arc::new(Semaphore::new(MAX_PARALLEL_READS)),
+            read_turns: ReadTurns::new(MAX_PARALLEL_READS),
             read_wait: READ_WAIT,
             temp_dir: std::env::temp_dir(),
             clock: None,
@@ -94,13 +95,13 @@ impl ImportService {
         format!("s3://{}/{}/{workspace}/{id}", self.bucket, self.prefix)
     }
 
-    /// A turn to read a file, within [`ImportService::read_wait`]; `None`: too many are being
-    /// read. The turn lasts until every clone is dropped, so it can cover both the reading thread
-    /// (which outlives a request that timed out) and what the request does with the rows.
-    pub async fn read_slot(&self) -> Option<Arc<OwnedSemaphorePermit>> {
-        let turn = self.read_slots.clone().acquire_owned();
-        let permit = tokio::time::timeout(self.read_wait, turn).await.ok()?;
-        permit.ok().map(Arc::new)
+    /// A turn for `reader` to read a file, within [`ImportService::read_wait`]; `None`: they are
+    /// reading another one, or too many are being read. The turn lasts until every clone is
+    /// dropped, so it can cover both the reading thread (which outlives a request that timed out)
+    /// and what the request does with the rows.
+    pub async fn read_turn(&self, reader: Reader) -> Option<Arc<Turn>> {
+        let turn = self.read_turns.take(reader, self.read_wait).await;
+        turn.map(Arc::new)
     }
 
     /// The store, or `None` when imports are not configured on this server.

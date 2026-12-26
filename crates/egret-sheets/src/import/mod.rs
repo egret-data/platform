@@ -17,6 +17,7 @@ pub mod csv;
 pub mod detect;
 pub mod formats;
 pub mod store;
+pub mod turns;
 pub mod xlsx;
 pub mod xlsx_formats;
 
