@@ -72,6 +72,21 @@ test.describe("#1350 dbt Environments and Jobs layout, mock API", () => {
     });
   }
 
+  // Below 1280px Target and State sit under the name, in the same column.
+  for (const width of [1280, 1580]) {
+    test(`environments: a long Target name wraps and does not push the table sideways, ${width}px`, async ({ page }) => {
+      const server = serverFor("trino");
+      server.environments[0]!.target_catalog = "analytics_warehouse_production_southeast_asia";
+      server.environments[0]!.target_schema = "marts_finance_consolidated_reporting_daily";
+      await openTab(page, server, "environments", "light", width);
+      const table = page.getByTestId("environments-table");
+      await expect(table).toBeVisible({ timeout: 60_000 });
+      await page.screenshot({ path: `${SHOTS}/environments-long-target-${width}.png` });
+      const actions = await box(page.getByRole("button", { name: "Who can deploy to prod" }).locator("xpath=ancestor::td"));
+      expect((await box(page.getByRole("columnheader", { name: "State" }))).right, "State ends before the actions").toBeLessThanOrEqual(actions.x + 1);
+    });
+  }
+
   for (const theme of THEMES) for (const width of [390, 768, 1280]) {
     test(`environment form: the last hint is above the buttons, the error points the right way, ${width}px ${theme}`, async ({ page }) => {
       const server = serverFor("trino");

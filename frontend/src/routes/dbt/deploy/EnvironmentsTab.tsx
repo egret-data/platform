@@ -139,7 +139,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
               );
               const target = (
                 <>
-                  <span className="font-mono text-xs">
+                  <span className="block max-w-60 break-all font-mono text-xs whitespace-normal">
                     {e.target_catalog}.{e.target_schema}
                   </span>
                   <span className="block font-mono text-xs text-muted-foreground">{e.git_ref ?? "default branch"}</span>
