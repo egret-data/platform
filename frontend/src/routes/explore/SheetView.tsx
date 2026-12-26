@@ -1594,6 +1594,7 @@ function Workbench({
               enterTable={enterTable}
               onTableEntered={onTableEntered}
               onFillTable={key => setFill(key, true)}
+              onChangeTable={askTable}
               steps={steps}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}

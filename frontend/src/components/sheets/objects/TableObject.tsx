@@ -2,9 +2,8 @@ import { CompactSelection, DataEditor, type DataEditorProps, type DataEditorRef,
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { sourceForbiddenObject } from "@/api/sheets";
-import type { EdgeDir, ObjectHeader } from "@/api/generated/model";
+import type { EdgeDir, ObjectHeader, SheetColumnMeta } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
-import type { MenuAnchor } from "../ColumnMenu";
 import { copyNotice } from "../copyNotice";
 import { columnTitle, viewColumns, type ViewColumn } from "../doc/docOps";
 import { footprintOf, tableTab, type TableObject as TableObjectDoc } from "../doc/objects";
@@ -18,7 +17,7 @@ import { isMovedOn, SHEET_MOVED_ON_TEXT } from "../grid/sheet/readRetry";
 import type { CellSource } from "../grid/source/CellSource";
 import { SHEET_ROW_HEIGHT, sheetTheme, zoomTheme, type SheetThemeMode } from "../grid/theme/sheetTheme";
 import { isUnsupportedEngine } from "../chrome/StatusBar";
-import { sheetErrorText } from "../sheetErrors";
+import { NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal } from "../sheetErrors";
 import { browserKey, isMacPlatform, match } from "../shell/keymap";
 import { overlayOpen } from "../shell/overlay";
 import { SourceForbidden } from "../SourceForbidden";
@@ -54,7 +53,10 @@ export interface TableObjectProps {
   onSelection?: (selection: GridSelection | null) => void;
   /** Makes this the selected object of its sheet (a comment's row is shown). */
   onSelect?: (id: string) => void;
-  onHeaderMenu?: (columnId: string, at: MenuAnchor) => void;
+  /** `at`: the header's box in the window. */
+  onHeaderMenu?: (columnId: string, at: Rectangle) => void;
+  /** The columns this viewer has, and why the rows cannot be read, each time either changes. Must be stable. */
+  onRead?: (read: { meta: readonly SheetColumnMeta[] | null; error: unknown }) => void;
   gridlines?: boolean;
   /** The viewer's zoom (1 is 100 %). `box`, the heights and `colWidths` have it already; row height, own widths and fonts get it here. */
   zoom?: number;
@@ -77,7 +79,7 @@ const EMPTY_SOURCE: CellSource = { columns: [], rowCount: () => null, peek: () =
 const isAbort = (error: unknown) => (error as { name?: unknown } | null)?.name === "AbortError";
 /** From the grid or the table itself, not from its caption's menu or a button. The grid gives the focus to its canvas or to the cell inside it that screen readers read. */
 const fromGrid = (event: KeyboardEvent) => event.target === event.currentTarget || (event.target instanceof Element && event.target.closest("canvas") !== null);
-const readText = (error: unknown, fallback: string) => (isMovedOn(error) ? SHEET_MOVED_ON_TEXT : sheetErrorText(error, fallback));
+const readText = (error: unknown, fallback: string) => (isMovedOn(error) ? SHEET_MOVED_ON_TEXT : sortRefusal(error, [])?.kind === "nothing_orderable" ? NOTHING_ORDERABLE_TEXT : sheetErrorText(error, fallback));
 const OPEN_FAILED = "This table could not be read from its source.";
 
 /**
@@ -85,7 +87,7 @@ const OPEN_FAILED = "This table could not be read from its source.";
  * Its columns are as wide as the sheet's under it, so the sheet's letters line up; the ones past its last sheet column are
  * reached by scrolling sideways inside. Cells are read-only.
  */
-export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, bridge, onSelection, onSelect, onHeaderMenu, gridlines = true, zoom = 1, movable, menu }: TableObjectProps) {
+export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, bridge, onSelection, onSelect, onHeaderMenu, onRead, gridlines = true, zoom = 1, movable, menu }: TableObjectProps) {
   // The server could not describe the table for this viewer. Someone without access is not asked again; after another failure
   // Retry asks; a save that got in between is simply read again.
   // What it said holds for the source the table had then: one changed since is asked itself.
@@ -222,6 +224,11 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   }, [register, table.id, handle]);
   useEffect(() => () => register?.(table.id, null), [register, table.id]);
   const at = selection.current?.cell;
+  const column = columns[at?.[0] ?? 0];
+  const openColumn = () => {
+    const header = gridRef.current?.getBounds(at?.[0] ?? 0, -1);
+    if (column !== undefined && canWrite) onHeaderMenu?.(column.id, header ?? { x: 0, y: 0, width: 0, height: 0 });
+  };
   const rowComments = useRowCommentGrid({
     object: table.id,
     name: table.name,
@@ -238,6 +245,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     },
     select,
     focus: () => gridRef.current?.focus(),
+    columnMenu: column === undefined || !canWrite || onHeaderMenu === undefined ? null : { title: columnTitle(column), open: openColumn },
   });
 
   const drawHeader = useCallback<NonNullable<DataEditorProps["drawHeader"]>>(
@@ -339,6 +347,11 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     const inGrid = fromGrid(event);
     const cell = at === undefined ? undefined : gridRef.current?.getBounds(at[0], at[1]);
     if (inGrid && rowComments.onKeyDown(event, cell === undefined ? null : { x: cell.x, y: cell.y + cell.height })) return event.stopPropagation();
+    // Without comments the menu keys open the column's menu, as on a data tab.
+    if (inGrid && canWrite && onHeaderMenu !== undefined && match(browserKey(event.nativeEvent), "grid", isMacPlatform()) === "grid.context-menu") {
+      event.preventDefault();
+      openColumn();
+    }
     const key = event.key.toLowerCase();
     if (!((event.ctrlKey || event.metaKey) && (key === "z" || key === "y"))) event.stopPropagation();
   };
@@ -354,6 +367,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
 
   // Access can also end while the table is read: the rows read before go too.
   const refusal = openError ?? failedWindow;
+  useEffect(() => onRead?.({ meta, error: refusal }), [meta, onRead, refusal]);
   const forbidden = refused ? sourceLabel(table.source) : refusal === null ? null : sourceForbiddenObject(refusal);
   const failed = forbidden !== null || unread || openError !== null;
   const again = () => {

@@ -11,7 +11,8 @@ import { PivotBadge } from "./pivot/PivotBadge";
 import type { PivotPlace } from "./pivot/pivotPlaces";
 import type { PivotCells } from "./pivot/usePivotCells";
 import type { TableBridge } from "./useTableBridge";
-import { TableObject, type TableHandle } from "./TableObject";
+import type { TableHandle } from "./TableObject";
+import { TableWithMenus, type TableWithMenusProps } from "./TableWithMenus";
 import { useEnterTable, type EnterRequest } from "./useEnterTable";
 
 export interface SheetTablesProps {
@@ -41,6 +42,8 @@ export interface SheetTablesProps {
   /** Go into this table at its first cell (it was just inserted); `onEntered` ends the request. */
   enter?: EnterRequest | null;
   onEntered?: () => void;
+  /** One change of a table, made on the newest one: header menus and filter chips. */
+  onChange?: TableWithMenusProps["onChange"];
 }
 
 const NO_PLACES: readonly PivotPlace[] = [];
@@ -50,7 +53,7 @@ const NOTHING = () => undefined;
  * The connected tables of a sheet, over its cells, and what its pivots say of themselves: their values are cells of the sheet.
  * Charts (G5) are not drawn here yet; a table that fills its sheet is drawn as a data tab (`FillTablePane`).
  */
-export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, onDrop, refusal = null, onDismiss, tableMenu, enter = null, onEntered = NOTHING }: SheetTablesProps) {
+export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, onDrop, refusal = null, onDismiss, tableMenu, enter = null, onEntered = NOTHING, onChange }: SheetTablesProps) {
   const placeOf = useMemo(() => new Map(places.map(p => [p.id, p] as const)), [places]);
   const shown = useMemo(() => objects.filter(o => (o.type === "table" && o.fill_sheet !== true) || (o.type === "pivot" && placeOf.has(o.id))), [objects, placeOf]);
   const extents = useMemo(() => new Map(places.map((p): [string, PivotExtent] => [p.id, { rows: p.range.r1 - p.range.r0 + 1, cols: p.range.c1 - p.range.c0 + 1 }])), [places]);
@@ -79,7 +82,7 @@ export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mo
         o.type === "pivot" ? (
           <PivotBadge ws={ws} place={placeOf.get(o.id)!} phase={pivots?.phase ?? "idle"} fields={"tab" in o.viz.source ? fieldsOf(o.viz.source.tab) : []} onRun={run} rowHeight={host.rowHeight(o.anchor.r)} />
         ) : (
-          <Placed movable={onDrop !== undefined} bridge={bridge} table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} onSelect={onSelect} mode={mode} canWrite={canWrite} gridlines={gridlines} menu={tableMenu?.(o as TableObjectDoc)} enter={enter} onEntered={onEntered} />
+          <Placed movable={onDrop !== undefined} bridge={bridge} table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} onSelect={onSelect} mode={mode} canWrite={canWrite} gridlines={gridlines} menu={tableMenu?.(o as TableObjectDoc)} enter={enter} onEntered={onEntered} onChange={onChange} />
         )
       }
     />
@@ -102,12 +105,12 @@ export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mo
   );
 }
 
-function Placed({ table, box, host, active, onSelect, enter, onEntered, ...rest }: { table: TableObjectDoc; box: Box; host: HostGeometry; active: boolean } & Pick<SheetTablesProps, "ws" | "workbookId" | "mode" | "bridge" | "canWrite" | "gridlines" | "onSelect"> & Required<Pick<SheetTablesProps, "enter" | "onEntered">> & { header: ObjectHeader | null; movable: boolean; menu?: ReactNode }) {
+function Placed({ table, box, host, active, onSelect, enter, onEntered, ...rest }: { table: TableObjectDoc; box: Box; host: HostGeometry; active: boolean } & Pick<SheetTablesProps, "ws" | "workbookId" | "mode" | "bridge" | "canWrite" | "gridlines" | "onSelect" | "onChange"> & Required<Pick<SheetTablesProps, "enter" | "onEntered">> & { header: ObjectHeader | null; movable: boolean; menu?: ReactNode }) {
   const { r, c } = table.anchor;
   const handle = useRef<TableHandle | null>(null);
   useEnterTable({ id: table.id, handle, request: enter, onSelect, onEntered });
   const { cols } = table.size;
   const { columns } = host;
   const colWidths = useMemo(() => columns.slice(c, c + Math.max(1, cols)).map(x => x.width), [columns, c, cols]);
-  return <TableObject {...rest} onSelect={onSelect} handleRef={handle} table={table} box={box} active={active} colWidths={colWidths} captionHeight={host.rowHeight(r)} headerHeight={host.rowHeight(r + 1)} zoom={host.zoom} />;
+  return <TableWithMenus {...rest} onSelect={onSelect} handle={handle} table={table} box={box} active={active} colWidths={colWidths} captionHeight={host.rowHeight(r)} headerHeight={host.rowHeight(r + 1)} zoom={host.zoom} />;
 }

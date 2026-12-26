@@ -1,4 +1,5 @@
-import type { CellOp, SheetObject, WorkbookDoc } from "@/api/generated/model";
+import type { SheetObject, WorkbookDoc } from "@/api/generated/model";
+import type { CellOp } from "../sheet/types";
 import { fillTable, footprintOf, tableTab, type TableObject } from "../../doc/objects";
 import { FakeSheetsServer, WB_URL, type Reply } from "./fakeSheetsServer";
 

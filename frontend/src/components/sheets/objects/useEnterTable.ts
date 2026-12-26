@@ -28,27 +28,35 @@ export function useEnterTable({ id, handle, request, onSelect, onEntered }: { id
     const begun = Date.now();
     calls.current.onSelect(id);
     handle.current?.enter({ row: 0, col: 0 });
-    const end = () => {
+    // A key pressed in the table may take the person out of it (an arrow at its edge, Escape): that is leaving, however soon.
+    let keyed = false;
+    const onKey = (event: KeyboardEvent) => {
+      keyed ||= box?.contains(event.target as Node) === true;
+    };
+    const stop = () => {
       clearInterval(timer);
       document.removeEventListener("pointerdown", end, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+    const end = () => {
+      stop();
       calls.current.onEntered();
     };
+    // The grid is focused as its canvas, or as the cell inside it that screen readers follow.
     const step = () => {
       const at = document.activeElement;
-      if (box === null || !box.isConnected || Date.now() - begun > GIVE_UP_MS || (at instanceof HTMLCanvasElement && box.contains(at))) return end();
+      if (box === null || !box.isConnected || Date.now() - begun > GIVE_UP_MS || (box.contains(at) && at?.closest("canvas") != null)) return end();
       const elsewhere = at !== null && at !== document.body && !box.contains(at);
-      if (elsewhere && Date.now() - begun > CLOSING_MS) return end();
+      if (elsewhere && (keyed || Date.now() - begun > CLOSING_MS)) return end();
       if (box.querySelector("canvas") !== null) handle.current?.focus();
       // Until then on the table itself: a key pressed meanwhile must not reach the sheet's cell under it.
-      else if (!box.contains(at)) box.querySelector<HTMLElement>("[data-name='table-object']")?.focus();
+      else if (!box.contains(at)) box.querySelector<HTMLElement>("[data-name='table-object']")?.focus({ preventScroll: true });
     };
     const timer = setInterval(step, 50);
     // Any press ends it, one in the table too: a menu it opens would lose the focus again.
     document.addEventListener("pointerdown", end, true);
+    document.addEventListener("keydown", onKey, true);
     step();
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("pointerdown", end, true);
-    };
+    return stop;
   }, [id, seq, handle]);
 }

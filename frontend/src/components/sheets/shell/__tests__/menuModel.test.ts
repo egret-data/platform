@@ -67,7 +67,7 @@ describe("menuModel", () => {
     expect(labels("Edit")).toEqual(["Undo", "Redo", "Cut", "Copy", "Paste", "Delete values", "Go to row…"]);
     expect(labels("View")).toEqual(["Gridlines", "Pivot or chart editor", "50%", "75%", "90%", "100%", "125%", "150%", "200%", "Data connections panel"]);
     expect(labels("Insert")).toEqual(["Data table…", "Pivot table", "Chart", "Sheet"]);
-    expect(labels("Data")).toEqual(["Refresh", "Refresh settings…", "Columns…", "Extract to cells…", "Update extract…", "Explode table…", "Move or resize table…"]);
+    expect(labels("Data")).toEqual(["Refresh", "Refresh settings…", "Columns…", "Show as a table in the sheet", "Extract to cells…", "Update extract…", "Explode table…", "Move or resize table…"]);
     expect(labels("Help")).toEqual(["Keyboard shortcuts", "Egret Sheets docs"]);
     expect(labels("Format")).toEqual(
       expect.arrayContaining(["Number", "Currency", "Percent", "Plain text", "Bold", "Italic", "Underline", "Align left", "Align center", "Align right", "Clear formatting"]),
@@ -94,8 +94,11 @@ describe("menuModel", () => {
       expect(isHidden(byId(id), makeCtx({ canExport: false }))).toBe(true);
       expect(isHidden(byId(id), makeCtx({ canExport: true }))).toBe(false);
     }
+    // Only where one table fills the sheet is there something to show as a table.
+    expect(isHidden(byId("data.unfill"), makeCtx())).toBe(true);
+    expect(isHidden(byId("data.unfill"), makeCtx({ unfill: () => undefined }))).toBe(false);
     // Everything else is always shown.
-    for (const a of actions.filter(a => !EXPORTS.includes(a.id))) expect(isHidden(a, makeCtx({ canExport: false }))).toBe(false);
+    for (const a of actions.filter(a => !EXPORTS.includes(a.id) && a.id !== "data.unfill")) expect(isHidden(a, makeCtx({ canExport: false }))).toBe(false);
   });
 
   it("a viewer with sheet:export may still export (export is not a write)", () => {

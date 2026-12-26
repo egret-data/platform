@@ -419,6 +419,9 @@ describe("a table inside a sheet", () => {
     await userEvent.keyboard("{Escape}");
     fireEvent.keyDown(document.querySelector("[data-name='table-object']")!, { key: "F10", shiftKey: true });
     expect(await screen.findByRole("menuitem", { name: "Comment on this row" })).toBeInTheDocument();
+    // The column of that cell has a menu of its own, which without comments these keys open.
+    await userEvent.click(screen.getByRole("menuitem", { name: "Column order_id…" }));
+    expect(await screen.findByRole("menu", { name: "Column order_id" })).toBeInTheDocument();
   });
 });
 

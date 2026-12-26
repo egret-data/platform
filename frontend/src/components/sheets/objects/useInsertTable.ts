@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef } from "react";
-import type { CellOp, TabSource, WorkbookDoc } from "@/api/generated/model";
+import type { TabSource, WorkbookDoc } from "@/api/generated/model";
 import type { LeaseGate } from "../collab/gate";
 import { objectRefusal, type ObjectRefusal } from "../grid/sheet/sheetOpsErrors";
+import type { CellOp } from "../grid/sheet/types";
 import type { SheetOps } from "../grid/sheet/useSheetOps";
 import { buildInsert, type InsertPlace } from "./insertTable";
 
