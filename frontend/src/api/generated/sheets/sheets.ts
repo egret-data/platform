@@ -5345,6 +5345,11 @@ export type sheetsListRowMentionCandidatesResponse410 = {
   status: 410
 }
 
+export type sheetsListRowMentionCandidatesResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type sheetsListRowMentionCandidatesResponse500 = {
   data: ErrorBody
   status: 500
@@ -5358,7 +5363,7 @@ export type sheetsListRowMentionCandidatesResponse503 = {
 export type sheetsListRowMentionCandidatesResponseSuccess = (sheetsListRowMentionCandidatesResponse200) & {
   headers: Headers;
 };
-export type sheetsListRowMentionCandidatesResponseError = (sheetsListRowMentionCandidatesResponse400 | sheetsListRowMentionCandidatesResponse401 | sheetsListRowMentionCandidatesResponse403 | sheetsListRowMentionCandidatesResponse404 | sheetsListRowMentionCandidatesResponse409 | sheetsListRowMentionCandidatesResponse410 | sheetsListRowMentionCandidatesResponse500 | sheetsListRowMentionCandidatesResponse503) & {
+export type sheetsListRowMentionCandidatesResponseError = (sheetsListRowMentionCandidatesResponse400 | sheetsListRowMentionCandidatesResponse401 | sheetsListRowMentionCandidatesResponse403 | sheetsListRowMentionCandidatesResponse404 | sheetsListRowMentionCandidatesResponse409 | sheetsListRowMentionCandidatesResponse410 | sheetsListRowMentionCandidatesResponse429 | sheetsListRowMentionCandidatesResponse500 | sheetsListRowMentionCandidatesResponse503) & {
   headers: Headers;
 };
 

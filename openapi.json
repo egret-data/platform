@@ -27181,6 +27181,16 @@
               }
             }
           },
+          "429": {
+            "description": "Too many of these calls in a short time: 30 per minute and person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error, or the table could not be read",
             "content": {

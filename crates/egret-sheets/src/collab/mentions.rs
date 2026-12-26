@@ -18,6 +18,8 @@
 //! `due` through [`due_mails`], settles each with [`mark_mail`], and calls [`prune_mentions`].
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::Instant;
 
 use chrono::{DateTime, TimeZone, Utc};
 use egret_core::authz::{AuthTarget, ObjectRef, Resource, Subject};
@@ -29,7 +31,7 @@ use futures_util::StreamExt;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::collab::comments::{names, person, target, viewer};
+use crate::collab::comments::{names, person, target, viewer, RateWindow};
 use crate::collab::dto::{
     CommentAnchor, Mention, MentionCandidate, MentionCandidates, MentionCandidatesRequest,
     MentionPage, MentionWorkbook, MentionsQuery,
@@ -232,6 +234,17 @@ pub(crate) async fn sync(
 // Candidates
 // ---------------------------------------------------------------------------------------------
 
+/// Lists of suggestions for rows of connected tables a person asked for in the last minute, in
+/// all workbooks, on this replica: at most as many as comments they may write to one workbook.
+static ROW_SUGGESTIONS: Mutex<Option<RateWindow>> = Mutex::new(None);
+
+fn row_suggestions_ok(user: Uuid) -> bool {
+    let mut guard = ROW_SUGGESTIONS.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .get_or_insert_with(RateWindow::default)
+        .hit((user, Uuid::nil()), Instant::now())
+}
+
 #[derive(sqlx::FromRow)]
 struct MemberRow {
     id: Uuid,
@@ -251,7 +264,12 @@ pub(crate) async fn candidates(
     if !v.comment {
         return Err(domain(SheetsHttpError::CommentForbidden));
     }
-    // On a row of a connected table only people who see that row are offered (B8).
+    // On a row of a connected table only people who see that row are offered (B8). That asks the
+    // engine once per person, under their names.
+    let on_row = q.thread.is_some() || matches!(q.anchor, Some(CommentAnchor::TableRow { .. }));
+    if on_row && !row_suggestions_ok(v.user) {
+        return Err(Error::TooManyRequests.into());
+    }
     let row = match (&q.thread, &q.anchor) {
         (Some(_), Some(_)) => {
             return Err(invalid("thread", "give a thread or an anchor, not both"))

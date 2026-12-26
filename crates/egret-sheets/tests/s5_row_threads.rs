@@ -16,6 +16,7 @@ use egret_audit::AuditEvent;
 use egret_core::{ColumnMeta, Error, TabularResult, UserId};
 use egret_query_api::{Limits, Param, QueryExecPort};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use common::{fixture_with, sheet_mutation, Fixture};
@@ -43,6 +44,8 @@ struct RowEngine {
     refused: Mutex<HashSet<Uuid>>,
     /// Row lookups fail, with a value in the engine's message.
     broken: Mutex<bool>,
+    /// The next row lookup tells the first that it came and waits for the second.
+    hold: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     snapshot: Mutex<i64>,
     log: Mutex<Vec<Stmt>>,
 }
@@ -87,6 +90,7 @@ impl RowEngine {
             regions: Mutex::default(),
             refused: Mutex::default(),
             broken: Mutex::new(false),
+            hold: Mutex::default(),
             snapshot: Mutex::new(1),
             log: Mutex::default(),
         }
@@ -301,6 +305,13 @@ impl QueryExecPort for RowEngine {
         params: &[Param],
         _limits: Limits,
     ) -> Result<TabularResult, Error> {
+        let hold = sql
+            .contains("VALUES")
+            .then(|| self.hold.lock().unwrap().take());
+        if let Some((came, go)) = hold.flatten() {
+            came.notify_one();
+            go.notified().await;
+        }
         self.run(who.0, sql, params)
     }
 }
@@ -908,7 +919,18 @@ async fn threads_follow_their_tables_source_also_after_the_row_key_changed() {
     })
     .await;
     assert_eq!(w.get(&f.owner_tok, &th).await.0, StatusCode::NOT_FOUND);
+    let place = || async {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT tab, detached FROM sheets.comment_threads WHERE id = $1::uuid",
+        )
+        .bind(&th)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(place().await, ("t1".into(), Some("tab_deleted".into())));
     w.put_doc(|d| *d = with).await;
+    assert_eq!(place().await, ("t1".into(), None));
     assert_eq!(w.row_ids(&f.owner_tok).await, vec![th.clone()]);
     let (s, v) = w.get(&f.owner_tok, &th).await;
     assert_eq!(
@@ -1113,6 +1135,34 @@ async fn mentions_and_candidates_of_a_row_are_people_who_see_it() {
         (&m["unread_count"], &m["mentions"]),
         (&json!(0), &json!([]))
     );
+}
+
+/// Each call may ask the engine once per person, so one person gets 30 a minute. Calls that ask
+/// no engine are not counted.
+#[tokio::test]
+async fn suggestions_for_a_row_are_limited_per_person() {
+    let w = world().await;
+    let f = &w.f;
+    w.keyed(json!(["id"])).await;
+    let path = format!("/{}/mention-candidates", w.wb);
+    let on_row = json!({ "q": "nobody", "anchor": { "kind": "table_row", "object": "t1",
+                         "session": "", "key": ["2"], "column": null } });
+    let ask = async |tok: &str, body: &Value| f.call("POST", &path, tok, Some(body.clone())).await;
+    for i in 0..30 {
+        let (s, v) = ask(&f.owner_tok, &on_row).await;
+        assert_eq!(s, StatusCode::OK, "call {i}: {v}");
+    }
+    let th = json!({ "thread": id_of(&w.thread(json!(["2"])).await) });
+    w.e.clear();
+    for body in [&on_row, &th] {
+        let (s, v) = ask(&f.owner_tok, body).await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    }
+    assert!(w.e.log().is_empty(), "refused before the engine is asked");
+    let (s, v) = ask(&f.owner_tok, &json!({ "q": "" })).await;
+    assert_eq!(s, StatusCode::OK, "no row: {v}");
+    let (s, v) = ask(&f.editor_tok, &on_row).await;
+    assert_eq!(s, StatusCode::OK, "somebody else: {v}");
 }
 
 // ── masks ───────────────────────────────────────────────────────────────────────────────────

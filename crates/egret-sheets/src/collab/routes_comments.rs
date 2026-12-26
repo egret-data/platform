@@ -394,6 +394,7 @@ pub(crate) async fn list_mention_candidates(
         (status = 404, description = "`row_not_found`; `comment_gone`; no such workbook", body = ErrorBody),
         (status = 409, description = "`row_key_missing`; `row_key_not_unique`", body = ErrorBody),
         (status = 410, description = "`session_expired`", body = ErrorBody),
+        (status = 429, description = "Too many of these calls in a short time: 30 per minute and person", body = ErrorBody),
         (status = 500, description = "Internal error, or the table could not be read", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
