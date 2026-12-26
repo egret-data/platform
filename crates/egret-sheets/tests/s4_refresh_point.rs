@@ -195,7 +195,7 @@ async fn an_expired_snapshot_falls_back_to_latest_and_says_so() {
     assert_eq!(codes(&open), vec!["point_expired"]);
     let msg = open["warnings"][0]["message"].as_str().unwrap();
     assert!(
-        msg.starts_with("Data from ")
+        msg.starts_with("Data of iceberg.sales.orders from ")
             && msg.ends_with("is no longer kept. Showing the latest data."),
         "{msg}"
     );

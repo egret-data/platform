@@ -27,8 +27,8 @@ use crate::collab::lease::{self, LeaseCheck};
 use crate::collab::routes_edit::{lease_refused, write_guard};
 use crate::dto::{
     ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, OpenTabResponse, ReadCellsRequest,
-    ReadCellsResponse, RefreshMode, SheetCell, SheetTab, TabKind, TabMerges, ValidationError,
-    Workbook,
+    ReadCellsResponse, RefreshMode, SheetCell, SheetTab, TabKind, TabMerges, TabObjects,
+    ValidationError, Workbook,
 };
 use crate::routes_workbook::{
     domain, etag, find_tab, if_match, read_json, readable_workbook, resolve, session_error,
@@ -40,7 +40,6 @@ use crate::sheet::cache::CacheKey;
 use crate::sheet::content::{self, Grid};
 use crate::sheet::gate::{EvalGate, GateError};
 use crate::sheet::model::{SheetModel, SNAPSHOT_MAX_CELLS};
-use crate::sheet::objects;
 use crate::sheet::ops::{self, OpFailure};
 use crate::sheet::RELOAD_OVER;
 use crate::store::{self, NewContent, UpdateOutcome};
@@ -68,33 +67,42 @@ async fn load_grids(
         .iter()
         .filter(|t| t.kind == TabKind::Sheet)
         .collect();
+    // A sheet tab with no content ref is an empty grid: the host sheet an upgrade (G2) creates
+    // for a migrated tab has none until its first edit stores one.
     let mut hashes = Vec::with_capacity(sheets.len());
     for t in &sheets {
-        let h = t
-            .content
-            .as_deref()
-            .and_then(content::parse_ref)
-            .ok_or_else(|| internal(format!("tab {} has no content ref", t.key)))?;
+        let h = match t.content.as_deref() {
+            None => None,
+            Some(r) => Some(
+                content::parse_ref(r)
+                    .ok_or_else(|| internal(format!("tab {} has a bad content ref", t.key)))?,
+            ),
+        };
         hashes.push(h);
     }
-    let stored = store::load_contents(&st.db, wb.id, &hashes).await?;
-    if let Some((t, _)) = sheets
-        .iter()
-        .zip(&hashes)
-        .find(|(_, h)| !stored.iter().any(|(k, _)| k == *h))
-    {
+    let wanted: Vec<_> = hashes.iter().flatten().cloned().collect();
+    let stored = store::load_contents(&st.db, wb.id, &wanted).await?;
+    if let Some((t, _)) = sheets.iter().zip(&hashes).find(|(_, h)| {
+        h.as_ref()
+            .is_some_and(|h| !stored.iter().any(|(k, _)| k == h))
+    }) {
         return Err(missing_content(st, ctx, wb, &t.key).await);
     }
     sheets
         .iter()
         .zip(&hashes)
         .map(|(t, h)| {
-            let c = stored
-                .iter()
-                .find(|(k, _)| k == h)
-                .map(|(_, c)| c)
-                .ok_or_else(|| internal(format!("content of tab {} is missing", t.key)))?;
-            let grid = Grid::from_content(c).map_err(|e| internal(e.0))?;
+            let grid = match h {
+                None => Grid::default(),
+                Some(h) => {
+                    let c = stored
+                        .iter()
+                        .find(|(k, _)| k == h)
+                        .map(|(_, c)| c)
+                        .ok_or_else(|| internal(format!("content of tab {} is missing", t.key)))?;
+                    Grid::from_content(c).map_err(|e| internal(e.0))?
+                }
+            };
             Ok((t.key.clone(), t.name.clone(), grid))
         })
         .collect()
@@ -264,9 +272,9 @@ pub(crate) async fn open_sheet(
     let viewer = ctx.principal.user_id.0;
     // A personal Refresh reads the latest data and never the shared point (O7), as on a data tab.
     let at = crate::refresh::point::open_at(st, wb.id, action == audit::REFRESH).await?;
-    // One resolution per source for the whole open.
+    // One resolution per source for the whole open: the formulas and the headers of the tables.
     let reads = crate::refresh::point::Reads::new(at);
-    let crate::lift_engine::LiftPins { pins, expired } =
+    let crate::lift_engine::LiftPins { pins, warned } =
         crate::lift_engine::lift_pins(st, ctx, wb, &reads).await?;
     let claims = SessionClaims::new(
         wb.id,
@@ -284,7 +292,7 @@ pub(crate) async fn open_sheet(
     let (model, snapshot, warnings) =
         with_model(st, ctx, wb, &key, &pins, Some(issued_at), move |m| {
             let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
-            let warnings = expired_warnings(&m, &tab_key, expired);
+            let warnings = point_warnings(&m, &tab_key, warned);
             Ok((m, snap, warnings))
         })
         .await?;
@@ -311,26 +319,166 @@ pub(crate) async fn open_sheet(
         warnings,
         refresh_mode: RefreshMode::OnOpen,
         point_at: None,
+        objects: object_headers(st, ctx, wb, tab, &reads, now).await,
     })
 }
 
-/// The `point_expired` warnings of an opened sheet: one per source its numbers come from.
-fn expired_warnings(
+/// Whether formulas read the same through both lists of data tabs; how a tab is laid out,
+/// sorted or filtered does not reach them.
+fn same_tables(a: &[SheetTab], b: &[SheetTab]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.name == b.name && a.source == b.source && a.calculated == b.calculated)
+}
+
+/// The refresh-point warnings of an opened sheet: those of the data tabs its numbers come from,
+/// each sentence once.
+fn point_warnings(
     model: &SheetModel,
     tab: &str,
-    expired: Vec<crate::lift_engine::ExpiredTab>,
+    warned: Vec<crate::lift_engine::WarnedTab>,
 ) -> Vec<crate::dto::TabWarning> {
-    if expired.is_empty() {
+    if warned.is_empty() {
         return Vec::new();
     }
-    let names: Vec<&str> = expired.iter().map(|e| e.name.as_str()).collect();
+    let names: Vec<&str> = warned.iter().map(|e| e.name.as_str()).collect();
     let read = model.data_tabs_read(tab, &names);
-    let mut said = BTreeSet::new();
-    expired
+    let mut out = Vec::new();
+    for w in warned
         .into_iter()
-        .filter(|e| read.contains(&e.name) && said.insert(e.source.clone()))
-        .map(|e| e.warning)
-        .collect()
+        .filter(|e| read.contains(&e.name))
+        .flat_map(|e| e.warnings)
+    {
+        if !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// The headers of the objects on `tab` for `open` (G2 T4): a table's columns come from a
+/// describe of its source as the viewer, so the engine's masks and row filters apply; a
+/// failed describe (or a source the viewer cannot resolve) leaves `columns` empty and the
+/// sheet still opens. `reads` is what the sheet's own formulas were read at.
+async fn object_headers(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &SheetTab,
+    reads: &crate::refresh::point::Reads,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<crate::dto::ObjectHeader> {
+    use crate::dto::{ObjectHeader, SheetObject};
+    /// How many sources are described at once.
+    const DESCRIBE_AT_ONCE: usize = 4;
+    if tab.objects.is_empty() {
+        return Vec::new();
+    }
+    // `join_all` answers in the order of `tab.objects`; the semaphore lets four describes run at
+    // once. Dropping the future (the client left) drops every describe still waiting.
+    let gate = tokio::sync::Semaphore::new(DESCRIBE_AT_ONCE);
+    let gate = &gate;
+    futures_util::future::join_all(tab.objects.iter().map(|obj| async move {
+        let footprint = crate::sheet::objects::footprint(
+            obj,
+            (
+                crate::sheet::content::MAX_ROWS,
+                crate::sheet::content::MAX_COLS,
+            ),
+        );
+        let (kind, anchor) = match obj {
+            SheetObject::Table { anchor, .. } => ("table", *anchor),
+            SheetObject::Pivot { anchor, .. } => ("pivot", *anchor),
+            SheetObject::Chart { anchor, .. } => ("chart", *anchor),
+        };
+        let (mut columns, mut data_as_of, mut pinned, mut error) = (Vec::new(), None, false, None);
+        if let Some(src) = crate::doc::resolve_source(&wb.doc, obj.id()) {
+            let as_tab = src.to_data_tab();
+            let _permit = gate.acquire().await.ok();
+            match crate::routes_workbook::table_columns_checked(st, ctx, wb, &as_tab, reads).await {
+                Ok((cols, pins, point_at)) => {
+                    columns = cols;
+                    pinned = pins;
+                    data_as_of = Some(point_at.unwrap_or(now));
+                }
+                Err(e) => error = Some(e),
+            }
+        }
+        ObjectHeader {
+            id: obj.id().to_string(),
+            kind: kind.to_string(),
+            name: obj.name().to_string(),
+            anchor,
+            footprint,
+            columns,
+            data_as_of,
+            pinned,
+            error,
+        }
+    }))
+    .await
+}
+
+/// G3 A6 and C1, before anything is applied: a table over a source new to the document needs a
+/// caller who can read it (403 `source_forbidden`, nothing stored), and `auto_cols` sets the
+/// table's width to the columns the caller sees, at most 500. The permission is checked before
+/// the engine is asked anything (`routes_workbook::probe_source`).
+async fn precheck_sources(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    before: &crate::dto::WorkbookDoc,
+    ops: &mut [CellOp],
+) -> SheetsResult<()> {
+    use crate::dto::SheetObject;
+    let mut known: Vec<crate::dto::TabSource> =
+        crate::source::sources_of(before).cloned().collect();
+    for (index, op) in ops.iter_mut().enumerate() {
+        let (object, auto) = match op {
+            CellOp::ObjectInsert {
+                object, auto_cols, ..
+            } => (object, *auto_cols),
+            CellOp::ObjectUpdate { object, .. } => (object, false),
+            _ => continue,
+        };
+        let SheetObject::Table {
+            source,
+            size,
+            columns,
+            calculated,
+            ..
+        } = object
+        else {
+            if auto {
+                return Err(domain(SheetsHttpError::InvalidOp {
+                    index,
+                    reason: "auto_cols applies to tables only".into(),
+                }));
+            }
+            continue;
+        };
+        let new = !known.contains(source);
+        if !new && !auto {
+            continue;
+        }
+        let described = crate::routes_workbook::probe_source(st, ctx, source, auto).await?;
+        if new {
+            known.push(source.clone());
+        }
+        if auto {
+            let cols = described.unwrap_or_default();
+            let hidden = |name: &str| columns.iter().any(|c| c.hidden && c.id == name);
+            let shown = cols.iter().filter(|c| !hidden(&c.name)).count() + calculated.len();
+            if shown == 0 {
+                return Err(domain(SheetsHttpError::InvalidOp {
+                    index,
+                    reason: "The source has no columns to show".into(),
+                }));
+            }
+            size.cols = shown.min(500) as u32;
+        }
+    }
+    Ok(())
 }
 
 /// What the blocking part of an ops request produced. Moved once, never stored.
@@ -346,6 +494,9 @@ enum OpsOutcome {
         filled: u64,
         extent: (u32, u32),
         merges: Vec<TabMerges>,
+        objects: ops::ObjectMap,
+        object_tabs: BTreeSet<String>,
+        objects_changed: usize,
     },
 }
 
@@ -353,7 +504,7 @@ enum OpsOutcome {
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells",
     summary = "Apply edit ops to a sheet tab",
-    description = "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
+    description = "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -367,11 +518,11 @@ enum OpsOutcome {
     responses(
         (status = 200, description = "New rev and version, changed cells and the inverse ops", body = ApplyOpsResponse,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
-        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
+        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
+        (status = 403, description = "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
@@ -393,8 +544,9 @@ pub(crate) async fn apply_ops(
     }
     let expected = if_match(&headers)?;
     let guard = write_guard(&ctx, &headers)?;
-    let req = ApplyOpsRequest::parse(read_json(body)?)?;
+    let mut req = ApplyOpsRequest::parse(read_json(body)?)?;
     let path_tab = find_tab(&wb.doc, &tab)?;
+    let path_tab = &*path_tab;
     let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
     if path_tab.kind == TabKind::Data {
         return Err(domain(SheetsHttpError::InvalidOp {
@@ -405,6 +557,14 @@ pub(crate) async fn apply_ops(
     if wb.rev != expected {
         return Err(stale_write(&st, &ctx, id, &guard, wb.rev).await);
     }
+    // Object ops need a schema-2 document: one that is stored as such, or any document at
+    // switch 2 (`sheets.doc_schema`).
+    if !crate::routes_workbook::objects_allowed(&st, &wb.doc)
+        && req.ops.iter().any(ops::is_object_op)
+    {
+        return Err(domain(SheetsHttpError::DocSchema));
+    }
+    precheck_sources(&st, &ctx, &wb.doc, &mut req.ops).await?;
     if !ws_settings.paste_allowed() {
         if let Some(index) = ops::first_data_paste(&req.ops) {
             return Err(domain(SheetsHttpError::PasteBlocked { index }));
@@ -422,13 +582,11 @@ pub(crate) async fn apply_ops(
     }
 
     let viewer = ctx.principal.user_id.0;
-    let pins = crate::lift_engine::read_pins(&st, &ctx, &wb, pins).await?;
+    let held = pins;
+    let pins = crate::lift_engine::read_pins(&st, &ctx, &wb, held.clone()).await?;
     let key = CacheKey::new(wb.id, wb.rev, viewer, req.session.as_deref(), &pins);
-    let data_tabs: BTreeSet<String> = wb
-        .doc
-        .tabs
+    let data_tabs: BTreeSet<String> = crate::doc::data_sources(&wb.doc)
         .iter()
-        .filter(|t| t.kind == TabKind::Data)
         .map(|t| t.key.clone())
         .collect();
     let names: BTreeMap<String, String> = wb
@@ -437,15 +595,20 @@ pub(crate) async fn apply_ops(
         .iter()
         .map(|t| (t.key.clone(), t.name.clone()))
         .collect();
-    let footprints: BTreeMap<String, Vec<(String, CellRange)>> = wb
+    // The merge check reads the objects live from `object_map` (G2 join).
+    let footprints: BTreeMap<String, Vec<(String, CellRange)>> = BTreeMap::new();
+    let op_list = req.ops.clone();
+    let path_key = tab.clone();
+    let mut object_map: ops::ObjectMap = wb
         .doc
         .tabs
         .iter()
-        .filter(|t| t.kind != TabKind::Data)
-        .map(|t| (t.key.clone(), objects::footprints(&t.key)))
+        .filter(|t| t.kind == TabKind::Sheet)
+        .map(|t| (t.key.clone(), t.objects.clone()))
         .collect();
-    let op_list = req.ops.clone();
-    let path_key = tab.clone();
+    let deadline = std::time::Instant::now() + st.sheets.limits.eval_timeout;
+    let handle = tokio::runtime::Handle::current();
+    let (st2, ctx2, mut after) = (st.clone(), ctx.clone(), wb.clone());
     let outcome = with_model(&st, &ctx, &wb, &key, &pins, issued_at, move |mut model| {
         let mut values: BTreeMap<String, BTreeMap<(u32, u32), String>> = BTreeMap::new();
         for (src_tab, range) in ops::value_sources(&op_list) {
@@ -463,12 +626,32 @@ pub(crate) async fn apply_ops(
         };
         let applied = {
             let mut grids = model.grids_mut();
-            ops::apply_in(&mut grids, &env, &path_key, &op_list)
+            ops::apply_in(&mut grids, &env, &path_key, &op_list, &mut object_map)
         };
         let applied = match applied {
             Ok(a) => a,
             Err(f) => return Ok(OpsOutcome::Failed(f)),
         };
+        // The formulas of this request read the tables it leaves behind, not those it found.
+        // `precheck_sources` has checked that the caller may read every source new to the
+        // document; the queries run as the caller like all lifts.
+        let before = crate::doc::data_sources(&after.doc);
+        for t in &mut after.doc.tabs {
+            if let Some(list) = object_map.get(&t.key) {
+                t.objects.clone_from(list);
+            }
+        }
+        if !same_tables(&before, &crate::doc::data_sources(&after.doc)) && model.names_data_tabs() {
+            let env = handle
+                .block_on(tokio::time::timeout_at(deadline.into(), async {
+                    let pins = crate::lift_engine::read_pins(&st2, &ctx2, &after, held).await?;
+                    crate::lift_engine::prepare(&st2, &ctx2, &after, &pins, deadline, issued_at)
+                        .await
+                }))
+                .map_err(|_| "reading the edited tables ran out of time".to_string())?
+                .map_err(|_| "the edited tables could not be read".to_string())?;
+            model.replace_env(env)?;
+        }
         let (changed, styles) = model.sync(&applied.touched)?;
         let contents = model
             .tabs()
@@ -500,6 +683,9 @@ pub(crate) async fn apply_ops(
             styles,
             contents,
             extent,
+            objects: object_map,
+            object_tabs: applied.object_tabs,
+            objects_changed: applied.objects_changed,
         })
     })
     .await;
@@ -519,6 +705,9 @@ pub(crate) async fn apply_ops(
         filled,
         extent,
         merges,
+        objects: object_map,
+        object_tabs,
+        objects_changed,
     } = outcome
     else {
         let OpsOutcome::Failed(f) = outcome else {
@@ -555,13 +744,33 @@ pub(crate) async fn apply_ops(
     }
 
     let mut doc = wb.doc.clone();
+    for t in doc.tabs.iter_mut().filter(|t| object_tabs.contains(&t.key)) {
+        if let Some(list) = object_map.get(&t.key) {
+            t.objects = list.clone();
+        }
+    }
     for (key, c) in &contents {
         if let Some(t) = doc.tabs.iter_mut().find(|t| &t.key == key) {
             t.content = Some(content::content_ref(&c.hash));
         }
     }
+    // Object ops store sources and definitions: the same SQL-authoring permission and document
+    // validation as a PUT, before anything is stored.
+    if !object_tabs.is_empty() {
+        crate::source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&wb.doc)).await?;
+        let relaxed = crate::doc::Limits {
+            max_calc_columns: usize::MAX,
+            ..ws_settings.doc_limits()
+        };
+        crate::doc::validate_with(&doc, &relaxed)
+            .map_err(|e| domain(SheetsHttpError::Validation(e)))?;
+        // The calculated-column cap, as a PUT applies it (a lowered cap blocks only additions).
+        crate::doc::check_calc_columns(&doc, Some(&wb.doc), ws_settings.max_calc_columns)
+            .map_err(|e| domain(SheetsHttpError::Validation(e)))?;
+    }
     let new: Vec<NewContent> = contents.into_iter().map(|(_, c)| c).collect();
-    let saved = store::update_contents(
+    // S5 B6: the threads move in the same transaction; their undo ends the inverse.
+    let (saved, rewrote, attach) = store::update_contents_placed(
         &st.db,
         ctx.workspace_id,
         id,
@@ -570,8 +779,12 @@ pub(crate) async fn apply_ops(
         expected,
         &new,
         ops::moves_layout(&req.ops),
+        &req.ops,
+        &tab,
     )
     .await?;
+    let mut inverse = inverse;
+    inverse.extend(attach);
     let saved = match saved {
         UpdateOutcome::Updated(w) => w,
         UpdateOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
@@ -590,19 +803,30 @@ pub(crate) async fn apply_ops(
             return Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
         UpdateOutcome::Invalid(e) => return Err(domain(SheetsHttpError::Validation(e))),
+        UpdateOutcome::ObjectOverlap { index, message } => {
+            return Err(domain(SheetsHttpError::ObjectOverlap {
+                index,
+                object: None,
+                reason: message,
+            }))
+        }
     };
-    st.sheets.cache.put(
-        CacheKey::new(saved.id, saved.rev, viewer, req.session.as_deref(), &pins),
-        model,
-    );
-    audit::emit(
-        &st.audit,
-        &ctx,
-        audit::UPDATE,
-        saved.id,
-        saved.version,
-        json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched }),
-    );
+    // A rename rewrote formulas the model still holds in their old form, and a table that came,
+    // went or changed is not what the model's lifts know: it must not be reused.
+    let same_sources = crate::doc::data_sources(&wb.doc) == crate::doc::data_sources(&saved.doc);
+    if !rewrote && same_sources {
+        st.sheets.cache.put(
+            CacheKey::new(saved.id, saved.rev, viewer, req.session.as_deref(), &pins),
+            model,
+        );
+    }
+    audit::emit(&st.audit, &ctx, audit::UPDATE, saved.id, saved.version, {
+        let mut detail = json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched });
+        if objects_changed > 0 {
+            detail["objects_changed"] = json!(objects_changed);
+        }
+        detail
+    });
     for (paste_tab, from, cells) in ops::data_pastes(&req.ops, &tab) {
         audit::emit(
             &st.audit,
@@ -614,7 +838,7 @@ pub(crate) async fn apply_ops(
         );
     }
 
-    let reload = changed.len() > RELOAD_OVER;
+    let reload = rewrote || changed.len() > RELOAD_OVER;
     let changed = if reload {
         Vec::new()
     } else {
@@ -636,6 +860,26 @@ pub(crate) async fn apply_ops(
         cols: extent.1,
         reload,
         merges,
+        objects: object_tabs
+            .iter()
+            .filter_map(|k| {
+                // After a rename the saved document holds the rewritten calculated columns.
+                let list = if rewrote {
+                    saved
+                        .doc
+                        .tabs
+                        .iter()
+                        .find(|t| &t.key == k)
+                        .map(|t| &t.objects)
+                } else {
+                    object_map.get(k)
+                };
+                list.map(|list| TabObjects {
+                    tab: k.clone(),
+                    objects: list.clone(),
+                })
+            })
+            .collect(),
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }
@@ -697,6 +941,7 @@ async fn read_cells_on(
     req: &ReadCellsRequest,
 ) -> SheetsResult<Json<ReadCellsResponse>> {
     let t = find_tab(&wb.doc, tab)?;
+    let t = &*t;
     let (pins, issued_at) = check_session(st, ctx, wb, tab, req.session.as_deref())?;
     if t.kind == TabKind::Data {
         return Err(ValidationError::new("tab", DATA_TAB).into());

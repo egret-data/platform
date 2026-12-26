@@ -189,12 +189,13 @@ impl ModelCache {
 
     /// Store `model` under `key`, dropping every model of an older rev of the workbook and
     /// evicting least recently used models while cached plus held bytes are over the cap. A
-    /// model larger than the cap on its own is not kept.
+    /// model larger than the cap on its own is not kept, nor one an engine failure left without
+    /// a table's numbers.
     pub fn put(&self, key: CacheKey, model: SheetModel) {
         let bytes = model.approx_bytes();
         let mut g = self.lock();
         Self::drop_older(&mut g, &key);
-        if bytes > self.cap {
+        if bytes > self.cap || model.unsettled() {
             return;
         }
         g.tick += 1;

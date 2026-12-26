@@ -816,6 +816,12 @@ fn cell_op_is_one_of_by_op_with_every_spec_variant() {
         "borders",
         "merge",
         "unmerge",
+        "object_insert",
+        "object_move",
+        "object_resize",
+        "object_update",
+        "object_delete",
+        "comment_attach",
     ];
     expected.sort();
     assert_eq!(tags, expected);

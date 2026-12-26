@@ -202,12 +202,19 @@ pub enum SheetsHttpError {
     },
     /// 400 `merged_cell`: op `index` cuts through or writes into a merged area (G7a).
     MergedCell { index: usize, reason: String },
-    /// 409 `object_overlap`: a merge (op `index`) would cut across connected object `object`.
+    /// 409 `object_overlap` (C3, one shape for every cause): op or object `index` would put a
+    /// table or pivot over another object (`object` names it), over filled or merged cells
+    /// (`object` is null), or cut across one with a merge or a line insert. The message is the
+    /// reason.
     ObjectOverlap {
         index: usize,
-        object: String,
+        object: Option<String>,
         reason: String,
     },
+    /// 409 `doc_schema`: an object op on a schema-1 document, or a save that would change a
+    /// document's schema, reached a server that keeps documents at schema 1
+    /// (`sheets.doc_schema = 1`, G2).
+    DocSchema,
     /// 413 `sheet_too_large`: the workbook would hold more filled cells than `limit`.
     SheetTooLarge { limit: u64, would: u64 },
     /// 413 `sheet_too_large`: one request touches more cells than `limit`.
@@ -727,11 +734,20 @@ impl IntoResponse for SheetsHttpError {
             } => (
                 StatusCode::CONFLICT,
                 Json(ErrorBody {
-                    error: format!("op {index}: {reason}"),
+                    error: reason.clone(),
                     code: Some("object_overlap".into()),
                     details: Some(
                         serde_json::json!({ "index": index, "object": object, "reason": reason }),
                     ),
+                }),
+            )
+                .into_response(),
+            Self::DocSchema => (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: "Objects are not enabled on this server yet".into(),
+                    code: Some("doc_schema".into()),
+                    details: None,
                 }),
             )
                 .into_response(),
@@ -965,14 +981,68 @@ pub(crate) fn object_ref_for(ctx: &WorkspaceContext, wb: &Workbook) -> ObjectRef
     }
 }
 
+/// Upgrade `doc` to schema 2 when the rollout switch says so (`sheets.doc_schema = 2`).
+pub(crate) fn at_schema(st: &SheetsApiState, doc: &mut crate::WorkbookDoc) {
+    if st.sheets.objects_enabled() {
+        *doc = doc::upgrade(std::mem::replace(
+            doc,
+            crate::WorkbookDoc {
+                schema: 0,
+                tabs: Vec::new(),
+                active_tab: String::new(),
+            },
+        ));
+    }
+}
+
+/// Whether object ops (tables, pivots and charts as objects) may touch `doc`: a document that is
+/// already schema 2 keeps them whatever the switch says, so going back to `sheets.doc_schema = 1`
+/// never freezes tables that exist; a schema-1 document gets them only at switch 2.
+pub(crate) fn objects_allowed(st: &SheetsApiState, doc: &crate::WorkbookDoc) -> bool {
+    doc.schema == 2 || st.sheets.objects_enabled()
+}
+
+/// A save may not change a document's schema while the switch is at 1: a schema-2 body over a
+/// schema-1 document would start the objects the switch holds back, and a schema-1 body over a
+/// schema-2 document would silently drop its objects. `stored` is `None` on create. At switch 2
+/// both sides are upgraded before they get here, so nothing is refused.
+fn check_schema_kept(
+    st: &SheetsApiState,
+    stored: Option<&crate::WorkbookDoc>,
+    incoming: &crate::WorkbookDoc,
+) -> SheetsResult<()> {
+    if st.sheets.objects_enabled() || incoming.schema == stored.map_or(1, |d| d.schema) {
+        return Ok(());
+    }
+    Err(domain(SheetsHttpError::DocSchema))
+}
+
+impl SheetsApiState {
+    /// A stored version in the schema the rollout switch asks for (a schema-1 version is
+    /// upgraded at switch 2; a stored schema-2 version stays readable at switch 1).
+    pub async fn session_version(
+        &self,
+        ws: egret_core::WorkspaceId,
+        wb: Uuid,
+        ver: i64,
+    ) -> SheetsResult<Option<crate::WorkbookDoc>> {
+        let Some(mut doc) = store::get_version(&self.db, ws, wb, ver).await? else {
+            return Ok(None);
+        };
+        at_schema(self, &mut doc);
+        Ok(Some(doc))
+    }
+}
+
 pub(crate) async fn resolve(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     id: Uuid,
 ) -> SheetsResult<(ObjectRef, Workbook)> {
-    let wb = store::get(&st.db, ctx.workspace_id, id)
+    let mut wb = store::get(&st.db, ctx.workspace_id, id)
         .await?
         .ok_or_else(|| Error::NotFound("sheet".into()))?;
+    at_schema(st, &mut wb.doc);
     let obj = object_ref_for(ctx, &wb);
     Ok((obj, wb))
 }
@@ -1144,8 +1214,9 @@ pub(crate) async fn list_workbooks(
         (status = 201, description = "Workbook created", body = Workbook),
         (status = 400, description = "Invalid name or workbook document", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing sheet:write", body = ErrorBody),
+        (status = 403, description = "Missing sheet:write; `source_forbidden` (the document names a source the caller may not read; nothing is stored and no column name or count is sent), or SQL without `query:run`", body = ErrorBody),
         (status = 404, description = "Folder not in this workspace", body = ErrorBody),
+        (status = 409, description = "`doc_schema`: a schema-2 document while the server keeps documents at schema 1", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
@@ -1160,11 +1231,15 @@ pub(crate) async fn create_workbook(
     let raw = read_json(body)?;
     let name = required_name(&raw)?;
     let folder_id = parse_folder_id(&raw)?;
-    let doc = parse_doc(&raw, &limits.doc_limits())?;
+    let mut doc = parse_doc(&raw, &limits.doc_limits())?;
+    at_schema(&st, &mut doc);
+    check_schema_kept(&st, None, &doc)?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, None).await?;
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
     }
+    // A6: every source of a new document must be readable by its creator.
+    probe_sources(&st, &ctx, &doc).await?;
     let wb = store::create(
         &st.db,
         ctx.workspace_id,
@@ -1245,7 +1320,7 @@ pub(crate) async fn get_workbook(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
-        (status = 409, description = "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`, `details.kind: filled`, `limit`, `would`); over a lowered `sheets.max_cells`, a save that does not add filled cells (a rename) still passes", body = ErrorBody),
         (status = 428, description = "If-Match is missing", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1272,9 +1347,15 @@ pub(crate) async fn update_workbook(
         max_calc_columns: usize::MAX,
         ..limits.doc_limits()
     };
-    let doc = parse_doc(&raw, &relaxed)?;
+    let mut doc = parse_doc(&raw, &relaxed)?;
+    at_schema(&st, &mut doc);
+    check_schema_kept(&st, Some(&stored.doc), &doc)?;
     doc::check_calc_columns(&doc, Some(&stored.doc), limits.max_calc_columns)?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
+    // A6: a table over a source new to the document needs a caller who can read it.
+    for spec in source::new_table_sources(&doc, Some(&stored.doc)) {
+        probe_source(&st, &ctx, spec, false).await?;
+    }
     let outcome = store::update_doc(
         &st.db,
         ctx.workspace_id,
@@ -1313,6 +1394,13 @@ pub(crate) async fn update_workbook(
             Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
         store::UpdateOutcome::Invalid(e) => Err(domain(SheetsHttpError::Validation(e))),
+        store::UpdateOutcome::ObjectOverlap { index, message } => {
+            Err(domain(SheetsHttpError::ObjectOverlap {
+                index,
+                object: None,
+                reason: message,
+            }))
+        }
     }
 }
 
@@ -1702,9 +1790,10 @@ pub(crate) async fn get_version(
 ) -> SheetsResult<Json<VersionDetail>> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
-    let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, v)
+    let mut doc = store::get_version(&st.db, ctx.workspace_id, wb.id, v)
         .await?
         .ok_or_else(|| Error::NotFound("version".into()))?;
+    at_schema(&st, &mut doc);
     Ok(Json(VersionDetail { version: v, doc }))
 }
 
@@ -1726,9 +1815,9 @@ pub(crate) async fn get_version(
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
         (status = 400, description = "`invalid_input`: the restored document is over a workspace limit lowered since it was saved; `details.field` names it (`tabs`, `tabs[i].calculated` for `sheets.max_calc_columns`, `tabs[i].content` for a sheet tab using a row past `sheets.max_sheet_rows`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "No write access to this workbook", body = ErrorBody),
+        (status = 403, description = "No write access to this workbook, or `forbidden`: the version holds a SQL source the current document does not, and you lack `query:run`", body = ErrorBody),
         (status = 404, description = "No such workbook or version", body = ErrorBody),
-        (status = 409, description = "S5: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `version_conflict` when `If-Match` is stale (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)", body = ErrorBody),
+        (status = 409, description = "S5: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `version_conflict` when `If-Match` is stale, or when the workbook was saved while the restore was checked (nothing was restored, read it again and retry) (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)", body = ErrorBody),
         (status = 413, description = "`sheet_too_large` (`details.kind: filled`, `limit`, `would`): the sheet tabs would hold more filled cells than the workspace's `sheets.max_cells`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
@@ -1750,10 +1839,26 @@ pub(crate) async fn restore_version(
     };
     let guard = write_guard(&ctx, &headers)?;
     let caps = doc_caps(&st, &limits);
-    match store::restore_version(&st.db, ctx.workspace_id, wb.id, &guard, expected, v, &caps)
+    // The version is checked against the document it would replace, as a PUT is; the store then
+    // restores only if the workbook has not moved since (`wb.rev`).
+    let version = store::get_version(&st.db, ctx.workspace_id, wb.id, v)
         .await?
+        .ok_or_else(|| Error::NotFound("version".into()))?;
+    source::require_sql_authoring(&*st.pdp, &ctx, &version, Some(&wb.doc)).await?;
+    match store::restore_version(
+        &st.db,
+        ctx.workspace_id,
+        wb.id,
+        &guard,
+        expected,
+        v,
+        &caps,
+        wb.rev,
+    )
+    .await?
     {
-        store::RestoreOutcome::Restored(wb) => {
+        store::RestoreOutcome::Restored(mut wb) => {
+            at_schema(&st, &mut wb.doc);
             audit::emit(
                 &st.audit,
                 &ctx,
@@ -1848,7 +1953,7 @@ pub(crate) async fn read_window(
     // The workspace's `window_max_rows`, capped at the API maximum (plan B4).
     req.validate_with(limits.window_max_rows)?;
     let wb = readable_workbook(&st, &ctx, id).await?;
-    let (doc, pins, data_as_of) = match &req.session {
+    let (doc, mut pins, as_of) = match &req.session {
         Some(token) => {
             let claims = st
                 .signer
@@ -1861,13 +1966,14 @@ pub(crate) async fn read_window(
                 )
                 .map_err(session_error)?;
             // The tab doc is the saved version the session names (spec §6).
-            let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
+            let doc = st
+                .session_version(ctx.workspace_id, wb.id, claims.ver)
                 .await?
                 .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
             // That row can be rewritten in place: a changed source, sort or
             // filters ends the session rather than reading the new tab at the
             // old pins.
-            if !claims.matches_tab(find_tab(&doc, &tab_key)?) {
+            if !claims.matches_tab(&*find_tab(&doc, &tab_key)?) {
                 return Err(domain(SheetsHttpError::SessionExpired));
             }
             // Pinned data is as of the open that issued the session.
@@ -1877,10 +1983,27 @@ pub(crate) async fn read_window(
         None => (wb.doc.clone(), BTreeMap::new(), chrono::Utc::now()),
     };
     let tab = find_tab(&doc, &tab_key)?;
+    let tab = &*tab;
     let src = source::resolve(&st.db, &*st.pdp, &ctx, data_source(tab)?)
         .await
         .map_err(source_error)?;
-    let columns = describe(&st, &ctx, &src, &pins).await?;
+    // Without a session the read is what an open would show: the refresh point, when there is one.
+    let mut data_as_of = as_of;
+    let mut pinned = req.session.is_some();
+    let mut columns = None;
+    if !pinned {
+        let read = refresh::point::read_without_session(&st, &ctx, wb.id, &doc, tab, &src).await?;
+        if let Some((read, point_at)) = read {
+            data_as_of = point_at.unwrap_or(as_of);
+            pins = read.pins;
+            columns = Some(read.columns);
+            pinned = true;
+        }
+    }
+    let columns = match columns {
+        Some(c) => c,
+        None => describe(&st, &ctx, &src, &pins).await?,
+    };
     if req.offset >= FIRST_SCREEN_ROWS
         || !tab.sort.is_empty()
         || !tab.filters.is_empty()
@@ -1888,7 +2011,7 @@ pub(crate) async fn read_window(
     {
         // Past the first screen, sorted/filtered, or with calculated columns (their values
         // and bound formula parameters): bounded seek over the viewer's boundary index.
-        let lookup_pins = if req.session.is_some() {
+        let lookup_pins = if pinned {
             LookupPins::Session(&pins)
         } else {
             LookupPins::Current
@@ -1900,7 +2023,7 @@ pub(crate) async fn read_window(
             &pins,
             &columns,
             &lookups,
-            calc::now_for(req.session.as_ref().map(|_| data_as_of), data_as_of),
+            calc::now_for(req.session.as_ref().map(|_| as_of), as_of),
             limits.max_calc_columns,
         );
         return deep_window(
@@ -2334,7 +2457,7 @@ pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(
     serde_json::from_value(raw).map_err(|e| ValidationError::new("body", e.to_string()).into())
 }
 
-/// Resolve the session (or, without one, the live current version) into the
+/// Resolve the session (or, without one, the current version at its refresh point) into the
 /// tab's pinned source, column types, sort keys and bound filters.
 pub(crate) async fn tab_context(
     st: &SheetsApiState,
@@ -2346,18 +2469,19 @@ pub(crate) async fn tab_context(
 ) -> SheetsResult<TabContext> {
     let wb = readable_workbook(st, ctx, id).await?;
     let viewer = ctx.principal.user_id.0;
-    let (doc, pins, as_of) = match session {
+    let (doc, mut pins, as_of) = match session {
         Some(token) => {
             let claims = st
                 .signer
                 .validate(token, wb.id, tab_key, viewer, chrono::Utc::now())
                 .map_err(session_error)?;
-            let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
+            let doc = st
+                .session_version(ctx.workspace_id, wb.id, claims.ver)
                 .await?
                 .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
             // The version row can be rewritten in place: a changed source, sort
             // or filters ends the session on every route, as on `/window`.
-            if !claims.matches_tab(find_tab(&doc, tab_key)?) {
+            if !claims.matches_tab(&*find_tab(&doc, tab_key)?) {
                 return Err(domain(SheetsHttpError::SessionExpired));
             }
             let as_of = claims.issued_at();
@@ -2365,7 +2489,7 @@ pub(crate) async fn tab_context(
         }
         None => (wb.doc.clone(), BTreeMap::new(), chrono::Utc::now()),
     };
-    let tab = find_tab(&doc, tab_key)?.clone();
+    let tab = find_tab(&doc, tab_key)?.into_owned();
     let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(&tab)?)
         .await
         .map_err(source_error)?;
@@ -2373,16 +2497,19 @@ pub(crate) async fn tab_context(
     if src.engine != Engine::Trino {
         return Err(domain(SheetsHttpError::UnsupportedEngine));
     }
-    let columns = st
-        .exec
-        .describe_as(
-            ctx.workspace_id.0,
-            src.database_id,
-            ctx.principal.user_id,
-            &src.describe_sql(&pins),
-        )
-        .await
-        .map_err(|e| scrubbed_engine_error(e, &src))?;
+    // Without a session the read is what an open would show, as on `/window`.
+    let at_point = match session {
+        Some(_) => None,
+        None => refresh::point::read_without_session(st, ctx, wb.id, &doc, &tab, &src).await?,
+    };
+    let pinned = session.is_some() || at_point.is_some();
+    let columns = match at_point {
+        Some((read, _)) => {
+            pins = read.pins;
+            read.columns
+        }
+        None => describe(st, ctx, &src, &pins).await?,
+    };
     let source_sql = src.from_clause(&pins);
     // The same tie-breaker the window uses, so one index serves every route.
     let declared: Vec<String> = st
@@ -2398,7 +2525,7 @@ pub(crate) async fn tab_context(
         .await
         .into_iter()
         .collect();
-    let lookup_pins = if session.is_some() {
+    let lookup_pins = if pinned {
         LookupPins::Session(&pins)
     } else {
         LookupPins::Current
@@ -2546,11 +2673,14 @@ pub(crate) fn data_source(tab: &SheetTab) -> SheetsResult<&TabSource> {
         .ok_or_else(|| domain(SheetsHttpError::NotImplemented))
 }
 
-pub(crate) fn find_tab<'a>(doc: &'a WorkbookDoc, key: &str) -> SheetsResult<&'a SheetTab> {
-    doc.tabs
-        .iter()
-        .find(|t| t.key == key)
-        .ok_or_else(|| Error::NotFound("tab".into()).into())
+/// The tab `key` names: a tab by key, or a table, pivot or chart object by id (G2: a table
+/// object is read as the data tab it replaced, keyed by its id). A host sheet key stays the
+/// sheet tab, never the table inside it.
+pub(crate) fn find_tab<'a>(
+    doc: &'a WorkbookDoc,
+    key: &str,
+) -> SheetsResult<std::borrow::Cow<'a, SheetTab>> {
+    doc::resolve_tab(doc, key).ok_or_else(|| Error::NotFound("tab".into()).into())
 }
 
 pub(crate) fn session_error(e: SessionError) -> ApiError<SheetsHttpError> {
@@ -2585,6 +2715,60 @@ pub(crate) async fn describe(
         )
         .await
         .map_err(|e| scrubbed_engine_error(e, src))
+}
+
+/// G3 A6: the caller must be able to read a source before a document stores it. The order is the
+/// permission first (`query:run` for SQL text, the object read of a dataset or saved query),
+/// then the engine as the caller, which is where a physical table's grants are checked: a
+/// refusal is 403 `source_forbidden` and nothing is stored. With `strict` (a width is needed,
+/// `auto_cols`) any other failure is an error too; without it an unverifiable source (the
+/// database is gone, the engine is down) is left to the reads, which check the viewer every time.
+/// Returns the columns the caller sees when the describe worked.
+pub(crate) async fn probe_source(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    spec: &TabSource,
+    strict: bool,
+) -> SheetsResult<Option<Vec<egret_core::ColumnMeta>>> {
+    if matches!(spec, TabSource::Sql { .. }) {
+        require(&*st.pdp, ctx, source::QUERY_RUN).await?;
+    }
+    let src = match source::resolve(&st.db, &*st.pdp, ctx, spec).await {
+        Ok(src) => src,
+        Err(e @ SourceError::Forbidden { .. }) => return Err(source_error(e)),
+        Err(e) if strict => return Err(source_error(e)),
+        Err(_) => return Ok(None),
+    };
+    match describe(st, ctx, &src, &BTreeMap::new()).await {
+        Ok(cols) => Ok(Some(cols)),
+        Err(e)
+            if strict || matches!(e, ApiError::Domain(SheetsHttpError::SourceForbidden { .. })) =>
+        {
+            Err(e)
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+/// [`probe_source`] for every source of `doc`, each once and four at a time. The first refusal in
+/// document order is the answer.
+async fn probe_sources(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    doc: &WorkbookDoc,
+) -> SheetsResult<()> {
+    use futures_util::{StreamExt, TryStreamExt};
+    let mut sources: Vec<TabSource> = Vec::new();
+    for src in source::sources_of(doc) {
+        if !sources.contains(src) {
+            sources.push(src.clone());
+        }
+    }
+    futures_util::stream::iter(sources)
+        .map(|src| async move { probe_source(st, ctx, &src, false).await })
+        .buffered(4)
+        .try_for_each(|_| async { Ok(()) })
+        .await
 }
 
 fn snapshot_id(v: &Value) -> Option<i64> {
@@ -2713,17 +2897,18 @@ pub(crate) enum LookupPins<'a> {
 }
 
 /// The lookup tabs of `tab` the viewer can resolve, on Trino (lookups are Trino-only).
-pub(crate) async fn lookup_sources<'a>(
+pub(crate) async fn lookup_sources(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
-    doc: &'a WorkbookDoc,
+    doc: &WorkbookDoc,
     tab: &SheetTab,
-) -> Vec<(&'a SheetTab, ResolvedSource)> {
+) -> Vec<(SheetTab, ResolvedSource)> {
     let mut out = Vec::new();
     if tab.calculated.is_empty() {
         return out;
     }
-    for other in calc::lookup_tab_names(tab, &doc.tabs) {
+    let sources = doc::data_sources(doc);
+    for other in calc::lookup_tab_names(tab, &sources) {
         let Ok(spec) = data_source(other) else {
             continue;
         };
@@ -2731,7 +2916,7 @@ pub(crate) async fn lookup_sources<'a>(
             continue;
         };
         if src.engine == Engine::Trino {
-            out.push((other, src));
+            out.push((other.clone(), src));
         }
     }
     out
@@ -2861,6 +3046,7 @@ async fn open_once(
 ) -> SheetsResult<OpenTabResponse> {
     let wb = readable_workbook(st, ctx, id).await?;
     let tab = find_tab(&wb.doc, tab_key)?;
+    let tab = &*tab;
     match tab.kind {
         TabKind::Sheet => crate::routes_cells::open_sheet(st, ctx, &wb, tab, tab, action).await,
         TabKind::Data => open_data(st, ctx, &wb, tab, tab, action, max_calc_columns).await,
@@ -2894,12 +3080,12 @@ async fn open_viz(
     };
     let resolved = viz_source_tab(&wb.doc, &viz.source).ok_or_else(missing)?;
     let mut resp = if resolved.kind == TabKind::Sheet {
-        let mut r = crate::routes_cells::open_sheet(st, ctx, wb, resolved, tab, action).await?;
+        let mut r = crate::routes_cells::open_sheet(st, ctx, wb, &resolved, tab, action).await?;
         // The grid belongs to the sheet tab; a range chart is computed on the server.
         r.sheet = None;
         r
     } else {
-        open_data(st, ctx, wb, resolved, tab, action, max_calc_columns).await?
+        open_data(st, ctx, wb, &resolved, tab, action, max_calc_columns).await?
     };
     resp.kind = tab.kind;
     resp.viz_source = Some(viz.source.clone());
@@ -2909,15 +3095,27 @@ async fn open_viz(
 /// The tab a viz source reads rows from: the data tab of `{tab}`, the data tab under the pivot
 /// of `{pivot}`, or the sheet tab of `{range}`. `None` when it is not in `doc` or is the wrong
 /// kind (a saved doc never has that: `doc::check_viz_tabs`).
-pub(crate) fn viz_source_tab<'a>(doc: &'a WorkbookDoc, source: &VizSource) -> Option<&'a SheetTab> {
-    let tab = |key: &str, kind: TabKind| doc.tabs.iter().find(|t| t.key == key && t.kind == kind);
+pub(crate) fn viz_source_tab<'a>(
+    doc: &'a WorkbookDoc,
+    source: &VizSource,
+) -> Option<std::borrow::Cow<'a, SheetTab>> {
+    use std::borrow::Cow;
+    let data = |key: &str| doc::resolve_source(doc, key).map(|s| Cow::Owned(s.to_data_tab()));
     match source {
-        VizSource::Tab(k) => tab(k, TabKind::Data),
-        VizSource::Pivot(k) => match &tab(k, TabKind::Pivot)?.viz.as_ref()?.source {
-            VizSource::Tab(d) => tab(d, TabKind::Data),
+        VizSource::Tab(k) => data(k),
+        VizSource::Pivot(k) => match &doc::resolve_viz(doc, k)
+            .filter(|(t, v)| v.viz_type == "pivot_table" || t.kind == TabKind::Pivot)?
+            .1
+            .source
+        {
+            VizSource::Tab(d) => data(d),
             _ => None,
         },
-        VizSource::Range(r) => tab(&r.tab, TabKind::Sheet),
+        VizSource::Range(r) => doc
+            .tabs
+            .iter()
+            .find(|t| t.key == r.tab && t.kind == TabKind::Sheet)
+            .map(Cow::Borrowed),
     }
 }
 
@@ -3001,7 +3199,74 @@ async fn open_data(
         warnings,
         refresh_mode: at.mode,
         point_at,
+        objects: Vec::new(),
     })
+}
+
+/// The columns and pin state of table object `tab` (a table read as a data tab) as this viewer
+/// sees them: the same describe, mask and calculated-column steps as `open` of a data tab, with
+/// the reason (G3 C8) when it has none: the caller may not read the source, or the source could
+/// not be read now. Reads what `reads` resolved for the source, the snapshot the sheet's formulas
+/// read it at; the third value is the refresh point's time when this table was read there,
+/// `None` when the latest data was read.
+pub(crate) async fn table_columns_checked(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &SheetTab,
+    reads: &refresh::point::Reads,
+) -> Result<
+    (
+        Vec<crate::dto::ColumnMeta>,
+        bool,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ),
+    crate::dto::ObjectHeaderError,
+> {
+    use crate::dto::ObjectHeaderError as E;
+    let spec = data_source(tab).map_err(|_| E::SourceError)?;
+    let src = source::resolve(&st.db, &*st.pdp, ctx, spec)
+        .await
+        .map_err(|e| match e {
+            SourceError::Forbidden { .. } => E::SourceForbidden,
+            _ => E::SourceError,
+        })?;
+    let at = &reads.at;
+    let chosen = match reads.primary(st, ctx, &src).await {
+        Ok(p) => p,
+        Err(refresh::point::ReadFail::Forbidden) => return Err(E::SourceForbidden),
+        // Neither the point nor the latest can be read.
+        Err(_) if at.held(&src).is_some() => return Err(E::SourceError),
+        // A current snapshot that cannot be read leaves the header live.
+        Err(_) => refresh::point::choose_primary(at, None),
+    };
+    let point_at = chosen.point_at(at);
+    let pins = chosen.pins;
+    let map_err = |e: ApiError<SheetsHttpError>| match e {
+        ApiError::Domain(SheetsHttpError::SourceForbidden { .. }) => E::SourceForbidden,
+        _ => E::SourceError,
+    };
+    let columns = match chosen.columns {
+        Some(c) => c,
+        None => describe(st, ctx, &src, &pins).await.map_err(map_err)?,
+    };
+    let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+    let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
+    let lookups = calc_lookups(st, ctx, &wb.doc, tab, true, LookupPins::Live).await;
+    let plan = calc_plan(
+        tab,
+        &src,
+        &pins,
+        &columns,
+        &lookups,
+        chrono::Utc::now(),
+        crate::doc::MAX_CALC_COLUMNS,
+    );
+    Ok((
+        plan.open_columns(tab, &masked, &lookups),
+        !pins.is_empty(),
+        point_at,
+    ))
 }
 
 /// The stale references of data tab `tab` for this viewer and their `stale_refs` warning

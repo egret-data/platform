@@ -35,6 +35,7 @@ use crate::collab::dto::{
 use crate::collab::hub::{self, LiveKind};
 use crate::collab::lease::FORMER_USER;
 use crate::collab::mentions;
+use crate::collab::places;
 use crate::dto::ValidationError;
 use crate::routes_workbook::{
     domain, object_allowed, object_ref_for, owner_or_manage, readable_workbook, SheetsApiState,
@@ -160,6 +161,23 @@ pub(crate) async fn viewer(
         write,
         comment: typed || write,
     })
+}
+
+/// §7.3: who may write comments: `sheet:comment` in the workspace, or `sheet:write` on this
+/// workbook (`write`). Drives `EditState.can.comment` (S5 B6).
+pub(crate) async fn may_comment(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    write: bool,
+) -> egret_core::Result<bool> {
+    if write {
+        return Ok(true);
+    }
+    match authz::require(&*st.pdp, ctx, PERM_COMMENT).await {
+        Ok(()) => Ok(true),
+        Err(Error::Forbidden) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -584,6 +602,20 @@ pub(crate) async fn create(
         return Err(domain(SheetsHttpError::PlaceMoved { layout_rev }));
     }
     let (kind, tab, r, c) = place_of(&req.anchor, &doc.0)?;
+    // S5 B6: a merge's hidden cell goes to its top-left; a connected table's cells take
+    // `table_row` threads only.
+    let (r, c) =
+        match places::settle_anchor(&st.db, wb.id, &doc.0, &tab, r as u32, c.map(|c| c as u32))
+            .await?
+        {
+            places::Anchored::At(r, c) => (r as i32, c.map(|c| c as i32)),
+            places::Anchored::UnderTable => {
+                return Err(invalid(
+                    "anchor",
+                    "a connected table covers this place; comment on its row instead",
+                ))
+            }
+        };
 
     // One writer counts at a time, so two creates cannot both pass the limit.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")

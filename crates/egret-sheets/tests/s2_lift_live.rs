@@ -177,6 +177,7 @@ fn env(exec: Arc<TrinoExec>, viewer: UserId, n: i64) -> LiftEnv {
         }),
         max_queries: egret_sheets::sheet::lift::MAX_LIFT_QUERIES,
         deadline: None,
+        unsettled: false,
     }
 }
 

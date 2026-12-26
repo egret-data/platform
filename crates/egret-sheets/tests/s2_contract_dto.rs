@@ -36,6 +36,15 @@ fn every_op_literal() -> Vec<Value> {
                 "side": { "color": "#000000", "style": "thin" } }),
         json!({ "op": "merge", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 }, "mode": "all" }),
         json!({ "op": "unmerge", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 } }),
+        json!({ "op": "object_insert", "object": { "type": "chart", "id": "o3", "name": "Chart 1", "anchor": { "r": 1, "c": 7 }, "px": { "w": 640, "h": 360 }, "viz": { "source": { "tab": "t1" }, "viz_type": "bar", "params": {}, "filters": [] } } }),
+        json!({ "op": "object_move", "id": "o3", "anchor": { "r": 4, "c": 4 }, "to_tab": null }),
+        json!({ "op": "object_resize", "id": "o3", "size": null, "px": { "w": 480, "h": 300 } }),
+        json!({ "op": "object_update", "object": { "type": "chart", "id": "o3", "name": "Chart 1", "anchor": { "r": 1, "c": 7 }, "px": { "w": 640, "h": 360 }, "viz": { "source": { "tab": "t1" }, "viz_type": "bar", "params": {}, "filters": [] } } }),
+        json!({ "op": "object_delete", "id": "o3" }),
+        // S5 B6: the end of an inverse that moved comment threads.
+        json!({ "op": "comment_attach", "tab": "t3", "items": [
+            { "thread": "6d1f0c3e-2b7a-4c55-9a1e-0f3b8c2d4e5f", "r": 4, "c": 2 },
+            { "thread": "7e2a1d4f-3c8b-4d66-8b2f-1a4c9d3e5f60", "r": 7, "c": null } ] }),
     ]
 }
 

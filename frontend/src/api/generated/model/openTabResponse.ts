@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { ObjectHeader } from './objectHeader';
 import type { RefreshMode } from './refreshMode';
 import type { SheetColumnMeta } from './sheetColumnMeta';
 import type { SheetSnapshot } from './sheetSnapshot';
@@ -45,4 +46,6 @@ export interface OpenTabResponse {
      * @nullable
      */
   point_at: string | null;
+  /** The objects of a sheet tab (G2); absent when there are none or on other tabs. */
+  objects?: ObjectHeader[];
 }

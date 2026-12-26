@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use axum::http::StatusCode;
 use egret_sheets::sheet::content::{hash, Grid, GridCell};
 use egret_sheets::sheet::merges::{areas, hidden_owner, partial_overlap, MAX_MERGES};
-use egret_sheets::sheet::ops::{apply, apply_in, Applied, Env, OpFailure};
+use egret_sheets::sheet::ops::{apply, apply_in, Applied, Env, ObjectMap, OpFailure};
 use egret_sheets::{CellOp, CellRange, MergeMode};
 use serde_json::{json, Value};
 
@@ -227,6 +227,7 @@ fn merge_over_a_connected_object_footprint_is_409_naming_it() {
         &env,
         "t1",
         &[merge(range(5, 4, 20, 8), MergeMode::All)],
+        &mut ObjectMap::new(),
     )
     .unwrap_err();
     match e {
@@ -236,7 +237,7 @@ fn merge_over_a_connected_object_footprint_is_409_naming_it() {
             reason,
         } => {
             assert_eq!(index, 0);
-            assert_eq!(object, "Orders");
+            assert_eq!(object.as_deref(), Some("Orders"));
             assert!(reason.contains("Orders"), "{reason}");
         }
         other => panic!("{other:?}"),
@@ -249,6 +250,7 @@ fn merge_over_a_connected_object_footprint_is_409_naming_it() {
         &env,
         "t1",
         &[merge(range(30, 0, 31, 1), MergeMode::All)],
+        &mut ObjectMap::new(),
     )
     .unwrap();
 }

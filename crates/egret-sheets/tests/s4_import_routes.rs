@@ -1481,3 +1481,35 @@ async fn import_commit_follows_the_lease_table_and_a_refusal_stores_nothing() {
     assert_eq!(t.contents(wb).await, before + 1);
     assert!(t.lease_left(wb).await > 50.0, "an accepted commit renews");
 }
+
+/// G3 B2: an import appended to a schema-2 document adds a sheet, keeps the table objects and
+/// leaves the stored document schema 2 (the PUT validates it).
+#[tokio::test]
+async fn import_append_to_a_schema_2_document_adds_a_sheet() {
+    let t = setup().await;
+    let wb = t.workbook().await;
+    let tok = &t.f.editor_tok;
+    let doc = json!({ "schema": 2, "active_tab": "s1", "tabs": [
+        { "key": "s1", "name": "Sheet 1", "kind": "sheet", "objects": [
+            { "type": "table", "id": "t1", "name": "Orders", "anchor": { "r": 0, "c": 0 },
+              "size": { "rows": 15, "cols": 2 }, "source": t.f.table_source("orders") } ] } ] });
+    sqlx::query(
+        "UPDATE sheets.workbook_versions SET doc = $2 \
+         WHERE workbook_id = $1 AND version = (SELECT version FROM sheets.workbooks WHERE id = $1)",
+    )
+    .bind(wb)
+    .bind(&doc)
+    .execute(&t.f.db.pool)
+    .await
+    .unwrap();
+    let tab = t.import_tab(wb, tok, "a.csv", &csv_rows(2)).await;
+    let (s, v) = t.add_tab(wb, tok, &tab).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _, w) = t
+        .send("GET", &format!("/{wb}"), tok, &[], Body::empty())
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert_eq!(w["doc"]["schema"], 2, "{w}");
+    assert_eq!(w["doc"]["tabs"].as_array().unwrap().len(), 2);
+    assert_eq!(w["doc"]["tabs"][0]["objects"][0]["id"], "t1");
+}

@@ -18,12 +18,13 @@ use uuid::Uuid;
 
 use super::policy::load_policy;
 use crate::dto::{
-    RefreshMode, RefreshState, RefreshStatus, RefreshTabStatus, RefreshVia, SheetTab, TabKind,
-    TabWarning, TabWarningCode, Workbook,
+    RefreshMode, RefreshState, RefreshStatus, RefreshTabStatus, RefreshVia, SheetTab, TabWarning,
+    TabWarningCode, Workbook,
 };
 use crate::routes_workbook::{
-    calc_lookups, calc_plan, current_snapshot, data_source, describe, lookup_snapshots, LookupPins,
-    SheetsApiState, SheetsHttpError, SheetsResult,
+    calc_lookups, calc_plan, current_snapshot, data_source, describe, lookup_snapshots,
+    lookup_sources, scrubbed_engine_error, LookupPins, SheetsApiState, SheetsHttpError,
+    SheetsResult,
 };
 use crate::source::{self, ResolvedSource, SourceError};
 use crate::tab::{self, ViewerExec};
@@ -122,14 +123,6 @@ pub(crate) struct Primary {
 }
 
 impl Primary {
-    /// The `point_expired` warning, when the engine no longer keeps the point's snapshot and
-    /// `pins` hold the latest one instead.
-    pub fn expired(&self) -> Option<&TabWarning> {
-        self.warnings
-            .iter()
-            .find(|w| w.code == TabWarningCode::PointExpired)
-    }
-
     /// The time of the data read: the point's, or `None` when the latest is read.
     pub fn point_at(&self, at: &OpenAt) -> Option<DateTime<Utc>> {
         at.point.as_ref().filter(|_| self.at_point).map(|p| p.at)
@@ -182,8 +175,9 @@ pub(crate) fn choose_primary(at: &OpenAt, latest: Option<(String, i64)>) -> Prim
 /// every sheet formula over it and every chart or pivot on it, so they all read the same data.
 ///
 /// The point's snapshot is tried as `ctx`. When the engine no longer keeps it, the latest is
-/// read instead, with the `point_expired` warning. The point needs no current snapshot: a failed
-/// read of that one is an error only where the latest data is what would be read.
+/// read instead, with the `point_expired` warning; any other failure there is an error. The point
+/// needs no current snapshot: a failed read of that one is an error only where the latest data is
+/// what would be read.
 pub(crate) async fn resolve_primary(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -203,19 +197,57 @@ pub(crate) async fn resolve_primary(
     if !chosen.at_point {
         return Ok(chosen);
     }
-    if let Ok(columns) = describe(st, ctx, src, &chosen.pins).await {
-        chosen.columns = Some(columns);
-        return Ok(chosen);
+    let read = st
+        .exec
+        .describe_as(
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &src.describe_sql(&chosen.pins),
+        )
+        .await;
+    match read {
+        Ok(columns) => {
+            chosen.columns = Some(columns);
+            return Ok(chosen);
+        }
+        Err(e) if snapshot_gone(&e) => {}
+        // The snapshot may well be there: an error, never other data under its name.
+        Err(e) => return Err(scrubbed_engine_error(e, src)),
     }
     let pins: BTreeMap<_, _> = latest?.into_iter().collect();
     let columns = describe(st, ctx, src, &pins).await?;
-    let warnings = at.point.iter().map(|p| expired_warning(p.at)).collect();
+    // The describe above worked as the viewer, so the name is one they may read.
+    let warnings = at
+        .point
+        .iter()
+        .map(|p| expired_warning(p.at, &src.object))
+        .collect();
     Ok(Primary {
         pins,
         at_point: false,
         warnings,
         columns: Some(columns),
     })
+}
+
+/// Whether the engine says the snapshot a statement names no longer exists (Trino's
+/// `IcebergMetadata`: "Iceberg snapshot ID does not exists: 42"). The port gives every
+/// refusal of a statement, a describe that ran out of time included, the same error kind, so
+/// only the words tell them apart.
+pub(crate) fn snapshot_gone(e: &Error) -> bool {
+    matches!(e, Error::InvalidInput(m) if {
+        let m = m.to_ascii_lowercase();
+        m.contains("snapshot id") && m.contains("not exist")
+    })
+}
+
+/// Warnings that the data is not that of the refresh point, which whatever reads it repeats.
+pub(crate) fn about_point(w: &TabWarning) -> bool {
+    matches!(
+        w.code,
+        TabWarningCode::PointExpired | TabWarningCode::PointPartial
+    )
 }
 
 fn forbidden(e: &ApiError<SheetsHttpError>) -> bool {
@@ -306,16 +338,28 @@ pub(crate) async fn read_tab(
     let mut pins = primary.pins.clone();
     let mut warnings = primary.warnings.clone();
     if !pins.is_empty() {
-        let partial = |w: &TabWarning| w.code == TabWarningCode::PointPartial;
-        let (lookups, warn) = choose_lookups(
-            at,
-            primary.at_point,
-            lookup_snapshots(st, ctx, doc, tab).await,
-            warnings.iter().any(partial),
-        );
-        warnings.extend(warn);
-        for (key, snap) in lookups {
-            pins.entry(key).or_insert(snap);
+        // Each lookup table is read as its own tab reads it, whatever became of this source.
+        for (_, lookup) in lookup_sources(st, ctx, doc, tab).await {
+            let read = match resolve_primary(st, ctx, &lookup, at).await {
+                Ok(read) => read,
+                // Not the viewer's to read: no pin, no word about it. Its columns show `#REF!`.
+                Err(e) if forbidden(&e) => continue,
+                // It cannot be read now: it stays on the point and never goes live.
+                Err(_) => {
+                    if let Some((key, snap)) = at.held(&lookup) {
+                        pins.entry(key).or_insert(snap);
+                    }
+                    continue;
+                }
+            };
+            for (key, snap) in read.pins {
+                pins.entry(key).or_insert(snap);
+            }
+            for w in read.warnings.into_iter().filter(about_point) {
+                if !warnings.contains(&w) {
+                    warnings.push(w);
+                }
+            }
         }
     }
     Ok(TabRead {
@@ -326,41 +370,35 @@ pub(crate) async fn read_tab(
     })
 }
 
-/// The lookup tables' snapshots: the point's where it has them (the source was read at the
-/// point), else the latest; `Some(warning)` when a lookup the point does not know had to be
-/// read at the latest.
-pub(crate) fn choose_lookups(
-    at: &OpenAt,
-    at_point: bool,
-    latest: BTreeMap<String, i64>,
-    already_partial: bool,
-) -> (BTreeMap<String, i64>, Option<TabWarning>) {
-    let (Some(point), true) = (&at.point, at_point) else {
-        return (latest, None);
-    };
-    let mut partial = false;
-    let pins = latest
-        .into_iter()
-        .map(|(key, snap)| match point.pins.get(&key) {
-            Some(p) => (key, *p),
-            None => {
-                partial = true;
-                (key, snap)
-            }
-        })
-        .collect();
-    let warn =
-        (partial && !already_partial).then(|| warning(TabWarningCode::PointPartial, PARTIAL));
-    (pins, warn)
+/// [`read_tab`] of a read that carries no session, and the time of the data it reads. `None`
+/// when the workbook has no point, or the source cannot be pinned: the read is then live.
+pub(crate) async fn read_without_session(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    workbook: Uuid,
+    doc: &crate::dto::WorkbookDoc,
+    tab: &SheetTab,
+    src: &ResolvedSource,
+) -> SheetsResult<Option<(TabRead, Option<DateTime<Utc>>)>> {
+    let at = open_at(st, workbook, false).await?;
+    if at.point.is_none() || src.pin_key().is_none() {
+        return Ok(None);
+    }
+    let read = read_tab(st, ctx, doc, tab, src, &at).await?;
+    if read.pins.is_empty() {
+        return Ok(None);
+    }
+    let point_at = read.primary.point_at(&at);
+    Ok(Some((read, point_at)))
 }
 
-/// "Data from 08:00, 22 Dec is no longer kept. Showing the latest data." (UTC; the response also
+/// "Data of c.s.orders from 08:00, 22 Dec is no longer kept. Showing the latest data." (UTC; the response also
 /// carries no `point_at`, so a client never shows a time it did not read).
-pub(crate) fn expired_warning(point_at: DateTime<Utc>) -> TabWarning {
+pub(crate) fn expired_warning(point_at: DateTime<Utc>, object: &str) -> TabWarning {
     TabWarning {
         code: TabWarningCode::PointExpired,
         message: format!(
-            "Data from {} is no longer kept. Showing the latest data.",
+            "Data of {object} from {} is no longer kept. Showing the latest data.",
             point_at.format("%H:%M, %-d %b")
         ),
     }
@@ -560,9 +598,10 @@ pub async fn run_point(
     let mut pins = BTreeMap::new();
     let mut failures = Vec::new();
     let mut tabs = 0usize;
-    for tab in wb.doc.tabs.iter().filter(|t| t.kind == TabKind::Data) {
+    // Schema-1 data tabs and the table objects of schema-2 sheets (key = object id).
+    for tab in crate::doc::data_sources(&wb.doc) {
         tabs += 1;
-        match validate_tab(st, ctx, &wb, tab).await {
+        match validate_tab(st, ctx, &wb, &tab).await {
             Ok(p) => pins.extend(p),
             Err(f) => failures.push(f),
         }
@@ -682,18 +721,5 @@ mod tests {
         };
         let p = choose_primary(&manual, None);
         assert_eq!(p.warnings[0].code, TabWarningCode::LiveSource);
-    }
-
-    #[test]
-    fn lookups_follow_the_point_but_only_when_the_source_did() {
-        let o = at(RefreshMode::Manual, &[("a", 1)]);
-        let latest: BTreeMap<_, _> = [("a".to_string(), 9), ("b".to_string(), 8)].into();
-        let (pins, w) = choose_lookups(&o, true, latest.clone(), false);
-        assert_eq!((pins["a"], pins["b"]), (1, 8));
-        assert_eq!(w.unwrap().code, TabWarningCode::PointPartial);
-        assert!(choose_lookups(&o, true, latest.clone(), true).1.is_none());
-        let (pins, w) = choose_lookups(&o, false, latest, false);
-        assert_eq!(pins["a"], 9);
-        assert!(w.is_none());
     }
 }

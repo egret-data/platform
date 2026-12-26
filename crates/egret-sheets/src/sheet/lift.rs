@@ -164,6 +164,9 @@ pub struct LiftEnv {
     pub max_queries: usize,
     /// When the request that builds the model gives up (the evaluation time cap).
     pub deadline: Option<std::time::Instant>,
+    /// A tab could not be read because of a failure that may pass: a model built from this
+    /// answers its own request only and is not kept ([`SheetModel::unsettled`]).
+    pub unsettled: bool,
 }
 
 impl LiftEnv {
@@ -173,6 +176,7 @@ impl LiftEnv {
             lifter,
             max_queries: MAX_LIFT_QUERIES,
             deadline: None,
+            unsettled: false,
         }
     }
 
@@ -1001,12 +1005,46 @@ impl SheetModel {
         self.lift.lifted_since
     }
 
+    /// Whether a data tab this model knows failed to read in a way that may pass, so its cells
+    /// must be worked out again next time.
+    pub fn unsettled(&self) -> bool {
+        self.lift.env.as_ref().is_some_and(|e| e.unsettled)
+    }
+
     /// Gives the lift queries of a cached model the time of the request that runs it now: the
     /// model keeps the time cap of the request that built it otherwise.
     pub fn set_lift_deadline(&mut self, deadline: std::time::Instant) {
         if let Some(env) = &mut self.lift.env {
             env.deadline = Some(deadline);
         }
+    }
+
+    /// Whether any formula names a data tab, known to the workbook or not.
+    pub fn names_data_tabs(&self) -> bool {
+        let mut cells = self.tabs.iter().flat_map(|t| t.grid.cells.values());
+        cells.any(|c| !tables_named(&c.input).is_empty())
+    }
+
+    /// Reads the data tabs of `env` from now on: a table came, went or changed. Every formula
+    /// that names a data tab is drafted again; [`Self::sync`] evaluates and reports what changed.
+    pub fn replace_env(&mut self, env: Option<LiftEnv>) -> Result<(), String> {
+        let owners: BTreeSet<_> = self.lift.calls.values().map(|c| c.owner).collect();
+        for owner in owners {
+            self.unlift_cell(owner);
+        }
+        self.lift = LiftState::new(env);
+        let mut cells = Vec::new();
+        for t in &self.tabs {
+            for ((r, c), cell) in &t.grid.cells {
+                if !tables_named(&cell.input).is_empty() {
+                    cells.push((t.sheet, *r, *c, cell.clone()));
+                }
+            }
+        }
+        for (sheet, r, c, cell) in cells {
+            self.write_cell(sheet, r, c, Some(&cell))?;
+        }
+        Ok(())
     }
 
     fn hidden_index(&self) -> u32 {
@@ -1326,6 +1364,7 @@ mod tests {
             lifter: Arc::new(Nop),
             max_queries: MAX_LIFT_QUERIES,
             deadline: None,
+            unsettled: false,
         }
     }
 

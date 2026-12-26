@@ -68,9 +68,17 @@ pub struct SheetService {
     /// Tells an owner their refresh failed (S4 spec §4.5); `None` = banner only, audited
     /// `sheet.refresh_notify_failed`.
     pub notifier: Option<Arc<dyn crate::refresh::schedule::SheetNotifier>>,
+    /// Rollout switch `sheets.doc_schema` (G2): 2 upgrades documents to schema 2 on read and
+    /// save; 0 (the default here) or 1 keeps schema 1 and answers object ops 409 `doc_schema`.
+    pub doc_schema: u32,
 }
 
 impl SheetService {
+    /// Whether documents are kept at schema 2 (`sheets.doc_schema = 2`).
+    pub fn objects_enabled(&self) -> bool {
+        self.doc_schema >= 2
+    }
+
     /// Default limits and a model cache capped at `bytes` (`EGRET_SHEETS__MODEL_CACHE_MB`).
     pub fn with_cache_bytes(bytes: usize) -> Self {
         Self {
@@ -82,6 +90,7 @@ impl SheetService {
             viz: Default::default(),
             refresh_flow: None,
             notifier: None,
+            doc_schema: 1,
         }
     }
 }

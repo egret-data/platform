@@ -22518,7 +22518,7 @@
             }
           },
           "403": {
-            "description": "Missing sheet:write",
+            "description": "Missing sheet:write; `source_forbidden` (the document names a source the caller may not read; nothing is stored and no column name or count is sent), or SQL without `query:run`",
             "content": {
               "application/json": {
                 "schema": {
@@ -22529,6 +22529,16 @@
           },
           "404": {
             "description": "Folder not in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`doc_schema`: a schema-2 document while the server keeps documents at schema 1",
             "content": {
               "application/json": {
                 "schema": {
@@ -23337,7 +23347,7 @@
             }
           },
           "409": {
-            "description": "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27851,7 +27861,7 @@
           "sheets"
         ],
         "summary": "Apply edit ops to a sheet tab",
-        "description": "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
+        "description": "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
         "operationId": "apply_ops",
         "parameters": [
           {
@@ -27948,7 +27958,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`",
+            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`",
             "content": {
               "application/json": {
                 "schema": {
@@ -27968,7 +27978,7 @@
             }
           },
           "403": {
-            "description": "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)",
+            "description": "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27988,7 +27998,7 @@
             }
           },
           "409": {
-            "description": "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29075,7 +29085,7 @@
         },
         "responses": {
           "200": {
-            "description": "The drill-through data tab, not saved",
+            "description": "The drill-through data tab, not saved. On a schema-2 document it is a `sheet` tab holding one filled table object instead of a `data` tab",
             "content": {
               "application/json": {
                 "schema": {
@@ -30033,7 +30043,7 @@
             }
           },
           "403": {
-            "description": "No write access to this workbook",
+            "description": "No write access to this workbook, or `forbidden`: the version holds a SQL source the current document does not, and you lack `query:run`",
             "content": {
               "application/json": {
                 "schema": {
@@ -30053,7 +30063,7 @@
             }
           },
           "409": {
-            "description": "S5: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `version_conflict` when `If-Match` is stale (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)",
+            "description": "S5: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `version_conflict` when `If-Match` is stale, or when the workbook was saved while the restore was checked (nothing was restored, read it again and retry) (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)",
             "content": {
               "application/json": {
                 "schema": {
@@ -86464,6 +86474,26 @@
           }
         }
       },
+      "Anchor": {
+        "type": "object",
+        "description": "Zero-based cell a sheet object is anchored at (its top-left corner).",
+        "required": [
+          "r",
+          "c"
+        ],
+        "properties": {
+          "r": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "c": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "AppCapabilities": {
         "type": "object",
         "description": "What the caller may do in this workspace that no single app can answer for.\n\nThe per-row `can_write` / `can_manage` say what the caller may do TO an app.\nCreating one -- and creating, renaming or deleting an app folder, which\negret-bi's folder routes gate on the same action -- is a workspace question:\nan empty list has no row to read it from, and a collaborator holding a write\nshare on one app has a writable row and still may not create.",
@@ -86977,7 +87007,7 @@
           },
           "reload": {
             "type": "boolean",
-            "description": "More than 20,000 cells changed: re-open the tab instead of patching."
+            "description": "More than 20,000 cells changed, or an `object_update` renamed a table and the server\nrewrote `Name[Col]` formulas on other sheets: re-open the workbook instead of patching."
           },
           "merges": {
             "type": "array",
@@ -86985,6 +87015,13 @@
               "$ref": "#/components/schemas/TabMerges"
             },
             "description": "The full merge list of every tab whose merges changed; absent when none did."
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TabObjects"
+            },
+            "description": "The full object list of every sheet whose objects changed (G2); absent when none did."
           }
         }
       },
@@ -89466,6 +89503,194 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Add a table, pivot or chart (G2). The inverse is `object_delete`. 409 `object_overlap`\nwhen its footprint meets another footprint or a filled cell, `doc_schema` on a schema-1\ndocument while the server keeps documents at schema 1.",
+            "required": [
+              "object",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "object": {
+                "$ref": "#/components/schemas/SheetObject"
+              },
+              "auto_cols": {
+                "type": "boolean",
+                "description": "Tables only (G3 C1): the server describes the source as the caller and sets\n`size.cols` to the number of columns it shows, at most 500, before it checks the\nfootprint. 403 `source_forbidden` when the caller cannot read the source."
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_insert"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it\nis now. The inverse is `object_move` back.",
+            "required": [
+              "id",
+              "anchor",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "anchor": {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              "to_tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_move"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Resize a table (`size`) or a chart (`px`); the other is ignored. The inverse is\n`object_resize` to the previous size.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "size": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TableSize"
+                  }
+                ]
+              },
+              "px": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChartPx"
+                  }
+                ]
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_resize"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Replace an object's definition (table settings, viz); same id, type and anchor. The\ninverse is `object_update` with the previous definition.",
+            "required": [
+              "object",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "object": {
+                "$ref": "#/components/schemas/SheetObject"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_update"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Remove an object. Its cells were never stored, so nothing else changes. The inverse is\n`object_insert` with the full object.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_delete"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "S5 B6: put comment threads back on `tab` exactly; the server ends every `inverse` with it\nwhen the ops moved or detached a thread. Threads of another workbook and deleted ones are\nignored; a place outside the sheet or more than 1,000 items is 400 `invalid_op`. `c` is\nnull for a row thread. Needs what every op needs (write access and the edit lease).",
+            "required": [
+              "items",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CommentAttachItem"
+                },
+                "maxItems": 1000
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "comment_attach"
+                ]
+              }
+            }
           }
         ],
         "description": "One edit of a sheet tab (spec §6.3). Every op may name another `tab`; the default is the\npath's tab.",
@@ -89865,6 +90090,28 @@
           },
           "bookmarked": {
             "type": "boolean"
+          }
+        }
+      },
+      "ChartPx": {
+        "type": "object",
+        "description": "Pixel size of a floating chart. Validated by the server: width 120–4000, height 80–4000.",
+        "required": [
+          "w",
+          "h"
+        ],
+        "properties": {
+          "w": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 4000,
+            "minimum": 120
+          },
+          "h": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 4000,
+            "minimum": 80
           }
         }
       },
@@ -90708,6 +90955,36 @@
           }
         ],
         "description": "Where a new comment thread goes; tagged by `kind`. `r` and `c` are 0-based, as in `CellOp`."
+      },
+      "CommentAttachItem": {
+        "type": "object",
+        "description": "One thread of a [`CellOp::CommentAttach`]: where it goes back to.",
+        "required": [
+          "thread",
+          "r",
+          "c"
+        ],
+        "properties": {
+          "thread": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "r": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "c": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The column of a cell thread; null for a row thread.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "CommentCan": {
         "type": "object",
@@ -115409,6 +115686,85 @@
           }
         }
       },
+      "ObjectHeader": {
+        "type": "object",
+        "description": "One object of a sheet as `open` returns it: no definition, only what the grid needs to\ndraw it. Table headers carry the viewer's columns (masks applied); windows load lazily.",
+        "required": [
+          "id",
+          "type",
+          "name",
+          "anchor",
+          "footprint",
+          "columns",
+          "data_as_of",
+          "pinned"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "`table`, `pivot` or `chart`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "anchor": {
+            "$ref": "#/components/schemas/Anchor"
+          },
+          "footprint": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellRange",
+                "description": "Cells the object occupies; `null` for a chart."
+              }
+            ]
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SheetColumnMeta"
+            },
+            "description": "A table's columns for this viewer; `[]` for other objects or when describing failed."
+          },
+          "data_as_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the table's data was read; `null` for other objects."
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "Whether the table's Iceberg tables are pinned to the session's snapshot ids."
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ObjectHeaderError",
+                "description": "Why `columns` is empty when the describe failed (G3 C8); omitted when it worked."
+              }
+            ]
+          }
+        }
+      },
+      "ObjectHeaderError": {
+        "type": "string",
+        "description": "Why a table header has no columns (G3 C8). The grid shows the sentence for the code and never\nan empty table.",
+        "enum": [
+          "source_forbidden",
+          "version_conflict",
+          "source_error"
+        ]
+      },
       "ObjectLineage": {
         "type": "object",
         "required": [
@@ -115630,6 +115986,13 @@
             ],
             "format": "date-time",
             "description": "When the refresh point this read is pinned to was taken; `null` when the tab read\nthe latest data. Always sent."
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObjectHeader"
+            },
+            "description": "The objects of a sheet tab (G2); absent when there are none or on other tabs."
           }
         }
       },
@@ -116050,6 +116413,26 @@
           "serviceAccount": {
             "type": "boolean",
             "description": "Whether the row is a Data API service account (users only; false\notherwise). Engines enforce grants on it like on any user."
+          }
+        }
+      },
+      "PivotExtent": {
+        "type": "object",
+        "description": "Cells a pivot's output covers. Written by G4 only; absent until then.",
+        "required": [
+          "rows",
+          "cols"
+        ],
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cols": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -121424,6 +121807,175 @@
           }
         }
       },
+      "SheetObject": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A connected table: rows from `source`, read-only in the grid.",
+            "required": [
+              "id",
+              "name",
+              "anchor",
+              "size",
+              "source",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string",
+                "description": "Unique among sheet names and table names (case-folded); `Name[Col]` in formulas."
+              },
+              "anchor": {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              "size": {
+                "$ref": "#/components/schemas/TableSize"
+              },
+              "fill_sheet": {
+                "type": "boolean",
+                "description": "The table fills the whole sheet; nothing else except charts may be on that sheet."
+              },
+              "source": {
+                "$ref": "#/components/schemas/TabSource"
+              },
+              "columns": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TabColumn"
+                }
+              },
+              "order": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "sort": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SortSpec"
+                }
+              },
+              "filters": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/FilterSpec"
+                }
+              },
+              "calculated": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CalcColumn"
+                }
+              },
+              "frozen": {
+                "$ref": "#/components/schemas/FrozenConfig"
+              },
+              "styles": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TableStyles",
+                    "description": "Looks of the header, the body, single columns and the frame (G3 C2). Fill, font,\ncolour and alignment only; omitted when empty."
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "table"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A pivot over a table (or another pivot), its output shown from the anchor.",
+            "required": [
+              "id",
+              "name",
+              "anchor",
+              "viz",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "anchor": {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              "viz": {
+                "$ref": "#/components/schemas/SheetViz"
+              },
+              "extent": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PivotExtent",
+                    "description": "Output extent; written by G4 only."
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "pivot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A floating chart; never blocks cells.",
+            "required": [
+              "id",
+              "name",
+              "anchor",
+              "px",
+              "viz",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "anchor": {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              "px": {
+                "$ref": "#/components/schemas/ChartPx"
+              },
+              "viz": {
+                "$ref": "#/components/schemas/SheetViz"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "chart"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "An object on a sheet. Object ids and tab keys share one namespace per document\n(`[a-z0-9]{1,16}`); a migrated tab's key becomes its object id. Table and pivot objects\noccupy a footprint of cells that no input may overlap; a chart floats.",
+        "discriminator": {
+          "propertyName": "type"
+        }
+      },
       "SheetSchedule": {
         "type": "object",
         "description": "One scheduled workbook in the admin list (`GET …/sheets/schedules`).",
@@ -121649,6 +122201,13 @@
                 "description": "What a pivot or chart tab shows (S3 spec §5); never on data or sheet tabs. Absent,\nnot `null`, when unset, so S1/S2 documents re-serialise byte-identical."
               }
             ]
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SheetObject"
+            },
+            "description": "Tables, pivots and charts anchored on this sheet (G2, document schema 2); absent, not\n`[]`, when there are none, so schema-1 documents re-serialise byte-identical."
           }
         }
       },
@@ -123572,6 +124131,25 @@
           }
         }
       },
+      "TabObjects": {
+        "type": "object",
+        "description": "The full object list of one sheet whose objects an op request changed.",
+        "required": [
+          "tab",
+          "objects"
+        ],
+        "properties": {
+          "tab": {
+            "type": "string"
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SheetObject"
+            }
+          }
+        }
+      },
       "TabSource": {
         "oneOf": [
           {
@@ -123693,6 +124271,28 @@
           "live_source"
         ]
       },
+      "TableSize": {
+        "type": "object",
+        "description": "Data rows and columns a connected table shows (excluding its caption and header lines).\nValidated by the server, not the wire type: rows 1–500, columns 1–500.",
+        "required": [
+          "rows",
+          "cols"
+        ],
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 500,
+            "minimum": 1
+          },
+          "cols": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 500,
+            "minimum": 1
+          }
+        }
+      },
       "TableState": {
         "type": "string",
         "description": "What the catalog holds under a classified table's name (rename spec C14):\na live table or view (`Live`; a view's rows are the view hold's), only\nsoft-deleted tabulars (`Dropped`, an undrop brings one back), or nothing\n(`Missing`: renamed away, purged, or classified before it was created,\nwhich cannot be told apart).",
@@ -123701,6 +124301,53 @@
           "dropped",
           "missing"
         ]
+      },
+      "TableStyles": {
+        "type": "object",
+        "description": "How a connected table looks (G3 C2). The patches take fill, font, colour and alignment: the\nnumber format has one home, the column, and the frame is `outline`. `borders` and `num_fmt`\nin a patch are refused (`invalid_op`).",
+        "properties": {
+          "header": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StylePatch"
+              }
+            ]
+          },
+          "body": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StylePatch"
+              }
+            ]
+          },
+          "columns": {
+            "type": "object",
+            "description": "By source or calculated column id; an id the table does not list is refused.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/StylePatch"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "outline": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BorderSide",
+                "description": "The frame around the whole table."
+              }
+            ]
+          }
+        }
       },
       "TableUsage": {
         "type": "object",

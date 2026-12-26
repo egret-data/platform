@@ -41,6 +41,7 @@ fn env(lifter: Arc<Fake>, tabs: &[&str]) -> LiftEnv {
         lifter,
         max_queries: MAX_LIFT_QUERIES,
         deadline: None,
+        unsettled: false,
     }
 }
 

@@ -1,0 +1,208 @@
+{
+  "schema": 2,
+  "tabs": [
+    {
+      "key": "s1",
+      "name": "Notes",
+      "kind": "sheet",
+      "content": "sha256:aa",
+      "columns": [],
+      "order": [],
+      "frozen": {
+        "columns": 0
+      },
+      "sort": [],
+      "filters": []
+    },
+    {
+      "key": "s2",
+      "name": "Orders",
+      "kind": "sheet",
+      "columns": [],
+      "order": [],
+      "frozen": {
+        "columns": 0
+      },
+      "sort": [],
+      "filters": [],
+      "objects": [
+        {
+          "type": "table",
+          "id": "t1",
+          "name": "Orders",
+          "anchor": {
+            "r": 0,
+            "c": 0
+          },
+          "size": {
+            "rows": 15,
+            "cols": 2
+          },
+          "fill_sheet": true,
+          "source": {
+            "type": "sql",
+            "database_id": "00000000-0000-0000-0000-000000000001",
+            "sql": "SELECT 1"
+          },
+          "columns": [
+            {
+              "id": "region",
+              "label": null,
+              "hidden": false,
+              "width": 120,
+              "format": {
+                "kind": "general"
+              }
+            },
+            {
+              "id": "secret",
+              "label": null,
+              "hidden": true,
+              "width": 80,
+              "format": {
+                "kind": "general"
+              }
+            },
+            {
+              "id": "revenue",
+              "label": null,
+              "hidden": false,
+              "width": 90,
+              "format": {
+                "kind": "general"
+              }
+            }
+          ],
+          "order": [
+            "region",
+            "revenue"
+          ],
+          "sort": [],
+          "filters": [],
+          "frozen": {
+            "columns": 1
+          }
+        }
+      ]
+    },
+    {
+      "key": "s3",
+      "name": "Q1_Q2",
+      "kind": "sheet",
+      "columns": [],
+      "order": [],
+      "frozen": {
+        "columns": 0
+      },
+      "sort": [],
+      "filters": [],
+      "objects": [
+        {
+          "type": "pivot",
+          "id": "t2",
+          "name": "Q1_Q2",
+          "anchor": {
+            "r": 0,
+            "c": 0
+          },
+          "viz": {
+            "source": {
+              "tab": "t1"
+            },
+            "viz_type": "pivot_table",
+            "params": {
+              "version": 2,
+              "spec": {
+                "metrics": [
+                  "sum:revenue"
+                ],
+                "dimensions": [
+                  "region"
+                ],
+                "columns": [],
+                "filters": [],
+                "orderby": [],
+                "row_limit": 10000,
+                "rollup_groups": [
+                  [
+                    "region"
+                  ],
+                  []
+                ],
+                "temporal_units": {}
+              },
+              "settings": {
+                "pivot.rows": [
+                  "region"
+                ],
+                "pivot.cols": [],
+                "pivot.metrics": [
+                  "sum:revenue"
+                ]
+              }
+            },
+            "filters": []
+          }
+        }
+      ]
+    },
+    {
+      "key": "s4",
+      "name": "Revenue chart",
+      "kind": "sheet",
+      "columns": [],
+      "order": [],
+      "frozen": {
+        "columns": 0
+      },
+      "sort": [],
+      "filters": [],
+      "objects": [
+        {
+          "type": "chart",
+          "id": "t3",
+          "name": "Revenue chart",
+          "anchor": {
+            "r": 1,
+            "c": 1
+          },
+          "px": {
+            "w": 640,
+            "h": 360
+          },
+          "viz": {
+            "source": {
+              "pivot": "t2"
+            },
+            "viz_type": "bar",
+            "params": {
+              "version": 2,
+              "spec": {
+                "metrics": [
+                  "sum:revenue"
+                ],
+                "dimensions": [
+                  "region"
+                ],
+                "columns": [],
+                "filters": [],
+                "orderby": [],
+                "row_limit": 10000,
+                "rollup_groups": [
+                  [
+                    "region"
+                  ],
+                  []
+                ],
+                "temporal_units": {}
+              },
+              "settings": {}
+            },
+            "filters": []
+          }
+        }
+      ]
+    }
+  ],
+  "active_tab": "s3"
+}

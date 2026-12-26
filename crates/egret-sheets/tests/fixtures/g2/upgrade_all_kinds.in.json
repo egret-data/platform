@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "active_tab": "t2",
+  "tabs": [
+    { "key": "s1", "name": "Notes", "kind": "sheet", "content": "sha256:aa" },
+    { "key": "t1", "name": "Orders", "kind": "data",
+      "source": { "type": "sql", "database_id": "00000000-0000-0000-0000-000000000001", "sql": "SELECT 1" },
+      "columns": [
+        { "id": "region", "width": 120 },
+        { "id": "secret", "hidden": true, "width": 80 },
+        { "id": "revenue", "width": 90 }
+      ],
+      "order": ["region", "revenue"],
+      "frozen": { "columns": 1 },
+      "sort": [], "filters": [] },
+    { "key": "t2", "name": "Q1/Q2", "kind": "pivot",
+      "viz": { "source": { "tab": "t1" }, "viz_type": "pivot_table", "filters": [],
+               "params": { "version": 2, "spec": { "metrics": ["sum:revenue"], "dimensions": ["region"], "columns": [], "filters": [], "orderby": [], "row_limit": 10000, "rollup_groups": [["region"], []], "temporal_units": {} }, "settings": { "pivot.rows": ["region"], "pivot.cols": [], "pivot.metrics": ["sum:revenue"] } } } },
+    { "key": "t3", "name": "Revenue chart", "kind": "chart",
+      "viz": { "source": { "pivot": "t2" }, "viz_type": "bar", "filters": [],
+               "params": { "version": 2, "spec": { "metrics": ["sum:revenue"], "dimensions": ["region"], "columns": [], "filters": [], "orderby": [], "row_limit": 10000, "rollup_groups": [["region"], []], "temporal_units": {} }, "settings": {} } } }
+  ]
+}

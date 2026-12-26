@@ -951,89 +951,139 @@ pub fn rename_in_calc_formulas(
     doc: &mut crate::dto::WorkbookDoc,
     previous: &crate::dto::WorkbookDoc,
 ) {
-    // Column renames, per tab key: old name → new name.
+    // Every calculated-column owner: a tab, or a table object of a sheet (G2: keyed by its id).
+    let before = calc_owners(previous);
+    let now = calc_owners(doc);
+    // Column renames, per owner key: old name → new name.
     let mut col_renames: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    for tab in &doc.tabs {
-        let Some(old_tab) = previous.tabs.iter().find(|t| t.key == tab.key) else {
+    for o in &now {
+        let Some(old) = before.iter().find(|b| b.key == o.key) else {
             continue;
         };
-        for c in &tab.calculated {
-            if let Some(o) = old_tab.calculated.iter().find(|o| o.id == c.id) {
-                if o.name != c.name {
+        for c in &o.calculated {
+            if let Some(oc) = old.calculated.iter().find(|x| x.id == c.id) {
+                if oc.name != c.name {
                     col_renames
-                        .entry(tab.key.clone())
+                        .entry(o.key.clone())
                         .or_default()
-                        .push((o.name.clone(), c.name.clone()));
+                        .push((oc.name.clone(), c.name.clone()));
                 }
             }
         }
     }
-    // Tab renames: old name → new name (data tabs only).
-    let tab_renames: Vec<(String, String, String)> = doc
-        .tabs
+    // Renames: old name → new name (data tabs and table objects only).
+    let tab_renames: Vec<(String, String, String)> = now
         .iter()
         .filter_map(|t| {
-            let o = previous.tabs.iter().find(|o| o.key == t.key)?;
-            (o.name != t.name && t.kind == crate::dto::TabKind::Data)
+            let o = before.iter().find(|o| o.key == t.key)?;
+            (o.name != t.name && t.referable)
                 .then(|| (t.key.clone(), o.name.clone(), t.name.clone()))
         })
         .collect();
     if col_renames.is_empty() && tab_renames.is_empty() {
         return;
     }
-    // Old tab names, to match `Tab[col]` written before this save.
-    let old_names: HashMap<String, String> = previous
-        .tabs
-        .iter()
-        .map(|t| (key(&t.name), t.key.clone()))
-        .collect();
-    let new_names: HashMap<String, String> = doc
-        .tabs
+    // Old names, to match `Tab[col]` written before this save. A table object wins over a host
+    // sheet of the same name: `Orders[Col]` reads the table (the migrated pair shares a name).
+    let mut old_names: HashMap<String, String> = HashMap::new();
+    for o in before.iter().filter(|o| !o.referable) {
+        old_names.insert(key(&o.name), o.key.clone());
+    }
+    for o in before.iter().filter(|o| o.referable) {
+        old_names.insert(key(&o.name), o.key.clone());
+    }
+    let new_names: HashMap<String, String> = now
         .iter()
         .map(|t| (t.key.clone(), t.name.clone()))
         .collect();
-    for ti in 0..doc.tabs.len() {
-        let own_key = doc.tabs[ti].key.clone();
-        for ci in 0..doc.tabs[ti].calculated.len() {
-            let formula = doc.tabs[ti].calculated[ci].formula.clone();
-            let rewritten = rewrite_refs(&formula, |tab_ref, col| {
-                // Which tab (by key) the reference reads, in the previous doc's names.
-                let target = match tab_ref {
-                    None => Some(own_key.clone()),
-                    Some(t) => old_names.get(&key(t)).cloned(),
-                };
-                let target = target?;
-                let new_col = col_renames.get(&target).and_then(|r| {
-                    r.iter()
-                        .find(|(old, _)| key(old) == key(col))
-                        .map(|(_, new)| new.clone())
-                });
-                let new_tab = match tab_ref {
-                    None => None,
-                    Some(t) => {
-                        let renamed = tab_renames.iter().any(|(k, _, _)| *k == target);
-                        Some(if renamed {
-                            new_names
-                                .get(&target)
-                                .cloned()
-                                .unwrap_or_else(|| t.to_string())
-                        } else {
-                            t.to_string()
-                        })
-                    }
-                };
-                let tab_changed = match (tab_ref, &new_tab) {
-                    (Some(old), Some(new)) => old != new,
-                    _ => false,
-                };
-                if new_col.is_none() && !tab_changed {
-                    return None;
-                }
-                Some((new_tab, new_col.unwrap_or_else(|| col.to_string())))
+    let rewrite_one = |own_key: &str, formula: &str| -> String {
+        rewrite_refs(formula, |tab_ref, col| {
+            // Which owner (by key) the reference reads, in the previous doc's names.
+            let target = match tab_ref {
+                None => Some(own_key.to_string()),
+                Some(t) => old_names.get(&key(t)).cloned(),
+            };
+            let target = target?;
+            let new_col = col_renames.get(&target).and_then(|r| {
+                r.iter()
+                    .find(|(old, _)| key(old) == key(col))
+                    .map(|(_, new)| new.clone())
             });
-            doc.tabs[ti].calculated[ci].formula = rewritten;
+            let new_tab = match tab_ref {
+                None => None,
+                Some(t) => {
+                    let renamed = tab_renames.iter().any(|(k, _, _)| *k == target);
+                    Some(if renamed {
+                        new_names
+                            .get(&target)
+                            .cloned()
+                            .unwrap_or_else(|| t.to_string())
+                    } else {
+                        t.to_string()
+                    })
+                }
+            };
+            let tab_changed = match (tab_ref, &new_tab) {
+                (Some(old), Some(new)) => old != new,
+                _ => false,
+            };
+            if new_col.is_none() && !tab_changed {
+                return None;
+            }
+            Some((new_tab, new_col.unwrap_or_else(|| col.to_string())))
+        })
+    };
+    for tab in doc.tabs.iter_mut() {
+        let own = tab.key.clone();
+        for c in tab.calculated.iter_mut() {
+            c.formula = rewrite_one(&own, &c.formula);
+        }
+        for obj in tab.objects.iter_mut() {
+            if let crate::dto::SheetObject::Table { id, calculated, .. } = obj {
+                for c in calculated.iter_mut() {
+                    c.formula = rewrite_one(id, &c.formula);
+                }
+            }
         }
     }
+}
+
+/// A place calculated columns live: a tab, or a table object (its id as the key). `referable`
+/// marks what `Tab[Col]` can name: a data tab or a table object.
+struct CalcOwner {
+    key: String,
+    name: String,
+    referable: bool,
+    calculated: Vec<crate::dto::CalcColumn>,
+}
+
+fn calc_owners(doc: &crate::dto::WorkbookDoc) -> Vec<CalcOwner> {
+    let mut out = Vec::new();
+    for t in &doc.tabs {
+        out.push(CalcOwner {
+            key: t.key.clone(),
+            name: t.name.clone(),
+            referable: t.kind == crate::dto::TabKind::Data,
+            calculated: t.calculated.clone(),
+        });
+        for obj in &t.objects {
+            if let crate::dto::SheetObject::Table {
+                id,
+                name,
+                calculated,
+                ..
+            } = obj
+            {
+                out.push(CalcOwner {
+                    key: id.clone(),
+                    name: name.clone(),
+                    referable: true,
+                    calculated: calculated.clone(),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// A tab name as written before `[`: bare when it is a plain identifier, else `'quoted'`.
@@ -1257,6 +1307,7 @@ mod tests {
                 .collect(),
             content: None,
             viz: None,
+            objects: Vec::new(),
             columns: Vec::new(),
             order: Vec::new(),
             frozen: FrozenConfig::default(),

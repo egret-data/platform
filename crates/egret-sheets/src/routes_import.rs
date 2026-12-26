@@ -583,6 +583,7 @@ pub(crate) async fn commit_import(
         calculated: Vec::new(),
         content: Some(content_ref),
         columns: Vec::new(),
+        objects: Vec::new(),
         order: Vec::new(),
         frozen: Default::default(),
         sort: Vec::new(),

@@ -137,6 +137,7 @@ pub(crate) async fn check_formula(
     }
     let wb = readable_workbook(&st, &ctx, id).await?;
     let tab = find_tab(&wb.doc, &req.tab)?;
+    let tab = &*tab;
     if tab.kind == TabKind::Sheet {
         return Ok(Json(calc::check_sheet(&req.formula)));
     }

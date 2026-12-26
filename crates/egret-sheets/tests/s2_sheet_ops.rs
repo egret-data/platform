@@ -1463,7 +1463,8 @@ async fn autosave_pruning_with(
             false,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .0;
         let UpdateOutcome::Updated(saved) = saved else {
             panic!("autosave: {saved:?}")
         };

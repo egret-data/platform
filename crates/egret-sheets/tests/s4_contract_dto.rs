@@ -114,6 +114,7 @@ fn open_response() -> OpenTabResponse {
         warnings: Vec::new(),
         refresh_mode: RefreshMode::OnOpen,
         point_at: None,
+        objects: Vec::new(),
     }
 }
 

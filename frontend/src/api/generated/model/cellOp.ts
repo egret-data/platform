@@ -5,15 +5,20 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { Anchor } from './anchor';
 import type { BorderPreset } from './borderPreset';
 import type { BorderSide } from './borderSide';
 import type { CellAddr } from './cellAddr';
 import type { CellRange } from './cellRange';
 import type { CellSource } from './cellSource';
+import type { ChartPx } from './chartPx';
 import type { ClearWhat } from './clearWhat';
+import type { CommentAttachItem } from './commentAttachItem';
 import type { CopyMode } from './copyMode';
 import type { MergeMode } from './mergeMode';
+import type { SheetObject } from './sheetObject';
 import type { StylePatch } from './stylePatch';
+import type { TableSize } from './tableSize';
 
 /**
  * One edit of a sheet tab (spec §6.3). Every op may name another `tab`; the default is the
@@ -146,4 +151,46 @@ export type CellOp = {
   tab?: string | null;
   range: CellRange;
   op: 'unmerge';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  object: SheetObject;
+  /**
+     * Tables only (G3 C1): the server describes the source as the caller and sets
+     * `size.cols` to the number of columns it shows, at most 500, before it checks the
+     * footprint. 403 `source_forbidden` when the caller cannot read the source.
+     */
+  auto_cols?: boolean;
+  op: 'object_insert';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  id: string;
+  anchor: Anchor;
+  /** @nullable */
+  to_tab?: string | null;
+  op: 'object_move';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  id: string;
+  size?: null | TableSize;
+  px?: null | ChartPx;
+  op: 'object_resize';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  object: SheetObject;
+  op: 'object_update';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  id: string;
+  op: 'object_delete';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  /** @maxItems 1000 */
+  items: CommentAttachItem[];
+  op: 'comment_attach';
 };

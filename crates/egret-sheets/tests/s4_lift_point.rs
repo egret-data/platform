@@ -24,14 +24,36 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// What an engine answers when it cannot run a statement now.
+#[derive(Clone, Copy, Debug)]
+enum Broken {
+    Unavailable,
+    /// How the query port reports a describe that ran out of time.
+    TimedOut,
+    NoNodes,
+}
+
+/// Trino's own words for a snapshot `expire_snapshots` removed.
+fn snapshot_gone(id: i64) -> Error {
+    Error::InvalidInput(format!("Iceberg snapshot ID does not exists: {id}"))
+}
+
 struct Engine {
     live: AtomicI64,
     /// Snapshots `expire_snapshots` removed.
     expired: Mutex<HashSet<i64>>,
+    /// The same for one table: `orders" FOR VERSION AS OF 1`.
+    gone: Mutex<Option<String>>,
+    /// Statements at this snapshot fail with this error, which says nothing about the snapshot.
+    broken: Mutex<Option<(i64, Broken)>>,
     /// Callers the engine refuses.
     forbidden: Mutex<HashSet<Uuid>>,
+    /// This caller is refused statements that name this table.
+    hidden: Mutex<Option<(Uuid, &'static str)>>,
     /// The current snapshot cannot be read.
     no_snapshot: Mutex<bool>,
+    /// A describe of the latest data times out (a source with no pins).
+    live_describe_times_out: Mutex<bool>,
     log: Mutex<Vec<(Uuid, String)>>,
 }
 
@@ -48,9 +70,26 @@ impl Engine {
         if self.forbidden.lock().unwrap().contains(&who.0) {
             return Err(Error::Forbidden);
         }
+        if let Some((user, table)) = *self.hidden.lock().unwrap() {
+            if user == who.0 && sql.contains(table) {
+                return Err(Error::Forbidden);
+            }
+        }
         let at = pinned_ids(&[sql.to_string()]).first().copied();
         if at.is_some_and(|id| self.expired.lock().unwrap().contains(&id)) {
-            return Err(Error::InvalidInput("snapshot expired".into()));
+            return Err(snapshot_gone(at.unwrap()));
+        }
+        if let Some(what) = self.gone.lock().unwrap().as_deref() {
+            if sql.contains(what) {
+                return Err(snapshot_gone(at.unwrap()));
+            }
+        }
+        if let Some((_, why)) = self.broken.lock().unwrap().filter(|b| at == Some(b.0)) {
+            return Err(match why {
+                Broken::Unavailable => Error::DependencyUnavailable("the engine is away".into()),
+                Broken::TimedOut => Error::InvalidInput("query timed out".into()),
+                Broken::NoNodes => Error::InvalidInput("No nodes available to run query".into()),
+            });
         }
         Ok(at.unwrap_or_else(|| self.live.load(Ordering::SeqCst)))
     }
@@ -76,7 +115,13 @@ impl QueryExecPort for Engine {
         who: UserId,
         sql: &str,
     ) -> Result<Vec<ColumnMeta>, Error> {
-        self.check(who, sql)?;
+        let at = self.check(who, sql)?;
+        if *self.live_describe_times_out.lock().unwrap()
+            && pinned_ids(&[sql.to_string()]).is_empty()
+        {
+            let _ = at;
+            return Err(Error::InvalidInput("query timed out".into()));
+        }
         Ok(vec![
             col("amount", "decimal(12, 2)"),
             col("name", "varchar"),
@@ -192,8 +237,12 @@ impl T {
         let e = Arc::new(Engine {
             live: AtomicI64::new(1),
             expired: Default::default(),
+            gone: Default::default(),
+            broken: Default::default(),
             forbidden: Default::default(),
+            hidden: Default::default(),
             no_snapshot: Default::default(),
+            live_describe_times_out: Default::default(),
             log: Default::default(),
         });
         let engine = e.clone();
@@ -226,16 +275,21 @@ impl T {
         again["name"] = json!("Again");
         let mut customers = f.tab("t3", "customers");
         customers["name"] = json!("Customers");
+        customers["calculated"] = json!([{ "id": "c_look", "name": "Look",
+            "formula": "=XLOOKUP([@name], Orders[name], Orders[amount])" }]);
         let on = |key: &str, name: &str, kind: &str, ty: &str, source: Value| {
             let mut t = empty(key, name, kind);
             t["viz"] = viz(ty, source);
             t
         };
+        let mut looked = on("c4", "Looked up", "chart", "bar", json!({ "tab": "t3" }));
+        looked["viz"]["params"]["spec"]["metrics"] = json!(["sum:c_look"]);
         let doc = json!({ "schema": 1, "active_tab": "s1",
                           "tabs": [orders, empty("s1", "S", "sheet"), chart, again, customers,
                                    empty("s2", "Other", "sheet"), empty("s3", "Plain", "sheet"),
                                    on("p1", "Pivot", "pivot", "pivot_table", json!({ "tab": "t1" })),
                                    on("c2", "Orders chart", "chart", "bar", json!({ "tab": "t1" })),
+                                   looked,
                                    on("c3", "Pivot chart", "chart", "bar", json!({ "pivot": "p1" }))] });
         let (s, v) = f
             .call(
@@ -587,6 +641,12 @@ async fn a_source_the_point_does_not_know_reads_the_latest_like_its_table() {
         json!("point_partial"),
         "{open}"
     );
+    assert_eq!(
+        json!(t.warnings("s1").await),
+        open["warnings"],
+        "the sheet says what its table says"
+    );
+    assert!(t.warnings("s3").await.is_empty(), "it reads no table");
     assert_eq!(t.open_sheet(&t.f.owner_tok).await.0, n(20));
     assert_eq!(t.read(None).await, n(20));
 }
@@ -717,6 +777,21 @@ async fn the_expired_warning_is_on_the_sheets_that_read_the_source_once_per_sour
         codes(t.warnings("s2").await),
         vec![expired.clone(), expired]
     );
+    // Two sources, two sentences: each names its table.
+    let texts: Vec<String> = t
+        .warnings("s2")
+        .await
+        .iter()
+        .map(|w| w["message"].as_str().unwrap().to_string())
+        .collect();
+    assert_ne!(texts[0], texts[1]);
+    for table in ["orders", "customers"] {
+        assert_eq!(
+            texts.iter().filter(|m| m.contains(table)).count(),
+            1,
+            "{texts:?}"
+        );
+    }
     // A personal Refresh asks for the latest data: nothing is missing.
     let (s, v) = t.f.personal_refresh(t.wb, "s1", &t.f.owner_tok).await;
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -814,4 +889,249 @@ async fn the_point_gives_no_access() {
     assert!(t.e.lifted().is_empty());
     let log = t.e.log.lock().unwrap().clone();
     assert!(log.iter().all(|(who, _)| *who == t.f.viewer), "{log:?}");
+}
+
+/// An expired source is named only to a reader the engine lets read it.
+#[tokio::test]
+async fn the_expired_warning_never_names_a_source_the_reader_may_not_read() {
+    let t = T::new().await;
+    t.f.set_manual(t.wb).await;
+    t.write_formula(None).await;
+    t.live(2);
+    t.e.expired.lock().unwrap().insert(1);
+    t.e.forbidden.lock().unwrap().insert(t.f.viewer);
+    let (s, v) = t.f.open(t.wb, "s1", &t.f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["warnings"], json!([]), "{v}");
+    let (s, v) = t.f.open(t.wb, "t1", &t.f.viewer_tok).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert!(!v.to_string().contains("no longer kept"), "{v}");
+}
+
+impl T {
+    /// Every statement that read `orders` during `path` on `tab` without a session: the
+    /// snapshots it named, and the reply.
+    async fn sessionless(&self, tab: &str, path: &str, body: Value) -> (Vec<Option<i64>>, Value) {
+        self.e.log.lock().unwrap().clear();
+        let (s, v) = self
+            .f
+            .call(
+                "POST",
+                &format!("/{}/tabs/{tab}/{path}", self.wb),
+                &self.f.owner_tok,
+                Some(body),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{path}: {v}");
+        let log = self.e.log.lock().unwrap();
+        // The last statement is the read itself; the ones before it look for the columns.
+        let read = log
+            .iter()
+            .rev()
+            .take(1)
+            .map(|(_, s)| pinned_ids(std::slice::from_ref(s)).first().copied())
+            .collect();
+        (read, v)
+    }
+}
+
+/// The API without a session reads what the app shows: the point, then the latest once the
+/// engine no longer keeps the point, and the live table when the workbook has no point.
+#[tokio::test]
+async fn data_tab_reads_without_a_session_read_the_point() {
+    let t = T::new().await;
+    let first = json!({ "offset": 0, "limit": 10 });
+    let sum = json!({ "column": "amount", "rows": "all" });
+    // `t2` has no calculated column: its first window is one plain statement.
+    let (at, _) = t.sessionless("t2", "window", first.clone()).await;
+    assert_eq!(at, vec![None], "no point: live");
+
+    t.f.set_manual(t.wb).await;
+    let point_at = t.f.open(t.wb, "t1", &t.f.owner_tok).await.1["point_at"].clone();
+    assert!(point_at.is_string());
+    t.live(2);
+    for (expired, snap) in [(false, 1), (true, 2)] {
+        if expired {
+            t.e.expired.lock().unwrap().insert(1);
+        }
+        let (at, v) = t.sessionless("t2", "window", first.clone()).await;
+        assert_eq!(at, vec![Some(snap)], "window, expired {expired}");
+        assert_eq!(v["data_as_of"] == point_at, !expired, "{v}");
+        let (at, _) = t.sessionless("t1", "count", json!({})).await;
+        assert_eq!(at, vec![Some(snap)], "count, expired {expired}");
+        let (_, v) = t.sessionless("t1", "summary", sum.clone()).await;
+        assert_eq!(v["sum"], json!(format!("{snap}0.00")), "{v}");
+        t.e.log.lock().unwrap().clear();
+        t.export("t1", &t.f.owner_tok, None).await;
+        let log = t.e.log.lock().unwrap().clone();
+        let read = pinned_ids(&[log.last().unwrap().1.clone()]);
+        assert_eq!(read, vec![snap], "export, expired {expired}: {log:?}");
+    }
+    // A looked-up table is read at the point too, not at its latest data.
+    t.e.expired.lock().unwrap().clear();
+    t.e.log.lock().unwrap().clear();
+    t.export("t3", &t.f.owner_tok, None).await;
+    let log = t.e.log.lock().unwrap().clone();
+    assert_eq!(
+        pinned_ids(&[log.last().unwrap().1.clone()]),
+        vec![1, 1],
+        "{log:?}"
+    );
+}
+
+/// Only the snapshot of a looked-up table is gone: the column that reads it falls back to that
+/// table's latest data and the open says so, as the looked-up table's own open does. Its own
+/// source stays at the point.
+#[tokio::test]
+async fn an_expired_lookup_falls_back_alone_and_says_so() {
+    let t = T::new().await;
+    t.f.set_manual(t.wb).await;
+    t.live(2);
+    *t.e.gone.lock().unwrap() = Some("\"orders\" FOR VERSION AS OF 1".into());
+    let (s, open) = t.f.open(t.wb, "t3", &t.f.owner_tok).await;
+    assert_eq!(s, StatusCode::OK, "{open}");
+    let look = open["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "c_look")
+        .unwrap();
+    assert_eq!(look["error"], Value::Null, "{look}");
+    let w = open["warnings"].as_array().unwrap();
+    assert_eq!(w.len(), 1, "{open}");
+    assert_eq!(w[0]["code"], json!("point_expired"));
+    assert!(
+        w[0]["message"].as_str().unwrap().contains("orders"),
+        "{open}"
+    );
+    assert!(
+        open["point_at"].is_string(),
+        "the tab's own source is at the point"
+    );
+    for session in [open["session"].as_str(), None] {
+        t.e.log.lock().unwrap().clear();
+        t.export("t3", &t.f.owner_tok, session).await;
+        let log = t.e.log.lock().unwrap().clone();
+        let sql = &log.last().unwrap().1;
+        assert!(sql.contains("\"customers\" FOR VERSION AS OF 1"), "{sql}");
+        assert!(sql.contains("\"orders\" FOR VERSION AS OF 2"), "{sql}");
+    }
+    // The other way round: the source is at its latest, the lookup still at the point, as the
+    // looked-up table's own tab shows it.
+    *t.e.gone.lock().unwrap() = Some("\"customers\" FOR VERSION AS OF 1".into());
+    t.e.log.lock().unwrap().clear();
+    t.export("t3", &t.f.owner_tok, None).await;
+    let sql = t.e.log.lock().unwrap().last().unwrap().1.clone();
+    assert!(sql.contains("\"customers\" FOR VERSION AS OF 2"), "{sql}");
+    assert!(sql.contains("\"orders\" FOR VERSION AS OF 1"), "{sql}");
+}
+
+/// A looked-up table the reader may not read is neither named nor warned about.
+#[tokio::test]
+async fn an_expired_lookup_is_not_named_to_a_reader_who_may_not_read_it() {
+    let t = T::new().await;
+    t.f.set_manual(t.wb).await;
+    t.live(2);
+    *t.e.gone.lock().unwrap() = Some("\"orders\" FOR VERSION AS OF 1".into());
+    *t.e.hidden.lock().unwrap() = Some((t.f.viewer, "\"orders\""));
+    let (s, open) = t.f.open(t.wb, "t3", &t.f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{open}");
+    assert_eq!(open["warnings"], json!([]), "{open}");
+}
+
+/// An engine that fails for a moment has not lost the snapshot: nobody is told it has, and
+/// nobody gets the latest data in its place. The next read is right again.
+#[tokio::test]
+async fn a_passing_failure_at_the_point_is_not_an_expired_point() {
+    for why in [Broken::Unavailable, Broken::TimedOut, Broken::NoNodes] {
+        let t = T::new().await;
+        t.f.set_manual(t.wb).await;
+        t.write_formula(None).await;
+        t.live(2);
+        *t.e.broken.lock().unwrap() = Some((1, why));
+        let (s, v) = t.f.open(t.wb, "t1", &t.f.owner_tok).await;
+        assert!(s.is_server_error(), "{why:?}: {s} {v}");
+        assert!(!v.to_string().contains("no longer kept"), "{v}");
+        let (cell, session) = t.open_sheet(&t.f.owner_tok).await;
+        assert_eq!(cell["t"], json!("e"), "{why:?}: {cell}");
+        assert!(!cell.to_string().contains("no longer kept"), "{cell}");
+        assert!(t.warnings("s1").await.is_empty(), "{why:?}");
+        // A tile fails too; it never shows the latest data in place of the point's.
+        t.e.log.lock().unwrap().clear();
+        assert!(t.tile("c2").await.is_string(), "{why:?}");
+        assert!(!t
+            .e
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, s)| s.contains("GROUP BY")));
+
+        *t.e.broken.lock().unwrap() = None;
+        assert_eq!(t.table().await.0, n(10), "{why:?}");
+        assert_eq!(
+            t.read(Some(&session)).await,
+            n(10),
+            "the same session, {why:?}"
+        );
+        assert_eq!(t.open_sheet(&t.f.owner_tok).await.0, n(10), "{why:?}");
+    }
+}
+
+/// A describe of the latest data that times out is a passing failure, not a source that is gone:
+/// the model of that open is not kept, and the same session reads right once the source recovers.
+#[tokio::test]
+async fn a_describe_timeout_on_the_latest_data_is_not_kept_for_the_session() {
+    let t = T::new().await;
+    assert_eq!(t.write_formula(None).await, n(10));
+    *t.e.live_describe_times_out.lock().unwrap() = true;
+    let (cell, session) = t.open_sheet(&t.f.owner_tok).await;
+    assert_ne!(cell, n(10), "{cell}");
+    *t.e.live_describe_times_out.lock().unwrap() = false;
+    assert_eq!(t.read(Some(&session)).await, n(10), "the same session");
+    assert_eq!(t.open_sheet(&t.f.owner_tok).await.0, n(10));
+}
+
+/// A source that could not be pinned when the sheet was opened is read live by that session, so
+/// its number may be as old as the values a model keeps, and no older: the next read after that
+/// agrees with a table opened since.
+#[tokio::test]
+async fn a_session_that_could_not_pin_a_source_catches_up_when_its_values_age_out() {
+    let ttl = Duration::from_millis(400);
+    let t = T::with(|st| {
+        st.sheets.cache = Arc::new(egret_sheets::sheet::cache::ModelCache::with_lift_ttl(
+            usize::MAX,
+            ttl,
+        ))
+    })
+    .await;
+    t.write_formula(None).await;
+    *t.e.no_snapshot.lock().unwrap() = true;
+    let (cell, session) = t.open_sheet(&t.f.owner_tok).await;
+    assert_eq!(cell, n(10));
+    *t.e.no_snapshot.lock().unwrap() = false;
+    t.live(2);
+    assert_eq!(t.table().await.0, n(20));
+    tokio::time::sleep(ttl).await;
+    assert_eq!(t.read(Some(&session)).await, n(20));
+}
+
+/// A dashboard tile over a calculated column reads the looked-up table at the point too.
+#[tokio::test]
+async fn a_tile_reads_its_lookups_at_the_point() {
+    let t = T::new().await;
+    t.f.set_manual(t.wb).await;
+    t.live(2);
+    t.e.log.lock().unwrap().clear();
+    assert_eq!(t.tile("c4").await, json!([["all", 10]]));
+    let log = t.e.log.lock().unwrap().clone();
+    let run: Vec<String> = log
+        .iter()
+        .filter(|(_, s)| s.contains("GROUP BY"))
+        .map(|(_, s)| s.clone())
+        .collect();
+    assert_eq!(run.len(), 1);
+    let mut ids = pinned_ids(&run);
+    ids.dedup();
+    assert!(run[0].contains("\"orders\"") && ids == vec![1], "{run:?}");
 }

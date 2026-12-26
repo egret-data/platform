@@ -86,6 +86,8 @@ pub(crate) struct EditRights {
     pub write: bool,
     /// Owner of the workbook or `sheet:manage` on it.
     pub owner_or_manage: bool,
+    /// May write comments (§7.3): `sheet:comment`, or `sheet:write` on the workbook.
+    pub comment: bool,
 }
 
 /// The parts of an `EditState` that do not depend on the receiver.
@@ -159,9 +161,9 @@ pub(crate) fn build_state(
         can: EditCan {
             edit: can_edit,
             take_over,
-            // Off for everyone until B6 (comments that follow their cells) is in: a comment
-            // that does not follow its cell must not reach users. The one place to flip.
-            comment: false,
+            // S5 B6: comments follow their cells, so they are on for whoever may write them
+            // (§7.3). Readers without it still read the threads.
+            comment: rights.comment,
         },
         rev: facts.counters.rev,
         version: facts.counters.version,
@@ -209,6 +211,7 @@ pub(crate) async fn edit_state(
         EditRights {
             write,
             owner_or_manage,
+            comment: crate::collab::comments::may_comment(st, ctx, write).await?,
         },
         &facts,
     ))

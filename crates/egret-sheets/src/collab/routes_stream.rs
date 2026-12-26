@@ -74,7 +74,9 @@ pub(crate) async fn open_stream(
     let (wb, write) = edit_target(&st, &ctx, id).await?;
     let rights = EditRights {
         write,
-        owner_or_manage: owner_or_manage(&st, &ctx, &wb).await?,
+        // Only a writer can take over, so a reader pays no manage check: opening stays at 3 calls.
+        owner_or_manage: write && owner_or_manage(&st, &ctx, &wb).await?,
+        comment: crate::collab::comments::may_comment(&st, &ctx, write).await?,
     };
     let mut watch = st
         .hub
@@ -381,9 +383,11 @@ async fn recheck(
     if !object_allowed(st, &ctx, PERM_READ, object_ref_for(&ctx, &wb)).await? {
         return Ok(Check::Revoked);
     }
+    let write = object_allowed(st, &ctx, PERM_WRITE, object_ref_for(&ctx, &wb)).await?;
     let rights = EditRights {
-        write: object_allowed(st, &ctx, PERM_WRITE, object_ref_for(&ctx, &wb)).await?,
-        owner_or_manage: owner_or_manage(st, &ctx, &wb).await?,
+        write,
+        owner_or_manage: write && owner_or_manage(st, &ctx, &wb).await?,
+        comment: crate::collab::comments::may_comment(st, &ctx, write).await?,
     };
     Ok(Check::Ok(Box::new(ctx), rights))
 }

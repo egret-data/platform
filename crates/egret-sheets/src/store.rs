@@ -8,6 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::collab::lease::{self, LeaseCheck, LeaseRow, WriteGuard};
+use crate::collab::places;
 use crate::doc;
 use crate::dto::{
     TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary,
@@ -43,6 +44,12 @@ pub enum UpdateOutcome {
     /// A field of the saved document is over a workspace limit (a new sheet tab copying stored
     /// content past `sheets.max_sheet_rows`: `tabs[i].content`).
     Invalid(ValidationError),
+    /// A new or moved table or pivot would cover filled cells (409 `object_overlap`).
+    ObjectOverlap {
+        /// The object's place in its sheet's `objects`.
+        index: usize,
+        message: String,
+    },
 }
 
 /// One sheet-tab content to store with a save (content-addressed per workbook).
@@ -403,10 +410,11 @@ async fn prune_versions(
     sqlx::query("DELETE FROM sheets.workbook_versions WHERE workbook_id = $1 AND version < $2")
         .bind(workbook_id)
         .bind(oldest_kept)
-        .execute(conn)
+        .execute(&mut *conn)
         .await
         .map_err(row_err)?;
-    Ok(())
+    // S5 B6: the places of pruned versions go; the oldest one still needed stays.
+    places::prune(conn, workbook_id, oldest_kept).await
 }
 
 /// The content refs of a document's sheet tabs that parse as `sha256:` refs.
@@ -486,26 +494,56 @@ async fn settle_sheet_refs(
     Ok(())
 }
 
-/// Tabs `doc` renames from `previous` rewrite every sheet formula that names them (S2 §6.3):
-/// changed contents are stored under their new hash and the tabs point at it.
+/// Tabs and tables `doc` renames from `previous` rewrite every sheet formula that names them
+/// (S2 §6.3, G3 C4): changed contents are stored under their new hash and the tabs point at it.
+/// A sheet tab's rename rewrites `Name!A1`; a data tab's or table object's rewrites `Name[Col]`.
+/// The one place both saves (a PUT and an ops batch) call.
 async fn rename_in_formulas(
     conn: &mut sqlx::PgConnection,
     workbook_id: Uuid,
     doc: &mut WorkbookDoc,
     previous: &WorkbookDoc,
 ) -> Result<()> {
-    let renames: Vec<(String, String)> = doc
-        .tabs
-        .iter()
-        .filter_map(|t| {
-            let old = previous.tabs.iter().find(|o| o.key == t.key)?;
-            (old.name != t.name).then(|| (old.name.clone(), t.name.clone()))
-        })
-        .collect();
-    if renames.is_empty() {
+    let mut sheets: Vec<(String, String)> = Vec::new();
+    let mut renames: Vec<(String, String)> = Vec::new();
+    for t in &doc.tabs {
+        let Some(old) = previous.tabs.iter().find(|o| o.key == t.key) else {
+            continue;
+        };
+        if old.name == t.name {
+            continue;
+        }
+        let pair = (old.name.clone(), t.name.clone());
+        if t.kind == TabKind::Sheet {
+            sheets.push(pair);
+        } else {
+            renames.push(pair);
+        }
+    }
+    // A table object is named like a data tab (`Orders[Col]`): its rename rewrites the same way.
+    let tables = |d: &WorkbookDoc| -> Vec<(String, String)> {
+        crate::doc::data_sources(d)
+            .into_iter()
+            .filter(|t| t.kind == TabKind::Data)
+            .map(|t| (t.key, t.name))
+            .collect()
+    };
+    let old_tables = tables(previous);
+    for (key, name) in tables(doc) {
+        let in_tabs = doc.tabs.iter().any(|t| t.key == key);
+        if let Some((_, old)) = old_tables.iter().find(|(k, _)| *k == key) {
+            if !in_tabs && *old != name {
+                renames.push((old.clone(), name));
+            }
+        }
+    }
+    if renames.is_empty() && sheets.is_empty() {
         return Ok(());
     }
-    let edit = shift::Edit::Rename(&renames);
+    let edit = shift::Edit::Rename {
+        sheets: &sheets,
+        tables: &renames,
+    };
     let hashes = sheet_refs(doc);
     let mut moved: Vec<([u8; 32], String)> = Vec::new();
     for (hash, stored) in contents_by_hash(&mut *conn, workbook_id, &hashes).await? {
@@ -531,6 +569,20 @@ async fn rename_in_formulas(
         }
     }
     Ok(())
+}
+
+/// Every rename `doc` makes against `previous`: calculated-column formulas, then sheet formulas.
+/// True when the document or any stored sheet content changed because of it.
+async fn apply_renames(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &mut WorkbookDoc,
+    previous: &WorkbookDoc,
+) -> Result<bool> {
+    let before = doc.clone();
+    crate::calc::rename_in_calc_formulas(doc, previous);
+    rename_in_formulas(conn, workbook_id, doc, previous).await?;
+    Ok(*doc != before)
 }
 
 /// Filled cells across the document's sheet tabs (a tab sharing content counts again).
@@ -702,6 +754,89 @@ async fn tab_rows_breach(
     }))
 }
 
+/// The limits a PUT shares with the object ops (G3 B4), for each table or pivot that is new or
+/// whose sheet or footprint changed since `previous`: its last row stays within `max_rows` (one
+/// already past a lowered limit may only move up or shrink, on whichever sheet it lands), and it
+/// covers no filled cell of its sheet. Objects left where they were are not re-checked, so an
+/// older document keeps saving.
+async fn objects_breach(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &WorkbookDoc,
+    previous: &WorkbookDoc,
+    max_rows: u32,
+) -> Result<Option<UpdateOutcome>> {
+    use crate::dto::SheetObject;
+    use crate::sheet::objects::footprint;
+    use crate::sheet::{content::MAX_COLS, content::MAX_ROWS};
+    let limits = (MAX_ROWS, MAX_COLS);
+    // Where the object stood: its host tab's key and its footprint.
+    let was = |id: &str| {
+        previous.tabs.iter().find_map(|t| {
+            let o = t.objects.iter().find(|o| o.id() == id)?;
+            Some((t.key.as_str(), footprint(o, limits)?))
+        })
+    };
+    for (i, tab) in doc.tabs.iter().enumerate() {
+        let mut grid: Option<Grid> = None;
+        for (j, obj) in tab.objects.iter().enumerate() {
+            if matches!(obj, SheetObject::Chart { .. }) {
+                continue;
+            }
+            let Some(fp) = footprint(obj, limits) else {
+                continue;
+            };
+            let was_here = was(obj.id());
+            if was_here == Some((tab.key.as_str(), fp)) {
+                continue;
+            }
+            let old = was_here.map(|(_, f)| f);
+            let fill = matches!(
+                obj,
+                SheetObject::Table {
+                    fill_sheet: true,
+                    ..
+                }
+            );
+            if !fill && fp.r1 >= max_rows {
+                let stays = old.is_some_and(|o| o.r1 >= max_rows && fp.r1 <= o.r1);
+                if !stays {
+                    return Ok(Some(UpdateOutcome::Invalid(ValidationError::new(
+                        format!("tabs[{i}].objects[{j}].size"),
+                        format!(
+                            "row {} is past this workspace's limit of {max_rows} rows per sheet tab",
+                            fp.r1 + 1
+                        ),
+                    ))));
+                }
+            }
+            if grid.is_none() {
+                let hash = tab.content.as_deref().and_then(content::parse_ref);
+                let stored = match hash {
+                    Some(h) => contents_by_hash(&mut *conn, workbook_id, &[h]).await?,
+                    None => Vec::new(),
+                };
+                grid = Some(match stored.into_iter().next() {
+                    Some((_, c)) => Grid::from_content(&c).map_err(|e| {
+                        Error::Internal(anyhow::anyhow!("stored sheet content: {e}"))
+                    })?,
+                    None => Grid::default(),
+                });
+            }
+            if grid
+                .as_ref()
+                .is_some_and(|g| crate::sheet::ops::filled_in(g, &fp))
+            {
+                return Ok(Some(UpdateOutcome::ObjectOverlap {
+                    index: j,
+                    message: crate::sheet::ops::filled_message(&fp),
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// How long an import commit pins its content: it is stored before the client's PUT adds the
 /// tab, and a save in between must not prune it.
 const IMPORT_PIN: &str = "10 minutes";
@@ -774,28 +909,73 @@ async fn contents_by_hash<'e>(
 /// `canReapply` refuses the replay. Compared per key, so swapping two names in one PUT counts.
 /// A pure format or value change (widths, formats, freezes, sort, filters, the active tab, a
 /// first resize that adds an unlabelled column entry) leaves it alone.
+///
+/// Schema 2 (G2 join): a sheet tab's ordered object keys, and a table object's name,
+/// calculated columns, column labels, size, `fill_sheet`, column order and hidden columns
+/// (G3 A5: its footprint and what it shows), count the same way: `Orders[Amount]` is a formula
+/// name like a data tab's. Pivot and chart names are not, and their other settings are plain
+/// updates.
 fn moves_layout(previous: &WorkbookDoc, doc: &WorkbookDoc) -> bool {
     use std::collections::BTreeSet;
     type Pairs<'a> = BTreeSet<(&'a str, &'a str)>;
-    type Names<'a> = Vec<(&'a str, &'a str, Pairs<'a>, Pairs<'a>)>;
-    fn names(d: &WorkbookDoc) -> Names<'_> {
+    /// (key, name, calculated (id, name), column (id, label), shape).
+    type Named<'a> = (&'a str, &'a str, Pairs<'a>, Pairs<'a>, String);
+    fn named<'a>(
+        key: &'a str,
+        name: &'a str,
+        calc: &'a [crate::dto::CalcColumn],
+        columns: &'a [crate::dto::TabColumn],
+    ) -> Named<'a> {
+        let calc = calc
+            .iter()
+            .map(|c| (c.id.as_str(), c.name.as_str()))
+            .collect();
+        let labels = columns
+            .iter()
+            .filter_map(|c| Some((c.id.as_str(), c.label.as_deref()?)))
+            .collect();
+        (key, name, calc, labels, String::new())
+    }
+    fn names(d: &WorkbookDoc) -> Vec<(Named<'_>, Vec<Named<'_>>)> {
         d.tabs
             .iter()
             .map(|t| {
-                let data = t.kind == TabKind::Data;
-                let calc = t
-                    .calculated
+                let tab = match t.kind {
+                    TabKind::Data => named(&t.key, &t.name, &t.calculated, &t.columns),
+                    _ => named(&t.key, &t.name, &[], &[]),
+                };
+                let objects = t
+                    .objects
                     .iter()
-                    .filter(|_| data)
-                    .map(|c| (c.id.as_str(), c.name.as_str()))
+                    .map(|o| match o {
+                        crate::dto::SheetObject::Table {
+                            id,
+                            name,
+                            calculated,
+                            columns,
+                            size,
+                            fill_sheet,
+                            order,
+                            ..
+                        } => {
+                            let mut n = named(id, name, calculated, columns);
+                            // The footprint and the columns it shows (A5): an unsent op that
+                            // assumed the old ones must not be replayed.
+                            let hidden: Vec<&str> = columns
+                                .iter()
+                                .filter(|c| c.hidden)
+                                .map(|c| c.id.as_str())
+                                .collect();
+                            n.4 = format!(
+                                "{}x{}|{fill_sheet}|{order:?}|{hidden:?}",
+                                size.rows, size.cols
+                            );
+                            n
+                        }
+                        other => named(other.id(), "", &[], &[]),
+                    })
                     .collect();
-                let labels = t
-                    .columns
-                    .iter()
-                    .filter(|_| data)
-                    .filter_map(|c| Some((c.id.as_str(), c.label.as_deref()?)))
-                    .collect();
-                (t.key.as_str(), t.name.as_str(), calc, labels)
+                (tab, objects)
             })
             .collect()
     }
@@ -855,7 +1035,20 @@ pub async fn update_doc(
         max_filled_cells,
         max_sheet_rows,
     };
-    save_doc(db, ws, id, guard, name, doc, expected_rev, save).await
+    let mut rewrote = false;
+    save_doc_flagged(
+        db,
+        ws,
+        id,
+        guard,
+        name,
+        doc,
+        expected_rev,
+        save,
+        &mut rewrote,
+        &mut places::Job::default(),
+    )
+    .await
 }
 
 /// [`lease::applied`] outside a transaction: for a route that sees a stale `If-Match` before it
@@ -866,7 +1059,8 @@ pub async fn write_applied(db: &Db, workbook_id: Uuid, guard: &WriteGuard) -> Re
 }
 
 /// Save a cell-ops result: `doc` already names the new contents, which are stored in the same
-/// transaction (coalescing and retention as for [`update`]).
+/// transaction (coalescing and retention as for [`update`]). The flag is true when a rename in
+/// `doc` rewrote formulas (so the caller's cached model and change list are stale).
 #[allow(clippy::too_many_arguments)]
 pub async fn update_contents(
     db: &Db,
@@ -877,13 +1071,63 @@ pub async fn update_contents(
     expected_rev: i64,
     contents: &[NewContent],
     layout: bool,
-) -> Result<UpdateOutcome> {
+) -> Result<(UpdateOutcome, bool)> {
+    let (out, rewrote, _) = update_contents_placed(
+        db,
+        ws,
+        id,
+        guard,
+        doc,
+        expected_rev,
+        contents,
+        layout,
+        &[],
+        "",
+    )
+    .await?;
+    Ok((out, rewrote))
+}
+
+/// [`update_contents`] that also moves the comment threads through `ops` (default tab `tab`)
+/// in the same transaction (S5 B6), and returns the `comment_attach` ops that end the inverse.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_contents_placed(
+    db: &Db,
+    ws: WorkspaceId,
+    id: Uuid,
+    guard: &WriteGuard,
+    doc: &WorkbookDoc,
+    expected_rev: i64,
+    contents: &[NewContent],
+    layout: bool,
+    ops: &[crate::dto::CellOp],
+    tab: &str,
+) -> Result<(UpdateOutcome, bool, Vec<crate::dto::CellOp>)> {
     let save = Save::Ops(contents, layout);
-    save_doc(db, ws, id, guard, None, doc, expected_rev, save).await
+    let mut rewrote = false;
+    let mut job = places::Job {
+        ops,
+        tab,
+        attach: Vec::new(),
+    };
+    let out = save_doc_flagged(
+        db,
+        ws,
+        id,
+        guard,
+        None,
+        doc,
+        expected_rev,
+        save,
+        &mut rewrote,
+        &mut job,
+    )
+    .await?;
+    Ok((out, rewrote, job.attach))
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn save_doc(
+async fn save_doc_flagged(
     db: &Db,
     ws: WorkspaceId,
     id: Uuid,
@@ -892,6 +1136,8 @@ async fn save_doc(
     doc: &WorkbookDoc,
     expected_rev: i64,
     save: Save<'_>,
+    rewrote: &mut bool,
+    job: &mut places::Job<'_>,
 ) -> Result<UpdateOutcome> {
     let author = guard.user;
     let mut doc = doc.clone();
@@ -929,6 +1175,7 @@ async fn save_doc(
             applied,
         });
     }
+    let mut prev_doc = None; // S5 B6: for the places, after the version write
     let (doc_write, layout) = match save {
         Save::Put {
             max_filled_cells,
@@ -937,8 +1184,7 @@ async fn save_doc(
             let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
             settle_sheet_refs(&mut tx, id, &mut doc, previous.as_ref()).await?;
             if let Some(previous) = &previous {
-                crate::calc::rename_in_calc_formulas(&mut doc, previous);
-                rename_in_formulas(&mut tx, id, &mut doc, previous).await?;
+                *rewrote = apply_renames(&mut tx, id, &mut doc, previous).await?;
             }
             let would = sheet_cells(&mut tx, id, &doc).await?;
             if would > max_filled_cells {
@@ -952,6 +1198,13 @@ async fn save_doc(
                         limit: max_filled_cells,
                         would,
                     });
+                }
+            }
+            if let Some(previous) = &previous {
+                if let Some(out) =
+                    objects_breach(&mut tx, id, &doc, previous, max_sheet_rows).await?
+                {
+                    return Ok(out);
                 }
             }
             // A sheet tab that keeps its stored content may stay past a lowered row limit; a
@@ -969,6 +1222,7 @@ async fn save_doc(
                     return Ok(UpdateOutcome::Invalid(e));
                 }
             }
+            prev_doc.clone_from(&previous);
             (
                 true,
                 previous.as_ref().is_none_or(|p| moves_layout(p, &doc)),
@@ -978,7 +1232,16 @@ async fn save_doc(
             for c in contents {
                 put_content(&mut tx, id, c).await?;
             }
-            (false, layout)
+            // A renamed table reaches formulas on every sheet, not only the ones this batch
+            // touched; the stored contents (just written) are rewritten in this transaction.
+            let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
+            if let Some(previous) = &previous {
+                *rewrote = apply_renames(&mut tx, id, &mut doc, previous).await?;
+            }
+            // An `object_update` that renames a table moves it like the same PUT would.
+            let renamed = previous.as_ref().is_some_and(|p| moves_layout(p, &doc));
+            prev_doc = previous;
+            (false, layout || renamed)
         }
     };
     let doc_json = doc_to_json(&doc)?;
@@ -1074,6 +1337,7 @@ async fn save_doc(
     }
     // Both branches can orphan contents: the coalesced row's old doc, or pruned versions.
     prune_contents(&mut tx, id).await?;
+    places::on_save(&mut tx, id, prev_doc.as_ref(), &doc, job).await?;
     lease::accept(&mut tx, id, guard, check, doc_write, layout).await?;
 
     // Read the state back inside the same transaction: what we return is what we committed.
@@ -1184,7 +1448,9 @@ pub async fn get_version(
 
 /// Restore `from_version`'s document as a new version labelled "Restored from v{v}" (spec §3 S1-2),
 /// unless it is over one of the workspace's `caps`.
-/// S5: guarded by the edit lease; `expected_rev` is the optional `If-Match`.
+/// S5: guarded by the edit lease; `expected_rev` is the optional `If-Match`. `checked_rev` is
+/// the rev the caller checked the version against (G2: SQL authoring); a save since is a conflict.
+#[allow(clippy::too_many_arguments)]
 pub async fn restore_version(
     db: &Db,
     ws: WorkspaceId,
@@ -1193,6 +1459,7 @@ pub async fn restore_version(
     expected_rev: Option<i64>,
     from_version: i64,
     caps: &DocCaps,
+    checked_rev: i64,
 ) -> Result<RestoreOutcome> {
     let author = guard.user;
     let mut tx = db.pool.begin().await.map_err(row_err)?;
@@ -1226,7 +1493,8 @@ pub async fn restore_version(
         }
         LeaseCheck::Free | LeaseCheck::Held => {}
     }
-    if expected_rev.is_some_and(|e| e != rev) {
+    // A stale `If-Match`, or a save since the caller checked the version (G2: SQL authoring).
+    if expected_rev.is_some_and(|e| e != rev) || rev != checked_rev {
         let applied = lease::applied(&mut tx, workbook_id, guard).await?;
         return Ok(RestoreOutcome::VersionConflict {
             current_rev: rev,
@@ -1275,6 +1543,7 @@ pub async fn restore_version(
     .execute(&mut *tx)
     .await
     .map_err(row_err)?;
+    places::on_restore(&mut tx, workbook_id, from_version, &restored, next).await?;
     prune_versions(&mut tx, workbook_id, next).await?;
     prune_contents(&mut tx, workbook_id).await?;
     lease::accept(&mut tx, workbook_id, guard, check, true, true).await?;

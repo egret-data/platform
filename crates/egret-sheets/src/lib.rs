@@ -68,8 +68,9 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     // variants are single schema refs; `Cell` is a serde internally-tagged enum
     // (`t`), so attach the discriminator before the fragment is merged.
     if let Some(components) = doc.components.as_mut() {
-        // `CellOp` is internally tagged on `op` the same way (S2 spec §6.3).
-        for (name, tag) in [("Cell", "t"), ("CellOp", "op")] {
+        // `CellOp` is internally tagged on `op` the same way (S2 spec §6.3), and
+        // `SheetObject` on `type` (G2).
+        for (name, tag) in [("Cell", "t"), ("CellOp", "op"), ("SheetObject", "type")] {
             if let Some(RefOr::T(Schema::OneOf(one_of))) = components.schemas.get_mut(name) {
                 one_of.discriminator = Some(Discriminator::new(tag));
             }

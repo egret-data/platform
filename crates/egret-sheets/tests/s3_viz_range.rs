@@ -1255,7 +1255,8 @@ mod route {
             false,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .0;
         let UpdateOutcome::Updated(saved) = saved else {
             panic!("autosave: {saved:?}")
         };
@@ -1282,7 +1283,8 @@ mod route {
             false,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .0;
         assert!(matches!(again, UpdateOutcome::Updated(ref w) if w.version == wb.version));
         drop(held);
         let resp = task.await.unwrap();
