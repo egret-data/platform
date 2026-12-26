@@ -98,6 +98,20 @@ describe("SheetTabGrid: drawCell", () => {
   });
 });
 
+describe("SheetTabGrid: comment markers at a zoom", () => {
+  it.each([[1, 7], [2, 14]])("at %s the row's and the cell's marker are that many times as large", (zoom, size) => {
+    const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+    const marks = { has: () => true, hasRow: () => true, count: 2 };
+    render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={{ problem: null, unsavedCopy: null, pending: 0, canUndo: false, canRedo: false } as unknown as SheetOps} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} commentMarks={marks} zoom={zoom} />);
+    const moveTo = vi.fn();
+    const ctx = { measureText: () => ({ width: 30 }), beginPath: vi.fn(), moveTo, lineTo: vi.fn(), closePath: vi.fn(), fill: vi.fn(), stroke: vi.fn(), save: vi.fn(), restore: vi.fn(), strokeStyle: "", lineWidth: 0, fillStyle: "" };
+    const rect = { x: 0, y: 0, width: 100 * zoom, height: 21 * zoom };
+    captured.drawCell!({ row: 3, col: -1, ctx, rect, theme: { textDark: "#111" }, cell: { kind: "marker" } }, vi.fn());
+    captured.drawCell!({ row: 0, col: 1, ctx, rect, theme: { textDark: "#111" }, cell: { kind: GridCellKind.Text, displayData: "plain", contentAlign: "left" } }, vi.fn());
+    expect(moveTo.mock.calls).toEqual([[100 * zoom - size, 0], [100 * zoom - size, 0]]);
+  });
+});
+
 describe("SheetTabGrid: merged cells are drawn once, by the overlay", () => {
   const merged: SheetSnapshot = {
     ...snapshot,

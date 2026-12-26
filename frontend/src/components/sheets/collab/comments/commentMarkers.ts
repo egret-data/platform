@@ -32,15 +32,16 @@ const SIZE = 7;
 
 type MarkerCtx = Pick<CanvasRenderingContext2D, "save" | "restore" | "beginPath" | "moveTo" | "lineTo" | "closePath" | "fill"> & { fillStyle: unknown };
 
-/** The marker: a small filled triangle in the top-right corner of a cell (or of a row's header). */
-export function drawCommentMarker(ctx: MarkerCtx, rect: { x: number; y: number; width: number; height: number }, color: string): void {
-  if (rect.width < SIZE * 2 || rect.height < SIZE) return;
+/** The marker: a small filled triangle in the top-right corner of a cell (or of a row's header). `rect` is on screen, so the triangle takes the viewer's zoom. */
+export function drawCommentMarker(ctx: MarkerCtx, rect: { x: number; y: number; width: number; height: number }, color: string, zoom = 1): void {
+  const size = SIZE * zoom;
+  if (rect.width < size * 2 || rect.height < size) return;
   const right = rect.x + rect.width;
   ctx.save();
   ctx.beginPath();
-  ctx.moveTo(right - SIZE, rect.y);
+  ctx.moveTo(right - size, rect.y);
   ctx.lineTo(right, rect.y);
-  ctx.lineTo(right, rect.y + SIZE);
+  ctx.lineTo(right, rect.y + size);
   ctx.closePath();
   ctx.fillStyle = color;
   ctx.fill();

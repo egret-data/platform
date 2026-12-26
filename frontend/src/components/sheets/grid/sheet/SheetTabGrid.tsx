@@ -289,13 +289,13 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       // The row header (column -1) carries only the row's comment marker.
       if (col < 0) {
         drawContent();
-        paintCommentMark(ctx, rect, row, col, commentMarks);
+        paintCommentMark(ctx, rect, row, col, commentMarks, zoom);
         return;
       }
       if (cell.kind === GridCellKind.Text) painted.current.push({ row, col, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } });
       if (source.mergeAt(row, col) !== undefined) return;
       drawContent();
-      paintCommentMark(ctx, rect, row, col, commentMarks);
+      paintCommentMark(ctx, rect, row, col, commentMarks, zoom);
       if (!source.style(row, col).u || cell.kind !== GridCellKind.Text) return;
       const align = cell.contentAlign === "right" || cell.contentAlign === "center" ? cell.contentAlign : "left";
       drawUnderline(ctx, rect, cell.displayData, align, args.theme.textDark, zoom);
@@ -315,7 +315,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         if (merge === undefined || merge.r0 !== row || merge.c0 !== col || !commentMarks.has(row, col)) continue;
         let width = 0;
         for (let c = merge.c0; c <= merge.c1; c++) width += paintGrid.width(c);
-        paintCommentMark(ctx, { x: rect.x, y: rect.y, width, height: rect.height }, row, col, commentMarks);
+        paintCommentMark(ctx, { x: rect.x, y: rect.y, width, height: rect.height }, row, col, commentMarks, zoom);
       }
     };
     return draw;

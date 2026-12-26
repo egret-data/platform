@@ -9,13 +9,13 @@ const keysOf = (label: string) => [...screen.getByRole("rowheader", { name: labe
 
 describe("ShortcutsDialog", () => {
   it.each([
-    ["Win32", ["Ctrl+B"], ["Ctrl+Y", "Ctrl+Shift+Z"]],
-    ["MacIntel", ["⌘B"], ["⇧⌘Z"]],
-  ])("on %s shows that platform's keys, and not Add comment, which this build does not have", (platform, bold, redo) => {
+    ["Win32", ["Ctrl+B"], ["Ctrl+Y", "Ctrl+Shift+Z"], ["Ctrl+Alt+M"]],
+    ["MacIntel", ["⌘B"], ["⇧⌘Z"], ["⌥⌘M"]],
+  ])("on %s shows that platform's keys, Add comment included", (platform, bold, redo, comment) => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     render(<ShortcutsDialog open onOpenChange={vi.fn()} />);
     expect(keysOf("Bold")).toEqual(bold);
     expect(keysOf("Redo")).toEqual(redo);
-    expect(screen.queryByRole("rowheader", { name: "Add comment" })).toBeNull();
+    expect(keysOf("Add comment")).toEqual(comment);
   });
 });

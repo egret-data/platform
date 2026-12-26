@@ -62,6 +62,15 @@ describe("drawCommentMarker", () => {
     expect(calls).toEqual(["save", "begin", "M173,20", "L180,20", "L180,27", "close", "fill #f59e0b", "restore"]);
   });
 
+  it("grows with the viewer's zoom, since the cell's rect is on screen", () => {
+    const { ctx, calls } = recorder();
+    drawCommentMarker(ctx, { x: 100, y: 20, width: 160, height: 42 }, "#f59e0b", 2);
+    expect(calls).toEqual(["save", "begin", "M246,20", "L260,20", "L260,34", "close", "fill #f59e0b", "restore"]);
+    const half = recorder();
+    drawCommentMarker(half.ctx, { x: 0, y: 0, width: 12, height: 11 }, "#f59e0b", 0.5);
+    expect(half.calls).toContain("M8.5,0");
+  });
+
   it("draws nothing in a cell too narrow to hold it", () => {
     const { ctx, calls } = recorder();
     drawCommentMarker(ctx, { x: 0, y: 0, width: 6, height: 24 }, "#f59e0b");

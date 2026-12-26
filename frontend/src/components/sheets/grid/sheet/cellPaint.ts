@@ -11,8 +11,8 @@ export function cellFontStyle(style: Pick<CellStyle, "b" | "i">, base: string): 
 }
 
 /** A comment's marker (S5 F4): in the cell's corner, or in the row header (`col < 0`) for a row comment. */
-export function paintCommentMark(ctx: Parameters<typeof drawCommentMarker>[0], rect: { x: number; y: number; width: number; height: number }, row: number, col: number, marks: CommentMarks): void {
-  if (col < 0 ? marks.hasRow(row) : marks.has(row, col)) drawCommentMarker(ctx, rect, MARKER_COLOR);
+export function paintCommentMark(ctx: Parameters<typeof drawCommentMarker>[0], rect: { x: number; y: number; width: number; height: number }, row: number, col: number, marks: CommentMarks, zoom = 1): void {
+  if (col < 0 ? marks.hasRow(row) : marks.has(row, col)) drawCommentMarker(ctx, rect, MARKER_COLOR, zoom);
 }
 
 const PAD = 8;
