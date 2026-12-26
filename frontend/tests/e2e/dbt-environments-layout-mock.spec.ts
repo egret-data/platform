@@ -71,4 +71,42 @@ test.describe("#1350 dbt Environments and Jobs layout, mock API", () => {
       }
     });
   }
+
+  for (const theme of THEMES) for (const width of [390, 768, 1280]) {
+    test(`environment form: the last hint is above the buttons, ${width}px ${theme}`, async ({ page }) => {
+      const server = serverFor("trino");
+      server.workspaceSecrets = ["warehouse-password"];
+      await openTab(page, server, "environments", theme, width);
+      await page.getByRole("button", { name: "Edit prod", exact: true }).click({ timeout: 60_000 });
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: "Secret", exact: true }).click();
+      await dialog.getByLabel("Secret variable 1 name").fill("PG_PASSWORD");
+      await dialog.getByRole("combobox", { name: "Secret 1" }).click();
+      await page.getByRole("option", { name: "stale-secret" }).click();
+      const body = dialog.locator("[data-slot=dialog-body]");
+      const toEnd = () => body.evaluate((e) => { e.scrollTop = e.scrollHeight; });
+      await toEnd();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${SHOTS}/env-form-${width}-${theme}.png` });
+      const footer = dialog.locator("[data-slot=dialog-footer]");
+      const hint = dialog.getByText("Jobs run as this engine principal");
+      expect((await box(hint)).bottom, "the last hint ends above the buttons").toBeLessThanOrEqual((await box(footer)).y);
+      expect(await body.evaluate((e) => e.scrollWidth - e.clientWidth), "the form does not scroll sideways").toBe(0);
+    });
+  }
+
+  for (const theme of THEMES) {
+    test(`environment form: in a window tall enough for it, nothing hides behind the buttons, ${theme}`, async ({ page }) => {
+      await openTab(page, serverFor("trino"), "environments", theme, 1280);
+      await page.setViewportSize({ width: 1280, height: 1600 });
+      await page.getByRole("button", { name: "Edit prod", exact: true }).click({ timeout: 60_000 });
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${SHOTS}/env-form-tall-${theme}.png` });
+      const hint = await box(dialog.getByText("Jobs run as this engine principal"));
+      expect(hint.bottom, "the last hint ends above the buttons").toBeLessThanOrEqual((await box(dialog.locator("[data-slot=dialog-footer]"))).y);
+      expect(await dialog.locator("[data-slot=dialog-body]").evaluate((e) => e.scrollHeight - e.clientHeight)).toBe(0);
+    });
+  }
 });

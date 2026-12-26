@@ -291,7 +291,7 @@ export function EnvironmentFormDialog({
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           ) : null}
-          <DialogFooter className="sticky bottom-0 -mx-6 -mb-6 border-t bg-background px-6 py-3">
+          <DialogFooter className="sticky bottom-0 border-t bg-background pt-3">
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
