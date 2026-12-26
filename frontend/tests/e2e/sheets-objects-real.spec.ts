@@ -1,0 +1,158 @@
+import { expect, test, type Page } from "@playwright/test";
+import { loginLocalAdmin } from "./helpers";
+import { ADMIN, Api, WS, type Json } from "./sheetsS2Real";
+
+/**
+ * Tables, pivots, extracts and row comments of a sheet against a REAL server and Trino. Opt-in: EGRET_E2E_SHEETS_OBJECTS_REAL names the
+ * parts the server has, for example `pivots,comments,extract,tables`. The server runs with EGRET_SHEETS__DOC_SCHEMA=2 and has a Trino
+ * connection EGRET_E2E_SHEETS_DB (default `fe2-trino`) with `memory.default.fe2_orders`:
+ *   id bigint 1..60 · region North/South/East by id % 3 = 0/1/2 · product Coffee/Tea by id % 2 = 0/1 · amount double = id * 10
+ * Each test makes its own workbook and moves it to the trash.
+ */
+const PARTS = (process.env.EGRET_E2E_SHEETS_OBJECTS_REAL ?? "").split(",");
+const SHOTS = process.env.EGRET_E2E_SHOTS;
+const API = `/api/v1/ws/${WS}/sheets`;
+const needs = (part: string) => test.skip(!PARTS.includes(part), `opt-in: EGRET_E2E_SHEETS_OBJECTS_REAL=${part}`);
+const shot = async (page: Page, name: string) => {
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/real-${name}.png` });
+};
+
+test.describe("Sheets objects (real server)", () => {
+  let admin: Api;
+  let source: Json;
+  const made: string[] = [];
+  test.beforeAll(async () => {
+    if (PARTS[0] === "") return;
+    admin = await Api.login("admin", ADMIN);
+    source = { type: "table", database_id: await admin.databaseId(process.env.EGRET_E2E_SHEETS_DB ?? "fe2-trino"), catalog: "memory", schema: "default", table: "fe2_orders" };
+  });
+  test.afterAll(async () => {
+    for (const id of made) await admin.trash(id).catch(() => {});
+    await admin?.dispose();
+  });
+
+  const table = () => ({ type: "table", id: "o1", name: "Orders", anchor: { r: 1, c: 0 }, size: { rows: 8, cols: 4 }, source });
+  const pivot = { type: "pivot", id: "p1", name: "Pivot 1", anchor: { r: 1, c: 5 }, viz: { source: { tab: "o1" }, viz_type: "pivot_table", filters: [], params: { version: 2, settings: { "pivot.rows": ["region"], "pivot.cols": [], "pivot.metrics": ["sum:amount"] }, spec: { metrics: ["sum:amount"], dimensions: ["region"], columns: [], orderby: [], rollup_groups: [["region"], []], temporal_units: {}, filters: [], row_limit: 10000 } } } };
+
+  async function open(page: Page, objects: Json[]) {
+    const id = await admin.createWorkbook("objects", { schema: 2, active_tab: "s1", tabs: [{ key: "s1", name: "Plan", kind: "sheet", objects }] });
+    made.push(id);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loginLocalAdmin(page);
+    await page.goto(`/explore/${WS}/sheets/${id}`);
+    await expect(page.locator('[data-object-id="o1"] [data-name="table-row-count"]')).toHaveText("60 rows", { timeout: 60_000 });
+    return id;
+  }
+  const click = async (page: Page, r: number, c: number, button: "left" | "right" = "left") => {
+    const b = (await page.locator('[data-name="sheet-tab-grid"] .dvn-scroller').first().boundingBox())!;
+    await page.mouse.click(b.x + 46 + c * 120 + 60, b.y + 24 + r * 21 + 10, { button });
+  };
+  const says = (page: Page, text: string | RegExp) => expect(page.locator('[data-name="active-cell-live"]')).toContainText(text, { timeout: 30_000 });
+  /** What the server holds in the sheet's cells. */
+  const cells = async (id: string) => {
+    const r = await admin.call("POST", `${API}/${id}/tabs/s1/open`, {});
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const at = new Map<string, Json>(r.body.sheet.cells.map((x: Json) => [`${x.r},${x.c}`, x.v.v]));
+    return (r0: number, c: number) => at.get(`${r0},${c}`) ?? null;
+  };
+
+  test("a table: the keys go in and out, and a header click makes a formula the server calculates", async ({ page }) => {
+    needs("tables");
+    await open(page, [table()]);
+    await click(page, 4, 4);
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.locator('[data-name="table-cell-live"]')).toContainText("Table Orders, amount, row 2,");
+    await page.keyboard.press("ControlOrMeta+ArrowDown");
+    await expect(page.locator('[data-name="table-cell-live"]')).toContainText("row 60,");
+    await page.keyboard.press("Escape");
+    await says(page, "A12");
+    await page.keyboard.type("=SUM(");
+    await expect(page.locator('[data-name="edit-bar"]')).toBeVisible();
+    const b = (await page.locator('[data-object-id="o1"]').boundingBox())!;
+    await page.mouse.click(b.x + 3 * 120 + 40, b.y + 31);
+    await expect(page.locator('[data-name="cell-editor"] textarea')).toHaveValue("=SUM(Orders[amount]");
+    await page.keyboard.type(")");
+    await page.keyboard.press("Enter");
+    await click(page, 11, 0);
+    await says(page, /A12, 18,?300/);
+    await shot(page, "table");
+  });
+
+  test("a pivot: its groups and totals are cells of the sheet, read-only, beside its table", async ({ page }) => {
+    needs("pivots");
+    await open(page, [table(), pivot]);
+    const seen: string[] = [];
+    await expect
+      .poll(async () => {
+        seen.length = 0;
+        for (const row of [2, 3, 4]) {
+          await click(page, row, 6);
+          await page.waitForTimeout(250);
+          seen.push(((await page.locator('[data-name="active-cell-live"]').textContent()) ?? "").replace(/,(?=\d{3})/g, "").replace(/^\w+, /, "").replace(/\.0$/, ""));
+        }
+        return [...seen].sort();
+      }, { timeout: 60_000 })
+      .toEqual(["5900", "6100", "6300"]);
+    await page.keyboard.type("x");
+    await expect(page.locator('[data-name="pivot-notice"]')).toHaveText("Pivot table (read-only)");
+    await shot(page, "pivot");
+  });
+
+  test("a comment on a row: choose the key, write, and find it again after a reload", async ({ page }) => {
+    needs("comments");
+    await open(page, [table(), pivot]);
+    await click(page, 4, 1);
+    await click(page, 4, 1, "right");
+    await page.getByRole("menuitem", { name: "Comment on this row" }).click();
+    const dialog = page.getByRole("dialog", { name: "Row key of Orders" });
+    await dialog.getByRole("checkbox", { name: "id" }).click();
+    await dialog.getByRole("button", { name: "Save row key" }).click();
+    const box = page.getByRole("textbox", { name: /^Comment on Orders, id \d+/ });
+    await box.fill("Check this order");
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    // A thread, not the text still standing in the box.
+    const thread = page.locator("[data-thread-id]", { hasText: "Check this order" });
+    await expect(thread).toBeVisible();
+    await shot(page, "comment");
+    await page.reload();
+    await expect(page.locator('[data-object-id="o1"] [data-name="table-row-count"]')).toHaveText("60 rows", { timeout: 60_000 });
+    await click(page, 4, 1);
+    await page.getByRole("button", { name: /^Comments, 1 open/ }).click();
+    await expect(thread).toBeVisible();
+  });
+
+  test("extract to cells, undo and redo, then explode", async ({ page }) => {
+    needs("extract");
+    const id = await open(page, [table()]);
+    await click(page, 0, 0);
+    await page.getByRole("button", { name: "Actions for Orders" }).click();
+    await page.getByRole("menuitem", { name: "Extract to cells…" }).click();
+    const extract = page.getByRole("dialog", { name: "Extract Orders to cells" });
+    await extract.getByRole("textbox", { name: "First cell" }).fill("H2");
+    await expect(extract).toContainText("60 rows and 4 columns");
+    // A plain Trino source tells nothing of masks: the person says that the columns may go in.
+    await extract.getByRole("checkbox", { name: /cannot tell whether these columns are masked: id, region, product, amount/ }).click();
+    await expect(extract.getByRole("button", { name: "Extract", exact: true })).toBeEnabled();
+    await shot(page, "extract");
+    await extract.getByRole("button", { name: "Extract", exact: true }).click();
+    await expect(extract).toBeHidden({ timeout: 30_000 });
+    let at = await cells(id);
+    expect([at(1, 7), at(1, 10)]).toEqual(["id", "amount"]);
+    const column = (c: number, from: number) => Array.from({ length: 60 }, (_, i) => Number(at(from + i, c)));
+    expect(column(10, 2).reduce((a, b) => a + b)).toBe(18_300);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await cells(id))(1, 7), { timeout: 20_000 }).toBeNull();
+    await page.keyboard.press("ControlOrMeta+y");
+    await expect.poll(async () => (await cells(id))(1, 7), { timeout: 20_000 }).toBe("id");
+    await page.getByRole("button", { name: "Actions for Orders" }).click();
+    await page.getByRole("menuitem", { name: "Explode table…" }).click();
+    const explode = page.getByRole("dialog", { name: "Explode Orders" });
+    await explode.getByRole("checkbox", { name: /cannot tell whether these columns are masked/ }).click();
+    await explode.getByRole("button", { name: "Explode table" }).click();
+    await expect(explode).toBeHidden({ timeout: 30_000 });
+    await expect(page.locator('[data-object-id="o1"]')).toHaveCount(0);
+    at = await cells(id);
+    expect(column(3, 2).reduce((a, b) => a + b)).toBe(18_300);
+    await shot(page, "exploded");
+  });
+});
