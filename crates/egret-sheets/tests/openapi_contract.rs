@@ -823,6 +823,11 @@ fn cell_op_is_one_of_by_op_with_every_spec_variant() {
         "object_delete",
         "comment_attach",
         "pivot_toggle",
+        "extract",
+        "extract_update",
+        "extract_unlink",
+        "extract_relink",
+        "explode",
     ];
     expected.sort();
     assert_eq!(tags, expected);

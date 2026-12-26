@@ -2,6 +2,7 @@
 // gone when the tab closes), keyed by user and workbook, and holds only that user's own typing. Every access is
 // wrapped: a full or forbidden storage never breaks the grid.
 import type { CellOp, WorkbookDoc } from "@/api/generated/model";
+import { tabOf } from "../grid/sheet/opTab";
 
 export interface Unsent {
   /** The workbook `rev` the ops were made on. */
@@ -195,7 +196,7 @@ export function updateLeftBehind(user: string, wb: string, writer: string, entri
 
 /** The ops of `u` that belong to `tab` (an op without a tab belongs to it), which of them were in flight, and what is left for the other tabs. */
 export function splitByTab(u: Unsent, tab: string): { mine: CellOp[]; mineSent: boolean[]; rest: Unsent | null } {
-  const isMine = (e: UnsentEntry) => (e.op.tab ?? tab) === tab;
+  const isMine = (e: UnsentEntry) => (tabOf(e.op) ?? tab) === tab;
   const entries = entriesOf(u);
   const mine = entries.filter(isMine);
   return { mine: mine.map(e => e.op), mineSent: mine.map(e => e.sent), rest: unsentOf(entries.filter(e => !isMine(e)), aboutOf(u)) };

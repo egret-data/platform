@@ -336,7 +336,7 @@ export class SheetCellSource implements CellSource {
   applyLayout(ops: readonly CellOp[]): void {
     let changed = false;
     for (const op of ops) {
-      if (op.tab != null && op.tab !== this.tab) continue;
+      if ("tab" in op && op.tab != null && op.tab !== this.tab) continue;
       if (op.op === "resize") {
         Object.assign(this.colWidths, op.cols ?? {});
         this.rowHeights = { ...this.rowHeights, ...(op.rows ?? {}) };

@@ -65,19 +65,18 @@ pub fn normalise(merges: &mut Vec<CellRange>) {
     merges.dedup();
 }
 
-/// `B2` for a cell.
-/// The merges after inserting (`insert`) or deleting `count` rows or columns at `at`.
+/// `range` after inserting (`insert`) or deleting `count` rows or columns at `at`.
 ///
-/// Insert: a merge starting at or after `at` moves; one that `at` falls inside (after its
+/// Insert: a range starting at or after `at` moves; one that `at` falls inside (after its
 /// first line, up to its last) grows; one before `at` stays. Delete: the deleted lines leave
-/// every merge they cross; a merge left with one cell, or none, is dropped.
-pub fn shift(
-    merges: &[CellRange],
+/// every range they cross; `None` when no line is left.
+pub fn shift_range(
+    range: &CellRange,
     axis: crate::sheet::shift::Axis,
     at: u32,
     count: u32,
     insert: bool,
-) -> Vec<CellRange> {
+) -> Option<CellRange> {
     use crate::sheet::shift::Axis;
     let end = at.saturating_add(count);
     let line = |lo: u32, hi: u32| -> Option<(u32, u32)> {
@@ -99,20 +98,29 @@ pub fn shift(
             Some((start, start + len - gone - 1))
         }
     };
+    match axis {
+        Axis::Rows => line(range.r0, range.r1).map(|(r0, r1)| CellRange { r0, r1, ..*range }),
+        Axis::Cols => line(range.c0, range.c1).map(|(c0, c1)| CellRange { c0, c1, ..*range }),
+    }
+}
+
+/// The merges after an insert or delete ([`shift_range`]); one left with a single cell is dropped.
+pub fn shift(
+    merges: &[CellRange],
+    axis: crate::sheet::shift::Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+) -> Vec<CellRange> {
     let mut out: Vec<CellRange> = merges
         .iter()
-        .filter_map(|m| {
-            let moved = match axis {
-                Axis::Rows => line(m.r0, m.r1).map(|(r0, r1)| CellRange { r0, r1, ..*m }),
-                Axis::Cols => line(m.c0, m.c1).map(|(c0, c1)| CellRange { c0, c1, ..*m }),
-            }?;
-            (!is_one_cell(&moved)).then_some(moved)
-        })
+        .filter_map(|m| shift_range(m, axis, at, count, insert))
         .collect();
     normalise(&mut out);
     out
 }
 
+/// `B2` for a cell.
 pub fn a1_cell(r: u32, c: u32) -> String {
     format!("{}{}", column_letters(c), r + 1)
 }

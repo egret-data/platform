@@ -208,4 +208,67 @@ export type CellOp = {
   /** @nullable */
   key?: string | null;
   op: 'pivot_toggle';
+} | {
+  object: string;
+  /**
+     * The table's session from `open`; null when it opened without one (`pinned: false`).
+     * @nullable
+     */
+  source_session: string | null;
+  /**
+     * `review` of the preview the person saw. Anything it covers that changed since (the
+     * target, the snapshot, the table's settings, its columns, their masks, the number of
+     * rows) answers
+     * 409 `extract_review_changed` and writes nothing.
+     */
+  review: string;
+  at: CellAddr;
+  /** Write the column labels as the first row. */
+  header: boolean;
+  /** Keep an [`ExtractLink`], so the block can be updated. */
+  link: boolean;
+  /**
+     * Column ids to leave out. Must hold every masked column.
+     * @maxItems 500
+     */
+  skip_columns: string[];
+  /**
+     * Column ids the person accepted although Egret cannot tell whether they are masked.
+     * @maxItems 500
+     */
+  accept_unknown: string[];
+  op: 'extract';
+} | {
+  /** The link's id. */
+  id: string;
+  /** @nullable */
+  source_session: string | null;
+  review: string;
+  /** @maxItems 500 */
+  skip_columns: string[];
+  /** @maxItems 500 */
+  accept_unknown: string[];
+  op: 'extract_update';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  id: string;
+  op: 'extract_unlink';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  /** The step as the server sealed it; it says nothing to a client. */
+  seal: string;
+  op: 'extract_relink';
+} | {
+  object: string;
+  /** @nullable */
+  source_session: string | null;
+  review: string;
+  header: boolean;
+  /** @maxItems 500 */
+  skip_columns: string[];
+  /** @maxItems 500 */
+  accept_unknown: string[];
+  op: 'explode';
 };

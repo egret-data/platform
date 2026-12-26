@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -26,6 +28,9 @@ pub const SESSION_TTL_SECS: i64 = 8 * 60 * 60;
 /// Claims format version carried in the payload and the token prefix.
 const TOKEN_VERSION: u8 = 1;
 const TOKEN_PREFIX: &str = "v1";
+/// Of the key undo steps are sealed with; no session token starts like this.
+const UNDO_KEY_LABEL: &str = "undo-key-v1";
+const NONCE_BYTES: usize = 12;
 /// Domain label so this key never equals a key derived for another feature.
 const KEY_LABEL: &[u8] = b"egret-sheets-session-v1";
 /// Upper bound on an accepted token; anything longer is refused unparsed.
@@ -33,7 +38,7 @@ const MAX_TOKEN_LEN: usize = 16 * 1024;
 
 /// Derive the sheets-specific signing key from `security.secret_key`.
 pub fn derive_key(secret: &[u8]) -> [u8; 32] {
-    let mut mac = HmacSha256::new_from_slice(secret).expect("hmac takes any key length");
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(secret).expect("hmac takes any key length");
     mac.update(KEY_LABEL);
     mac.finalize().into_bytes().into()
 }
@@ -125,6 +130,10 @@ impl std::fmt::Debug for SessionSigner {
     }
 }
 
+fn undo_of(wb: Uuid, usr: Uuid, tab: &str) -> String {
+    serde_json::to_string(&(wb, usr, tab)).expect("ids serialize")
+}
+
 impl SessionSigner {
     pub fn new(secret: &[u8]) -> Self {
         Self::from_key(derive_key(secret))
@@ -140,7 +149,8 @@ impl SessionSigner {
     }
 
     fn mac(&self, signed: &str) -> HmacSha256 {
-        let mut mac = HmacSha256::new_from_slice(&self.key).expect("hmac takes any key length");
+        let mut mac =
+            <HmacSha256 as Mac>::new_from_slice(&self.key).expect("hmac takes any key length");
         mac.update(signed.as_bytes());
         mac
     }
@@ -178,6 +188,37 @@ impl SessionSigner {
             return Err(SessionError::Invalid);
         }
         Ok(claims)
+    }
+
+    fn undo_cipher(&self) -> Aes256Gcm {
+        let key = self.mac(UNDO_KEY_LABEL).finalize().into_bytes();
+        Aes256Gcm::new(&key)
+    }
+
+    /// `text`, an undo step of `usr` on sheet `tab`, for the client to keep: it cannot be read
+    /// or changed, and [`Self::open_undo`] gives it back for the same three only.
+    pub fn seal_undo(&self, wb: Uuid, usr: Uuid, tab: &str, text: &str) -> String {
+        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let of = undo_of(wb, usr, tab);
+        let msg = Payload {
+            msg: text.as_bytes(),
+            aad: of.as_bytes(),
+        };
+        let sealed = self.undo_cipher().encrypt(&nonce, msg);
+        let sealed = sealed.expect("a short text encrypts");
+        B64.encode([nonce.as_slice(), &sealed].concat())
+    }
+
+    pub fn open_undo(&self, seal: &str, wb: Uuid, usr: Uuid, tab: &str) -> Option<String> {
+        let bytes = B64.decode(seal).ok()?;
+        let (nonce, sealed) = bytes.split_first_chunk::<NONCE_BYTES>()?;
+        let of = undo_of(wb, usr, tab);
+        let msg = Payload {
+            msg: sealed,
+            aad: of.as_bytes(),
+        };
+        let text = self.undo_cipher().decrypt(&Nonce::from(*nonce), msg);
+        String::from_utf8(text.ok()?).ok()
     }
 
     /// Decode and check the token is for this workbook, tab and viewer and not expired.
@@ -302,7 +343,7 @@ mod tests {
         assert_eq!(derive_key(b"a"), derive_key(b"a"));
         assert_ne!(derive_key(b"a"), derive_key(b"b"));
         // The label matters: the key is not the bare HMAC of the secret over nothing.
-        let mut bare = HmacSha256::new_from_slice(b"a").unwrap();
+        let mut bare = <HmacSha256 as Mac>::new_from_slice(b"a").unwrap();
         bare.update(b"");
         let bare: [u8; 32] = bare.finalize().into_bytes().into();
         assert_ne!(derive_key(b"a"), bare);

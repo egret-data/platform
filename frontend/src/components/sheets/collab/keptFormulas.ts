@@ -3,6 +3,7 @@
 // and formulas are never rewritten here. Pure: no React, no I/O.
 import type { CellOp, CellRange, WorkbookDoc } from "@/api/generated/model";
 import { tokenize } from "../formula/tokenize";
+import { tabOf } from "../grid/sheet/opTab";
 
 /** Two tab names are one name as the server folds them (`fold_tab_name`): trimmed, NFC, lower case. */
 const fold = (name: string) => name.trim().normalize("NFC").toLowerCase();
@@ -140,8 +141,9 @@ export function splitKeptOps(
   const listedWrites: Area[] = [];
 
   for (const op of ops) {
-    const tab = op.tab ?? opts.tab ?? "";
-    const tabGone = op.tab != null && !present.has(op.tab);
+    const named = tabOf(op);
+    const tab = named ?? opts.tab ?? "";
+    const tabGone = named != null && !present.has(named);
     const namesChanged =
       changed.size > 0 &&
       inputsOf(op).some(input => {

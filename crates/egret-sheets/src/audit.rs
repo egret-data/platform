@@ -31,6 +31,12 @@ pub const IMPORT: &str = "sheet.import";
 /// A tab or a selection was exported (S4 spec §7.4): `detail` carries `tab`, `kind`, `format`,
 /// `scope`, `rows`, `columns`, `truncated`, `bytes` and `job`, never a value or the file name.
 pub const EXPORT: &str = "sheet.export";
+/// A table's rows were copied into cells, or replaced it (G6): `detail` carries `tab`, `object`,
+/// `rows`, `columns`, `cells`, the counts `skipped` and `unknown` and `linked`; never a value, a
+/// column or a filter.
+pub const EXTRACT: &str = "sheet.extract";
+pub const EXTRACT_UPDATE: &str = "sheet.extract_update";
+pub const EXPLODE: &str = "sheet.explode";
 /// A workspace admin changed the sheets limits (`resource_type` `workspace`).
 pub const SETTINGS_UPDATE: &str = "sheet.settings_update";
 /// A tab got the edit lease (S5 spec §11.3): `detail` carries `via` (`free`, `expired`,

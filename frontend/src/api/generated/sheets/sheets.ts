@@ -45,6 +45,8 @@ import type {
   ErrorBody,
   ExportJob,
   ExportRequest,
+  ExtractPreview,
+  ExtractPreviewRequest,
   FormulaCheckRequest,
   FormulaCheckResponse,
   FunctionList,
@@ -6423,6 +6425,11 @@ export type sheetsApplyOpsResponse404 = {
   status: 404
 }
 
+export type sheetsApplyOpsResponse408 = {
+  data: ErrorBody
+  status: 408
+}
+
 export type sheetsApplyOpsResponse409 = {
   data: ErrorBody
   status: 409
@@ -6443,6 +6450,11 @@ export type sheetsApplyOpsResponse428 = {
   status: 428
 }
 
+export type sheetsApplyOpsResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type sheetsApplyOpsResponse503 = {
   data: ErrorBody
   status: 503
@@ -6451,7 +6463,7 @@ export type sheetsApplyOpsResponse503 = {
 export type sheetsApplyOpsResponseSuccess = (sheetsApplyOpsResponse200) & {
   headers: Headers;
 };
-export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse503) & {
+export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse408 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse429 | sheetsApplyOpsResponse503) & {
   headers: Headers;
 };
 
@@ -7035,6 +7047,131 @@ export const useSheetsStartExport = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getSheetsStartExportMutationOptions(options), queryClient);
+    }
+    export type sheetsPreviewExtractResponse200 = {
+  data: ExtractPreview
+  status: 200
+}
+
+export type sheetsPreviewExtractResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsPreviewExtractResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsPreviewExtractResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsPreviewExtractResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsPreviewExtractResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsPreviewExtractResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type sheetsPreviewExtractResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsPreviewExtractResponseSuccess = (sheetsPreviewExtractResponse200) & {
+  headers: Headers;
+};
+export type sheetsPreviewExtractResponseError = (sheetsPreviewExtractResponse400 | sheetsPreviewExtractResponse401 | sheetsPreviewExtractResponse403 | sheetsPreviewExtractResponse404 | sheetsPreviewExtractResponse409 | sheetsPreviewExtractResponse410 | sheetsPreviewExtractResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsPreviewExtractResponse = (sheetsPreviewExtractResponseSuccess | sheetsPreviewExtractResponseError)
+
+export const getSheetsPreviewExtractUrl = (ws: string,
+    id: string,
+    tab: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tabs/${encodeURIComponent(tab)}/extract/preview`
+}
+
+/**
+ * What copying a table's rows into cells of this sheet would write, read as the caller with the checks of the write: size, target, masked columns, and what is in the way. Writes nothing and is not audited. The extract op sends `review` back.
+ * @summary Preview an extract
+ */
+export const sheetsPreviewExtract = async (ws: string,
+    id: string,
+    tab: string,
+    extractPreviewRequest: ExtractPreviewRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsPreviewExtractResponse> => {
+
+  return customInstance<sheetsPreviewExtractResponse>(getSheetsPreviewExtractUrl(ws,id,tab),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(extractPreviewRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsPreviewExtractMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsPreviewExtract>>, TError,{ws: string;id: string;tab: string;data: ExtractPreviewRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsPreviewExtract>>, TError,{ws: string;id: string;tab: string;data: ExtractPreviewRequest}, TContext> => {
+
+const mutationKey = ['sheetsPreviewExtract'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsPreviewExtract>>, {ws: string;id: string;tab: string;data: ExtractPreviewRequest}> = (props) => {
+          const {ws,id,tab,data} = props ?? {};
+
+          return  sheetsPreviewExtract(ws,id,tab,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsPreviewExtractMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsPreviewExtract>>>
+    export type SheetsPreviewExtractMutationBody = ExtractPreviewRequest
+    export type SheetsPreviewExtractMutationError = ErrorBody
+
+    /**
+ * @summary Preview an extract
+ */
+export const useSheetsPreviewExtract = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsPreviewExtract>>, TError,{ws: string;id: string;tab: string;data: ExtractPreviewRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsPreviewExtract>>,
+        TError,
+        {ws: string;id: string;tab: string;data: ExtractPreviewRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsPreviewExtractMutationOptions(options), queryClient);
     }
     export type sheetsOpenTabResponse200 = {
   data: OpenTabResponse

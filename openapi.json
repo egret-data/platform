@@ -26377,7 +26377,7 @@
           "sheets"
         ],
         "summary": "Upload a file to import",
-        "description": "Needs write on the workbook and `sheet:write`. The file is recognised by its content, not its name. Formulas arrive as their last values and text starting with `=` stays text. An XLSX file keeps its formats unless the commit says otherwise; `warnings` names what does not come across. Nothing is added to the workbook until the commit.",
+        "description": "Needs write on the workbook and `sheet:write`. The file is recognised by its content, not its name. Values only: formulas arrive as their last values and text starting with `=` stays text. Nothing is added to the workbook until the commit.",
         "operationId": "upload_import",
         "parameters": [
           {
@@ -26474,16 +26474,6 @@
           },
           "415": {
             "description": "`import_format`: not an XLSX, CSV or TSV file",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`too_many_imports`: you or others are importing other files; try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -26631,16 +26621,6 @@
           },
           "410": {
             "description": "`import_expired`: this upload has expired",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`too_many_imports`: you or others are importing other files; try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -26912,16 +26892,6 @@
           },
           "410": {
             "description": "`import_expired`: this upload has expired",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`too_many_imports`: you or others are importing other files; try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -28148,7 +28118,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`",
+            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns; an extract with nothing to write); `extract_not_alone` (`extract`, `extract_update` or `explode` beside another op); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`",
             "content": {
               "application/json": {
                 "schema": {
@@ -28168,7 +28138,7 @@
             }
           },
           "403": {
-            "description": "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`, or a `copy` of cells of a pivot, whose values are data too; nothing is written. Advisory for `set_range`: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)",
+            "description": "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent; or an extract of a table the caller may not read); `extract_forbidden` (an extract op without `sheet:export`); `extract_blocked` (an extract op while `sheets.paste_from_data = block`); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`, or a `copy` of cells of a pivot, whose values are data too; nothing is written. Advisory for `set_range`: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28187,8 +28157,18 @@
               }
             }
           },
+          "408": {
+            "description": "`body_timeout`: a body over about 1 MB took more than 2 minutes to arrive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "409": {
-            "description": "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28208,7 +28188,7 @@
             }
           },
           "413": {
-            "description": "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)",
+            "description": "`extract_too_large` (`details {cells, limit}`, or `details {max_bytes}` when its texts are over 16 MB together); `sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large`: a body over about 1 MB that does not say its size (`Content-Length`), or any over 20 MB",
             "content": {
               "application/json": {
                 "schema": {
@@ -28219,6 +28199,16 @@
           },
           "428": {
             "description": "`precondition_required`: If-Match is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`too_many_large_edits`: a body over about 1 MB while the caller's last one is not finished, or while the server has 2 going. It is read only after the permission, the lease and the rev are checked",
             "content": {
               "application/json": {
                 "schema": {
@@ -28688,7 +28678,7 @@
           "sheets"
         ],
         "summary": "Export a tab as CSV or XLSX",
-        "description": "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. Pivot and chart tabs export their flat result and offer no `selection`.",
+        "description": "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. Pivot and chart tabs export their flat result and offer no `selection`.",
         "operationId": "start_export",
         "parameters": [
           {
@@ -28803,6 +28793,148 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/extract/preview": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Preview an extract",
+        "description": "What copying a table's rows into cells of this sheet would write, read as the caller with the checks of the write: size, target, masked columns, and what is in the way. Writes nothing and is not audited. The extract op sends `review` back.",
+        "operationId": "preview_extract",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "path",
+            "description": "Key of the sheet the cells go to",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What would be written; over the limit `cells` is more than `max_cells`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input`; `invalid_op` (not a sheet tab, the object is not a table of this sheet, or no such link on it); `invalid_session`; `unsupported_engine` (not a Trino connection)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No write access to the workbook; `extract_forbidden` (no `sheet:export`); `extract_blocked` (`sheets.paste_from_data = block`); `source_forbidden`; `session_forbidden` (the session belongs to another user)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook, tab or table",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`extract_source_gone`: the linked table is no longer in the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "`session_expired`: open the table again",
             "content": {
               "application/json": {
                 "schema": {
@@ -87375,6 +87507,24 @@
           "pivots_pending": {
             "type": "boolean",
             "description": "A pivot this sheet shows, or one on another sheet its formulas read, is not calculated yet\nfor this viewer (G4): call `pivots/run` with `pivots: []`. Until then those formulas are\n`#N/A`. Absent when false."
+          },
+          "extract": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExtractReport",
+                "description": "What an extract op wrote; absent for every other op (G6)."
+              }
+            ]
+          },
+          "extracts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedBlock"
+            },
+            "description": "Every extract link of the path's sheet after the ops; absent when it has none (G6)."
           }
         }
       },
@@ -90091,6 +90241,218 @@
                 "type": "string",
                 "enum": [
                   "pivot_toggle"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "G6: copy the rows of table `object` into cells of the path's sheet from `at`, as the\ncaller reads them. Everyone who can open the workbook then sees the values, so it needs\n`sheet:export` and `sheets.paste_from_data` not `block`. Must be the only op of its\nrequest. The inverse is a `clear`; it never asks the source again.",
+            "required": [
+              "object",
+              "source_session",
+              "review",
+              "at",
+              "header",
+              "link",
+              "skip_columns",
+              "accept_unknown",
+              "op"
+            ],
+            "properties": {
+              "object": {
+                "type": "string"
+              },
+              "source_session": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The table's session from `open`; null when it opened without one (`pinned: false`)."
+              },
+              "review": {
+                "type": "string",
+                "description": "`review` of the preview the person saw. Anything it covers that changed since (the\ntarget, the snapshot, the table's settings, its columns, their masks, the number of\nrows) answers\n409 `extract_review_changed` and writes nothing."
+              },
+              "at": {
+                "$ref": "#/components/schemas/CellAddr"
+              },
+              "header": {
+                "type": "boolean",
+                "description": "Write the column labels as the first row."
+              },
+              "link": {
+                "type": "boolean",
+                "description": "Keep an [`ExtractLink`], so the block can be updated."
+              },
+              "skip_columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Column ids to leave out. Must hold every masked column.",
+                "maxItems": 500
+              },
+              "accept_unknown": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Column ids the person accepted although Egret cannot tell whether they are masked.",
+                "maxItems": 500
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "extract"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "G6: run a linked extract again as the caller and replace its block. Checks as `extract`.\nEach column keeps its place: one that is skipped or that the table no longer shows is left\nempty, and comes back with a later update. A block without header whose table has no rows\nleft keeps one empty row.",
+            "required": [
+              "id",
+              "source_session",
+              "review",
+              "skip_columns",
+              "accept_unknown",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "The link's id."
+              },
+              "source_session": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "review": {
+                "type": "string"
+              },
+              "skip_columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500
+              },
+              "accept_unknown": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "extract_update"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "G6: forget a link; its cells stay. The inverse is `extract_relink`.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "extract_unlink"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "G6: put a link back as it was; an `inverse` has it for whatever removed or changed one.\nOnly the person who got that `inverse` can send it, unchanged, to the same sheet; anything\nelse is `invalid_op`. It gives no right to the table: an update checks everything again as\nits caller. When the table is no longer in the workbook, or the cells of the block are not\nwhat they were, the op does nothing.",
+            "required": [
+              "seal",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "seal": {
+                "type": "string",
+                "description": "The step as the server sealed it; it says nothing to a client."
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "extract_relink"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "G6: replace table `object`, on the path's sheet, with its rows as cells from the table's\ntop-left cell. Checks as `extract`. The inverse clears the cells and puts the table back.",
+            "required": [
+              "object",
+              "source_session",
+              "review",
+              "header",
+              "skip_columns",
+              "accept_unknown",
+              "op"
+            ],
+            "properties": {
+              "object": {
+                "type": "string"
+              },
+              "source_session": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "review": {
+                "type": "string"
+              },
+              "header": {
+                "type": "boolean"
+              },
+              "skip_columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500
+              },
+              "accept_unknown": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "explode"
                 ]
               }
             }
@@ -110807,13 +111169,6 @@
               }
             ]
           },
-          "warnings": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ExportWarning"
-            },
-            "description": "What the file holds differently from the tab, once `done`; absent when nothing."
-          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -110893,40 +111248,233 @@
           "expired"
         ]
       },
-      "ExportWarning": {
+      "ExtractBlock": {
         "type": "object",
-        "description": "One notice about a finished export (G7b): a fixed code, a sentence and a count.",
+        "description": "The first thing in the way of an extract.",
         "required": [
-          "code",
-          "message",
-          "count"
+          "kind",
+          "range",
+          "name"
         ],
         "properties": {
-          "code": {
-            "$ref": "#/components/schemas/ExportWarningCode"
+          "kind": {
+            "$ref": "#/components/schemas/ExtractBlockKind"
           },
-          "message": {
-            "type": "string"
+          "range": {
+            "$ref": "#/components/schemas/CellRange"
           },
-          "count": {
+          "name": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int64",
-            "description": "How many cells or areas it affects; `null` when not counted.",
-            "minimum": 0
+            "description": "The object's name; null for the other kinds."
           }
         }
       },
-      "ExportWarningCode": {
+      "ExtractBlockKind": {
         "type": "string",
         "enum": [
-          "text_truncated",
-          "not_a_number",
-          "merges_not_exported",
-          "formats_not_in_csv"
+          "cells",
+          "merge",
+          "object",
+          "sheet_edge"
         ]
+      },
+      "ExtractMode": {
+        "type": "string",
+        "enum": [
+          "extract",
+          "explode",
+          "update"
+        ]
+      },
+      "ExtractPreview": {
+        "type": "object",
+        "description": "What an extract would write, for the caller, now. Nothing is written or audited.",
+        "required": [
+          "review",
+          "rows",
+          "columns",
+          "cells",
+          "max_cells",
+          "range",
+          "masked",
+          "unknown",
+          "blank",
+          "blocked_by",
+          "used_by"
+        ],
+        "properties": {
+          "review": {
+            "type": "string",
+            "description": "Send it back in the op. It stands for the target (sheet, cell, header), the snapshot, the\ntable's settings, its columns, their masks and the number of rows, and grants nothing: the\nop checks every permission again."
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "columns": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Visible columns without the masked ones.",
+            "minimum": 0
+          },
+          "cells": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Including the header row.",
+            "minimum": 0
+          },
+          "max_cells": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "range": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellRange",
+                "description": "Null when nothing would be written."
+              }
+            ]
+          },
+          "masked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the columns masked for the caller, which must be skipped."
+          },
+          "unknown": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the columns Egret cannot tell about; each is skipped or accepted."
+          },
+          "blank": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`update` only: ids of the block's columns that stay empty, because they are masked for the\ncaller or the table no longer shows them. The others keep their places."
+          },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExtractBlock"
+              }
+            ]
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`explode` only, at most 20: the cells and objects that read the table."
+          }
+        }
+      },
+      "ExtractPreviewRequest": {
+        "type": "object",
+        "description": "`POST …/tabs/{tab}/extract/preview`.",
+        "required": [
+          "object",
+          "source_session",
+          "mode",
+          "at",
+          "header",
+          "extract_id"
+        ],
+        "properties": {
+          "object": {
+            "type": "string",
+            "description": "The table to read; ignored for `update`, which reads the link's."
+          },
+          "source_session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The table's session from `open`; null when it opened without one (`pinned: false`)."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ExtractMode"
+          },
+          "at": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellAddr",
+                "description": "Where an extract would go; ignored for `explode` and `update`."
+              }
+            ]
+          },
+          "header": {
+            "type": "boolean",
+            "description": "Ignored for `update`, which keeps the link's."
+          },
+          "extract_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The link to update; required for `update`, ignored otherwise."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExtractReport": {
+        "type": "object",
+        "description": "What an `extract`, `extract_update` or `explode` wrote.",
+        "required": [
+          "rows",
+          "columns",
+          "skipped",
+          "long_numbers",
+          "truncated"
+        ],
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "columns": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the columns left out, those of the updated link that the table no longer shows too."
+          },
+          "long_numbers": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Numbers of more than 15 digits, written as text so that no digit is lost.",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Texts that lost characters: cut at the length a cell holds, or without the NUL characters\nno cell can store.",
+            "minimum": 0
+          }
+        }
       },
       "FeatureDto": {
         "type": "object",
@@ -112863,11 +113411,6 @@
           },
           "tab_name": {
             "type": "string"
-          },
-          "keep_formats": {
-            "type": "boolean",
-            "description": "XLSX: keep number formats, fonts, colours, borders, alignment, merged cells, column\nwidths, row heights and frozen panes. `false`: values only. Ignored for CSV/TSV.",
-            "default": true
           }
         }
       },
@@ -112967,28 +113510,6 @@
           "tsv"
         ]
       },
-      "ImportFormats": {
-        "type": "object",
-        "description": "The formats an XLSX worksheet brings when imported with `keep_formats` (G7b).",
-        "required": [
-          "styled_cells",
-          "merges"
-        ],
-        "properties": {
-          "styled_cells": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Cells with a format, empty ones included.",
-            "minimum": 0
-          },
-          "merges": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Merged areas.",
-            "minimum": 0
-          }
-        }
-      },
       "ImportPreview": {
         "type": "object",
         "description": "An uploaded file, parsed but not stored as a tab yet (S4 spec §5.1).",
@@ -113087,23 +113608,11 @@
             "format": "int64",
             "minimum": 0
           },
-          "formats": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ImportFormats",
-                "description": "What `keep_formats` keeps; absent for CSV/TSV and when the formats cannot be read."
-              }
-            ]
-          },
           "warnings": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ImportWarning"
-            },
-            "description": "Notices of an import that keeps the formats."
+            }
           },
           "expires_at": {
             "type": "string",
@@ -113234,12 +113743,7 @@
           "import_type_mismatch",
           "text_truncated",
           "fake_leap_day",
-          "too_many_cells",
-          "formats_changed",
-          "formats_dropped",
-          "merges_dropped",
-          "rules_dropped",
-          "styles_unreadable"
+          "too_many_cells"
         ]
       },
       "ImportedFlowDto": {
@@ -113989,6 +114493,37 @@
           },
           "table": {
             "type": "string"
+          }
+        }
+      },
+      "LinkedBlock": {
+        "type": "object",
+        "description": "A linked block as everyone who opens the workbook sees it (G6). Its columns are left out: a\nreader may not know the table's.",
+        "required": [
+          "id",
+          "object",
+          "range",
+          "header",
+          "at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "description": "The table's id. The link stays when the table is gone; an update then answers 409\n`extract_source_gone`."
+          },
+          "range": {
+            "$ref": "#/components/schemas/CellRange"
+          },
+          "header": {
+            "type": "boolean"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the block was last written."
           }
         }
       },
@@ -122850,6 +123385,13 @@
               "$ref": "#/components/schemas/CellRange"
             },
             "description": "Merged areas, sorted by top-left cell; `[]` when none."
+          },
+          "extracts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedBlock"
+            },
+            "description": "Blocks extracted from a table with a link (G6); absent when the sheet has none."
           }
         }
       },

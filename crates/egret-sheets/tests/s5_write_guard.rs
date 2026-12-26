@@ -594,6 +594,11 @@ fn every_sheets_write_route_is_guarded_or_listed_with_a_reason() {
             "/{id}",
             "permanent delete of a trashed workbook; trash ended the lease",
         ),
+        (
+            "post",
+            "/{id}/tabs/{tab}/extract/preview",
+            "a read; the extract itself is a cells op",
+        ),
         ("post", "/{id}/comments", "comments are not edits (§6)"),
         (
             "post",

@@ -475,6 +475,30 @@ fn reads(doc: &WorkbookDoc, viz: &dto::SheetViz) -> Option<(SheetTab, SheetViz)>
     effective_viz(doc, &to_internal(viz).ok()?).ok()
 }
 
+/// The size `viewer` saw a pivot of `workbook` at within the hour.
+fn remembered(memory: Arc<PivotMemory>, viewer: Uuid, workbook: Uuid) -> pivot_ops::Remembered {
+    Arc::new(move |o: &SheetObject| {
+        let SheetObject::Pivot { id, viz, .. } = o else {
+            return None;
+        };
+        memory.extents.get(&ExtentKey {
+            viewer,
+            workbook,
+            pivot: id.clone(),
+            viz: viz_hash(viz),
+        })
+    })
+}
+
+/// The pivots of `workbook` by the sizes the caller saw last, for an answer that calculates none.
+pub(crate) fn last_seen(st: &SheetsApiState, ctx: &WorkspaceContext, workbook: Uuid) -> Pivots {
+    let memory = st.sheets.viz.pivots.clone();
+    Pivots {
+        remembered: Some(remembered(memory, ctx.principal.user_id.0, workbook)),
+        ..Pivots::default()
+    }
+}
+
 /// The pivots of a workbook as one viewer sees them, for one request.
 #[derive(Clone, Default)]
 pub struct PreparedPivots {
@@ -980,20 +1004,8 @@ impl PreparedPivots {
             out.seen.insert(id.clone(), seen);
         }
         let (viewer, workbook) = (self.viewer, self.workbook);
-        out.remembered = self.memory.clone().map(|m| {
-            let size = move |o: &SheetObject| {
-                let SheetObject::Pivot { id, viz, .. } = o else {
-                    return None;
-                };
-                m.extents.get(&ExtentKey {
-                    viewer,
-                    workbook,
-                    pivot: id.clone(),
-                    viz: viz_hash(viz),
-                })
-            };
-            Arc::new(size) as _
-        });
+        let memory = self.memory.clone();
+        out.remembered = memory.map(|m| remembered(m, viewer, workbook));
         out
     }
 

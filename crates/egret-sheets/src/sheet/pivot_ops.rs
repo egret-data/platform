@@ -139,7 +139,7 @@ pub struct PivotCell {
     pub data_of: Option<String>,
 }
 
-type Remembered = Arc<dyn Fn(&SheetObject) -> Option<PivotExtent> + Send + Sync>;
+pub type Remembered = Arc<dyn Fn(&SheetObject) -> Option<PivotExtent> + Send + Sync>;
 
 /// The requester's pivots, for the ops of one request.
 #[derive(Default)]

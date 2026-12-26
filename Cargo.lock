@@ -4153,6 +4153,7 @@ dependencies = [
 name = "egret-sheets"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "async-trait",
  "axum",

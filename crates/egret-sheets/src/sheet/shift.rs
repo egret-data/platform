@@ -667,9 +667,49 @@ fn bracket_end(chars: &[char], p: usize) -> usize {
     chars.len()
 }
 
+/// How many cells `areas` cover together.
+pub fn covered(areas: &[CellRange]) -> u64 {
+    let mut rows: Vec<u64> = areas
+        .iter()
+        .flat_map(|a| [u64::from(a.r0), u64::from(a.r1) + 1])
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    let mut by_column: Vec<&CellRange> = areas.iter().collect();
+    by_column.sort_unstable_by_key(|a| a.c0);
+    rows.windows(2)
+        .map(|w| {
+            // Between two edges every row has the same areas.
+            let (mut wide, mut done) = (0u64, 0u64);
+            for a in &by_column {
+                if u64::from(a.r0) <= w[0] && u64::from(a.r1) + 1 >= w[1] {
+                    let (from, to) = (u64::from(a.c0).max(done), u64::from(a.c1) + 1);
+                    if to > from {
+                        wide += to - from;
+                        done = to;
+                    }
+                }
+            }
+            wide * (w[1] - w[0])
+        })
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covered_counts_a_cell_once() {
+        let a = |r0, c0, r1, c1| CellRange { r0, c0, r1, c1 };
+        assert_eq!(covered(&[]), 0);
+        assert_eq!(covered(&[a(0, 0, 9, 9)]), 100);
+        assert_eq!(covered(&[a(0, 0, 9, 9), a(2, 2, 3, 3), a(0, 0, 9, 9)]), 100);
+        // Overlapping corners, a gap, and one far away.
+        assert_eq!(covered(&[a(0, 0, 1, 1), a(1, 1, 2, 2)]), 7);
+        assert_eq!(covered(&[a(0, 0, 0, 0), a(0, 5, 0, 6), a(50, 0, 50, 0)]), 4);
+        assert_eq!(covered(&[a(0, 0, u32::MAX, 0)]), 1 << 32);
+    }
 
     fn off(f: &str, dr: i64, dc: i64) -> String {
         rewrite(f, "S", &Edit::Offset { dr, dc }).unwrap_or_else(|| f.to_string())

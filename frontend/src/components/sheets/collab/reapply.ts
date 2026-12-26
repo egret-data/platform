@@ -1,5 +1,6 @@
 // S5 §5.3: whether kept ops may be sent again, and the list the recovery banner shows. Pure functions.
 import type { CellOp, CellRange, StylePatch } from "@/api/generated/model";
+import { tabOf } from "../grid/sheet/opTab";
 import { cellName, columnLetter } from "../grid/theme/sheetTheme";
 import type { Unsent } from "./unsentStore";
 
@@ -77,7 +78,7 @@ function rowCount(op: CellOp): number {
 
 /** The rows of one op, at most `room` of them. */
 function rowsOf(op: CellOp, room: number): OpRow[] {
-  const tab = op.tab ?? "";
+  const tab = tabOf(op) ?? "";
   const one = (cell: string, text: string): OpRow[] => [{ tab, cell, text }];
   switch (op.op) {
     case "set":

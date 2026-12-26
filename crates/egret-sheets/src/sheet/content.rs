@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::dto::{BorderSide, Borders, CellRange, CellStyle, HAlign, VAlign, Wrap};
+use crate::dto::{BorderSide, Borders, CellRange, CellStyle, ExtractLink, HAlign, VAlign, Wrap};
 use crate::sheet::merges;
 
 /// Grid size shown for a new or small sheet tab.
@@ -118,6 +118,44 @@ pub struct StoredFrozen {
 /// One stored cell: `[row, col, input, style]`.
 pub type StoredCell = (u32, u32, String, u32);
 
+/// One stored extract link (G6). Fields in alphabetical order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredExtract {
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub columns: Vec<String>,
+    pub header: bool,
+    pub id: String,
+    pub object: String,
+    /// `[r0, c0, r1, c1]`, zero-based inclusive.
+    pub range: [u32; 4],
+}
+
+impl StoredExtract {
+    fn of(l: &ExtractLink) -> Self {
+        let r = &l.range;
+        Self {
+            at: l.at,
+            columns: l.columns.clone(),
+            header: l.header,
+            id: l.id.clone(),
+            object: l.object.clone(),
+            range: [r.r0, r.c0, r.r1, r.c1],
+        }
+    }
+
+    fn link(&self) -> ExtractLink {
+        let [r0, c0, r1, c1] = self.range;
+        ExtractLink {
+            id: self.id.clone(),
+            object: self.object.clone(),
+            range: CellRange { r0, c0, r1, c1 },
+            header: self.header,
+            columns: self.columns.clone(),
+            at: self.at,
+        }
+    }
+}
+
 /// Canonical stored content of a sheet tab. Fields in alphabetical order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetContent {
@@ -126,6 +164,9 @@ pub struct SheetContent {
     #[serde(default)]
     pub col_widths: BTreeMap<String, u32>,
     pub cols: u32,
+    /// Links of extracted blocks; left out when there are none (G6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracts: Vec<StoredExtract>,
     #[serde(default)]
     pub frozen: StoredFrozen,
     /// Merged areas sorted by `(r0, c0)`; left out when there are none (G7a).
@@ -279,6 +320,8 @@ pub struct Grid {
     pub frozen: StoredFrozen,
     /// Merged areas, sorted by `(r0, c0)`, each at least two cells (G7a).
     pub merges: Vec<CellRange>,
+    /// Links of extracted blocks (G6).
+    pub extracts: Vec<ExtractLink>,
 }
 
 /// Why stored or client content could not be read.
@@ -345,6 +388,7 @@ impl Grid {
             row_heights,
             frozen: c.frozen,
             merges,
+            extracts: c.extracts.iter().map(StoredExtract::link).collect(),
         };
         g.normalise();
         Ok(g)
@@ -357,6 +401,46 @@ impl Grid {
         self.col_widths.retain(|_, w| *w != DEFAULT_COL_WIDTH);
         self.row_heights.retain(|_, h| *h != DEFAULT_ROW_HEIGHT);
         merges::normalise(&mut self.merges);
+        self.extracts
+            .sort_by(|a, b| (a.range.r0, a.range.c0, &a.id).cmp(&(b.range.r0, b.range.c0, &b.id)));
+    }
+
+    /// The styles of the cells of `range` that have one, as rectangles of one style: cells beside
+    /// each other join, then equal stretches of rows below each other.
+    pub fn style_areas(&self, range: &CellRange) -> Vec<(CellRange, &StyleAttrs)> {
+        let mut runs: Vec<(CellRange, &StyleAttrs)> = Vec::new();
+        for (&(r, c), cell) in self.cells.range((range.r0, 0)..=(range.r1, u32::MAX)) {
+            if c < range.c0 || c > range.c1 || cell.style.is_default() {
+                continue;
+            }
+            match runs.last_mut() {
+                Some((a, style)) if a.r0 == r && a.c1 + 1 == c && **style == cell.style => a.c1 = c,
+                _ => {
+                    let one = CellRange {
+                        r0: r,
+                        c0: c,
+                        r1: r,
+                        c1: c,
+                    };
+                    runs.push((one, &cell.style));
+                }
+            }
+        }
+        let mut out: Vec<(CellRange, &StyleAttrs)> = Vec::new();
+        // The last area with these columns.
+        let mut above: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+        for (run, style) in runs {
+            match above.get(&(run.c0, run.c1)) {
+                Some(&i) if out[i].1 == style && out[i].0.r1 + 1 == run.r0 => {
+                    out[i].0.r1 = run.r1;
+                }
+                _ => {
+                    above.insert((run.c0, run.c1), out.len());
+                    out.push((run, style));
+                }
+            }
+        }
+        out
     }
 
     /// Style id → attributes for every style this grid uses (always includes 0).
@@ -456,6 +540,7 @@ impl Grid {
                 .map(|(k, v)| (k.to_string(), *v))
                 .collect(),
             cols,
+            extracts: g.extracts.iter().map(StoredExtract::of).collect(),
             frozen: g.frozen,
             merges: g.merges.iter().map(|m| [m.r0, m.c0, m.r1, m.c1]).collect(),
             row_heights: g

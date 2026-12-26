@@ -26,6 +26,7 @@ use crate::dto::*;
 use crate::index::{BoundaryIndex, BuildOutcome, CacheStatus, IndexScope, BOUNDARY_STEP};
 use crate::resolved::TabQueryError;
 use crate::session::{SessionClaims, SessionError, SessionSigner};
+use crate::sheet::large_body::NoPlace;
 use crate::source::{self, ResolvedSource, SourceError};
 use crate::tab::ViewerExec;
 use crate::window::{self, FIRST_SCREEN_ROWS};
@@ -173,6 +174,10 @@ pub enum SheetsHttpError {
     VersionConflict { current_rev: i64, applied: bool },
     /// 413: the request body is over the sheets body limit.
     PayloadTooLarge,
+    /// 429 `too_many_large_edits`: no place for another body over the normal limit (G6).
+    TooManyLargeEdits(NoPlace),
+    /// 408 `body_timeout`: a body over the normal limit did not arrive in time (G6).
+    BodyTimeout,
     /// 409: permanent delete of a workbook that is not in the trash.
     NotTrashed,
     /// 403 `source_forbidden`: the viewer may not read the tab's source.
@@ -299,6 +304,8 @@ pub enum SheetsHttpError {
     RowKeyNotUnique,
     /// 409 `row_key_missing`: the table has no row key yet.
     RowKeyMissing,
+    /// G6: an extract or its preview was refused.
+    Extract(crate::routes_extract::ExtractRefused),
 }
 
 /// `export_forbidden` (S4 spec §6.3).
@@ -343,6 +350,7 @@ pub(crate) fn domain(e: SheetsHttpError) -> ApiError<SheetsHttpError> {
 impl IntoResponse for SheetsHttpError {
     fn into_response(self) -> Response {
         match self {
+            Self::Extract(e) => e.into_response(),
             Self::NotImplemented => (
                 StatusCode::NOT_IMPLEMENTED,
                 Json(ErrorBody {
@@ -394,6 +402,26 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
+            Self::TooManyLargeEdits(why) => s5_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_large_edits",
+                match why {
+                    NoPlace::Yours => {
+                        "Your last large change is still being saved. Try again when it is done."
+                    }
+                    NoPlace::Server => {
+                        "The server is saving other large changes. Try again in a moment."
+                    }
+                }
+                .into(),
+                None,
+            ),
+            Self::BodyTimeout => s5_error(
+                StatusCode::REQUEST_TIMEOUT,
+                "body_timeout",
+                "This change took too long to arrive. Check your connection and try again.".into(),
+                None,
+            ),
             Self::NotTrashed => (
                 StatusCode::CONFLICT,
                 Json(ErrorBody {
@@ -861,7 +889,7 @@ pub const PASTE_BLOCKED_MESSAGE: &str = "Your admin does not allow pasting data-
 sheet tabs; use SUMIFS or XLOOKUP instead";
 
 /// `213400` → `213,400` for messages.
-fn thousands(n: u64) -> String {
+pub(crate) fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, ch) in digits.chars().enumerate() {
@@ -2653,7 +2681,7 @@ fn building(progress: f32) -> Response {
 
 /// Map a count/summary/edge failure. `IndexRequired` cannot happen here (the
 /// routes ensure the index first) and is a server fault if it ever does.
-fn tab_error(e: TabQueryError, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+pub(crate) fn tab_error(e: TabQueryError, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
     match e {
         TabQueryError::Invalid(v) => v.into(),
         TabQueryError::Engine(e) => scrubbed_engine_error(e, src),

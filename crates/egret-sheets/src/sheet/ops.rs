@@ -15,6 +15,7 @@ use crate::dto::{
     Anchor, BorderSide, BordersPatch, CellOp, CellRange, ClearWhat, CopyMode, MergeMode,
     SheetObject, StylePatch,
 };
+use crate::extract::links;
 use crate::sheet::content::{
     Grid, GridCell, StoredBorders, StyleAttrs, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS,
     MAX_ROWS,
@@ -78,6 +79,11 @@ pub fn op_tab<'a>(op: &'a CellOp, default_tab: &'a str) -> &'a str {
         | CellOp::ObjectUpdate { tab, .. }
         | CellOp::ObjectDelete { tab, .. } => tab,
         CellOp::CommentAttach { tab, .. } | CellOp::PivotToggle { tab, .. } => tab,
+        CellOp::ExtractUnlink { tab, .. } | CellOp::ExtractRelink { tab, .. } => tab,
+        // G6: always on the path's sheet.
+        CellOp::Extract { .. } | CellOp::ExtractUpdate { .. } | CellOp::Explode { .. } => {
+            return default_tab
+        }
     };
     tab.as_deref().unwrap_or(default_tab)
 }
@@ -86,7 +92,7 @@ fn area(r: &CellRange) -> u64 {
     (u64::from(r.r1.saturating_sub(r.r0)) + 1) * (u64::from(r.c1.saturating_sub(r.c0)) + 1)
 }
 
-/// Cells an op request touches, for the 100,000-cells-per-request limit (spec §6.2).
+/// Cells an op request writes, op by op.
 pub fn cells_touched(ops: &[CellOp]) -> u64 {
     ops.iter()
         .map(|op| match op {
@@ -118,9 +124,62 @@ pub fn cells_touched(ops: &[CellOp]) -> u64 {
             | CellOp::PivotToggle { .. } => 0,
             // S5 B6: places of comment threads, no cells.
             CellOp::CommentAttach { .. } => 0,
+            // G6: capped by `extract::MAX_CELLS` once the rows are read.
+            CellOp::Extract { .. }
+            | CellOp::ExtractUpdate { .. }
+            | CellOp::ExtractUnlink { .. }
+            | CellOp::ExtractRelink { .. }
+            | CellOp::Explode { .. } => 0,
         })
         .sum()
 }
+
+/// Cells an op request covers, for the 100,000-cells-per-request limit (spec §6.2). A cell that
+/// several ops write counts once, so an undo that clears a block, puts its styles back and then
+/// its values is as large as the block; ops that write the same cells over and over count by
+/// their work instead ([`MOST_PASSES`]).
+pub fn cells_covered(ops: &[CellOp]) -> u64 {
+    let work = cells_touched(ops);
+    if ops.len() < 2 {
+        return work;
+    }
+    let mut areas: BTreeMap<&str, Vec<CellRange>> = BTreeMap::new();
+    let mut rest = 0;
+    for op in ops {
+        let area = match op {
+            CellOp::SetRange { r, c, inputs, .. } => {
+                let width = inputs.first().map_or(0, Vec::len);
+                (width > 0 && inputs.iter().all(|row| row.len() == width)).then(|| CellRange {
+                    r0: *r,
+                    c0: *c,
+                    r1: r.saturating_add(inputs.len() as u32 - 1),
+                    c1: c.saturating_add(width as u32 - 1),
+                })
+            }
+            CellOp::SetAll { range, .. }
+            | CellOp::Clear { range, .. }
+            | CellOp::Format { range, .. }
+            | CellOp::Merge { range, .. }
+            | CellOp::Unmerge { range, .. } => {
+                (range.r0 <= range.r1 && range.c0 <= range.c1).then_some(*range)
+            }
+            _ => None,
+        };
+        match area {
+            Some(a) => areas.entry(op_tab(op, "")).or_default().push(a),
+            None => rest += cells_touched(std::slice::from_ref(op)),
+        }
+    }
+    let distinct: u64 = areas
+        .values()
+        .map(|a| crate::sheet::shift::covered(a))
+        .sum();
+    (distinct + rest).max(work.div_ceil(MOST_PASSES)).min(work)
+}
+
+/// How often one request may write every cell it is allowed to touch: the undo of an extract's
+/// update clears the block, resets it, styles it and writes it, at most.
+const MOST_PASSES: u64 = 5;
 
 /// Whether `op` edits a sheet object rather than cells (G2).
 pub fn is_object_op(op: &CellOp) -> bool {
@@ -501,23 +560,22 @@ fn one(r: u32, c: u32) -> CellRange {
 }
 
 /// Ops that put back the styles of `range` as they are now: one reset of the whole range to the
-/// default (every field explicit, `null` resets), then each non-default cell.
-fn style_restore(tab: &str, grid: &Grid, range: &CellRange) -> Vec<CellOp> {
+/// default (every field explicit, `null` resets), then each area of one other style.
+pub(crate) fn style_restore(tab: &str, grid: &Grid, range: &CellRange) -> Vec<CellOp> {
     let mut out = vec![CellOp::Format {
         tab: Some(tab.to_string()),
         range: *range,
         style: full_patch(&StyleAttrs::default()),
     }];
-    for ((r, c), cell) in grid.cells.range((range.r0, 0)..=(range.r1, u32::MAX)) {
-        if *c < range.c0 || *c > range.c1 || cell.style.is_default() {
-            continue;
-        }
-        out.push(CellOp::Format {
-            tab: Some(tab.to_string()),
-            range: one(*r, *c),
-            style: full_patch(&cell.style),
-        });
-    }
+    out.extend(
+        grid.style_areas(range)
+            .into_iter()
+            .map(|(range, style)| CellOp::Format {
+                tab: Some(tab.to_string()),
+                range,
+                style: full_patch(style),
+            }),
+    );
     out
 }
 
@@ -742,6 +800,16 @@ pub fn apply(
     apply_in(grids, &env, default_tab, ops, &mut objects)
 }
 
+/// Whether table `id` is in the workbook, or comes back in this request.
+fn has_table(env: &Env<'_>, objects: &ObjectMap, ops: &[CellOp], id: &str) -> bool {
+    let is = |o: &SheetObject| matches!(o, SheetObject::Table { .. }) && o.id() == id;
+    env.data_tabs.contains(id)
+        || objects.values().flatten().any(is)
+        || ops
+            .iter()
+            .any(|op| matches!(op, CellOp::ObjectInsert { object, .. } if is(object)))
+}
+
 /// Apply `ops` in order to `grids` (tab key → grid of every sheet tab). On failure nothing tells
 /// which ops already applied: the caller discards the grids.
 pub fn apply_in(
@@ -771,6 +839,10 @@ pub fn apply_in(
                 format!("No sheet tab `{key}` in this workbook"),
             ));
         }
+        // G6: `extract::write` applies these with the rows the route read.
+        if op.reads_source() {
+            return Err(invalid(index, "Extract must be the only change"));
+        }
         if is_object_op(op) {
             let inv = object_op(index, op, &key, grids, env, objects, &mut applied)?;
             undo.push(inv);
@@ -780,6 +852,17 @@ pub fn apply_in(
         if let CellOp::CommentAttach { items, .. } = op {
             crate::collab::places::check_attach(items).map_err(|r| invalid(index, r))?;
             continue;
+        }
+        // G6: a link to a table that is gone is of no use; the cells of the undo still come back.
+        // Nor is a link over cells somebody changed since: an update would replace them.
+        if let CellOp::ExtractRelink {
+            step: Some(step), ..
+        } = op
+        {
+            let same = links::cells_hash(grid_mut(grids, &key), &step.link.range) == step.cells;
+            if !same || !has_table(env, objects, ops, &step.link.object) {
+                continue;
+            }
         }
         let rows_before = last_rows(grids, env.max_rows);
         let inv = match op {
@@ -1417,6 +1500,7 @@ pub fn moves_layout(ops: &[CellOp]) -> bool {
                 | CellOp::ObjectMove { .. }
                 | CellOp::ObjectResize { .. }
                 | CellOp::ObjectDelete { .. }
+                | CellOp::Explode { .. }
         )
     })
 }
@@ -1532,6 +1616,7 @@ fn one_tab(
             let mut inv = Vec::new();
             if matches!(what, ClearWhat::Contents | ClearWhat::All) {
                 inv.push(input_restore(&key, grid, range));
+                inv.extend(links::cleared(grid, &key, range));
             }
             if matches!(what, ClearWhat::Formats | ClearWhat::All) {
                 inv.extend(style_restore(&key, grid, range));
@@ -1582,6 +1667,14 @@ fn one_tab(
                 patch_range(grid, r, &patch, touched);
             }
             inv
+        }
+        CellOp::ExtractUnlink { id, .. } => {
+            vec![links::unlink(grid, &key, id).map_err(|r| invalid(index, r))?]
+        }
+        CellOp::ExtractRelink { step, .. } => {
+            let step = step.as_ref();
+            let step = step.ok_or_else(|| invalid(index, "A link comes from an undo step only"))?;
+            vec![links::attach(grid, &key, &step.link).map_err(|r| invalid(index, r))?]
         }
         CellOp::Resize { cols, rows, .. } => {
             let empty = BTreeMap::new();
@@ -2140,6 +2233,8 @@ fn shifting(
                 v.extend(style_restore(key, d, &to_rect));
                 v
             };
+            let lifted = links::lift(grid_mut(grids, &src.tab), &src.range);
+            let covered = links::cleared(grid_mut(grids, key), key, &to_rect);
             let moved: Vec<((u32, u32), GridCell)> = {
                 let s = grid_mut(grids, &src.tab);
                 cells_in(s, &src.range)
@@ -2196,6 +2291,9 @@ fn shifting(
                 inv.extend(moved_merges.iter().map(|m| merge_op(&src.tab, *m)));
                 inv.extend(old_dst.iter().map(|m| merge_op(key, *m)));
             }
+            let way = (src.tab.as_str(), key);
+            let landed = links::land(grid_mut(grids, key), lifted, covered, way, (dr, dc));
+            inv.extend(landed.map_err(|r| invalid(index, r))?);
             applied.tabs.insert(src.tab.clone());
             Ok(inv)
         }
@@ -2321,6 +2419,7 @@ fn insert_lines(
             .merges
             .iter()
             .any(|m| pushed_off(merge_lines(axis, m).1))
+        || links::pushed_off(grid, axis, pushed_off)
     {
         return Err(invalid(
             index,
@@ -2358,6 +2457,7 @@ fn insert_lines(
         .collect();
     // The delete that undoes this shrinks grown merges back and moves moved ones back.
     grid.merges = merges::shift(&grid.merges, axis, at, count, true);
+    links::lines(grid, axis, at, count, true);
     let mut inv = vec![line_op(axis, false, key, at, count)];
     inv.extend(restores);
     inv.extend(anchors);
@@ -2402,6 +2502,7 @@ fn delete_lines(
         })
         .copied()
         .collect();
+    let links_back = links::crossed(grid, key, axis, at, end);
     let across = grid
         .cells
         .keys()
@@ -2479,6 +2580,8 @@ fn delete_lines(
         .collect();
     grid.merges = merges::shift(&grid.merges, axis, at, count, false);
     inv.extend(crossed.into_iter().map(|m| merge_op(key, m)));
+    links::lines(grid, axis, at, count, false);
+    inv.extend(links_back);
     inv.extend(anchors);
     Ok(inv)
 }

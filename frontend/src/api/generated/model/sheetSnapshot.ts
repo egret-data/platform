@@ -7,6 +7,7 @@
  */
 import type { CellRange } from './cellRange';
 import type { CellStyle } from './cellStyle';
+import type { LinkedBlock } from './linkedBlock';
 import type { SheetCell } from './sheetCell';
 import type { SheetFrozen } from './sheetFrozen';
 import type { SheetSnapshotColWidths } from './sheetSnapshotColWidths';
@@ -31,4 +32,6 @@ export interface SheetSnapshot {
   truncated: boolean;
   /** Merged areas, sorted by top-left cell; `[]` when none. */
   merges: CellRange[];
+  /** Blocks extracted from a table with a link (G6); absent when the sheet has none. */
+  extracts?: LinkedBlock[];
 }

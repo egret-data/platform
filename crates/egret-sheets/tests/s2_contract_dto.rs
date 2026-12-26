@@ -47,6 +47,16 @@ fn every_op_literal() -> Vec<Value> {
             { "thread": "7e2a1d4f-3c8b-4d66-8b2f-1a4c9d3e5f60", "r": 7, "c": null } ] }),
         // G4 T3.
         json!({ "op": "pivot_toggle", "tab": "t3", "id": "o2", "at": { "r": 2, "c": 0 } }),
+        // G6 (plan 2026-12-25-r5-sheets-g6-extract-functions-plan.md).
+        json!({ "op": "extract", "object": "o1", "source_session": "v1.a.b", "review": "r1",
+                "at": { "r": 0, "c": 5 }, "header": true, "link": false, "skip_columns": ["a"],
+                "accept_unknown": ["b"] }),
+        json!({ "op": "extract_update", "id": "x1", "source_session": null, "review": "r1",
+                "skip_columns": [], "accept_unknown": [] }),
+        json!({ "op": "extract_unlink", "id": "x1" }),
+        json!({ "op": "extract_relink", "seal": "s" }),
+        json!({ "op": "explode", "object": "o1", "source_session": null, "review": "r1",
+                "header": false, "skip_columns": [], "accept_unknown": [] }),
     ]
 }
 
@@ -122,12 +132,12 @@ fn style_patch_tells_absent_from_null() {
 fn an_unknown_op_is_invalid_input_naming_its_index() {
     let err = ApplyOpsRequest::parse(json!({
         "session": null,
-        "ops": [{ "op": "explode", "r": 0, "c": 0 }]
+        "ops": [{ "op": "swap", "r": 0, "c": 0 }]
     }))
     .expect_err("an unknown op is refused");
     assert_eq!(err.code(), "invalid_input");
     assert_eq!(err.field, "ops[0].op");
-    assert!(err.message.contains("explode"), "{}", err.message);
+    assert!(err.message.contains("swap"), "{}", err.message);
 
     let err = ApplyOpsRequest::parse(json!({
         "ops": [{ "op": "set", "r": 0, "c": 0, "input": "1" }, { "r": 0 }]

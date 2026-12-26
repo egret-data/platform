@@ -1516,6 +1516,9 @@ pub struct SheetSnapshot {
     #[serde(default)]
     #[schema(required = true)]
     pub merges: Vec<CellRange>,
+    /// Blocks extracted from a table with a link (G6); absent when the sheet has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracts: Vec<LinkedBlock>,
 }
 
 /// Source of an internal paste or move.
@@ -1894,6 +1897,310 @@ pub enum CellOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
+    /// G6: copy the rows of table `object` into cells of the path's sheet from `at`, as the
+    /// caller reads them. Everyone who can open the workbook then sees the values, so it needs
+    /// `sheet:export` and `sheets.paste_from_data` not `block`. Must be the only op of its
+    /// request. The inverse is a `clear`; it never asks the source again.
+    Extract {
+        object: String,
+        /// The table's session from `open`; null when it opened without one (`pinned: false`).
+        #[schema(required = true)]
+        source_session: Option<String>,
+        /// `review` of the preview the person saw. Anything it covers that changed since (the
+        /// target, the snapshot, the table's settings, its columns, their masks, the number of
+        /// rows) answers
+        /// 409 `extract_review_changed` and writes nothing.
+        review: String,
+        at: CellAddr,
+        /// Write the column labels as the first row.
+        header: bool,
+        /// Keep an [`ExtractLink`], so the block can be updated.
+        link: bool,
+        /// Column ids to leave out. Must hold every masked column.
+        #[schema(max_items = 500)]
+        skip_columns: Vec<String>,
+        /// Column ids the person accepted although Egret cannot tell whether they are masked.
+        #[schema(max_items = 500)]
+        accept_unknown: Vec<String>,
+    },
+    /// G6: run a linked extract again as the caller and replace its block. Checks as `extract`.
+    /// Each column keeps its place: one that is skipped or that the table no longer shows is left
+    /// empty, and comes back with a later update. A block without header whose table has no rows
+    /// left keeps one empty row.
+    ExtractUpdate {
+        /// The link's id.
+        id: String,
+        #[schema(required = true)]
+        source_session: Option<String>,
+        review: String,
+        #[schema(max_items = 500)]
+        skip_columns: Vec<String>,
+        #[schema(max_items = 500)]
+        accept_unknown: Vec<String>,
+    },
+    /// G6: forget a link; its cells stay. The inverse is `extract_relink`.
+    ExtractUnlink {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        id: String,
+    },
+    /// G6: put a link back as it was; an `inverse` has it for whatever removed or changed one.
+    /// Only the person who got that `inverse` can send it, unchanged, to the same sheet; anything
+    /// else is `invalid_op`. It gives no right to the table: an update checks everything again as
+    /// its caller. When the table is no longer in the workbook, or the cells of the block are not
+    /// what they were, the op does nothing.
+    ExtractRelink {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        /// The step as the server sealed it; it says nothing to a client.
+        seal: String,
+        /// What `seal` holds, on the server alone.
+        #[serde(skip)]
+        step: Option<Box<Relink>>,
+    },
+    /// G6: replace table `object`, on the path's sheet, with its rows as cells from the table's
+    /// top-left cell. Checks as `extract`. The inverse clears the cells and puts the table back.
+    Explode {
+        object: String,
+        #[schema(required = true)]
+        source_session: Option<String>,
+        review: String,
+        header: bool,
+        #[schema(max_items = 500)]
+        skip_columns: Vec<String>,
+        #[schema(max_items = 500)]
+        accept_unknown: Vec<String>,
+    },
+}
+
+impl CellOp {
+    /// `extract`, `extract_update` or `explode`: reads the source, so it must be the only op of
+    /// its request.
+    pub fn reads_source(&self) -> bool {
+        matches!(
+            self,
+            CellOp::Extract { .. } | CellOp::ExtractUpdate { .. } | CellOp::Explode { .. }
+        )
+    }
+}
+
+/// Columns `skip_columns` or `accept_unknown` may name.
+pub const MAX_EXTRACT_COLUMN_IDS: usize = 500;
+
+/// The fields of an extract op by its tag, all required (`tab` is optional where an op has it); `None` for every other op.
+fn extract_fields(tag: &str) -> Option<&'static [&'static str]> {
+    Some(match tag {
+        "extract" => &[
+            "object",
+            "source_session",
+            "review",
+            "at",
+            "header",
+            "link",
+            "skip_columns",
+            "accept_unknown",
+        ],
+        "extract_update" => &[
+            "id",
+            "source_session",
+            "review",
+            "skip_columns",
+            "accept_unknown",
+        ],
+        "extract_unlink" => &["id"],
+        "extract_relink" => &["seal"],
+        "explode" => &[
+            "object",
+            "source_session",
+            "review",
+            "header",
+            "skip_columns",
+            "accept_unknown",
+        ],
+        _ => return None,
+    })
+}
+
+/// An extract op carries exactly its fields: a misspelt or missing one could hide what the
+/// person was asked to accept.
+fn check_extract_json(tag: &str, op: &serde_json::Value, at: &str) -> Result<(), ValidationError> {
+    let (Some(fields), Some(op)) = (extract_fields(tag), op.as_object()) else {
+        return Ok(());
+    };
+    if let Some(k) = op.keys().find(|k| {
+        let optional = *k == "tab" && matches!(tag, "extract_unlink" | "extract_relink");
+        *k != "op" && !optional && !fields.contains(&k.as_str())
+    }) {
+        return Err(ValidationError::new(
+            format!("{at}.{k}"),
+            format!("unknown field `{k}`"),
+        ));
+    }
+    if let Some(k) = fields.iter().find(|k| !op.contains_key(**k)) {
+        return Err(ValidationError::new(
+            format!("{at}.{k}"),
+            format!("missing field `{k}`"),
+        ));
+    }
+    for k in ["skip_columns", "accept_unknown"] {
+        let n = op.get(k).and_then(|v| v.as_array()).map_or(0, Vec::len);
+        if n > MAX_EXTRACT_COLUMN_IDS {
+            return Err(ValidationError::new(
+                format!("{at}.{k}"),
+                format!("at most {MAX_EXTRACT_COLUMN_IDS} columns (got {n})"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The undo step that puts an extract link back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relink {
+    pub link: ExtractLink,
+    /// Hash of the inputs of its block at that time ([`crate::extract::links::cells_hash`]).
+    pub cells: String,
+}
+
+/// A linked block as everyone who opens the workbook sees it (G6). Its columns are left out: a
+/// reader may not know the table's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LinkedBlock {
+    pub id: String,
+    /// The table's id. The link stays when the table is gone; an update then answers 409
+    /// `extract_source_gone`.
+    pub object: String,
+    pub range: CellRange,
+    pub header: bool,
+    /// When the block was last written.
+    pub at: DateTime<Utc>,
+}
+
+impl From<&ExtractLink> for LinkedBlock {
+    fn from(l: &ExtractLink) -> Self {
+        Self {
+            id: l.id.clone(),
+            object: l.object.clone(),
+            range: l.range,
+            header: l.header,
+            at: l.at,
+        }
+    }
+}
+
+/// A linked block with the columns it reads. Never in an answer: see [`LinkedBlock`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractLink {
+    pub id: String,
+    /// The table's id.
+    pub object: String,
+    pub range: CellRange,
+    pub header: bool,
+    /// The block's columns by id, in order; empty for one inserted into it since.
+    pub columns: Vec<String>,
+    /// When the block was last written.
+    pub at: DateTime<Utc>,
+}
+
+/// What an `extract`, `extract_update` or `explode` wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExtractReport {
+    #[schema(minimum = 0)]
+    pub rows: u64,
+    #[schema(minimum = 0)]
+    pub columns: u32,
+    /// Ids of the columns left out, those of the updated link that the table no longer shows too.
+    pub skipped: Vec<String>,
+    /// Numbers of more than 15 digits, written as text so that no digit is lost.
+    #[schema(minimum = 0)]
+    pub long_numbers: u64,
+    /// Texts that lost characters: cut at the length a cell holds, or without the NUL characters
+    /// no cell can store.
+    #[schema(minimum = 0)]
+    pub truncated: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractMode {
+    Extract,
+    Explode,
+    Update,
+}
+
+/// `POST …/tabs/{tab}/extract/preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractPreviewRequest {
+    /// The table to read; ignored for `update`, which reads the link's.
+    pub object: String,
+    /// The table's session from `open`; null when it opened without one (`pinned: false`).
+    #[schema(required = true)]
+    pub source_session: Option<String>,
+    pub mode: ExtractMode,
+    /// Where an extract would go; ignored for `explode` and `update`.
+    #[schema(required = true)]
+    pub at: Option<CellAddr>,
+    /// Ignored for `update`, which keeps the link's.
+    pub header: bool,
+    /// The link to update; required for `update`, ignored otherwise.
+    #[schema(required = true)]
+    pub extract_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractBlockKind {
+    /// A filled cell.
+    Cells,
+    Merge,
+    /// A table or pivot.
+    Object,
+    /// The rows or columns do not fit on the sheet.
+    SheetEdge,
+}
+
+/// The first thing in the way of an extract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExtractBlock {
+    pub kind: ExtractBlockKind,
+    pub range: CellRange,
+    /// The object's name; null for the other kinds.
+    #[schema(required = true)]
+    pub name: Option<String>,
+}
+
+/// What an extract would write, for the caller, now. Nothing is written or audited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExtractPreview {
+    /// Send it back in the op. It stands for the target (sheet, cell, header), the snapshot, the
+    /// table's settings, its columns, their masks and the number of rows, and grants nothing: the
+    /// op checks every permission again.
+    pub review: String,
+    #[schema(minimum = 0)]
+    pub rows: u64,
+    /// Visible columns without the masked ones.
+    #[schema(minimum = 0)]
+    pub columns: u32,
+    /// Including the header row.
+    #[schema(minimum = 0)]
+    pub cells: u64,
+    #[schema(minimum = 0)]
+    pub max_cells: u64,
+    /// Null when nothing would be written.
+    #[schema(required = true)]
+    pub range: Option<CellRange>,
+    /// Ids of the columns masked for the caller, which must be skipped.
+    pub masked: Vec<String>,
+    /// Ids of the columns Egret cannot tell about; each is skipped or accepted.
+    pub unknown: Vec<String>,
+    /// `update` only: ids of the block's columns that stay empty, because they are masked for the
+    /// caller or the table no longer shows them. The others keep their places.
+    pub blank: Vec<String>,
+    #[schema(required = true)]
+    pub blocked_by: Option<ExtractBlock>,
+    /// `explode` only, at most 20: the cells and objects that read the table.
+    pub used_by: Vec<String>,
 }
 
 /// One thread of a [`CellOp::CommentAttach`]: where it goes back to.
@@ -1934,7 +2241,11 @@ pub const CELL_OP_TAGS: &[&str] = &[
     "object_delete",
     "comment_attach",
     "pivot_toggle",
-    // Reserved for G6, not accepted yet: "extract", "explode".
+    "extract",
+    "extract_update",
+    "extract_unlink",
+    "extract_relink",
+    "explode",
 ];
 
 /// `POST …/tabs/{tab}/cells` (≤ 500 ops).
@@ -1960,6 +2271,7 @@ impl ApplyOpsRequest {
                                 check_object_json(object, &format!("ops[{i}].object"))?;
                             }
                         }
+                        check_extract_json(tag, op, &format!("ops[{i}]"))?;
                     }
                     Some(tag) => {
                         return Err(ValidationError::new(field, format!("unknown op `{tag}`")))
@@ -2053,6 +2365,12 @@ pub struct ApplyOpsResponse {
     /// `#N/A`. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pivots_pending: bool,
+    /// What an extract op wrote; absent for every other op (G6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract: Option<ExtractReport>,
+    /// Every extract link of the path's sheet after the ops; absent when it has none (G6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracts: Vec<LinkedBlock>,
 }
 
 /// `POST …/tabs/{tab}/pivots/run` (G4): compute the pivots a sheet needs, for this viewer.

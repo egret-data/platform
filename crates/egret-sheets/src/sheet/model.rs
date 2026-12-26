@@ -861,6 +861,7 @@ impl SheetModel {
                 columns: content.frozen.columns,
             },
             merges: tab.grid.merges.clone(),
+            extracts: tab.grid.extracts.iter().map(Into::into).collect(),
         })
     }
 

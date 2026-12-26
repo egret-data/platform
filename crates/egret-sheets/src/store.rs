@@ -1,5 +1,7 @@
 //! Workbook store (spec §4–§5): workbooks, versions, retention, autosave coalescing.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use egret_core::ids::{UserId, WorkspaceId};
 use egret_core::{Error, Result};
@@ -11,7 +13,7 @@ use crate::collab::lease::{self, LeaseCheck, LeaseRow, WriteGuard};
 use crate::collab::places;
 use crate::doc;
 use crate::dto::{
-    TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary,
+    SheetTab, TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary,
 };
 use crate::sheet::content::{self, Grid, SheetContent};
 use crate::sheet::shift;
@@ -567,6 +569,62 @@ async fn rename_in_formulas(
         if let Some((_, r)) = moved.iter().find(|(h, _)| Some(*h) == now) {
             tab.content = Some(r.clone());
         }
+    }
+    Ok(())
+}
+
+/// A new sheet tab that shares its content with another (a duplicated tab) has the values of a
+/// linked extract without the link (G6): one link belongs to one block. A tab that comes back
+/// after it was deleted keeps its own.
+async fn drop_copied_links(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &mut WorkbookDoc,
+    previous: &WorkbookDoc,
+) -> Result<()> {
+    let kept = |t: &SheetTab| {
+        let mut old = previous.tabs.iter();
+        old.any(|o| o.key == t.key && o.kind == TabKind::Sheet)
+    };
+    let hash_of = |t: &SheetTab| t.content.as_deref().and_then(content::parse_ref);
+    let sheets = |d: &WorkbookDoc, new: bool| -> Vec<[u8; 32]> {
+        let tabs = d.tabs.iter().filter(|t| t.kind == TabKind::Sheet);
+        tabs.filter(|t| kept(t) != new)
+            .filter_map(hash_of)
+            .collect()
+    };
+    let linked = |c: &SheetContent| !c.extracts.is_empty();
+    let mut copies = contents_by_hash(&mut *conn, workbook_id, &sheets(doc, true)).await?;
+    copies.retain(|(_, c)| linked(c));
+    if copies.is_empty() {
+        return Ok(());
+    }
+    let others = contents_by_hash(&mut *conn, workbook_id, &sheets(doc, false)).await?;
+    let mut taken: BTreeSet<String> = others
+        .into_iter()
+        .flat_map(|(_, c)| c.extracts)
+        .map(|l| l.id)
+        .collect();
+    let new: Vec<usize> = (0..doc.tabs.len())
+        .filter(|i| doc.tabs[*i].kind == TabKind::Sheet && !kept(&doc.tabs[*i]))
+        .collect();
+    for i in new {
+        let hash = hash_of(&doc.tabs[i]);
+        let Some((_, c)) = copies.iter().find(|(h, _)| Some(*h) == hash) else {
+            continue;
+        };
+        let mut c = c.clone();
+        let had = c.extracts.len();
+        c.extracts.retain(|l| taken.insert(l.id.clone()));
+        if c.extracts.len() == had {
+            continue;
+        }
+        let filled = Grid::from_content(&c)
+            .map_err(|e| Error::Internal(anyhow::anyhow!("stored sheet content: {e}")))?
+            .filled();
+        let c = NewContent::of(c, filled);
+        put_content(conn, workbook_id, &c).await?;
+        doc.tabs[i].content = Some(content::content_ref(&c.hash));
     }
     Ok(())
 }
@@ -1184,6 +1242,7 @@ async fn save_doc_flagged(
             let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
             settle_sheet_refs(&mut tx, id, &mut doc, previous.as_ref()).await?;
             if let Some(previous) = &previous {
+                drop_copied_links(&mut tx, id, &mut doc, previous).await?;
                 *rewrote = apply_renames(&mut tx, id, &mut doc, previous).await?;
             }
             let would = sheet_cells(&mut tx, id, &doc).await?;

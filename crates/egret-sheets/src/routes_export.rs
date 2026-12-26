@@ -555,20 +555,8 @@ async fn data_plan(
             format: all[i].3.clone(),
         })
         .collect();
-    let select = tc
-        .calc
-        .columns
-        .iter()
-        .map(|c| seek::quote_ident(&c.name))
-        .collect::<Vec<_>>()
-        .join(", ");
     let resolved = &tc.plan.resolved;
-    let mut sql = format!(
-        "SELECT {select} FROM {}{} ORDER BY {}",
-        resolved.source_sql,
-        resolved.where_clause(),
-        seek::order_by_clause(&resolved.keys)
-    );
+    let mut sql = rows_sql(&tc.calc, resolved);
     if let Some(r) = selection {
         sql.push_str(&format!(
             "\nOFFSET {}\nLIMIT {}",
@@ -593,6 +581,26 @@ async fn data_plan(
             map,
         },
     ))
+}
+
+/// Every row of the tab in the window's order, with every engine column (calc triples included)
+/// as [`crate::calc::CalcPlan::row_cells`] reads them.
+pub(crate) fn rows_sql(
+    calc: &crate::calc::CalcPlan,
+    resolved: &crate::resolved::ResolvedTab,
+) -> String {
+    let select = calc
+        .columns
+        .iter()
+        .map(|c| seek::quote_ident(&c.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT {select} FROM {}{} ORDER BY {}",
+        resolved.source_sql,
+        resolved.where_clause(),
+        seek::order_by_clause(&resolved.keys)
+    )
 }
 
 /// Indices into `ids` of the visible columns: first in `tab.order`, then the rest in order,

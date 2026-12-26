@@ -161,10 +161,10 @@ fn every_object_op_parses_through_apply_ops_request() {
 
 #[test]
 fn an_unknown_op_tag_still_reports_ops_i_op() {
-    for tag in ["extract", "explode", "object_swap"] {
+    for tag in ["object_swap", "object_copy"] {
         let err = ApplyOpsRequest::parse(json!({ "ops": [
             { "op": "object_delete", "id": "o1" }, { "op": tag } ] }))
-        .expect_err("reserved or unknown");
+        .expect_err("unknown");
         assert_eq!(err.field, "ops[1].op", "{tag}");
     }
 }
@@ -194,6 +194,8 @@ fn apply_response() -> ApplyOpsResponse {
         objects: Vec::new(),
         headers: Vec::new(),
         pivots_pending: false,
+        extract: None,
+        extracts: Vec::new(),
     }
 }
 

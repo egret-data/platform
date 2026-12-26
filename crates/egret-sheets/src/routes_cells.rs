@@ -9,10 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use axum::body::HttpBody;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
-use axum::http::header::ETAG;
-use axum::http::HeaderMap;
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
+use axum::http::header::{CONTENT_LENGTH, ETAG};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use axum::Json;
@@ -27,11 +27,15 @@ use crate::audit;
 use crate::collab::lease::{self, LeaseCheck};
 use crate::collab::routes_edit::{lease_refused, write_guard};
 use crate::dto::{
-    ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, OpenTabResponse, PivotsRunRequest,
-    PivotsRunResponse, ReadCellsRequest, ReadCellsResponse, RefreshMode, SheetCell, SheetObject,
-    SheetTab, TabKind, TabMerges, TabObjects, ValidationError, Workbook,
+    ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, ExtractBlock, LinkedBlock,
+    OpenTabResponse, PivotsRunRequest, PivotsRunResponse, ReadCellsRequest, ReadCellsResponse,
+    RefreshMode, SheetCell, SheetObject, SheetTab, TabKind, TabMerges, TabObjects, ValidationError,
+    Workbook,
 };
+use crate::extract::{links, write};
 use crate::pivot_engine::{self, Placed, PreparedPivots, Wait, Want};
+use crate::routes::{CELLS_BODY_LIMIT_BYTES, SHEETS_BODY_LIMIT_BYTES};
+use crate::routes_extract::{self, ExtractRefused, Prepared};
 use crate::routes_workbook::{
     domain, etag, find_tab, if_match, read_json, readable_workbook, resolve, session_error,
     SheetsApiState, SheetsHttpError, SheetsResult, PERM_WRITE,
@@ -41,6 +45,7 @@ use crate::settings;
 use crate::sheet::cache::CacheKey;
 use crate::sheet::content::{self, Grid};
 use crate::sheet::gate::{EvalGate, GateError};
+use crate::sheet::large_body::{self, Place};
 use crate::sheet::model::{SheetModel, SNAPSHOT_MAX_CELLS};
 use crate::sheet::ops::{self, OpFailure};
 use crate::sheet::RELOAD_OVER;
@@ -521,6 +526,46 @@ async fn precheck_sources(
     Ok(())
 }
 
+/// The body of a cells write whose caller may write. Up to the limit of every sheets route it is
+/// read as usual. A larger one has to say its size, and nothing of it is read before the lease
+/// and the rev are checked and it has a [`Place`], to be kept as long as its ops are.
+async fn read_ops_body(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    expected: i64,
+    guard: &lease::WriteGuard,
+    mut request: Request,
+) -> SheetsResult<(Value, Option<Arc<Place>>)> {
+    let length = request.headers().get(CONTENT_LENGTH);
+    let said = length
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+        .unwrap_or(0)
+        .max(request.body().size_hint().lower());
+    if said <= SHEETS_BODY_LIMIT_BYTES as u64 {
+        let body = Json::<Value>::from_request(request, st).await;
+        return Ok((read_json(body)?, None));
+    }
+    if said > CELLS_BODY_LIMIT_BYTES as u64 {
+        return Err(domain(SheetsHttpError::PayloadTooLarge));
+    }
+    let (check, row) = lease::peek(&st.db, wb.id, guard).await?;
+    if !check.accepts() {
+        return Err(lease_refused(st, ctx, wb.id, row, check == LeaseCheck::Lost).await);
+    }
+    if wb.rev != expected {
+        return Err(stale_write(st, ctx, wb.id, guard, wb.rev).await);
+    }
+    let place = st.sheets.large_bodies.take(ctx.principal.user_id.0);
+    let place = place.map_err(|e| domain(SheetsHttpError::TooManyLargeEdits(e)))?;
+    DefaultBodyLimit::max(CELLS_BODY_LIMIT_BYTES).apply(&mut request);
+    let body = Json::<Value>::from_request(request, st);
+    let body = tokio::time::timeout(large_body::READ_TIMEOUT, body)
+        .await
+        .map_err(|_| domain(SheetsHttpError::BodyTimeout))?;
+    Ok((read_json(body)?, Some(place)))
+}
+
 /// What the blocking part of an ops request produced. Moved once, never stored.
 #[allow(clippy::large_enum_variant)]
 enum OpsOutcome {
@@ -528,7 +573,10 @@ enum OpsOutcome {
     PasteBlocked {
         index: usize,
     },
+    /// An extract has something in the way.
+    Blocked(ExtractBlock),
     Done {
+        extract: Option<Prepared>,
         model: SheetModel,
         inverse: Vec<CellOp>,
         changed: Vec<(String, SheetCell)>,
@@ -536,6 +584,7 @@ enum OpsOutcome {
         contents: Vec<(String, NewContent)>,
         filled: u64,
         extent: (u32, u32),
+        extracts: Vec<LinkedBlock>,
         merges: Vec<TabMerges>,
         objects: ops::ObjectMap,
         object_tabs: BTreeSet<String>,
@@ -565,14 +614,16 @@ enum OpsOutcome {
     responses(
         (status = 200, description = "New rev and version, changed cells and the inverse ops", body = ApplyOpsResponse,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
-        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
+        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns; an extract with nothing to write); `extract_not_alone` (`extract`, `extract_update` or `explode` beside another op); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`, or a `copy` of cells of a pivot, whose values are data too; nothing is written. Advisory for `set_range`: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
+        (status = 403, description = "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent; or an extract of a table the caller may not read); `extract_forbidden` (an extract op without `sheet:export`); `extract_blocked` (an extract op while `sheets.paste_from_data = block`); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`, or a `copy` of cells of a pivot, whose values are data too; nothing is written. Advisory for `set_range`: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
-        (status = 413, description = "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)", body = ErrorBody),
+        (status = 413, description = "`extract_too_large` (`details {cells, limit}`, or `details {max_bytes}` when its texts are over 16 MB together); `sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large`: a body over about 1 MB that does not say its size (`Content-Length`), or any over 20 MB", body = ErrorBody),
+        (status = 408, description = "`body_timeout`: a body over about 1 MB took more than 2 minutes to arrive", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
+        (status = 429, description = "`too_many_large_edits`: a body over about 1 MB while the caller's last one is not finished, or while the server has 2 going. It is read only after the permission, the lease and the rev are checked", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
@@ -581,17 +632,21 @@ pub(crate) async fn apply_ops(
     WsContext(ctx): WsContext,
     Extension(ws_settings): Extension<settings::SheetsSettings>,
     Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
-    headers: HeaderMap,
-    body: Result<Json<Value>, JsonRejection>,
+    request: Request,
 ) -> SheetsResult<Response> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
     if wb.deleted_at.is_some() {
         return Err(Error::NotFound("sheet".into()).into());
     }
-    let expected = if_match(&headers)?;
-    let guard = write_guard(&ctx, &headers)?;
-    let mut req = ApplyOpsRequest::parse(read_json(body)?)?;
+    let expected = if_match(request.headers())?;
+    let guard = write_guard(&ctx, request.headers())?;
+    // `place` is held to the end of the request, whose own copy of the ops lives as long.
+    let (body, place) = read_ops_body(&st, &ctx, &wb, expected, &guard, request).await?;
+    let mut req = ApplyOpsRequest::parse(body)?;
+    if req.ops.len() > 1 && req.ops.iter().any(CellOp::reads_source) {
+        return Err(domain(SheetsHttpError::Extract(ExtractRefused::NotAlone)));
+    }
     let path_tab = find_tab(&wb.doc, &tab)?;
     let path_tab = &*path_tab;
     let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
@@ -603,6 +658,13 @@ pub(crate) async fn apply_ops(
     }
     if wb.rev != expected {
         return Err(stale_write(&st, &ctx, id, &guard, wb.rev).await);
+    }
+    let viewer = ctx.principal.user_id.0;
+    if let Err(index) = links::unseal(&mut req.ops, &tab, &st.signer, wb.id, viewer) {
+        return Err(domain(SheetsHttpError::InvalidOp {
+            index,
+            reason: "Only undoing your own change on this sheet can put this link back".into(),
+        }));
     }
     // Object ops need a schema-2 document: one that is stored as such, or any document at
     // switch 2 (`sheets.doc_schema`).
@@ -618,18 +680,24 @@ pub(crate) async fn apply_ops(
             return Err(domain(SheetsHttpError::PasteBlocked { index }));
         }
     }
+    let extract = match req.ops.first().filter(|op| op.reads_source()) {
+        Some(op) => {
+            Some(routes_extract::prepare(&st, &ctx, &wb, path_tab, op, &guard, &ws_settings).await?)
+        }
+        None => None,
+    };
     let limits = st.sheets.limits;
     let max_filled_cells = limits.max_filled_cells.min(ws_settings.max_cells);
     let max_rows = ws_settings.max_sheet_rows.min(content::MAX_ROWS);
     let touched = ops::cells_touched(&req.ops);
-    if touched > limits.max_cells_per_request {
+    let covered = ops::cells_covered(&req.ops);
+    if covered > limits.max_cells_per_request {
         return Err(domain(SheetsHttpError::TooManyCellsTouched {
             limit: limits.max_cells_per_request,
-            would: touched,
+            would: covered,
         }));
     }
 
-    let viewer = ctx.principal.user_id.0;
     let held = pins;
     let pins = crate::lift_engine::read_pins(&st, &ctx, &wb, held.clone()).await?;
     let key = CacheKey::new(wb.id, wb.rev, viewer, req.session.as_deref(), &pins);
@@ -669,6 +737,7 @@ pub(crate) async fn apply_ops(
     let deadline = std::time::Instant::now() + st.sheets.limits.eval_timeout;
     let handle = tokio::runtime::Handle::current();
     let (st2, ctx2, mut after) = (st.clone(), ctx.clone(), wb.clone());
+    let kept = place.clone();
     let outcome = with_model(
         &st,
         &ctx,
@@ -678,6 +747,8 @@ pub(crate) async fn apply_ops(
         issued_at,
         pivots,
         move |mut model, before_edit| {
+            // The ops live until this thread ends, also when the request already answered 503.
+            let _kept = kept;
             let mut values: BTreeMap<String, BTreeMap<(u32, u32), String>> = BTreeMap::new();
             for (src_tab, range) in ops::value_sources(&op_list) {
                 values
@@ -704,7 +775,18 @@ pub(crate) async fn apply_ops(
             };
             let applied = {
                 let mut grids = model.grids_mut();
-                ops::apply_in(&mut grids, &env, &path_key, &op_list, &mut object_map)
+                match &extract {
+                    Some(x) => {
+                        let (cells, how) = (&x.cells, &x.how);
+                        match write::apply(&mut grids, &env, &path_key, cells, how, &mut object_map)
+                        {
+                            Ok(a) => Ok(a),
+                            Err(write::Refused::Op(f)) => Err(f),
+                            Err(write::Refused::Blocked(b)) => return Ok(OpsOutcome::Blocked(b)),
+                        }
+                    }
+                    None => ops::apply_in(&mut grids, &env, &path_key, &op_list, &mut object_map),
+                }
             };
             let applied = match applied {
                 Ok(a) => a,
@@ -757,6 +839,10 @@ pub(crate) async fn apply_ops(
                 })
                 .collect();
             let extent = model.tab(&path_key).map_or((0, 0), |t| t.grid.extent());
+            let extracts = model
+                .tab(&path_key)
+                .map(|t| t.grid.extracts.iter().map(Into::into).collect())
+                .unwrap_or_default();
             let merges = model
                 .tabs()
                 .iter()
@@ -767,6 +853,8 @@ pub(crate) async fn apply_ops(
                 })
                 .collect();
             Ok(OpsOutcome::Done {
+                extract,
+                extracts,
                 merges,
                 filled: model.filled(),
                 model,
@@ -794,6 +882,7 @@ pub(crate) async fn apply_ops(
         done => done?,
     };
     let OpsOutcome::Done {
+        extract,
         model,
         inverse,
         changed,
@@ -801,6 +890,7 @@ pub(crate) async fn apply_ops(
         contents,
         filled,
         extent,
+        extracts,
         merges,
         objects: object_map,
         object_tabs,
@@ -816,6 +906,7 @@ pub(crate) async fn apply_ops(
             OpsOutcome::PasteBlocked { index } => {
                 return Err(domain(SheetsHttpError::PasteBlocked { index }))
             }
+            OpsOutcome::Blocked(b) => return Err(domain(routes_extract::blocked(&b))),
             OpsOutcome::Done { .. } => unreachable!("matched above"),
         };
         return Err(domain(match f {
@@ -890,6 +981,7 @@ pub(crate) async fn apply_ops(
     .await?;
     let mut inverse = inverse;
     inverse.extend(attach);
+    links::seal(&mut inverse, &st.signer, wb.id, viewer);
     let saved = match saved {
         UpdateOutcome::Updated(w) => w,
         UpdateOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
@@ -952,13 +1044,17 @@ pub(crate) async fn apply_ops(
         }
         None => Vec::new(),
     };
-    audit::emit(&st.audit, &ctx, audit::UPDATE, saved.id, saved.version, {
-        let mut detail = json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched });
-        if objects_changed > 0 {
-            detail["objects_changed"] = json!(objects_changed);
+    let (action, detail) = match &extract {
+        Some(x) => x.audit(&tab),
+        None => {
+            let mut detail = json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched });
+            if objects_changed > 0 {
+                detail["objects_changed"] = json!(objects_changed);
+            }
+            (audit::UPDATE, detail)
         }
-        detail
-    });
+    };
+    audit::emit(&st.audit, &ctx, action, saved.id, saved.version, detail);
     let from_pivots = pivot_pastes
         .iter()
         .map(|p| (p.tab.as_str(), p.pivot.as_str(), p.cells));
@@ -1020,6 +1116,8 @@ pub(crate) async fn apply_ops(
             .collect(),
         headers,
         pivots_pending: waits,
+        extract: extract.map(|x| x.cells.report),
+        extracts,
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }
