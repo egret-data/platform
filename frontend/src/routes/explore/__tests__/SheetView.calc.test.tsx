@@ -110,6 +110,36 @@ describe("workbook screen: calculated columns", () => {
     await waitFor(() => expect(server.opens).toBe(2));
   });
 
+  it("Edit formula in the column menu, opened and picked by keyboard, puts the focus in the formula box and leaves it there", async () => {
+    server.columns = [{ ...BAD, id: "c_ok", title: "Half", formula: "=[@order_id]/2", error: null }, ...server.columns];
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    const canvas = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("canvas[data-testid='data-grid-canvas']");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    act(() => canvas.focus());
+    await u.keyboard("{ArrowDown}{Shift>}{F10}{/Shift}");
+    const item = within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Edit formula" });
+    act(() => item.focus());
+    await u.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    const box = screen.getByRole("textbox", { name: "Formula" });
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue("=[@order_id]/2");
+    // Any other pick still gives the grid its focus back.
+    act(() => canvas.focus());
+    await u.keyboard("{Shift>}{F10}{/Shift}");
+    const other = within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Freeze up to this column" });
+    act(() => other.focus());
+    await u.keyboard("{Enter}");
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(document.querySelector('[data-name="sheet-grid"]')!.contains(document.activeElement)).toBe(true);
+  });
+
   it("Undo takes the added column back out and Redo puts it back", async () => {
     const u = user();
     renderScreen();

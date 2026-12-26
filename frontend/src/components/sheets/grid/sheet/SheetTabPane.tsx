@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { sheetsOpenTab, sheetsReadCells } from "@/api/generated/sheets/sheets";
-import type { SheetSnapshot } from "@/api/generated/model";
+import type { SheetSnapshot, TabWarning } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
@@ -41,6 +41,8 @@ export interface SheetTabPaneProps {
   /** The selection's count, sum and average for the status bar; null when the tab closes. */
   onStats?: (stats: SelectionStats | null) => void;
   onApi?: (api: SheetGridApi | null) => void;
+  /** What this open said about the data shown, for the screen to say above the grid. Must be stable. */
+  onNotices?: (notices: { tab: string; warnings: readonly TabWarning[] }) => void;
   gridlines?: boolean;
   /** The viewer's zoom (1 is 100 %). */
   zoom?: number;
@@ -56,7 +58,7 @@ interface Opened {
 
 /** Opens a sheet tab (`POST …/open`) and mounts its grid over the snapshot; Reload and a 410 open it again. */
 export function SheetTabPane(props: SheetTabPaneProps) {
-  const { ws, workbookId, tab } = props;
+  const { ws, workbookId, tab, onNotices } = props;
   const [opens, setOpens] = useState(0);
   const [state, setState] = useState<{ key: string; opened: Opened | null; failed: boolean; movedOn?: boolean }>({ key: "", opened: null, failed: false });
   const key = `${ws}:${workbookId}:${tab}:${opens}`;
@@ -72,6 +74,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
         if (cancelled) return;
         const reply = response.status === 200 ? response.data : null;
         const snapshot = reply?.sheet ?? null;
+        if (reply !== null) onNotices?.({ tab, warnings: reply.warnings });
         setState({ key, opened: reply === null || snapshot === null ? null : { session: reply.session ?? null, snapshot }, failed: snapshot === null });
       } catch (error) {
         if (!cancelled) setState({ key, opened: null, failed: true, movedOn: isMovedOn(error) });
@@ -81,7 +84,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
       cancelled = true;
       ctl.abort();
     };
-  }, [ws, workbookId, tab, key]);
+  }, [ws, workbookId, tab, key, onNotices]);
 
   if (state.key !== key) return <Skeleton className="h-full w-full" data-name="sheet-tab-loading" />;
   if (state.opened === null || state.failed) {

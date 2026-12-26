@@ -18,7 +18,7 @@ export const perms = { current: new Set<string>() };
 
 export let server: FakeSheetsServer;
 
-function renderScreen() {
+export function renderScreen() {
   server.installFetch(vi.stubGlobal);
   return render(
     <AuthContext.Provider value={{ me: { user_id: "u1", email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>

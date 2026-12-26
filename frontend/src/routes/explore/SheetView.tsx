@@ -1,11 +1,11 @@
 import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Sheet } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { CellRange, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, Workbook } from "@/api/generated/model";
+import type { CellRange, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabWarning, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { MenuBar } from "@/components/sheets/shell/MenuBar";
@@ -46,6 +46,7 @@ import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDia
 import { IMPORT_ACCEPT, useImport } from "@/components/sheets/import/useImport";
 import { isSaved } from "@/components/sheets/import/pendingImport";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
+import { OpenNotices } from "@/components/sheets/OpenNotices";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
 import { useSidePanel, GRID_TEST_ID, type PanelKind } from "@/components/sheets/shell/panels";
@@ -199,6 +200,12 @@ export default function SheetView() {
   return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} />;
 }
 
+interface OpenNoticesState {
+  tab: string;
+  warnings: readonly TabWarning[];
+  dismissed: readonly string[];
+}
+
 interface OpenState {
   source: ServerWindowSource;
   meta: SheetColumnMeta[] | null;
@@ -316,6 +323,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const refocusClaim = useRef(false);
   const menuFromGrid = useRef(false);
   const pickChangesSession = useRef(false);
+  // The pick sends the focus to the formula box: closing the menu must not take it to the grid.
+  const pickEditsFormula = useRef(false);
   const gridArea = useRef<HTMLDivElement | null>(null);
   const giveFocusToGrid = useCallback(() => gridHandle.current?.focus(), []);
   const sidePanel = useSidePanel();
@@ -402,11 +411,37 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // The server reads sort and filters from the saved tab: a different key is a different session.
   const sessionKey = sortFilterKey(savedTab);
 
-  const source = useMemo(
-    () => new ServerWindowSource({ ws, workbookId: id, tab: activeKey }),
+  // What the last open of a tab said about its data; a session that expired is opened again by the source on its own.
+  // They belong to the tab on screen: a tab change clears them, and an open that answers after its tab was left is ignored.
+  // `dismissed` holds the codes hidden since then: a sort, a filter or an expired session opens the tab again but shows only new ones;
+  // Refresh clears it.
+  const [notices, setNotices] = useState<OpenNoticesState>({ tab: activeKey, warnings: [], dismissed: [] });
+  if (notices.tab !== activeKey) setNotices({ tab: activeKey, warnings: [], dismissed: [] });
+  const onNotices = useCallback((opened: { tab: string; warnings?: readonly TabWarning[] }) => setNotices(n => (n.tab === opened.tab ? { ...n, warnings: opened.warnings ?? [] } : n)), []);
+  const dismissNotices = (codes: string[]) => {
+    setNotices(n => ({ ...n, dismissed: [...n.dismissed, ...codes] }));
+    if (sheetGrid === null) giveFocusToGrid();
+    else sheetGrid.focus();
+  };
+  // Only the source on screen speaks: an older one of the same tab (asked before a tab switch and back, a sort, a filter or a
+  // Refresh) that answers late is ignored.
+  const sourceNow = useRef<ServerWindowSource | null>(null);
+  const source = useMemo(() => {
+    const made: ServerWindowSource = new ServerWindowSource({
+      ws,
+      workbookId: id,
+      tab: activeKey,
+      onOpen: opened => {
+        if (sourceNow.current === made) onNotices({ tab: activeKey, warnings: opened.warnings });
+      },
+    });
+    return made;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ws, id, activeKey, sessionKey, retries],
-  );
+  }, [ws, id, activeKey, sessionKey, retries]);
+  // Set before the effect below opens it: layout effects run first.
+  useLayoutEffect(() => {
+    sourceNow.current = source;
+  }, [source]);
   const [open, setOpen] = useState<OpenState>({ source, meta: null, asOf: null, error: null });
   useEffect(() => {
     if (sheetTab || vizTab) return;
@@ -435,7 +470,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // The session's sort refused by the server, on open or on a window read.
   const sessionError = current?.error ?? loadError ?? null;
   const refusal = useMemo(() => sortRefusal(sessionError, savedTab?.sort ?? []), [sessionError, savedTab?.sort]);
-  const retry = useCallback(() => setRetries(n => n + 1), []);
+  // Refresh and Try again open the tab again: what was dismissed shows again, as on any other open of the tab.
+  const retry = useCallback(() => {
+    setRetries(n => n + 1);
+    setNotices(n => (n.warnings.length === 0 && n.dismissed.length === 0 ? n : { ...n, warnings: [], dismissed: [] }));
+  }, []);
 
   // Serve the claim once the grid for the new session is on screen.
   const gridShown = meta !== null && tab !== undefined && forbidden === null;
@@ -685,8 +724,12 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         pickChangesSession.current = true;
         actions.filter(filter);
       },
+      editFormula: col => {
+        pickEditsFormula.current = true;
+        focusFormula(col);
+      },
     }),
-    [actions],
+    [actions, focusFormula],
   );
 
   // Deleting a tab deletes the pivots and charts that read it in the same change, so one Undo brings them all back (spec §9).
@@ -991,6 +1034,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         }}
       >
         <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
+          {!vizTab && <OpenNotices warnings={notices.warnings} dismissed={notices.dismissed} onDismiss={dismissNotices} />}
           {vizTab && tab.kind === "chart" ? (
             <ChartPane
               editorHost={vizPanelOpen ? editorHost : null}
@@ -1040,6 +1084,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               onRange={setSheetRange}
               onStats={onSheetStats}
               onApi={setSheetGrid}
+              onNotices={onNotices}
               gridlines={gridlines}
               zoom={zoom / 100}
               tabNames={tabsNow.map(t => t.name)}
@@ -1118,6 +1163,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                     const active = document.activeElement;
                     menuFromGrid.current = active === null || active === document.body || gridArea.current?.contains(active) === true;
                     pickChangesSession.current = false;
+                    pickEditsFormula.current = false;
                     setMenu({ id: col, x: bounds.x, y: bounds.y + bounds.height });
                   }}
                   onLoadError={setLoadError}
@@ -1149,7 +1195,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               // The menu and its dialogs let go of focus without returning it: the grid's active cell gets it back.
               // A sort swaps the grid for a skeleton and back: then the focus waits for the new grid.
               if (menuFromGrid.current && pickChangesSession.current) refocusClaim.current = true;
-              setTimeout(giveFocusToGrid, 0);
+              if (!pickEditsFormula.current) setTimeout(giveFocusToGrid, 0);
             }}
           />
         )}
