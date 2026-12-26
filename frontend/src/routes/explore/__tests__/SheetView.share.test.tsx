@@ -27,6 +27,7 @@ let grants: ObjectGrantDto[];
 let folderGrants: ObjectGrantDto[];
 let calls: { method: string; path: string; body?: ObjectGrantBody }[];
 let listRefusal: Refusal | null;
+let folderRefusal: Refusal | null;
 let putRefusal: Refusal | null;
 
 const grant = (id: string, name: string, role: string, type = "user"): ObjectGrantDto => ({
@@ -44,7 +45,7 @@ function installFetch() {
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as ObjectGrantBody) : undefined;
     calls.push({ method, path, body });
     const reply = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
-    const refusal = method === "GET" ? listRefusal : putRefusal;
+    const refusal = method !== "GET" ? putRefusal : path === FOLDER_GRANTS ? folderRefusal : listRefusal;
     if (refusal !== null) return reply({ error: refusal.error }, refusal.status);
     if (path === FOLDER_GRANTS) return reply(folderGrants);
     if (path !== GRANTS) return reply({ error: "no such object" }, 404);
@@ -57,11 +58,11 @@ function installFetch() {
   });
 }
 
-function renderScreen(userId = "u1") {
+function renderScreen(userId = "u1", client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   installFetch();
   return render(
     <AuthContext.Provider value={{ me: { user_id: userId, email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider client={client}>
         <ThemeProvider defaultTheme="light">
           <TooltipProvider>
             <MemoryRouter initialEntries={[`/explore/${WS}/sheets/${WORKBOOK}`]}>
@@ -101,6 +102,7 @@ beforeEach(() => {
   folderGrants = [];
   calls = [];
   listRefusal = null;
+  folderRefusal = null;
   putRefusal = null;
 });
 afterEach(() => {
@@ -148,6 +150,39 @@ describe("workbook screen: Share", () => {
     expect(within(inherited).queryByRole("button")).toBeNull();
   });
 
+  it.each([
+    [403, "forbidden", /permission/],
+    [503, "The metadata store is not available.", /The metadata store is not available\./],
+  ])("says so once when the folder's shares answer %i, never that the folder shares nothing", async (status, error, said) => {
+    server.workbook.folder_id = "f1";
+    folderRefusal = { status, error };
+    const u = userEvent.setup();
+    renderScreen("u1", new QueryClient());
+    const dialog = await openShare(u);
+    const inherited = await within(dialog).findByRole("region", { name: "Inherited access" });
+    const alert = await within(inherited).findByRole("alert");
+    expect(alert).toHaveTextContent(/^Couldn't load the folder's access\./);
+    expect(alert).toHaveTextContent(said);
+    expect(inherited).not.toHaveTextContent("No access inherited from the folder.");
+    // The workbook's own shares are still there to manage.
+    expect(within(dialog).getByRole("combobox", { name: "Role for bob@example.com" })).toBeEnabled();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls.filter((c) => c.path === FOLDER_GRANTS)).toHaveLength(1);
+    expect(h.toastError).not.toHaveBeenCalled();
+  });
+
+  it("names the workbook as it is on screen after a rename that is not saved yet", async () => {
+    const u = userEvent.setup();
+    renderScreen();
+    const name = await screen.findByRole("textbox", { name: "Workbook name" });
+    const old = server.workbook.name;
+    server.delay = (method) => (method === "PUT" ? new Promise<void>(() => {}) : null);
+    await u.clear(name);
+    await u.type(name, "Q4 revenue");
+    expect(await openShare(u)).toHaveAccessibleName('Share "Q4 revenue"');
+    expect(server.workbook.name).toBe(old);
+  });
+
   it("adds a person as Editor with one PUT, then reads the list again", async () => {
     const u = userEvent.setup();
     renderScreen();
@@ -181,7 +216,8 @@ describe("workbook screen: Share", () => {
   ])("says so once when the list answers %i, without asking again or toasting", async (status, error) => {
     listRefusal = { status, error };
     const u = userEvent.setup();
-    renderScreen();
+    // A client with TanStack's own defaults retries: only the dialog's `retry: false` stops it here.
+    renderScreen("u1", new QueryClient());
     const dialog = await openShare(u);
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(`Couldn't load sharing settings. ${error}`);
     expect(within(dialog).queryByRole("button", { name: "Add" })).toBeNull();
