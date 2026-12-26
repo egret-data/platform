@@ -92,6 +92,8 @@ RUN update-ca-certificates \
  && mkdir -p /var/lib/egret-dbt /var/lib/egret-dbt-jobs \
  && chown 10001:10001 /var/lib/egret-dbt /var/lib/egret-dbt-jobs
 ENV PATH=/opt/egret-dbt/venv/bin:$PATH
+# From here on a bare `python` is dbt's. Data App pods name the image's own (docker-compose.demo.yml).
+RUN cd /tmp && /usr/local/bin/python -I -c "import egret_marimo"
 USER 10001
 
 # TLS in front of the demo Trino (DEMO/TEST ONLY): dbt-trino forces https when it sends a JWT, and the demo Trino is plain http.

@@ -152,6 +152,22 @@ assert_eq "compose config: source build image is the local egret-dbt" "egret-dem
 d=json.load(sys.stdin)
 print(d["services"]["egret"].get("image",""))' <<<"$build_cfg" 2>/dev/null || true)"
 
+# The demo-dbt image puts dbt's python first on PATH, so a bare name starts Data Apps in the wrong
+# environment (#1359). Checked on both stacks, as resolved.
+pod_program() { # resolved config json -> first word of the Data App pod command
+  python3 -c '
+import json, sys
+env = json.load(sys.stdin)["services"]["egret"]["environment"]
+print(json.loads(env["EGRET_APPS__POD__COMMAND"])[0])' <<<"$1" 2>/dev/null || true
+}
+for stack in "published images:$cfg" "source build:$build_cfg"; do
+  program=$(pod_program "${stack#*:}")
+  case "$program" in
+    /*) ok "compose config: ${stack%%:*} starts Data App pods with an absolute path" ;;
+    *) bad "compose config: ${stack%%:*} starts Data App pods with '$program', not an absolute path" ;;
+  esac
+done
+
 # ---- 4. demo-down / demo-reset include the dbt file ----
 down_out=$(dry demo-down)
 reset_out=$(dry demo-reset)
