@@ -1291,6 +1291,38 @@ async fn a_key_column_one_sees_masked_shows_no_thread_and_takes_no_comment() {
     assert_eq!(w.row_ids(&f.owner_tok).await, vec![th], "exempt");
 }
 
+/// Whether a key column is masked cannot be asked: nobody is shown a thread, nobody writes one and
+/// nobody chooses the key. "Could not ask" is not "not masked".
+#[tokio::test]
+async fn a_failed_mask_lookup_refuses() {
+    let w = world().await;
+    let f = &w.f;
+    w.keyed(json!(["code"])).await;
+    let th = id_of(&w.thread(json!(["two"])).await);
+    mask_code(&w).await;
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE registry.{from} RENAME TO {to}");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&f.db.pool)
+            .await
+            .unwrap();
+    };
+    assert_eq!(w.row_ids(&f.owner_tok).await, vec![th.clone()], "exempt");
+    rename("catalogs", "catalogs_away").await;
+    for tok in [&f.owner_tok, &f.viewer_tok] {
+        assert!(w.row_ids(tok).await.is_empty());
+        let (s, v) = w.get(tok, &th).await;
+        assert_eq!((s, code(&v)), (StatusCode::NOT_FOUND, "comment_gone"));
+        let (s, v) = w.post(tok, json!(["two"]), "x").await;
+        assert!(s.is_server_error(), "{s} {v}");
+        assert!(!v.to_string().contains("catalogs"), "{v}");
+    }
+    let (s, v) = w.put_key(&f.editor_tok, json!(["code"])).await;
+    assert!(s.is_server_error(), "{s} {v}");
+    rename("catalogs_away", "catalogs").await;
+    assert_eq!(w.row_ids(&f.owner_tok).await, vec![th]);
+}
+
 // ── live events, limits ─────────────────────────────────────────────────────────────────────
 
 /// Every reader hears that some comment changed, and nothing else: not the kind, the thread or
