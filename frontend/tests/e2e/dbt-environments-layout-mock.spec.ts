@@ -73,7 +73,7 @@ test.describe("#1350 dbt Environments and Jobs layout, mock API", () => {
   }
 
   for (const theme of THEMES) for (const width of [390, 768, 1280]) {
-    test(`environment form: the last hint is above the buttons, ${width}px ${theme}`, async ({ page }) => {
+    test(`environment form: the last hint is above the buttons, the error points the right way, ${width}px ${theme}`, async ({ page }) => {
       const server = serverFor("trino");
       server.workspaceSecrets = ["warehouse-password"];
       await openTab(page, server, "environments", theme, width);
@@ -92,6 +92,16 @@ test.describe("#1350 dbt Environments and Jobs layout, mock API", () => {
       const hint = dialog.getByText("Jobs run as this engine principal");
       expect((await box(hint)).bottom, "the last hint ends above the buttons").toBeLessThanOrEqual((await box(footer)).y);
       expect(await body.evaluate((e) => e.scrollWidth - e.clientWidth), "the form does not scroll sideways").toBe(0);
+
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      const alert = dialog.getByRole("alert");
+      await expect(alert).toContainText("Some secrets could not be found.");
+      await toEnd();
+      await page.screenshot({ path: `${SHOTS}/env-form-error-${width}-${theme}.png` });
+      const marked = await box(dialog.getByTestId("secret-row-error"));
+      const says = await alert.textContent();
+      expect(says, "names where the marked line is").toContain(marked.y < (await box(alert)).y ? "above" : "below");
+      expect((await box(alert)).bottom).toBeLessThanOrEqual((await box(footer)).y);
     });
   }
 

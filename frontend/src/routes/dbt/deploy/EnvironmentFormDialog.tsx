@@ -130,7 +130,7 @@ export function EnvironmentFormDialog({
         const at: Record<string, string> = {};
         for (const r of secretRows) if (bad.includes(r.name.trim())) at[r.name.trim()] = `There is no secret called ${r.secret} in this workspace. Choose another.`;
         setSecretErrors(at);
-        setError(Object.keys(at).length ? "Some secrets could not be found. See the lines marked below." : "A secret named here does not exist in this workspace.");
+        setError(Object.keys(at).length ? "Some secrets could not be found. See the lines marked above." : "A secret named here does not exist in this workspace.");
       } else setError(dbtErrorMessage(err, "Could not save the environment."));
     }
   }
