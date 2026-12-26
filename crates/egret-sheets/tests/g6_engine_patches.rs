@@ -481,3 +481,86 @@ fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
         started.elapsed()
     );
 }
+
+/// Patch `time-round`: `minute / 1440` is rarely an exact double, and cutting it down showed
+/// 646 of the day's 1,440 minutes one minute early (00:13 as 0:12).
+#[test]
+fn every_minute_of_a_day_shows_as_itself() {
+    let texts = |formats: [&str; 2], day: f64| {
+        let cells: Vec<(String, &str)> = (0..1440u32)
+            .flat_map(|m| {
+                let v = (day + f64::from(m) / 1440.0).to_string();
+                formats.map(|f| (v.clone(), f))
+            })
+            .collect();
+        let cells: Vec<(&str, &str)> = cells.iter().map(|(v, f)| (v.as_str(), *f)).collect();
+        shown(&cells)
+    };
+    for (day, elapsed) in [(0.0, 0), (2.0, 48), (45350.0, 45350 * 24)] {
+        let got = texts(["hh:mm:ss", "[h]:mm"], day);
+        for (m, pair) in got.chunks(2).enumerate() {
+            let (h, min) = (m / 60, m % 60);
+            assert_eq!(
+                pair[0],
+                format!("{h:02}:{min:02}:00"),
+                "{day} + {m} minutes"
+            );
+            assert_eq!(
+                pair[1],
+                format!("{}:{min:02}", h + elapsed),
+                "{day} + {m} minutes"
+            );
+        }
+    }
+}
+
+/// As in Excel: seconds round and carry, a format without seconds cuts them off, and a second
+/// that rounds up to midnight is the next day.
+#[test]
+fn seconds_round_and_carry() {
+    let second = 1.0 / 86_400.0;
+    let v = |day: f64, s: f64| (day + s * second).to_string();
+    let nine = 9.0 * 3600.0;
+    assert_eq!(
+        shown(&[
+            (&v(0.0, nine + 59.7), "h:mm:ss"),
+            (&v(0.0, nine + 59.7), "h:mm"),
+            (&v(0.0, nine + 59.2), "h:mm:ss"),
+            (&v(1.0, 86_399.8), "[h]:mm:ss"),
+            (&v(45350.0, 86_399.8), "yyyy-mm-dd hh:mm:ss"),
+            (&v(45350.0, 86_399.8), "yyyy-mm-dd hh:mm"),
+        ]),
+        [
+            "9:01:00",
+            "9:00",
+            "9:00:59",
+            "48:00:00",
+            "2024-02-29 00:00:00",
+            "2024-02-28 23:59",
+        ]
+    );
+}
+
+/// Patch `locale-only`: how Excel itself writes its default time and its date formats.
+#[test]
+fn a_format_with_only_a_locale_is_read() {
+    assert_eq!(
+        shown(&[
+            ("0.375", "[$-F400]h:mm:ss\\ AM/PM"),
+            ("0.375", "[$-409]hh:mm:ss"),
+            ("45350", "[$-409]d\\-mmm\\-yy;@"),
+            ("1234.5", "[$-409]#,##0.00"),
+            ("1234.5", "[$€-407]#,##0.00"),
+            // Not closed: still no format at all.
+            ("1234.5", "[$-409"),
+        ]),
+        [
+            "9:00:00 AM",
+            "09:00:00",
+            "28-Feb-24",
+            "1,234.50",
+            "€1,234.50",
+            "1234.5"
+        ]
+    );
+}
