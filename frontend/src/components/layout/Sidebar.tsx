@@ -1,6 +1,6 @@
 import { useDbtListChangeRequests, useDbtListProjects } from "@/api/generated/dbt/dbt";
-import { useState } from "react";
-import { NavLink, useLocation, useParams } from "react-router-dom";
+import { forwardRef, useState } from "react";
+import { NavLink, type NavLinkProps, useLocation, useParams } from "react-router-dom";
 import {
   Activity, HeartPulse, Bot, ChevronDown, ChevronRight, Compass, Database, GitPullRequest, Home, Rocket,
   FolderKanban, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon,
@@ -336,6 +336,16 @@ export function useNavGroups() {
   return { groups, app, workspace };
 }
 
+/**
+ * A rail icon's link, as a tooltip trigger. `TooltipTrigger asChild` joins its child's `className`
+ * into a string, so a `NavLink` with a `className` function under it lost every class (#1350).
+ * `linkClass` is a name the trigger does not touch.
+ */
+const RailLink = forwardRef<HTMLAnchorElement, Omit<NavLinkProps, "className"> & { linkClass: NavLinkProps["className"] }>(
+  ({ linkClass, ...props }, ref) => <NavLink ref={ref} {...props} className={linkClass} />,
+);
+RailLink.displayName = "RailLink";
+
 export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
   const pathname = useLocation().pathname;
   const { groups, app, workspace } = useNavGroups();
@@ -406,9 +416,9 @@ export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
       return (
         <Tooltip key={label}>
           <TooltipTrigger asChild>
-            <NavLink to={path} end={end} className={cls} aria-label={label}>
+            <RailLink to={path} end={end} linkClass={cls} aria-label={label}>
               <Icon className="h-4 w-4 shrink-0" />
-            </NavLink>
+            </RailLink>
           </TooltipTrigger>
           <TooltipContent side="right">{label}</TooltipContent>
         </Tooltip>

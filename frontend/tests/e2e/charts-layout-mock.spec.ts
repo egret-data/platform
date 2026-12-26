@@ -62,4 +62,23 @@ test.describe("#1350 chart and dashboard layout, mock API", () => {
       }
     });
   }
+
+  for (const theme of THEMES) for (const width of [900, 768]) {
+    test(`collapsed sidebar: every icon has its own 32px row, ${width}px ${theme}`, async ({ page }) => {
+      await open(page, "dashboards/d1", theme, width);
+      const links = page.getByTestId("app-sidebar").getByRole("link");
+      await expect(links.first()).toBeVisible({ timeout: 60_000 });
+      await page.screenshot({ path: `${SHOTS}/rail-${width}-${theme}.png` });
+      const boxes = await links.evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { y: r.y, h: r.height, w: r.width }; }));
+      expect(boxes.length).toBeGreaterThan(3);
+      for (const b of boxes) {
+        expect(b.h).toBeGreaterThanOrEqual(32);
+        expect(b.w).toBeGreaterThanOrEqual(32);
+      }
+      for (let i = 1; i < boxes.length; i++) expect(boxes[i].y - boxes[i - 1].y).toBeGreaterThanOrEqual(32);
+      // The current page is marked by its surface, as in the wide sidebar.
+      const bg = (l: Locator) => l.evaluate((e) => getComputedStyle(e).backgroundColor);
+      expect(await bg(links.and(page.locator("[aria-current=page]")))).not.toBe(await bg(links.first()));
+    });
+  }
 });
