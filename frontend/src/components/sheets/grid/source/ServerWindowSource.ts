@@ -611,7 +611,7 @@ export class ServerWindowSource implements CellSource {
 
   private async openTab(): Promise<OpenTabResponse> {
     // The generated fetcher, not a hook: the session is opened once and shared by every window (FE-DATA-2 exception).
-    const response = await this.send(() => sheetsOpenTab(this.ws, this.workbookId, this.tab), this.life.signal);
+    const response = await this.send(() => sheetsOpenTab(this.ws, this.workbookId, this.tab, { signal: this.life.signal }), this.life.signal);
     if (this.life.signal.aborted) throw abortError();
     if (response.status !== 200) throw new Error(`the open route answered ${response.status}`);
     const opened = response.data;

@@ -89,7 +89,9 @@ export function ObjectLayer({ objects, rows, cols, frozenCols, marker, header, s
       const y = box.y - scrollTop;
       const cut = Math.min(loose, scrollLeft);
       const node = nodes.current.get(object.id);
-      const near = x < 2 * width && x + box.w > -width && y < 2 * height && y + box.h > -height;
+      // Mounted within one view of the screen, and let go only past two: a small scroll back and forth opens nothing again.
+      const views = node === undefined ? 1 : 2;
+      const near = x < (views + 1) * width && x + box.w > -views * width && y < (views + 1) * height && y + box.h > -views * height;
       // Unmounting what holds the focus would drop the person out of it.
       if (near || (node !== undefined && node.contains(document.activeElement))) {
         next.set(object.id, x < width && x + box.w - cut > 0 && y < height && y + box.h > 0);

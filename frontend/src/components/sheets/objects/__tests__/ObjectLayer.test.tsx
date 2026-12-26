@@ -113,6 +113,27 @@ describe("ObjectLayer: what is mounted", () => {
     expect(node("near")).toBeNull();
   });
 
+  it("a mounted object is let go only past two viewports, so a small scroll back and forth keeps it", () => {
+    // One view is 376 px (400 less the header). The object ends at 500 px: one view above ends at scroll 876, two at 1252.
+    render(<ObjectLayer {...props([table("o1", 18, 0)])} />);
+    const first = node("o1");
+    for (const y of [900, 800, 1200, 900]) {
+      scrollTo(0, y);
+      frame();
+      expect(node("o1")).toBe(first);
+    }
+    scrollTo(0, 1300);
+    frame();
+    expect(node("o1")).toBeNull();
+    // and it comes back only within one
+    scrollTo(0, 1000);
+    frame();
+    expect(node("o1")).toBeNull();
+    scrollTo(0, 850);
+    frame();
+    expect(node("o1")).not.toBeNull();
+  });
+
   it("an object with a focused child stays mounted off screen, and goes once focus leaves it", () => {
     render(<ObjectLayer {...props([table("o1", 0, 0)])} />);
     act(() => screen.getByTestId("in-o1").focus());

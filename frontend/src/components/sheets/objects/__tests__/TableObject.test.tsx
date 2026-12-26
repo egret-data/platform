@@ -164,6 +164,18 @@ describe("TableObject: its session", () => {
     expect(server.requests).toHaveLength(before);
   });
 
+  it("unmounted while it is being opened, the open request is aborted and nothing follows", async () => {
+    server.delay = (_m, path) => (path.endsWith("/open") ? new Promise(() => {}) : null);
+    const view = mount();
+    await waitFor(() => expect(sent("open")).toHaveLength(1));
+    const { signal } = sent("open")[0]!;
+    expect(signal?.aborted).toBe(false);
+    view.unmount();
+    expect(signal!.aborted).toBe(true);
+    await act(async () => void (await new Promise(r => setTimeout(r, 30))));
+    expect([sent("window"), sent("count")]).toEqual([[], []]);
+  });
+
   it("two tables on one source have their own sessions and scroll apart", async () => {
     render(wrap(<><TableObject {...base} /><TableObject {...base} table={table({ id: "o2", name: "Again" })} header={header({ id: "o2" })} /></>));
     await loaded("o1");
