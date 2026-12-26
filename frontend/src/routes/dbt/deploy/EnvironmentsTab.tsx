@@ -32,7 +32,7 @@ import { WAP_EXPLAINER, WapSwitch } from "@/routes/dbt/deploy/WapSwitch";
 import { RUNNING_HEAD, RUNNING_HEAD_HINT, policySummary, releaseLabel } from "@/routes/dbt/deploy/deployStatus";
 
 /** Deployment environments of a project: `dbt:environment:read` lists, `:manage` edits, `:set_run_as` changes who jobs run as. */
-const WIDE = "hidden min-[1024px]:table-cell";
+const WIDE = "hidden min-[1280px]:table-cell";
 
 export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: string }) {
   const can = useWorkspacePermission();
@@ -102,7 +102,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
           />
         }
       >
-        {/* Seven columns fit at 1440. Below 1024px the target, who it runs as and the state fold under the name, so nothing scrolls sideways. */}
+        {/* Seven columns fit from 1280px: prose cells wrap to a readable width and the actions stay in two rows until 1440px. Below 1280px the target, who it runs as and the state fold under the name, so nothing scrolls sideways. */}
         <Table data-testid="environments-table">
           <TableHeader>
             <TableRow>
@@ -163,7 +163,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                     <div className="mt-1">
                       <EngineRuntimeSwitch ws={ws} projectId={projectId} env={e} canChange={canManage} />
                     </div>
-                    <div className="mt-2 space-y-2 min-[1024px]:hidden" data-testid={`env-details-${e.name}`}>
+                    <div className="mt-2 space-y-2 min-[1280px]:hidden" data-testid={`env-details-${e.name}`}>
                       <div>{target}</div>
                       <div>
                         <span className="block text-xs text-muted-foreground">Runs as</span>
@@ -173,8 +173,8 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                     </div>
                   </TableCell>
                   <TableCell className={`${WIDE} align-top`}>{target}</TableCell>
-                  <TableCell className={`${WIDE} align-top`}>{runsAs}</TableCell>
-                  <TableCell className="align-top text-sm whitespace-normal">
+                  <TableCell className={`${WIDE} min-w-38 align-top whitespace-normal`}>{runsAs}</TableCell>
+                  <TableCell className="align-top text-sm md:min-w-28 whitespace-normal">
                     {e.release_id ? (
                       <span className="font-mono text-xs">{releaseLabel(releases, e.release_id)}</span>
                     ) : (
@@ -188,10 +188,10 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                   <TableCell className="align-top">
                     <WapSwitch ws={ws} projectId={projectId} env={e} canChange={canPolicy} disabledReason={wapUnavailableReason} />
                   </TableCell>
-                  <TableCell className={`${WIDE} align-top`}>{state}</TableCell>
+                  <TableCell className={`${WIDE} align-top whitespace-normal`}>{state}</TableCell>
                   {actions ? (
                     <TableCell className={`sticky right-0 z-10 border-l bg-background align-top ${PINNED_HOVER_CELL}`}>
-                      <div className="flex w-20 flex-wrap justify-end gap-1 min-[1024px]:w-auto min-[1024px]:flex-nowrap">
+                      <div className="flex w-20 flex-wrap justify-end gap-1 min-[1440px]:w-auto min-[1440px]:flex-nowrap">
                         <Button variant="ghost" size="icon" aria-label={`Who can deploy to ${e.name}`} onClick={() => setAccessFor(e)}>
                           <KeyRound className="h-4 w-4" />
                         </Button>

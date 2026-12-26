@@ -341,6 +341,21 @@ export function plotWidthLessGutter(size: EChartsSize, gutter: number, hasAxisTi
   return size.width - (g.left as number) - (g.right as number) - gutter - (hasAxisTitle ? 26 : 0);
 }
 
+/** What a row chart keeps for its bars: 32px, or 15% of a wide card. */
+const MIN_ROW_PLOT = 32;
+const MIN_ROW_PLOT_SHARE = 0.15;
+
+/**
+ * The widest a row chart's category labels may be before the bars have no room. Past it ECharts
+ * spills the labels under the title and squeezes the bars to nothing (#1350), so the caller cuts
+ * the labels here instead. `undefined` on a card too small to keep a readable piece of a label.
+ */
+export function rowLabelCap(size: EChartsSize, hasAxisTitle: boolean): number | undefined {
+  const plot = Math.max(MIN_ROW_PLOT, size.width * MIN_ROW_PLOT_SHARE);
+  const cap = Math.floor(plotWidthLessGutter(size, AXIS_LABEL_MARGIN + plot, hasAxisTitle));
+  return cap >= 24 ? cap : undefined;
+}
+
 /** The widest of the labels an axis DRAWS, measured. The category-side counterpart of
  *  `widestTickLabel`, and unlike it nothing here is INVENTED — a category axis is handed its labels
  *  in full, so this measures the strings themselves rather than sampling values the axis might

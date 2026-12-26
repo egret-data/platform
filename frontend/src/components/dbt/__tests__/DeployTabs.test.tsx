@@ -357,7 +357,7 @@ describe("Jobs tab", () => {
     expect(await screen.findByText("nightly", undefined, LONG)).toBeTruthy();
     expect(screen.getAllByText("prod").length).toBeGreaterThan(0);
     expect(screen.getByText(/every day at 06:00/i)).toBeTruthy();
-    expect(screen.getByText("success")).toBeTruthy();
+    expect(screen.getByText("Success")).toBeTruthy();
     expect(screen.getByText("Manual or API")).toBeTruthy();
     expect(screen.getByText("Never run")).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Disable nightly" }).getAttribute("aria-checked")).toBe("true");

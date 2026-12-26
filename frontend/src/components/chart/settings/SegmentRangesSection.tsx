@@ -15,6 +15,9 @@ export interface SegmentRow {
   label?: string;
 }
 
+/** Swatch, min, dash, max, label, delete. The header and every row share it, so a name stays over its field (#1350). */
+const ROW_GRID = "grid grid-cols-[1.5rem_minmax(0,1.25fr)_0.5rem_minmax(0,1.25fr)_minmax(0,1fr)_1.5rem] items-center gap-1";
+
 /**
  * Edits a list of coloured ranges. Shared by the gauge (chart 04) and the scalar (chart 06),
  * which need the same row — swatch, two bounds, a name, a delete — and differ only in the four
@@ -102,12 +105,10 @@ export function SegmentRangesSection({
           trailing text box was for could only be worked out by typing into them. Hidden when there
           is nothing to head, so the empty hint below is not preceded by column names. */}
       {rows.length > 0 && (
-        <div className="flex items-center gap-1 pl-8 text-[10px] uppercase tracking-wide text-muted-foreground">
-          <span className="shrink-0">Min</span>
-          <span className="w-2 shrink-0" />
-          <span className="shrink-0">Max</span>
-          <span className="min-w-0 flex-1">Label</span>
-          <span className="w-[18px] shrink-0" />
+        <div className={`${ROW_GRID} text-xs text-muted-foreground`} data-testid="range-head">
+          <span className="col-start-2">Min</span>
+          <span className="col-start-4">Max</span>
+          <span className="col-start-5">Label</span>
         </div>
       )}
       {rows.length === 0 && emptyHint && (
@@ -116,7 +117,7 @@ export function SegmentRangesSection({
       {rows.map((s, i) => {
         const warning = warnContrast?.(s.color) ?? null;
         return (
-        <div key={i} className="flex flex-wrap items-center gap-1">
+        <div key={i} className={ROW_GRID}>
           <ColorPicker label={`range ${i + 1} color`} value={s.color}
             onChange={(next) => patch(i, "color", next)} />
           {/* DecimalInput, not `type="number"`: a band edge is a data value ("≥ 1701.5 is High"),
@@ -125,22 +126,24 @@ export function SegmentRangesSection({
               DecimalInput. */}
           <DecimalInput
             aria-label={`range ${i + 1} min`}
-            className="shrink-0 text-sm"
+            title={s.min?.toString()}
+            className="px-2 text-sm"
             placeholder={nullableBounds ? "−∞" : undefined}
             value={s.min ?? undefined}
             onChange={(v) => patchBound(i, "min", v)}
           />
-          <span className="shrink-0 text-xs text-muted-foreground">–</span>
+          <span className="text-center text-xs text-muted-foreground">–</span>
           <DecimalInput
             aria-label={`range ${i + 1} max`}
-            className="shrink-0 text-sm"
+            title={s.max?.toString()}
+            className="px-2 text-sm"
             placeholder={nullableBounds ? "∞" : undefined}
             value={s.max ?? undefined}
             onChange={(v) => patchBound(i, "max", v)}
           />
           <Input
             aria-label={`range ${i + 1} name`}
-            className="min-w-0 flex-1 text-sm"
+            className="px-2 text-sm"
             placeholder="Optional"
             value={s.label ?? ""}
             onChange={(e) => patch(i, "label", e.target.value.trim() ? e.target.value : undefined)}
@@ -156,7 +159,7 @@ export function SegmentRangesSection({
           {/* Said out loud rather than silently rendered. A band colour lands on the headline
               number itself, so an unreadable one is not a cosmetic problem. */}
           {warning && (
-            <p role="status" className="w-full pl-8 text-xs text-muted-foreground">{warning}</p>
+            <p role="status" className="col-span-full pl-8 text-xs text-muted-foreground">{warning}</p>
           )}
         </div>
         );

@@ -32,7 +32,7 @@ test.describe("dbt StarRocks project binding on the mock API", () => {
   mkdirSync(SHOTS, { recursive: true });
 
   for (const theme of ["light", "dark"] as const) {
-    test(`project form selects a StarRocks connection and notes the limits: ${theme}`, async ({ page }) => {
+    test(`project form selects a StarRocks connection; the saved project notes the limits: ${theme}`, async ({ page }) => {
       const server = new FakeDbtServer({ permissions: PERMS, connections, engineKind: "starrocks" });
       await mockApi(page, server);
       await go(page, "new", theme, 1440);
@@ -43,14 +43,21 @@ test.describe("dbt StarRocks project binding on the mock API", () => {
       await expect(page.getByRole("option", { name: "Postgres app · Postgres" })).toHaveCount(0);
       await page.getByRole("option", { name: "StarRocks dev · StarRocks" }).click();
       await page.getByLabel("Dev catalog").fill("dev");
-      await expect(page.getByTestId("engine-limits")).toContainText("Studio sessions");
-      await expect(page.getByTestId("engine-limits")).toContainText("Write-audit-publish");
+      // Nothing has asked the engine yet, so the form claims no limits.
+      await expect(page.getByText("The catalog dbt builds in.")).toBeVisible();
+      await expect(page.getByTestId("engine-limits")).toHaveCount(0);
       await expect(page.getByText("Only Trino and StarRocks connections")).toBeVisible();
       await page.screenshot({ path: `${SHOTS}/dbt-starrocks-project-form-${theme}.png` });
       await page.getByRole("button", { name: "Create project" }).click();
       await expect.poll(() => server.calls.some((c) => c.method === "POST" && c.path === `/api/ws/${WS}/dbt/projects`)).toBe(true);
       const create = server.calls.find((c) => c.method === "POST" && c.path === `/api/ws/${WS}/dbt/projects`);
       expect(create?.body).toMatchObject({ engine_database_id: "db2" });
+
+      // A saved project knows its engine: its settings note the limits.
+      await page.goto(`/explore/${WS}/dbt/${PROJECT}/settings`);
+      await expect(page.getByTestId("engine-limits")).toContainText("Studio sessions");
+      await expect(page.getByTestId("engine-limits")).toContainText("Write-audit-publish");
+      await page.screenshot({ path: `${SHOTS}/dbt-starrocks-settings-limits-${theme}.png` });
     });
 
     test(`StarRocks project hides Studio and disables safe publish: ${theme}`, async ({ page }) => {

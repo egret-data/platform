@@ -70,15 +70,14 @@ describe("settings panel geometry", () => {
    *
    * The threshold used to be 100px, on the grounds that anything smaller was a spacer. That let
    * `w-[4.5rem]` — 72px, on the series display select — sit unexamined, so the rule is now: no
-   * typed width at all, except the two named here. Both were measured and both have a reason on
-   * the line itself; a third has to earn its place in this list, which is the point.
+   * typed width at all, except the one named here. It was measured and has a reason on
+   * the line itself; a second has to earn its place in this list, which is the point.
    *
    * Everything else that renders at an odd width does so through `flex-1`, which is one rule
    * producing different pixels per row rather than several decisions. Counting rendered widths
    * conflates the two — that is a limitation of the sweep, not of the panel.
    */
   const ALLOWED = new Set([
-    "w-[18px]",   // SegmentRangesSection: a spacer aligning a row against a sibling control
     "w-[4.5rem]", // SeriesListSection: the display select, which decides the row's alignment
   ]);
 

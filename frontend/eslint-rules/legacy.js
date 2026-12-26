@@ -15,7 +15,6 @@ export const legacy = {
   "egret/no-arbitrary-text-size": [
     "src/components/chart/settings/ColumnSettingsPopover.tsx",
     "src/components/chart/settings/FormatSection.tsx",
-    "src/components/chart/settings/SegmentRangesSection.tsx",
     "src/components/dataset/ColumnsTab.tsx",
     "src/components/dataset/FormatPicker.tsx",
     "src/components/dataset/MetricsTab.tsx",

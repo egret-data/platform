@@ -4,7 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import { PINNED_HOVER_CELL, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
@@ -25,6 +25,7 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { humanizeCrontab } from "@/lib/humanizeCron";
 import { runsListKey } from "@/routes/dbt/deploy/RunsTab";
+import { RUN_STATUS_LABEL, RUN_STATUS_TONE } from "@/routes/dbt/deploy/runStatus";
 import { JobFormDialog } from "@/routes/dbt/deploy/JobFormDialog";
 
 /** Jobs of a project: `dbt:job:read` lists, `dbt:job:manage` creates, edits, deletes and switches them. */
@@ -149,7 +150,7 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
                   <TableCell>
                     {j.last_run ? (
                       <span className="inline-flex items-center gap-2">
-                        <Badge variant={j.last_run.status === "success" ? "secondary" : "outline"}>{j.last_run.status}</Badge>
+                        <StatusBadge tone={RUN_STATUS_TONE[j.last_run.status]}>{RUN_STATUS_LABEL[j.last_run.status]}</StatusBadge>
                         {j.last_run.finished_at ? <RelativeTime iso={j.last_run.finished_at} /> : null}
                       </span>
                     ) : (

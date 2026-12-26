@@ -6,7 +6,7 @@ import { isNumericType, isTemporalType } from "../../format-types";
 import { formatValue, specifiesDateRendering } from "../../format";
 import { escapeHtml } from "@/lib/escapeHtml";
 import { ariaDescription, baseTextStyle, tooltipSurface } from "../base";
-import { axisTitleExtents, axisTitleTooltip, categoryOverhangPx, fitAxisTitle } from "../axisTitle";
+import { AXIS_TITLE_ELLIPSIS, axisTitleExtents, axisTitleTooltip, categoryOverhangPx, fitAxisTitle } from "../axisTitle";
 import { CHART_THEME, COLOR_FALLBACK, lineType, mixColor, resolveColor, symbolShape } from "../palette";
 import { colorsForKeys } from "../keyColors";
 import { isExtractUnit, temporalLabel } from "@/components/chart/temporal-units";
@@ -15,7 +15,7 @@ import { foldTail, OTHER_LABEL } from "../fold";
 import {
   AXIS_LABEL_MARGIN, bottomNameGapClearOf, categoryLabelBand, estimatePlotWidth, fitXLabels,
   intervalThatFits, nameGapClearOf, PANEL_TITLE_FONT, plotHeightLessLabels, plotWidthLessGutter,
-  splitPanelLayout, verticalValueAxisFit, widestLabelWidth,
+  rowLabelCap, splitPanelLayout, verticalValueAxisFit, widestLabelWidth, widestTickLabel,
   type XLabelFit,
 } from "../axisLabelFit";
 
@@ -1584,10 +1584,14 @@ function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBui
     };
   }
 
-  const grid = { ...CHART_THEME.grid, bottom: (CHART_THEME.grid.bottom as number) + (xTitle != null ? 22 : 0) };
-  const plotWidth = size
-    ? estimatePlotWidth(size, widestOfMetric(1), axisFmt(yMetric, widestOfMetric(1)), Boolean(yTitle))
-    : undefined;
+  // The left title's 26px band, as `baseOption` reserves it: without it `nameGap` put the title off the card (#1350).
+  const grid = {
+    ...CHART_THEME.grid,
+    left: (CHART_THEME.grid.left as number) + (yTitle ? 26 : 0),
+    bottom: (CHART_THEME.grid.bottom as number) + (xTitle != null ? 22 : 0),
+  };
+  const yTickWidth = widestLabelWidth([widestTickLabel(widestOfMetric(1), axisFmt(yMetric, widestOfMetric(1)))]);
+  const plotWidth = size ? plotWidthLessGutter(size, yTickWidth, Boolean(yTitle)) : undefined;
   const plotHeight = size ? plotHeightLessLabels({ size, band: 0, grid }) : undefined;
   const xTitleFit = fitAxisTitle(xTitle, plotWidth);
   const yTitleFit = fitAxisTitle(yTitle, plotHeight);
@@ -1686,7 +1690,8 @@ function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBui
       name: yTitleFit?.name,
       // KI-256: ECharts' default `nameLocation` is "end" (the axis top, clipped); centre beside the axis
       // like every other cartesian value axis, clear of the tick labels.
-      nameLocation: "middle", nameGap: 44,
+      // Measured where it can be: a flat 44 is off the card when the labels are two digits (#1350).
+      nameLocation: "middle", nameGap: (size && yTickWidth > 0 ? nameGapClearOf(yTickWidth, size) : undefined) ?? 44,
       nameTextStyle: { color: axisLabelColor },
       axisLabel: { fontSize: CHART_THEME.axisFontSize, color: axisLabelColor, formatter: axisFmt(yMetric, widestOfMetric(1)) },
       axisLine: { show: cfg.yAxisTicks !== false, lineStyle: { color: gridLine } },
@@ -2602,7 +2607,11 @@ function baseOption(
   // and the same one `measurable` keeps for `size` — a name placed against a width nobody observed
   // is the guess this builder does not make. It also keeps every unmeasured row chart's option
   // exactly as it was before this fit existed.
-  const categoryGutter = measuredCategories > 0 ? measuredCategories : undefined;
+  // On a narrow row chart the names give way to the bars: cut to `cap`, full in the tooltip (#1350). A rotation
+  // the author chose is left alone.
+  const cap = horizontal && measurable && size && !explicitRotate ? rowLabelCap(size, Boolean(xTitle)) : undefined;
+  const cutLabels = cap != null && measuredCategories > cap;
+  const categoryGutter = measuredCategories > 0 ? (cutLabels ? cap : measuredCategories) : undefined;
   /**
    * How far the value axis runs — the distance an interval has to divide, and the magnitude its
    * widest tick is formatted from.
@@ -3020,6 +3029,7 @@ function baseOption(
       // `drawLabel`, defined above so the FITTER measures this same string. Do not inline it back:
       // the two drifting apart is what made the fit rotate labels that would have fitted upright.
       formatter: drawLabel,
+      ...(cutLabels ? { width: cap, overflow: "truncate" as const, ellipsis: AXIS_TITLE_ELLIPSIS } : {}),
     },
     // TWO different `show`s sit on this axis and they are not the same switch. `xAxisTicks` is the
     // axis LINE and the tick marks; the LABELS are `axisLabel.show` above, which only the measured

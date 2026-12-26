@@ -130,7 +130,7 @@ export function EnvironmentFormDialog({
         const at: Record<string, string> = {};
         for (const r of secretRows) if (bad.includes(r.name.trim())) at[r.name.trim()] = `There is no secret called ${r.secret} in this workspace. Choose another.`;
         setSecretErrors(at);
-        setError(Object.keys(at).length ? "Some secrets could not be found. See the lines marked below." : "A secret named here does not exist in this workspace.");
+        setError(Object.keys(at).length ? "Some secrets could not be found. See the lines marked above." : "A secret named here does not exist in this workspace.");
       } else setError(dbtErrorMessage(err, "Could not save the environment."));
     }
   }
@@ -291,7 +291,7 @@ export function EnvironmentFormDialog({
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           ) : null}
-          <DialogFooter className="sticky bottom-0 -mx-6 -mb-6 border-t bg-background px-6 py-3">
+          <DialogFooter className="sticky bottom-0 border-t bg-background pt-3">
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
