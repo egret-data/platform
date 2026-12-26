@@ -1165,6 +1165,107 @@ async fn suggestions_for_a_row_are_limited_per_person() {
     assert_eq!(s, StatusCode::OK, "somebody else: {v}");
 }
 
+#[tokio::test]
+async fn one_list_of_suggestions_asks_the_engine_about_at_most_forty_people() {
+    let w = world().await;
+    let f = &w.f;
+    w.keyed(json!(["id"])).await;
+    let people: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO users (provider, email, name) \
+         SELECT 'local', gen_random_uuid() || '@egret.local', 'zzz ' || i \
+           FROM generate_series(1, 45) i RETURNING id",
+    )
+    .fetch_all(&f.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', p, r.id, 'workspace', w.id FROM unnest($1::uuid[]) p, roles r, workspaces w \
+          WHERE r.scope = 'workspace' AND r.name = 'ws_viewer' AND w.slug = $2",
+    )
+    .bind(&people)
+    .bind(&f.slug)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    for p in &people {
+        w.e.only(*p, &["north"]);
+    }
+    w.e.clear();
+    let body = json!({ "q": "zzz", "anchor": { "kind": "table_row", "object": "t1", "session": "",
+                       "key": ["2"], "column": null } });
+    let path = format!("/{}/mention-candidates", w.wb);
+    let (s, v) = f.call("POST", &path, &f.owner_tok, Some(body)).await;
+    assert_eq!((s, &v["people"]), (StatusCode::OK, &json!([])), "{v}");
+    let asked: Vec<Uuid> = w.e.lookups().iter().map(|l| l.who).collect();
+    let asked: Vec<&Uuid> = asked.iter().filter(|p| people.contains(p)).collect();
+    assert_eq!(asked.len(), 40);
+}
+
+/// The list asks no engine about a workbook the person can no longer read.
+#[tokio::test]
+async fn a_mention_in_a_workbook_one_can_no_longer_read_is_not_looked_up() {
+    let mut w = world().await;
+    w.keyed(json!(["id"])).await;
+    let body = format!("@[{}]", w.f.viewer);
+    let (s, v) = w
+        .post_with(&w.f.owner_tok, "", json!(["2"]), &body, &[w.f.viewer])
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let list = async |w: &World| {
+        w.e.clear();
+        let (s, v) = w.f.call("GET", "/mentions", &w.f.viewer_tok, None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        (v["mentions"].as_array().unwrap().len(), w.e.log().len())
+    };
+    let before = list(&w).await;
+    assert_eq!(before.0, 1);
+    assert!(before.1 > 0, "the row is looked up");
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect) \
+         SELECT 'user', $1, r.id, 'object', 'sheet', $2, 'deny' FROM roles r \
+          WHERE r.scope = 'workspace' AND r.name = 'ws_viewer'",
+    )
+    .bind(w.f.viewer)
+    .bind(w.wb)
+    .execute(&w.f.db.pool)
+    .await
+    .unwrap();
+    w.f.state.pdp = Arc::new(
+        egret_auth::pdp::CedarPdp::build(w.f.db.clone(), &egret_events::EventBus::new())
+            .await
+            .unwrap(),
+    );
+    w.f.app = egret_sheets::sheets_app(w.f.state.clone());
+    assert_eq!(list(&w).await, (0, 0));
+}
+
+/// The row is read before the comment is written; the table may be another one by then.
+#[tokio::test]
+async fn a_source_changed_while_commenting_takes_no_comment() {
+    let w = world().await;
+    let f = &w.f;
+    w.keyed(json!(["id"])).await;
+    let (came, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    *w.e.hold.lock().unwrap() = Some((came.clone(), go.clone()));
+    let customers = f.table_source("customers");
+    let ((s, v), ()) = tokio::join!(
+        w.post_with(&f.owner_tok, "", json!(["2"]), "x", &[]),
+        async {
+            came.notified().await;
+            w.put_doc(|d| d["tabs"][0]["source"] = customers).await;
+            go.notify_one();
+        }
+    );
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    let threads: i64 = sqlx::query_scalar("SELECT count(*) FROM sheets.comment_threads")
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(threads, 0, "nothing is stored");
+}
+
 // ── masks ───────────────────────────────────────────────────────────────────────────────────
 
 /// A real mask rule on `iceberg.sales.orders.code` for everybody but the owner: the engine session
