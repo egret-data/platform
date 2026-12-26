@@ -194,6 +194,8 @@ export class FakeSheetsServer {
   delay: ((method: string, path: string) => Promise<void> | null) | null = null;
   /** Every PUT, in order. */
   puts: IssuedPut[] = [];
+  /** The server moves a schema-1 body to schema 2 on save (`sheets.doc_schema = 2`): what it answers. */
+  upgradeOnPut: ((doc: WorkbookDoc) => WorkbookDoc) | null = null;
   /** Doc of each version, by version number, for the preview and restore routes. */
   versionDocs = new Map<number, WorkbookDoc>();
   versions: VersionSummary[] = [
@@ -325,7 +327,7 @@ export class FakeSheetsServer {
           body: { error: "The workbook changed", code: "version_conflict", details: { current_version: this.conflictVersion() } },
         };
       }
-      const saved = this.bumpVersion(input.name, input.doc, null);
+      const saved = this.bumpVersion(input.name, input.doc.schema === 1 && this.upgradeOnPut !== null ? this.upgradeOnPut(input.doc) : input.doc, null);
       return { status: 200, body: saved, headers: this.etag() };
     }
     // The refresh policy: a mode with a point takes one at once, and a run moves it (S4 spec §4).

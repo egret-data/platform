@@ -127,6 +127,16 @@ function rowsOf(op: CellOp, room: number): OpRow[] {
     case "freeze":
       if (op.rows === 0 && op.columns === 0) return one("", "Unfroze rows and columns");
       return one("", `Froze ${plural(op.rows, "row", "rows")} and ${plural(op.columns, "column", "columns")}`);
+    case "object_insert":
+      return one(cellName(op.object.anchor.r, op.object.anchor.c), `Added the ${op.object.type} "${op.object.name}"`);
+    case "object_update":
+      return one(cellName(op.object.anchor.r, op.object.anchor.c), `Changed the ${op.object.type} "${op.object.name}"`);
+    case "object_move":
+      return one(cellName(op.anchor.r, op.anchor.c), "Moved a table, pivot or chart here");
+    case "object_resize":
+      return one("", "Resized a table, pivot or chart");
+    case "object_delete":
+      return one("", "Deleted a table, pivot or chart");
     default:
       // An op kind added after this client was built (B6 comment_attach): still one row.
       return [{ tab: (op as { tab?: string | null }).tab ?? "", cell: "", text: "Other change" }];

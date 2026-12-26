@@ -601,3 +601,72 @@ describe("Add comment from the keyboard (S5 on the keymap)", () => {
     expect(onAddComment).toHaveBeenCalledWith({ kind: "cell", r: 4, c: 2 });
   });
 });
+
+describe("SheetTabGrid: an open cell draft and what takes over from it (#1355)", () => {
+  const draft = async (canvas: HTMLElement, text: string) => {
+    press(canvas, text[0]!);
+    const box = await screen.findByRole("textbox", { name: "Formula" });
+    await userEvent.type(box, text.slice(1));
+    return box;
+  };
+  const bar = () => screen.getByRole("textbox", { name: "Formula bar" });
+  const sentOps = (ops: Awaited<ReturnType<typeof mount>>["ops"]) => ops.submit.mock.calls.map(c => c[0]);
+
+  it("the formula bar takes the draft: the cell editor closes, typing goes on in the bar and is sent once, whole", async () => {
+    const { ops, canvas } = await mount();
+    await draft(canvas, "four");
+    await userEvent.click(bar());
+    expect(screen.queryByRole("textbox", { name: "Formula" })).toBeNull();
+    expect(bar()).toHaveValue("four");
+    expect(bar()).toHaveFocus();
+    await userEvent.type(bar(), "X{Enter}");
+    expect(sentOps(ops)).toEqual([[{ op: "set", r: 4, c: 2, input: "fourX" }]]);
+  });
+
+  it("Esc in the bar then leaves the cell as it was; a draft without a change is no change in the bar", async () => {
+    const { ops, canvas } = await mount({ ...snapshot, cells: [{ r: 4, c: 2, i: "old", v: { t: "s", v: "old" }, f: null, s: 0 }] });
+    await draft(canvas, "four");
+    await userEvent.click(bar());
+    await userEvent.keyboard("{Escape}");
+    expect(bar()).toHaveValue("old");
+    press(canvas, "F2");
+    await screen.findByRole("textbox", { name: "Formula" });
+    await userEvent.click(bar());
+    await userEvent.keyboard("{Enter}");
+    expect(sentOps(ops)).toEqual([]);
+  });
+
+  it("the draft in the bar is saved when another cell is chosen", async () => {
+    const { ops, canvas } = await mount();
+    await draft(canvas, "four");
+    await userEvent.click(bar());
+    await userEvent.type(screen.getByRole("textbox", { name: "Name box" }), "{Control>}a{/Control}H9{Enter}");
+    expect(sentOps(ops)).toEqual([[{ op: "set", r: 4, c: 2, input: "four" }]]);
+  });
+
+  it("a cell entered in the name box ends the draft: it is saved, and the next key starts in the new cell", async () => {
+    const { ops, canvas } = await mount();
+    await draft(canvas, "four");
+    await userEvent.type(screen.getByRole("textbox", { name: "Name box" }), "{Control>}a{/Control}H9{Enter}");
+    expect(sentOps(ops)).toEqual([[{ op: "set", r: 4, c: 2, input: "four" }]]);
+    expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("H9");
+    const next = await draft(canvas, "nx");
+    expect(next).toHaveValue("nx");
+  });
+
+  it("a press on a row number saves the draft, as one on a column letter does", async () => {
+    for (const side of ["clientWidth", "clientHeight"]) Object.defineProperty(HTMLElement.prototype, side, { configurable: true, value: side === "clientWidth" ? 900 : 400 });
+    try {
+      const { ops, canvas } = await mount();
+      await draft(canvas, "four");
+      await act(async () => {
+        for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) fireEvent(canvas, new MouseEvent(type, { clientX: 20, clientY: 24 + 9 * 21 + 10, button: 0, bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 60));
+      });
+      expect(screen.queryByRole("textbox", { name: "Formula" })).toBeNull();
+      expect(sentOps(ops)).toEqual([[{ op: "set", r: 4, c: 2, input: "four" }]]);
+    } finally {
+      for (const side of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(HTMLElement.prototype, side);
+    }
+  });
+});

@@ -57,7 +57,7 @@ const DASHBOARD = {
   tabs: [], cards: [card("k1", "row", 0, 0, 6, 7), card("k2", "scatter", 6, 0, 12, 7)],
 };
 
-async function mockApi(page: Page) {
+async function mockApi(page: Page, names?: string[]) {
   await page.route((u) => u.pathname.startsWith("/api/"), async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
@@ -82,14 +82,16 @@ async function mockApi(page: Page) {
     }
     const one = CHARTS.find((c) => path === `/api/ws/${WS}/charts/${c.id}`);
     if (one) return json(one);
+    if (names !== undefined && /\/cards\/k1\/data$/.test(path)) return json({ ...RESULTS.row, rows: names.map((n, i) => [n, 5_200_000 - i * 900_000]) });
     const data = /\/cards\/(k\d)\/data$/.exec(path);
     if (data) return json(RESULTS[data[1] === "k1" ? "row" : "scatter"]);
     return json([]);
   });
 }
 
-export async function open(page: Page, path: string, theme: string, width: number) {
-  await mockApi(page);
+/** `names`: the clerks of the row chart. */
+export async function open(page: Page, path: string, theme: string, width: number, names?: string[]) {
+  await mockApi(page, names);
   await page.setViewportSize({ width, height: 900 });
   await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
   await page.goto(`/explore/${WS}/${path}`);

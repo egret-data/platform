@@ -47,7 +47,8 @@ async function clickCell(page: Page, row: number, col: number, modifiers: ("Shif
 async function open(page: Page, theme: "light" | "dark" = "light") {
   await page.setViewportSize({ width: 1240, height: 760 });
   await page.goto(`${HARNESS}?theme=${theme}`);
-  await expect(page.locator('[data-name="sheet-tab-grid"] canvas').first()).toBeVisible();
+  // A dev server that has just started builds the page's modules on its first load.
+  await expect(page.locator('[data-name="sheet-tab-grid"] canvas').first()).toBeVisible({ timeout: 30_000 });
   await page.waitForTimeout(300);
 }
 
@@ -93,6 +94,28 @@ test.describe("sheet tab cell editor, menu bar, toolbar and formula bar (mock)",
       { op: "set", r: 0, c: 0, input: "first" },
       { op: "set", r: 14, c: 5, input: "second" },
     ]);
+  });
+
+  test("a press in the formula bar takes the open draft over: typing goes on there, and it is saved once", async ({ page }) => {
+    const api = await mockApi(page);
+    await open(page);
+    await clickCell(page, 8, 3);
+    await page.keyboard.type("four");
+    const bar = page.getByRole("textbox", { name: "Formula bar" });
+    await bar.click();
+    await expect(page.locator('[data-name="cell-editor"]')).toHaveCount(0);
+    await expect(bar).toHaveValue("four");
+    await page.keyboard.press("End");
+    await page.keyboard.type("X");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => api.posted.flat()).toEqual([{ op: "set", r: 8, c: 3, input: "fourX" }]);
+    // a press on a row number ends a draft too
+    await clickCell(page, 2, 1);
+    await page.keyboard.type("five");
+    const at = await cellPoint(page, 10, 1);
+    const grid = (await page.locator('[data-name="sheet-tab-grid"]').boundingBox())!;
+    await page.mouse.click(grid.x + 20, at.y);
+    await expect.poll(() => api.posted.flat().at(-1)).toEqual({ op: "set", r: 2, c: 1, input: "five" });
   });
 
   test("a formula that waits for a reference stays open through a click, and typing goes on in it", async ({ page }) => {

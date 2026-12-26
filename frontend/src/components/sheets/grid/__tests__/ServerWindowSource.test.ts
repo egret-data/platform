@@ -288,6 +288,22 @@ describe("ServerWindowSource: an expired session", () => {
     expect(source.peek(1200, 0)).toBeDefined();
   });
 
+  it.each([
+    ["is masked now", { masked: true }],
+    ["has another type", { type: "s" as const }],
+  ])("drops the rows read before when a column %s", async (_name, change) => {
+    const server = new FakeSheetsServer();
+    server.total = 6000;
+    server.onWindow = call => (call === 2 ? { status: 410, body: { error: "gone", code: "session_expired" } } : null);
+    const source = newSource(server);
+    await source.ensure(0, 10);
+    expect(source.peek(0, 0)).toBeDefined();
+    server.columns = server.columns.map((c, i) => (i === 0 ? { ...c, ...change } : c));
+    await source.ensure(5000, 10);
+    expect(source.peek(0, 0)).toBeUndefined();
+    expect(source.peek(5000, 0)).toBeDefined();
+  });
+
   it("a window asked before the columns changed and answered after is read again, not stored in the old order", async () => {
     const server = new FakeSheetsServer();
     server.total = 5000;

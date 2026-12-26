@@ -156,7 +156,7 @@ export function isHidden(action: ShellAction, ctx: ShellContext): boolean {
 /** Why a format control outside the action table (the colour pickers) is off, or null. */
 export function formatAvailability(ctx: ShellContext): string | null {
   if (!ctx.writable) return ctx.writeOffWhy ?? READ_ONLY_WHY;
-  return ctx.sheetGrid === null ? NEEDS_SHEET_WHY : null;
+  return onSheet(ctx) ? null : sheetWhy(ctx);
 }
 
 /** The reason an action is off, or null when it can run. */
@@ -167,8 +167,9 @@ export function availability(action: ShellAction, ctx: ShellContext): string | n
 }
 
 const always = () => true;
-const onSheet = (ctx: ShellContext) => ctx.sheetGrid !== null;
-const sheetWhy = () => NEEDS_SHEET_WHY;
+/** Cells of a sheet are what is selected: not a table over them, whose hidden cells an action would change unseen. */
+const onSheet = (ctx: ShellContext) => ctx.sheetGrid !== null && ctx.sheetGrid.object == null;
+const sheetWhy = (ctx: ShellContext) => (ctx.sheetGrid?.object == null ? NEEDS_SHEET_WHY : `"${ctx.sheetGrid.object.name}" is selected. Select cells of the sheet first.`);
 
 /** One number format: its menu label and the code it sends (`null` is Automatic). */
 export const NUMBER_FORMATS: { id: string; label: string; code: string | null; hint: string }[] = [
@@ -244,8 +245,8 @@ function mergeAction(id: string, label: string, mode: MergeMode): ShellAction {
     label,
     sub: "Merge cells",
     write: true,
-    enabled: ctx => ctx.sheetGrid !== null && !ctx.sheetGrid.selection.single,
-    why: ctx => (ctx.sheetGrid === null ? NEEDS_SHEET_WHY : "Select two or more cells to merge"),
+    enabled: ctx => onSheet(ctx) && ctx.sheetGrid?.selection.single === false,
+    why: ctx => (!onSheet(ctx) ? sheetWhy(ctx) : "Select two or more cells to merge"),
     run: ctx => (ctx.sheetGrid?.selection.hiddenValues(mode) === true ? ctx.confirmMerge(mode) : ctx.sheetGrid?.merge(mode)),
     toolbar,
   };
@@ -395,8 +396,8 @@ export function buildActions(): ShellAction[] {
       label: "Unmerge",
       sub: "Merge cells",
       write: true,
-      enabled: ctx => ctx.sheetGrid !== null && ctx.sheetGrid.selection.merged,
-      why: ctx => (ctx.sheetGrid === null ? NEEDS_SHEET_WHY : "The selection holds no merged cells"),
+      enabled: ctx => onSheet(ctx) && ctx.sheetGrid?.selection.merged === true,
+      why: ctx => (!onSheet(ctx) ? sheetWhy(ctx) : "The selection holds no merged cells"),
       run: ctx => ctx.sheetGrid?.unmerge(),
       toolbar: { icon: Merge, group: "cells", overflow: "Merge" },
     },

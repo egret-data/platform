@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sheetsOpenTab, sheetsReadCells } from "@/api/generated/sheets/sheets";
-import type { SheetSnapshot, TabWarning } from "@/api/generated/model";
+import type { ObjectHeader, SheetObject, SheetSnapshot, TabWarning } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
@@ -13,6 +13,7 @@ import { SheetCellSource, type SelectionStats } from "./SheetCellSource";
 import { SheetTabGrid, type SheetTabGridProps } from "./SheetTabGrid";
 import type { Jump } from "../../shell/nameBoxParse";
 import type { LeaseGate } from "../../collab/gate";
+import { SheetTables } from "../../objects/SheetTables";
 import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
 
 export interface SheetTabPaneProps {
@@ -27,6 +28,8 @@ export interface SheetTabPaneProps {
   /** The workbook revision the document editor holds, and the way to tell it about a newer one (cell ops share the revision). */
   currentRev: () => number | null;
   onRev: (rev: number) => void;
+  /** An object op's reply: the document takes the changed sheets' objects. */
+  onObjects?: UseSheetOpsOptions["onObjects"];
   onConflict?: (currentVersion?: number) => void;
   reloadWorkbook?: () => Promise<void>;
   /** Re-reads the workbook's revision (ETag) from the server. */
@@ -59,6 +62,8 @@ export interface SheetTabPaneProps {
   gridlines?: boolean;
   /** The viewer's zoom (1 is 100 %). */
   zoom?: number;
+  /** The sheet's objects as the document holds them now; its connected tables are drawn over the cells. */
+  objects?: readonly SheetObject[];
   tabNames?: string[];
   tabKeys?: string[];
   onJumpTab?: (jump: Jump) => void;
@@ -71,7 +76,11 @@ export interface SheetTabPaneProps {
 interface Opened {
   session: string | null;
   snapshot: SheetSnapshot;
+  /** What this viewer may see of the sheet's objects. */
+  headers: readonly ObjectHeader[];
 }
+
+const NO_OBJECTS: readonly SheetObject[] = [];
 
 /** Opens a sheet tab (`POST …/open`) and mounts its grid over the snapshot; Reload and a 410 open it again. */
 export function SheetTabPane(props: SheetTabPaneProps) {
@@ -116,7 +125,7 @@ function SheetTabSession(props: SheetTabPaneProps) {
         if (reply === null || snapshot === null) setFailed("failed");
         else {
           setFailed(null);
-          setOpened({ session: reply.session ?? null, snapshot });
+          setOpened({ session: reply.session ?? null, snapshot, headers: reply.objects ?? [] });
         }
       } catch (error) {
         if (!cancelled) setFailed(isMovedOn(error) ? "moved_on" : "failed");
@@ -157,7 +166,7 @@ function SheetTabSession(props: SheetTabPaneProps) {
   );
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void }) {
   const session = useRef(opened.session);
   const reopenOps = useRef(onReopen);
   const source = useMemo(
@@ -180,7 +189,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   );
   const tabNamesNow = useCallback(() => tabNames ?? [], [tabNames]);
   const tabKeysNow = useCallback(() => tabKeys ?? [], [tabKeys]);
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onDocStep });
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onDocStep });
   const { canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen } = ops;
   // After the ops hook's own effects, so its next request already has the new session when the re-open is reported done.
   const shown = useRef(opened);
@@ -202,5 +211,12 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     onSource?.(source);
     return () => onSource?.(null);
   }, [source, onSource]);
-  return <SheetTabGrid opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} />;
+  // One thing is selected at a time: cells of the sheet, or an object over them.
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedObject = useMemo(() => {
+    const found = objects.find(o => o.id === selectedId);
+    return found === undefined ? null : { type: found.type, name: found.name };
+  }, [objects, selectedId]);
+  const onCells = useCallback(() => setSelectedId(null), []);
+  return <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} objectLayer={objects.length === 0 ? undefined : host => <SheetTables host={host} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} />} />;
 }

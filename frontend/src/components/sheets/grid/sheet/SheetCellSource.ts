@@ -108,6 +108,11 @@ export class SheetCellSource implements CellSource {
     return this.rowHeights[String(row)];
   }
 
+  /** The rows with a height of their own; a new object each time one changes. */
+  sizedRows(): Readonly<Record<string, number>> {
+    return this.rowHeights;
+  }
+
   private isLoaded(row: number): boolean {
     return row < this.loadedTo || this.extra.some(e => row >= e.from && row <= e.to);
   }
@@ -334,7 +339,7 @@ export class SheetCellSource implements CellSource {
       if (op.tab != null && op.tab !== this.tab) continue;
       if (op.op === "resize") {
         Object.assign(this.colWidths, op.cols ?? {});
-        Object.assign(this.rowHeights, op.rows ?? {});
+        this.rowHeights = { ...this.rowHeights, ...(op.rows ?? {}) };
         changed = true;
       } else if (op.op === "freeze") {
         this.frozen = { rows: op.rows, columns: op.columns };

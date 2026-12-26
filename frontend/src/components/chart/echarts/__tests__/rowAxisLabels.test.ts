@@ -3,7 +3,7 @@ import * as echarts from "echarts/core";
 import { platformApi } from "zrender/lib/core/platform.js";
 import { registerEChartsModules } from "../register";
 import { buildCartesianOption } from "../options/cartesian";
-import { intervalThatFits } from "../axisLabelFit";
+import { cutRowLabels, intervalThatFits, rowLabelCap } from "../axisLabelFit";
 
 /**
  * A ROW CHART'S TWO AXES, each measured against what ECharts really draws.
@@ -348,14 +348,58 @@ describe("a row chart's axes fit what they draw", () => {
    */
   it("keeps a title on the canvas, clear of labels that are too wide for the card", () => {
     const option = buildCartesianOption(cols, longNameRows, rowCfg, CARD) as {
-      yAxis: { nameGap: number; axisLabel: { width?: number; overflow?: string } };
+      yAxis: { nameGap: number; axisLabel: { overflow?: string } };
     };
     const svg = render(option as Parameters<typeof render>[0], CARD);
     const title = axisTitle(svg);
     expect(inkX(title, familyOf(svg))[0]).toBeGreaterThanOrEqual(0);
-    expect(option.yAxis.axisLabel.overflow).toBe("truncate");
-    expect(option.yAxis.nameGap).toBeGreaterThan(option.yAxis.axisLabel.width!);
+    expect(option.yAxis.axisLabel.overflow, "ECharts must not cut a second time").toBeUndefined();
+    expect(option.yAxis.nameGap).toBeGreaterThan(rowLabelCap(CARD, true)!);
     expect(parseTexts(svg).some((t) => t.text === LONG_NAME)).toBe(false);
+  });
+
+  /**
+   * NAMES THAT SHARE A LONG START (#1356). Cut at the end they all read `Northern R…`, and a picture
+   * or a PDF has no tooltip to tell them apart. Those are cut in the middle; a name that reads as
+   * itself when cut at the end keeps its start. The bounds are read from the render: every label
+   * different, none wider than the room the axis gave it.
+   */
+  const namesDrawn = (names: string[], size = CARD) => {
+    const option = buildCartesianOption(cols, names.map((n, i) => [n, 400_000 - i * 90_000]), rowCfg, size);
+    const svg = render(option as Parameters<typeof render>[0], size);
+    const family = familyOf(svg);
+    const labels = parseTexts(svg).filter((t) => t.text.includes("…") && t.c === 0 && !t.text.startsWith("reve")); // not the value axis title
+    for (const l of labels) {
+      const [from, to] = inkX(l, family);
+      expect(to - from).toBeLessThanOrEqual(rowLabelCap(size, true)!);
+      expect(from).toBeGreaterThanOrEqual(0);
+    }
+    return labels.map((l) => l.text);
+  };
+
+  it("cuts names that share a long start in the middle, so each still reads as itself", () => {
+    const drawn = namesDrawn([
+      "Northern Region Wholesale Accounts East", "Northern Region Wholesale Accounts West",
+      "Northern Region Wholesale Accounts South", "Southern Region Wholesale Accounts",
+    ]);
+    expect(drawn).toHaveLength(4);
+    expect(new Set(drawn).size).toBe(4);
+    expect(drawn.filter((t) => /^N.*….*(East|West|South)$/.test(t))).toHaveLength(3);
+    expect(drawn.filter((t) => /^Southern.*…$/.test(t))).toHaveLength(1);
+  });
+
+  it("gives the end more room when the middle cut still reads the same", () => {
+    const drawn = namesDrawn(["Northern Region East branch", "Northern Region West branch", "Northern Region Main branch"]);
+    expect(new Set(drawn).size).toBe(3);
+  });
+
+  it("never cuts an emoji in half, at any width", () => {
+    const names = ["🍎🍎🍎🍎🍎🍎🍎🍎🍎🍏", "🍎🍎🍎🍎🍎🍎🍎🍎🍎🍇"];
+    for (let cap = 24; cap <= 110; cap++) {
+      const cut = [...cutRowLabels(names, cap, (t) => ({ width: t.length * 6, height: 0 })).values()];
+      expect(cut).toHaveLength(2);
+      for (const t of cut) expect(encodeURIComponent.bind(null, t)).not.toThrow();
+    }
   });
 
   /**

@@ -54,7 +54,10 @@ export function useHasRefreshSettings(ws: string, id: string): boolean {
 /** Key of the one tab a new workbook starts with (`[a-z0-9]{1,16}`). */
 export const FIRST_TAB_KEY = "t1";
 
-/** The workbook body for a new workbook whose only tab reads `source`. */
+/**
+ * The workbook body for a new workbook whose only tab reads `source`. Always schema 1: the client does not know the server's
+ * `sheets.doc_schema`. At 1 the server refuses a schema-2 body; at 2 it answers this one as schema 2, with the tab as a table.
+ */
 export function newWorkbookBody(name: string, source: TabSource) {
   return {
     name,

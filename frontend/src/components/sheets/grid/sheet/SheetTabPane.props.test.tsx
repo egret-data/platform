@@ -1,10 +1,13 @@
 import { render, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { describe, expect, it, vi } from "vitest";
+import type { ObjectHeader, SheetObject } from "@/api/generated/model";
 import type { SheetTabGridProps } from "./SheetTabGrid";
 import type { SheetSnapshot } from "./types";
 
+const said = vi.hoisted(() => ({ objects: undefined as unknown }));
 const snapshot: SheetSnapshot = { rows: 10, cols: 5, cells: [], styles: [], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, merges: [], truncated: false };
-vi.mock("@/api/generated/sheets/sheets", () => ({ sheetsOpenTab: async () => ({ status: 200, data: { session: "s1", sheet: snapshot } }), sheetsReadCells: vi.fn() }));
+vi.mock("@/api/generated/sheets/sheets", () => ({ sheetsOpenTab: async () => ({ status: 200, data: { session: "s1", sheet: snapshot, objects: said.objects } }), sheetsReadCells: vi.fn() }));
 const seen = vi.hoisted(() => ({ props: null as SheetTabGridProps | null }));
 vi.mock("./SheetTabGrid", () => ({
   SheetTabGrid: (props: SheetTabGridProps) => {
@@ -26,5 +29,21 @@ describe("SheetTabPane hands the screen's settings to the grid", () => {
     expect(seen.props?.onAddComment).toBe(onAddComment);
     view.rerender(pane(2));
     expect(seen.props?.zoom).toBe(2);
+  });
+
+  it("the sheet's tables, with what the open said of each; none when the open says nothing", async () => {
+    const table: SheetObject = { type: "table", id: "o1", name: "Orders", anchor: { r: 2, c: 1 }, size: { rows: 4, cols: 2 }, source: { type: "sql", database_id: "db1", sql: "SELECT 1" } };
+    const header: ObjectHeader = { id: "o1", type: "table", name: "Orders", anchor: { r: 2, c: 1 }, footprint: null, columns: [], data_as_of: null, pinned: false, error: "source_forbidden" };
+    const pane = (tab: string) => <SheetTabPane ws="ws" workbookId="wb1" tab={tab} mode="light" canWrite functions={[]} currentRev={() => 3} onRev={() => {}} objects={[table]} />;
+    const layer = () => (seen.props?.objectLayer?.({} as never) as ReactElement<{ objects: SheetObject[]; headers: ObjectHeader[] }> | undefined)?.props;
+    said.objects = [header];
+    seen.props = null;
+    const view = render(pane("t1"));
+    await waitFor(() => expect(layer()?.headers).toEqual([header]));
+    expect(layer()?.objects).toEqual([table]);
+    said.objects = undefined;
+    seen.props = null;
+    view.rerender(pane("t2"));
+    await waitFor(() => expect(layer()?.headers).toEqual([]));
   });
 });

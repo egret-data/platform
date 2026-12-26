@@ -3,7 +3,7 @@ export type Cell =
   | { t: "d"; v: string } | { t: "ts"; v: string } | { t: "null" } | { t: "e"; v: string; m?: string | null };
 
 export interface CellSource {
-  readonly columns: readonly { id: string; title: string; width: number }[];
+  readonly columns: readonly { id: string; title: string; width: number; /** What its cells hold (type, masked): other rows are read when it changes. */ holds?: string }[];
   /** null while the total is still being counted. */
   rowCount(): number | null;
   /** Cached cell or undefined; never blocks. */

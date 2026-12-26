@@ -29,6 +29,10 @@ export interface CellBarProps extends Shared {
   onCommit: (value: string, move: CommitMove) => void;
   /** The first change of a draft in the bar. */
   onDraft?: () => void;
+  /** Each change of the bar's text: null when it is the cell's own again. */
+  onText?: (text: string | null) => void;
+  onFocus?: () => void;
+  editorRef?: Ref<FormulaEditorHandle>;
   /** Esc or a commit that moved on: the grid takes focus back. */
   onDone: () => void;
 }
@@ -81,7 +85,7 @@ function Frame({ name, nameBox, children, onFocus, onBlur }: { name: string; nam
   );
 }
 
-function CellBar({ nameBox, row, col, rows, cols, input, tab, functions, check, canWrite, onCommit, onDraft, onDone }: CellBarProps) {
+function CellBar({ nameBox, row, col, rows, cols, input, tab, functions, check, canWrite, onCommit, onDraft, onText, onFocus, editorRef, onDone }: CellBarProps) {
   const [reset, setReset] = useState(0);
   // While the box holds unsaved text, a new value of the cell under it (someone else's, or a re-open's) must not replace the text.
   const [draft, setDraft] = useState<{ at: string; over: string } | null>(null);
@@ -89,7 +93,7 @@ function CellBar({ nameBox, row, col, rows, cols, input, tab, functions, check, 
   const shown = draft?.at === at ? draft.over : input;
   return (
     <Frame name="sheet-formula-bar" nameBox={nameBox}>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1" onFocus={canWrite ? onFocus : undefined}>
         {canWrite ? (
           <FormulaEditor
             key={`${at}:${shown}`}
@@ -103,7 +107,9 @@ function CellBar({ nameBox, row, col, rows, cols, input, tab, functions, check, 
             autoFocus={false}
             multiline
             label="Formula bar"
+            handleRef={editorRef}
             onChange={value => {
+              onText?.(value === shown ? null : value);
               if (value === shown) setDraft(null);
               else if (draft?.at !== at) {
                 setDraft({ at, over: shown });

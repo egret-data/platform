@@ -8,7 +8,7 @@ import { sheetOpsErrorText } from "./sheetOpsErrors";
 import { OPEN_GATE, type LeaseGate } from "../../collab/gate";
 import { TEXT } from "../../collab/leaseController";
 import { appliedOf, leaseCode } from "../../collab/leaseErrors";
-import type { WorkbookDoc } from "@/api/generated/model";
+import type { TabObjects, WorkbookDoc } from "@/api/generated/model";
 import { splitKeptOps, tabNamesIn } from "../../collab/keptFormulas";
 import { canReapply, describeOps, MERGE_TEXT, UNMERGE_TEXT, type OpRow } from "../../collab/reapply";
 import { isSignedOut, onSignOut } from "../../collab/signOutSync";
@@ -49,6 +49,8 @@ export interface UseSheetOpsOptions {
   currentRev?: () => number | null;
   /** Every reply of ours moved the workbook revision on. A 409 does not: it is someone else's write, see `onConflict`. */
   onRev?: (rev: number) => void;
+  /** A reply carried the objects (tables, pivots, charts) of the sheets it changed, each list in full, at this revision. */
+  onObjects?: (rev: number, changed: readonly TabObjects[]) => void;
   /** A request lost a version conflict (with the revision the server reports, when it does): the document must not take that revision, only a Reload may. */
   onConflict?: (currentVersion?: number) => void;
   /** Re-reads the workbook, document and token together, for Reload after a conflict; runs before the tab is re-opened. */
@@ -615,6 +617,8 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       const body = (await res.json()) as ApplyOpsResponse;
       revRef.current = body.rev;
       optionsRef.current.onRev?.(body.rev);
+      // Inside the write's turn: a document save waiting behind it must already hold these objects.
+      if (body.objects != null && body.objects.length > 0) optionsRef.current.onObjects?.(body.rev, body.objects);
       return body;
     };
     try {

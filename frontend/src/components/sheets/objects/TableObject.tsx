@@ -1,0 +1,292 @@
+import { CompactSelection, DataEditor, type DataEditorProps, type DataEditorRef, type GridSelection, type Item, type Rectangle } from "@glide-grid";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type Ref } from "react";
+import { sourceForbiddenObject } from "@/api/sheets";
+import type { ObjectHeader } from "@/api/generated/model";
+import { Button } from "@/components/ui/button";
+import type { MenuAnchor } from "../ColumnMenu";
+import { viewColumns, type ViewColumn } from "../doc/docOps";
+import { tableTab, type TableObject as TableObjectDoc } from "../doc/objects";
+import { dataGridCell, dataGridColumns, drawDataHeader } from "../grid/dataGridCells";
+import { MaskedColumnsA11y } from "../grid/maskedHeader";
+import { useGridRows, useSheetTokens } from "../grid/SheetGrid";
+import { isMovedOn, SHEET_MOVED_ON_TEXT } from "../grid/sheet/readRetry";
+import type { CellSource } from "../grid/source/CellSource";
+import { SHEET_ROW_HEIGHT, sheetTheme, zoomTheme, type SheetThemeMode } from "../grid/theme/sheetTheme";
+import { sheetErrorText } from "../sheetErrors";
+import { SourceForbidden } from "../SourceForbidden";
+import type { Box } from "./geometry";
+import { sourceLabel, TableCaption } from "./TableCaption";
+import { useTableSource } from "./useTableSource";
+
+export interface TableHandle {
+  /** Selects this data cell, brings it into view and takes the focus. */
+  enter(cell: { row: number; col: number }): void;
+  focus(): void;
+  scrollToRow(row: number): void;
+}
+
+export interface TableObjectProps {
+  ws: string;
+  workbookId: string;
+  table: TableObjectDoc;
+  /** What the sheet's open said of this table for this viewer; null for one added since. */
+  header: ObjectHeader | null;
+  /** The footprint as drawn: caption, header, then the data rows. */
+  box: Box;
+  /** The drawn height of the sheet rows the caption and the header sit on. */
+  captionHeight: number;
+  headerHeight: number;
+  /** The drawn widths of the sheet columns under the table, first to last. */
+  colWidths: readonly number[];
+  mode: SheetThemeMode;
+  canWrite: boolean;
+  /** This is the selected object: its cell selection shows. */
+  active: boolean;
+  handleRef?: Ref<TableHandle>;
+  onSelection?: (selection: GridSelection | null) => void;
+  onHeaderMenu?: (columnId: string, at: MenuAnchor) => void;
+  gridlines?: boolean;
+  /** The viewer's zoom (1 is 100 %). `box`, the heights and `colWidths` have it already; row height, own widths and fonts get it here. */
+  zoom?: number;
+}
+
+/** Rows asked for beyond the visible ones, so a short scroll lands on loaded rows. */
+const PREFETCH_ROWS = 60;
+const NOTHING: GridSelection = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
+const KEYBINDINGS = { copy: false, paste: false, cut: false, delete: false, search: false } as const;
+const EMPTY_SOURCE: CellSource = { columns: [], rowCount: () => null, peek: () => undefined, ensure: async () => {}, subscribe: () => () => {} };
+
+const isAbort = (error: unknown) => (error as { name?: unknown } | null)?.name === "AbortError";
+const readText = (error: unknown, fallback: string) => (isMovedOn(error) ? SHEET_MOVED_ON_TEXT : sheetErrorText(error, fallback));
+const OPEN_FAILED = "This table could not be read from its source.";
+
+/**
+ * A connected table over its cells: a caption, a header and a grid of its own that scrolls through all the rows of the source.
+ * Its columns are as wide as the sheet's under it, so the sheet's letters line up; the ones past its last sheet column are
+ * reached by scrolling sideways inside. Cells are read-only.
+ */
+export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, onSelection, onHeaderMenu, gridlines = true, zoom = 1 }: TableObjectProps) {
+  // The server could not describe the table for this viewer. Someone without access is not asked again; after another failure
+  // Retry asks; a save that got in between is simply read again.
+  // What it said holds for the source the table had then: one changed since is asked itself.
+  const said = JSON.stringify(header);
+  const from = JSON.stringify(table.source);
+  const [judged, setJudged] = useState({ said, from });
+  if (judged.said !== said) setJudged({ said, from });
+  const holds = judged.said !== said || judged.from === from;
+  const refused = holds && header?.error === "source_forbidden";
+  const [retried, setRetried] = useState(false);
+  const unread = holds && header?.error === "source_error" && !retried;
+  const { source, ready, meta, error: openError, retry } = useTableSource({ ws, workbookId, table, header, enabled: !refused && !unread });
+  const [windowError, setWindowError] = useState<{ source: CellSource; error: unknown } | null>(null);
+  const failedWindow = windowError !== null && windowError.source === source ? windowError.error : null;
+
+  const tokens = useSheetTokens(mode);
+  const theme = useMemo(() => {
+    const base = zoomTheme(sheetTheme(mode, tokens), zoom);
+    return gridlines ? base : { ...base, borderColor: "transparent", horizontalBorderColor: "transparent" };
+  }, [mode, tokens, zoom, gridlines]);
+  const rowHeight = Math.round(SHEET_ROW_HEIGHT * zoom);
+  const height = Math.max(0, Math.round(box.h) - captionHeight);
+  const width = Math.round(box.w);
+
+  const columns = useMemo((): ViewColumn[] => {
+    if (meta === null) return [];
+    // A column over a sheet column takes that one's width; text is fitted at 100 %, as the header is drawn.
+    return viewColumns(tableTab(table), meta)
+      .filter(c => !c.hidden)
+      .map((c, i) => ({ ...c, width: (colWidths[i] ?? Math.round(c.width * zoom)) / zoom }));
+  }, [meta, table, colWidths, zoom]);
+  const gridColumns = useMemo(() => dataGridColumns(columns, (c, i) => colWidths[i] ?? Math.round(c.width * zoom), canWrite && onHeaderMenu !== undefined), [columns, colWidths, zoom, canWrite, onHeaderMenu]);
+  const sorts = useMemo(() => new Map((table.sort ?? []).map(s => [s.column, s.dir] as const)), [table.sort]);
+  const filtered = useMemo(() => new Set((table.filters ?? []).map(f => f.column)), [table.filters]);
+
+  const gridRef = useRef<DataEditorRef | null>(null);
+  const virtualScrollRef = useRef<{ scrollToVirtualPx: (px: number) => void } | null>(null);
+  // The vendored grid's own scroll-to-row, exact past the browser's tallest element (PATCHES.md); untyped in its declarations.
+  const virtualScroll: Record<string, unknown> = { virtualScrollRef };
+  const read = source ?? EMPTY_SOURCE;
+  const rows = useGridRows(read);
+  const visible = useRef({ y: 0, height: Math.max(1, Math.ceil(height / rowHeight)) });
+  const reading = useRef<AbortController | null>(null);
+  const request = useCallback(() => {
+    if (source === null || !ready) return;
+    reading.current?.abort();
+    const mine = new AbortController();
+    reading.current = mine;
+    const { y, height: count } = visible.current;
+    source.ensure(Math.max(0, y - PREFETCH_ROWS), count + PREFETCH_ROWS * 2, mine.signal).then(
+      () => setWindowError(before => (before === null || mine.signal.aborted ? before : null)),
+      (error: unknown) => {
+        if (!mine.signal.aborted && !isAbort(error)) setWindowError({ source, error });
+      },
+    );
+  }, [source, ready]);
+  useEffect(() => {
+    request();
+    return () => reading.current?.abort();
+  }, [request]);
+  // The source opened an expired session again and the columns changed: it dropped its rows, so what is on screen is read again.
+  const sourceColumns = read.columns.map(c => `${c.id} ${c.holds ?? ""}`).join("\n");
+  const readUnder = useRef({ source, columns: sourceColumns });
+  useEffect(() => {
+    const before = readUnder.current;
+    readUnder.current = { source, columns: sourceColumns };
+    if (before.source === source && before.columns !== "" && before.columns !== sourceColumns) request();
+  }, [request, source, sourceColumns]);
+  useEffect(
+    () =>
+      read.subscribe(({ from, to }) => {
+        const { y, height: count } = visible.current;
+        const damage: { cell: Item }[] = [];
+        for (let row = Math.max(from, y); row < Math.min(to, y + count + PREFETCH_ROWS); row++) for (let col = 0; col < columns.length; col++) damage.push({ cell: [col, row] });
+        if (damage.length > 0) gridRef.current?.updateCells(damage);
+      }),
+    [read, columns.length],
+  );
+
+  const [selection, setSelection] = useState<GridSelection>(NOTHING);
+  useEffect(() => onSelection?.(active ? selection : null), [active, selection, onSelection]);
+  const scrollToRow = useCallback(
+    (row: number) => {
+      const body = Math.max(rowHeight, height - headerHeight);
+      visible.current = { ...visible.current, y: Math.max(0, row - Math.floor(visible.current.height / 2)) };
+      request();
+      virtualScrollRef.current?.scrollToVirtualPx(row * rowHeight + rowHeight / 2 - body / 2);
+    },
+    [rowHeight, height, headerHeight, request],
+  );
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      enter: ({ row, col }) => {
+        setSelection({ ...NOTHING, current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } });
+        const { y, height: count } = visible.current;
+        if (row < y || row >= y + count) scrollToRow(row);
+        // After React has given the grid the selection: focused without one it picks its first cell.
+        requestAnimationFrame(() => gridRef.current?.focus());
+      },
+      focus: () => gridRef.current?.focus(),
+      scrollToRow,
+    }),
+    [scrollToRow],
+  );
+
+  const drawHeader = useCallback<NonNullable<DataEditorProps["drawHeader"]>>(
+    (args, drawContent) => {
+      const view = columns[args.columnIndex];
+      if (view === undefined) return drawContent();
+      drawDataHeader(args, view, { letter: null, dir: sorts.get(view.id), filtered: filtered.has(view.id), menu: args.column.hasMenu === true, zoom });
+    },
+    [columns, sorts, filtered, zoom],
+  );
+  const openMenu = (col: number, bounds: Rectangle) => {
+    const column = columns[col];
+    if (column !== undefined && canWrite) onHeaderMenu?.(column.id, bounds);
+  };
+  // Keys pressed in the table are the table's: Delete, typing or Ctrl+B must not reach the sheet cells selected under it. Undo and
+  // redo are the sheet's own, wherever the focus is.
+  const onKeyDown = (event: KeyboardEvent) => {
+    const key = event.key.toLowerCase();
+    if (!((event.ctrlKey || event.metaKey) && (key === "z" || key === "y"))) event.stopPropagation();
+  };
+
+  // In the press itself: the grid takes the focus only after the click, and a key pressed before that would go to the sheet, whose
+  // cell editor then keeps everything typed.
+  const takeFocus = () => gridRef.current?.focus();
+  // A press on the caption, or on a message in place of the grid, lands on the table itself (`tabIndex`), not on the page behind:
+  // there the sheet would take the next key. The grid gets it when there is one.
+  const onFocus = (event: FocusEvent) => {
+    if (event.target === event.currentTarget) takeFocus();
+  };
+
+  // Access can also end while the table is read: the rows read before go too.
+  const refusal = openError ?? failedWindow;
+  const forbidden = refused ? sourceLabel(table.source) : refusal === null ? null : sourceForbiddenObject(refusal);
+  const failed = forbidden !== null || unread || openError !== null;
+  const again = () => {
+    setRetried(true);
+    if (!unread) retry();
+  };
+  return (
+    // The grid inside carries the keyboard; this only keeps its keys from the sheet behind.
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions
+    <div data-name="table-object" tabIndex={-1} className="relative flex size-full flex-col overflow-hidden outline-none" style={{ background: theme.bgCell, letterSpacing: 0 }} onPointerDown={takeFocus} onFocus={onFocus} onKeyDown={onKeyDown}>
+      <TableCaption name={table.name} from={table.source} source={source} failed={failed} height={captionHeight} theme={theme} />
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        {forbidden !== null ? (
+          <div className="h-full overflow-auto p-2">
+            <SourceForbidden ws={ws} object={forbidden} />
+          </div>
+        ) : failed ? (
+          <Failure text={unread ? OPEN_FAILED : readText(openError, OPEN_FAILED)} movedOn={isMovedOn(openError)} onRetry={again} />
+        ) : columns.length === 0 ? (
+          <p role="status" className="p-2 text-sm text-muted-foreground">
+            {meta === null ? "Opening…" : "No columns to show"}
+          </p>
+        ) : (
+          width > 0 &&
+          height > 0 && (
+            // Columns no wider than the box never scroll sideways: the scroll bar's own width must not start one.
+            <div className={columns.length <= colWidths.length ? "[&_.dvn-scroller]:![overflow-x:hidden] [&_.dvn-scroller]:[scrollbar-width:thin]" : "[&_.dvn-scroller]:[scrollbar-width:thin]"}>
+              <DataEditor
+                ref={gridRef}
+                {...virtualScroll}
+                width={width}
+                height={height}
+                columns={gridColumns}
+                rows={rows}
+                getCellContent={item => dataGridCell(read, columns, item)}
+                theme={theme}
+                rowHeight={rowHeight}
+                headerHeight={headerHeight}
+                rowMarkers="none"
+                freezeColumns={Math.min(table.frozen?.columns ?? 0, columns.length)}
+                smoothScrollX
+                smoothScrollY
+                drawHeader={drawHeader}
+                getCellsForSelection
+                spanRangeBehavior="allowPartial"
+                gridSelection={active ? selection : NOTHING}
+                onGridSelectionChange={setSelection}
+                keybindings={KEYBINDINGS}
+                onVisibleRegionChanged={range => {
+                  visible.current = { y: range.y, height: range.height };
+                  request();
+                }}
+                onHeaderMenuClick={openMenu}
+                onHeaderContextMenu={(col, event) => {
+                  event.preventDefault();
+                  openMenu(col, event.bounds);
+                }}
+              />
+              {source?.rowCount() === 0 && (
+                <p role="status" className="pointer-events-none absolute inset-x-0 p-2 text-sm text-muted-foreground" style={{ top: headerHeight }}>
+                  No rows
+                </p>
+              )}
+              {failedWindow !== null && (
+                <div className="absolute inset-x-0 bottom-0 border-t bg-background">
+                  <Failure text={readText(failedWindow, "The rows could not be read.")} movedOn={isMovedOn(failedWindow)} onRetry={request} />
+                </div>
+              )}
+            </div>
+          )
+        )}
+      </div>
+      {forbidden === null && <MaskedColumnsA11y columns={columns} />}
+      <div aria-hidden className="pointer-events-none absolute inset-0 border" style={{ borderColor: active ? theme.accentColor : theme.headerBottomBorderColor }} />
+    </div>
+  );
+}
+
+function Failure({ text, movedOn, onRetry }: { text: string; movedOn: boolean; onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-2 p-2 text-sm">
+      <span className="min-w-0 flex-1 text-destructive">{text}</span>
+      <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+        {movedOn ? "Try again" : "Retry"}
+      </Button>
+    </div>
+  );
+}

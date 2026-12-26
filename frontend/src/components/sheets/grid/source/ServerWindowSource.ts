@@ -12,6 +12,7 @@ import type {
   WindowBuilding,
   WindowResponse,
 } from "@/api/generated/model";
+import { retryMovedOn } from "../sheet/readRetry";
 import type { Cell, CellSource } from "./CellSource.js";
 
 /** Spec §6: one window request reads at most this many rows (the workspace's `window_max_rows` can only lower it). */
@@ -56,6 +57,8 @@ export interface ServerWindowSourceOptions {
   onOpen?: (opened: OpenTabResponse) => void;
   /** How long the count route may take before it is given up on (default `COUNT_TIMEOUT_MS`). */
   countTimeoutMs?: number;
+  /** Ask again quietly when a save of the workbook lands during a read (409 `version_conflict`), before the error is thrown. */
+  retryMovedOn?: boolean;
 }
 
 interface PendingRequest {
@@ -146,7 +149,7 @@ function planWindows(requests: readonly PendingRequest[], maxRows: number): Plan
 }
 
 function headerOf(column: SheetColumnMeta): ColumnHeader {
-  return { id: column.id, title: column.title, width: DEFAULT_WIDTHS[column.type] };
+  return { id: column.id, title: column.title, width: DEFAULT_WIDTHS[column.type], holds: `${column.type}${column.masked === true ? " masked" : ""}` };
 }
 
 /**
@@ -185,6 +188,9 @@ export class ServerWindowSource implements CellSource {
   private columnsRev = 0;
   private readonly countTimeoutMs: number;
   private countStatus: CountState = "pending";
+  private readonly movedOnRetry: boolean;
+  /** Aborted by `dispose`: nothing of this source reaches the server or the screen any more. */
+  private readonly life = new AbortController();
   private counting = false;
   private loadedEnd = 0;
   private readonly totalListeners = new Set<() => void>();
@@ -198,6 +204,20 @@ export class ServerWindowSource implements CellSource {
     this.onProgress = options.onProgress;
     this.onOpen = options.onOpen;
     this.countTimeoutMs = options.countTimeoutMs ?? COUNT_TIMEOUT_MS;
+    this.movedOnRetry = options.retryMovedOn === true;
+  }
+
+  /** The screen let go of this source: its reads end and its rows are dropped. The session ends by itself on the server. */
+  dispose(): void {
+    this.life.abort();
+    this.listeners.clear();
+    this.totalListeners.clear();
+    this.buildingListeners.clear();
+    this.cache.clear();
+  }
+
+  private send<T>(run: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    return this.movedOnRetry ? retryMovedOn(run, signal) : run();
   }
 
   /**
@@ -228,9 +248,11 @@ export class ServerWindowSource implements CellSource {
 
   /** One count per source (a sort or filter opens a new source with its own session); the grid never waits on it. */
   private startCount(): void {
-    if (this.counting) return;
+    if (this.counting || this.life.signal.aborted) return;
     this.counting = true;
     const controller = new AbortController();
+    const end = () => controller.abort();
+    this.life.signal.addEventListener("abort", end, { once: true });
     const timer = setTimeout(() => controller.abort(), this.countTimeoutMs);
     const timedOut = new Promise<never>((_, reject) => {
       controller.signal.addEventListener("abort", () => reject(abortError()), { once: true });
@@ -254,6 +276,7 @@ export class ServerWindowSource implements CellSource {
       })
       .finally(() => {
         clearTimeout(timer);
+        this.life.signal.removeEventListener("abort", end);
         controller.abort();
         this.notifyTotal();
       });
@@ -298,7 +321,7 @@ export class ServerWindowSource implements CellSource {
   }
 
   ensure(offset: number, limit: number, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted === true) return Promise.reject(abortError());
+    if (signal?.aborted === true || this.life.signal.aborted) return Promise.reject(abortError());
     const rawFrom = Math.floor(offset);
     const rawTo = rawFrom + Math.max(0, Math.floor(limit));
     const from = Math.max(0, rawFrom);
@@ -511,7 +534,7 @@ export class ServerWindowSource implements CellSource {
     try {
       for (;;) {
         try {
-          const response = await send(this.sessionToken);
+          const response = await this.send(() => send(this.sessionToken), signal);
           if (response.status === 202) {
             const reply = response.data as WindowBuilding;
             this.onProgress?.(reply);
@@ -559,6 +582,7 @@ export class ServerWindowSource implements CellSource {
   }
 
   private applyWindow(window: WindowResponse, limit?: number): void {
+    if (this.life.signal.aborted) return;
     for (let index = 0; index < window.rows.length; index += 1) {
       const row = window.offset + index;
       if (this.total !== null && row >= this.total) break;
@@ -587,13 +611,15 @@ export class ServerWindowSource implements CellSource {
 
   private async openTab(): Promise<OpenTabResponse> {
     // The generated fetcher, not a hook: the session is opened once and shared by every window (FE-DATA-2 exception).
-    const response = await sheetsOpenTab(this.ws, this.workbookId, this.tab);
+    const response = await this.send(() => sheetsOpenTab(this.ws, this.workbookId, this.tab, { signal: this.life.signal }), this.life.signal);
+    if (this.life.signal.aborted) throw abortError();
     if (response.status !== 200) throw new Error(`the open route answered ${response.status}`);
     const opened = response.data;
     this.sessionToken = opened.session ?? null;
     const header = opened.columns.map(headerOf);
-    if (this.header.length > 0 && (this.header.length !== header.length || this.header.some((c, i) => c.id !== header[i]!.id))) {
-      // Rows are kept as lists in column order: under other columns their values would stand under the wrong header.
+    if (this.header.length > 0 && (this.header.length !== header.length || this.header.some((c, i) => c.id !== header[i]!.id || c.holds !== header[i]!.holds))) {
+      // Rows are kept as lists in column order: under other columns their values would stand under the wrong header. Those of a
+      // column masked since are not the reader's any more.
       this.cache.clear();
       this.columnsRev += 1;
     }
