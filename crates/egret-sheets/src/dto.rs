@@ -1828,6 +1828,10 @@ pub enum CellOp {
         /// footprint. 403 `source_forbidden` when the caller cannot read the source.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         auto_cols: bool,
+        /// Pivots only (G4), as an `inverse` gives it: the pivot had no room there, and may be
+        /// put back without it. It shows `#SPILL!`; only the cell at its anchor must be free.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        blocked: bool,
     },
     /// Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it
     /// is now. The inverse is `object_move` back.
@@ -1838,6 +1842,9 @@ pub enum CellOp {
         anchor: Anchor,
         #[serde(default)]
         to_tab: Option<String>,
+        /// As in `object_insert`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        blocked: bool,
     },
     /// Resize a table (`size`) or a chart (`px`); the other is ignored. The inverse is
     /// `object_resize` to the previous size.

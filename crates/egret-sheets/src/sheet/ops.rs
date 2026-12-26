@@ -939,6 +939,12 @@ fn object_host<'o>(
         .ok_or_else(|| invalid(index, format!("No sheet tab `{tab}` in this workbook")))
 }
 
+/// Whether an op that puts `o` back on `tab`, where it is now, must allow it to have no room: it
+/// has none now, or nobody knows.
+fn may_be_blocked(env: &Env<'_>, o: &SheetObject) -> bool {
+    matches!(o, SheetObject::Pivot { .. }) && !env.pivots.has_room(o)
+}
+
 /// Refuse `object` at its footprint when another object's footprint or a filled cell of `grid`
 /// is there. `list` must not hold the object itself (or `skip_id` names it).
 fn check_place(
@@ -948,8 +954,16 @@ fn check_place(
     grid: &Grid,
     skip_id: Option<&str>,
     pivots: &Pivots,
+    blocked: bool,
 ) -> Result<(), OpFailure> {
-    let Some(fp) = pivots.footprint(object) else {
+    // A pivot that had no room comes back as it was: only its anchor must be free, and another
+    // pivot may cover even that.
+    let blocked = blocked && matches!(object, SheetObject::Pivot { .. });
+    let (fp, pivots) = match blocked {
+        true => (Pivots::none().footprint(object), Pivots::none()),
+        false => (pivots.footprint(object), pivots),
+    };
+    let Some(fp) = fp else {
         return Ok(());
     };
     if fp.r1 >= MAX_ROWS || fp.c1 >= MAX_COLS {
@@ -1053,7 +1067,9 @@ fn object_op(
         applied.object_tabs.insert(tab.to_string());
     };
     let inv = match op {
-        CellOp::ObjectInsert { object, .. } => {
+        CellOp::ObjectInsert {
+            object, blocked, ..
+        } => {
             let id = object.id().to_string();
             check_object_styles(object)
                 .map_err(|(field, reason)| invalid(index, format!("{field}: {reason}")))?;
@@ -1088,6 +1104,7 @@ fn object_op(
                 grid_mut(grids, &host),
                 None,
                 env.pivots,
+                *blocked,
             )?;
             let list = object_host(index, objects, &host)?;
             list.push(object.clone());
@@ -1109,6 +1126,7 @@ fn object_op(
             mark(applied, &host);
             let mut inverse = vec![CellOp::ObjectInsert {
                 tab: Some(host.clone()),
+                blocked: may_be_blocked(env, &object),
                 object,
                 auto_cols: false,
             }];
@@ -1118,13 +1136,18 @@ fn object_op(
             }));
             inverse.extend(above.into_iter().map(|object| CellOp::ObjectInsert {
                 tab: Some(host.clone()),
+                blocked: may_be_blocked(env, &object),
                 object,
                 auto_cols: false,
             }));
             inverse
         }
         CellOp::ObjectMove {
-            id, anchor, to_tab, ..
+            id,
+            anchor,
+            to_tab,
+            blocked,
+            ..
         } => {
             let target = to_tab.clone().unwrap_or_else(|| host.clone());
             if !grids.contains_key(&target) || env.data_tabs.contains(&target) {
@@ -1167,6 +1190,7 @@ fn object_op(
                 grid_mut(grids, &target),
                 None,
                 env.pivots,
+                *blocked,
             )?;
             if target == host {
                 object_host(index, objects, &host)?[pos] = moved;
@@ -1181,6 +1205,7 @@ fn object_op(
                 id: id.clone(),
                 anchor: old,
                 to_tab: (target != host).then_some(host),
+                blocked: may_be_blocked(env, &before),
             }]
         }
         CellOp::ObjectResize { id, size, px, .. } => {
@@ -1230,6 +1255,7 @@ fn object_op(
                 grid_mut(grids, &host),
                 Some(id),
                 env.pivots,
+                false,
             )?;
             object_host(index, objects, &host)?[pos] = next;
             mark(applied, &host);
@@ -1259,6 +1285,7 @@ fn object_op(
                 grid_mut(grids, &host),
                 Some(&id),
                 env.pivots,
+                may_be_blocked(env, &previous),
             )?;
             object_host(index, objects, &host)?[pos] = object.clone();
             mark(applied, &host);
@@ -1797,6 +1824,7 @@ fn shift_objects(
             id: ch.id,
             anchor: ch.from,
             to_tab: None,
+            blocked: false,
         })
         .collect())
 }

@@ -574,6 +574,76 @@ async fn undo_into_a_grown_pivot() {
     assert_eq!(at(&v["changed"], 5, 1), "note");
 }
 
+/// A pivot without room is moved or deleted, as its message says, and that is undone: it comes back
+/// as it was, without room.
+#[tokio::test]
+async fn undo_puts_a_blocked_pivot_back() {
+    let to = json!({ "op": "object_move", "id": "p1", "anchor": { "r": 10, "c": 6 } });
+    let away =
+        json!({ "op": "object_move", "id": "p1", "anchor": { "r": 1, "c": 1 }, "to_tab": "s2" });
+    let gone = json!({ "op": "object_delete", "id": "p1" });
+    let near = pivot("p0", 1, 6);
+    let set = |r: u32, c: u32| json!([{ "op": "set", "r": r, "c": c, "input": "mine" }]);
+    // Under a typed cell; and under an earlier pivot that grew over its anchor.
+    for over in [false, true] {
+        for op in [&to, &away, &gone] {
+            let t = match over {
+                false => T::new(vec![near.clone(), pivot("p1", 1, 1)], vec![]).await,
+                true => T::new(vec![pivot("p0", 1, 1), pivot("p1", 6, 1)], vec![]).await,
+            };
+            let tok = t.f.owner_tok.clone();
+            run_all(&t, &tok, "s1").await;
+            if over {
+                let six = ["a", "b", "c", "d", "e", "f"].map(|x| (x, 1));
+                t.sees(t.f.owner, &six);
+            } else {
+                t.ops_unseen("s1", set(4, 2)).await;
+            }
+            t.pass(Duration::from_secs(61));
+            let (_, s) = t.open(&tok, "s1").await;
+            let v = t.run(&tok, "s1", &s, &[]).await.ok();
+            assert_eq!(header(&v["objects"], "p1")["state"], "blocked");
+            let v = there_and_back(&t, &s, json!([op])).await;
+            let back = &v["inverse"].as_array().unwrap()[0];
+            assert_eq!(back["blocked"], true, "{back}");
+            let (v, _) = t.open(&tok, "s1").await;
+            assert_eq!(header(&v["objects"], "p1")["state"], "blocked", "{op}");
+        }
+    }
+    // The cell at its anchor must be free all the same.
+    let (t, s) = placed(vec![]).await;
+    t.ops(&t.f.owner_tok, "s1", Some(&s), json!([to]))
+        .await
+        .ok();
+    t.ops(&t.f.owner_tok, "s1", Some(&s), set(1, 1)).await.ok();
+    let back =
+        json!([{ "op": "object_move", "id": "p1", "anchor": { "r": 1, "c": 1 }, "blocked": true }]);
+    let r = t.ops(&t.f.owner_tok, "s1", Some(&s), back).await;
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+}
+
+/// The size a viewer saw counts when the pivot is not on the sheet: undo of its delete does not
+/// cover what was typed there since. Someone who never saw it brings it back without room.
+#[tokio::test]
+async fn undo_of_a_delete_remembers_the_editors_own_size() {
+    let (t, s) = placed(vec![]).await;
+    let tok = t.f.owner_tok.clone();
+    let gone = json!([{ "op": "object_delete", "id": "p1" }]);
+    let v = t.ops(&tok, "s1", Some(&s), gone).await.ok();
+    assert_eq!(v["inverse"][0].get("blocked"), None, "it had room");
+    let cell = json!([[4, 2, "mine"]]);
+    t.set(&tok, "s1", Some(&s), cell).await;
+    let undo = v["inverse"].clone();
+    let r = t.ops(&tok, "s1", Some(&s), undo.clone()).await;
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+    assert!(r.1["error"].as_str().unwrap().contains("B2:C5"), "{}", r.1);
+    // The editor never saw it: not the owner's size, and not that there is one.
+    t.ops(&t.f.editor_tok, "s1", None, undo).await.ok();
+    let (_, s) = t.open(&t.f.editor_tok, "s1").await;
+    let v = t.run(&t.f.editor_tok, "s1", &s, &[]).await.ok();
+    assert_eq!(header(&v["objects"], "p1")["state"], "blocked");
+}
+
 #[tokio::test]
 async fn collapse_stores_no_label() {
     let t = T::new(vec![two_level_pivot("p1", 1, 1)], vec![]).await;

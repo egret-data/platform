@@ -238,6 +238,12 @@ impl Pivots {
         Some((name, why))
     }
 
+    /// Whether pivot `o` has the room it needs, as far as the requester sees or saw.
+    pub fn has_room(&self, o: &SheetObject) -> bool {
+        let saw = |s: &Seen| s.pending && s.extent.is_some();
+        self.seen(o).is_some_and(|s| s.shown || saw(s))
+    }
+
     /// Whether what `o` shows on sheet `tab` is known: its values, or the error it had there.
     fn known(&self, tab: &str, o: &SheetObject) -> bool {
         let SheetObject::Pivot { anchor, .. } = o else {
