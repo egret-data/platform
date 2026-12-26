@@ -35,7 +35,8 @@ function renderScreen() {
   });
   return render(
     <AuthContext.Provider value={{ me: { user_id: "u1", email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      {/* The app's staleTime (api/queryClient.ts): with 0 every mount reads again, and the dialog's own refetchOnMount would prove nothing. */}
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } })}>
         <ThemeProvider defaultTheme="light">
           <TooltipProvider>
             <MemoryRouter initialEntries={[`/explore/${WS}/sheets/${WORKBOOK}`]}>
@@ -407,6 +408,26 @@ describe("Refresh settings: Refresh now", () => {
     expect(d.getByRole("listitem")).toHaveTextContent("Orders: You cannot read sales.orders.");
     expect(d.queryByText("Data refreshed.")).not.toBeInTheDocument();
     expect(server.opens).toBe(1);
+  });
+});
+
+describe("Reload after a version conflict", () => {
+  it("on a chart of a sheet range, opens that sheet again once and re-runs the chart on it", async () => {
+    vizWorkbook("c1");
+    const u = user();
+    renderScreen();
+    await waitFor(() => expect(vizSessions).toEqual(["s1"]));
+    expect(server.openedTabs).toEqual(["s1"]);
+    server.putOverride = () => ({ status: 409, body: { error: "The workbook changed", code: "version_conflict" } });
+    await u.type(screen.getByRole("textbox", { name: "Workbook name" }), " 2");
+    const reload = await screen.findByRole("button", { name: "Reload" }, { timeout: 5000 });
+    server.putOverride = null;
+    await u.click(reload);
+    await waitFor(() => expect(vizSessions).toEqual(["s1", "s2"]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Reload" })).not.toBeInTheDocument());
+    await vi.advanceTimersByTimeAsync(500);
+    expect(vizSessions).toEqual(["s1", "s2"]);
+    expect(server.openedTabs).toEqual(["s1", "s1"]);
   });
 });
 

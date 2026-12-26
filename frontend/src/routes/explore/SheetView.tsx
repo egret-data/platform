@@ -337,10 +337,10 @@ function Workbench({
     const ops = sheetOps.current;
     if (ops === null) void editor.reload();
     else ops.reload();
-    // The open pivot or chart holds a session of the old data: open the data tab it reads again so it re-runs (spec §8).
-    // Only that tab: every open writes an audit row, so the workbook's other sources are left alone.
+    // The open pivot or chart holds a session of the old data: open the tab it reads again (a data tab, or the sheet of a range
+    // chart) so it re-runs (spec §8). Only that tab: every open writes an audit row, so the workbook's other sources are left alone.
     const doc = valueRef.current.doc;
-    void refreshSources(queryClient, ws, id, dataTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
+    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
   }, [editor, queryClient, ws, id]);
   const [tabNotice, setTabNotice] = useState<string | null>(null);
   // The live view (spec §6): the stream only says that something moved; this reader re-reads through its own routes.
