@@ -1,7 +1,7 @@
 import { canShowThread } from "@/components/sheets/collab/comments/CommentThreadView";
 import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, MessageSquare, Sheet } from "lucide-react";
+import { ArrowLeft, MessageSquare, Share2, Sheet } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
@@ -298,6 +298,9 @@ function Workbench({
   const { me } = useAuth();
   // Trash follows the spec's API table (as the Sheets list does): the owner, or a sheet:manage holder; not every editor.
   const canTrash = canManageWorkbook(workbook, me, can("sheet:manage"));
+  // The share routes ask for sheet:manage alone, to read the list as much as to change it: the workbook's creator gets a 403 too.
+  const canShare = can("sheet:manage");
+  const [shareOpen, setShareOpen] = useState(false);
   const { theme } = useTheme();
   const { trash, duplicate: copyWorkbook } = useWorkbookMutations(ws);
   const id = workbook.id;
@@ -1194,7 +1197,6 @@ function Workbench({
     showThread(linkedThread);
     setReveal(linkedThread);
   }, [linkedThread, comments.visible, openPanel, showThread]);
-  const [shareOpen, setShareOpen] = useState(false);
   // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as Trash (owner or sheet:manage).
   const onShare = canTrash ? () => setShareOpen(true) : undefined;
   const tabMarks = useMemo(() => (comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [comments.visible, comments.open, sheetTab, activeKey]);
@@ -1253,22 +1255,30 @@ function Workbench({
             STATUS_TEXT[status]
           )}
         </div>
-        {comments.visible && (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className={cn("ml-auto h-7 gap-1 px-2", sidePanel.panel?.kind === "comments" && "bg-muted")}
-            aria-pressed={sidePanel.panel?.kind === "comments"}
-            aria-label={comments.openCount === 1 ? "Comments, 1 open" : `Comments, ${comments.openCount} open`}
-            data-name="comments-toggle"
-            onClick={() => togglePanel("comments")}
-          >
-            <MessageSquare aria-hidden className="h-4 w-4" />
-            <span className="hidden sm:inline">Comments</span>
-            {comments.openCount > 0 && <span className="rounded-full bg-primary px-1.5 text-xs leading-4 text-primary-foreground">{comments.openCount}</span>}
-          </Button>
-        )}
+        <div className="ml-auto flex items-center gap-2">
+          {comments.visible && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={cn("h-7 gap-1 px-2", sidePanel.panel?.kind === "comments" && "bg-muted")}
+              aria-pressed={sidePanel.panel?.kind === "comments"}
+              aria-label={comments.openCount === 1 ? "Comments, 1 open" : `Comments, ${comments.openCount} open`}
+              data-name="comments-toggle"
+              onClick={() => togglePanel("comments")}
+            >
+              <MessageSquare aria-hidden className="h-4 w-4" />
+              <span className="hidden sm:inline">Comments</span>
+              {comments.openCount > 0 && <span className="rounded-full bg-primary px-1.5 text-xs leading-4 text-primary-foreground">{comments.openCount}</span>}
+            </Button>
+          )}
+          {canShare && (
+            <Button type="button" size="sm" aria-label="Share" onClick={() => setShareOpen(true)}>
+              <Share2 aria-hidden className="h-4 w-4" />
+              <span className="hidden sm:inline">Share</span>
+            </Button>
+          )}
+        </div>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 border-b pb-1" data-name="shell-bars">
         <MenuBar actions={shellActions} ctx={shell} />
@@ -1582,9 +1592,9 @@ function Workbench({
           )}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>
-        {shareOpen && (
+        {canShare && (
           <Suspense fallback={null}>
-            <ShareDialog ws={ws} kind="sheet" id={id} name={value.name} open={shareOpen} onOpenChange={setShareOpen} />
+            <ShareDialog ws={ws} kind="sheet" id={id} folderId={workbook.folder_id} name={value.name} open={shareOpen} onOpenChange={setShareOpen} />
           </Suspense>
         )}
       </div>
