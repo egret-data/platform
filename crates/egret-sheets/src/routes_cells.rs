@@ -687,10 +687,9 @@ pub(crate) async fn apply_ops(
             }
             let by_cell = |op: &CellOp| matches!(op, CellOp::PivotToggle { at: Some(_), .. });
             let mut seen = edited.for_ops(&before_edit, op_list.iter().any(by_cell));
-            for op in &op_list {
-                if let CellOp::Copy { src, .. } = op {
-                    let cells = model.pivot_cells(&src.tab, src.range);
-                    seen.cells.entry(src.tab.clone()).or_default().extend(cells);
+            for (tab, range) in ops::pivot_sources(&op_list, &names) {
+                for (id, cells) in model.pivot_cells(&tab, range) {
+                    seen.cells.entry(id).or_default().extend(cells);
                 }
             }
             let env = ops::Env {

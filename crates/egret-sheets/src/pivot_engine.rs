@@ -930,11 +930,20 @@ impl PreparedPivots {
     /// stand before it; `groups`: the edit opens or closes one by its cell.
     pub(crate) fn for_ops(&self, placed: &Placed, groups: bool) -> Pivots {
         let mut out = Pivots::default();
+        let doc = self.doc.as_deref();
+        let on: HashMap<&str, &str> = doc
+            .into_iter()
+            .flat_map(|d| pivots(&d.tabs))
+            .map(|(t, o, _)| (o.id(), t.key.as_str()))
+            .collect();
         for (id, p) in placed {
-            let Some((viz, run)) = self.runs.get(id) else {
+            let (Some((viz, run)), Some(tab)) = (self.runs.get(id), on.get(id.as_str())) else {
                 continue;
             };
-            let pending = p.view.state == PivotState::Pending;
+            let anchor = Anchor {
+                r: p.footprint.r0,
+                c: p.footprint.c0,
+            };
             let extent = match p.view.state {
                 PivotState::Ok => p.view.extent,
                 // Not known anew: the size they saw last.
@@ -961,7 +970,10 @@ impl PreparedPivots {
             let seen = Seen {
                 viz: viz.clone(),
                 extent,
-                pending,
+                needs: p.view.extent,
+                pending: p.view.state == PivotState::Pending,
+                shown: p.view.state == PivotState::Ok,
+                stood: (tab.to_string(), anchor),
                 groups: groups.collect(),
                 by_label,
             };

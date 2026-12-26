@@ -695,6 +695,31 @@ pub fn value_sources(ops: &[CellOp]) -> Vec<(String, CellRange)> {
         .collect()
 }
 
+/// Ranges with the pivots whose cells `copy` pastes. A copy after an op that moves a pivot can read
+/// any part of any of them: then every sheet of `tabs`, whole.
+pub fn pivot_sources(ops: &[CellOp], tabs: &BTreeMap<String, String>) -> Vec<(String, CellRange)> {
+    let mut out = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        let CellOp::Copy { src, mode, .. } = op else {
+            continue;
+        };
+        if *mode == CopyMode::Formats {
+            continue;
+        }
+        if moves_layout(&ops[..i]) {
+            let whole = CellRange {
+                r0: 0,
+                c0: 0,
+                r1: MAX_ROWS - 1,
+                c1: MAX_COLS - 1,
+            };
+            return tabs.keys().map(|t| (t.clone(), whole)).collect();
+        }
+        out.push((src.tab.clone(), src.range));
+    }
+    out
+}
+
 /// [`apply_in`] where every tab is named as its key and no computed values are known.
 pub fn apply(
     grids: &mut BTreeMap<String, &mut Grid>,
@@ -1896,10 +1921,15 @@ fn shifting(
             let values = env.values.get(&src.tab);
             // Cells of a pivot give their values whatever the mode (G4); formats leave them out.
             let list = objects.get(&src.tab).map_or(&[][..], Vec::as_slice);
-            let mut pivot_cells = None;
+            let mut pivot_cells = BTreeMap::new();
             if *mode != CopyMode::Formats {
-                refuse_pivot(index, env.pivots.refuse_copy(list, &src.range))?;
-                pivot_cells = env.pivots.cells.get(&src.tab);
+                pivot_cells = match env.pivots.copied(&src.tab, list, &src.range) {
+                    Ok(cells) => cells,
+                    Err(why) => {
+                        refuse_pivot(index, Some(why))?;
+                        BTreeMap::new()
+                    }
+                };
             }
             let mut pasted: BTreeMap<&str, u64> = BTreeMap::new();
             let grid = grid_mut(grids, key);
@@ -1938,11 +1968,11 @@ fn shifting(
                         src.range.r0 + (r - area.r0) % sh,
                         src.range.c0 + (c - area.c0) % sw,
                     );
-                    if let Some(seen) = pivot_cells.and_then(|m| m.get(&from)) {
+                    if let Some(seen) = pivot_cells.get(&from) {
                         set_input(grid, r, c, &seen.input);
                         touch(applied, key, (r, c));
                         if let Some(id) = &seen.data_of {
-                            *pasted.entry(id).or_default() += 1;
+                            *pasted.entry(id.as_str()).or_default() += 1;
                         }
                         continue;
                     }

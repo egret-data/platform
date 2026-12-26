@@ -427,6 +427,81 @@ async fn a_pivot_without_values_yet_is_not_copied_as_blanks() {
     refused(&t, &s, copy, "The pivot \"Pivot p1\" has no values yet").await;
 }
 
+/// A copy pastes what its source holds when its turn comes, not what stood there before the ops
+/// ahead of it in the same request.
+#[tokio::test]
+async fn a_copy_after_the_pivot_moved_pastes_its_values() {
+    let copy = |src: Value, mode: &str| json!({ "op": "copy", "mode": mode, "src": { "tab": "s1", "range": src }, "dst": range(20, 5, 20, 5) });
+    let to =
+        |r: u32, c: u32| json!({ "op": "object_move", "id": "p1", "anchor": { "r": r, "c": c } });
+    let away =
+        json!({ "op": "object_move", "id": "p1", "anchor": { "r": 3, "c": 3 }, "to_tab": "s2" });
+    for mode in ["all", "values"] {
+        // B2:C5 with north 1, south 2; each case leaves "south", 2 at `src`.
+        for (first, tab, r, c) in [
+            (
+                json!({ "op": "insert_rows", "at": 0, "count": 2 }),
+                "s1",
+                5,
+                1,
+            ),
+            (
+                json!({ "op": "insert_cols", "at": 0, "count": 1 }),
+                "s1",
+                3,
+                2,
+            ),
+            (to(10, 1), "s1", 12, 1),
+            (to(2, 1), "s1", 4, 1),
+            (away.clone(), "s2", 5, 3),
+        ] {
+            let (t, s) = placed(vec![]).await;
+            let mut op = copy(range(r, c, r, c + 1), mode);
+            op["src"]["tab"] = json!(tab);
+            let v = there_and_back(&t, &s, json!([first, op])).await;
+            let got = (at(&v["changed"], 20, 5), at(&v["changed"], 20, 6));
+            assert_eq!(got, (json!("south"), json!("2")), "{mode} after {first}");
+        }
+        // It is gone, and its cell holds something else.
+        let (t, s) = placed(vec![]).await;
+        let ops = json!([
+            { "op": "object_delete", "id": "p1" },
+            { "op": "set", "r": 3, "c": 1, "input": "typed" },
+            copy(range(3, 1, 3, 2), mode)
+        ]);
+        let v = there_and_back(&t, &s, ops).await;
+        assert_eq!(at(&v["changed"], 20, 5), "typed");
+        assert_eq!(at(&v["changed"], 20, 6), Value::Null);
+        // It is another pivot now: nobody has its values yet.
+        let mut other = pivot("p1", 1, 1);
+        other["viz"] = viz("cols");
+        let ops =
+            json!([{ "op": "object_update", "object": other }, copy(range(1, 1, 1, 1), mode)]);
+        let doc = stored(&t).await;
+        let r = t.ops(&t.f.owner_tok, "s1", Some(&s), ops).await;
+        assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+        let why = r.1["error"].as_str().unwrap();
+        assert!(why.contains("has no values yet"), "{why}");
+        assert_eq!(stored(&t).await, doc);
+    }
+    // One without room is copied as the error it shows; moved to where it fits, it has no values
+    // until the request is done.
+    let (t, _) = placed(vec![]).await;
+    let cell = json!([{ "op": "set", "r": 4, "c": 2, "input": "mine" }]);
+    t.ops_unseen("s1", cell).await;
+    t.pass(Duration::from_secs(61));
+    let s = run_all(&t, &t.f.owner_tok, "s1").await;
+    let ops = json!([to(10, 1), copy(range(11, 1, 11, 2), "all")]);
+    let doc = stored(&t).await;
+    let r = t.ops(&t.f.owner_tok, "s1", Some(&s), ops).await;
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+    assert!(r.1["error"].as_str().unwrap().contains("has no values yet"));
+    assert_eq!(stored(&t).await, doc);
+    let ops = json!([copy(range(1, 1, 1, 1), "all")]);
+    let v = t.ops(&t.f.owner_tok, "s1", Some(&s), ops).await.ok();
+    assert_eq!(at(&v["changed"], 20, 5), "#SPILL!");
+}
+
 #[tokio::test]
 async fn an_expired_model_still_knows_its_pivots_size() {
     let (t, s) = placed(vec![]).await;

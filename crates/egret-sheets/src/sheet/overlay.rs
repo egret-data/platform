@@ -283,9 +283,14 @@ impl SheetModel {
         self.overlays.get(&sheet)?.look(r, c)
     }
 
-    /// The cells of `range` that a pivot shows, blanks included, as inputs that paste the same.
-    pub fn pivot_cells(&self, tab: &str, range: CellRange) -> BTreeMap<(u32, u32), PivotCell> {
-        let mut out = BTreeMap::new();
+    /// The cells of `range` that a pivot shows, blanks included, as inputs that paste the same: by
+    /// object id, then from the pivot's anchor.
+    pub fn pivot_cells(
+        &self,
+        tab: &str,
+        range: CellRange,
+    ) -> BTreeMap<String, BTreeMap<(u32, u32), PivotCell>> {
+        let mut out: BTreeMap<String, BTreeMap<_, _>> = BTreeMap::new();
         let Some(sheet) = self.tab(tab).map(|t| t.sheet) else {
             return out;
         };
@@ -295,10 +300,12 @@ impl SheetModel {
             for r in range.r0.max(o.anchor.r)..(o.anchor.r + rows).min(range.r1 + 1) {
                 for c in range.c0.max(o.anchor.c)..(o.anchor.c + cols).min(range.c1 + 1) {
                     let value = self.overlay_cell((sheet, r, c)).map(|x| x.0);
-                    out.entry((r, c)).or_insert_with(|| PivotCell {
+                    let cell = PivotCell {
                         input: super::model::as_input(value.as_ref(), true),
                         data_of: data.clone(),
-                    });
+                    };
+                    let of = out.entry(o.object.clone()).or_default();
+                    of.insert((r - o.anchor.r, c - o.anchor.c), cell);
                 }
             }
         }

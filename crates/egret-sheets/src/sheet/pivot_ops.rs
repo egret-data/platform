@@ -117,8 +117,14 @@ pub struct Seen {
     pub viz: SheetViz,
     /// `None`: only its anchor.
     pub extent: Option<PivotExtent>,
+    /// The size it needs, also when it has no room for it.
+    pub needs: Option<PivotExtent>,
     /// Not calculated yet.
     pub pending: bool,
+    /// Its values are shown where it stood before the edit.
+    pub shown: bool,
+    /// The sheet and the anchor it had then.
+    pub stood: (String, Anchor),
     /// The groups that open or close: where, from the anchor, and their key.
     pub groups: Vec<((u32, u32), String)>,
     /// The keys of the groups in the requester's result that `viz` closes by label.
@@ -142,7 +148,8 @@ pub struct Pivots {
     pub seen: BTreeMap<String, Seen>,
     /// The size of a pivot that is not on a sheet now (undo of a delete or of a change).
     pub remembered: Option<Remembered>,
-    /// The cells of pivots that `copy` reads, by sheet key.
+    /// The cells of pivots that `copy` reads: by object id, then from the pivot's anchor, because
+    /// an op before the copy may move it.
     pub cells: BTreeMap<String, BTreeMap<(u32, u32), PivotCell>>,
 }
 
@@ -231,16 +238,54 @@ impl Pivots {
         Some((name, why))
     }
 
-    /// Why `range` cannot be copied: a pivot in it has no values yet.
-    pub fn refuse_copy(&self, objs: &[SheetObject], range: &CellRange) -> Option<(String, String)> {
-        let (o, _) = self
-            .pivot_in(objs, range)
-            .find(|(o, _)| self.seen(o).is_some_and(|s| s.pending))?;
-        let name = o.name().to_string();
-        let why = format!(
-            "The pivot \"{name}\" has no values yet. Try again when it has been calculated."
-        );
-        Some((name, why))
+    /// Whether what `o` shows on sheet `tab` is known: its values, or the error it had there.
+    fn known(&self, tab: &str, o: &SheetObject) -> bool {
+        let SheetObject::Pivot { anchor, .. } = o else {
+            return true;
+        };
+        self.seen(o)
+            .is_some_and(|s| s.shown || (!s.pending && s.stood.0 == tab && s.stood.1 == *anchor))
+    }
+
+    /// The cells of the pivots of sheet `tab` in `range` as they stand when it is copied, or why
+    /// it cannot be: a pivot in it is not calculated, or not where or as the request put it.
+    #[allow(clippy::type_complexity)]
+    pub fn copied(
+        &self,
+        tab: &str,
+        objs: &[SheetObject],
+        range: &CellRange,
+    ) -> Result<BTreeMap<(u32, u32), &PivotCell>, (String, String)> {
+        let mut out = BTreeMap::new();
+        let pivots = objs
+            .iter()
+            .filter(|o| matches!(o, SheetObject::Pivot { .. }));
+        for o in pivots {
+            let Some(mut at) = self.footprint(o) else {
+                continue;
+            };
+            let known = self.known(tab, o);
+            // Where the request put it there may be room for all of it.
+            if let Some(e) = self.seen(o).filter(|_| !known).and_then(|s| s.needs) {
+                at.r1 = at.r1.max(at.r0.saturating_add(e.rows.max(1) - 1));
+                at.c1 = at.c1.max(at.c0.saturating_add(e.cols.max(1) - 1));
+            }
+            if !meets(&at, range) {
+                continue;
+            }
+            if !known {
+                let name = o.name().to_string();
+                let why = format!(
+                    "The pivot \"{name}\" has no values yet. Try again when it has been calculated."
+                );
+                return Err((name, why));
+            }
+            // None: it has nothing to show.
+            for ((r, c), cell) in self.cells.get(o.id()).into_iter().flatten() {
+                out.entry((at.r0 + r, at.c0 + c)).or_insert(cell);
+            }
+        }
+        Ok(out)
     }
 
     /// The groups of `o` closed by label that the requester sees, by key.
