@@ -252,8 +252,11 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const steps = useRef<StepHistory<unknown, CellOp>>(createSteps());
   const problemRef = useRef<SheetOpsProblem | null>(null);
   const idleWaiters = useRef<(() => void)[]>([]);
-  /** Inverse of the chunks of an undo/redo that already went through before a later chunk failed; added to the step's other side once the rest lands. */
-  const carry = useRef<{ kind: "undo" | "redo"; inverse: CellOp[] } | null>(null);
+  /**
+   * The requests of a big undo/redo that already went through while a later one is still to be sent. `ops`: what they sent, so the
+   * step is whole again once the rest lands. `inverse`: what undoes them; null once one landed without an answer to read it from.
+   */
+  const carry = useRef<{ kind: "undo" | "redo"; ops: CellOp[]; inverse: CellOp[] | null } | null>(null);
   const [pending, setPending] = useState(0);
   const [problem, setProblem] = useState<SheetOpsProblem | null>(null);
   const [kept, setKeptState] = useState<Unsent | null>(() => {
@@ -357,8 +360,8 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   /** The re-open is in: what waits goes on, unless rows or columns moved under it. */
   const landed = useCallback(() => {
     const { source, currentRev } = optionsRef.current;
-    carry.current = null;
     if (layoutMoved()) {
+      carry.current = null;
       epoch.current += 1;
       steps.current = createSteps();
       baseRef.current = gridRev.current;
@@ -479,6 +482,30 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     keep(unsent, baseRef.current, next.uncertain === true);
   }, [keep, list, waiting]);
 
+  const carriedOps = useCallback((kind: "undo" | "redo"): CellOp[] => (carry.current?.kind === kind ? carry.current.ops : []), []);
+
+  /** The part of an undo/redo that is still to be sent stays on its side of the stack. */
+  const cutStep = useCallback((kind: "undo" | "redo", rest: CellOp[]) => {
+    const now = steps.current;
+    const top = kind === "undo" ? now.undo.at(-1) : now.redo[0];
+    if (top?.kind !== "cells") return;
+    setSteps(kind === "undo" ? { ...now, undo: [...now.undo.slice(0, -1), { ...top, undo: rest }] } : { ...now, redo: [{ ...top, redo: rest }, ...now.redo.slice(1)] });
+  }, []);
+
+  /** An undo/redo is done: its step goes to the other side, whole, with what the server said undoes it (`sent` and `inverse` are the last request's). */
+  const crossOver = useCallback((kind: "undo" | "redo", sent: CellOp[], inverse: CellOp[]) => {
+    const now = steps.current;
+    const top = kind === "undo" ? now.undo.at(-1) : now.redo[0];
+    const before = carry.current?.kind === kind ? carry.current : null;
+    carry.current = null;
+    if (top?.kind !== "cells") return;
+    const done = [...(before?.ops ?? []), ...sent];
+    // One answer was lost, so the inverse is not complete: the step's own ops for that direction are.
+    const back = before === null ? inverse : before.inverse === null ? (kind === "undo" ? top.redo : top.undo) : [...inverse, ...before.inverse];
+    const popped = kind === "undo" ? popUndoStep(now, { kind: "cells", undo: done, redo: back }) : popRedoStep(now, { kind: "cells", undo: back, redo: done });
+    if (popped !== null) setSteps(popped.history);
+  }, []);
+
   /**
    * `details.applied`: the answer to this write was lost and its retry found it already landed. That one request is done; the workbook
    * and the tab are read again (the next write needs the new revision), and what was typed behind it waits for that and is sent.
@@ -487,17 +514,16 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     (batch: Batch, ops: CellOp[]) => {
       const { source, reloadWorkbook, refreshRev } = optionsRef.current;
       const rest = ops.slice(MAX_OPS_PER_REQUEST);
-      const now = steps.current;
-      if (rest.length > 0 && batch.kind === "edit") queue.current[0] = { ...batch, ops: rest };
-      else {
-        const top = batch.kind === "undo" ? now.undo.at(-1) : batch.kind === "redo" ? now.redo[0] : undefined;
-        if (rest.length > 0 && top?.kind === "cells") {
-          setSteps(batch.kind === "undo" ? { ...now, undo: [...now.undo.slice(0, -1), { ...top, undo: rest }] } : { ...now, redo: [{ ...top, redo: rest }, ...now.redo.slice(1)] });
-        } else {
+      if (batch.kind === "edit") {
+        if (rest.length > 0) queue.current[0] = { ...batch, ops: rest };
+        else queue.current.shift();
+      } else {
+        // Its inverse was in the lost answer: the step crosses over with the ops it already has for the other direction.
+        carry.current = { kind: batch.kind, ops: [...carriedOps(batch.kind), ...ops.slice(0, MAX_OPS_PER_REQUEST)], inverse: null };
+        if (rest.length > 0) cutStep(batch.kind, rest);
+        else {
           queue.current.shift();
-          // Its inverse was in the lost answer, so the step cannot go to the other side; left where it is, it would be sent a second time.
-          if (batch.kind === "undo") setSteps({ ...now, undo: now.undo.slice(0, -1) });
-          else if (batch.kind === "redo") setSteps({ ...now, redo: now.redo.slice(1) });
+          crossOver(batch.kind, [], []);
         }
       }
       source.clearPending();
@@ -506,7 +532,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       setPending(queue.current.length);
       void reopenAfter(reloadWorkbook ?? refreshRev);
     },
-    [keep, reopenAfter, waiting],
+    [carriedOps, crossOver, cutStep, keep, reopenAfter, waiting],
   );
 
   const postOne = useCallback(async (ops: CellOp[], madeOn: number): Promise<ApplyOpsResponse> => {
@@ -583,21 +609,15 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     if (combined.reload && source.canRead) void source.reloadVisible().catch(() => undefined);
     if (batch.kind !== "edit") {
       const earlier = carry.current?.kind === batch.kind ? carry.current.inverse : [];
-      carry.current = { kind: batch.kind, inverse: [...combined.inverse, ...earlier] };
+      carry.current = { kind: batch.kind, ops: [...carriedOps(batch.kind), ...appliedOps], inverse: earlier === null ? null : [...combined.inverse, ...earlier] };
     }
     baseRef.current = done[done.length - 1]!.rev;
     gridRev.current = Math.max(gridRev.current, baseRef.current);
     if (batch.kind === "edit") {
       setSteps(pushStep(steps.current, { kind: "cells", undo: combined.inverse, redo: appliedOps }));
       queue.current[0] = { kind: "edit", ops: rest, epoch: batch.epoch };
-    } else if (batch.kind === "undo") {
-      const top = steps.current.undo.at(-1);
-      if (top?.kind === "cells") setSteps({ ...steps.current, undo: [...steps.current.undo.slice(0, -1), { ...top, undo: rest }] });
-    } else {
-      const top = steps.current.redo[0];
-      if (top?.kind === "cells") setSteps({ ...steps.current, redo: [{ ...top, redo: rest }, ...steps.current.redo.slice(1)] });
-    }
-  }, []);
+    } else cutStep(batch.kind, rest);
+  }, [carriedOps, cutStep]);
 
   const pump = useCallback(async (): Promise<void> => {
     if (busy.current) return;
@@ -646,17 +666,8 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         keep(waiting(), response.rev);
         const { source } = optionsRef.current;
         const merged = source.merge(response);
-        const carried = batch.kind !== "edit" && carry.current?.kind === batch.kind ? carry.current.inverse : [];
-        if (batch.kind !== "edit") carry.current = null;
-        const inverse = carried.length > 0 ? [...response.inverse, ...carried] : response.inverse;
         if (batch.kind === "edit") setSteps(pushStep(steps.current, { kind: "cells", undo: response.inverse, redo: ops }));
-        else if (batch.kind === "undo") {
-          const popped = popUndoStep(steps.current, { kind: "cells", undo: ops, redo: inverse });
-          if (popped !== null) setSteps(popped.history);
-        } else {
-          const popped = popRedoStep(steps.current, { kind: "cells", undo: inverse, redo: ops });
-          if (popped !== null) setSteps(popped.history);
-        }
+        else crossOver(batch.kind, ops, response.inverse);
         if (merged.reload) {
           source.clearPending();
           if (source.canRead) {
@@ -681,7 +692,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         for (const resolve of waiters) resolve();
       }
     }
-  }, [fail, keep, keepApplied, landedAlready, post, reopen, waiting]);
+  }, [crossOver, fail, keep, keepApplied, landedAlready, post, reopen, waiting]);
 
   // A refused paste (`paste_blocked`, an admin's rule) applied nothing and is not waiting to be sent: it has its own notice and
   // must not keep the sheet "unsent", or Done editing, a hand-over and the idle release would fail with nothing to say why.

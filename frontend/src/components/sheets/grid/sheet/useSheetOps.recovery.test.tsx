@@ -293,6 +293,57 @@ describe("a write that landed: what comes after it (QA S3)", () => {
     await act(async () => calls[1]!.reject(landedAlready()));
     expect(hook.result.current.canUndo).toBe(false);
   });
+
+  const big = (text: string, n = 1100) => Array.from({ length: n }, (_, i) => set(i, 0, `${text}${i}`));
+  /** One edit whose undo is `back`, answered. */
+  async function edited(hook: ReturnType<typeof wired>["hook"], ops: CellOp[], back: CellOp[]) {
+    act(() => void hook.result.current.submit(ops));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: back })));
+  }
+
+  it("an undo of more than 500 cells whose second request landed can be redone, and undone again whole", async () => {
+    const { hook } = wired();
+    const back = big("old", 1100);
+    await edited(hook, [set(0, 0, "x")], back);
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: [set(0, 0, "r1")] })));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    await act(async () => calls[2]!.reject(landedAlready()));
+    // The rest of the undo, and only the rest.
+    await waitFor(() => expect(calls).toHaveLength(4));
+    expect(opsSent(3)).toEqual(back.slice(1000));
+    await act(async () => calls[3]!.resolve(reply({ rev: 9, inverse: [set(1000, 0, "r3")] })));
+    expect(hook.result.current.canUndo).toBe(false);
+    expect(hook.result.current.canRedo).toBe(true);
+    act(() => void hook.result.current.redo());
+    await waitFor(() => expect(calls).toHaveLength(5));
+    // The lost answer held part of the inverse, so the redo is what was typed, not the two parts that are known.
+    expect(opsSent(4)).toEqual([set(0, 0, "x")]);
+    await act(async () => calls[4]!.reject(landedAlready(10)));
+    // That redo landed too: it is off the redo list, and the undo it leaves is the whole one.
+    expect(hook.result.current.canRedo).toBe(false);
+    expect(hook.result.current.canUndo).toBe(true);
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(6));
+    expect(opsSent(5)).toEqual(back.slice(0, 500));
+  });
+
+  it("an undo of more than 500 cells whose last request landed leaves the redo", async () => {
+    const { hook } = wired();
+    await edited(hook, [set(0, 0, "x")], big("old", 700));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: [set(0, 0, "r1")] })));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    await act(async () => calls[2]!.reject(landedAlready()));
+    expect(hook.result.current.canUndo).toBe(false);
+    expect(hook.result.current.canRedo).toBe(true);
+    act(() => void hook.result.current.redo());
+    await waitFor(() => expect(calls).toHaveLength(4));
+    expect(opsSent(3)).toEqual([set(0, 0, "x")]);
+  });
 });
 
 describe("a re-open waits for the request already on its way", () => {
