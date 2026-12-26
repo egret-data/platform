@@ -288,7 +288,7 @@ function vizSourceKey(tab: SheetTab): string | null {
 
 /**
  * The data tab(s) a pivot or chart reads, through a pivot when it charts one; none for any other tab. A range chart reads a
- * sheet tab, which has no source session, so it names none. Used to open again only what the open pane needs.
+ * sheet tab, not a data tab, so it names none; `sessionTabsOf` names that sheet tab. Used to open again only what the open pane needs.
  */
 export function dataTabsOf(doc: WorkbookDoc, key: string): string[] {
   const tabs = doc.tabs ?? [];
@@ -304,6 +304,16 @@ export function dataTabsOf(doc: WorkbookDoc, key: string): string[] {
     tab = tabs.find(t => t.key === pivotKey);
   }
   return [];
+}
+
+/**
+ * The tab(s) whose shared session the open pivot or chart holds: `dataTabsOf`, and for a range chart the sheet tab it reads.
+ * Opening these again gives the pane a new session, so it runs again.
+ */
+export function sessionTabsOf(doc: WorkbookDoc, key: string): string[] {
+  const tab = (doc.tabs ?? []).find(t => t.key === key);
+  const source = tab?.kind === "chart" ? tab.viz?.source : undefined;
+  return source !== undefined && "range" in source ? [source.range.tab] : dataTabsOf(doc, key);
 }
 
 /** Every pivot and chart that reads the tab `key`, directly or through a pivot, in tab order (deleting the tab deletes them). */

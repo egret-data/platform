@@ -22,15 +22,20 @@ export const TimezoneSelect = memo(function TimezoneSelect({
   id,
   value,
   onChange,
+  disabled,
+  ...aria
 }: {
   id: string;
   value: string;
   onChange: (zone: string) => void;
+  disabled?: boolean;
+  "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
 }) {
   const zones = timezones();
   return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger id={id} className="w-full">
+    <Select value={value} disabled={disabled} onValueChange={onChange}>
+      <SelectTrigger id={id} className="w-full" {...aria}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

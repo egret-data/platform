@@ -5,7 +5,7 @@ import { ArrowLeft, MessageSquare, Sheet } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
+import { isSheetsNotEnabled, sourceForbiddenObject, useHasRefreshSettings, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
 import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabWarning, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -17,8 +17,9 @@ import type { MergeMode } from "@/components/sheets/grid/sheet/types";
 import { buildActions, type ShellContext } from "@/components/sheets/shell/menuModel";
 import { readZoom, writeZoom } from "@/components/sheets/shell/zoom";
 import { runCommentShortcut, runShortcut } from "@/components/sheets/shell/shortcuts";
-import { stepRegion } from "@/components/sheets/shell/regions";
+import { focusMenuBar, stepRegion } from "@/components/sheets/shell/regions";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
+import { RefreshSettingsDialog } from "@/components/sheets/refresh/RefreshSettingsDialog";
 import { insertChoices } from "@/components/sheets/chrome/InsertMenu";
 import { selectionFromGrid } from "@/components/sheets/chrome/selection";
 import { isUnsupportedEngine, StatusBar } from "@/components/sheets/chrome/StatusBar";
@@ -34,7 +35,7 @@ import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import type { SelectionStats } from "@/components/sheets/grid/sheet/SheetCellSource";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import { ChartPane } from "@/components/sheets/viz/ChartPane";
-import { refreshSources, seedSource } from "@/components/sheets/viz/linking";
+import { dropIdleSources, refreshSources, seedSource } from "@/components/sheets/viz/linking";
 import { DashboardWarnings } from "@/components/sheets/viz/DashboardWarnings";
 import { PivotTabPane } from "@/components/sheets/viz/PivotTabPane";
 import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs";
@@ -67,6 +68,7 @@ import {
   removeFilter,
   removeTabWithDependents,
   dataTabsOf,
+  sessionTabsOf,
   dependentsOf,
   addDrillTab,
   setColumnProp,
@@ -335,10 +337,10 @@ function Workbench({
     const ops = sheetOps.current;
     if (ops === null) void editor.reload();
     else ops.reload();
-    // The open pivot or chart holds a session of the old data: open the data tab it reads again so it re-runs (spec §8).
-    // Only that tab: every open writes an audit row, so the workbook's other sources are left alone.
+    // The open pivot or chart holds a session of the old data: open the tab it reads again (a data tab, or the sheet of a range
+    // chart) so it re-runs (spec §8). Only that tab: every open writes an audit row, so the workbook's other sources are left alone.
     const doc = valueRef.current.doc;
-    void refreshSources(queryClient, ws, id, dataTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
+    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
   }, [editor, queryClient, ws, id]);
   const [tabNotice, setTabNotice] = useState<string | null>(null);
   // The live view (spec §6): the stream only says that something moved; this reader re-reads through its own routes.
@@ -1002,6 +1004,17 @@ function Workbench({
   const [customOpen, setCustomOpen] = useState(false);
   const [pendingMerge, setPendingMerge] = useState<MergeMode | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const hasRefreshSettings = useHasRefreshSettings(ws, id);
+  const [refreshSettingsOpen, setRefreshSettingsOpen] = useState(false);
+  // The refresh point moved: the open data tab opens again, or the tab the open pivot or chart reads. Every other tab opens at
+  // the new point when it is next shown, so the sessions kept for them are dropped rather than opened now (each open is audited).
+  // The tab is read here, not when the run started: it may have changed since.
+  const onRefreshed = () => {
+    const doc = valueRef.current.doc;
+    dropIdleSources(queryClient, ws, id);
+    retry();
+    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
+  };
   const tabsNow = value.doc.tabs ?? [];
   const choices = insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
   // Export (S4 F3): File > Export and the tab menu, for a holder of sheet:export. A data tab's export reads the session on screen.
@@ -1108,6 +1121,8 @@ function Workbench({
     // tab a second time (a second audit row) and leave the grid and its pivots on different sessions (spec S3-7).
     canRefresh: tab !== undefined && !sheetTab && !vizTab && current !== null,
     refresh: retry,
+    hasRefreshSettings,
+    openRefreshSettings: () => setRefreshSettingsOpen(true),
     canGoToRow: tab !== undefined && !sheetTab && !vizTab && meta !== null,
     goToRow: () => setGoToOpen(true),
     newWorkbook: () => navigate(`/explore/${ws}/sheets?new=1`),
@@ -1522,6 +1537,22 @@ function Workbench({
         <CustomFormatDialog open={customOpen} initial={sheetGrid?.style.num_fmt ?? ""} onApply={code => sheetGrid?.format({ num_fmt: code })} onOpenChange={setCustomOpen} />
         <MergeConfirmDialog open={pendingMerge !== null} onConfirm={() => pendingMerge !== null && sheetGrid?.merge(pendingMerge)} onOpenChange={open => !open && setPendingMerge(null)} />
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} comments={comments.visible && comments.canComment} />
+        <RefreshSettingsDialog
+          ws={ws}
+          id={id}
+          open={refreshSettingsOpen}
+          onOpenChange={setRefreshSettingsOpen}
+          canWrite={writable}
+          tabs={tabsNow}
+          onSheetTab={sheetTab}
+          onRefreshed={onRefreshed}
+          onCloseFocus={() => {
+            const grid = sheetTab ? sheetGrid : vizTab ? null : gridHandle.current;
+            if (grid === null) return focusMenuBar();
+            grid.focus();
+            return true;
+          }}
+        />
         <SidePanel panel={sidePanel.panel} onClose={sidePanel.close}>
           {historyOpen && (
             <VersionHistory

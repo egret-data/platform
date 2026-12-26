@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SheetTab, WorkbookDoc } from "@/api/generated/model";
-import { addDrillTab, dataTabsOf, dependentsOf, removeTabWithDependents } from "../doc/docOps";
+import { addDrillTab, dataTabsOf, dependentsOf, removeTabWithDependents, sessionTabsOf } from "../doc/docOps";
 
 const viz = (source: object): SheetTab["viz"] => ({ source, viz_type: "bar", params: { version: 2, spec: {}, settings: {} }, filters: [] }) as SheetTab["viz"];
 const data = (key: string, name = key): SheetTab => ({ key, name, kind: "data" });
@@ -102,5 +102,16 @@ describe("dataTabsOf", () => {
   it("a tab that is not a pivot or a chart reads nothing, and a missing pivot does not loop", () => {
     expect(dataTabsOf(doc, "t1")).toEqual([]);
     expect(dataTabsOf(docOf([SALES, chart("c9", "Orphan", { pivot: "gone" })]), "c9")).toEqual([]);
+  });
+});
+
+describe("sessionTabsOf", () => {
+  const doc = docOf([SALES, REGION, ON_PIVOT, REV_CHART, chart("c3", "Plan chart", { range: { tab: "s1", range: { r0: 0, c0: 0, r1: 4, c1: 1 } } })]);
+  it("names the sheet tab a range chart reads, which dataTabsOf leaves out", () => {
+    expect(sessionTabsOf(doc, "c3")).toEqual(["s1"]);
+    expect(dataTabsOf(doc, "c3")).toEqual([]);
+  });
+  it("is dataTabsOf for everything else", () => {
+    for (const key of ["t1", "p1", "c1", "c2", "gone"]) expect(sessionTabsOf(doc, key)).toEqual(dataTabsOf(doc, key));
   });
 });

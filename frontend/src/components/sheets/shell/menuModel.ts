@@ -81,6 +81,9 @@ export interface ShellContext {
   /** The active tab is a data tab whose grid is open. */
   canRefresh: boolean;
   refresh: () => void;
+  /** The server has refresh settings for this workbook; without them the menu item is left out. */
+  hasRefreshSettings: boolean;
+  openRefreshSettings: () => void;
   canGoToRow: boolean;
   goToRow: () => void;
   newWorkbook: () => void;
@@ -437,6 +440,8 @@ export function buildActions(): ShellAction[] {
       run: ctx => ctx.refresh(),
       toolbar: { icon: RefreshCw, group: "data" },
     },
+    // A viewer may open it too: the dialog is read-only for them.
+    { id: "data.refresh-settings", menu: "Data", label: "Refresh settings…", enabled: always, hidden: ctx => !ctx.hasRefreshSettings, run: ctx => ctx.openRefreshSettings() },
     { id: "data.columns", menu: "Data", label: "Columns…", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
     // Help
     { id: "help.shortcuts", menu: "Help", label: "Keyboard shortcuts", bind: true, enabled: always, run: ctx => ctx.openShortcuts() },

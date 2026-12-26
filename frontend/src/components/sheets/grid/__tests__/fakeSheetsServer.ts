@@ -9,6 +9,8 @@
 import type {
   Cell,
   EdgeRequest,
+  RefreshPolicy,
+  RefreshPolicyUpdate,
   SheetColumnMeta,
   SummaryRequest,
   VersionSummary,
@@ -203,6 +205,13 @@ export class FakeSheetsServer {
   putOverride: (() => Reply | null) | null = null;
   /** Replaces the import upload reply (413, 415). */
   importUploadReply: Reply | null = null;
+  /** The workbook's refresh policy, as GET answers it. */
+  refreshPolicy: RefreshPolicy = { mode: "on_open", schedule: null, enabled: true, owner_id: "u1", point_at: null, next_run_at: null, status: null, can_edit_schedule: true };
+  /** Replaces the reply of one refresh route (501, 503, 400, 403, 409, a failed run). */
+  refreshReply: { get?: Reply; put?: Reply; run?: Reply } = {};
+  /** Every PUT of the refresh policy, in order. */
+  refreshPuts: RefreshPolicyUpdate[] = [];
+  refreshRuns = 0;
   /** Bodies of the import commits seen. */
   importCommits: unknown[] = [];
   /** Replaces the GET workbook reply (503 feature off, 404). */
@@ -318,6 +327,23 @@ export class FakeSheetsServer {
       }
       const saved = this.bumpVersion(input.name, input.doc, null);
       return { status: 200, body: saved, headers: this.etag() };
+    }
+    // The refresh policy: a mode with a point takes one at once, and a run moves it (S4 spec §4).
+    if (path === `${WB_URL}/refresh` && method === "GET") return this.refreshReply.get ?? { status: 200, body: this.refreshPolicy };
+    if (path === `${WB_URL}/refresh` && method === "PUT") {
+      const update = body as RefreshPolicyUpdate;
+      this.refreshPuts.push(update);
+      if (this.refreshReply.put) return this.refreshReply.put;
+      this.refreshPolicy = { ...this.refreshPolicy, ...update, point_at: update.mode === "on_open" ? null : "2026-12-26T01:00:00Z" };
+      return { status: 200, body: this.refreshPolicy };
+    }
+    if (path === `${WB_URL}/refresh/run` && method === "POST") {
+      this.refreshRuns += 1;
+      if (this.refreshReply.run) return this.refreshReply.run;
+      const at = "2026-12-26T02:30:00Z";
+      this.dataAsOf = at;
+      this.refreshPolicy = { ...this.refreshPolicy, point_at: at, status: { state: "ok", at, via: "run_now", tabs: [] } };
+      return { status: 200, body: this.refreshPolicy.status };
     }
     if (path === `${WB_URL}/trash` && method === "POST") return { status: 204 };
     if (path === `${WB_URL}/versions` && method === "GET") return { status: 200, body: { items: this.versions } };

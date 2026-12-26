@@ -9,6 +9,7 @@ import {
   sheetsDuplicateWorkbook,
   sheetsRestoreWorkbook,
   sheetsTrashWorkbook,
+  useSheetsGetRefresh,
   useSheetsGetSettings,
   useSheetsListWorkbooks,
 } from "./generated/sheets/sheets";
@@ -42,6 +43,12 @@ export function useSheetsImportMaxMb(ws: string): number {
   });
   const max = query.data;
   return typeof max === "number" && Number.isInteger(max) && max >= 1 ? max : DEFAULT_IMPORT_MAX_MB;
+}
+
+/** Whether the server has refresh settings for this workbook: not on a 501 (not built) or a 503 (Sheets off). */
+export function useHasRefreshSettings(ws: string, id: string): boolean {
+  const { error } = useSheetsGetRefresh<unknown, unknown>(ws, id, { query: { retry: false, refetchOnWindowFocus: false } });
+  return !(error instanceof ApiError && (error.status === 501 || error.status === 503));
 }
 
 /** Key of the one tab a new workbook starts with (`[a-z0-9]{1,16}`). */
