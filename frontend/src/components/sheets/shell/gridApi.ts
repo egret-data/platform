@@ -1,3 +1,4 @@
+import type { ExtractApi } from "../extract/useExtractHost";
 import type { BorderPreset, BorderSide, CellStyle, CellStylePatch, MergeMode } from "../grid/sheet/types";
 
 /**
@@ -29,4 +30,6 @@ export interface SheetGridApi {
   commitEditor: () => void;
   /** A cell editor is open (its text is not sent yet). */
   editorOpen: () => boolean;
+  /** Extract, Update extract and Explode on this sheet (G6); absent where the grid is mounted without a workbook around it. */
+  extract?: ExtractApi;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CellOp } from "@/api/generated/model";
+import type { CellOp } from "../grid/sheet/types";
 import { DESCRIBE_LIMIT, canReapply, describeOps } from "./reapply";
 
 describe("canReapply", () => {

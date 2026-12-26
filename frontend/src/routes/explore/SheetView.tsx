@@ -1409,6 +1409,7 @@ function Workbench({
               zoom={zoom / 100}
               objects={tab?.objects}
               workbookPivots={tabsNow.some(t => t.objects?.some(o => o.type === "pivot") === true)}
+              canExport={canExport}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
               onJumpTab={jumpToTab}

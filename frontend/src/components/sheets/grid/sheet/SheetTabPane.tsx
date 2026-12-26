@@ -16,6 +16,7 @@ import type { Jump } from "../../shell/nameBoxParse";
 import type { LeaseGate } from "../../collab/gate";
 import { SheetTables } from "../../objects/SheetTables";
 import { usePivotCells, type PivotCells } from "../../objects/pivot/usePivotCells";
+import { useExtractHost, useExtractLinks } from "../../extract/useExtractHost";
 import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
 
 export interface SheetTabPaneProps {
@@ -68,6 +69,8 @@ export interface SheetTabPaneProps {
   objects?: readonly SheetObject[];
   /** A pivot is on some sheet of the workbook, maybe not this one: a formula here may read it. */
   workbookPivots?: boolean;
+  /** The person holds `sheet:export`, which copying a table into cells needs (G6). */
+  canExport?: boolean;
   tabNames?: string[];
   tabKeys?: string[];
   onJumpTab?: (jump: Jump) => void;
@@ -183,7 +186,7 @@ function SheetTabSession(props: SheetTabPaneProps) {
   );
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, canExport = false, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
   const session = useRef(opened.session);
   const reopenOps = useRef(onReopen);
   const source = useMemo(
@@ -210,7 +213,8 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   // The pivots and the ops know of each other: a reply to an edit may ask for a calculation, an expired session for a re-open.
   const pivotReply = useRef<PivotCells["onReply"]>(() => undefined);
   const onReply = useCallback<PivotCells["onReply"]>(reply => pivotReply.current(reply), []);
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onReply, onDocStep });
+  const links = useExtractLinks(opened.snapshot);
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onExtracts: links.set, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onReply, onDocStep });
   const { canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen } = ops;
   // After the ops hook's own effects, so its next request already has the new session when the re-open is reported done.
   const shown = useRef(opened);
@@ -244,5 +248,11 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     return found === undefined ? null : { type: found.type, name: found.name };
   }, [objects, selectedId]);
   const onCells = useCallback(() => setSelectedId(null), []);
-  return <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} pivots={pivots} objectLayer={objects.length === 0 ? undefined : host => <SheetTables host={host} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} />} />;
+  const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onApi, onRange });
+  return (
+    <>
+      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={extract.onRange} onStats={onStats} onApi={extract.onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} pivots={pivots} objectLayer={objects.length === 0 ? undefined : host => <SheetTables host={host} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} tableMenu={extract.tableMenu} />} />
+      {extract.dialog}
+    </>
+  );
 }

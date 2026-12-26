@@ -1,7 +1,8 @@
 // S5 §5.4: after mergeDoc, a kept formula that names a tab may now point at a different tab (the merge freed a
 // clashing name, or the name now belongs to the other person's tab). Such ops are listed for copying, never replayed,
 // and formulas are never rewritten here. Pure: no React, no I/O.
-import type { CellOp, CellRange, WorkbookDoc } from "@/api/generated/model";
+import type { CellRange, WorkbookDoc } from "@/api/generated/model";
+import type { CellOp } from "../grid/sheet/types";
 import { tokenize } from "../formula/tokenize";
 import { tabOf } from "../grid/sheet/opTab";
 

@@ -14,7 +14,9 @@ import { splitKeptOps, tabNamesIn } from "../../collab/keptFormulas";
 import { canReapply, describeOps, MERGE_TEXT, UNMERGE_TEXT, type OpRow } from "../../collab/reapply";
 import { isSignedOut, onSignOut } from "../../collab/signOutSync";
 import { aboutOf, clearUnsent, clearUnsentExcept, entriesOf, loadUnsent, onLeftBehind, saveUnsent, splitByTab, unsentOf, updateLeftBehind, type Unsent, type UnsentEntry } from "../../collab/unsentStore";
-import type { ApplyOpsResponse, CellOp } from "./types";
+import type { ApplyOpsResponse, CellOp, ExtractOp } from "./types";
+import type { ExtractLink } from "@/api/generated/model";
+import { EarlierChange, isUnanswered } from "../../extract/extractErrors";
 
 /** `POST …/cells` takes at most 500 ops. */
 const MAX_OPS_PER_REQUEST = 500;
@@ -54,6 +56,8 @@ export interface UseSheetOpsOptions {
   onObjects?: (rev: number, changed: readonly TabObjects[]) => void;
   /** After a reply is in the source: what it says of the pivots (`headers`, `pivots_pending`) for the sheet to calculate them. */
   onReply?: (reply: ApplyOpsResponse) => void;
+  /** The blocks of this sheet that are linked to a table, after every reply. */
+  onExtracts?: (links: readonly ExtractLink[]) => void;
   /** A request lost a version conflict (with the revision the server reports, when it does): the document must not take that revision, only a Reload may. */
   onConflict?: (currentVersion?: number) => void;
   /** Re-reads the workbook, document and token together, for Reload after a conflict; runs before the tab is re-opened. */
@@ -108,6 +112,11 @@ export interface KeptView {
 export interface SheetOps {
   /** Sends one batch as one request and one undo step (a paste or fill is one batch). Refused while a problem stands. */
   submit: (ops: CellOp[]) => Promise<void>;
+  /**
+   * Sends one extract op (G6) by itself, after the edits before it. It is one undo step. A refusal is thrown to the caller, who tells the
+   * person: the op is never queued, kept in this browser or sent again, because it reads the table anew each time.
+   */
+  once: (op: ExtractOp) => Promise<ApplyOpsResponse>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
   canUndo: boolean;
@@ -213,6 +222,9 @@ function nowOf(op: CellOp, tab: string, source: SheetCellSource): string[] {
  * clear, a resize, a freeze), so a second run leaves the sheet as the first did.
  */
 const NOT_REPEATABLE = new Set<string>(["pivot_toggle", "move", "copy", "insert_rows", "insert_cols", "delete_rows", "delete_cols"]);
+
+/** An extract's own step cannot be sent again: what redoes it is what the answer to its undo names. */
+const NO_REDO: CellOp[] = [];
 
 /** Every change of the ops as `address<TAB>text`, with no cap. */
 function copyTextOf(ops: readonly CellOp[]): string {
@@ -589,7 +601,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     [carriedOps, crossOver, cutStep, keep, reopenAfter, waiting],
   );
 
-  const postOne = useCallback(async (ops: CellOp[], madeOn: number): Promise<ApplyOpsResponse> => {
+  const postOne = useCallback(async (ops: (CellOp | ExtractOp)[], madeOn: number): Promise<ApplyOpsResponse> => {
     const { ws, workbookId, tab } = optionsRef.current;
     const path = `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(workbookId)}/tabs/${encodeURIComponent(tab)}/cells`;
     const gate = optionsRef.current.gate ?? OPEN_GATE;
@@ -622,6 +634,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       revRef.current = body.rev;
       optionsRef.current.onRev?.(body.rev);
       // Inside the write's turn: a document save waiting behind it must already hold these objects.
+      optionsRef.current.onExtracts?.(body.extracts ?? []);
       if (body.objects != null && body.objects.length > 0) optionsRef.current.onObjects?.(body.rev, body.objects);
       return body;
     };
@@ -700,6 +713,13 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
             continue;
           }
           ops = batch.kind === "undo" ? step.undo : step.redo;
+          // The undo of an extract landed without its answer: the cells it removed were never named, so there is nothing to bring back.
+          if (ops === NO_REDO) {
+            queue.current.shift();
+            setPending(queue.current.length);
+            setSteps({ ...steps.current, redo: steps.current.redo.slice(1) });
+            continue;
+          }
         }
         let response: ApplyOpsResponse;
         try {
@@ -896,8 +916,45 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     await submit(mine);
   }, [keptView, setKept, submit]);
 
+  const once = useCallback(
+    async (op: ExtractOp): Promise<ApplyOpsResponse> => {
+      while (busy.current || (queue.current.length > 0 && problemRef.current === null)) await idle();
+      if (problemRef.current !== null) throw new EarlierChange();
+      busy.current = true;
+      setPending(1);
+      carry.current = null;
+      try {
+        const response = await postOne([op], epoch.current);
+        baseRef.current = response.rev;
+        gridRev.current = Math.max(gridRev.current, response.rev);
+        // Redo sends what the undo's answer recorded; without that answer there is nothing to send again.
+        setSteps(pushStep(steps.current, { kind: "cells", undo: response.inverse, redo: NO_REDO }));
+        const { source } = optionsRef.current;
+        if (source.merge(response).reload) {
+          if (source.canRead) await source.reloadVisible().catch(() => undefined);
+          else void reopen();
+        }
+        return response;
+      } catch (error) {
+        const lease = leaseCode(error);
+        if (lease !== null) optionsRef.current.gate?.refused(lease, (error as ApiError).body);
+        // Every later write would meet the same conflict: the sheet's banner offers Reload, with nothing of ours to send again.
+        else if (error instanceof ApiError && error.code === "version_conflict") fail(error);
+        else if (isUnanswered(error)) void reopenAfter(optionsRef.current.reloadWorkbook ?? optionsRef.current.refreshRev);
+        throw error;
+      } finally {
+        busy.current = false;
+        setPending(queue.current.length);
+        if (queue.current.length > 0) void pump();
+        else for (const resolve of idleWaiters.current.splice(0)) resolve();
+      }
+    },
+    [fail, idle, postOne, pump, reopen, reopenAfter],
+  );
+
   return {
     submit,
+    once,
     undo,
     redo,
     canUndo: canUndoStep(stepState),

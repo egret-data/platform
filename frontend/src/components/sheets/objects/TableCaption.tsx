@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import type { Theme } from "@glide-grid";
 import type { TabSource } from "@/api/generated/model";
 import type { ServerWindowSource } from "../grid/source/ServerWindowSource";
@@ -38,10 +38,12 @@ export interface TableCaptionProps {
   height: number;
   /** The grid's theme at the viewer's zoom: its font, size and colours. */
   theme: Theme;
+  /** The table's own menu, at the end of the line. */
+  menu?: ReactNode;
 }
 
 /** The first line of a connected table: its name, where it reads from and how many rows there are. */
-export function TableCaption({ name, from, source, failed, height, theme }: TableCaptionProps) {
+export function TableCaption({ name, from, source, failed, height, theme, menu }: TableCaptionProps) {
   const label = sourceLabel(from);
   const count = useRowCountText(source);
   return (
@@ -60,6 +62,7 @@ export function TableCaption({ name, from, source, failed, height, theme }: Tabl
           {count}
         </span>
       )}
+      {menu}
     </div>
   );
 }

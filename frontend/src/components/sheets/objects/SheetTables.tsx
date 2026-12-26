@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { ObjectHeader, PivotExtent, SheetObject } from "@/api/generated/model";
 import { tableTab, type TableObject as TableObjectDoc } from "../doc/objects";
 import type { SheetThemeMode } from "../grid/theme/sheetTheme";
@@ -26,6 +26,8 @@ export interface SheetTablesProps {
   /** The sheet's pivots as this viewer sees them, and the calls that calculate them. */
   places?: readonly PivotPlace[];
   pivots?: Pick<PivotCells, "phase" | "run">;
+  /** The menu in a table's caption (G6: Extract, Explode). */
+  tableMenu?: (table: TableObjectDoc) => ReactNode;
 }
 
 const NO_PLACES: readonly PivotPlace[] = [];
@@ -34,7 +36,7 @@ const NO_PLACES: readonly PivotPlace[] = [];
  * The connected tables of a sheet, over its cells, and what its pivots say of themselves: their values are cells of the sheet.
  * Charts (G5) and a table that fills its sheet (F6) are not drawn here yet.
  */
-export function SheetTables({ host, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots }: SheetTablesProps) {
+export function SheetTables({ host, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, tableMenu }: SheetTablesProps) {
   const placeOf = useMemo(() => new Map(places.map(p => [p.id, p] as const)), [places]);
   const shown = useMemo(() => objects.filter(o => (o.type === "table" && o.fill_sheet !== true) || (o.type === "pivot" && placeOf.has(o.id))), [objects, placeOf]);
   const extents = useMemo(() => new Map(places.map((p): [string, PivotExtent] => [p.id, { rows: p.range.r1 - p.range.r0 + 1, cols: p.range.c1 - p.range.c0 + 1 }])), [places]);
@@ -60,14 +62,14 @@ export function SheetTables({ host, ws, workbookId, objects, headers, mode, canW
         o.type === "pivot" ? (
           <PivotBadge ws={ws} place={placeOf.get(o.id)!} phase={pivots?.phase ?? "idle"} fields={"tab" in o.viz.source ? fieldsOf(o.viz.source.tab) : []} onRun={run} rowHeight={host.rowHeight(o.anchor.r)} />
         ) : (
-          <Placed table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} mode={mode} canWrite={canWrite} gridlines={gridlines} />
+          <Placed table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} mode={mode} canWrite={canWrite} gridlines={gridlines} menu={tableMenu?.(o as TableObjectDoc)} />
         )
       }
     />
   );
 }
 
-function Placed({ table, box, host, active, ...rest }: { table: TableObjectDoc; box: Box; host: HostGeometry; active: boolean } & Pick<SheetTablesProps, "ws" | "workbookId" | "mode" | "canWrite" | "gridlines"> & { header: ObjectHeader | null }) {
+function Placed({ table, box, host, active, ...rest }: { table: TableObjectDoc; box: Box; host: HostGeometry; active: boolean } & Pick<SheetTablesProps, "ws" | "workbookId" | "mode" | "canWrite" | "gridlines"> & { header: ObjectHeader | null; menu?: ReactNode }) {
   const { r, c } = table.anchor;
   const { cols } = table.size;
   const { columns } = host;

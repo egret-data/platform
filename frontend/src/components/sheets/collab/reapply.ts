@@ -1,6 +1,7 @@
 // S5 §5.3: whether kept ops may be sent again, and the list the recovery banner shows. Pure functions.
-import type { CellOp, CellRange, StylePatch } from "@/api/generated/model";
+import type { CellRange, StylePatch } from "@/api/generated/model";
 import { tabOf } from "../grid/sheet/opTab";
+import type { CellOp } from "../grid/sheet/types";
 import { cellName, columnLetter } from "../grid/theme/sheetTheme";
 import type { Unsent } from "./unsentStore";
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { CellOp, SheetTab, WorkbookDoc } from "@/api/generated/model";
+import type { SheetTab, WorkbookDoc } from "@/api/generated/model";
+import type { CellOp } from "../grid/sheet/types";
 import { changedNames, splitKeptOps, tabNamesIn } from "./keptFormulas";
 
 const tab = (key: string, name: string): SheetTab => ({ key, name, kind: "sheet", content: `sha256:${key}` });

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CellOp, WorkbookDoc } from "@/api/generated/model";
+import type { WorkbookDoc } from "@/api/generated/model";
+import type { CellOp } from "../grid/sheet/types";
 import { UNSENT_MAX_BYTES, clearAllUnsent, clearUnsent, clearUnsentExcept, loadUnsent, saveUnsent, type Unsent } from "./unsentStore";
 
 const U1 = "11111111-1111-4111-8111-111111111111";
