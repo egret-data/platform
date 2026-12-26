@@ -1200,7 +1200,7 @@ fn read_styles(bytes: &[u8], limits: &Limits) -> Step<Styles> {
 }
 
 /// Built-in number formats (ECMA-376 §18.8.30); other ids have no fixed code.
-fn builtin_num_fmt(id: u32) -> Option<&'static str> {
+pub(super) fn builtin_num_fmt(id: u32) -> Option<&'static str> {
     Some(match id {
         1 => "0",
         2 => "0.00",

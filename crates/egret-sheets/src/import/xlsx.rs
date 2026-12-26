@@ -21,7 +21,9 @@ use calamine::{DataRef, Reader, SheetType, SheetVisible, Xlsx};
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use quick_xml::events::{BytesStart, Event};
 
-use super::xlsx_formats::{read_format_parts, read_formats, RawFormats};
+use super::xlsx_formats::{
+    builtin_num_fmt, read_format_parts, read_formats, RawFormats, MAX_NUM_FMT,
+};
 use super::{
     sniff, text_cell, Builder, Format, ImportError, ImportSheetInfo, ImportWarning,
     ImportWarningCode, Limits, RawCell, RawSheet,
@@ -40,6 +42,8 @@ const MAX_SMALL_PART: u64 = 4 * 1024 * 1024;
 /// `sharedStrings.xml` in the workbook folder, unpacked: calamine holds every shared string in
 /// memory at once.
 const MAX_SHARED_STRINGS_PART: u64 = 128 * 1024 * 1024;
+/// How a time without a date is shown when its own format needs one.
+const TIME_FORMAT: &str = "h:mm:ss";
 /// Bytes inflated per read in the guard pass.
 pub(super) const INFLATE_BUF: usize = 64 * 1024;
 
@@ -407,13 +411,16 @@ fn read_inner(
     .ok_or_else(ImportError::format)?;
     let hidden = chosen.visible != SheetVisible::Visible;
 
-    // Percent formats are not exposed by calamine: read them from the styles and the sheet XML.
-    let percent_xfs = percent_styles(&parts.styles);
+    // Calamine does not expose the formats that decide what a number is: read the percent and
+    // time ones from the styles and the sheet XML.
+    let coded_xfs = coded_styles(&parts.styles);
     let part = sheet_path(&parts.workbook, &parts.rels, &parts.dir, &chosen.name);
-    let percent_cells = match &part {
-        Some(p) if !percent_xfs.is_empty() => percent_cells(path, p, &percent_xfs, limits)?,
+    let codes = match &part {
+        Some(p) if !coded_xfs.is_empty() => coded_cells(path, p, &coded_xfs, limits)?,
         _ => HashMap::new(),
     };
+    let percent = |at| codes.get(&at).filter(|c| is_percent_format(c)).cloned();
+    let time = |at| codes.get(&at).filter(|c| is_time_format(c));
 
     let mut warnings = Vec::new();
     // Formulas → cached values (O6): one pass to tell the user.
@@ -450,20 +457,24 @@ fn read_inner(
             let (row, col) = cell.get_position();
             let mut cut = 0;
             let raw = match cell.get_value() {
-                DataRef::Int(i) => {
-                    RawCell::Number(*i as f64, percent_cells.get(&(row, col)).cloned())
-                }
-                DataRef::Float(f) if f.is_finite() => {
-                    RawCell::Number(*f, percent_cells.get(&(row, col)).cloned())
-                }
+                DataRef::Int(i) => RawCell::Number(*i as f64, percent((row, col))),
+                DataRef::Float(f) if f.is_finite() => RawCell::Number(*f, percent((row, col))),
                 DataRef::Float(_) => RawCell::Error("#NUM!".into()),
                 DataRef::String(s) => text_cell(s, &mut cut),
                 DataRef::SharedString(s) => text_cell(s, &mut cut),
                 DataRef::Bool(v) => RawCell::Bool(*v),
                 DataRef::DateTime(dt) if dt.is_datetime() => {
-                    serial_to_cell(dt.as_f64(), is_1904, &mut fake_leap)
+                    let v = dt.as_f64();
+                    match time_of_day(v, is_1904, time((row, col))) {
+                        Some(cell) => cell,
+                        None => serial_to_cell(v, is_1904, &mut fake_leap),
+                    }
                 }
-                DataRef::DateTime(dt) => RawCell::Number(dt.as_f64(), None),
+                // A duration (`[h]:mm`): the same number of days in both date systems.
+                DataRef::DateTime(dt) => match time((row, col)) {
+                    Some(code) => RawCell::Time(dt.as_f64(), code.clone()),
+                    None => RawCell::Number(dt.as_f64(), None),
+                },
                 DataRef::DateTimeIso(s) => iso_cell(s, &mut cut),
                 DataRef::DurationIso(s) => text_cell(s, &mut cut),
                 DataRef::Error(e) => RawCell::Error(e.to_string()),
@@ -595,6 +606,17 @@ fn sheet_formats(
     Ok((!read.losses.unreadable).then_some(read))
 }
 
+/// A serial below one day that is no date: a time of day. Under a time format it is one in both
+/// date systems, midnight (0) included. Under a format with a date, 0.375 is a day that exists
+/// only in the 1904 system; `None`: read it as a date.
+fn time_of_day(v: f64, is_1904: bool, time_format: Option<&String>) -> Option<RawCell> {
+    match time_format {
+        Some(code) if (0.0..1.0).contains(&v) => Some(RawCell::Time(v, code.clone())),
+        None if !is_1904 && v > 0.0 && v < 1.0 => Some(RawCell::Time(v, TIME_FORMAT.into())),
+        _ => None,
+    }
+}
+
 /// An Excel serial date as a cell. 1900 system: serial 60 is the 1900-02-29 that never existed
 /// (`#VALUE!`, counted in `fake_leap`); serials below 60 are one day later than the epoch
 /// arithmetic gives. 1904 system: days since 1904-01-01 (negative back to 1900-01-01).
@@ -677,8 +699,58 @@ pub fn is_percent_format(code: &str) -> bool {
     false
 }
 
-/// `cellXfs` index → number format code, for the styles that show a percent.
-fn percent_styles(styles: &[u8]) -> HashMap<u32, String> {
+/// Whether a number format code shows a time or a duration and no part of a date: `h`, `s` or an
+/// elapsed `[h]`, `[m]`, `[s]`, and no day, month name, year or era, in its first section.
+pub fn is_time_format(code: &str) -> bool {
+    let mut time = false;
+    let mut rest = code;
+    while let Some(ch) = rest.chars().next() {
+        let after = &rest[ch.len_utf8()..];
+        rest = match ch {
+            ';' => break,
+            '"' => after.split_once('"').map_or("", |(_, r)| r),
+            '\\' | '_' | '*' => {
+                let mut it = after.chars();
+                it.next();
+                it.as_str()
+            }
+            '[' => {
+                let (inside, r) = after.split_once(']').unwrap_or((after, ""));
+                let same = |l: char| inside.chars().all(|c| c.eq_ignore_ascii_case(&l));
+                time |= !inside.is_empty() && ['h', 'm', 's'].into_iter().any(same);
+                r
+            }
+            'h' | 'H' | 's' | 'S' => {
+                time = true;
+                after
+            }
+            // One or two are minutes beside hours or seconds; a month alone has neither.
+            'm' | 'M' => {
+                let r = rest.trim_start_matches(['m', 'M']);
+                if rest.len() - r.len() > 2 {
+                    return false;
+                }
+                r
+            }
+            'a' | 'A' => {
+                let mark = ["am/pm", "a/p"].into_iter().find(|m| {
+                    rest.get(..m.len())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(m))
+                });
+                match mark {
+                    Some(m) => &rest[m.len()..],
+                    None => return false, // `aaa`: a day of the week
+                }
+            }
+            'd' | 'D' | 'y' | 'Y' | 'b' | 'B' | 'e' | 'E' | 'g' | 'G' => return false,
+            _ => after,
+        };
+    }
+    time
+}
+
+/// `cellXfs` index → number format code, for the styles that show a percent or only a time.
+fn coded_styles(styles: &[u8]) -> HashMap<u32, String> {
     let mut custom: HashMap<u32, String> = HashMap::new();
     let mut out = HashMap::new();
     let mut reader = quick_xml::Reader::from_reader(styles);
@@ -702,13 +774,16 @@ fn percent_styles(styles: &[u8]) -> HashMap<u32, String> {
                     let id: u32 = attr(&e, "numFmtId")
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(0);
-                    let code = match id {
-                        9 => Some("0%".to_string()),
-                        10 => Some("0.00%".to_string()),
-                        _ => custom.get(&id).filter(|c| is_percent_format(c)).cloned(),
+                    let code = match custom.get(&id) {
+                        Some(c) => Some(c.as_str()),
+                        None => builtin_num_fmt(id),
                     };
-                    if let Some(code) = code {
-                        out.insert(index, code);
+                    if let Some(c) = code.filter(|c| is_percent_format(c)) {
+                        out.insert(index, c.to_string());
+                    } else if let Some(c) = code.filter(|c| is_time_format(c)) {
+                        // One the tab could not keep is a time all the same.
+                        let fits = c.chars().count() <= MAX_NUM_FMT;
+                        out.insert(index, if fits { c } else { TIME_FORMAT }.to_string());
                     }
                     index = index.saturating_add(1);
                 }
@@ -781,9 +856,9 @@ fn parse_ref(r: &[u8]) -> Option<(u32, u32)> {
     Some((row.checked_sub(1)?, col - 1))
 }
 
-/// Positions of the sheet's cells whose style shows a percent, with the format code. Bounded by
-/// [`Limits::max_slots`] entries; past that, cells simply get no percent format.
-fn percent_cells(
+/// Positions of the sheet's cells whose style is in `xfs`, with the format code. Bounded by
+/// [`Limits::max_slots`] entries; past that, cells simply get no format.
+fn coded_cells(
     path: &Path,
     sheet: &str,
     xfs: &HashMap<u32, String>,
@@ -1183,7 +1258,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!("egret-parts-sheet-{}", std::process::id()));
         std::fs::write(&p, b).unwrap();
         let xfs = HashMap::from([(1u32, "0%".to_string())]);
-        let r = percent_cells(&p, "xl/worksheets/sheet1.xml", &xfs, &lim);
+        let r = coded_cells(&p, "xl/worksheets/sheet1.xml", &xfs, &lim);
         let _ = std::fs::remove_file(&p);
         assert_eq!(r.unwrap().get(&(0, 0)).map(String::as_str), Some("0%"));
     }
@@ -1497,6 +1572,52 @@ mod tests {
         assert_eq!(parse_ref(b"A0"), None);
         assert_eq!(parse_ref(b"1"), None);
         assert_eq!(parse_ref(b"ABCD1"), None);
+    }
+
+    #[test]
+    fn time_formats() {
+        for yes in [
+            "h:mm",
+            "hh:mm:ss",
+            "[h]:mm",
+            "[hh]:mm:ss",
+            "[m]:ss",
+            "mm:ss",
+            "mmss.0",
+            "h:mm AM/PM",
+            "h:mm a/p",
+            "[$-409]h:mm:ss AM/PM",
+            "h\\d mm",
+            "h\"day\"",
+            "[Red]h:mm;dd",
+            "HH:MM",
+            "s",
+            "h_dmm",
+        ] {
+            assert!(is_time_format(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "General",
+            "0.00",
+            "yyyy-mm-dd",
+            "dd/mm/yyyy hh:mm",
+            "mm",
+            "mmm h:mm",
+            "h:mm ddd",
+            "aaa h:mm",
+            "@",
+            "\"h\"0",
+            "[Red]0",
+            "[]",
+            "0.0E+0",
+            "0;h:mm",
+            "\\h0",
+            "e h:mm",
+            "0\"s",
+        ] {
+            assert!(!is_time_format(no), "{no}");
+        }
     }
 
     #[test]

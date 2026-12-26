@@ -371,6 +371,47 @@ fn number_formats_come_back_and_values_stay_numbers() {
     assert_comes_back(&g, "number formats");
 }
 
+/// Times are numbers in the file and in the tab that comes back, under a title or not.
+#[test]
+fn times_come_back() {
+    for title in [false, true] {
+        let mut g = Grid::default();
+        let first = u32::from(title);
+        for (c, code) in (0u32..).zip(["h:mm", "hh:mm:ss", "h:mm AM/PM", "[h]:mm", "mm:ss"]) {
+            if title {
+                put(&mut g, 0, c, "Hours", StyleAttrs::default());
+            }
+            for (r, v) in (first..).zip(["0.375", "0", "0.9993055555555556"]) {
+                let s = StyleAttrs {
+                    num_fmt: Some(code.into()),
+                    ..StyleAttrs::default()
+                };
+                put(&mut g, r, c, v, s);
+            }
+        }
+        if title {
+            // Names of the preview's own (` (2)`) are not what the file holds.
+            for c in 1..5 {
+                g.cells.get_mut(&(0, c)).unwrap().input =
+                    format!("Hours {}", ['b', 'c', 'd', 'e'][c as usize - 1]);
+            }
+        }
+        let s = StyleAttrs {
+            num_fmt: Some("[h]:mm".into()),
+            ..StyleAttrs::default()
+        };
+        put(&mut g, first + 3, 3, "1.25", s);
+        assert_comes_back(
+            &g,
+            if title {
+                "times under a title"
+            } else {
+                "times"
+            },
+        );
+    }
+}
+
 #[test]
 fn a_number_a_date_and_a_formula_result_lead_a_merge() {
     let mut g = Grid::default();

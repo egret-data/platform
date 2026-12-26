@@ -11,15 +11,17 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::{fixture_with, Fixture};
+use egret_sheets::import::detect::preview_cell;
 use egret_sheets::import::store::ImportService;
 use egret_sheets::import::xlsx_formats::RawFormats;
 use egret_sheets::import::{
     convert, convert_with_formats, detect, read_csv, read_xlsx, read_xlsx_with_formats, CsvOpts,
-    ImportColumnType as T, ImportCommit, ImportCommitColumn, ImportSheetInfo, ImportWarning,
-    ImportWarningCode as W, Limits, RawSheet, SheetContent,
+    DateOrder, ImportColumnType as T, ImportCommit, ImportCommitColumn, ImportSheetInfo,
+    ImportWarning, ImportWarningCode as W, Limits, RawSheet, SheetContent,
 };
 use egret_sheets::sheet::content::{canonical_bytes, Grid, StyleAttrs};
-use egret_sheets::{BorderStyle, CellRange, HAlign, VAlign, Wrap};
+use egret_sheets::sheet::model::SheetModel;
+use egret_sheets::{BorderStyle, Cell, CellRange, HAlign, VAlign, Wrap};
 use egret_storage::MemStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -60,6 +62,16 @@ fn sheet(body: &str) -> String {
 }
 
 fn book_with(styles: &str, sheet: &str) -> Vec<u8> {
+    book_in(styles, sheet, false)
+}
+
+/// `date1904`: the workbook counts days from 1904 (old Excel for Mac).
+fn book_in(styles: &str, sheet: &str, date1904: bool) -> Vec<u8> {
+    let system = if date1904 {
+        r#"<workbookPr date1904="1"/>"#
+    } else {
+        ""
+    };
     let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
@@ -75,7 +87,7 @@ fn book_with(styles: &str, sheet: &str) -> Vec<u8> {
         (
             "xl/workbook.xml",
             format!(
-                r#"<?xml version="1.0"?><workbook xmlns="{NS}" xmlns:r="{RNS}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+                r#"<?xml version="1.0"?><workbook xmlns="{NS}" xmlns:r="{RNS}">{system}<sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
             ),
         ),
         (
@@ -629,6 +641,184 @@ fn csv_import_is_unchanged() {
     assert_eq!(wa, wb);
     let g = Grid::from_content(&b).unwrap();
     assert!(style(&g, 0, 0).b && g.frozen.rows == 1);
+}
+
+// ── times ───────────────────────────────────────────────────────────────────
+
+/// [`styles`] and 13 `h:mm` (built-in 20), 14 `[h]:mm`, 15 `dd/mm/yyyy hh:mm`, 16 `h:mm AM/PM`
+/// (built-in 18), 17 `[$-409]hh:mm:ss`.
+fn time_styles() -> String {
+    styles()
+        .replace(
+            "</numFmts>",
+            r#"<numFmt numFmtId="173" formatCode="[h]:mm"/><numFmt numFmtId="174" formatCode="dd/mm/yyyy hh:mm"/><numFmt numFmtId="175" formatCode="[$-409]hh:mm:ss"/></numFmts>"#,
+        )
+        .replace(
+            "</cellXfs>",
+            r#"<xf numFmtId="20"/><xf numFmtId="173"/><xf numFmtId="174"/><xf numFmtId="18"/><xf numFmtId="175"/></cellXfs>"#,
+        )
+}
+
+fn times(rows: &[Vec<String>], date1904: bool) -> Vec<u8> {
+    let rows: String = (1u32..).zip(rows).map(|(r, cells)| row(r, cells)).collect();
+    book_in(
+        &time_styles(),
+        &sheet(&format!("<sheetData>{rows}</sheetData>")),
+        date1904,
+    )
+}
+
+/// What the sheet shows in a cell.
+fn shown(g: &Grid, r: u32, c: u32) -> String {
+    let m = SheetModel::build(vec![("t".into(), "T".into(), g.clone())]).unwrap();
+    let cell = m.read("t", area(r, c, r, c)).unwrap().pop().unwrap();
+    cell.f.unwrap_or_else(|| match cell.v {
+        Cell::S { v } | Cell::N { v } => format!("unformatted {v}"),
+        v => format!("{v:?}"),
+    })
+}
+
+/// `(cell of row 1, input, format, shown)`.
+type Time = (String, &'static str, &'static str, &'static str);
+fn time_cells() -> Vec<Time> {
+    vec![
+        (n("A1", 13, 0.375), "0.375", "h:mm", "9:00"),
+        (n("B1", 13, 0.0), "0", "h:mm", "0:00"),
+        (n("C1", 14, 1.25), "1.25", "[h]:mm", "30:00"),
+        (n("D1", 14, 0.0), "0", "[h]:mm", "0:00"),
+        (n("E1", 14, 0.375), "0.375", "[h]:mm", "9:00"),
+        (n("F1", 16, 0.75), "0.75", "h:mm AM/PM", "6:00 PM"),
+        (n("G1", 17, 0.375), "0.375", "[$-409]hh:mm:ss", "09:00:00"),
+    ]
+}
+
+/// A time of day is a part of a day in both date systems, midnight and more than 24 h included.
+#[test]
+fn times_stay_times_in_both_date_systems() {
+    for date1904 in [false, true] {
+        let cells = time_cells();
+        let first: Vec<String> = cells.iter().map(|c| c.0.clone()).collect();
+        let file = times(&[first], date1904);
+        let (g, _, w) = import(&file);
+        // Values only, too: the time format is part of what a time is, as `0%` is of a percent.
+        let t = tmp(&file);
+        let (_, plain) = read_xlsx(&t.0, None, &lim()).unwrap();
+        let (content, _) = convert(&plain, &commit_of(&plain, None)).unwrap();
+        let values = Grid::from_content(&content).unwrap();
+        for (c, (_, want, fmt, text)) in (0u32..).zip(&cells) {
+            for (g, how) in [(&g, "with formats"), (&values, "values only")] {
+                let what = format!("1904 {date1904}, column {c}, {how}");
+                assert_eq!(input(g, 0, c), *want, "{what}");
+                assert_eq!(style(g, 0, c).num_fmt.as_deref(), Some(*fmt), "{what}");
+                assert_eq!(shown(g, 0, c), *text, "{what}");
+            }
+        }
+        assert_eq!(w, [], "1904 {date1904}");
+    }
+}
+
+/// The case that gave no notice at all: a title makes the column text for the preview.
+#[test]
+fn a_time_under_a_title_row_stays_a_time() {
+    for date1904 in [false, true] {
+        let file = times(
+            &[
+                vec![t("A1", 1, "Opening hours")],
+                vec![n("A2", 13, 0.375), n("B2", 14, 1.25)],
+                vec![n("A3", 13, 0.0), n("B3", 14, 0.5)],
+            ],
+            date1904,
+        );
+        for header in [true, false] {
+            let (g, _, _) = import_with(&file, |c| c.header = header);
+            for (r, c, want, text) in [
+                (1, 0, "0.375", "9:00"),
+                (2, 0, "0", "0:00"),
+                (1, 1, "1.25", "30:00"),
+                (2, 1, "0.5", "12:00"),
+            ] {
+                assert_eq!(input(&g, r, c), want, "1904 {date1904}, {r},{c}");
+                assert_eq!(shown(&g, r, c), text, "1904 {date1904}, {r},{c}");
+            }
+        }
+    }
+}
+
+/// A time among dates: the column is still dates and times, and only the dates move to Egret's
+/// date system.
+#[test]
+fn a_time_in_a_column_of_dates_leaves_the_dates_alone() {
+    for (date1904, day) in [(false, 45350.0), (true, 45350.0 - 1462.0)] {
+        let file = times(
+            &[
+                vec![n("A1", 15, day + 0.5)],
+                vec![n("A2", 13, 0.375)],
+                vec![n("A3", 3, day)],
+            ],
+            date1904,
+        );
+        let (_, s, _) = read(&file);
+        assert_eq!(detect(&s).columns[0].detected, T::Datetime);
+        assert_eq!(detect(&s).columns[0].mismatches, 0);
+        let as_type = |ty| preview_cell(&s.rows[1][0], ty, '.', DateOrder::Dmy);
+        assert_eq!(
+            as_type(T::Datetime),
+            Cell::Ts {
+                v: "09:00:00".into()
+            }
+        );
+        assert_eq!(as_type(T::Number), Cell::N { v: "0.375".into() });
+        let (g, _, w) = import(&file);
+        assert_eq!(
+            [input(&g, 0, 0), input(&g, 1, 0), input(&g, 2, 0)],
+            ["45350.5", "0.375", "45350"],
+            "1904 {date1904}"
+        );
+        assert_eq!(shown(&g, 1, 0), "9:00");
+        assert_eq!(shown(&g, 2, 0), "28/02/2024");
+        assert_eq!(w, []);
+    }
+}
+
+/// Under a format with a date, 0.375 is 1 January 1904 at 09:00 in a 1904 file, a real date. A
+/// 1900 file has no such day (Excel shows `00/01/1900 09:00`): the time is what is left.
+#[test]
+fn a_part_of_a_day_with_a_date_format() {
+    let (g, _, _) = import(&times(&[vec![n("A1", 15, 0.375)]], true));
+    assert_eq!(input(&g, 0, 0), "1462.375");
+    assert_eq!(shown(&g, 0, 0), "01/01/1904 09:00");
+    for title in [false, true] {
+        let mut rows = vec![vec![n("A2", 15, 0.375)]];
+        if title {
+            rows.insert(0, vec![t("A1", 0, "Start")]);
+            rows.push(vec![t("A3", 0, "end")]);
+        } else {
+            rows[0][0] = n("A1", 15, 0.375);
+        }
+        let (g, _, _) = import(&times(&rows, false));
+        assert_eq!(input(&g, u32::from(title), 0), "0.375");
+        assert_eq!(shown(&g, u32::from(title), 0), "9:00:00");
+    }
+}
+
+#[test]
+fn a_column_of_times_can_be_read_as_another_type() {
+    let file = times(&[vec![n("A1", 13, 0.375)], vec![n("A2", 14, 1.25)]], false);
+    let (_, s, _) = read(&file);
+    assert_eq!(detect(&s).columns[0].detected, T::Number);
+    let as_type = |ty| import_with(&file, |c| c.columns[0].r#type = ty);
+    let (g, _, _) = as_type(T::Text);
+    assert_eq!(
+        [input(&g, 0, 0), input(&g, 1, 0)],
+        ["'09:00:00", "'30:00:00"]
+    );
+    let (g, _, w) = as_type(T::Datetime);
+    assert_eq!((input(&g, 0, 0), shown(&g, 0, 0)), ("0.375", "9:00".into()));
+    assert!(warning(&w, W::ImportTypeMismatch).is_none());
+    // A date it is not: kept as text, with the notice.
+    let (g, _, w) = as_type(T::Date);
+    assert_eq!(input(&g, 0, 0), "'09:00:00");
+    assert_eq!(warning(&w, W::ImportTypeMismatch).unwrap().count, Some(2));
 }
 
 // ── over HTTP: upload, preview, commit ──────────────────────────────────────

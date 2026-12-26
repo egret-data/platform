@@ -214,6 +214,9 @@ pub enum RawCell {
     Bool(bool),
     /// A date and whether it has a time part.
     Date(NaiveDateTime, bool),
+    /// A time of day or a duration without a date, as a part of a day (09:00 is 0.375, 30 hours
+    /// 1.25), and the format code it is shown with.
+    Time(f64, String),
     /// An error value such as `#DIV/0!`.
     Error(String),
 }

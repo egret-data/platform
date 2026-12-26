@@ -179,6 +179,11 @@ fn held(sheet: &RawSheet) -> Vec<Held> {
                     h.typed = true;
                     h.time |= time;
                 }
+                RawCell::Time(..) => {
+                    h.typed = true;
+                    h.plain_number = true;
+                    h.time = true;
+                }
                 RawCell::Bool(_) => h.typed = true,
                 RawCell::Empty | RawCell::Text(_) | RawCell::Error(_) => {}
             }
@@ -198,7 +203,7 @@ fn raw_cell(sheet: &RawSheet, r: u32, c: u32) -> &RawCell {
 /// The type that keeps a cell that is not text as it is.
 fn own_type(cell: &RawCell) -> Option<T> {
     match cell {
-        RawCell::Number(..) => Some(T::Number),
+        RawCell::Number(..) | RawCell::Time(..) => Some(T::Number),
         RawCell::Date(_, false) => Some(T::Date),
         RawCell::Date(_, true) => Some(T::Datetime),
         RawCell::Bool(_) => Some(T::Boolean),
@@ -217,6 +222,7 @@ fn keeps_num_fmt(cell: &RawCell, ty: T, held: Held, code: &str) -> bool {
         (RawCell::Number(..), T::Percent) => is_percent_format(code),
         (RawCell::Date(_, time), T::Date) => !time,
         (RawCell::Date(..), T::Datetime) => held.time,
+        (RawCell::Time(..), T::Number | T::Datetime) => true,
         (RawCell::Bool(_), T::Boolean) => true,
         _ => false,
     }
@@ -390,7 +396,9 @@ pub(super) fn apply(
             let held = held.get(c as usize).copied().unwrap_or_default();
             // The header row is no part of the column the user gave a type.
             let own = held.mixed || (commit.header && r == 0);
-            if !own && !keeps_num_fmt(raw, ty, held, code) {
+            // A time whose format has a date the file's date system does not: only the time shows.
+            let no_date = matches!(raw, RawCell::Time(_, shown) if shown != code);
+            if no_date || (!own && !keeps_num_fmt(raw, ty, held, code)) {
                 // The conversion's own format (an ISO date, `0%`), but not the file's percent
                 // it passes on for a number.
                 style.num_fmt = cell
