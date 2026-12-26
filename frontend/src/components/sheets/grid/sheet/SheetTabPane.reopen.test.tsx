@@ -266,7 +266,7 @@ describe("SheetTabPane: a draft handed to the formula bar (#1364)", () => {
   };
 
   it("once it is saved, text typed in the bar after rows moved is about the new sheet and goes out", async () => {
-    const open = await reopening(undefined, () => undefined);
+    const open = await reopening();
     await open.land();
     await handOver();
     choose("D8");
@@ -282,6 +282,25 @@ describe("SheetTabPane: a draft handed to the formula bar (#1364)", () => {
     await settle();
     expect(sent.slice(1)).toEqual([{ session: "s3", ops: [{ op: "set", r: 7, c: 3, input: "later" }] }]);
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  });
+
+  it("the same when the bar already held a draft of that cell", async () => {
+    const open = await reopening();
+    await open.land();
+    fireEvent.change(bar(), { target: { value: "in the bar" } });
+    await handOver();
+    choose("D8");
+    await settle();
+    expect(sent.map(s => s.ops)).toEqual([[{ op: "set", r: 1, c: 1, input: "four" }]]);
+    layoutRev = 9;
+    rev = 9;
+    api.open.mockResolvedValueOnce(reply("s3"));
+    act(() => ops!.reload());
+    await settle();
+    fireEvent.change(bar(), { target: { value: "later" } });
+    key(bar(), "Enter");
+    await settle();
+    expect(sent.slice(1)).toEqual([{ session: "s3", ops: [{ op: "set", r: 7, c: 3, input: "later" }] }]);
   });
 
   it("rows moved between the first key in the cell and Enter in the bar: it is listed, not sent", async () => {

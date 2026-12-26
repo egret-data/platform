@@ -415,6 +415,28 @@ describe("copy", () => {
     expect(copyNote()).toBe("");
   });
 
+  it("Cut and Copy of the Edit menu do nothing for the cells under a selected table, and work again after it", async () => {
+    const run = vi.fn(() => true);
+    Object.defineProperty(document, "execCommand", { configurable: true, value: run });
+    try {
+      await mount([1, 1]);
+      await press("ArrowDown");
+      expect(api!.object).toEqual({ type: "table", name: "Orders" });
+      act(() => {
+        api!.exec("cut");
+        api!.exec("copy");
+      });
+      expect(run).not.toHaveBeenCalled();
+      expect(inTable()).toBe(true);
+      await press("Escape");
+      act(() => api!.exec("copy"));
+      expect(run.mock.calls).toEqual([["copy"]]);
+      expect(ops()).toEqual([]);
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+  });
+
   it("in the table, over the limit: nothing is read or copied, and it says so", async () => {
     server.total = 200_000;
     await mount([1, 1]);
