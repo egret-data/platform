@@ -62,6 +62,8 @@ test.describe("Sheets G3 connected table (mock API)", () => {
   async function harness(page: Page, query: string) {
     await mock(page, newServer());
     await page.goto(`${BASE}/tests/e2e/harness/table-object.html${query}`);
+    // A dev server that has just started builds the page's modules on its first load.
+    await expect(page.locator("#root > *").first()).toBeAttached({ timeout: 30_000 });
   }
 
   test("the wheel inside scrolls the table; at either end the next wheel scrolls the sheet", async ({ page }) => {
@@ -136,7 +138,7 @@ test.describe("Sheets G3 connected table (mock API)", () => {
       test.skip(!PERF, "opt-in: EGRET_E2E_SHEETS_G3_PERF=1");
       test.setTimeout(60_000);
       await harness(page, `?tables=${tables}`);
-      await expect(sheet(page)).toBeAttached({ timeout: 30_000 });
+      await expect(page.locator("#root > *").first()).toBeAttached({ timeout: 30_000 });
       if (tables > 0) for (const id of ["o1", "o2", "o3"]) await expect.poll(() => firstColumn(page, id)).toContain("11");
       await page.waitForTimeout(1_000);
       const seen = await sheet(page).evaluate(async (e) => {

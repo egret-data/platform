@@ -47,7 +47,8 @@ async function clickCell(page: Page, row: number, col: number, modifiers: ("Shif
 async function open(page: Page, theme: "light" | "dark" = "light") {
   await page.setViewportSize({ width: 1240, height: 760 });
   await page.goto(`${HARNESS}?theme=${theme}`);
-  await expect(page.locator('[data-name="sheet-tab-grid"] canvas').first()).toBeVisible();
+  // A dev server that has just started builds the page's modules on its first load.
+  await expect(page.locator('[data-name="sheet-tab-grid"] canvas').first()).toBeVisible({ timeout: 30_000 });
   await page.waitForTimeout(300);
 }
 
