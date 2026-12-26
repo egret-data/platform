@@ -119,4 +119,21 @@ test.describe("#1350 dbt Environments and Jobs layout, mock API", () => {
       expect(await dialog.locator("[data-slot=dialog-body]").evaluate((e) => e.scrollHeight - e.clientHeight)).toBe(0);
     });
   }
+
+  for (const theme of THEMES) for (const width of [390, 768, 1280]) {
+    test(`jobs: the last run's status reads as on the Runs tab, ${width}px ${theme}`, async ({ page }) => {
+      const server = serverFor("trino");
+      const job = (id: string, name: string, status: string) => ({
+        id, project_id: PROJECT, environment_id: "env1", name, steps: ["build"], schedule: null, enabled: true, api_trigger: false,
+        next_run_at: null, last_run: { id: `run-${id}`, status, finished_at: "2026-12-01T00:00:00Z" },
+      });
+      server.jobs.push(job("j1", "nightly", "success"), job("j2", "hourly", "timed_out"));
+      await openTab(page, server, "jobs", theme, width);
+      const row = (name: string) => page.getByRole("row", { name: new RegExp(name) });
+      await expect(row("nightly")).toBeVisible({ timeout: 60_000 });
+      await page.screenshot({ path: `${SHOTS}/jobs-${width}-${theme}.png` });
+      await expect(row("nightly").getByText("Success", { exact: true })).toHaveCount(1);
+      await expect(row("hourly").getByText("Timed out", { exact: true })).toHaveCount(1);
+    });
+  }
 });
