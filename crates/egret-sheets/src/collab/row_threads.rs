@@ -59,6 +59,8 @@ const UNIQUE_TIMEOUT: Duration = Duration::from_secs(30);
 const PLACE_MAX_ROWS: u64 = 1_000_000;
 /// Tables one mentions list looks into, newest mention first; a mention beyond them is left out.
 const MENTION_TABLES: usize = 20;
+/// All lookups of one mentions list together; a table that has not answered by then is left out.
+const MENTIONS_TIMEOUT: Duration = Duration::from_secs(3);
 
 // ── The key ─────────────────────────────────────────────────────────────────────────────────
 
@@ -908,7 +910,8 @@ pub async fn row_access(
 type TableOf = (Uuid, String);
 
 /// The row threads that mention the caller and whose row they see now, in live workbooks they can
-/// read: one lookup per table, for the [`MENTION_TABLES`] tables mentioned last.
+/// read: one lookup per table, for the [`MENTION_TABLES`] tables mentioned last, within
+/// [`MENTIONS_TIMEOUT`].
 pub(crate) async fn visible_mentions(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -940,7 +943,8 @@ pub(crate) async fn visible_mentions(
             None => {}
         }
     }
-    let seen: Vec<HashSet<Uuid>> = futures_util::stream::iter(tables)
+    let deadline = tokio::time::Instant::now() + MENTIONS_TIMEOUT;
+    let checks = futures_util::stream::iter(tables)
         .map(|((workbook, object), threads)| async move {
             let Ok((obj, wb)) = resolve(st, ctx, workbook).await else {
                 return HashSet::new();
@@ -960,10 +964,13 @@ pub(crate) async fn visible_mentions(
                 Err(_) => HashSet::new(),
             }
         })
-        .buffer_unordered(4)
-        .collect()
-        .await;
-    Ok(seen.into_iter().flatten().collect())
+        .buffer_unordered(4);
+    let mut checks = std::pin::pin!(checks);
+    let mut out = Vec::new();
+    while let Ok(Some(seen)) = tokio::time::timeout_at(deadline, checks.next()).await {
+        out.extend(seen);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

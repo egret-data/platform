@@ -1484,6 +1484,66 @@ async fn marking_all_read_leaves_a_mention_on_a_hidden_row_unread() {
     assert_eq!(w.mentions().await, (vec![shown, hidden], 0));
 }
 
+/// All row checks of the list share 3 s. A table that has not answered by then is left out: not
+/// shown, and not marked read.
+#[tokio::test]
+async fn a_silent_table_does_not_hold_up_the_mentions_list() {
+    let w = world().await;
+    w.put_doc(|d| {
+        let mut second = d["tabs"][0].clone();
+        second["key"] = json!("t2");
+        second["name"] = json!("t2");
+        d["tabs"].as_array_mut().unwrap().push(second);
+    })
+    .await;
+    w.keyed(json!(["id"])).await;
+    let first = w.mention(json!(["2"])).await;
+    // The same mention on the other table, whose check starts first: it is the newer one.
+    sqlx::query("UPDATE sheets.comment_threads SET tab = 't2'")
+        .execute(&w.f.db.pool)
+        .await
+        .unwrap();
+    let other = w.mention(json!(["2"])).await;
+    let silent = async |what: &str| {
+        // Never released: the first lookup gets no answer.
+        let pair = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        *w.e.hold.lock().unwrap() = Some(pair.clone());
+        let limit = std::time::Duration::from_secs(12);
+        let out = tokio::time::timeout(limit, async {
+            if what == "list" {
+                w.mentions().await
+            } else {
+                w.read_all().await;
+                (vec![], 0)
+            }
+        });
+        out.await
+            .unwrap_or_else(|_| panic!("{what} never answered"))
+    };
+    let (shown, unread) = silent("list").await;
+    assert_eq!((shown.len(), unread), (1, 1), "one of the two tables");
+    assert_eq!(w.mentions().await.1, 2, "it answers again");
+    silent("read").await;
+    let (shown, unread) = w.mentions().await;
+    assert_eq!(unread, 1, "the one that did not answer stays unread");
+    assert_eq!(
+        shown.into_iter().collect::<HashSet<_>>(),
+        HashSet::from([first, other])
+    );
+}
+
+/// An engine error shows no mention on a row; it is not "every row is seen".
+#[tokio::test]
+async fn an_engine_error_leaves_row_mentions_out_of_the_list() {
+    let w = world().await;
+    w.keyed(json!(["id"])).await;
+    let comment = w.mention(json!(["2"])).await;
+    *w.e.broken.lock().unwrap() = true;
+    assert_eq!(w.mentions().await, (vec![], 0));
+    *w.e.broken.lock().unwrap() = false;
+    assert_eq!(w.mentions().await, (vec![comment], 1));
+}
+
 // ── live events, limits ─────────────────────────────────────────────────────────────────────
 
 /// Every reader hears that some comment changed, and nothing else: not the kind, the thread or
