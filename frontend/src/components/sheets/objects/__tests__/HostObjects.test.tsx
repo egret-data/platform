@@ -1,7 +1,7 @@
-import { act, render } from "@testing-library/react";
+import { act, render, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SheetObject } from "@/api/generated/model";
+import type { ObjectHeader, SheetObject } from "@/api/generated/model";
 import { FakeSheetsServer, WORKBOOK, WS } from "../../grid/__tests__/fakeSheetsServer";
 import { HostObjects, type HostGeometry } from "../HostObjects";
 import { SheetTables } from "../SheetTables";
@@ -57,7 +57,7 @@ describe("HostObjects at the viewer's zoom", () => {
 });
 
 describe("SheetTables", () => {
-  const show = (objects: SheetObject[]) => render(<MemoryRouter><SheetTables host={host(1)} ws={WS} workbookId={WORKBOOK} objects={objects} headers={[]} mode="light" canWrite /></MemoryRouter>);
+  const show = (objects: SheetObject[], headers: ObjectHeader[] = []) => render(<MemoryRouter><SheetTables host={host(1)} ws={WS} workbookId={WORKBOOK} objects={objects} headers={headers} mode="light" canWrite /></MemoryRouter>);
   const opened = () => server.requests.filter(r => r.path.endsWith("/open")).map(r => r.path.split("/").at(-2));
   const settle = () => act(async () => void (await new Promise(r => setTimeout(r, 20))));
 
@@ -70,6 +70,15 @@ describe("SheetTables", () => {
     act(() => void scroller.dispatchEvent(new Event("scroll")));
     await settle();
     expect(opened()).toEqual(["near", "far"]);
+  });
+
+  it("each table gets what the sheet's open said of it: a refused one is not opened and says so, the other is read", async () => {
+    const said = (id: string, over: Partial<ObjectHeader> = {}): ObjectHeader => ({ id, type: "table", name: id, anchor: { r: 3, c: 1 }, footprint: null, columns: [], data_as_of: null, pinned: false, ...over });
+    show([table("ok", 3), table("refused", 9)], [said("ok"), said("refused", { error: "source_forbidden" })]);
+    await settle();
+    expect(within(node("refused")!).getByRole("alert")).toHaveTextContent("You do not have access to");
+    expect(within(node("ok")!).queryByRole("alert")).toBeNull();
+    expect(opened()).toEqual(["ok"]);
   });
 
   it("draws tables only: not one that fills its sheet, not a chart", async () => {
