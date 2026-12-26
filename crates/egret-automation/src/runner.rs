@@ -49,9 +49,11 @@ const BATCH: i64 = 20;
 /// alert finish next to a slow report.
 const TICK_CONCURRENCY: usize = 4;
 
-/// How many mails of ONE workspace a tick sends at once. The same number as
-/// [`TICK_CONCURRENCY`], so a relay that limits connections sees no more of them than before
-/// mails stopped counting against the tick's own slots.
+/// How many mails of ONE workspace a tick sends at once. Before, mails shared the tick's
+/// [`TICK_CONCURRENCY`] slots, so a tick opened at most four connections in total. Now each
+/// workspace has its own four: workspaces that share one relay can open up to four each (twenty
+/// in a full round), and a relay with a low connection limit may refuse some. A per-relay cap
+/// can follow if that shows up.
 const MAILS_PER_WORKSPACE: usize = 4;
 
 /// What the run log says of a mail that was still waiting when its workspace's relay timed out.

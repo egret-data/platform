@@ -472,3 +472,62 @@ async fn a_burst_of_alerts_all_go_out_through_a_working_server(
 fn database_url_is_exported_rather_than_read_from_dotenv() {
     egret_test_db::assert_database_url_is_exported();
 }
+
+/// A timeout of one workspace must not close another workspace's mails of the SAME
+/// round, and the next round starts afresh.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_timeout_closes_only_its_own_workspaces_mails_and_only_for_that_round(
+    pool: PgPoolOptions,
+    connect: PgConnectOptions,
+) {
+    let db = db(pool, connect).await;
+    let (r, engine) = runner(&db);
+    let (silent, mut stuck) = silent_smtp().await;
+    let (working, mut arrived) = working_smtp().await;
+    let bad = workspace(&r, silent, 6, 10).await;
+    let good = workspace(&r, working, 1, 20).await;
+    let good_db: Uuid =
+        sqlx::query_scalar("SELECT database_id FROM automation.schedules WHERE id = $1")
+            .bind(good[0])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    *engine.held.lock().unwrap() = Some(good_db);
+    let tick = tokio::spawn({
+        let r = r.clone();
+        async move { r.tick_once().await }
+    });
+    signals(&mut stuck, 4, "silent mails").await;
+    skip(LIMIT).await;
+    for _ in 0..200 {
+        if runs(&db, &bad).await.len() == 6 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(runs(&db, &bad).await.len(), 6);
+    assert!(runs(&db, &good).await.is_empty());
+    engine.gate.add_permits(1);
+    signals(
+        &mut arrived,
+        1,
+        "the other workspace's mail after the timeout",
+    )
+    .await;
+    tokio::time::timeout(SOON, tick).await.unwrap().unwrap();
+    assert_eq!(
+        runs(&db, &good).await,
+        vec![("success".to_string(), None, true)]
+    );
+    // Next round: the same workspace, its server fixed.
+    sqlx::query("UPDATE automation.smtp_config SET port = $1 WHERE port = $2")
+        .bind(i32::from(working))
+        .bind(i32::from(silent))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE automation.schedules SET next_run_at = now() - interval '1 minute' WHERE id = ANY($1)")
+        .bind(&bad).execute(&db.pool).await.unwrap();
+    assert_eq!(r.tick_once().await, 6);
+    signals(&mut arrived, 6, "mails of the next round").await;
+}
