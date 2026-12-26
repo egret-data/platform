@@ -53,6 +53,8 @@ export function makeCtx(over: Partial<ShellContext> = {}): ShellContext {
     insertDataTab: vi.fn(),
     canRefresh: true,
     refresh: vi.fn(),
+    hasRefreshSettings: true,
+    openRefreshSettings: vi.fn(),
     canGoToRow: true,
     goToRow: vi.fn(),
     newWorkbook: vi.fn(),

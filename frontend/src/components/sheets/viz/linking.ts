@@ -59,6 +59,11 @@ export async function refreshSources(queryClient: QueryClient, ws: string, workb
   await Promise.all([...new Set(tabKeys)].map(key => refreshSource(queryClient, ws, workbookId, key)));
 }
 
+/** Forgets the sessions no pivot or chart on screen is using, so the next one to need a data tab opens it at the new refresh point. */
+export function dropIdleSources(queryClient: QueryClient, ws: string, workbookId: string): void {
+  queryClient.removeQueries({ queryKey: ["sheetsVizSource", ws, workbookId], type: "inactive" });
+}
+
 /** A session the data tab's grid just opened becomes the one its pivots and charts use, with no second open. */
 export function seedSource(queryClient: QueryClient, ws: string, workbookId: string, tabKey: string, opened: OpenTabResponse): void {
   queryClient.setQueryData(sourceSessionKey(ws, workbookId, tabKey), opened);

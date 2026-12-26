@@ -5,7 +5,7 @@ import { ArrowLeft, MessageSquare, Sheet } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
+import { isSheetsNotEnabled, sourceForbiddenObject, useHasRefreshSettings, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
 import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabWarning, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -19,6 +19,7 @@ import { readZoom, writeZoom } from "@/components/sheets/shell/zoom";
 import { runCommentShortcut, runShortcut } from "@/components/sheets/shell/shortcuts";
 import { stepRegion } from "@/components/sheets/shell/regions";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
+import { RefreshSettingsDialog } from "@/components/sheets/refresh/RefreshSettingsDialog";
 import { insertChoices } from "@/components/sheets/chrome/InsertMenu";
 import { selectionFromGrid } from "@/components/sheets/chrome/selection";
 import { isUnsupportedEngine, StatusBar } from "@/components/sheets/chrome/StatusBar";
@@ -34,7 +35,7 @@ import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import type { SelectionStats } from "@/components/sheets/grid/sheet/SheetCellSource";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import { ChartPane } from "@/components/sheets/viz/ChartPane";
-import { refreshSources, seedSource } from "@/components/sheets/viz/linking";
+import { dropIdleSources, refreshSources, seedSource } from "@/components/sheets/viz/linking";
 import { DashboardWarnings } from "@/components/sheets/viz/DashboardWarnings";
 import { PivotTabPane } from "@/components/sheets/viz/PivotTabPane";
 import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs";
@@ -1002,6 +1003,17 @@ function Workbench({
   const [customOpen, setCustomOpen] = useState(false);
   const [pendingMerge, setPendingMerge] = useState<MergeMode | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const hasRefreshSettings = useHasRefreshSettings(ws, id);
+  const [refreshSettingsOpen, setRefreshSettingsOpen] = useState(false);
+  // The refresh point moved: the open data tab opens again, or the data tab the open pivot or chart reads. Every other tab opens at
+  // the new point when it is next shown, so the sessions kept for them are dropped rather than opened now (each open is audited).
+  // The tab is read here, not when the run started: it may have changed since.
+  const onRefreshed = () => {
+    const doc = valueRef.current.doc;
+    dropIdleSources(queryClient, ws, id);
+    retry();
+    void refreshSources(queryClient, ws, id, dataTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
+  };
   const tabsNow = value.doc.tabs ?? [];
   const choices = insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
   // Export (S4 F3): File > Export and the tab menu, for a holder of sheet:export. A data tab's export reads the session on screen.
@@ -1108,6 +1120,8 @@ function Workbench({
     // tab a second time (a second audit row) and leave the grid and its pivots on different sessions (spec S3-7).
     canRefresh: tab !== undefined && !sheetTab && !vizTab && current !== null,
     refresh: retry,
+    hasRefreshSettings,
+    openRefreshSettings: () => setRefreshSettingsOpen(true),
     canGoToRow: tab !== undefined && !sheetTab && !vizTab && meta !== null,
     goToRow: () => setGoToOpen(true),
     newWorkbook: () => navigate(`/explore/${ws}/sheets?new=1`),
@@ -1522,6 +1536,21 @@ function Workbench({
         <CustomFormatDialog open={customOpen} initial={sheetGrid?.style.num_fmt ?? ""} onApply={code => sheetGrid?.format({ num_fmt: code })} onOpenChange={setCustomOpen} />
         <MergeConfirmDialog open={pendingMerge !== null} onConfirm={() => pendingMerge !== null && sheetGrid?.merge(pendingMerge)} onOpenChange={open => !open && setPendingMerge(null)} />
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} comments={comments.visible && comments.canComment} />
+        <RefreshSettingsDialog
+          ws={ws}
+          id={id}
+          open={refreshSettingsOpen}
+          onOpenChange={setRefreshSettingsOpen}
+          canWrite={writable}
+          tabs={tabsNow}
+          onSheetTab={sheetTab}
+          onRefreshed={onRefreshed}
+          onCloseFocus={() => {
+            const grid = sheetTab ? sheetGrid : vizTab ? null : gridHandle.current;
+            grid?.focus();
+            return grid !== null;
+          }}
+        />
         <SidePanel panel={sidePanel.panel} onClose={sidePanel.close}>
           {historyOpen && (
             <VersionHistory
