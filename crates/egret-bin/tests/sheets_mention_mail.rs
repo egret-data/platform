@@ -613,7 +613,7 @@ async fn a_row_that_cannot_be_asked_about_does_not_hold_back_the_other_mails() {
 }
 
 /// An engine that says nothing costs a round one limit, not one per mention, and holds back only
-/// its own workspace.
+/// the row mentions of its own workspace: one on a plain cell asks no engine.
 #[tokio::test]
 async fn a_silent_engine_costs_one_limit_and_the_other_workspaces_get_their_mail() {
     let w = world().await;
@@ -627,10 +627,12 @@ async fn a_silent_engine_costs_one_limit_and_the_other_workspaces_get_their_mail
     for t in &threads {
         rows.push(w.mention_in(*t, w.reader, 3600).await);
     }
+    let cell = w.mention(120).await;
     let other = world().await;
     let theirs = other.mention(120).await;
     let round = round_ends(&mailer).await;
-    assert_eq!((round.sent, round.retry), (1, 1), "{round:?}");
+    assert_eq!((round.sent, round.retry), (2, 1), "{round:?}");
+    assert_eq!(w.state(cell).await, ("sent".into(), 1), "a plain cell");
     assert_eq!(engine.asked.lock().unwrap().len(), 1, "one try per round");
     let mut states = Vec::new();
     for c in &rows {
