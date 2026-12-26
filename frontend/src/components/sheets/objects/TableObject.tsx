@@ -194,7 +194,9 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     if (event.target === event.currentTarget) takeFocus();
   };
 
-  const forbidden = refused ? sourceLabel(table.source) : openError === null ? null : sourceForbiddenObject(openError);
+  // Access can also end while the table is read: the rows read before go too.
+  const refusal = openError ?? failedWindow;
+  const forbidden = refused ? sourceLabel(table.source) : refusal === null ? null : sourceForbiddenObject(refusal);
   const failed = forbidden !== null || unread || openError !== null;
   const again = () => {
     setRetried(true);
@@ -266,7 +268,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
           )
         )}
       </div>
-      <MaskedColumnsA11y columns={columns} />
+      {forbidden === null && <MaskedColumnsA11y columns={columns} />}
       <div aria-hidden className="pointer-events-none absolute inset-0 border" style={{ borderColor: active ? theme.accentColor : theme.headerBottomBorderColor }} />
     </div>
   );

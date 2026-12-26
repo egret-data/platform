@@ -283,6 +283,29 @@ describe("TableObject: when the source cannot be read", () => {
     expect(count()).toBeUndefined();
   });
 
+  it("access lost while reading (403 on a window): the rows and the count go, and the access message shows", async () => {
+    server.columns = COLUMNS.map(c => ({ ...c, masked: c.id === "status" }));
+    const view = mount({ header: null });
+    await waitFor(() => expect(text(0, 0)).toMatch(/\d/));
+    expect(await screen.findByRole("list", { name: "Masked columns" })).toBeInTheDocument();
+    server.onWindow = () => ({ status: 403, body: { error: "no", code: "source_forbidden", object: "iceberg.sales.orders" } });
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 700, width: 3, height: 10 }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("You do not have access to iceberg.sales.orders");
+    expect(view.container.querySelector("canvas")).toBeNull();
+    expect(count()).toBeUndefined();
+    expect(screen.queryByRole("list", { name: "Masked columns" })).toBeNull();
+  });
+
+  it("access lost before a new session opened (403 on open): no masked column of the session before is named", async () => {
+    server.columns = COLUMNS.map(c => ({ ...c, masked: c.id === "status" }));
+    const view = mount({ header: null });
+    await screen.findByRole("list", { name: "Masked columns" });
+    server.onOpen = () => ({ status: 403, body: { error: "no", code: "source_forbidden", object: "iceberg.sales.orders" } });
+    view.update({ table: table({ sort: [{ column: "status", dir: "asc" }] }) });
+    expect(await screen.findByRole("alert")).toHaveTextContent("You do not have access to iceberg.sales.orders");
+    expect(screen.queryByRole("list", { name: "Masked columns" })).toBeNull();
+  });
+
   it("the sheet's open already said source_forbidden: the same message, and the source is not opened", async () => {
     mount({ header: header({ columns: [], error: "source_forbidden" }) });
     expect(screen.getByRole("alert")).toHaveTextContent("You do not have access to iceberg.sales.orders");
