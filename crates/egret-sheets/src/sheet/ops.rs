@@ -716,6 +716,20 @@ pub fn first_data_paste(ops: &[CellOp]) -> Option<usize> {
     })
 }
 
+/// Whether `ops` move rows or columns, which moves the workbook's `layout_rev` (S5 spec §5.3).
+/// Values, formats, sizes and freezes leave it alone.
+pub fn moves_layout(ops: &[CellOp]) -> bool {
+    ops.iter().any(|op| {
+        matches!(
+            op,
+            CellOp::InsertRows { .. }
+                | CellOp::DeleteRows { .. }
+                | CellOp::InsertCols { .. }
+                | CellOp::DeleteCols { .. }
+        )
+    })
+}
+
 /// Every data-tab paste in `ops` as (target tab key, source data tab key, cell count), for the
 /// `sheet.paste` audit events (S2 spec §7.3). Counts cells, never values.
 pub fn data_pastes<'a>(ops: &'a [CellOp], default_tab: &'a str) -> Vec<(&'a str, &'a str, u64)> {

@@ -33,6 +33,20 @@ pub const IMPORT: &str = "sheet.import";
 pub const EXPORT: &str = "sheet.export";
 /// A workspace admin changed the sheets limits (`resource_type` `workspace`).
 pub const SETTINGS_UPDATE: &str = "sheet.settings_update";
+/// A tab got the edit lease (S5 spec §11.3): `detail` carries `via` (`free`, `expired`,
+/// `take_over`, `request`, `idle_request`, `own_tab`) and `from_user` when it came from
+/// someone; never the lease id.
+pub const EDIT_START: &str = "sheet.edit_start";
+/// A take over of the edit lease (§4.4); `from_user` is the holder it comes from.
+pub const EDIT_TAKE_OVER: &str = "sheet.edit_take_over";
+
+/// Comment events (S5 spec §11.3). `detail` holds `thread`, `comment`, `kind`, a count of
+/// `mentions` and, for a delete, `own`: never the text, a cell address or a mentioned person.
+pub const COMMENT_CREATE: &str = "sheet.comment_create";
+pub const COMMENT_UPDATE: &str = "sheet.comment_update";
+pub const COMMENT_DELETE: &str = "sheet.comment_delete";
+pub const COMMENT_RESOLVE: &str = "sheet.comment_resolve";
+pub const COMMENT_REOPEN: &str = "sheet.comment_reopen";
 
 /// Emit one sheets mutation event. `extra` may add keys (never overriding `version`).
 pub fn emit(

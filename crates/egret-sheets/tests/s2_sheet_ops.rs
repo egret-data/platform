@@ -657,14 +657,36 @@ async fn pruning_removes_only_content_no_version_refers_to() {
     let (id, etag) = two_sheet_workbook(&f).await;
     let (_, h, _) = ops(&f, id, "in", &etag, json!([set(0, 0, "1")])).await;
     let (_, h, _) = ops(&f, id, "in", &etag_of(&h), json!([set(0, 0, "2")])).await;
-    let (_, _, _) = ops(&f, id, "in", &etag_of(&h), json!([set(0, 0, "3")])).await;
-    // v1 refers to the empty content, v2 (coalesced) to the latest only.
+    let (_, h, _) = ops(&f, id, "in", &etag_of(&h), json!([set(0, 0, "3")])).await;
+    // v1 refers to the empty content, v2 (coalesced) to the latest only. The contents the
+    // coalesced saves replaced stay pinned a little for late readers (S5 B3); once the pin
+    // ends, the next save prunes them.
+    let pinned: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sheets.tab_contents WHERE workbook_id = $1 AND pinned_until > now()",
+    )
+    .bind(id)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(pinned, 2, "the two replaced contents are pinned");
+    sqlx::query(
+        "UPDATE sheets.tab_contents SET pinned_until = now() - interval '1 second' \
+          WHERE workbook_id = $1",
+    )
+    .bind(id)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let (before, _) = get(&f, id).await;
+    let replaced = tab_content(&before, "in").unwrap();
+    let (_, h, _) = ops(&f, id, "in", &etag_of(&h), json!([set(0, 1, "x")])).await;
     let rows = content_rows(&f, id).await;
     let (wb, _) = get(&f, id).await;
     let latest = tab_content(&wb, "in").unwrap();
     let mut refs: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
     refs.sort();
-    let mut want = vec![empty_ref(), latest];
+    // The content this last save replaced is pinned in its turn.
+    let mut want = vec![empty_ref(), latest, replaced];
     want.sort();
     assert_eq!(refs, want, "the intermediate contents were pruned");
     // Another workbook's rows are untouched by this workbook's pruning.
@@ -1401,35 +1423,64 @@ async fn workspace_id(f: &Fixture) -> Uuid {
 
 /// An owner autosave that coalesces into the latest version and sets tab `in` back to the empty
 /// content, so the content the request read the ref of is pruned (store.rs `prune_contents`).
-async fn autosave_pruning_in(f: &Fixture, ws: Uuid, id: Uuid) -> String {
-    autosave_pruning(&f.db, f.owner, ws, id).await
+async fn autosave_pruning_in(f: &Fixture, ws: Uuid, id: Uuid, lease: Option<Uuid>) -> String {
+    autosave_pruning_with(&f.db, f.owner, ws, id, lease).await
 }
 
 async fn autosave_pruning(db: &Db, owner: Uuid, ws: Uuid, id: Uuid) -> String {
+    autosave_pruning_with(db, owner, ws, id, None).await
+}
+
+async fn autosave_pruning_with(
+    db: &Db,
+    owner: Uuid,
+    ws: Uuid,
+    id: Uuid,
+    lease: Option<Uuid>,
+) -> String {
     use egret_core::ids::{UserId, WorkspaceId};
     use egret_sheets::store::{self, NewContent, UpdateOutcome};
-    let wb = store::get(db, WorkspaceId(ws), id).await.unwrap().unwrap();
-    let mut doc = wb.doc.clone();
-    let empty = NewContent::empty();
-    for t in doc.tabs.iter_mut().filter(|t| t.key == "in") {
-        t.content = Some(empty_ref());
+    let mut guard = egret_sheets::collab::lease::WriteGuard::none(UserId(owner));
+    guard.lease = lease;
+    // A coalescing save pins the content it replaces for a minute (S5 B3), so the pin ends
+    // first and a later coalescing save prunes it: a request that read the row long before.
+    let mut rev = 0;
+    for round in 0..2 {
+        let wb = store::get(db, WorkspaceId(ws), id).await.unwrap().unwrap();
+        let mut doc = wb.doc.clone();
+        let empty = NewContent::empty();
+        for t in doc.tabs.iter_mut().filter(|t| t.key == "in") {
+            t.content = Some(empty_ref());
+        }
+        let saved = store::update_contents(
+            db,
+            WorkspaceId(ws),
+            id,
+            &guard,
+            &doc,
+            wb.rev,
+            &[empty],
+            false,
+        )
+        .await
+        .unwrap();
+        let UpdateOutcome::Updated(saved) = saved else {
+            panic!("autosave: {saved:?}")
+        };
+        assert_eq!(saved.version, wb.version, "the autosave coalesced");
+        rev = saved.rev;
+        if round == 0 {
+            sqlx::query(
+                "UPDATE sheets.tab_contents SET pinned_until = now() - interval '1 second' \
+                  WHERE workbook_id = $1",
+            )
+            .bind(id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
     }
-    let saved = store::update_contents(
-        db,
-        WorkspaceId(ws),
-        id,
-        UserId(owner),
-        &doc,
-        wb.rev,
-        &[empty],
-    )
-    .await
-    .unwrap();
-    let UpdateOutcome::Updated(saved) = saved else {
-        panic!("autosave: {saved:?}")
-    };
-    assert_eq!(saved.version, wb.version, "the autosave coalesced");
-    format!("\"{}\"", saved.rev)
+    format!("\"{rev}\"")
 }
 
 /// A workbook whose tab `in` holds A1 = "1" in content only version 2 refers to.
@@ -1451,11 +1502,23 @@ async fn race(
     raced: &str,
     req: Request<Body>,
 ) -> (StatusCode, Value) {
+    race_as(f, ws, id, raced, req, None).await
+}
+
+/// [`race`] with the pruning save made under the lease `lease` (its holder's own).
+async fn race_as(
+    f: &Fixture,
+    ws: Uuid,
+    id: Uuid,
+    raced: &str,
+    req: Request<Body>,
+    lease: Option<Uuid>,
+) -> (StatusCode, Value) {
     let held = HeldGate::take(f).await;
     let app = f.app.clone();
     let task = tokio::spawn(async move { app.oneshot(req).await.unwrap() });
     held.wait_for_waiter().await;
-    autosave_pruning_in(f, ws, id).await;
+    autosave_pruning_in(f, ws, id, lease).await;
     assert!(
         !content_rows(f, id).await.iter().any(|(h, _)| h == raced),
         "the read content was pruned"
@@ -1693,4 +1756,48 @@ async fn a_duplicate_of_tabs_that_share_one_content_succeeds() {
         b["doc"]["tabs"][0]["content"],
         b["doc"]["tabs"][1]["content"]
     );
+}
+
+/// S5 spec §4.5: the lease answers before the version. A write that met a pruned content is
+/// refused by the lease when somebody else holds it, like one with a stale `If-Match`.
+#[tokio::test]
+async fn an_edit_whose_content_was_pruned_is_refused_by_the_lease_first() {
+    use egret_core::ids::{UserId, WorkspaceId};
+    let f = fixture().await;
+    let (ws, id, etag, raced) = raced_workbook(&f).await;
+    let started = egret_sheets::collab::lease::start(
+        &f.db,
+        WorkspaceId(ws),
+        id,
+        UserId(f.owner),
+        Uuid::new_v4(),
+    )
+    .await
+    .unwrap();
+    let egret_sheets::collab::lease::StartOutcome::Granted { lease_id, .. } = started else {
+        panic!("start: {started:?}")
+    };
+    let uri = format!("/v1/ws/{}/sheets/{id}/tabs/in/cells", f.slug);
+    let req = editor_req(&f, uri, Some(&etag), json!({ "ops": [set(1, 0, "2")] }));
+    let (s, b) = race_as(&f, ws, id, &raced, req, Some(lease_id)).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "edit_locked", "{b}");
+}
+
+/// The 409 of a pruned content says whether this very write was the last accepted one, like the
+/// 409 of a stale `If-Match`: here it was not (the write id is new).
+#[tokio::test]
+async fn a_pruned_content_409_carries_applied_false_for_a_new_write() {
+    let f = fixture().await;
+    let (ws, id, etag, raced) = raced_workbook(&f).await;
+    let uri = format!("/v1/ws/{}/sheets/{id}/tabs/in/cells", f.slug);
+    let mut req = editor_req(&f, uri, Some(&etag), json!({ "ops": [set(1, 0, "2")] }));
+    req.headers_mut().insert(
+        "X-Egret-Sheet-Write",
+        Uuid::new_v4().to_string().parse().unwrap(),
+    );
+    let (s, b) = race(&f, ws, id, &raced, req).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "version_conflict");
+    assert_eq!(b["details"]["applied"], false, "{b}");
 }

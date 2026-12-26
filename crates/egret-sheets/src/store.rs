@@ -7,6 +7,7 @@ use egret_metastore::Db;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::collab::lease::{self, LeaseCheck, LeaseRow, WriteGuard};
 use crate::doc;
 use crate::dto::{
     TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary,
@@ -24,10 +25,16 @@ pub const AUTOSAVE_WINDOW_SECS: i64 = 60;
 pub enum UpdateOutcome {
     Updated(Workbook),
     NotFound,
-    /// `current_rev` is the concurrency token (ETag), not the history version.
+    /// `current_rev` is the concurrency token (ETag), not the history version. `applied`: the
+    /// refused write's `X-Egret-Sheet-Write` is the last accepted write (S5 §5.2).
     VersionConflict {
         current_rev: i64,
+        applied: bool,
     },
+    /// S5 §4.5: someone else holds the edit lease, or it is reserved for someone else.
+    Locked(LeaseRow),
+    /// S5 §4.5: the write sent a lease that is not the current one.
+    Lost(LeaseRow),
     /// The sheet tabs of the saved document would hold more filled cells than `limit`.
     SheetTooLarge {
         limit: u64,
@@ -68,6 +75,25 @@ pub enum RestoreOutcome {
     VersionNotFound,
     /// The restored document is over a workspace limit; nothing was written.
     Refused(LimitBreach),
+    /// S5: a stale optional `If-Match`.
+    VersionConflict {
+        current_rev: i64,
+        applied: bool,
+    },
+    /// S5 §4.5, as for [`UpdateOutcome::Locked`].
+    Locked(LeaseRow),
+    /// S5 §4.5, as for [`UpdateOutcome::Lost`].
+    Lost(LeaseRow),
+}
+
+/// The answer of [`put_import_content`].
+#[derive(Debug)]
+pub enum ImportPut {
+    /// Stored; the content ref for the new tab.
+    Stored(String),
+    NotFound,
+    Locked(LeaseRow),
+    Lost(LeaseRow),
 }
 
 #[derive(Debug)]
@@ -145,6 +171,8 @@ struct WithDocRow {
     updated_at: DateTime<Utc>,
     version: i64,
     rev: i64,
+    layout_rev: i64,
+    doc_rev: i64,
     deleted_at: Option<DateTime<Utc>>,
     doc: Value,
 }
@@ -171,7 +199,7 @@ async fn load(
 ) -> Result<Option<Workbook>> {
     let row: Option<WithDocRow> = sqlx::query_as(
         "SELECT w.id, w.name, w.folder_id, w.created_by, w.created_at, w.updated_at, \
-                w.version, w.rev, w.deleted_at, v.doc \
+                w.version, w.rev, w.layout_rev, w.doc_rev, w.deleted_at, v.doc \
            FROM sheets.workbooks w \
            JOIN sheets.workbook_versions v ON v.workbook_id = w.id AND v.version = w.version \
           WHERE w.id = $1 AND w.workspace_id = $2",
@@ -191,6 +219,8 @@ async fn load(
             updated_at: r.updated_at,
             version: r.version,
             rev: r.rev,
+            layout_rev: r.layout_rev,
+            doc_rev: r.doc_rev,
             deleted_at: r.deleted_at,
             doc: doc_from_json(r.doc)?,
             // S4 B1: the contract only; B3 reads the last run from the refresh point.
@@ -545,13 +575,44 @@ pub async fn doc_sheet_cells(db: &Db, workbook_id: Uuid, doc: &WorkbookDoc) -> R
 /// now, even when the same content was stored before, so saves in between leave it.
 pub async fn put_import_content(
     db: &Db,
+    ws: WorkspaceId,
     workbook_id: Uuid,
+    guard: &WriteGuard,
     content: SheetContent,
     cells: u32,
-) -> Result<String> {
+) -> Result<ImportPut> {
     let c = NewContent::of(content, cells);
     let json = serde_json::to_value(&c.content)
         .map_err(|e| Error::Internal(anyhow::anyhow!("sheet content serialise: {e}")))?;
+    let mut tx = db.pool.begin().await.map_err(row_err)?;
+    let live: Option<bool> = sqlx::query_scalar(
+        "SELECT deleted_at IS NULL FROM sheets.workbooks \
+          WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(workbook_id)
+    .bind(ws.0)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(row_err)?;
+    if live != Some(true) {
+        return Ok(ImportPut::NotFound);
+    }
+    let check = lease::check_write(&mut tx, workbook_id, guard).await?;
+    match check {
+        LeaseCheck::Locked => {
+            return Ok(ImportPut::Locked(
+                lease::state_in(&mut tx, workbook_id).await?,
+            ))
+        }
+        LeaseCheck::Lost => {
+            return Ok(ImportPut::Lost(
+                lease::state_in(&mut tx, workbook_id).await?,
+            ))
+        }
+        LeaseCheck::Free | LeaseCheck::Held => {}
+    }
+    // The workbook `rev` does not move (the next PUT adds the tab), so `last_write_id` stays.
+    lease::renew_held(&mut tx, workbook_id, guard, check).await?;
     sqlx::query(
         "INSERT INTO sheets.tab_contents (workbook_id, hash, content, cells, pinned_until) \
          VALUES ($1, $2, $3, $4, now() + $5::interval) \
@@ -562,10 +623,11 @@ pub async fn put_import_content(
     .bind(&json)
     .bind(c.cells as i32)
     .bind(IMPORT_PIN)
-    .execute(&db.pool)
+    .execute(&mut *tx)
     .await
     .map_err(row_err)?;
-    Ok(content::content_ref(&c.hash))
+    tx.commit().await.map_err(row_err)?;
+    Ok(ImportPut::Stored(content::content_ref(&c.hash)))
 }
 
 /// Check `doc` (whose sheet contents are stored under `workbook_id`) against `caps`.
@@ -644,6 +706,10 @@ async fn tab_rows_breach(
 /// tab, and a save in between must not prune it.
 const IMPORT_PIN: &str = "10 minutes";
 
+/// How long a coalesced save keeps the contents only the replaced document used, for a
+/// request that read that document just before (it loads the contents in a second query).
+const REPLACED_PIN: &str = "1 minute";
+
 /// Delete the workbook's contents no remaining version refers to, unless an import commit
 /// pinned them less than [`IMPORT_PIN`] ago.
 async fn prune_contents(conn: &mut sqlx::PgConnection, workbook_id: Uuid) -> Result<()> {
@@ -698,6 +764,44 @@ async fn contents_by_hash<'e>(
         .collect()
 }
 
+/// Whether a PUT of `doc` over `previous` moves `layout_rev`: the ordered tab keys changed, or
+/// a name a formula can refer to changed (S5 F3a).
+///
+/// This widens spec §5.3, which moved `layout_rev` for row and column moves only: an unsent
+/// formula such as `=Orders!A1` replayed after a rename would point at another tab, because
+/// [`rename_in_formulas`] rewrites stored content only. So a tab name (any kind), a data tab's
+/// calculated column id or name, and a data column's label move it too, and the client's
+/// `canReapply` refuses the replay. Compared per key, so swapping two names in one PUT counts.
+/// A pure format or value change (widths, formats, freezes, sort, filters, the active tab, a
+/// first resize that adds an unlabelled column entry) leaves it alone.
+fn moves_layout(previous: &WorkbookDoc, doc: &WorkbookDoc) -> bool {
+    use std::collections::BTreeSet;
+    type Pairs<'a> = BTreeSet<(&'a str, &'a str)>;
+    type Names<'a> = Vec<(&'a str, &'a str, Pairs<'a>, Pairs<'a>)>;
+    fn names(d: &WorkbookDoc) -> Names<'_> {
+        d.tabs
+            .iter()
+            .map(|t| {
+                let data = t.kind == TabKind::Data;
+                let calc = t
+                    .calculated
+                    .iter()
+                    .filter(|_| data)
+                    .map(|c| (c.id.as_str(), c.name.as_str()))
+                    .collect();
+                let labels = t
+                    .columns
+                    .iter()
+                    .filter(|_| data)
+                    .filter_map(|c| Some((c.id.as_str(), c.label.as_deref()?)))
+                    .collect();
+                (t.key.as_str(), t.name.as_str(), calc, labels)
+            })
+            .collect()
+    }
+    names(previous) != names(doc)
+}
+
 /// What a save writes besides the document.
 enum Save<'a> {
     /// A client PUT: content refs are settled against the stored document.
@@ -705,8 +809,9 @@ enum Save<'a> {
         max_filled_cells: u64,
         max_sheet_rows: u32,
     },
-    /// A cell-ops save: the server built the refs and brings the new contents.
-    Ops(&'a [NewContent]),
+    /// A cell-ops save: the server built the refs and brings the new contents. `layout`: the
+    /// ops inserted or deleted rows or columns (S5 `layout_rev`).
+    Ops(&'a [NewContent], bool),
 }
 
 /// Save a new document under optimistic concurrency.
@@ -726,7 +831,8 @@ pub async fn update(
 ) -> Result<UpdateOutcome> {
     let limit = crate::sheet::MAX_FILLED_CELLS;
     let rows = content::MAX_ROWS;
-    update_doc(db, ws, id, author, name, doc, expected_rev, limit, rows).await
+    let guard = WriteGuard::none(author);
+    update_doc(db, ws, id, &guard, name, doc, expected_rev, limit, rows).await
 }
 
 /// [`update`] with the workspace's filled-cell and row limits for the sheet tabs.
@@ -738,7 +844,7 @@ pub async fn update_doc(
     db: &Db,
     ws: WorkspaceId,
     id: Uuid,
-    author: UserId,
+    guard: &WriteGuard,
     name: Option<&str>,
     doc: &WorkbookDoc,
     expected_rev: i64,
@@ -749,22 +855,31 @@ pub async fn update_doc(
         max_filled_cells,
         max_sheet_rows,
     };
-    save_doc(db, ws, id, author, name, doc, expected_rev, save).await
+    save_doc(db, ws, id, guard, name, doc, expected_rev, save).await
+}
+
+/// [`lease::applied`] outside a transaction: for a route that sees a stale `If-Match` before it
+/// opens one.
+pub async fn write_applied(db: &Db, workbook_id: Uuid, guard: &WriteGuard) -> Result<bool> {
+    let mut conn = db.pool.acquire().await.map_err(row_err)?;
+    lease::applied(&mut conn, workbook_id, guard).await
 }
 
 /// Save a cell-ops result: `doc` already names the new contents, which are stored in the same
 /// transaction (coalescing and retention as for [`update`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn update_contents(
     db: &Db,
     ws: WorkspaceId,
     id: Uuid,
-    author: UserId,
+    guard: &WriteGuard,
     doc: &WorkbookDoc,
     expected_rev: i64,
     contents: &[NewContent],
+    layout: bool,
 ) -> Result<UpdateOutcome> {
-    let save = Save::Ops(contents);
-    save_doc(db, ws, id, author, None, doc, expected_rev, save).await
+    let save = Save::Ops(contents, layout);
+    save_doc(db, ws, id, guard, None, doc, expected_rev, save).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -772,12 +887,13 @@ async fn save_doc(
     db: &Db,
     ws: WorkspaceId,
     id: Uuid,
-    author: UserId,
+    guard: &WriteGuard,
     name: Option<&str>,
     doc: &WorkbookDoc,
     expected_rev: i64,
     save: Save<'_>,
 ) -> Result<UpdateOutcome> {
+    let author = guard.user;
     let mut doc = doc.clone();
     let mut tx = db.pool.begin().await.map_err(row_err)?;
     // The row lock serialises concurrent saves; `rev` is the token the caller read.
@@ -797,10 +913,23 @@ async fn save_doc(
         // A trashed workbook is read-only.
         return Ok(UpdateOutcome::NotFound);
     }
-    if rev != expected_rev {
-        return Ok(UpdateOutcome::VersionConflict { current_rev: rev });
+    // S5 §4.5: the lease, right after the workbook lock (lock order: workbook, then lease).
+    let check = lease::check_write(&mut tx, id, guard).await?;
+    match check {
+        LeaseCheck::Locked => {
+            return Ok(UpdateOutcome::Locked(lease::state_in(&mut tx, id).await?))
+        }
+        LeaseCheck::Lost => return Ok(UpdateOutcome::Lost(lease::state_in(&mut tx, id).await?)),
+        LeaseCheck::Free | LeaseCheck::Held => {}
     }
-    match save {
+    if rev != expected_rev {
+        let applied = lease::applied(&mut tx, id, guard).await?;
+        return Ok(UpdateOutcome::VersionConflict {
+            current_rev: rev,
+            applied,
+        });
+    }
+    let (doc_write, layout) = match save {
         Save::Put {
             max_filled_cells,
             max_sheet_rows,
@@ -840,13 +969,18 @@ async fn save_doc(
                     return Ok(UpdateOutcome::Invalid(e));
                 }
             }
+            (
+                true,
+                previous.as_ref().is_none_or(|p| moves_layout(p, &doc)),
+            )
         }
-        Save::Ops(contents) => {
+        Save::Ops(contents, layout) => {
             for c in contents {
                 put_content(&mut tx, id, c).await?;
             }
+            (false, layout)
         }
-    }
+    };
     let doc_json = doc_to_json(&doc)?;
 
     let latest: Option<(i64, Uuid, Option<String>, DateTime<Utc>)> = sqlx::query_as(
@@ -869,6 +1003,27 @@ async fn save_doc(
         });
 
     if coalesce {
+        // The row's document is replaced in place: a request that read it a moment ago may
+        // still load its contents, so the ones only it used are kept a little (S5 B3).
+        sqlx::query(
+            "UPDATE sheets.tab_contents c \
+                SET pinned_until = GREATEST(c.pinned_until, now() + $4::interval) \
+              WHERE c.workbook_id = $1 \
+                AND (c.pinned_until IS NULL OR c.pinned_until < now() + $4::interval) \
+                AND EXISTS (SELECT 1 FROM sheets.workbook_versions v, \
+                                   jsonb_array_elements(v.doc -> 'tabs') t \
+                             WHERE v.workbook_id = $1 AND v.version = $3 \
+                               AND t ->> 'content' = 'sha256:' || encode(c.hash, 'hex')) \
+                AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements($2::jsonb -> 'tabs') n \
+                                 WHERE n ->> 'content' = 'sha256:' || encode(c.hash, 'hex'))",
+        )
+        .bind(id)
+        .bind(&doc_json)
+        .bind(current)
+        .bind(REPLACED_PIN)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
         sqlx::query(
             "UPDATE sheets.workbook_versions SET doc = $2 WHERE workbook_id = $1 AND version = $3",
         )
@@ -919,6 +1074,7 @@ async fn save_doc(
     }
     // Both branches can orphan contents: the coalesced row's old doc, or pruned versions.
     prune_contents(&mut tx, id).await?;
+    lease::accept(&mut tx, id, guard, check, doc_write, layout).await?;
 
     // Read the state back inside the same transaction: what we return is what we committed.
     let wb = load(&mut tx, ws, id)
@@ -1028,17 +1184,20 @@ pub async fn get_version(
 
 /// Restore `from_version`'s document as a new version labelled "Restored from v{v}" (spec §3 S1-2),
 /// unless it is over one of the workspace's `caps`.
+/// S5: guarded by the edit lease; `expected_rev` is the optional `If-Match`.
 pub async fn restore_version(
     db: &Db,
     ws: WorkspaceId,
     workbook_id: Uuid,
-    author: UserId,
+    guard: &WriteGuard,
+    expected_rev: Option<i64>,
     from_version: i64,
     caps: &DocCaps,
 ) -> Result<RestoreOutcome> {
+    let author = guard.user;
     let mut tx = db.pool.begin().await.map_err(row_err)?;
-    let locked: Option<(i64, Option<DateTime<Utc>>)> = sqlx::query_as(
-        "SELECT version, deleted_at FROM sheets.workbooks \
+    let locked: Option<(i64, i64, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT version, rev, deleted_at FROM sheets.workbooks \
           WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
     .bind(workbook_id)
@@ -1046,12 +1205,33 @@ pub async fn restore_version(
     .fetch_optional(&mut *tx)
     .await
     .map_err(row_err)?;
-    let Some((current, deleted_at)) = locked else {
+    let Some((current, rev, deleted_at)) = locked else {
         return Ok(RestoreOutcome::WorkbookNotFound);
     };
     if deleted_at.is_some() {
         // A trashed workbook is read-only.
         return Ok(RestoreOutcome::WorkbookNotFound);
+    }
+    let check = lease::check_write(&mut tx, workbook_id, guard).await?;
+    match check {
+        LeaseCheck::Locked => {
+            return Ok(RestoreOutcome::Locked(
+                lease::state_in(&mut tx, workbook_id).await?,
+            ))
+        }
+        LeaseCheck::Lost => {
+            return Ok(RestoreOutcome::Lost(
+                lease::state_in(&mut tx, workbook_id).await?,
+            ))
+        }
+        LeaseCheck::Free | LeaseCheck::Held => {}
+    }
+    if expected_rev.is_some_and(|e| e != rev) {
+        let applied = lease::applied(&mut tx, workbook_id, guard).await?;
+        return Ok(RestoreOutcome::VersionConflict {
+            current_rev: rev,
+            applied,
+        });
     }
     let doc: Option<Value> = sqlx::query_scalar(
         "SELECT doc FROM sheets.workbook_versions WHERE workbook_id = $1 AND version = $2",
@@ -1097,6 +1277,7 @@ pub async fn restore_version(
     .map_err(row_err)?;
     prune_versions(&mut tx, workbook_id, next).await?;
     prune_contents(&mut tx, workbook_id).await?;
+    lease::accept(&mut tx, workbook_id, guard, check, true, true).await?;
     let wb = load(&mut tx, ws, workbook_id).await?.ok_or_else(|| {
         Error::Internal(anyhow::anyhow!(
             "workbook {workbook_id} vanished mid-restore"
@@ -1107,7 +1288,9 @@ pub async fn restore_version(
 }
 
 /// Move a workbook to or out of the trash. `false` when it does not exist in `ws`.
+/// Moving to the trash ends the edit lease in the same transaction (S5 §4.5).
 pub async fn set_trashed(db: &Db, ws: WorkspaceId, id: Uuid, trashed: bool) -> Result<bool> {
+    let mut tx = db.pool.begin().await.map_err(row_err)?;
     let res = sqlx::query(
         "UPDATE sheets.workbooks \
             SET deleted_at = CASE WHEN $3 THEN COALESCE(deleted_at, now()) ELSE NULL END, \
@@ -1117,9 +1300,15 @@ pub async fn set_trashed(db: &Db, ws: WorkspaceId, id: Uuid, trashed: bool) -> R
     .bind(id)
     .bind(ws.0)
     .bind(trashed)
-    .execute(&db.pool)
+    .execute(&mut *tx)
     .await
     .map_err(row_err)?;
+    if trashed && res.rows_affected() > 0 {
+        lease::end(&mut tx, id).await?;
+        // Streams of this workbook say `trashed` and end (S5 §9.3).
+        crate::collab::hub::notify(&mut tx, id, crate::collab::hub::LiveKind::Trashed).await?;
+    }
+    tx.commit().await.map_err(row_err)?;
     Ok(res.rows_affected() > 0)
 }
 

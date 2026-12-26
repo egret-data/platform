@@ -152,14 +152,108 @@ const ROUTES: &[(&str, &str)] = &[
         "GET",
         "/v1/ws/ws1/sheets/schedules",
     ),
+    // S5 (B1 stubs until B2–B8).
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/edit?client=00000000-0000-0000-0000-000000000002",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/edit/start",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/edit/renew",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/edit/release",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/edit/take-over",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/edit/move-here",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/edit/requests",
+    ),
+    (
+        "DELETE",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/edit/requests/00000000-0000-0000-0000-000000000002",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/edit/requests/00000000-0000-0000-0000-000000000002/answer",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/stream?client=00000000-0000-0000-0000-000000000002",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/comments",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/comments",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/comments/00000000-0000-0000-0000-000000000002",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/comments/00000000-0000-0000-0000-000000000002/replies",
+    ),
+    (
+        "PUT",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/comments/00000000-0000-0000-0000-000000000002/replies/00000000-0000-0000-0000-000000000003",
+    ),
+    (
+        "DELETE",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/comments/00000000-0000-0000-0000-000000000002/replies/00000000-0000-0000-0000-000000000003",
+    ),
+    (
+        "PUT",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/comments/00000000-0000-0000-0000-000000000002/resolved",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/comments/rows?object=o&session=s",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tables/iceberg.sales.orders/row-key",
+    ),
+    (
+        "PUT",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tables/iceberg.sales.orders/row-key",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/mention-candidates?q=a",
+    ),
+    (
+        "GET",
+        "/v1/ws/ws1/sheets/mentions",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/mentions/read",
+    ),
 ];
 
 #[tokio::test]
 async fn every_sheets_route_without_a_session_returns_401() {
     assert_eq!(
         ROUTES.len(),
-        37,
-        "precondition: 18 S1 operations + 4 S2 operations + 3 S3 operations + 12 S4 operations"
+        60,
+        "precondition: 18 S1 operations + 4 S2 operations + 3 S3 operations + 12 S4 operations \
+         + 23 S5 operations"
     );
     let app = sheets_app(SheetsApiState::default());
     let mut problems = Vec::new();
@@ -169,6 +263,7 @@ async fn every_sheets_route_without_a_session_returns_401() {
                 || *uri == "/v1/ws/ws1/sheets"
                 || *uri == "/v1/ws/ws1/sheets/functions"
                 || *uri == "/v1/ws/ws1/sheets/schedules"
+                || uri.starts_with("/v1/ws/ws1/sheets/mentions")
         );
         let req = Request::builder()
             .method(*method)

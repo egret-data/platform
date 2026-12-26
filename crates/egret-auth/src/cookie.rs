@@ -59,6 +59,16 @@ pub fn read_session(jar: &CookieJar, secure: bool) -> Option<&Cookie<'static>> {
     jar.get(session_cookie_name(secure))
 }
 
+/// The session token of a request, read exactly as the `Auth` extractor reads it: `None`
+/// without the cookie, or when a duplicate egret cookie makes it ambiguous.
+pub fn session_token(headers: &axum::http::HeaderMap) -> Option<String> {
+    if !secure_cookies() && has_duplicate_egret_cookie(headers) {
+        return None;
+    }
+    let jar = CookieJar::from_headers(headers);
+    read_session(&jar, secure_cookies()).map(|c| c.value().to_string())
+}
+
 /// The CSRF cookie as this deployment names it, and no other spelling.
 pub fn read_csrf(jar: &CookieJar, secure: bool) -> Option<&Cookie<'static>> {
     jar.get(csrf_cookie_name(secure))

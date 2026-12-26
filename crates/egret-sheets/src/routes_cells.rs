@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::audit;
+use crate::collab::lease::{self, LeaseCheck};
+use crate::collab::routes_edit::{lease_refused, write_guard};
 use crate::dto::{
     ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, OpenTabResponse, ReadCellsRequest,
     ReadCellsResponse, RefreshMode, SheetCell, SheetTab, TabKind, TabMerges, ValidationError,
@@ -109,10 +111,40 @@ async fn missing_content(
 ) -> ApiError<SheetsHttpError> {
     match store::get(&st.db, ctx.workspace_id, wb.id).await {
         Ok(Some(now)) if now.rev == wb.rev => internal(format!("content of tab {tab} is missing")),
+        // A read has no write id: `applied` is for the write routes, which answer through
+        // [`stale_write`].
         Ok(Some(now)) => domain(SheetsHttpError::VersionConflict {
             current_rev: now.rev,
+            applied: false,
         }),
         Ok(None) => Error::NotFound("sheet".into()).into(),
+        Err(e) => e.into(),
+    }
+}
+
+/// The answer to a write made on a workbook that moved on (stale `If-Match`, or a content a save
+/// pruned since the row was read): the lease answers first (S5 spec §4.5), then `version_conflict`
+/// with whether this very write was the last accepted one.
+async fn stale_write(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    guard: &lease::WriteGuard,
+    current_rev: i64,
+) -> ApiError<SheetsHttpError> {
+    let (check, row) = match lease::peek(&st.db, id, guard).await {
+        Ok(p) => p,
+        Err(e) => return e.into(),
+    };
+    if !check.accepts() {
+        let lost = check == LeaseCheck::Lost;
+        return lease_refused(st, ctx, id, row, lost).await;
+    }
+    match store::write_applied(&st.db, id, guard).await {
+        Ok(applied) => domain(SheetsHttpError::VersionConflict {
+            current_rev,
+            applied,
+        }),
         Err(e) => e.into(),
     }
 }
@@ -328,6 +360,8 @@ enum OpsOutcome {
         ("id" = Uuid, Path, description = "Workbook id"),
         ("tab" = String, Path, description = "Tab key"),
         ("If-Match" = String, Header, description = "The workbook rev from the last ETag, quoted or bare"),
+        ("X-Egret-Sheet-Lease" = Option<Uuid>, Header, description = "S5: the `lease_id` of this tab's edit lease, when it holds one. Malformed: `400 invalid_input`"),
+        ("X-Egret-Sheet-Write" = Option<Uuid>, Header, description = "S5: an id the client makes up per write, to tell a repeated write from a new one. Malformed: `400 invalid_input`"),
     ),
     request_body = ApplyOpsRequest,
     responses(
@@ -337,7 +371,7 @@ enum OpsOutcome {
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "`version_conflict`: the workbook changed since it was read; `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`", body = ErrorBody),
+        (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap`: a merge (op `details.index`) would cut across the connected table or pivot `details.object`; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
@@ -358,6 +392,7 @@ pub(crate) async fn apply_ops(
         return Err(Error::NotFound("sheet".into()).into());
     }
     let expected = if_match(&headers)?;
+    let guard = write_guard(&ctx, &headers)?;
     let req = ApplyOpsRequest::parse(read_json(body)?)?;
     let path_tab = find_tab(&wb.doc, &tab)?;
     let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
@@ -368,9 +403,7 @@ pub(crate) async fn apply_ops(
         }));
     }
     if wb.rev != expected {
-        return Err(domain(SheetsHttpError::VersionConflict {
-            current_rev: wb.rev,
-        }));
+        return Err(stale_write(&st, &ctx, id, &guard, wb.rev).await);
     }
     if !ws_settings.paste_allowed() {
         if let Some(index) = ops::first_data_paste(&req.ops) {
@@ -469,7 +502,14 @@ pub(crate) async fn apply_ops(
             extent,
         })
     })
-    .await?;
+    .await;
+    // The content a save pruned since the row was read: a stale write like any other.
+    let outcome = match outcome {
+        Err(ApiError::Domain(SheetsHttpError::VersionConflict { current_rev, .. })) => {
+            return Err(stale_write(&st, &ctx, id, &guard, current_rev).await)
+        }
+        done => done?,
+    };
     let OpsOutcome::Done {
         model,
         inverse,
@@ -525,18 +565,27 @@ pub(crate) async fn apply_ops(
         &st.db,
         ctx.workspace_id,
         id,
-        ctx.principal.user_id,
+        &guard,
         &doc,
         expected,
         &new,
+        ops::moves_layout(&req.ops),
     )
     .await?;
     let saved = match saved {
         UpdateOutcome::Updated(w) => w,
         UpdateOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
-        UpdateOutcome::VersionConflict { current_rev } => {
-            return Err(domain(SheetsHttpError::VersionConflict { current_rev }))
+        UpdateOutcome::VersionConflict {
+            current_rev,
+            applied,
+        } => {
+            return Err(domain(SheetsHttpError::VersionConflict {
+                current_rev,
+                applied,
+            }))
         }
+        UpdateOutcome::Locked(row) => return Err(lease_refused(&st, &ctx, id, row, false).await),
+        UpdateOutcome::Lost(row) => return Err(lease_refused(&st, &ctx, id, row, true).await),
         UpdateOutcome::SheetTooLarge { limit, would } => {
             return Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }

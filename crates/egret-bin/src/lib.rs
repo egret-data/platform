@@ -7,6 +7,7 @@ pub mod engine_minter;
 pub mod identity;
 pub mod pipeline_object_probe;
 pub mod reconfigurer;
+pub mod sheets_mention_mail;
 pub mod sheets_notify;
 pub mod workflow_secrets;
 

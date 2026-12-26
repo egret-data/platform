@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::collab::routes_edit::{lease_refused, write_guard};
 use crate::dto::*;
 use crate::index::{BoundaryIndex, BuildOutcome, CacheStatus, IndexScope, BOUNDARY_STEP};
 use crate::resolved::TabQueryError;
@@ -56,6 +57,8 @@ pub struct SheetsApiState {
     pub windows: crate::deep::WindowService,
     /// Sheet-tab models (per-viewer cache) and the cell limits.
     pub sheets: crate::sheet::SheetService,
+    /// S5 live hub of this replica: one listener, the stream places and their limits.
+    pub hub: crate::collab::hub::LiveHub,
 }
 
 impl Default for SheetsApiState {
@@ -77,6 +80,11 @@ impl Default for SheetsApiState {
             signer: SessionSigner::from_key(rand_key()),
             windows: crate::deep::WindowService::default(),
             sheets: crate::sheet::SheetService::default(),
+            hub: crate::collab::hub::LiveHub::new(
+                db.clone(),
+                0,
+                tokio_util::sync::CancellationToken::new(),
+            ),
             db,
         }
     }
@@ -160,7 +168,9 @@ pub enum SheetsHttpError {
     /// 428: a save without `If-Match`.
     PreconditionRequired,
     /// 409 `version_conflict`: the workbook moved on since the caller read it.
-    VersionConflict { current_rev: i64 },
+    /// `applied`: the last accepted write carried this request's `X-Egret-Sheet-Write` and
+    /// was made by this user (S5 spec §5.2), so a retry can stop.
+    VersionConflict { current_rev: i64, applied: bool },
     /// 413: the request body is over the sheets body limit.
     PayloadTooLarge,
     /// 409: permanent delete of a workbook that is not in the trash.
@@ -240,6 +250,44 @@ pub enum SheetsHttpError {
     ExportNotReady,
     /// 503 `export_unavailable`: this server has no object store for export files.
     ExportUnavailable,
+    /// 409 `edit_locked` (S5 §9.4): someone else holds the lease (`holder` is their name), or
+    /// the caller does in another tab (`None`). Carries the receiver's `state`.
+    EditLocked {
+        holder: Option<String>,
+        state: Box<crate::collab::dto::EditState>,
+    },
+    /// 409 `edit_lost`: the caller's lease is gone. Carries the receiver's `state`.
+    EditLost {
+        state: Box<crate::collab::dto::EditState>,
+    },
+    /// 403 `take_over_forbidden`: only the owner or `sheet:manage` may take over.
+    TakeOverForbidden,
+    /// 409 `too_many_requests`: too many open requests for control.
+    TooManyEditRequests,
+    /// 404 `request_closed`: the request for control is no longer open.
+    RequestClosed,
+    /// 429 `too_many_streams`: this replica serves its `max_streams`; the client polls.
+    TooManyStreams,
+    /// 503 `stream_not_ready`: the hub's first read of the workbook did not come in time.
+    StreamNotReady,
+    /// 409 `place_moved`: lines moved since the client's `rev`; carries `layout_rev`.
+    PlaceMoved { layout_rev: i64 },
+    /// 404 `comment_gone`: deleted, or on a row the caller cannot see.
+    CommentGone,
+    /// 403 `comment_forbidden`: no `sheet:comment` on this workbook.
+    CommentForbidden,
+    /// 409 `comment_limit`: the workbook's thread limit, or a full thread (`thread`).
+    CommentLimit { limit: u64, thread: bool },
+    /// 429 `comment_rate`: too many comments in a short time.
+    CommentRate,
+    /// 400 `mention_no_access`: a mentioned person cannot open the workbook (or is unknown).
+    MentionNoAccess,
+    /// 404 `row_not_found`: no row with this key.
+    RowNotFound,
+    /// 409 `row_key_not_unique`: several rows share the key.
+    RowKeyNotUnique,
+    /// 409 `row_key_missing`: the table has no row key yet.
+    RowKeyMissing,
 }
 
 /// `export_forbidden` (S4 spec §6.3).
@@ -306,12 +354,18 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
-            Self::VersionConflict { current_rev } => (
+            Self::VersionConflict {
+                current_rev,
+                applied,
+            } => (
                 StatusCode::CONFLICT,
                 Json(ErrorBody {
                     error: "version conflict: the workbook changed since it was read".into(),
                     code: Some("version_conflict".into()),
-                    details: Some(serde_json::json!({ "current_version": current_rev })),
+                    details: Some(serde_json::json!({
+                        "current_version": current_rev,
+                        "applied": applied,
+                    })),
                 }),
             )
                 .into_response(),
@@ -491,6 +545,119 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
+            Self::EditLocked { holder, state } => {
+                let error = match holder {
+                    Some(name) => format!("{name} is editing this workbook."),
+                    None => "You are editing this workbook in another tab.".into(),
+                };
+                s5_error(
+                    StatusCode::CONFLICT,
+                    "edit_locked",
+                    error,
+                    Some(serde_json::json!({ "state": state })),
+                )
+            }
+            Self::EditLost { state } => s5_error(
+                StatusCode::CONFLICT,
+                "edit_lost",
+                "You no longer have control of this workbook. Your unsent changes are kept in this tab.".into(),
+                Some(serde_json::json!({ "state": state })),
+            ),
+            Self::TakeOverForbidden => s5_error(
+                StatusCode::FORBIDDEN,
+                "take_over_forbidden",
+                "Only the workbook owner or an admin can take over.".into(),
+                None,
+            ),
+            Self::TooManyEditRequests => s5_error(
+                StatusCode::CONFLICT,
+                "too_many_requests",
+                "Too many people are asking to edit. Try again in a minute.".into(),
+                None,
+            ),
+            Self::RequestClosed => s5_error(
+                StatusCode::NOT_FOUND,
+                "request_closed",
+                "This request is no longer open.".into(),
+                None,
+            ),
+            // Not shown (§9.4): the client falls back to polling.
+            Self::TooManyStreams => s5_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_streams",
+                "Too many live connections; refreshing by polling.".into(),
+                None,
+            ),
+            Self::StreamNotReady => s5_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "stream_not_ready",
+                "The live connection could not start in time; refreshing by polling.".into(),
+                None,
+            ),
+            Self::PlaceMoved { layout_rev } => s5_error(
+                StatusCode::CONFLICT,
+                "place_moved",
+                "The sheet changed while you were writing. Pick the cell again.".into(),
+                Some(serde_json::json!({ "layout_rev": layout_rev })),
+            ),
+            Self::CommentGone => s5_error(
+                StatusCode::NOT_FOUND,
+                "comment_gone",
+                "This comment was deleted, or you cannot see its row.".into(),
+                None,
+            ),
+            Self::CommentForbidden => s5_error(
+                StatusCode::FORBIDDEN,
+                "comment_forbidden",
+                "You cannot comment in this workbook.".into(),
+                None,
+            ),
+            Self::CommentLimit { limit, thread } => {
+                let error = if thread {
+                    "This thread is full.".to_string()
+                } else {
+                    format!(
+                        "This workbook has reached its limit of {} comment threads.",
+                        thousands(limit)
+                    )
+                };
+                s5_error(
+                    StatusCode::CONFLICT,
+                    "comment_limit",
+                    error,
+                    Some(serde_json::json!({ "limit": limit })),
+                )
+            }
+            Self::CommentRate => s5_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "comment_rate",
+                "Too many comments in a short time. Wait a minute.".into(),
+                None,
+            ),
+            Self::MentionNoAccess => s5_error(
+                StatusCode::BAD_REQUEST,
+                "mention_no_access",
+                "Someone you mentioned cannot open this workbook.".into(),
+                None,
+            ),
+            Self::RowNotFound => s5_error(
+                StatusCode::NOT_FOUND,
+                "row_not_found",
+                "This row was not found.".into(),
+                None,
+            ),
+            Self::RowKeyNotUnique => s5_error(
+                StatusCode::CONFLICT,
+                "row_key_not_unique",
+                "Several rows have the same key. Choose other key columns.".into(),
+                None,
+            ),
+            Self::RowKeyMissing => s5_error(
+                StatusCode::CONFLICT,
+                "row_key_missing",
+                "Choose the row key of this table first.".into(),
+                None,
+            ),
             Self::UnsupportedEngine => (
                 StatusCode::BAD_REQUEST,
                 Json(ErrorBody {
@@ -627,6 +794,24 @@ impl IntoResponse for SheetsHttpError {
                 .into_response(),
         }
     }
+}
+
+/// An S5 error body (§9.4): fixed sentence, code, optional extra fields.
+fn s5_error(
+    status: StatusCode,
+    code: &str,
+    error: String,
+    details: Option<serde_json::Value>,
+) -> Response {
+    (
+        status,
+        Json(ErrorBody {
+            error,
+            code: Some(code.into()),
+            details,
+        }),
+    )
+        .into_response()
 }
 
 /// The `paste_blocked` message (S2 plan B9).
@@ -867,6 +1052,19 @@ async fn require_owner_or_manage(
     Ok(())
 }
 
+/// [`require_owner_or_manage`] as a yes or no (S5 `can.take_over`).
+pub(crate) async fn owner_or_manage(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+) -> SheetsResult<bool> {
+    match require_owner_or_manage(st, ctx, wb).await {
+        Ok(()) => Ok(true),
+        Err(ApiError::Auth(Error::Forbidden)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/ws/{ws}/sheets",
@@ -1036,6 +1234,8 @@ pub(crate) async fn get_workbook(
         ("ws" = String, Path, description = "Workspace id or slug"),
         ("id" = Uuid, Path, description = "Workbook id"),
         ("If-Match" = String, Header, description = "The workbook rev from the last ETag, quoted or bare"),
+        ("X-Egret-Sheet-Lease" = Option<Uuid>, Header, description = "S5: the `lease_id` of this tab's edit lease, when it holds one. Malformed: `400 invalid_input`"),
+        ("X-Egret-Sheet-Write" = Option<Uuid>, Header, description = "S5: an id the client makes up per write, to tell a repeated write from a new one. Malformed: `400 invalid_input`"),
     ),
     request_body = WorkbookUpdate,
     responses(
@@ -1045,7 +1245,7 @@ pub(crate) async fn get_workbook(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
-        (status = 409, description = "Stale version (`version_conflict`)", body = ErrorBody),
+        (status = 409, description = "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`, `details.kind: filled`, `limit`, `would`); over a lowered `sheets.max_cells`, a save that does not add filled cells (a rename) still passes", body = ErrorBody),
         (status = 428, description = "If-Match is missing", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1063,6 +1263,7 @@ pub(crate) async fn update_workbook(
     let (obj, stored) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
     let expected = if_match(&headers)?;
+    let guard = write_guard(&ctx, &headers)?;
     let raw = read_json(body)?;
     let name = optional_name(&raw)?;
     // Calculated columns are checked against the stored document (S2 QA S4): a lowered
@@ -1078,7 +1279,7 @@ pub(crate) async fn update_workbook(
         &st.db,
         ctx.workspace_id,
         id,
-        ctx.principal.user_id,
+        &guard,
         name.as_deref(),
         &doc,
         expected,
@@ -1099,9 +1300,15 @@ pub(crate) async fn update_workbook(
             Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
         }
         store::UpdateOutcome::NotFound => Err(Error::NotFound("sheet".into()).into()),
-        store::UpdateOutcome::VersionConflict { current_rev } => {
-            Err(domain(SheetsHttpError::VersionConflict { current_rev }))
-        }
+        store::UpdateOutcome::VersionConflict {
+            current_rev,
+            applied,
+        } => Err(domain(SheetsHttpError::VersionConflict {
+            current_rev,
+            applied,
+        })),
+        store::UpdateOutcome::Locked(row) => Err(lease_refused(&st, &ctx, id, row, false).await),
+        store::UpdateOutcome::Lost(row) => Err(lease_refused(&st, &ctx, id, row, true).await),
         store::UpdateOutcome::SheetTooLarge { limit, would } => {
             Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
@@ -1510,6 +1717,9 @@ pub(crate) async fn get_version(
         ("ws" = String, Path, description = "Workspace id or slug"),
         ("id" = Uuid, Path, description = "Workbook id"),
         ("v" = i64, Path, description = "Version to restore as a new version"),
+        ("If-Match" = Option<String>, Header, description = "S5: the workbook rev from the last ETag; optional, always sent by the Egret frontend"),
+        ("X-Egret-Sheet-Lease" = Option<Uuid>, Header, description = "S5: the `lease_id` of this tab's edit lease, when it holds one. Malformed: `400 invalid_input`"),
+        ("X-Egret-Sheet-Write" = Option<Uuid>, Header, description = "S5: an id the client makes up per write, to tell a repeated write from a new one. Malformed: `400 invalid_input`"),
     ),
     responses(
         (status = 200, description = "Restored as a new version labelled \"Restored from v{v}\"", body = Workbook,
@@ -1518,6 +1728,7 @@ pub(crate) async fn get_version(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook or version", body = ErrorBody),
+        (status = 409, description = "S5: `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `version_conflict` when `If-Match` is stale (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)", body = ErrorBody),
         (status = 413, description = "`sheet_too_large` (`details.kind: filled`, `limit`, `would`): the sheet tabs would hold more filled cells than the workspace's `sheets.max_cells`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
@@ -1528,12 +1739,20 @@ pub(crate) async fn restore_version(
     WsContext(ctx): WsContext,
     Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id, v)): Path<(String, Uuid, i64)>,
+    headers: HeaderMap,
 ) -> SheetsResult<Response> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
+    // `If-Match` stays optional here (S5 spec §9.1): absent restores over any version.
+    let expected = match headers.contains_key("if-match") {
+        true => Some(if_match(&headers)?),
+        false => None,
+    };
+    let guard = write_guard(&ctx, &headers)?;
     let caps = doc_caps(&st, &limits);
-    let author = ctx.principal.user_id;
-    match store::restore_version(&st.db, ctx.workspace_id, wb.id, author, v, &caps).await? {
+    match store::restore_version(&st.db, ctx.workspace_id, wb.id, &guard, expected, v, &caps)
+        .await?
+    {
         store::RestoreOutcome::Restored(wb) => {
             audit::emit(
                 &st.audit,
@@ -1548,6 +1767,15 @@ pub(crate) async fn restore_version(
         store::RestoreOutcome::WorkbookNotFound => Err(Error::NotFound("sheet".into()).into()),
         store::RestoreOutcome::VersionNotFound => Err(Error::NotFound("version".into()).into()),
         store::RestoreOutcome::Refused(breach) => Err(limit_breach(breach)),
+        store::RestoreOutcome::VersionConflict {
+            current_rev,
+            applied,
+        } => Err(domain(SheetsHttpError::VersionConflict {
+            current_rev,
+            applied,
+        })),
+        store::RestoreOutcome::Locked(row) => Err(lease_refused(&st, &ctx, id, row, false).await),
+        store::RestoreOutcome::Lost(row) => Err(lease_refused(&st, &ctx, id, row, true).await),
     }
 }
 

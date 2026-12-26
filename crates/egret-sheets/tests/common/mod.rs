@@ -285,6 +285,11 @@ pub async fn fixture_with(configure: impl FnOnce(&mut SheetsApiState)) -> Fixtur
         signer: SessionSigner::new(b"s4-refresh-test-secret"),
         windows: Default::default(),
         sheets: Default::default(),
+        hub: egret_sheets::collab::hub::LiveHub::new(
+            db.clone(),
+            1000,
+            tokio_util::sync::CancellationToken::new(),
+        ),
     };
     configure(&mut st);
     Fixture {
@@ -314,10 +319,26 @@ impl Fixture {
         tok: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        let (s, _, v) = self.call_with(method, path, tok, &[], body).await;
+        (s, v)
+    }
+
+    /// [`Self::call`] with extra request headers; also returns the response headers.
+    pub async fn call_with(
+        &self,
+        method: &str,
+        path: &str,
+        tok: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> (StatusCode, axum::http::HeaderMap, Value) {
         let mut req = Request::builder()
             .method(method)
             .uri(format!("/v1/ws/{}/sheets{path}", self.slug))
             .header("Cookie", format!("egret_session={tok}"));
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
         let body = match body {
             Some(b) => {
                 req = req.header("content-type", "application/json");
@@ -332,6 +353,7 @@ impl Fixture {
             .await
             .unwrap();
         let status = resp.status();
+        let headers = resp.headers().clone();
         let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
             .await
             .unwrap();
@@ -340,7 +362,7 @@ impl Fixture {
         } else {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         };
-        (status, v)
+        (status, headers, v)
     }
 
     pub fn table_source(&self, table: &str) -> Value {

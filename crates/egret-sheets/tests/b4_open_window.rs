@@ -380,6 +380,7 @@ async fn fixture() -> Fixture {
         signer: signer.clone(),
         windows: Default::default(),
         sheets: Default::default(),
+        hub: Default::default(),
     };
     Fixture {
         owner_tok: token_for(&sessions, owner).await,

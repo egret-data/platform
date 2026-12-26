@@ -593,6 +593,7 @@ pub async fn fixture_with(opts: Opts) -> Fixture {
             exports,
             ..Default::default()
         },
+        hub: Default::default(),
     };
     Fixture {
         owner_tok: token_for(&sessions, owner).await,

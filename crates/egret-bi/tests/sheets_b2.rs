@@ -169,8 +169,12 @@ async fn migration_0303_creates_the_sheets_schema_tables_and_defaults() {
             "version",
             "rev",
             "deleted_at",
+            // Migration 0309 (S5 edit lease) appends these three.
+            "layout_rev",
+            "doc_rev",
+            "last_write_id",
         ],
-        "sheets.workbooks columns must match spec §4"
+        "sheets.workbooks columns must match spec §4 plus the 0309 columns"
     );
 
     let partial_index: i64 = sqlx::query_scalar(
@@ -252,8 +256,8 @@ async fn sheet_role_defaults_match_spec_section_4() {
     .unwrap();
     assert_eq!(
         viewer,
-        ["sheet:read"],
-        "ws_viewer must hold sheet:read only (no sheet:write/sheet:manage/sheet:export)"
+        ["sheet:comment", "sheet:read"],
+        "ws_viewer must hold sheet:read and sheet:comment only (no write/manage/export)"
     );
 
     let editor: Vec<String> = sqlx::query_scalar(
@@ -266,8 +270,8 @@ async fn sheet_role_defaults_match_spec_section_4() {
     .unwrap();
     assert_eq!(
         editor,
-        ["sheet:export", "sheet:read", "sheet:write"],
-        "ws_editor must hold read/write/export but NOT sheet:manage"
+        ["sheet:comment", "sheet:export", "sheet:read", "sheet:write"],
+        "ws_editor must hold read/write/export/comment but NOT sheet:manage"
     );
 
     let admin: Vec<String> = sqlx::query_scalar(
@@ -280,8 +284,14 @@ async fn sheet_role_defaults_match_spec_section_4() {
     .unwrap();
     assert_eq!(
         admin,
-        ["sheet:export", "sheet:manage", "sheet:read", "sheet:write"],
-        "ws_admin must hold all four sheet permissions"
+        [
+            "sheet:comment",
+            "sheet:export",
+            "sheet:manage",
+            "sheet:read",
+            "sheet:write"
+        ],
+        "ws_admin must hold all five sheet permissions"
     );
 
     let total: i64 = sqlx::query_scalar(
@@ -291,7 +301,10 @@ async fn sheet_role_defaults_match_spec_section_4() {
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    assert_eq!(total, 8, "3 read + 2 write + 1 manage + 2 export rows");
+    assert_eq!(
+        total, 11,
+        "3 read + 2 write + 1 manage + 2 export + 3 comment rows"
+    );
 }
 
 #[tokio::test]

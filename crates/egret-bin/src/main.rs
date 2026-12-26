@@ -3994,6 +3994,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ),
         // Sheet-tab model cache (per viewer, byte-capped by `sheets.model_cache_mb`) and the
         // default cell limits (the workspace's `sheets.*` settings override them per request).
+        // S5 live hub: one LISTEN connection outside the pool, at most `sheets.max_streams`
+        // streams (0 turns them off); the shutdown signal ends every stream with `bye`.
+        hub: egret_sheets::collab::hub::LiveHub::new(
+            db.clone(),
+            config.sheets.max_streams,
+            reaper_cancel.child_token(),
+        ),
         sheets: {
             let mut svc = egret_sheets::sheet::SheetService::with_cache_bytes(
                 config.sheets.model_cache_bytes(),
@@ -4045,6 +4052,20 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     if let Some(api) = &sheets_api {
         // Expired files go, and jobs lost with a stopped process fail (S4 spec §6.2).
         egret_sheets::export::sweep::spawn_sweeper(db.clone(), api.sheets.exports.clone());
+        // Mention mail (S5 B7b) and mention retention, every minute, as the workspace's SMTP.
+        egret_bin::sheets_mention_mail::spawn(
+            egret_bin::sheets_mention_mail::MentionMailer {
+                st: api.clone(),
+                smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
+                    db.clone(),
+                    secrets.clone(),
+                ),
+                transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
+                base_url: config.automation.browser_base_url(),
+                send_limit: egret_bin::sheets_mention_mail::SEND_LIMIT,
+            },
+            reaper_cancel.child_token(),
+        );
     }
 
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.

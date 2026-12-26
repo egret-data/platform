@@ -321,6 +321,7 @@ async fn fixture_with(
         signer: egret_sheets::session::SessionSigner::new(b"b8-settings-audit-secret"),
         windows: egret_sheets::deep::WindowService::default(),
         sheets: egret_sheets::sheet::SheetService::default(),
+        hub: Default::default(),
     };
     Fixture {
         owner_tok: token_for(&sessions, owner).await,

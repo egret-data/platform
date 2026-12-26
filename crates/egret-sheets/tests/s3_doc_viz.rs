@@ -608,6 +608,7 @@ async fn fixture() -> Fixture {
         signer: signer.clone(),
         windows: Default::default(),
         sheets: Default::default(),
+        hub: Default::default(),
     };
     let owner_tok = sessions
         .create(UserId(owner), "test", "127.0.0.1")

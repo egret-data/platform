@@ -480,6 +480,53 @@ impl Pdp for CedarPdp {
         )
         .await
     }
+
+    /// One grants query and one tags query for all `subjects`, then a Cedar decision each. The
+    /// answers are the ones `authorize` gives, one by one.
+    async fn probe_many(
+        &self,
+        subjects: &[Subject],
+        action: &str,
+        resource: &Resource,
+    ) -> Result<Vec<Decision>> {
+        if subjects.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (ws, object_ids) = match resource {
+            Resource::Platform => (None, Vec::new()),
+            Resource::Workspace(w) => (Some(*w), Vec::new()),
+            Resource::Object(o) => (
+                Some(o.workspace_id),
+                match o.folder_id {
+                    Some(f) => vec![o.id, f],
+                    None => vec![o.id],
+                },
+            ),
+        };
+        let inner = self.inner.load();
+        let ids: Vec<uuid::Uuid> = subjects.iter().map(|s| s.user_id.0).collect();
+        let grants = self
+            .grants
+            .grants_for_many(inner.grant_source, &ids, ws, &object_ids)
+            .await?;
+        let tags = self.object_tags(resource).await?;
+        let mut out = Vec::with_capacity(subjects.len());
+        for (subject, grants) in subjects.iter().zip(&grants) {
+            out.push(
+                self.decide_tagged(
+                    &inner.templates,
+                    &inner.role_names,
+                    grants,
+                    &tags,
+                    subject,
+                    action,
+                    resource,
+                )
+                .await?,
+            );
+        }
+        Ok(out)
+    }
 }
 
 impl CedarPdp {
@@ -495,11 +542,24 @@ impl CedarPdp {
         action: &str,
         resource: &Resource,
     ) -> Result<Decision> {
-        let policies = entities::link_grants(templates.clone(), subject, grants, role_names)?;
-        // The object's classification tag keys, so a classification `forbid` can
-        // gate on `resource.tags.contains("<key>")`. ONE extra query, and only for
-        // an Object resource; platform/workspace decisions carry no tags.
-        let object_tags: Vec<String> = match resource {
+        let object_tags = self.object_tags(resource).await?;
+        self.decide_tagged(
+            templates,
+            role_names,
+            grants,
+            &object_tags,
+            subject,
+            action,
+            resource,
+        )
+        .await
+    }
+
+    /// The object's classification tag keys, so a classification `forbid` can
+    /// gate on `resource.tags.contains("<key>")`. ONE extra query, and only for
+    /// an Object resource; platform/workspace decisions carry no tags.
+    async fn object_tags(&self, resource: &Resource) -> Result<Vec<String>> {
+        match resource {
             Resource::Object(o) => sqlx::query_scalar(
                 "SELECT t.key FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id \
                  WHERE ta.object_type = $1 AND ta.object_id = $2",
@@ -508,10 +568,24 @@ impl CedarPdp {
             .bind(o.id)
             .fetch_all(&self.db.pool)
             .await
-            .map_err(|e| egret_core::Error::Internal(anyhow::anyhow!(e)))?,
-            _ => Vec::new(),
-        };
-        let ents = entities::build_entities(subject, resource, &object_tags)?;
+            .map_err(|e| egret_core::Error::Internal(anyhow::anyhow!(e))),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn decide_tagged(
+        &self,
+        templates: &PolicySet,
+        role_names: &HashMap<uuid::Uuid, String>,
+        grants: &[Grant],
+        object_tags: &[String],
+        subject: &Subject,
+        action: &str,
+        resource: &Resource,
+    ) -> Result<Decision> {
+        let policies = entities::link_grants(templates.clone(), subject, grants, role_names)?;
+        let ents = entities::build_entities(subject, resource, object_tags)?;
         let (p, a, r) = entities::request_uids(subject, action, resource)?;
         // Feed the admin-graph `forbid` its exemption flag: true iff the subject
         // holds a platform-scoped ALLOW grant on the `platform_admin` role. Computed

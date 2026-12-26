@@ -418,6 +418,7 @@ async fn fixture_with(viz: VizService) -> Fixture {
             viz: viz.clone(),
             ..Default::default()
         },
+        hub: Default::default(),
     };
     Fixture {
         viz,

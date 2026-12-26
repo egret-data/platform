@@ -218,6 +218,10 @@ mod tests {
             classify("sheet:export"),
             Some(PermissionMapping::TypedEpPrivilege)
         );
+        assert_eq!(
+            classify("sheet:comment"),
+            Some(PermissionMapping::TypedEpPrivilege)
+        );
         assert_eq!(ObjectKind::from_str_opt(""), None);
     }
 
@@ -322,8 +326,9 @@ mod tests {
             // `pipeline:backfill`) + the R1.5 `pipeline:script` + `pipeline:run_operation` + `dbt:asset:publish` (G2) + the three design keys (`dbt:design:read`, `dbt:design:write`,
             // `dbt:design:approve`): feature permissions like `dbt:manage`, so typed-EP, not
             // object grants + the four Egret Sheets S1 keys (`sheet:read`, `sheet:write`,
-            // `sheet:manage` are object grants on `sheet`, `sheet:export` is typed).
-            100,
+            // `sheet:manage` are object grants on `sheet`, `sheet:export` is typed) + the S5
+            // `sheet:comment` (typed: commenting never implies read).
+            101,
             "rbac::PERMISSIONS changed — classify() must be reviewed"
         );
     }

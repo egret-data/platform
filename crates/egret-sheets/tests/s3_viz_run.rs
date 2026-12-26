@@ -414,6 +414,7 @@ async fn fixture_with(viz: VizService) -> Fixture {
         exec: engine.clone(),
         signer: egret_sheets::session::SessionSigner::new(b"viz-run-test-secret"),
         windows: egret_sheets::deep::WindowService::default(),
+        hub: Default::default(),
         sheets: egret_sheets::sheet::SheetService {
             viz,
             ..Default::default()

@@ -1063,3 +1063,24 @@ async fn a_start_dropped_while_planning_gives_its_slot_back() {
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(f.job_rows().await, 1);
 }
+
+/// S5 B2: export is not a guarded write; it works while someone else holds the edit lease.
+#[tokio::test]
+async fn export_works_while_someone_else_holds_the_edit_lease() {
+    let f = fixture().await;
+    f.engine.set_rows(f.a, rows(2));
+    let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
+    let r = f
+        .raw(
+            "POST",
+            &f.slug,
+            &format!("/{wb}/edit/start"),
+            &f.b_tok,
+            &[],
+            Some(json!({ "client": Uuid::new_v4() })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json());
+    let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
+    assert_eq!(f.wait(wb, id, &f.a_tok).await["state"], "done");
+}

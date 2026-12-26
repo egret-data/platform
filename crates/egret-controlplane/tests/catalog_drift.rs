@@ -120,6 +120,9 @@ const EXTRA_FILES: &[&str] = &[
     // `require_object(manage_action(kind))`; `manage_action` is a literal table
     // of every share kind's manage key, listed in `PERM_TABLE_FNS`.
     "../egret-bi/src/shares.rs",
+    // `sheet:comment` (Sheets S5) is a typed workspace key checked with
+    // `authz::require` and the `PERM_COMMENT` const in the comment helpers.
+    "../egret-sheets/src/collab/comments.rs",
 ];
 
 /// Gate function names whose permission-key argument (an inline
@@ -440,7 +443,13 @@ fn every_enforced_key_can_be_held_by_someone() {
 #[test]
 fn sheet_permissions_are_seen_as_enforced() {
     let enforced = enforced_keys();
-    for key in ["sheet:read", "sheet:write", "sheet:manage", "sheet:export"] {
+    for key in [
+        "sheet:read",
+        "sheet:write",
+        "sheet:manage",
+        "sheet:export",
+        "sheet:comment",
+    ] {
         assert!(
             enforced.contains(key),
             "expected the source scan to find a call site for {key}; enforced={enforced:?}"
