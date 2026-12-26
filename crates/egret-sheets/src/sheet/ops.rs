@@ -1261,9 +1261,9 @@ fn object_op(
                     },
                 ));
             };
+            let by_label = env.pivots.by_label(object);
             if let SheetObject::Pivot { viz, .. } = object {
-                pivot_ops::toggle(id, viz, &key, env.pivots.keys.as_ref())
-                    .map_err(|reason| invalid(index, reason))?;
+                pivot_ops::toggle(viz, &key, &by_label).map_err(|reason| invalid(index, reason))?;
             }
             mark(applied, &host);
             vec![CellOp::PivotToggle {

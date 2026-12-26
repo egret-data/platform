@@ -44,6 +44,7 @@ use crate::sheet::objects::{a1_range, footprint};
 use crate::sheet::overlay::{Overlay, OverlayOutcome, NOT_AVAILABLE, SPILL};
 use crate::sheet::pivot_ops::{self, CollapseKeys, Pivots, Seen};
 use crate::sheet::unknown::{Reach, Unknown};
+use crate::source::ResolvedSource;
 use crate::viz::cache::{CachedViz, Clock};
 use crate::viz::layout::{
     columns_by_definition, layout, LayoutError, LayoutInput, PivotLayout, MAX_PIVOT_CELLS,
@@ -392,6 +393,45 @@ impl Answered {
             )
         })
     }
+
+    /// The keys of the groups in this result that `viz` closes by label.
+    fn by_label(&self, viz: &dto::SheetViz) -> BTreeSet<String> {
+        if !pivot_ops::has_labels(viz) {
+            return BTreeSet::new();
+        }
+        let r = &self.result;
+        let found = std::cell::RefCell::new(BTreeSet::new());
+        let settings = &self.viz.params.settings;
+        let labels = settings.get(pivot_ops::COLLAPSED_LABELS);
+        let labels: BTreeSet<&str> = labels
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        // Every group is looked at when none is closed; nothing is laid out at a limit of 0.
+        let look = |path: &[Value]| {
+            if serde_json::to_string(path).is_ok_and(|p| labels.contains(p.as_str())) {
+                found.borrow_mut().insert(self.keys.of(&self.pivot, path));
+            }
+            false
+        };
+        let result = VizRunResponse {
+            columns: r.columns.clone(),
+            rows: r.rows.clone(),
+            truncated: r.truncated,
+            warnings: Vec::new(),
+            masked_fields: Vec::new(),
+            data_as_of: self.data_as_of,
+        };
+        let input = LayoutInput {
+            viz: &self.viz,
+            result: &result,
+            collapsed: &look,
+        };
+        let _ = layout(&input, 0);
+        found.into_inner()
+    }
 }
 
 /// The rule of `viz::layout`: no value field, or nothing to group by.
@@ -405,6 +445,29 @@ fn not_run(viz: &dto::SheetViz) -> Run {
     } else {
         Run::Pending
     }
+}
+
+/// What the names of a pivot's row groups come from, for their keys: the source as it resolves and
+/// the row fields, and for a calculated one every definition of the workbook it could read.
+fn names_from(doc: &WorkbookDoc, viz: &dto::SheetViz, src: &ResolvedSource) -> String {
+    let rows: Vec<Value> = viz
+        .params
+        .pointer("/settings/pivot.rows")
+        .or_else(|| viz.params.pointer("/spec/dimensions"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let calculated = reads(doc, viz).is_some_and(|(t, _)| {
+        let mut ids = t.calculated.iter().map(|c| c.id.as_str());
+        ids.any(|id| rows.iter().any(|r| r == id))
+    });
+    let tables: Vec<Value> = crate::doc::data_sources(doc)
+        .iter()
+        .filter(|_| calculated)
+        .map(|t| serde_json::json!([t.key, t.name, t.source, t.calculated]))
+        .collect();
+    let from = src.from_clause(&BTreeMap::new());
+    serde_json::json!([src.database_id, from, rows, tables]).to_string()
 }
 
 /// What a pivot is computed from: its source as a data tab and the viz as the engine answers it.
@@ -421,7 +484,6 @@ pub struct PreparedPivots {
     /// The document the runs are of.
     doc: Option<Arc<WorkbookDoc>>,
     memory: Option<Arc<PivotMemory>>,
-    keys: Option<CollapseKeys>,
 }
 
 /// Computes the pivots of `wb` as `ctx` on `pins`, the snapshots its formulas are read at.
@@ -439,13 +501,11 @@ pub(crate) async fn prepare(
 ) -> SheetsResult<PreparedPivots> {
     let memory = &st.sheets.viz.pivots;
     let all: Vec<(&SheetTab, &SheetObject, &dto::SheetViz)> = pivots(&wb.doc.tabs).collect();
-    let keys = CollapseKeys::new(st.signer.key(), wb.id);
     if all.is_empty() {
         return Ok(PreparedPivots {
             viewer: ctx.principal.user_id.0,
             workbook: wb.id,
             memory: Some(memory.clone()),
-            keys: Some(keys),
             ..PreparedPivots::default()
         });
     }
@@ -465,7 +525,6 @@ pub(crate) async fn prepare(
         session_as_of,
         settings: &settings,
         at: &at,
-        keys: &keys,
     };
 
     let ask = &ask;
@@ -547,7 +606,6 @@ pub(crate) async fn prepare(
         runs,
         doc: Some(Arc::new(wb.doc.clone())),
         memory: Some(memory.clone()),
-        keys: Some(keys),
     })
 }
 
@@ -590,7 +648,6 @@ struct Ask<'a> {
     session_as_of: Option<DateTime<Utc>>,
     settings: &'a crate::settings::SheetsSettings,
     at: &'a OpenAt,
-    keys: &'a CollapseKeys,
 }
 
 impl Ask<'_> {
@@ -601,6 +658,7 @@ impl Ask<'_> {
         cache_only: bool,
         started: &OnceLock<tokio::time::Instant>,
     ) -> Run {
+        let defined = viz;
         let viz = match to_internal(viz) {
             Ok(v) => v,
             Err(e) => return failure(e),
@@ -637,9 +695,10 @@ impl Ask<'_> {
                     .now()
                     .saturating_duration_since(at);
                 let live = || Utc::now() - chrono::Duration::from_std(age).unwrap_or_default();
+                let names = names_from(&self.wb.doc, defined, &src);
                 Run::Answered(Arc::new(Answered {
                     pivot: pivot.to_string(),
-                    keys: self.keys.clone(),
+                    keys: CollapseKeys::new(self.st.signer.key(), self.wb.id, names),
                     viz,
                     result: result.0,
                     at,
@@ -870,10 +929,7 @@ impl PreparedPivots {
     /// The pivots as the requester sees them, for the rules of an edit. `placed` is how they
     /// stand before it; `groups`: the edit opens or closes one by its cell.
     pub(crate) fn for_ops(&self, placed: &Placed, groups: bool) -> Pivots {
-        let mut out = Pivots {
-            keys: self.keys.clone(),
-            ..Pivots::default()
-        };
+        let mut out = Pivots::default();
         for (id, p) in placed {
             let Some((viz, run)) = self.runs.get(id) else {
                 continue;
@@ -887,6 +943,10 @@ impl PreparedPivots {
                     memory.and_then(|(m, key)| m.extents.get(key))
                 }
                 _ => None,
+            };
+            let by_label = match run {
+                Run::Answered(a) => a.by_label(viz),
+                _ => BTreeSet::new(),
             };
             let laid = match run {
                 Run::Answered(a) if groups && p.view.state == PivotState::Ok => {
@@ -903,6 +963,7 @@ impl PreparedPivots {
                 extent,
                 pending,
                 groups: groups.collect(),
+                by_label,
             };
             out.seen.insert(id.clone(), seen);
         }

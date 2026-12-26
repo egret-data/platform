@@ -636,6 +636,79 @@ async fn groups_closed_by_label_become_hashes_with_the_next_toggle() {
     );
 }
 
+/// The keys of the closed groups as stored: every editor of the workbook reads them.
+async fn closed_keys(t: &T) -> Vec<String> {
+    let doc = stored(t).await;
+    let viz = &doc["tabs"][0]["objects"][0]["viz"];
+    let list = viz["params"]["settings"]["pivot.collapsed"].as_array();
+    let list = list.cloned().unwrap_or_default();
+    list.iter().map(|k| k.as_str().unwrap().into()).collect()
+}
+
+/// A person who may edit the workbook and does not see a group cannot confirm its name: neither by
+/// closing guessed labels, nor with a source of their own that holds the name.
+#[tokio::test]
+async fn a_guessed_group_name_is_not_confirmed() {
+    let t = T::new(vec![two_level_pivot("p1", 1, 1)], vec![]).await;
+    let (owner, editor) = (t.f.owner_tok.clone(), t.f.editor_tok.clone());
+    t.sees(
+        t.f.owner,
+        &[("Zürich/x", 1), ("Zürich/y", 2), ("other/z", 4)],
+    );
+    let theirs = [("other/z", 4), ("other/w", 5), ("mine/a", 1), ("mine/b", 1)];
+    t.sees(t.f.editor, &theirs);
+    let s = run_all(&t, &owner, "s1").await;
+    let label = |v: &Value| -> u64 {
+        let cells = v["cells"].as_array().unwrap();
+        let cell = cells.iter().find(|x| x["v"]["v"] == "Zürich").unwrap();
+        cell["r"].as_u64().unwrap() - 1
+    };
+    let r = label(&t.read(&owner, "s1", Some(&s)).await);
+    let op = json!([{ "op": "pivot_toggle", "id": "p1", "at": { "r": r, "c": 0 } }]);
+    t.ops(&owner, "s1", Some(&s), op).await.ok();
+    let secret = closed_keys(&t).await.pop().expect("closed by key");
+
+    let guess = |names: &[&str]| {
+        let mut p = two_level_pivot("p1", 1, 1);
+        let paths: Vec<String> = names.iter().map(|n| json!([n]).to_string()).collect();
+        p["viz"]["params"]["settings"]["pivot.collapsedRows"] = json!(paths);
+        json!([{ "op": "object_update", "object": p }])
+    };
+    let any = json!([{ "op": "pivot_toggle", "id": "p1", "key": "0000000000000000" }]);
+    // In one request, and in two with the result calculated in between.
+    let mut both = guess(&["Bern", "Zürich", "mine"]);
+    both.as_array_mut().unwrap().push(any[0].clone());
+    let e = run_all(&t, &editor, "s1").await;
+    t.ops(&editor, "s1", Some(&e), both).await.ok();
+    assert_eq!(closed_keys(&t).await, ["0000000000000000"]);
+    t.ops(&editor, "s1", Some(&e), guess(&["Bern", "Zürich", "mine"]))
+        .await
+        .ok();
+    let e = run_all(&t, &editor, "s1").await;
+    t.ops(&editor, "s1", Some(&e), any.clone()).await.ok();
+    let keys = closed_keys(&t).await;
+    assert_eq!(
+        keys.len(),
+        2,
+        "the made-up key and the group they see: {keys:?}"
+    );
+    assert!(!keys.contains(&secret));
+
+    // A source of the editor's own under the same table and pivot, which gives them the name.
+    let own =
+        json!({ "type": "sql", "database_id": t.f.database, "sql": "SELECT * FROM mine.names" });
+    let ops = json!([{ "op": "object_update", "object": table("t1", "Orders", 0, 0, own) }]);
+    t.ops(&editor, "data", None, ops).await.ok();
+    t.sees(t.f.editor, &[("Zürich/x", 1), ("Zürich/y", 2)]);
+    t.pass(Duration::from_secs(61));
+    t.ops(&editor, "s1", None, guess(&["Zürich"])).await.ok();
+    let e = run_all(&t, &editor, "s1").await;
+    t.ops(&editor, "s1", Some(&e), any).await.ok();
+    let keys = closed_keys(&t).await;
+    assert_eq!(keys.len(), 2, "they see that group now: {keys:?}");
+    assert!(!keys.contains(&secret), "it has another key: {keys:?}");
+}
+
 /// The style and the shown text of a cell.
 fn look<'a>(cells: &'a Value, styles: &'a Value, r: u32, c: u32) -> (&'a Value, &'a Value) {
     let cells = cells.as_array().unwrap();

@@ -24,17 +24,25 @@ pub const COLLAPSED_LABELS: &str = "pivot.collapsedRows";
 const MAX_COLLAPSED: usize = 1_000;
 
 /// Names a group of a pivot without its labels, which belong to one viewer's data.
+///
+/// Whoever may edit the workbook reads the keys in it, so nobody may learn the key of a name they
+/// do not see: keys are made from a viewer's own result only, and `reads` is part of them, so a
+/// source written to hold the name gives another key.
 #[derive(Clone)]
 pub struct CollapseKeys {
     key: [u8; 32],
     workbook: Uuid,
+    reads: String,
 }
 
 impl CollapseKeys {
-    pub fn new(server_key: [u8; 32], workbook: Uuid) -> Self {
+    /// `reads`: what the names come from, the same for every viewer (the source and the row
+    /// fields).
+    pub fn new(server_key: [u8; 32], workbook: Uuid, reads: String) -> Self {
         Self {
             key: server_key,
             workbook,
+            reads,
         }
     }
 
@@ -44,7 +52,7 @@ impl CollapseKeys {
         // Its own label, so it never equals a signature made with the same key.
         mac.update(b"egret-sheets-pivot-group-v1\0");
         mac.update(self.workbook.as_bytes());
-        let what = serde_json::to_string(&(pivot, path)).unwrap_or_default();
+        let what = serde_json::to_string(&(pivot, &self.reads, path)).unwrap_or_default();
         mac.update(what.as_bytes());
         hex::encode(&mac.finalize().into_bytes()[..8])
     }
@@ -65,20 +73,17 @@ pub fn without_collapse(viz: &SheetViz) -> SheetViz {
     out
 }
 
-/// Opens or closes the group `key` of pivot `id`. Groups that were closed by label are closed by
-/// key from then on, so no label is left.
-pub fn toggle(
-    id: &str,
-    viz: &mut SheetViz,
-    key: &str,
-    keys: Option<&CollapseKeys>,
-) -> Result<(), String> {
+/// Whether `viz` closes groups by their labels.
+pub fn has_labels(viz: &SheetViz) -> bool {
+    list(viz, COLLAPSED_LABELS).next().is_some()
+}
+
+/// Opens or closes the group `key`. Groups that were closed by label are closed by key from then
+/// on, so no label is left. `by_label` holds the ones the requester sees; the others are dropped:
+/// the key of a name they cannot see would tell them that it exists.
+pub fn toggle(viz: &mut SheetViz, key: &str, by_label: &BTreeSet<String>) -> Result<(), String> {
     let mut closed: BTreeSet<String> = list(viz, COLLAPSED).map(str::to_string).collect();
-    for path in list(viz, COLLAPSED_LABELS) {
-        if let (Some(k), Ok(path)) = (keys, serde_json::from_str::<Vec<Value>>(path)) {
-            closed.insert(k.of(id, &path));
-        }
-    }
+    closed.extend(by_label.iter().cloned());
     if !closed.remove(key) {
         closed.insert(key.to_string());
     }
@@ -116,6 +121,8 @@ pub struct Seen {
     pub pending: bool,
     /// The groups that open or close: where, from the anchor, and their key.
     pub groups: Vec<((u32, u32), String)>,
+    /// The keys of the groups in the requester's result that `viz` closes by label.
+    pub by_label: BTreeSet<String>,
 }
 
 /// A cell of a pivot's output as an input that pastes the same value.
@@ -135,7 +142,6 @@ pub struct Pivots {
     pub seen: BTreeMap<String, Seen>,
     /// The size of a pivot that is not on a sheet now (undo of a delete or of a change).
     pub remembered: Option<Remembered>,
-    pub keys: Option<CollapseKeys>,
     /// The cells of pivots that `copy` reads, by sheet key.
     pub cells: BTreeMap<String, BTreeMap<(u32, u32), PivotCell>>,
 }
@@ -237,6 +243,11 @@ impl Pivots {
         Some((name, why))
     }
 
+    /// The groups of `o` closed by label that the requester sees, by key.
+    pub fn by_label(&self, o: &SheetObject) -> BTreeSet<String> {
+        self.seen(o).map(|s| s.by_label.clone()).unwrap_or_default()
+    }
+
     /// The key of the group whose label is at `at` from the anchor of `o`.
     pub fn group(&self, o: &SheetObject, at: Anchor) -> Option<&str> {
         let groups = &self.seen(o)?.groups;
@@ -251,11 +262,15 @@ mod tests {
     use serde_json::json;
 
     fn keys(server: u8, wb: u128) -> CollapseKeys {
-        CollapseKeys::new([server; 32], Uuid::from_u128(wb))
+        reading(server, wb, "orders by region")
+    }
+
+    fn reading(server: u8, wb: u128, reads: &str) -> CollapseKeys {
+        CollapseKeys::new([server; 32], Uuid::from_u128(wb), reads.into())
     }
 
     #[test]
-    fn a_group_key_depends_on_the_server_the_workbook_the_pivot_and_the_path() {
+    fn a_group_key_depends_on_the_server_the_workbook_the_pivot_what_it_reads_and_the_path() {
         let path = [json!("North"), json!(null)];
         let k = keys(1, 1).of("p1", &path);
         assert!(is_key(&k), "{k}");
@@ -264,6 +279,7 @@ mod tests {
             keys(2, 1).of("p1", &path),
             keys(1, 2).of("p1", &path),
             keys(1, 1).of("p2", &path),
+            reading(1, 1, "my own by region").of("p1", &path),
             keys(1, 1).of("p1", &path[..1]),
             keys(1, 1).of("p1", &[json!("North"), json!("null")]),
             keys(1, 1).of("p1", &[json!("North,null")]),
@@ -279,15 +295,15 @@ mod tests {
             "source": { "tab": "t1" }, "viz_type": "pivot_table", "params": { "version": 2 }
         }))
         .unwrap();
-        let before = viz.clone();
+        let (before, none) = (viz.clone(), BTreeSet::new());
         for i in 0..1_000u32 {
-            toggle("p1", &mut viz, &format!("{i:016x}"), None).unwrap();
+            toggle(&mut viz, &format!("{i:016x}"), &none).unwrap();
         }
         let full = viz.clone();
-        assert!(toggle("p1", &mut viz, "ffffffffffffffff", None).is_err());
+        assert!(toggle(&mut viz, "ffffffffffffffff", &none).is_err());
         assert_eq!(viz, full);
         for i in 0..1_000u32 {
-            toggle("p1", &mut viz, &format!("{i:016x}"), None).unwrap();
+            toggle(&mut viz, &format!("{i:016x}"), &none).unwrap();
         }
         assert_eq!(without_collapse(&viz), before_with_settings(before));
     }
