@@ -699,10 +699,11 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     setEditing(null);
     setRefs([]);
     if (text === source.input(editing.row, editing.col)) return;
-    barRef.current?.setText?.(text);
-    barText.current = text;
-    // It was begun in the cell: rows moved since then count from there.
+    // It was begun in the cell: rows moved since then count from there. Only for this text: the bar reports the draft while it takes it.
     handedEpoch.current = begun;
+    barRef.current?.setText?.(text);
+    handedEpoch.current = null;
+    barText.current = text;
     barEpoch.current = begun;
   };
 
