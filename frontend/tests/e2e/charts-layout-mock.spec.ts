@@ -42,5 +42,24 @@ test.describe("#1350 chart and dashboard layout, mock API", () => {
       }
       expect(pop.right).toBeLessThanOrEqual(width);
     });
+
+    test(`gauge and big number: each range is one row under its header, ${width}px ${theme}`, async ({ page }) => {
+      for (const kind of ["gauge", "scalar"]) {
+        await open(page, `charts/${kind}`, theme, width);
+        await page.getByRole("tab", { name: "Display" }).click({ timeout: 60_000 });
+        const field = (name: string) => page.getByRole("textbox", { name, exact: true });
+        await expect(field("range 2 name")).toBeVisible();
+        await page.screenshot({ path: `${SHOTS}/ranges-${kind}-${width}-${theme}.png` });
+        for (const n of [1, 2]) {
+          const [min, max, name] = [await box(field(`range ${n} min`)), await box(field(`range ${n} max`)), await box(field(`range ${n} name`))];
+          expect(Math.abs(min.y - max.y), `${kind} range ${n}: min and max on one line`).toBeLessThan(2);
+          expect(Math.abs(min.y - name.y), `${kind} range ${n}: min and label on one line`).toBeLessThan(2);
+          for (const [head, under] of [["Min", min], ["Max", max], ["Label", name]] as const) {
+            const h = await box(page.getByTestId("range-head").getByText(head, { exact: true }));
+            expect(Math.abs(h.x - under.x), `${kind}: "${head}" starts over its field`).toBeLessThanOrEqual(2);
+          }
+        }
+      }
+    });
   }
 });
