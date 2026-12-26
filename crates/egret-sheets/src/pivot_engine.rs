@@ -42,8 +42,11 @@ use crate::sheet::content::{Grid, MAX_COLS, MAX_ROWS};
 use crate::sheet::model::{fold_tab_name, SheetModel};
 use crate::sheet::objects::{a1_range, footprint};
 use crate::sheet::overlay::{Overlay, OverlayOutcome, NOT_AVAILABLE, SPILL};
+use crate::sheet::unknown::{Reach, Unknown};
 use crate::viz::cache::{CachedViz, Clock};
-use crate::viz::layout::{layout, LayoutError, LayoutInput, PivotLayout, MAX_PIVOT_CELLS};
+use crate::viz::layout::{
+    columns_by_definition, layout, LayoutError, LayoutInput, PivotLayout, MAX_PIVOT_CELLS,
+};
 use crate::viz::run::{effective_viz, run_with_pins, to_internal, Answer, DEADLINE};
 use crate::viz::{Labels, SheetViz, VizError};
 
@@ -222,10 +225,9 @@ pub(crate) fn sheet_refs<'a>(
 }
 
 fn named_sheets(input: &str, names: &[(String, &str)], out: &mut BTreeSet<String>) {
-    if !(input.starts_with('=') && input.contains('!')) {
-        return;
-    }
-    for (sheet, _) in crate::sheet::shift::refs(input) {
+    let formula = crate::sheet::shift::as_formula(input).filter(|f| f.contains('!'));
+    let Some(formula) = formula else { return };
+    for (sheet, _) in crate::sheet::shift::refs(&formula) {
         let Some(sheet) = sheet.map(|s| fold_tab_name(&s)) else {
             continue;
         };
@@ -624,10 +626,10 @@ impl Ask<'_> {
 fn failure(e: ApiError<SheetsHttpError>) -> Run {
     let (code, message) = match e {
         ApiError::Domain(SheetsHttpError::SourceForbidden { object }) => (
-            "source_forbidden",
+            SOURCE_FORBIDDEN,
             format!("You do not have read access to {object}"),
         ),
-        ApiError::Auth(Error::Forbidden) => ("source_forbidden", FORBIDDEN.into()),
+        ApiError::Auth(Error::Forbidden) => (SOURCE_FORBIDDEN, FORBIDDEN.into()),
         ApiError::Domain(SheetsHttpError::Viz { code, message, .. }) => (code, message),
         ApiError::Domain(SheetsHttpError::VizUnsupportedEngine) => (
             "unsupported_engine",
@@ -650,6 +652,7 @@ fn failure(e: ApiError<SheetsHttpError>) -> Run {
     Run::Failed { code, message }
 }
 
+const SOURCE_FORBIDDEN: &str = "source_forbidden";
 const FORBIDDEN: &str = "You do not have read access to the source of this pivot";
 
 // ── Placing ─────────────────────────────────────────────────────────────────
@@ -800,8 +803,10 @@ impl PreparedPivots {
         let Some(doc) = doc.or(self.doc.as_deref()) else {
             // No pivot in the workbook: none stays in the model.
             let all = model.tabs().iter().map(|t| (t.key.clone(), Vec::new()));
-            let all = all.collect();
+            let all: Vec<_> = all.collect();
             model.put_overlays_on(all)?;
+            let keys = model.tabs().iter().map(|t| (t.key.clone(), Vec::new()));
+            model.put_unknown(keys.collect())?;
             return Ok(out);
         };
         let now = self.memory.as_ref().map_or_else(Instant::now, |m| m.now());
@@ -869,7 +874,105 @@ impl PreparedPivots {
                 };
             }
         }
+        let mut unknown = Vec::new();
+        for tab in doc.tabs.iter().filter(|t| keys.contains(&t.key)) {
+            let merges = model.tab(&tab.key).map_or(&[][..], |t| &t.grid.merges);
+            let list = pivots(std::slice::from_ref(tab)).filter_map(|(_, o, viz)| {
+                let placed = out.get(o.id())?;
+                self.unknown_cells(placed, viz, &tab.objects, merges)
+            });
+            unknown.push((tab.key.clone(), list.collect()));
+        }
+        model.put_unknown(unknown)?;
         Ok(out)
+    }
+
+    /// The cells a formula cannot know because this pivot has no output to show in them; `None`
+    /// when it has one, or none to come.
+    ///
+    /// * The viewer's own size is known (the result has it, or they saw one within the hour):
+    ///   those cells.
+    /// * Not calculated yet: everything right of and below the anchor, until the first result.
+    /// * It failed: that would keep a whole-column `SUM` at `#N/A` for good, so only where its
+    ///   output could be: the columns its definition gives (all, when it has a column field), and
+    ///   no further than the first cell, table or merge that would block it.
+    fn unknown_cells(
+        &self,
+        placed: &PlacedPivot,
+        viz: &dto::SheetViz,
+        objects: &[SheetObject],
+        merges: &[CellRange],
+    ) -> Option<Unknown> {
+        let v = &placed.view;
+        if matches!(v.state, PivotState::Ok | PivotState::Empty) {
+            return None;
+        }
+        let (r0, c0) = (placed.footprint.r0, placed.footprint.c0);
+        let sized = |e: PivotExtent| CellRange {
+            r0,
+            c0,
+            r1: r0.saturating_add(e.rows.max(1) - 1).min(MAX_ROWS - 1),
+            c1: c0.saturating_add(e.cols.max(1) - 1).min(MAX_COLS - 1),
+        };
+        let seen = || {
+            // Not for a viewer who may no longer read the source.
+            let allowed = v.code.as_deref() != Some(SOURCE_FORBIDDEN);
+            let key = placed.key.as_ref().filter(|_| allowed)?;
+            self.memory.as_ref()?.extents.get(key)
+        };
+        let all = |range| Unknown {
+            range,
+            reach: Reach::All,
+        };
+        if let Some(extent) = v.extent.or_else(seen) {
+            return Some(all(sized(extent)));
+        }
+        let edge = |cols: u32| {
+            sized(PivotExtent {
+                rows: MAX_ROWS,
+                cols,
+            })
+        };
+        if v.state == PivotState::Pending {
+            return Some(all(edge(MAX_COLS)));
+        }
+        let cols = to_internal(viz)
+            .ok()
+            .and_then(|v| columns_by_definition(&v));
+        let tables = objects
+            .iter()
+            .filter(|o| matches!(o, SheetObject::Table { .. }))
+            .filter_map(|o| footprint(o, (MAX_ROWS, MAX_COLS)));
+        Some(Unknown {
+            range: edge(cols.unwrap_or(MAX_COLS)),
+            reach: Reach::UntilFilled(tables.chain(merges.iter().copied()).collect()),
+        })
+    }
+
+    /// Whether a pivot that sheet `tab` shows, or its formulas read on another sheet, is not
+    /// calculated yet: `pivots/run` with no ids calculates it. `doc` as for [`Self::place`].
+    pub(crate) fn waits(
+        &self,
+        model: &SheetModel,
+        placed: &Placed,
+        doc: Option<&WorkbookDoc>,
+        tab: &str,
+    ) -> bool {
+        let pending = |o: &SheetObject| {
+            let p = placed.get(o.id());
+            p.is_some_and(|p| p.view.state == PivotState::Pending)
+        };
+        let on: BTreeSet<&str> = doc
+            .or(self.doc.as_deref())
+            .into_iter()
+            .flat_map(|d| &d.tabs)
+            .filter(|t| t.objects.iter().any(pending))
+            .map(|t| t.key.as_str())
+            .collect();
+        !on.is_empty()
+            && reaches(&model.sheets_read(), tab)
+                .iter()
+                .any(|t| on.contains(t.as_str()))
     }
 
     /// Keeps the sizes `placed` shows for this viewer's later edits.
@@ -881,6 +984,8 @@ impl PreparedPivots {
                 (PivotState::Ok, Some(extent)) => memory.extents.put(key.clone(), extent),
                 // Not known anew: the last size still holds.
                 (PivotState::Pending, _) => {}
+                // A failure that may pass; a viewer who lost the source loses the size too.
+                (PivotState::Error, _) if p.view.code.as_deref() != Some(SOURCE_FORBIDDEN) => {}
                 _ => memory.extents.forget(key),
             }
         }

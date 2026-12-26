@@ -128,6 +128,16 @@ pub fn rewrite(input: &str, here: &str, edit: &Edit<'_>) -> Option<String> {
     rewrite_seen(input, here, edit, &mut |_| {})
 }
 
+/// `input` as a formula with its `=`, when IronCalc reads it as one: `+A1` and `-A1` are formulas
+/// too.
+pub fn as_formula(input: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let signed = input.len() > 1 && input.starts_with(['+', '-']);
+    match input.starts_with('=') {
+        true => Some(input.into()),
+        false => signed.then(|| format!("={input}").into()),
+    }
+}
+
 /// The cells formula `input` points at: the tab as written (`None` on the formula's own tab) and
 /// the zero-based range. Data-tab references (`Orders[Revenue]`) are not cells. A formula IronCalc's
 /// lexer panics on (`=Inputs!INDIRECT("A1")`) is shown as refused and points at nothing.

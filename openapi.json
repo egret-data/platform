@@ -87371,6 +87371,10 @@
               "$ref": "#/components/schemas/ObjectHeader"
             },
             "description": "The object headers of the path's sheet as `open` returns them, when that sheet shows or\nreads a pivot (G4): an edit can block one or make room for it. Absent otherwise."
+          },
+          "pivots_pending": {
+            "type": "boolean",
+            "description": "A pivot this sheet shows, or one on another sheet its formulas read, is not calculated yet\nfor this viewer (G4): call `pivots/run` with `pivots: []`. Until then those formulas are\n`#N/A`. Absent when false."
           }
         }
       },
@@ -116519,6 +116523,10 @@
               "$ref": "#/components/schemas/ObjectHeader"
             },
             "description": "The objects of a sheet tab (G2); absent when there are none or on other tabs."
+          },
+          "pivots_pending": {
+            "type": "boolean",
+            "description": "A pivot this sheet shows, or one on another sheet its formulas read, is not calculated yet\nfor this viewer (G4): call `pivots/run` with `pivots: []`. Until then those formulas are\n`#N/A`. Absent when false."
           }
         }
       },
@@ -117150,6 +117158,10 @@
             "items": {
               "$ref": "#/components/schemas/ObjectHeader"
             }
+          },
+          "pivots_pending": {
+            "type": "boolean",
+            "description": "As in `open`: true when the time was up before every pivot was calculated."
           }
         }
       },

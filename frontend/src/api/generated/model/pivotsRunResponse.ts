@@ -16,4 +16,6 @@ export interface PivotsRunResponse {
   /** The whole grid again (at most 50,000 cells, as `open`). */
   sheet: SheetSnapshot;
   objects: ObjectHeader[];
+  /** As in `open`: true when the time was up before every pivot was calculated. */
+  pivots_pending?: boolean;
 }

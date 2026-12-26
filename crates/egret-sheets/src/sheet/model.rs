@@ -16,6 +16,7 @@ use crate::sheet::content::{Grid, GridCell, StyleAttrs};
 use crate::sheet::cost;
 use crate::sheet::lift::{self, LiftEnv, LiftState};
 use crate::sheet::overlay::SheetOverlays;
+use crate::sheet::unknown::UnknownCells;
 use crate::sheet::whitelist::{self, HIDDEN_SHEET};
 
 /// Cells a snapshot carries before it is `truncated` (spec §7.1).
@@ -38,29 +39,31 @@ pub struct SheetModel {
     pub(super) tabs: Vec<ModelTab>,
     /// IronCalc sheet names in model order, the hidden sheet last. A tab's stored name when
     /// IronCalc and the tab-name rules accept it, else an internal name (see [`internal_name`]).
-    names: Vec<String>,
+    pub(super) names: Vec<String>,
     /// Sentences for cells whose formula the whitelist replaced, by (sheet, row, col).
-    notes: HashMap<(u32, u32, u32), String>,
+    pub(super) notes: HashMap<(u32, u32, u32), String>,
     /// Last computed value of every grid cell, to report what an edit changed.
     values: HashMap<(u32, u32, u32), Computed>,
     /// Pivot output shown on each sheet (G4), by model sheet index. Never part of a grid.
     pub(super) overlays: BTreeMap<u32, SheetOverlays>,
+    /// Cells a pivot without a result may fill, and the formulas held because of them (G4).
+    pub(super) unknown: UnknownCells,
     /// Cells [`Self::set_overlays`] changed that no [`Self::sync`] has reported yet.
     pub(super) unreported: BTreeSet<(u32, u32, u32)>,
     /// Data-tab lift state (spec §6.4); empty when the workbook has no data tab.
     pub(super) lift: LiftState,
     /// Real formulas of cells that panicked IronCalc and are set aside as `#NUM!` in the
     /// IronCalc model only (the grid keeps the user's input). Retried on every evaluation.
-    quarantined: BTreeMap<(u32, u32, u32), String>,
+    pub(super) quarantined: BTreeMap<(u32, u32, u32), String>,
     /// Full IronCalc evaluations run so far (tests pin the quarantine's cost with it).
     evaluations: usize,
     /// The evaluation count at which the running quarantine's budget is spent.
     quarantine_end: usize,
     /// Weighted calls of every formula fed to IronCalc, with the input fed (G6 T2).
-    costs: HashMap<(u32, u32, u32), Costed>,
+    pub(super) costs: HashMap<(u32, u32, u32), Costed>,
     /// Formulas the cost guard set aside as `#NUM!` in the IronCalc model only: the input to
     /// feed back once the workbook fits, and the note the cell had before.
-    too_costly: BTreeMap<(u32, u32, u32), (String, Option<String>)>,
+    pub(super) too_costly: BTreeMap<(u32, u32, u32), (String, Option<String>)>,
     /// Cells written since the last evaluation that did not panic: where the quarantine looks
     /// first.
     dirty: BTreeSet<(u32, u32, u32)>,
@@ -70,7 +73,7 @@ pub struct SheetModel {
 
 /// A fed formula's weighted calls ([`cost::Call`]) and the input IronCalc holds for it.
 #[derive(Debug, Clone)]
-struct Costed {
+pub(super) struct Costed {
     calls: Vec<cost::Call>,
     fed: String,
 }
@@ -162,7 +165,7 @@ pub fn fold_tab_name(name: &str) -> String {
     canonical_tab_name(name).to_lowercase()
 }
 
-fn same_name(a: &str, b: &str) -> bool {
+pub(super) fn same_name(a: &str, b: &str) -> bool {
     fold_tab_name(a) == fold_tab_name(b)
 }
 
@@ -275,6 +278,7 @@ impl SheetModel {
             notes: HashMap::new(),
             values: HashMap::new(),
             overlays: BTreeMap::new(),
+            unknown: UnknownCells::default(),
             unreported: BTreeSet::new(),
             lift: LiftState::new(env),
             quarantined: BTreeMap::new(),
@@ -412,6 +416,7 @@ impl SheetModel {
         self.quarantined.remove(&(sheet, r, c));
         self.costs.remove(&(sheet, r, c));
         self.too_costly.remove(&(sheet, r, c));
+        self.unknown.forget(&(sheet, r, c));
         self.dirty.insert((sheet, r, c));
         self.model
             .set_cell_style(sheet, row, col, &Style::default())
@@ -599,7 +604,8 @@ impl SheetModel {
                     .ok()
                     .flatten();
                 if let Some(f) = formula {
-                    if me.too_costly.contains_key(&(sheet, r, c)) {
+                    let k = (sheet, r, c);
+                    if me.too_costly.contains_key(&k) || me.unknown.holds(&k) {
                         continue;
                     }
                     out.push(((sheet, r, c), f));
@@ -701,7 +707,7 @@ impl SheetModel {
     }
 
     /// Set one cell's input in the IronCalc model only (never the grid).
-    fn set_model_input(&mut self, (s, r, c): (u32, u32, u32), input: &str) {
+    pub(super) fn set_model_input(&mut self, (s, r, c): (u32, u32, u32), input: &str) {
         let _ = self
             .model
             .set_user_input(s, r as i32 + 1, c as i32 + 1, input.to_string());

@@ -1192,6 +1192,7 @@ impl SheetModel {
             self.lift.memo.remove(&k);
         }
         let mut ran = 0usize;
+        self.hold_unknown()?;
         self.evaluate()?;
         if self.lift.calls.is_empty() || self.lift.env.is_none() {
             return Ok(());

@@ -205,6 +205,14 @@ impl Plan {
     }
 }
 
+/// How many columns the pivot takes whatever its data is: it has no column field. `None`: that
+/// depends on the data.
+pub fn columns_by_definition(viz: &SheetViz) -> Option<u32> {
+    let plan = Plan::of(viz);
+    let cols = plan.row_dims.len().max(1) + plan.metrics.len();
+    plan.col_dims.is_empty().then_some(cols as u32)
+}
+
 // ── keys and trees ──────────────────────────────────────────────────────────
 
 /// A label as the browser's `JSON.stringify` / `Map` keys tell labels apart (`-0` is `0`).

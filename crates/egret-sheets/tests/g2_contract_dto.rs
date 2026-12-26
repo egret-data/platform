@@ -193,6 +193,7 @@ fn apply_response() -> ApplyOpsResponse {
         merges: Vec::new(),
         objects: Vec::new(),
         headers: Vec::new(),
+        pivots_pending: false,
     }
 }
 
@@ -233,6 +234,7 @@ fn open_response_objects_are_skipped_when_empty_and_headers_spell_type() {
         refresh_mode: RefreshMode::OnOpen,
         point_at: None,
         objects: Vec::new(),
+        pivots_pending: false,
     };
     assert!(serde_json::to_value(&open)
         .unwrap()

@@ -933,6 +933,11 @@ pub struct OpenTabResponse {
     /// The objects of a sheet tab (G2); absent when there are none or on other tabs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<ObjectHeader>,
+    /// A pivot this sheet shows, or one on another sheet its formulas read, is not calculated yet
+    /// for this viewer (G4): call `pivots/run` with `pivots: []`. Until then those formulas are
+    /// `#N/A`. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pivots_pending: bool,
 }
 
 // ── Window (S0 §4.1 contract) ───────────────────────────────────────────────
@@ -2031,6 +2036,11 @@ pub struct ApplyOpsResponse {
     /// reads a pivot (G4): an edit can block one or make room for it. Absent otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<ObjectHeader>,
+    /// A pivot this sheet shows, or one on another sheet its formulas read, is not calculated yet
+    /// for this viewer (G4): call `pivots/run` with `pivots: []`. Until then those formulas are
+    /// `#N/A`. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pivots_pending: bool,
 }
 
 /// `POST …/tabs/{tab}/pivots/run` (G4): compute the pivots a sheet needs, for this viewer.
@@ -2051,6 +2061,9 @@ pub struct PivotsRunResponse {
     /// The whole grid again (at most 50,000 cells, as `open`).
     pub sheet: SheetSnapshot,
     pub objects: Vec<ObjectHeader>,
+    /// As in `open`: true when the time was up before every pivot was calculated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pivots_pending: bool,
 }
 
 /// `POST …/tabs/{tab}/cells/read`.

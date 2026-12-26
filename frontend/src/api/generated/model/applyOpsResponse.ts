@@ -41,4 +41,10 @@ export interface ApplyOpsResponse {
      * reads a pivot (G4): an edit can block one or make room for it. Absent otherwise.
      */
   headers?: ObjectHeader[];
+  /**
+     * A pivot this sheet shows, or one on another sheet its formulas read, is not calculated yet
+     * for this viewer (G4): call `pivots/run` with `pivots: []`. Until then those formulas are
+     * `#N/A`. Absent when false.
+     */
+  pivots_pending?: boolean;
 }

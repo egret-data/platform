@@ -15,6 +15,7 @@ pub mod ops;
 pub mod overlay;
 pub mod series;
 pub mod shift;
+pub mod unknown;
 pub mod whitelist;
 
 use std::sync::Arc;

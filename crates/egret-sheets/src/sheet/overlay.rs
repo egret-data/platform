@@ -80,6 +80,17 @@ impl SheetOverlays {
         &self.cells
     }
 
+    /// The rows and columns of each pivot that is shown.
+    pub(super) fn placed(
+        &self,
+    ) -> impl Iterator<Item = (std::ops::Range<u32>, std::ops::Range<u32>)> + '_ {
+        let shown = |o: &&Overlay| matches!(o.outcome, OverlayOutcome::Placed(_));
+        self.list.iter().filter(shown).map(|o| {
+            let (rows, cols) = o.size();
+            (o.anchor.r..o.anchor.r + rows, o.anchor.c..o.anchor.c + cols)
+        })
+    }
+
     /// The row and column after the last covered cell.
     pub(super) fn end(&self) -> (u32, u32) {
         self.list.iter().fold((0, 0), |(r, c), o| {

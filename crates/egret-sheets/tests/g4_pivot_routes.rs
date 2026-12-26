@@ -649,8 +649,8 @@ async fn revoked_access_ends_in_60_seconds() {
         for (c, now) in [
             ((0, 0), "#N/A"),
             ((2, 5), "#N/A"),
-            ((0, 5), "0"),
-            ((1, 5), "!"),
+            ((0, 5), "#N/A"),
+            ((1, 5), "#N/A"),
         ] {
             assert_eq!(at(cells, c.0, c.1), now, "{what} {c:?}: {text}");
         }
@@ -1313,4 +1313,152 @@ async fn timing_of_one_large_pivot_and_ten_small_ones() {
     for (name, (first, run, cached, edit)) in out {
         println!("TIMING {name}: open pending {first:?}, run {run:?}, open cached {cached:?}, edit {edit:?}");
     }
+}
+
+// ── cells that are not known ────────────────────────────────────────────────
+
+/// The formulas read below, on sheet `s1` from K1 on: over the pivot at B2, and beside it.
+const READS: [&str; 9] = [
+    "=C3*10",
+    "=SUM(C:C)",
+    "=COUNT(B2:C9)",
+    "=IFERROR(C3,0)",
+    "=C300",
+    "=SUM(Z:Z)",
+    "=A1*2",
+    "=C50",
+    "=C5",
+];
+
+async fn with_reads(objects: Vec<Value>, on_s2: Vec<Value>) -> T {
+    let t = T::new(objects, on_s2).await;
+    let mut cells: Vec<Value> = (0..9).map(|i| json!([i, 10, READS[i]])).collect();
+    cells.push(json!([0, 0, "21"]));
+    t.set(&t.f.owner_tok, "s1", None, json!(cells)).await;
+    t
+}
+
+fn shown(cells: &Value) -> Vec<String> {
+    let text = |v: Value| v.as_str().unwrap_or_default().to_string();
+    (0..9).map(|r| text(at(cells, r, 10))).collect()
+}
+
+const NA: &str = "#N/A";
+
+#[tokio::test]
+async fn no_formula_shows_a_number_for_a_pivot_without_a_result() {
+    let t = with_reads(vec![pivot("p1", 1, 1)], vec![]).await;
+    let tok = t.f.viewer_tok.clone();
+    t.sees(t.f.viewer, &[("a", 4), ("b", 5)]);
+    // The first time nobody knows how far it reaches: every empty cell from B2 on.
+    let (v, s) = t.open(&tok, "s1").await;
+    assert_eq!(v["pivots_pending"], true, "{v}");
+    let cells = &v["sheet"]["cells"];
+    assert_eq!(shown(cells), [NA, NA, NA, NA, NA, NA, "42", NA, NA]);
+    assert_eq!(
+        cells.as_array().unwrap().len(),
+        11,
+        "the cells stay blank: {cells}"
+    );
+    // B2:C5 once it is there.
+    let ran = t.run(&tok, "s1", &s, &[]).await.ok();
+    assert!(ran.get("pivots_pending").is_none(), "{ran}");
+    let known = ["40", "18", "3", "4", "0", "0", "42", "0", "9"];
+    assert_eq!(shown(&ran["sheet"]["cells"]), known);
+    // The result expired but this viewer's size is remembered: only those cells.
+    t.pass(Duration::from_secs(61));
+    let (v, s) = t.open(&tok, "s1").await;
+    assert_eq!(v["pivots_pending"], true);
+    let sized = [NA, NA, NA, NA, "0", "0", "42", "0", NA];
+    assert_eq!(shown(&v["sheet"]["cells"]), sized);
+    // A failure that may pass keeps the size.
+    *t.e.failing.lock().unwrap() = Some("down".into());
+    let v = t.run(&tok, "s1", &s, &[]).await.ok();
+    assert_eq!(header(&v["objects"], "p1")["state"], "error");
+    assert_eq!(shown(&v["sheet"]["cells"]), sized);
+    assert!(v.get("pivots_pending").is_none(), "an error is an answer");
+    let (v, _) = t.open(&tok, "s1").await;
+    assert_eq!(shown(&v["sheet"]["cells"]), sized, "and the next time too");
+    // One who never saw it: its two columns, down to the end of the sheet.
+    let (_, s) = t.open(&t.f.editor_tok, "s1").await;
+    let v = t.run(&t.f.editor_tok, "s1", &s, &[]).await.ok();
+    assert_eq!(header(&v["objects"], "p1")["state"], "error");
+    let failed = [NA, NA, NA, NA, NA, "0", "42", NA, NA];
+    assert_eq!(shown(&v["sheet"]["cells"]), failed);
+}
+
+#[tokio::test]
+async fn a_blocked_pivot_and_a_lost_source_give_no_number_either() {
+    let t = with_reads(vec![pivot("p1", 1, 1)], vec![]).await;
+    let tok = t.f.viewer_tok.clone();
+    // B2:C5 is wanted and C4 is filled, with C5 behind it.
+    t.set(&t.f.owner_tok, "s1", None, json!([[3, 2, "6"]]))
+        .await;
+    let (_, s) = t.open(&tok, "s1").await;
+    let v = t.run(&tok, "s1", &s, &[]).await.ok();
+    assert_eq!(header(&v["objects"], "p1")["state"], "blocked");
+    let cells = &v["sheet"]["cells"];
+    assert_eq!(shown(cells), [NA, NA, NA, NA, "0", "0", "42", "0", NA]);
+    assert_eq!(at(cells, 3, 2), "6");
+    // Room again: numbers again, in the reply to that edit.
+    let v = t.set(&t.f.owner_tok, "s1", None, json!([[3, 2, ""]])).await;
+    assert_eq!(v["pivots_pending"], Value::Null, "{v}");
+    assert_eq!(at(&v["changed"], 0, 10), "10");
+    let (v, _) = t.open(&tok, "s1").await;
+    assert_eq!(at(&v["sheet"]["cells"], 0, 10), "10");
+    // The right to the source goes: the remembered size is not used, and a filled cell ends
+    // what the pivot could have reached.
+    t.e.forbidden.lock().unwrap().insert(t.f.viewer);
+    t.set(&t.f.owner_tok, "s1", None, json!([[99, 1, "end"]]))
+        .await;
+    t.pass(Duration::from_secs(61));
+    let (_, s) = t.open(&tok, "s1").await;
+    let v = t.run(&tok, "s1", &s, &[]).await.ok();
+    assert_eq!(header(&v["objects"], "p1")["code"], "source_forbidden");
+    let cells = &v["sheet"]["cells"];
+    assert_eq!(shown(cells), [NA, NA, NA, NA, "0", "0", "42", NA, NA]);
+}
+
+#[tokio::test]
+async fn open_says_when_a_pivot_of_another_sheet_is_pending() {
+    let t = T::new(vec![], vec![pivot("p9", 0, 0)]).await;
+    let tok = t.f.owner_tok.clone();
+    let (v, _) = t.open(&tok, "s1").await;
+    assert!(v.get("pivots_pending").is_none(), "nothing reads it: {v}");
+    // Through a formula of the sheet between them.
+    t.set(
+        &tok,
+        "data",
+        None,
+        json!([[20, 0, "=Two!B2"], [21, 0, "=COUNT(Two!A:B)"]]),
+    )
+    .await;
+    let v = t
+        .set(
+            &tok,
+            "s1",
+            None,
+            json!([[0, 0, "=Data!A21"], [1, 0, "=+Data!A22"]]),
+        )
+        .await;
+    assert!(v.get("pivots_pending").is_none(), "the edit waited: {v}");
+    t.pass(Duration::from_secs(61));
+    let (v, s) = t.open(&tok, "s1").await;
+    assert_eq!(v["pivots_pending"], true, "{v}");
+    assert!(v.get("objects").is_none(), "no header here says so");
+    let cells = &v["sheet"]["cells"];
+    assert_eq!((at(cells, 0, 0), at(cells, 1, 0)), (json!(NA), json!(NA)));
+    // Someone else, who has no size: the same.
+    let (v, _) = t.open(&t.f.viewer_tok, "s1").await;
+    let cells = &v["sheet"]["cells"];
+    assert_eq!((at(cells, 0, 0), at(cells, 1, 0)), (json!(NA), json!(NA)));
+    let v = t.run(&tok, "s1", &s, &[]).await.ok();
+    assert!(v.get("pivots_pending").is_none(), "{v}");
+    let cells = &v["sheet"]["cells"];
+    assert_eq!((at(cells, 0, 0), at(cells, 1, 0)), (json!("1"), json!("3")));
+    // An edit that cannot wait long enough says so too.
+    t.pass(Duration::from_secs(61));
+    *t.e.delay.lock().unwrap() = Duration::from_secs(4);
+    let v = t.set(&tok, "s1", None, json!([[5, 0, "1"]])).await;
+    assert_eq!(v["pivots_pending"], true, "{v}");
 }

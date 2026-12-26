@@ -302,7 +302,7 @@ pub(crate) async fn open_sheet(
     let want = Want::new(&tab.key, Wait::CacheOnly);
     let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, Some(issued_at)).await?;
     let of_pivots = pivots.clone();
-    let (model, snapshot, warnings, placed) = with_model(
+    let (model, snapshot, warnings, placed, waits) = with_model(
         st,
         ctx,
         wb,
@@ -313,7 +313,8 @@ pub(crate) async fn open_sheet(
         move |m, placed| {
             let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
             let warnings = point_warnings(&m, &tab_key, warned, &of_pivots);
-            Ok((m, snap, warnings, placed))
+            let waits = of_pivots.waits(&m, &placed, None, &tab_key);
+            Ok((m, snap, warnings, placed, waits))
         },
     )
     .await?;
@@ -341,6 +342,7 @@ pub(crate) async fn open_sheet(
         refresh_mode: RefreshMode::OnOpen,
         point_at: None,
         objects: object_headers(st, ctx, wb, tab, &reads, &placed, now).await,
+        pivots_pending: waits,
     })
 }
 
@@ -536,6 +538,7 @@ enum OpsOutcome {
         object_tabs: BTreeSet<String>,
         objects_changed: usize,
         placed: Placed,
+        waits: bool,
         refs: Option<Arc<pivot_engine::SheetRefs>>,
     },
 }
@@ -726,6 +729,7 @@ pub(crate) async fn apply_ops(
             // The edit may have made room for a pivot, taken it, moved it or changed it.
             let placed = edited.place(&mut model, Some(&after.doc))?;
             let (changed, styles) = model.sync(&applied.touched)?;
+            let waits = edited.waits(&model, &placed, Some(&after.doc), &path_key);
             let refs = pivot_engine::has_pivots(&after.doc).then(|| {
                 let tabs = model.tabs().iter();
                 let grids = tabs.map(|t| (t.key.as_str(), t.name.as_str(), &t.grid));
@@ -765,6 +769,7 @@ pub(crate) async fn apply_ops(
                 object_tabs: applied.object_tabs,
                 objects_changed: applied.objects_changed,
                 placed,
+                waits,
                 refs,
             })
         },
@@ -790,6 +795,7 @@ pub(crate) async fn apply_ops(
         object_tabs,
         objects_changed,
         placed,
+        waits,
         refs,
     } = outcome
     else {
@@ -991,6 +997,7 @@ pub(crate) async fn apply_ops(
             })
             .collect(),
         headers,
+        pivots_pending: waits,
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }
@@ -1115,7 +1122,8 @@ pub(crate) async fn run_pivots_on(
     };
     let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
     let tab_key = tab.to_string();
-    let (model, sheet, placed) = with_model(
+    let of_pivots = pivots.clone();
+    let (model, sheet, placed, waits) = with_model(
         st,
         ctx,
         wb,
@@ -1125,7 +1133,8 @@ pub(crate) async fn run_pivots_on(
         pivots,
         move |m, placed| {
             let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
-            Ok((m, snap, placed))
+            let waits = of_pivots.waits(&m, &placed, None, &tab_key);
+            Ok((m, snap, placed, waits))
         },
     )
     .await?;
@@ -1135,7 +1144,11 @@ pub(crate) async fn run_pivots_on(
     let reads = crate::refresh::point::Reads::held(at, pins);
     let now = issued_at.unwrap_or_else(chrono::Utc::now);
     let objects = object_headers(st, ctx, wb, t, &reads, &placed, now).await;
-    Ok(PivotsRunResponse { sheet, objects })
+    Ok(PivotsRunResponse {
+        sheet,
+        objects,
+        pivots_pending: waits,
+    })
 }
 
 fn check_range(r: &CellRange) -> Result<(), ValidationError> {

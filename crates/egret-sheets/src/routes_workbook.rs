@@ -3204,6 +3204,7 @@ async fn open_data(
         refresh_mode: at.mode,
         point_at,
         objects: Vec::new(),
+        pivots_pending: false,
     })
 }
 
