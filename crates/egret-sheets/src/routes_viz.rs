@@ -227,7 +227,6 @@ fn drill_http(
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 410, description = "The session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
@@ -239,12 +238,17 @@ pub(crate) async fn run_pivots(
 ) -> SheetsResult<Json<PivotsRunResponse>> {
     // Read access first: a non-reader learns nothing about the workbook.
     let wb = readable_workbook(&st, &ctx, id).await?;
-    let _req: PivotsRunRequest = parse_body(body)?;
-    if find_tab(&wb.doc, &tab_key)?.kind != TabKind::Sheet {
-        return Err(ValidationError::new("tab", "pivots are computed for a sheet tab").into());
+    let req: PivotsRunRequest = parse_body(body)?;
+    // A run that met a workbook which moved on runs once more on the fresh row: what the engine
+    // answered is in the viewer's cache by then.
+    match crate::routes_cells::run_pivots_on(&st, &ctx, &wb, &tab_key, &req).await {
+        Err(e) if crate::routes_cells::moved_on(&e) => {
+            let wb = readable_workbook(&st, &ctx, id).await?;
+            crate::routes_cells::run_pivots_on(&st, &ctx, &wb, &tab_key, &req).await
+        }
+        done => done,
     }
-    // G4 T3 froze the contract; T5 implements it.
-    Err(domain(SheetsHttpError::NotImplemented))
+    .map(Json)
 }
 
 #[utoipa::path(

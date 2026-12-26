@@ -129,22 +129,28 @@ pub fn rewrite(input: &str, here: &str, edit: &Edit<'_>) -> Option<String> {
 }
 
 /// The cells formula `input` points at: the tab as written (`None` on the formula's own tab) and
-/// the zero-based range. Data-tab references (`Orders[Revenue]`) are not cells.
+/// the zero-based range. Data-tab references (`Orders[Revenue]`) are not cells. A formula IronCalc's
+/// lexer panics on (`=Inputs!INDIRECT("A1")`) is shown as refused and points at nothing.
 pub fn refs(input: &str) -> Vec<(Option<String>, CellRange)> {
     let mut out = Vec::new();
-    rewrite_seen(input, "", &Edit::Offset { dr: 0, dc: 0 }, &mut |r| {
-        let row = |p: &Pt| (p.row - 1).clamp(0, MAX_R - 1) as u32;
-        let col = |p: &Pt| (p.col - 1).clamp(0, MAX_C - 1) as u32;
-        let (mut r0, mut r1) = (row(&r.a).min(row(&r.b)), row(&r.a).max(row(&r.b)));
-        let (mut c0, mut c1) = (col(&r.a).min(col(&r.b)), col(&r.a).max(col(&r.b)));
-        if !uses_rows(r.form) {
-            (r0, r1) = (0, MAX_ROWS - 1);
-        }
-        if !uses_cols(r.form) {
-            (c0, c1) = (0, MAX_COLS - 1);
-        }
-        out.push((r.sheet.clone(), CellRange { r0, c0, r1, c1 }));
+    let read = crate::sheet::whitelist::parse_guarded(|| {
+        rewrite_seen(input, "", &Edit::Offset { dr: 0, dc: 0 }, &mut |r| {
+            let row = |p: &Pt| (p.row - 1).clamp(0, MAX_R - 1) as u32;
+            let col = |p: &Pt| (p.col - 1).clamp(0, MAX_C - 1) as u32;
+            let (mut r0, mut r1) = (row(&r.a).min(row(&r.b)), row(&r.a).max(row(&r.b)));
+            let (mut c0, mut c1) = (col(&r.a).min(col(&r.b)), col(&r.a).max(col(&r.b)));
+            if !uses_rows(r.form) {
+                (r0, r1) = (0, MAX_ROWS - 1);
+            }
+            if !uses_cols(r.form) {
+                (c0, c1) = (0, MAX_COLS - 1);
+            }
+            out.push((r.sheet.clone(), CellRange { r0, c0, r1, c1 }));
+        })
     });
+    if read.is_err() {
+        out.clear();
+    }
     out
 }
 

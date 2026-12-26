@@ -141,19 +141,19 @@ impl SheetModel {
 
     /// [`Self::set_overlays`] of several sheets with one evaluation.
     pub fn set_overlays_on(&mut self, sheets: Vec<(String, Vec<Overlay>)>) -> Result<(), String> {
-        let mut changed = false;
+        self.put_overlays_on(sheets)?;
+        self.settle()
+    }
+
+    /// [`Self::set_overlays_on`] without the evaluation, for a [`Self::settle`] or [`Self::sync`]
+    /// that follows.
+    pub fn put_overlays_on(&mut self, sheets: Vec<(String, Vec<Overlay>)>) -> Result<(), String> {
         for (tab, overlays) in sheets {
             let Some(sheet) = self.tab(&tab).map(|t| t.sheet) else {
                 return Err(format!("no sheet {tab} to show a pivot on"));
             };
-            changed |= self.replace_overlays(sheet, overlays)?;
+            self.stale |= self.replace_overlays(sheet, overlays)?;
         }
-        if !changed {
-            return Ok(());
-        }
-        self.evaluate_lifted()?;
-        let moved = self.recompute();
-        self.unreported.extend(moved);
         Ok(())
     }
 

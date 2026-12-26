@@ -7,6 +7,7 @@
 //! rev, so the next keystroke does not rebuild.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -26,10 +27,11 @@ use crate::audit;
 use crate::collab::lease::{self, LeaseCheck};
 use crate::collab::routes_edit::{lease_refused, write_guard};
 use crate::dto::{
-    ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, OpenTabResponse, ReadCellsRequest,
-    ReadCellsResponse, RefreshMode, SheetCell, SheetTab, TabKind, TabMerges, TabObjects,
-    ValidationError, Workbook,
+    ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, OpenTabResponse, PivotsRunRequest,
+    PivotsRunResponse, ReadCellsRequest, ReadCellsResponse, RefreshMode, SheetCell, SheetObject,
+    SheetTab, TabKind, TabMerges, TabObjects, ValidationError, Workbook,
 };
+use crate::pivot_engine::{self, Placed, PreparedPivots, Wait, Want};
 use crate::routes_workbook::{
     domain, etag, find_tab, if_match, read_json, readable_workbook, resolve, session_error,
     SheetsApiState, SheetsHttpError, SheetsResult, PERM_WRITE,
@@ -56,7 +58,7 @@ fn internal(msg: impl std::fmt::Display) -> ApiError<SheetsHttpError> {
 /// still names (an autosave coalesced into the same version). Then the answer is
 /// [`moved_on`]'s 409, never a 500; a content missing while the row is unchanged stays an
 /// internal error.
-async fn load_grids(
+pub(crate) async fn load_grids(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
@@ -168,6 +170,10 @@ pub(crate) fn moved_on(e: &ApiError<SheetsHttpError>) -> bool {
 /// The run needs the workbook's permit and a global one ([`EvalGate`]); waiting for them counts
 /// against the same cap. The blocking thread keeps its permits, and its model keeps counting
 /// toward the cache's byte cap, until it really ends, even after the request answered 503.
+///
+/// `pivots` are the requester's own, prepared before this (their SQL never runs under the cap):
+/// they replace whatever pivots the model showed, and the job gets how each one stands.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn with_model<T, F>(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -175,11 +181,12 @@ pub(crate) async fn with_model<T, F>(
     key: &CacheKey,
     pins: &BTreeMap<String, i64>,
     session_issued_at: Option<chrono::DateTime<chrono::Utc>>,
+    pivots: PreparedPivots,
     job: F,
 ) -> SheetsResult<T>
 where
     T: Send + 'static,
-    F: FnOnce(SheetModel) -> Result<T, String> + Send + 'static,
+    F: FnOnce(SheetModel, Placed) -> Result<T, String> + Send + 'static,
 {
     let deadline = tokio::time::Instant::now() + st.sheets.limits.eval_timeout;
     let permits = st
@@ -199,16 +206,19 @@ where
     };
     let cache = st.sheets.cache.clone();
     let ran = EvalGate::run_blocking(permits, deadline, move || {
-        let model = match (cached, grids) {
+        let mut model = match (cached, grids) {
             (Some(mut m), _) => {
                 m.set_lift_deadline(deadline.into_std());
                 m
             }
-            (None, Some((g, env))) => SheetModel::build_with(g, env)?,
+            (None, Some((g, env))) => SheetModel::assemble(g, env)?,
             (None, None) => unreachable!("grids are loaded on a cache miss"),
         };
+        let placed = pivots.place(&mut model, None)?;
         let _held = cache.hold(model.approx_bytes());
-        job(model)
+        model.settle()?;
+        pivots.remember(&placed);
+        job(model, placed)
     })
     .await
     .map_err(gate_error)?;
@@ -289,13 +299,24 @@ pub(crate) async fn open_sheet(
     let session = st.signer.encode(&claims);
     let key = CacheKey::new(wb.id, wb.rev, viewer, Some(&session), &pins);
     let tab_key = tab.key.clone();
-    let (model, snapshot, warnings) =
-        with_model(st, ctx, wb, &key, &pins, Some(issued_at), move |m| {
+    let want = Want::new(&tab.key, Wait::CacheOnly);
+    let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, Some(issued_at)).await?;
+    let of_pivots = pivots.clone();
+    let (model, snapshot, warnings, placed) = with_model(
+        st,
+        ctx,
+        wb,
+        &key,
+        &pins,
+        Some(issued_at),
+        pivots,
+        move |m, placed| {
             let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
-            let warnings = point_warnings(&m, &tab_key, warned);
-            Ok((m, snap, warnings))
-        })
-        .await?;
+            let warnings = point_warnings(&m, &tab_key, warned, &of_pivots);
+            Ok((m, snap, warnings, placed))
+        },
+    )
+    .await?;
     let sheet = snapshot.ok_or_else(|| internal("opened tab is not in the model"))?;
     st.sheets.cache.put(key, model);
     audit::emit(
@@ -319,7 +340,7 @@ pub(crate) async fn open_sheet(
         warnings,
         refresh_mode: RefreshMode::OnOpen,
         point_at: None,
-        objects: object_headers(st, ctx, wb, tab, &reads, now).await,
+        objects: object_headers(st, ctx, wb, tab, &reads, &placed, now).await,
     })
 }
 
@@ -338,12 +359,25 @@ fn point_warnings(
     model: &SheetModel,
     tab: &str,
     warned: Vec<crate::lift_engine::WarnedTab>,
+    pivots: &PreparedPivots,
 ) -> Vec<crate::dto::TabWarning> {
     if warned.is_empty() {
         return Vec::new();
     }
     let names: Vec<&str> = warned.iter().map(|e| e.name.as_str()).collect();
-    let read = model.data_tabs_read(tab, &names);
+    let mut read = model.data_tabs_read(tab, &names);
+    // The pivots its numbers come from read their tables too.
+    let tabs = model.tabs().iter();
+    let refs = pivot_engine::sheet_refs(tabs.map(|t| (t.key.as_str(), t.name.as_str(), &t.grid)));
+    let by_pivots = pivots.tables(&pivot_engine::reaches(&refs, tab));
+    let fold = crate::sheet::model::fold_tab_name;
+    let by_pivots: BTreeSet<String> = by_pivots.iter().map(|n| fold(n)).collect();
+    read.extend(
+        names
+            .iter()
+            .filter(|n| by_pivots.contains(&fold(n)))
+            .map(|n| n.to_string()),
+    );
     let mut out = Vec::new();
     for w in warned
         .into_iter()
@@ -357,46 +391,21 @@ fn point_warnings(
     out
 }
 
-/// A pivot no run has answered for this viewer. G4 T5 reads the viewer's results here.
-fn pivot_not_run(viz: &crate::dto::SheetViz) -> crate::dto::PivotView {
-    use crate::dto::PivotState;
-    let none = |zone: &str| {
-        let fields = viz.params.pointer(&format!("/spec/{zone}"));
-        fields.and_then(Value::as_array).is_none_or(Vec::is_empty)
-    };
-    // The rule of `viz::layout`: no value field, or nothing to group by.
-    let empty = none("metrics") || (none("dimensions") && none("columns"));
-    crate::dto::PivotView {
-        state: if empty {
-            PivotState::Empty
-        } else {
-            PivotState::Pending
-        },
-        message: None,
-        code: None,
-        extent: None,
-        header_rows: 0,
-        label_cols: 0,
-        toggles: Vec::new(),
-        warnings: Vec::new(),
-        masked_fields: Vec::new(),
-        data_as_of: None,
-    }
-}
-
 /// The headers of the objects on `tab` for `open` (G2 T4): a table's columns come from a
 /// describe of its source as the viewer, so the engine's masks and row filters apply; a
 /// failed describe (or a source the viewer cannot resolve) leaves `columns` empty and the
-/// sheet still opens. `reads` is what the sheet's own formulas were read at.
-async fn object_headers(
+/// sheet still opens. `reads` is what the sheet's own formulas were read at; `placed` is how this
+/// viewer's pivots stand.
+pub(crate) async fn object_headers(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
     tab: &SheetTab,
     reads: &crate::refresh::point::Reads,
+    placed: &Placed,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<crate::dto::ObjectHeader> {
-    use crate::dto::{ObjectHeader, SheetObject};
+    use crate::dto::ObjectHeader;
     /// How many sources are described at once.
     const DESCRIBE_AT_ONCE: usize = 4;
     if tab.objects.is_empty() {
@@ -414,6 +423,8 @@ async fn object_headers(
                 crate::sheet::content::MAX_COLS,
             ),
         );
+        let shown = placed.get(obj.id());
+        let footprint = shown.map_or(footprint, |p| Some(p.footprint));
         let (kind, anchor) = match obj {
             SheetObject::Table { anchor, .. } => ("table", *anchor),
             SheetObject::Pivot { anchor, .. } => ("pivot", *anchor),
@@ -442,10 +453,7 @@ async fn object_headers(
             data_as_of,
             pinned,
             error,
-            pivot: match obj {
-                SheetObject::Pivot { viz, .. } => Some(pivot_not_run(viz)),
-                _ => None,
-            },
+            pivot: shown.map(|p| p.view.clone()),
         }
     }))
     .await
@@ -461,7 +469,6 @@ async fn precheck_sources(
     before: &crate::dto::WorkbookDoc,
     ops: &mut [CellOp],
 ) -> SheetsResult<()> {
-    use crate::dto::SheetObject;
     let mut known: Vec<crate::dto::TabSource> =
         crate::source::sources_of(before).cloned().collect();
     for (index, op) in ops.iter_mut().enumerate() {
@@ -528,6 +535,8 @@ enum OpsOutcome {
         objects: ops::ObjectMap,
         object_tabs: BTreeSet<String>,
         objects_changed: usize,
+        placed: Placed,
+        refs: Option<Arc<pivot_engine::SheetRefs>>,
     },
 }
 
@@ -646,88 +655,120 @@ pub(crate) async fn apply_ops(
         .filter(|t| t.kind == TabKind::Sheet)
         .map(|t| (t.key.clone(), t.objects.clone()))
         .collect();
+    // The pivots are ready before the evaluation deadline starts.
+    let want = Want {
+        also: pivot_engine::sheets_of_ops(&req.ops, &wb.doc),
+        ..Want::new(&tab, Wait::UpTo(pivot_engine::EDIT_WAIT))
+    };
+    let pivots = match pivot_engine::prepare(&st, &ctx, &wb, want, &pins, issued_at).await {
+        Err(ApiError::Domain(SheetsHttpError::VersionConflict { current_rev, .. })) => {
+            return Err(stale_write(&st, &ctx, id, &guard, current_rev).await)
+        }
+        done => done?,
+    };
+    let (edited, pivots_after) = (pivots.clone(), pivots.clone());
     let deadline = std::time::Instant::now() + st.sheets.limits.eval_timeout;
     let handle = tokio::runtime::Handle::current();
     let (st2, ctx2, mut after) = (st.clone(), ctx.clone(), wb.clone());
-    let outcome = with_model(&st, &ctx, &wb, &key, &pins, issued_at, move |mut model| {
-        let mut values: BTreeMap<String, BTreeMap<(u32, u32), String>> = BTreeMap::new();
-        for (src_tab, range) in ops::value_sources(&op_list) {
-            values
-                .entry(src_tab.clone())
-                .or_default()
-                .extend(model.value_inputs(&src_tab, range));
-        }
-        let env = ops::Env {
-            data_tabs: &data_tabs,
-            names: &names,
-            values: &values,
-            max_rows,
-            footprints: &footprints,
-        };
-        let applied = {
-            let mut grids = model.grids_mut();
-            ops::apply_in(&mut grids, &env, &path_key, &op_list, &mut object_map)
-        };
-        let applied = match applied {
-            Ok(a) => a,
-            Err(f) => return Ok(OpsOutcome::Failed(f)),
-        };
-        // The formulas of this request read the tables it leaves behind, not those it found.
-        // `precheck_sources` has checked that the caller may read every source new to the
-        // document; the queries run as the caller like all lifts.
-        let before = crate::doc::data_sources(&after.doc);
-        for t in &mut after.doc.tabs {
-            if let Some(list) = object_map.get(&t.key) {
-                t.objects.clone_from(list);
+    let outcome = with_model(
+        &st,
+        &ctx,
+        &wb,
+        &key,
+        &pins,
+        issued_at,
+        pivots,
+        move |mut model, _| {
+            let mut values: BTreeMap<String, BTreeMap<(u32, u32), String>> = BTreeMap::new();
+            for (src_tab, range) in ops::value_sources(&op_list) {
+                values
+                    .entry(src_tab.clone())
+                    .or_default()
+                    .extend(model.value_inputs(&src_tab, range));
             }
-        }
-        if !same_tables(&before, &crate::doc::data_sources(&after.doc)) && model.names_data_tabs() {
-            let env = handle
-                .block_on(tokio::time::timeout_at(deadline.into(), async {
-                    let pins = crate::lift_engine::read_pins(&st2, &ctx2, &after, held).await?;
-                    crate::lift_engine::prepare(&st2, &ctx2, &after, &pins, deadline, issued_at)
-                        .await
-                }))
-                .map_err(|_| "reading the edited tables ran out of time".to_string())?
-                .map_err(|_| "the edited tables could not be read".to_string())?;
-            model.replace_env(env)?;
-        }
-        let (changed, styles) = model.sync(&applied.touched)?;
-        let contents = model
-            .tabs()
-            .iter()
-            .filter(|t| applied.tabs.contains(&t.key))
-            .map(|t| {
-                (
-                    t.key.clone(),
-                    NewContent::of(t.grid.to_content(), t.grid.filled()),
-                )
+            let env = ops::Env {
+                data_tabs: &data_tabs,
+                names: &names,
+                values: &values,
+                max_rows,
+                footprints: &footprints,
+            };
+            let applied = {
+                let mut grids = model.grids_mut();
+                ops::apply_in(&mut grids, &env, &path_key, &op_list, &mut object_map)
+            };
+            let applied = match applied {
+                Ok(a) => a,
+                Err(f) => return Ok(OpsOutcome::Failed(f)),
+            };
+            // The formulas of this request read the tables it leaves behind, not those it found.
+            // `precheck_sources` has checked that the caller may read every source new to the
+            // document; the queries run as the caller like all lifts.
+            let before = crate::doc::data_sources(&after.doc);
+            for t in &mut after.doc.tabs {
+                if let Some(list) = object_map.get(&t.key) {
+                    t.objects.clone_from(list);
+                }
+            }
+            if !same_tables(&before, &crate::doc::data_sources(&after.doc))
+                && model.names_data_tabs()
+            {
+                let env = handle
+                    .block_on(tokio::time::timeout_at(deadline.into(), async {
+                        let pins = crate::lift_engine::read_pins(&st2, &ctx2, &after, held).await?;
+                        crate::lift_engine::prepare(&st2, &ctx2, &after, &pins, deadline, issued_at)
+                            .await
+                    }))
+                    .map_err(|_| "reading the edited tables ran out of time".to_string())?
+                    .map_err(|_| "the edited tables could not be read".to_string())?;
+                model.replace_env(env)?;
+            }
+            // The edit may have made room for a pivot, taken it, moved it or changed it.
+            let placed = edited.place(&mut model, Some(&after.doc))?;
+            let (changed, styles) = model.sync(&applied.touched)?;
+            let refs = pivot_engine::has_pivots(&after.doc).then(|| {
+                let tabs = model.tabs().iter();
+                let grids = tabs.map(|t| (t.key.as_str(), t.name.as_str(), &t.grid));
+                Arc::new(pivot_engine::sheet_refs(grids))
+            });
+            let contents = model
+                .tabs()
+                .iter()
+                .filter(|t| applied.tabs.contains(&t.key))
+                .map(|t| {
+                    (
+                        t.key.clone(),
+                        NewContent::of(t.grid.to_content(), t.grid.filled()),
+                    )
+                })
+                .collect();
+            let extent = model.tab(&path_key).map_or((0, 0), |t| t.grid.extent());
+            let merges = model
+                .tabs()
+                .iter()
+                .filter(|t| applied.merges.contains(&t.key))
+                .map(|t| TabMerges {
+                    tab: t.key.clone(),
+                    ranges: t.grid.merges.clone(),
+                })
+                .collect();
+            Ok(OpsOutcome::Done {
+                merges,
+                filled: model.filled(),
+                model,
+                inverse: applied.inverse,
+                changed,
+                styles,
+                contents,
+                extent,
+                objects: object_map,
+                object_tabs: applied.object_tabs,
+                objects_changed: applied.objects_changed,
+                placed,
+                refs,
             })
-            .collect();
-        let extent = model.tab(&path_key).map_or((0, 0), |t| t.grid.extent());
-        let merges = model
-            .tabs()
-            .iter()
-            .filter(|t| applied.merges.contains(&t.key))
-            .map(|t| TabMerges {
-                tab: t.key.clone(),
-                ranges: t.grid.merges.clone(),
-            })
-            .collect();
-        Ok(OpsOutcome::Done {
-            merges,
-            filled: model.filled(),
-            model,
-            inverse: applied.inverse,
-            changed,
-            styles,
-            contents,
-            extent,
-            objects: object_map,
-            object_tabs: applied.object_tabs,
-            objects_changed: applied.objects_changed,
-        })
-    })
+        },
+    )
     .await;
     // The content a save pruned since the row was read: a stale write like any other.
     let outcome = match outcome {
@@ -748,6 +789,8 @@ pub(crate) async fn apply_ops(
         objects: object_map,
         object_tabs,
         objects_changed,
+        placed,
+        refs,
     } = outcome
     else {
         let OpsOutcome::Failed(f) = outcome else {
@@ -860,6 +903,33 @@ pub(crate) async fn apply_ops(
             model,
         );
     }
+    pivots_after.remember(&placed);
+    let headers = match refs {
+        // A rename rewrote formulas, so what they point at is read again next time.
+        Some(refs) => {
+            let sheets = pivot_engine::reaches(&refs, &tab);
+            if !rewrote {
+                let memory = &st.sheets.viz.pivots;
+                memory.remember_refs(saved.id, saved.rev, refs);
+            }
+            let reads_pivot = saved.doc.tabs.iter().any(|t| {
+                sheets.contains(&t.key) && t.objects.iter().any(|o| placed.contains_key(o.id()))
+            });
+            // The edit is saved: nothing from here on may fail the request.
+            let at = match reads_pivot {
+                true => crate::refresh::point::open_at(&st, id, false).await.ok(),
+                false => None,
+            };
+            if let (Some(at), Ok(path_tab)) = (at, find_tab(&saved.doc, &tab)) {
+                let reads = crate::refresh::point::Reads::held(at, pins.clone());
+                let now = issued_at.unwrap_or_else(chrono::Utc::now);
+                object_headers(&st, &ctx, &saved, &path_tab, &reads, &placed, now).await
+            } else {
+                Vec::new()
+            }
+        }
+        None => Vec::new(),
+    };
     audit::emit(&st.audit, &ctx, audit::UPDATE, saved.id, saved.version, {
         let mut detail = json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched });
         if objects_changed > 0 {
@@ -920,8 +990,7 @@ pub(crate) async fn apply_ops(
                 })
             })
             .collect(),
-        // G4 T5 fills it.
-        headers: Vec::new(),
+        headers,
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }
@@ -999,7 +1068,9 @@ async fn read_cells_on(
     );
     let range = req.range;
     let tab_key = tab.to_string();
-    let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
+    let want = Want::new(tab, Wait::UpTo(pivot_engine::EDIT_WAIT));
+    let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
+    let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
         let cells = m.read(&tab_key, range);
         Ok((m, cells))
     })
@@ -1007,6 +1078,64 @@ async fn read_cells_on(
     st.sheets.cache.put(key, model);
     let cells = cells.ok_or_else(|| internal("read tab is not in the model"))?;
     Ok(Json(ReadCellsResponse { cells }))
+}
+
+/// `pivots/run`: the pivots the sheet needs, asked as the requester, then the whole sheet again.
+pub(crate) async fn run_pivots_on(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &str,
+    req: &PivotsRunRequest,
+) -> SheetsResult<PivotsRunResponse> {
+    let t = find_tab(&wb.doc, tab)?;
+    let t = &*t;
+    if t.kind != TabKind::Sheet {
+        return Err(ValidationError::new("tab", "pivots are computed for a sheet tab").into());
+    }
+    let (held, issued_at) = check_session(st, ctx, wb, tab, Some(&req.session))?;
+    for (i, id) in req.pivots.iter().enumerate() {
+        let is_pivot = |o: &SheetObject| matches!(o, SheetObject::Pivot { .. }) && o.id() == id;
+        if !t.objects.iter().any(is_pivot) {
+            let field = format!("pivots[{i}]");
+            return Err(ValidationError::new(field, "not a pivot on this sheet").into());
+        }
+    }
+    let pins = crate::lift_engine::read_pins(st, ctx, wb, held).await?;
+    let key = CacheKey::new(
+        wb.id,
+        wb.rev,
+        ctx.principal.user_id.0,
+        Some(&req.session),
+        &pins,
+    );
+    let want = Want {
+        only: (!req.pivots.is_empty()).then_some(req.pivots.as_slice()),
+        ..Want::new(tab, Wait::Full)
+    };
+    let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
+    let tab_key = tab.to_string();
+    let (model, sheet, placed) = with_model(
+        st,
+        ctx,
+        wb,
+        &key,
+        &pins,
+        issued_at,
+        pivots,
+        move |m, placed| {
+            let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
+            Ok((m, snap, placed))
+        },
+    )
+    .await?;
+    st.sheets.cache.put(key, model);
+    let sheet = sheet.ok_or_else(|| internal("the sheet is not in the model"))?;
+    let at = crate::refresh::point::open_at(st, wb.id, false).await?;
+    let reads = crate::refresh::point::Reads::held(at, pins);
+    let now = issued_at.unwrap_or_else(chrono::Utc::now);
+    let objects = object_headers(st, ctx, wb, t, &reads, &placed, now).await;
+    Ok(PivotsRunResponse { sheet, objects })
 }
 
 fn check_range(r: &CellRange) -> Result<(), ValidationError> {

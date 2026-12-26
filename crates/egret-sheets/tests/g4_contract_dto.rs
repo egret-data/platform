@@ -244,7 +244,6 @@ fn the_openapi_document_names_the_contract() {
         ("403", "session_forbidden"),
         ("404", ""),
         ("410", "session_expired"),
-        ("501", "not_implemented"),
         ("503", "sheet_eval_timeout"),
     ] {
         let d = run["responses"][status]["description"].as_str();

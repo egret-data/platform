@@ -64,6 +64,8 @@ pub struct SheetModel {
     /// Cells written since the last evaluation that did not panic: where the quarantine looks
     /// first.
     dirty: BTreeSet<(u32, u32, u32)>,
+    /// Something was put into IronCalc that no evaluation has seen yet.
+    pub(super) stale: bool,
 }
 
 /// A fed formula's weighted calls ([`cost::Call`]) and the input IronCalc holds for it.
@@ -223,6 +225,17 @@ impl SheetModel {
         tabs: Vec<(String, String, Grid)>,
         env: Option<LiftEnv>,
     ) -> Result<Self, String> {
+        let mut me = Self::assemble(tabs, env)?;
+        me.settle()?;
+        Ok(me)
+    }
+
+    /// [`Self::build_with`] before the first evaluation: pivots placed now are there when the
+    /// formulas (and the queries they lift) first read them. [`Self::settle`] must follow.
+    pub fn assemble(
+        tabs: Vec<(String, String, Grid)>,
+        env: Option<LiftEnv>,
+    ) -> Result<Self, String> {
         let mut model = Model::new_empty("egret", "en", "UTC", "en").map_err(ic)?;
         let mut out = Vec::with_capacity(tabs.len());
         let mut names: Vec<String> = Vec::with_capacity(tabs.len() + 1);
@@ -270,6 +283,7 @@ impl SheetModel {
             costs: HashMap::new(),
             too_costly: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            stale: true,
         };
         for t in 0..me.tabs.len() {
             let sheet = me.tabs[t].sheet;
@@ -283,8 +297,6 @@ impl SheetModel {
                 me.write_cell(sheet, r, c, Some(&cell))?;
             }
         }
-        me.evaluate_lifted()?;
-        me.recompute();
         Ok(me)
     }
 
@@ -292,6 +304,22 @@ impl SheetModel {
     #[doc(hidden)]
     pub fn evaluations(&self) -> usize {
         self.evaluations
+    }
+
+    /// Evaluates when something changed since the last evaluation; the next [`Self::sync`]
+    /// reports what moved, except after the first one, when there was nothing before.
+    pub fn settle(&mut self) -> Result<(), String> {
+        if !self.stale {
+            return Ok(());
+        }
+        let first = self.evaluations == 0;
+        self.evaluate_lifted()?;
+        self.stale = false;
+        let moved = self.recompute();
+        if !first {
+            self.unreported.extend(moved);
+        }
+        Ok(())
     }
 
     pub fn tabs(&self) -> &[ModelTab] {
@@ -958,6 +986,7 @@ impl SheetModel {
             }
         }
         self.evaluate_lifted()?;
+        self.stale = false;
         let mut changed_keys = std::mem::take(&mut self.unreported);
         for (key, cells) in touched {
             if let Some(t) = self.tab(key) {

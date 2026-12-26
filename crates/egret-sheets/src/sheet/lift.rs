@@ -348,7 +348,7 @@ fn table_refs(text: &str) -> Vec<TableRef> {
 
 /// The names formula `input` reads as data tabs (`Orders` of `Orders[Revenue]`), whether or not
 /// the workbook has them.
-pub(super) fn tables_named(input: &str) -> Vec<String> {
+pub(crate) fn tables_named(input: &str) -> Vec<String> {
     match input.strip_prefix('=') {
         Some(body) if body.contains('[') => table_refs(body).into_iter().map(|r| r.name).collect(),
         _ => Vec::new(),

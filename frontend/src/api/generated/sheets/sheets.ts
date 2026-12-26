@@ -7194,11 +7194,6 @@ export type sheetsRunPivotsResponse500 = {
   status: 500
 }
 
-export type sheetsRunPivotsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsRunPivotsResponse503 = {
   data: ErrorBody
   status: 503
@@ -7207,7 +7202,7 @@ export type sheetsRunPivotsResponse503 = {
 export type sheetsRunPivotsResponseSuccess = (sheetsRunPivotsResponse200) & {
   headers: Headers;
 };
-export type sheetsRunPivotsResponseError = (sheetsRunPivotsResponse400 | sheetsRunPivotsResponse401 | sheetsRunPivotsResponse403 | sheetsRunPivotsResponse404 | sheetsRunPivotsResponse410 | sheetsRunPivotsResponse500 | sheetsRunPivotsResponse501 | sheetsRunPivotsResponse503) & {
+export type sheetsRunPivotsResponseError = (sheetsRunPivotsResponse400 | sheetsRunPivotsResponse401 | sheetsRunPivotsResponse403 | sheetsRunPivotsResponse404 | sheetsRunPivotsResponse410 | sheetsRunPivotsResponse500 | sheetsRunPivotsResponse503) & {
   headers: Headers;
 };
 

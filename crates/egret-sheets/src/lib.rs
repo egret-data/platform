@@ -29,6 +29,7 @@ pub mod import;
 pub mod index;
 pub mod lift_engine;
 pub mod mask;
+pub mod pivot_engine;
 pub mod progress;
 pub mod refresh;
 pub mod resolved;

@@ -105,14 +105,14 @@ async fn a_clients_extent_is_never_stored() {
         )
         .await;
         assert_eq!(s, StatusCode::OK, "{op}: {v}");
-        assert!(!v.to_string().contains("extent"), "{op}: {v}");
+        assert!(!v["objects"].to_string().contains("extent"), "{op}: {v}");
         assert_no_extent(&f, wb, op).await;
     }
 }
 
-/// Until T5 runs pivots, each viewer's header says so and covers the anchor only.
+/// The header of a pivot that shows nothing says why and covers the anchor only.
 #[tokio::test]
-async fn an_opened_sheet_reports_its_pivots_as_pending_or_empty() {
+async fn an_opened_sheet_says_why_a_pivot_shows_nothing() {
     let f = fixture(2).await;
     let mut fields = spec();
     fields["metrics"] = json!([]);
@@ -132,7 +132,8 @@ async fn an_opened_sheet_reports_its_pivots_as_pending_or_empty() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let o = v["objects"].as_array().unwrap();
     assert_eq!(o[0]["pivot"], Value::Null, "a table: {v}");
-    assert_eq!(o[1]["pivot"]["state"], "pending", "{v}");
+    // The fixture's table is on a connection that does not exist.
+    assert_eq!(o[1]["pivot"]["state"], "error", "{v}");
     assert_eq!(o[1]["pivot"]["extent"], Value::Null, "{v}");
     assert_eq!(
         o[1]["footprint"],
@@ -146,7 +147,7 @@ async fn an_opened_sheet_reports_its_pivots_as_pending_or_empty() {
 }
 
 #[tokio::test]
-async fn what_later_tasks_build_answers_501_after_the_checks() {
+async fn runs_are_checked_and_what_later_tasks_build_answers_501() {
     let f = fixture(2).await;
     let wb = workbook(&f, vec![pivot(spec())]).await;
     let run = |tok: String, tab: &'static str, body: Value| {
@@ -158,14 +159,11 @@ async fn what_later_tasks_build_answers_501_after_the_checks() {
     };
     let body = json!({ "session": "x", "pivots": ["p1"] });
     let (viewer, outsider) = (f.viewer_tok.clone(), f.outsider_tok.clone());
+    // `x` is no session.
     let (s, code) = run(viewer.clone(), "s1", body.clone()).await;
     assert_eq!(
         (s, code.as_str()),
-        (StatusCode::NOT_IMPLEMENTED, "not_implemented")
-    );
-    assert_eq!(
-        run(viewer.clone(), "s1", json!({ "session": "x" })).await.0,
-        StatusCode::NOT_IMPLEMENTED
+        (StatusCode::BAD_REQUEST, "invalid_session")
     );
     assert_eq!(
         run(viewer.clone(), "nope", body.clone()).await.0,

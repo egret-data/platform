@@ -29,6 +29,7 @@ use crate::export::job::{self, InsertError, JobRow};
 use crate::export::run::{run_job, AuditInfo, ExportPlan, JobInput, RowMap};
 use crate::export::styled::{has_formats, StyledSheet};
 use crate::export::{safe_file_name, ExportColumn, XLSX_MAX_DATA_ROWS};
+use crate::pivot_engine::{self, Wait, Want};
 use crate::routes_cells::{check_session, with_model};
 use crate::routes_workbook::{
     domain, find_tab, readable_workbook, session_error, tab_context, SheetsApiState,
@@ -664,9 +665,11 @@ async fn sheet_plan(
         &pins,
     );
     let tab_key = tab.key.clone();
+    let want = Want::new(&tab.key, Wait::Full);
+    let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
     let gone = || Error::Internal(anyhow::anyhow!("export tab is not in the model"));
     if req.format == ExportFormat::Xlsx {
-        let (model, sheet) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
+        let (model, sheet) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
             let sheet = m
                 .tab(&tab_key)
                 .map(|t| StyledSheet::new(&t.grid, |r, c| m.value(t, r, c), selection, cap));
@@ -681,7 +684,7 @@ async fn sheet_plan(
             ExportPlan::Styled(Arc::new(sheet)),
         ));
     }
-    let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
+    let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
         let cells = m
             .tab(&tab_key)
             .map(|t| has_formats(&t.grid, range))

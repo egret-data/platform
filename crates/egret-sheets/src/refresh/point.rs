@@ -269,6 +269,8 @@ pub(crate) enum ReadFail {
 /// reads the same snapshot, even when its data changes in between.
 pub(crate) struct Reads {
     pub at: OpenAt,
+    /// The snapshots of a session that is open already: a source it holds is read there.
+    held: BTreeMap<String, i64>,
     #[allow(clippy::type_complexity)]
     seen: std::sync::Mutex<
         BTreeMap<(Uuid, String), Arc<tokio::sync::OnceCell<Result<Primary, ReadFail>>>>,
@@ -277,8 +279,14 @@ pub(crate) struct Reads {
 
 impl Reads {
     pub fn new(at: OpenAt) -> Self {
+        Self::held(at, BTreeMap::new())
+    }
+
+    /// The reads of an open session, at the snapshots `pins` it was opened with.
+    pub fn held(at: OpenAt, pins: BTreeMap<String, i64>) -> Self {
         Self {
             at,
+            held: pins,
             seen: Default::default(),
         }
     }
@@ -290,6 +298,17 @@ impl Reads {
         ctx: &WorkspaceContext,
         src: &ResolvedSource,
     ) -> Result<Primary, ReadFail> {
+        if let Some((key, snap)) = src
+            .pin_key()
+            .and_then(|k| self.held.get(&k).map(|s| (k, *s)))
+        {
+            return Ok(Primary {
+                at_point: self.at.held(src) == Some((key.clone(), snap)),
+                pins: BTreeMap::from([(key, snap)]),
+                warnings: Vec::new(),
+                columns: None,
+            });
+        }
         let key = (src.database_id, src.from_clause(&BTreeMap::new()));
         let cell = {
             let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());

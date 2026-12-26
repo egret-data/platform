@@ -300,6 +300,11 @@ pub enum SheetsHttpError {
 /// `export_forbidden` (S4 spec §6.3).
 pub const EXPORT_FORBIDDEN_MESSAGE: &str = "You can open this workbook but not download its data. \
 Ask a workspace admin for export rights.";
+/// `unsupported_engine` of a pivot or chart.
+pub(crate) const VIZ_ENGINE_MESSAGE: &str = "Pivots and charts need a Trino connection.";
+/// `viz_timeout`.
+pub(crate) const VIZ_TIMEOUT_MESSAGE: &str =
+    "This pivot took more than 60 seconds. Add a filter or remove a field.";
 /// `too_many_exports` (S4 spec §6.3).
 pub const TOO_MANY_EXPORTS_MESSAGE: &str =
     "You already have 2 downloads in progress. Wait for one to finish.";
@@ -446,7 +451,7 @@ impl IntoResponse for SheetsHttpError {
             Self::VizUnsupportedEngine => (
                 StatusCode::BAD_REQUEST,
                 Json(ErrorBody {
-                    error: "Pivots and charts need a Trino connection.".into(),
+                    error: VIZ_ENGINE_MESSAGE.into(),
                     code: Some("unsupported_engine".into()),
                     details: None,
                 }),
@@ -464,8 +469,7 @@ impl IntoResponse for SheetsHttpError {
             Self::VizTimeout => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(ErrorBody {
-                    error: "This pivot took more than 60 seconds. Add a filter or remove a field."
-                        .into(),
+                    error: VIZ_TIMEOUT_MESSAGE.into(),
                     code: Some("viz_timeout".into()),
                     details: None,
                 }),
