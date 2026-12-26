@@ -37,13 +37,13 @@ use egret_query_api::{Engine, Limits};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::dto::RangeSource;
 use crate::dto::ValidationError;
+use crate::dto::{PivotState, RangeSource};
 use crate::dto::{
     SheetTab, TabKind, VizColumn, VizRunRequest, VizRunResponse, VizWarning, VizWarningCode,
     WorkbookDoc,
 };
-use crate::pivot_engine::{Wait, Want};
+use crate::pivot_engine::{PivotGap, Wait, Want};
 use crate::routes_cells::{check_session, with_model};
 use crate::routes_workbook::{
     calc_lookups, calc_plan, data_source, describe, domain, find_tab, lookup_sources,
@@ -983,10 +983,21 @@ async fn run_range(
     // The same key as the S2 cell routes: per workbook revision, viewer and session.
     let key = CacheKey::new(wb.id, wb.rev, viewer, session, &pins);
     let read = src.clone();
-    let (model, table) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
-        let t = range_table(&m, &read);
-        Ok((m, t))
-    })
+    let of_pivots = pivots.clone();
+    let (model, table, gap) = with_model(
+        st,
+        ctx,
+        wb,
+        &key,
+        &pins,
+        issued_at,
+        pivots,
+        move |m, placed| {
+            let t = range_table(&m, &read);
+            let gap = of_pivots.gap(&m, &placed, &read.tab, &read.range);
+            Ok((m, t, gap))
+        },
+    )
     .await?;
     st.sheets.cache.put(key, model);
     let table = table.ok_or_else(|| {
@@ -994,7 +1005,17 @@ async fn run_range(
             "range chart: sheet tab is not in the model"
         )))
     })?;
-    let answer = aggregate(&table, viz, DEFAULT_MAX_ROWS).map_err(|e| viz_http(e, &labels))?;
+    // A pivot without a result leaves its cells blank: the chart would miss a field or draw what is
+    // left, and the user would be told to remove the field from a good chart.
+    let unavailable = |g: PivotGap| domain(SheetsHttpError::PivotUnavailable(Box::new(g)));
+    let empty = match gap {
+        Some(g) if g.state != PivotState::Empty => return Err(unavailable(g)),
+        gap => gap,
+    };
+    let answer = aggregate(&table, viz, DEFAULT_MAX_ROWS).map_err(|e| match (&e, empty) {
+        (VizError::FieldMissing(_), Some(g)) => unavailable(g),
+        _ => viz_http(e, &labels),
+    })?;
     Ok(VizRunResponse {
         columns: answer.columns,
         rows: answer.rows,

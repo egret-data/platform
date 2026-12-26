@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use common::sheet_mutation;
+use egret_analytics_api::{SheetChartError, SheetChartPort};
+use egret_core::{Principal, UserId, WorkspaceContext, WorkspaceId};
 use egret_sheets::sheet::cache::CacheKey;
+use egret_sheets::viz::port::SheetsChartPort;
 use g4_common::*;
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
@@ -719,17 +722,144 @@ async fn a_run_checks_rights_session_and_ids() {
 
 // ── other sheets, charts, exports ───────────────────────────────────────────
 
-#[tokio::test]
-async fn formulas_charts_and_exports_read_a_pivot_of_another_sheet() {
-    let chart = json!({ "type": "chart", "id": "c1", "name": "Chart", "anchor": { "r": 30, "c": 0 },
+/// The chart object `c1` of the sum of `amount` by `region` over cells `(r0, c0, r1, c1)` of `s2`.
+fn range_chart((r0, c0, r1, c1): (u32, u32, u32, u32)) -> Value {
+    json!({ "type": "chart", "id": "c1", "name": "Chart", "anchor": { "r": 30, "c": 0 },
         "px": { "w": 400, "h": 300 },
         "viz": { "viz_type": "bar", "filters": [],
             "source": { "range": { "tab": "s2", "headers": true,
-                                   "range": { "r0": 0, "c0": 0, "r1": 2, "c1": 1 } } },
+                                   "range": { "r0": r0, "c0": c0, "r1": r1, "c1": c1 } } },
             "params": { "version": 2, "settings": {},
                         "spec": { "dimensions": ["region"], "metrics": ["sum:sum:amount"], "columns": [],
                                   "filters": [], "orderby": [], "row_limit": 100,
-                                  "rollup_groups": [], "temporal_units": {} } } } });
+                                  "rollup_groups": [], "temporal_units": {} } } } })
+}
+
+/// The chart `c1` as the route answers it and as a dashboard tile does.
+async fn chart_and_tile(t: &T, tok: &str, who: Uuid) -> (Reply, Result<(), SheetChartError>) {
+    let route = t.post(tok, "c1", "viz/run", json!({ "session": "" })).await;
+    let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+        .bind(&t.f.slug)
+        .fetch_one(&t.f.db.pool)
+        .await
+        .unwrap();
+    let ctx = WorkspaceContext {
+        workspace_id: WorkspaceId(ws),
+        principal: Principal {
+            user_id: UserId(who),
+            email: "who@egret.local".into(),
+            platform_roles: vec![],
+            permissions: vec![],
+            group_ids: vec![],
+            impersonator: None,
+        },
+        workspace_role: "ws_viewer".into(),
+    };
+    let port = SheetsChartPort::new(t.f.state.clone());
+    let tile = port.run(&ctx, Uuid::new_v4(), t.wb, "c1").await;
+    (route, tile.map(|_| ()))
+}
+
+/// The chart says what is wrong with the pivot it reads, not that a field is gone: someone who
+/// removed the field would break a good chart.
+#[tokio::test]
+async fn a_chart_over_a_pivot_without_a_result_gives_the_pivots_reason() {
+    let t = T::new(vec![range_chart((0, 0, 2, 1))], vec![pivot("p9", 0, 0)]).await;
+    let lead = "The pivot \"Pivot p9\" in this range has no result.";
+    // It failed.
+    *t.e.failing.lock().unwrap() = Some("Cannot cast 'alphaville' to bigint".into());
+    let (r, tile) = chart_and_tile(&t, &t.f.editor_tok, t.f.editor).await;
+    let said = format!("{lead} This pivot could not be calculated. Try again later.");
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+    assert_eq!(r.1["code"], "pivot_unavailable");
+    assert_eq!(r.1["error"], said);
+    let why = json!({ "id": "p9", "state": "error", "code": "engine_error" });
+    assert_eq!(r.1["details"], json!({ "pivot": why }));
+    assert_eq!(tile, Err(SheetChartError::Invalid(said)));
+    *t.e.failing.lock().unwrap() = None;
+
+    // The viewer may not read its source; the others still can.
+    t.e.forbidden.lock().unwrap().insert(t.f.viewer);
+    let (r, tile) = chart_and_tile(&t, &t.f.viewer_tok, t.f.viewer).await;
+    assert_eq!(r.0, StatusCode::FORBIDDEN, "{}", r.1);
+    assert_eq!(r.1["code"], "source_forbidden");
+    let said = r.1["error"].as_str().unwrap().to_string();
+    assert!(
+        said.starts_with(lead) && said.contains("You do not have read access to"),
+        "{said}"
+    );
+    assert_eq!(r.1["details"]["pivot"]["state"], "error");
+    assert_eq!(tile, Err(SheetChartError::Invalid(said)));
+    let (r, tile) = chart_and_tile(&t, &t.f.owner_tok, t.f.owner).await;
+    assert_eq!(r.ok()["rows"], json!([["north", 1], ["south", 2]]));
+    assert_eq!(tile, Ok(()));
+
+    // It has no room.
+    let cell = json!([{ "op": "set", "r": 5, "c": 1, "input": "mine" }]);
+    t.ops_unseen("s2", cell).await;
+    t.sees(t.f.owner, &[("a", 1), ("b", 2), ("c", 3), ("d", 4)]);
+    t.pass(Duration::from_secs(61));
+    let (r, tile) = chart_and_tile(&t, &t.f.owner_tok, t.f.owner).await;
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+    let said = format!(
+        "{lead} This pivot needs A1:B6, but B6 is not empty. Clear those cells or move the pivot."
+    );
+    assert_eq!(r.1["error"], said);
+    assert_eq!(r.1["details"]["pivot"]["state"], "blocked");
+    assert_eq!(tile, Err(SheetChartError::Invalid(said)));
+}
+
+#[tokio::test]
+async fn a_chart_over_a_pending_pivot_says_try_again() {
+    let list: Vec<Value> = (0..5)
+        .map(|i| {
+            let mut p = pivot(&format!("p{i}"), 0, i * 4);
+            p["viz"]["filters"] =
+                json!([{ "column": "region", "op": "ne", "values": [format!("x{i}")] }]);
+            p
+        })
+        .collect();
+    let t = T::with(vec![range_chart((0, 16, 2, 17))], list, |st| {
+        st.sheets.viz.timeout = Duration::from_secs(3);
+    })
+    .await;
+    *t.e.delay.lock().unwrap() = Duration::from_millis(1700);
+    let r = t
+        .post(&t.f.owner_tok, "c1", "viz/run", json!({ "session": "" }))
+        .await;
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+    assert_eq!(
+        r.1["error"],
+        "The pivot \"Pivot p4\" in this range has no result. It is not calculated yet. Try again in a moment."
+    );
+    let why = json!({ "id": "p4", "state": "pending", "code": null });
+    assert_eq!(r.1["details"]["pivot"], why);
+}
+
+/// Only a pivot under the chart counts: typed cells beside a failed one are still charted.
+#[tokio::test]
+async fn a_chart_beside_a_failed_pivot_is_drawn() {
+    let t = T::new(vec![range_chart((0, 0, 2, 1))], vec![pivot("p9", 0, 5)]).await;
+    let cells = json!([
+        [0, 0, "region"],
+        [0, 1, "sum:amount"],
+        [1, 0, "a"],
+        [1, 1, "4"],
+        [2, 0, "b"],
+        [2, 1, "6"]
+    ]);
+    t.set(&t.f.owner_tok, "s2", None, cells).await;
+    // The result of the edit's own run is gone, and the next one fails.
+    t.pass(Duration::from_secs(61));
+    *t.e.failing.lock().unwrap() = Some("down".into());
+    let (r, tile) = chart_and_tile(&t, &t.f.owner_tok, t.f.owner).await;
+    assert_eq!(r.ok()["rows"], json!([["a", 4], ["b", 6]]));
+    assert_eq!(tile, Ok(()));
+}
+
+#[tokio::test]
+async fn formulas_charts_and_exports_read_a_pivot_of_another_sheet() {
+    let chart = range_chart((0, 0, 2, 1));
     let t = T::new(vec![chart], vec![pivot("p9", 0, 0)]).await;
     let tok = t.f.viewer_tok.clone();
     t.sees(t.f.viewer, &[("mine", 77), ("yours", 5)]);
@@ -788,6 +918,24 @@ async fn formulas_charts_and_exports_read_a_pivot_of_another_sheet() {
         .unwrap();
     let csv = String::from_utf8_lossy(&bytes);
     assert!(csv.contains("theirs,33") && !csv.contains("mine"), "{csv}");
+}
+
+/// A pivot that fills a part of the range: the chart is not drawn from what is left.
+#[tokio::test]
+async fn a_chart_partly_over_a_failed_pivot_is_not_drawn_from_the_rest() {
+    let t = T::new(vec![range_chart((0, 0, 5, 1))], vec![pivot("p9", 2, 0)]).await;
+    let cells = json!([
+        [0, 0, "region"],
+        [0, 1, "sum:amount"],
+        [1, 0, "a"],
+        [1, 1, "4"]
+    ]);
+    t.set(&t.f.owner_tok, "s2", None, cells).await;
+    t.pass(Duration::from_secs(61));
+    *t.e.failing.lock().unwrap() = Some("down".into());
+    let (r, _) = chart_and_tile(&t, &t.f.owner_tok, t.f.owner).await;
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+    assert_eq!(r.1["code"], "pivot_unavailable");
 }
 
 // ── changes under way ───────────────────────────────────────────────────────

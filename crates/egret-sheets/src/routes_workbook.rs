@@ -231,6 +231,10 @@ pub enum SheetsHttpError {
         message: String,
         fields: Vec<String>,
     },
+    /// 409 `pivot_unavailable`: a chart's range holds a pivot that has no result for the viewer;
+    /// 403 `source_forbidden` when that is because they may not read its source. The message is
+    /// the pivot's own, `details` its `id`, `state` and `code`.
+    PivotUnavailable(Box<crate::pivot_engine::PivotGap>),
     /// 400 `unsupported_engine`: pivots and charts build Trino SQL.
     VizUnsupportedEngine,
     /// 429 `too_many_runs`: the viewer already has the maximum of viz runs going.
@@ -448,6 +452,24 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
+            Self::PivotUnavailable(gap) => {
+                let (status, code) = match gap.forbidden() {
+                    true => (StatusCode::FORBIDDEN, "source_forbidden"),
+                    false => (StatusCode::CONFLICT, "pivot_unavailable"),
+                };
+                let details = serde_json::json!({
+                    "pivot": { "id": gap.id, "state": gap.state, "code": gap.code }
+                });
+                (
+                    status,
+                    Json(ErrorBody {
+                        error: gap.message,
+                        code: Some(code.into()),
+                        details: Some(details),
+                    }),
+                )
+                    .into_response()
+            }
             Self::VizUnsupportedEngine => (
                 StatusCode::BAD_REQUEST,
                 Json(ErrorBody {

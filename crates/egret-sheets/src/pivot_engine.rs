@@ -699,6 +699,23 @@ pub struct PlacedPivot {
 /// Every pivot of the workbook by object id.
 pub type Placed = BTreeMap<String, PlacedPivot>;
 
+/// A pivot without a result in the cells somebody wants to read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PivotGap {
+    pub id: String,
+    pub state: PivotState,
+    pub code: Option<String>,
+    /// Names the pivot and gives its own reason.
+    pub message: String,
+}
+
+impl PivotGap {
+    /// The viewer may not read what the pivot reads.
+    pub(crate) fn forbidden(&self) -> bool {
+        self.code.as_deref() == Some(SOURCE_FORBIDDEN)
+    }
+}
+
 fn view(state: PivotState) -> PivotView {
     PivotView {
         state,
@@ -1064,6 +1081,57 @@ impl PreparedPivots {
             range: edge(cols.unwrap_or(MAX_COLS)),
             reach: Reach::UntilFilled(tables.chain(merges.iter().copied()).collect()),
         })
+    }
+
+    /// The pivot of sheet `tab` that leaves cells of `range` without a value, as a formula over
+    /// them would find it: one that stands in the range before one that may reach it, and one
+    /// with nothing to show last.
+    pub(crate) fn gap(
+        &self,
+        model: &SheetModel,
+        placed: &Placed,
+        tab: &str,
+        range: &CellRange,
+    ) -> Option<PivotGap> {
+        let doc = self.doc.as_deref()?;
+        let sheet = doc.tabs.iter().find(|t| t.key == tab)?;
+        let merges = model.tab(tab).map_or(&[][..], |t| &t.grid.merges);
+        let (mut reaching, mut empty) = (None, None);
+        for (_, o, viz) in pivots(std::slice::from_ref(sheet)) {
+            let Some(p) = placed.get(o.id()) else {
+                continue;
+            };
+            let why = match (p.view.state, &p.view.message) {
+                (PivotState::Ok, _) => continue,
+                (_, Some(m)) => m.as_str(),
+                (PivotState::Empty, None) => "It has nothing to show yet.",
+                (_, None) => "It is not calculated yet. Try again in a moment.",
+            };
+            let gap = || PivotGap {
+                id: o.id().to_string(),
+                state: p.view.state,
+                code: p.view.code.clone(),
+                message: format!(
+                    "The pivot \"{}\" in this range has no result. {why}",
+                    o.name()
+                ),
+            };
+            let inside = meets(&p.footprint, range);
+            if p.view.state == PivotState::Empty {
+                if inside {
+                    empty.get_or_insert_with(gap);
+                }
+            } else if self
+                .unknown_cells(p, viz, &sheet.objects, merges)
+                .is_some_and(|u| model.reads_unknown(tab, &u, range))
+            {
+                if inside {
+                    return Some(gap());
+                }
+                reaching.get_or_insert_with(gap);
+            }
+        }
+        reaching.or(empty)
     }
 
     /// Whether a pivot that sheet `tab` shows, or its formulas read on another sheet, is not

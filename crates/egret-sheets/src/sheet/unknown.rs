@@ -82,6 +82,18 @@ fn count(rows: Option<&Vec<u32>>, r0: u32, r1: u32) -> u32 {
     (before(r1.saturating_add(1)) - before(r0)) as u32
 }
 
+/// Adds the cells the pivots of a sheet show to its filled ones.
+fn add_placed(o: &SheetOverlays, sheet: u32, filled: &mut Columns) {
+    for (rows, cols) in o.placed() {
+        for c in cols {
+            let list = filled.entry((sheet, c)).or_default();
+            list.extend(rows.clone());
+            list.sort_unstable();
+            list.dedup();
+        }
+    }
+}
+
 impl Unknown {
     /// Whether a cell of `range` on the same sheet is not known; `filled` are the known cells.
     fn meets(&self, sheet: u32, range: &CellRange, filled: &Columns) -> bool {
@@ -170,6 +182,21 @@ impl SheetModel {
             }
         }
         Ok(())
+    }
+
+    /// Whether `range` of `tab` has a cell that `area` leaves unknown.
+    pub(crate) fn reads_unknown(&self, tab: &str, area: &Unknown, range: &CellRange) -> bool {
+        let Some(t) = self.tab(tab) else { return false };
+        let mut filled = Columns::new();
+        for ((r, c), cell) in &t.grid.cells {
+            if !cell.input.is_empty() {
+                filled.entry((t.sheet, *c)).or_default().push(*r);
+            }
+        }
+        if let Some(o) = self.overlays.get(&t.sheet) {
+            add_placed(o, t.sheet, &mut filled);
+        }
+        area.meets(t.sheet, range, &filled)
     }
 
     /// The other sheets the formulas of each sheet point at, by key, for a model with unknown
@@ -265,14 +292,7 @@ impl SheetModel {
                     });
             }
             if let Some(o) = self.overlays.get(&t.sheet).filter(|_| watched) {
-                for (rows, cols) in o.placed() {
-                    for c in cols {
-                        let list = filled.entry((t.sheet, c)).or_default();
-                        list.extend(rows.clone());
-                        list.sort_unstable();
-                        list.dedup();
-                    }
-                }
+                add_placed(o, t.sheet, &mut filled);
             }
         }
 

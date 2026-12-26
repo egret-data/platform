@@ -1026,6 +1026,7 @@ fn viz_run_declares_its_error_responses() {
         ("400", "viz_source_missing"),
         ("400", "unsupported_engine"),
         ("403", "source_forbidden"),
+        ("409", "pivot_unavailable"),
         ("422", "viz_too_heavy"),
         ("429", "too_many_runs"),
         ("503", "viz_timeout"),
