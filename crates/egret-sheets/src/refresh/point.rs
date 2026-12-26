@@ -282,6 +282,11 @@ impl Reads {
         Self::held(at, BTreeMap::new())
     }
 
+    /// Whether these are the reads of a session that is open already.
+    pub fn in_session(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     /// The reads of an open session, at the snapshots `pins` it was opened with.
     pub fn held(at: OpenAt, pins: BTreeMap<String, i64>) -> Self {
         Self {

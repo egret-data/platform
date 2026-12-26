@@ -134,6 +134,11 @@ impl SessionSigner {
         Self { key }
     }
 
+    /// The server's sheets key, for other keyed hashes with a label of their own.
+    pub(crate) fn key(&self) -> [u8; 32] {
+        self.key
+    }
+
     fn mac(&self, signed: &str) -> HmacSha256 {
         let mut mac = HmacSha256::new_from_slice(&self.key).expect("hmac takes any key length");
         mac.update(signed.as_bytes());

@@ -14,8 +14,9 @@ import type { StylePatch } from './stylePatch';
 export interface PivotPartStyle {
   part: PivotPart;
   /**
-     * The value field the style is for, as the pivot's `metrics` spell it (`sum:amount`); null
-     * for all of them. Only with `part: values`; anything else is 400.
+     * The value field the style is for, as the pivot's `metrics` spell it (`sum:amount`), applied
+     * after the styles for all of them. The number format of the values also shows the field's
+     * totals, unless their part has one. Null for all of them. Only with `part: values`; anything else is 400.
      * @nullable
      */
   metric?: string | null;

@@ -525,6 +525,9 @@ async fn precheck_sources(
 #[allow(clippy::large_enum_variant)]
 enum OpsOutcome {
     Failed(OpFailure),
+    PasteBlocked {
+        index: usize,
+    },
     Done {
         model: SheetModel,
         inverse: Vec<CellOp>,
@@ -539,6 +542,7 @@ enum OpsOutcome {
         objects_changed: usize,
         placed: Placed,
         waits: bool,
+        pivot_pastes: Vec<ops::PivotPaste>,
         refs: Option<Arc<pivot_engine::SheetRefs>>,
     },
 }
@@ -563,13 +567,12 @@ enum OpsOutcome {
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
         (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
+        (status = 403, description = "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`, or a `copy` of cells of a pivot, whose values are data too; nothing is written. Advisory for `set_range`: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 409, description = "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
-        (status = 501, description = "`pivot_toggle` is not built yet (`not_implemented`); nothing is stored", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
@@ -608,16 +611,9 @@ pub(crate) async fn apply_ops(
     {
         return Err(domain(SheetsHttpError::DocSchema));
     }
-    // G4 T3 froze the op; T6 implements it.
-    if req
-        .ops
-        .iter()
-        .any(|op| matches!(op, CellOp::PivotToggle { .. }))
-    {
-        return Err(domain(SheetsHttpError::NotImplemented));
-    }
     precheck_sources(&st, &ctx, &wb.doc, &mut req.ops).await?;
-    if !ws_settings.paste_allowed() {
+    let paste_allowed = ws_settings.paste_allowed();
+    if !paste_allowed {
         if let Some(index) = ops::first_data_paste(&req.ops) {
             return Err(domain(SheetsHttpError::PasteBlocked { index }));
         }
@@ -681,7 +677,7 @@ pub(crate) async fn apply_ops(
         &pins,
         issued_at,
         pivots,
-        move |mut model, _| {
+        move |mut model, before_edit| {
             let mut values: BTreeMap<String, BTreeMap<(u32, u32), String>> = BTreeMap::new();
             for (src_tab, range) in ops::value_sources(&op_list) {
                 values
@@ -689,12 +685,21 @@ pub(crate) async fn apply_ops(
                     .or_default()
                     .extend(model.value_inputs(&src_tab, range));
             }
+            let by_cell = |op: &CellOp| matches!(op, CellOp::PivotToggle { at: Some(_), .. });
+            let mut seen = edited.for_ops(&before_edit, op_list.iter().any(by_cell));
+            for op in &op_list {
+                if let CellOp::Copy { src, .. } = op {
+                    let cells = model.pivot_cells(&src.tab, src.range);
+                    seen.cells.entry(src.tab.clone()).or_default().extend(cells);
+                }
+            }
             let env = ops::Env {
                 data_tabs: &data_tabs,
                 names: &names,
                 values: &values,
                 max_rows,
                 footprints: &footprints,
+                pivots: &seen,
             };
             let applied = {
                 let mut grids = model.grids_mut();
@@ -704,6 +709,10 @@ pub(crate) async fn apply_ops(
                 Ok(a) => a,
                 Err(f) => return Ok(OpsOutcome::Failed(f)),
             };
+            // Values of a pivot are data like those of a table.
+            if let Some(p) = applied.pivot_pastes.first().filter(|_| !paste_allowed) {
+                return Ok(OpsOutcome::PasteBlocked { index: p.index });
+            }
             // The formulas of this request read the tables it leaves behind, not those it found.
             // `precheck_sources` has checked that the caller may read every source new to the
             // document; the queries run as the caller like all lifts.
@@ -770,6 +779,7 @@ pub(crate) async fn apply_ops(
                 objects_changed: applied.objects_changed,
                 placed,
                 waits,
+                pivot_pastes: applied.pivot_pastes,
                 refs,
             })
         },
@@ -796,11 +806,16 @@ pub(crate) async fn apply_ops(
         objects_changed,
         placed,
         waits,
+        pivot_pastes,
         refs,
     } = outcome
     else {
-        let OpsOutcome::Failed(f) = outcome else {
-            unreachable!()
+        let f = match outcome {
+            OpsOutcome::Failed(f) => f,
+            OpsOutcome::PasteBlocked { index } => {
+                return Err(domain(SheetsHttpError::PasteBlocked { index }))
+            }
+            OpsOutcome::Done { .. } => unreachable!("matched above"),
         };
         return Err(domain(match f {
             OpFailure::Invalid { index, reason } => SheetsHttpError::InvalidOp { index, reason },
@@ -943,7 +958,13 @@ pub(crate) async fn apply_ops(
         }
         detail
     });
-    for (paste_tab, from, cells) in ops::data_pastes(&req.ops, &tab) {
+    let from_pivots = pivot_pastes
+        .iter()
+        .map(|p| (p.tab.as_str(), p.pivot.as_str(), p.cells));
+    for (paste_tab, from, cells) in ops::data_pastes(&req.ops, &tab)
+        .into_iter()
+        .chain(from_pivots)
+    {
         audit::emit(
             &st.audit,
             &ctx,

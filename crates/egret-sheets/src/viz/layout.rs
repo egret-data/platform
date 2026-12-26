@@ -82,6 +82,18 @@ pub struct PivotLayout {
     leaves: Vec<Vec<Value>>,
     row_dims: Vec<String>,
     col_dims: Vec<String>,
+    /// The metrics in the order of their columns, and whether each is shown as a share.
+    metrics: Vec<(String, bool)>,
+}
+
+/// What [`PivotLayout::part_at`] says of a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PartAt<'a> {
+    pub part: PivotPart,
+    /// The metric of a value cell, a total's too.
+    pub metric: Option<&'a str>,
+    /// A share of a total, a number from 0 to 1.
+    pub share: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -694,6 +706,7 @@ fn empty() -> PivotLayout {
         leaves: Vec::new(),
         row_dims: Vec::new(),
         col_dims: Vec::new(),
+        metrics: Vec::new(),
     }
 }
 
@@ -931,10 +944,47 @@ pub fn layout(input: &LayoutInput<'_>, max_cells: u64) -> Result<PivotLayout, La
         leaves: leaves.into_iter().map(|(p, _, _)| p).collect(),
         row_dims: plan.row_dims,
         col_dims: plan.col_dims,
+        metrics: plan
+            .metrics
+            .into_iter()
+            .zip(plan.share.iter().map(Option::is_some))
+            .collect(),
     })
 }
 
 impl PivotLayout {
+    /// Which part the cell at (`r`, `c`) from the anchor belongs to, blanks included.
+    pub fn part_at(&self, r: u32, c: u32) -> PartAt<'_> {
+        let of = |part| PartAt {
+            part,
+            metric: None,
+            share: false,
+        };
+        let Some(row) = r.checked_sub(self.header_rows) else {
+            return of(PivotPart::Header);
+        };
+        let depth = self.body.get(row as usize).map_or(0, Vec::len);
+        let (leaf, grand) = (depth == self.row_dims.len(), depth == 0);
+        let Some(col) = c.checked_sub(self.label_cols) else {
+            return of(match (grand, leaf) {
+                (true, _) => PivotPart::GrandTotal,
+                (_, true) => PivotPart::RowLabels,
+                _ => PivotPart::Subtotal,
+            });
+        };
+        let path = self.leaves.get(col as usize).map_or(0, Vec::len);
+        let metric = self.metrics.get(col as usize % self.metrics.len().max(1));
+        PartAt {
+            part: match (grand || path < self.col_dims.len(), leaf) {
+                (true, _) => PivotPart::GrandTotal,
+                (_, true) => PivotPart::Values,
+                _ => PivotPart::Subtotal,
+            },
+            metric: metric.map(|m| m.0.as_str()),
+            share: metric.is_some_and(|m| m.1),
+        }
+    }
+
     /// The keys behind the value cell at (`r`, `c`) from the anchor; `None` off the values.
     pub fn paths(&self, r: u32, c: u32) -> Option<DrillCell> {
         let row = self.body.get(r.checked_sub(self.header_rows)? as usize)?;

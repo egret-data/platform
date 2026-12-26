@@ -28168,7 +28168,7 @@
             }
           },
           "403": {
-            "description": "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)",
+            "description": "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`, or a `copy` of cells of a pivot, whose values are data too; nothing is written. Advisory for `set_range`: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28219,16 +28219,6 @@
           },
           "428": {
             "description": "`precondition_required`: If-Match is missing",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "`pivot_toggle` is not built yet (`not_implemented`); nothing is stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -89401,7 +89391,7 @@
           },
           {
             "type": "object",
-            "description": "Internal paste; refs shifted; a `dst` larger than `src` repeats it.",
+            "description": "Internal paste; refs shifted; a `dst` larger than `src` repeats it. Cells of a pivot in\n`src` paste their values in every mode but `formats`, which leaves them out; that is a data\npaste (`sheets.paste_from_data`, audited as `sheet.paste` with the pivot's id).",
             "required": [
               "src",
               "dst",
@@ -116997,7 +116987,7 @@
               "string",
               "null"
             ],
-            "description": "The value field the style is for, as the pivot's `metrics` spell it (`sum:amount`); null\nfor all of them. Only with `part: values`; anything else is 400."
+            "description": "The value field the style is for, as the pivot's `metrics` spell it (`sum:amount`), applied\nafter the styles for all of them. The number format of the values also shows the field's\ntotals, unless their part has one. Null for all of them. Only with `part: values`; anything else is 400."
           },
           "style": {
             "$ref": "#/components/schemas/StylePatch"

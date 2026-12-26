@@ -73,6 +73,7 @@ impl World {
             values: &values,
             max_rows: MAX_ROWS,
             footprints: &footprints,
+            pivots: egret_sheets::sheet::pivot_ops::Pivots::none(),
         };
         let mut grids: BTreeMap<String, &mut Grid> = BTreeMap::new();
         grids.insert("s1".into(), &mut self.g1);

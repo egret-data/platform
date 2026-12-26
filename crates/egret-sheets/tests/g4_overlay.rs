@@ -74,6 +74,7 @@ fn at(object: &str, r: u32, c: u32, l: PivotLayout) -> Overlay {
         anchor: Anchor { r, c },
         outcome: OverlayOutcome::Placed(l),
         computed_at: Instant::now(),
+        styles: Vec::new(),
     }
 }
 
@@ -559,4 +560,29 @@ fn a_loop_count_in_a_pivot_cell_is_counted_in_full() {
     };
     m.set_overlays("s1", vec![error]).unwrap();
     assert!(matches!(value(&m, 0, 5), Cell::E { v, .. } if v == "#N/A"));
+}
+
+#[test]
+fn a_blank_of_a_styled_part_has_the_look_and_no_value() {
+    let mut m = model(&[(0, 5, "=COUNT(A1:B3)")]);
+    let mut o = at(
+        "p1",
+        0,
+        0,
+        pivot(&[(json!("a"), Value::Null), (json!("b"), json!("2"))], None),
+    );
+    let fill = json!([{ "part": "values", "style": { "fill": "#ffeedd" } }]);
+    o.styles = serde_json::from_value(fill).unwrap();
+    m.set_overlays("s1", vec![o]).unwrap();
+    let snap = m.snapshot("s1", 100).unwrap();
+    let blank = snap.cells.iter().find(|x| (x.r, x.c) == (1, 1)).unwrap();
+    let look = snap.styles.iter().find(|s| s.id == blank.s).unwrap();
+    assert_eq!(
+        (&blank.v, look.fill.as_deref()),
+        (&Cell::Null, Some("#ffeedd"))
+    );
+    assert_eq!(value(&m, 0, 5), n("1"), "it is still blank for formulas");
+    // The stored styles do not know it.
+    let stored = m.tab("s1").unwrap().grid.to_content();
+    assert!(!serde_json::to_string(&stored).unwrap().contains("ffeedd"));
 }

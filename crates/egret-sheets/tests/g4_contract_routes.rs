@@ -188,7 +188,11 @@ async fn runs_are_checked_and_what_later_tasks_build_answers_501() {
     let cells = format!("{wb}/tabs/s1/cells");
     let ops = toggle(json!({ "op": "pivot_toggle", "id": "p1", "at": { "r": 1, "c": 0 } }));
     let (s, v) = post(&f, &f.owner_tok, cells.clone(), Some(rev), ops.clone()).await;
-    assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "{v}");
+    assert_eq!(
+        (s, &v["code"], &v["details"]["index"]),
+        (StatusCode::BAD_REQUEST, &json!("invalid_op"), &json!(1)),
+        "no group is shown there: {v}"
+    );
     let (s, _) = post(&f, &f.viewer_tok, cells.clone(), Some(rev), ops).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     let ops = toggle(json!({ "op": "pivot_toggle", "id": "p1" }));

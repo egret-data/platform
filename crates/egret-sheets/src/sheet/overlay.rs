@@ -15,10 +15,12 @@ use std::time::Instant;
 
 use ironcalc_base::types::Style;
 
-use crate::dto::{Anchor, Cell};
-use crate::sheet::content::{MAX_COLS, MAX_ROWS};
-use crate::sheet::model::{Computed, SheetModel};
-use crate::viz::layout::PivotLayout;
+use crate::dto::{Anchor, Cell, CellRange, PivotPart, PivotPartStyle};
+use crate::sheet::content::{Grid, StyleAttrs, MAX_COLS, MAX_ROWS};
+use crate::sheet::model::{Computed, ModelTab, SheetModel};
+use crate::sheet::ops::apply_patch;
+use crate::sheet::pivot_ops::PivotCell;
+use crate::viz::layout::{PartAt, PivotLayout};
 
 /// Cells every overlay of a model may cover together, blanks inside a pivot included.
 pub const MAX_OVERLAY_CELLS: u64 = 200_000;
@@ -38,6 +40,34 @@ pub struct Overlay {
     ///
     /// [`DEFAULT_LIFT_TTL`]: crate::sheet::cache::DEFAULT_LIFT_TTL
     pub computed_at: Instant,
+    /// The looks of its parts.
+    pub styles: Vec<PivotPartStyle>,
+}
+
+/// How a share of a total is shown unless a style says otherwise, as in Explore.
+const SHARE_FORMAT: &str = "0.0%";
+
+/// The look of a part: the styles for all of it, then those for its metric. A total shows its
+/// metric in the number format of the metric's values, unless it has one of its own.
+fn look_of(styles: &[PivotPartStyle], at: PartAt<'_>) -> StyleAttrs {
+    let mut out = StyleAttrs::default();
+    if at.share {
+        out.num_fmt = Some(SHARE_FORMAT.into());
+    }
+    let is_total = matches!(at.part, PivotPart::Subtotal | PivotPart::GrandTotal);
+    if is_total && at.metric.is_some() {
+        let part = PivotPart::Values;
+        out.num_fmt = look_of(styles, PartAt { part, ..at }).num_fmt;
+    }
+    let mine = |s: &&PivotPartStyle| s.part == at.part;
+    for s in styles.iter().filter(mine).filter(|s| s.metric.is_none()) {
+        apply_patch(&mut out, &s.style);
+    }
+    let metric = |s: &&PivotPartStyle| s.metric.is_some() && s.metric.as_deref() == at.metric;
+    for s in styles.iter().filter(mine).filter(metric) {
+        apply_patch(&mut out, &s.style);
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +99,9 @@ impl Overlay {
 pub(super) struct SheetOverlays {
     list: Vec<Overlay>,
     cells: BTreeMap<(u32, u32), Computed>,
+    /// The look of every cell that has one: a place in `styles`.
+    looks: BTreeMap<(u32, u32), usize>,
+    styles: Vec<StyleAttrs>,
 }
 
 impl SheetOverlays {
@@ -99,8 +132,13 @@ impl SheetOverlays {
         })
     }
 
+    fn look(&self, r: u32, c: u32) -> Option<&StyleAttrs> {
+        self.looks.get(&(r, c)).map(|i| &self.styles[*i])
+    }
+
     fn index(list: Vec<Overlay>) -> Self {
         let mut cells = BTreeMap::new();
+        let (mut looks, mut styles) = (BTreeMap::new(), Vec::new());
         for (i, o) in list.iter().enumerate() {
             match &o.outcome {
                 OverlayOutcome::Placed(l) => {
@@ -109,6 +147,23 @@ impl SheetOverlays {
                             (o.anchor.r + x.r, o.anchor.c + x.c),
                             (x.v.clone(), x.f.clone()),
                         );
+                    }
+                    let mut known: BTreeMap<PartAt<'_>, Option<usize>> = BTreeMap::new();
+                    for (r, c) in (0..l.rows).flat_map(|r| (0..l.cols).map(move |c| (r, c))) {
+                        let part = l.part_at(r, c);
+                        let look = *known.entry(part).or_insert_with(|| {
+                            let look = look_of(&o.styles, part);
+                            (!look.is_default()).then(|| {
+                                styles.push(look);
+                                styles.len() - 1
+                            })
+                        });
+                        if let Some(i) = look {
+                            let at = (o.anchor.r + r, o.anchor.c + c);
+                            looks.insert(at, i);
+                            // A blank with a look is a cell to show.
+                            cells.entry(at).or_insert((Cell::Null, None));
+                        }
                     }
                 }
                 // An anchor inside an earlier pivot: that pivot keeps its cell.
@@ -125,7 +180,12 @@ impl SheetOverlays {
                 }
             }
         }
-        Self { list, cells }
+        Self {
+            list,
+            cells,
+            looks,
+            styles,
+        }
     }
 }
 
@@ -200,6 +260,42 @@ impl SheetModel {
             Cell::D { v } => date_serial(&v),
             Cell::N { v } | Cell::S { v } | Cell::Ts { v } => v.trim().parse().ok(),
         })
+    }
+
+    /// The styles of `tab` by id: the grid's, and those its pivots show.
+    pub(super) fn styles_shown(&self, tab: &ModelTab) -> BTreeMap<u32, StyleAttrs> {
+        let mut table = tab.grid.style_table();
+        if let Some(o) = self.overlays.get(&tab.sheet) {
+            Grid::add_styles(&mut table, o.styles.iter());
+        }
+        table
+    }
+
+    /// The look of a cell an overlay covers.
+    pub(super) fn overlay_look(&self, (sheet, r, c): (u32, u32, u32)) -> Option<&StyleAttrs> {
+        self.overlays.get(&sheet)?.look(r, c)
+    }
+
+    /// The cells of `range` that a pivot shows, blanks included, as inputs that paste the same.
+    pub fn pivot_cells(&self, tab: &str, range: CellRange) -> BTreeMap<(u32, u32), PivotCell> {
+        let mut out = BTreeMap::new();
+        let Some(sheet) = self.tab(tab).map(|t| t.sheet) else {
+            return out;
+        };
+        for o in self.overlays(tab) {
+            let (rows, cols) = o.size();
+            let data = matches!(o.outcome, OverlayOutcome::Placed(_)).then(|| o.object.clone());
+            for r in range.r0.max(o.anchor.r)..(o.anchor.r + rows).min(range.r1 + 1) {
+                for c in range.c0.max(o.anchor.c)..(o.anchor.c + cols).min(range.c1 + 1) {
+                    let value = self.overlay_cell((sheet, r, c)).map(|x| x.0);
+                    out.entry((r, c)).or_insert_with(|| PivotCell {
+                        input: super::model::as_input(value.as_ref(), true),
+                        data_of: data.clone(),
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// When the oldest pivot output shown was read.
@@ -277,7 +373,10 @@ impl SheetModel {
     fn replace_overlays(&mut self, sheet: u32, overlays: Vec<Overlay>) -> Result<bool, String> {
         let list = self.fitted(sheet, overlays);
         let same = |a: &Overlay, b: &Overlay| {
-            a.object == b.object && a.anchor == b.anchor && a.outcome == b.outcome
+            a.object == b.object
+                && a.anchor == b.anchor
+                && a.outcome == b.outcome
+                && a.styles == b.styles
         };
         let old = self.overlays.remove(&sheet).unwrap_or_default();
         if old.list.len() == list.len() && old.list.iter().zip(&list).all(|(a, b)| same(a, b)) {
@@ -286,7 +385,7 @@ impl SheetModel {
             }
             return Ok(false);
         }
-        let new = SheetOverlays::index(list);
+        let mut new = SheetOverlays::index(list);
         // Cells an overlay leaves get back what the grid holds; a style under a new one goes out
         // of the model (never out of the grid).
         let mut write: BTreeSet<(u32, u32)> = old.cells.keys().copied().collect();
@@ -299,13 +398,47 @@ impl SheetModel {
             };
             self.write_cell(sheet, r, c, cell.as_ref())?;
         }
-        for ((r, c), (v, _)) in &new.cells {
+        for ((r, c), (v, f)) in &mut new.cells {
             self.write_literal(sheet, *r, *c, v)?;
+            let look = new.looks.get(&(*r, *c)).map(|i| &new.styles[*i]);
+            if let Some(format) = look.and_then(|s| s.num_fmt.as_deref()) {
+                *f = self.formatted(sheet, *r, *c, v, format)?;
+            }
+        }
+        // Values report themselves when they are worked out again; looks do not.
+        for k in old.looks.keys().chain(new.looks.keys()) {
+            if old.look(k.0, k.1) != new.look(k.0, k.1) {
+                self.unreported.insert((sheet, k.0, k.1));
+            }
         }
         if !new.list.is_empty() {
             self.overlays.insert(sheet, new);
         }
         Ok(true)
+    }
+
+    /// The text of the value just written to a cell in a number format; `None` when it is the
+    /// value's own, or the format cannot be read.
+    fn formatted(
+        &mut self,
+        sheet: u32,
+        r: u32,
+        c: u32,
+        v: &Cell,
+        format: &str,
+    ) -> Result<Option<String>, String> {
+        let (Cell::N { v: plain } | Cell::D { v: plain }) = v else {
+            return Ok(None);
+        };
+        let (row, col) = (r as i32 + 1, c as i32 + 1);
+        let style = Style {
+            num_fmt: format.into(),
+            ..Style::default()
+        };
+        let set = self.model.set_cell_style(sheet, row, col, &style);
+        set.map_err(|e| format!("sheet model: {e}"))?;
+        let text = self.model.get_formatted_cell_value(sheet, row, col).ok();
+        Ok(text.filter(|t| t != plain && t != "#VALUE!"))
     }
 
     /// Puts a value into IronCalc that is never read as a formula, a number or a date it is not.

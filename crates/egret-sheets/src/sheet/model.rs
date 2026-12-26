@@ -135,6 +135,18 @@ fn typed_number(input: &str) -> Option<f64> {
     input.trim().parse::<f64>().ok()
 }
 
+/// A computed value as an input that gives the same value; `pivot`: it is a pivot's, where text
+/// that looks like an error or a function is text.
+pub(super) fn as_input(v: Option<&Cell>, pivot: bool) -> String {
+    match v {
+        Some(Cell::N { v } | Cell::D { v } | Cell::Ts { v } | Cell::E { v, .. }) => v.clone(),
+        Some(Cell::B { v }) => if *v { "TRUE" } else { "FALSE" }.to_string(),
+        Some(Cell::S { v }) if pivot && v.starts_with(['@', '#']) => format!("'{v}"),
+        Some(Cell::S { v }) => value_text(v),
+        Some(Cell::Null) | None => String::new(),
+    }
+}
+
 /// Text as an input that keeps it text.
 fn value_text(v: &str) -> String {
     let looks_typed = v.starts_with(['=', '\'', '+', '-'])
@@ -780,6 +792,7 @@ impl SheetModel {
     ) -> SheetCell {
         if let Some((v, f)) = self.overlay_cell((tab.sheet, r, c)) {
             // What the grid holds under it (a style) is not shown.
+            let look = self.overlay_look((tab.sheet, r, c));
             return SheetCell {
                 tab: None,
                 r,
@@ -787,7 +800,7 @@ impl SheetModel {
                 i: None,
                 v,
                 f,
-                s: 0,
+                s: look.and_then(|l| ids.get(l).copied()).unwrap_or(0),
             };
         }
         let cell = tab.grid.cells.get(&(r, c));
@@ -824,7 +837,7 @@ impl SheetModel {
     /// The tab as the viewer sees it: the first `max_cells` cells by row.
     pub fn snapshot(&self, key: &str, max_cells: usize) -> Option<SheetSnapshot> {
         let tab = self.tab(key)?;
-        let table = tab.grid.style_table();
+        let table = self.styles_shown(tab);
         let ids = Self::style_ids(&table);
         let content = tab.grid.to_content();
         let shown = self.shown(tab, (0, 0)..=(u32::MAX, u32::MAX));
@@ -854,7 +867,7 @@ impl SheetModel {
     /// Cells of `range` that hold an input or a style.
     pub fn read(&self, key: &str, range: CellRange) -> Option<Vec<SheetCell>> {
         let tab = self.tab(key)?;
-        let table = tab.grid.style_table();
+        let table = self.styles_shown(tab);
         let ids = Self::style_ids(&table);
         Some(
             self.shown(tab, (range.r0, 0)..=(range.r1, u32::MAX))
@@ -958,15 +971,7 @@ impl SheetModel {
                 (pivot || formula()).then_some((k, pivot))
             })
             .map(|((r, c), pivot)| {
-                let v = match self.values.get(&(tab.sheet, r, c)).map(|x| &x.0) {
-                    Some(Cell::N { v } | Cell::D { v } | Cell::Ts { v } | Cell::E { v, .. }) => {
-                        v.clone()
-                    }
-                    Some(Cell::B { v }) => if *v { "TRUE" } else { "FALSE" }.to_string(),
-                    Some(Cell::S { v }) if pivot && v.starts_with(['@', '#']) => format!("'{v}"),
-                    Some(Cell::S { v }) => value_text(v),
-                    Some(Cell::Null) | None => String::new(),
-                };
+                let v = as_input(self.values.get(&(tab.sheet, r, c)).map(|x| &x.0), pivot);
                 ((r, c), v)
             })
             .collect()
@@ -1013,7 +1018,7 @@ impl SheetModel {
             if mine.is_empty() {
                 continue;
             }
-            let table = t.grid.style_table();
+            let table = self.styles_shown(t);
             let ids = Self::style_ids(&table);
             for s in Self::api_styles(&table) {
                 styles.insert(s.id, s);

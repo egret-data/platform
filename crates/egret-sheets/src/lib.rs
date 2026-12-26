@@ -20,6 +20,7 @@ pub mod cancel;
 pub mod collab;
 pub mod count;
 pub mod deep;
+pub mod describe_cache;
 pub mod doc;
 pub mod dto;
 pub mod edge;

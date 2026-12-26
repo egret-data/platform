@@ -382,6 +382,22 @@ impl Grid {
         out
     }
 
+    /// Adds looks that are shown but not stored (a pivot's parts) to a [`Self::style_table`]; the
+    /// ids it has already do not change.
+    pub fn add_styles<'a>(
+        table: &mut BTreeMap<u32, StyleAttrs>,
+        more: impl Iterator<Item = &'a StyleAttrs>,
+    ) {
+        for attrs in more {
+            if table.values().any(|a| a == attrs) {
+                continue;
+            }
+            let free = (0..).map(|probe| attrs.derived_id(probe));
+            let id = free.into_iter().find(|id| !table.contains_key(id));
+            table.extend(id.map(|id| (id, attrs.clone())));
+        }
+    }
+
     /// Number of cells with an input (the workbook cap counts these).
     pub fn filled(&self) -> u32 {
         self.cells.values().filter(|c| !c.input.is_empty()).count() as u32

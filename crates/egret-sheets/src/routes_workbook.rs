@@ -3237,9 +3237,14 @@ pub(crate) async fn table_columns_checked(
             _ => E::SourceError,
         })?;
     let at = &reads.at;
+    let viewer = ctx.principal.user_id.0;
+    let kept = &st.sheets.viz.pivots.described;
     let chosen = match reads.primary(st, ctx, &src).await {
         Ok(p) => p,
-        Err(refresh::point::ReadFail::Forbidden) => return Err(E::SourceForbidden),
+        Err(refresh::point::ReadFail::Forbidden) => {
+            kept.forget(viewer, &src);
+            return Err(E::SourceForbidden);
+        }
         // Neither the point nor the latest can be read.
         Err(_) if at.held(&src).is_some() => return Err(E::SourceError),
         // A current snapshot that cannot be read leaves the header live.
@@ -3253,7 +3258,23 @@ pub(crate) async fn table_columns_checked(
     };
     let columns = match chosen.columns {
         Some(c) => c,
-        None => describe(st, ctx, &src, &pins).await.map_err(map_err)?,
+        None => {
+            use crate::describe_cache::DescribeKey;
+            let key = DescribeKey::new(viewer, &src, &pins);
+            let known = key.as_ref().filter(|_| reads.in_session());
+            match known.and_then(|k| kept.get(k)) {
+                Some(c) => c,
+                None => {
+                    let asked = describe(st, ctx, &src, &pins).await;
+                    match (&asked, key) {
+                        (Ok(c), Some(k)) => kept.put(k, c.clone()),
+                        (Ok(_), None) => {}
+                        (Err(_), _) => kept.forget(viewer, &src),
+                    }
+                    asked.map_err(map_err)?
+                }
+            }
+        }
     };
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;

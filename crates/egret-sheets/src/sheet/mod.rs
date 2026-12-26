@@ -13,6 +13,7 @@ pub mod model;
 pub mod objects;
 pub mod ops;
 pub mod overlay;
+pub mod pivot_ops;
 pub mod series;
 pub mod shift;
 pub mod unknown;

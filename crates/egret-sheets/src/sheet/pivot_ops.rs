@@ -1,0 +1,300 @@
+//! Edits around a pivot's output (G4 T6).
+//!
+//! A pivot's size is each viewer's own and not in the document, so the ops ask [`Pivots`] for it:
+//! what the requester sees now, or saw within the hour. A pivot nobody can size counts as its
+//! anchor alone; an edit under it is kept, and the pivot shows as blocked.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, LazyLock};
+
+use hmac::{Hmac, Mac};
+use serde_json::Value;
+use sha2::Sha256;
+use uuid::Uuid;
+
+use crate::dto::{Anchor, CellRange, PivotExtent, SheetObject, SheetViz};
+use crate::sheet::content::{MAX_COLS, MAX_ROWS};
+use crate::sheet::objects::{a1_range, footprint};
+
+/// The setting that lists the closed groups by [`CollapseKeys::of`].
+pub const COLLAPSED: &str = "pivot.collapsed";
+/// The browser's older setting: the closed groups by their labels.
+pub const COLLAPSED_LABELS: &str = "pivot.collapsedRows";
+/// Groups of one pivot that can be closed.
+const MAX_COLLAPSED: usize = 1_000;
+
+/// Names a group of a pivot without its labels, which belong to one viewer's data.
+#[derive(Clone)]
+pub struct CollapseKeys {
+    key: [u8; 32],
+    workbook: Uuid,
+}
+
+impl CollapseKeys {
+    pub fn new(server_key: [u8; 32], workbook: Uuid) -> Self {
+        Self {
+            key: server_key,
+            workbook,
+        }
+    }
+
+    /// 16 hex digits, the same for everyone who has the group at `path` in this pivot.
+    pub fn of(&self, pivot: &str, path: &[Value]) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).expect("hmac takes any key length");
+        // Its own label, so it never equals a signature made with the same key.
+        mac.update(b"egret-sheets-pivot-group-v1\0");
+        mac.update(self.workbook.as_bytes());
+        let what = serde_json::to_string(&(pivot, path)).unwrap_or_default();
+        mac.update(what.as_bytes());
+        hex::encode(&mac.finalize().into_bytes()[..8])
+    }
+}
+
+fn list<'a>(viz: &'a SheetViz, setting: &str) -> impl Iterator<Item = &'a str> {
+    let settings = viz.params.get("settings");
+    let list = settings.and_then(|s| s.get(setting)?.as_array());
+    list.into_iter().flatten().filter_map(Value::as_str)
+}
+
+/// `viz` with every group open: what its query and its result depend on.
+pub fn without_collapse(viz: &SheetViz) -> SheetViz {
+    let mut out = viz.clone();
+    if let Some(Value::Object(s)) = out.params.get_mut("settings") {
+        s.retain(|k, _| k != COLLAPSED && k != COLLAPSED_LABELS);
+    }
+    out
+}
+
+/// Opens or closes the group `key` of pivot `id`. Groups that were closed by label are closed by
+/// key from then on, so no label is left.
+pub fn toggle(
+    id: &str,
+    viz: &mut SheetViz,
+    key: &str,
+    keys: Option<&CollapseKeys>,
+) -> Result<(), String> {
+    let mut closed: BTreeSet<String> = list(viz, COLLAPSED).map(str::to_string).collect();
+    for path in list(viz, COLLAPSED_LABELS) {
+        if let (Some(k), Ok(path)) = (keys, serde_json::from_str::<Vec<Value>>(path)) {
+            closed.insert(k.of(id, &path));
+        }
+    }
+    if !closed.remove(key) {
+        closed.insert(key.to_string());
+    }
+    if closed.len() > MAX_COLLAPSED {
+        return Err("At most 1,000 groups of a pivot can be collapsed".into());
+    }
+    *viz = without_collapse(viz);
+    if closed.is_empty() {
+        return Ok(());
+    }
+    let settings = viz.params.as_object_mut().map(|p| {
+        p.entry("settings")
+            .or_insert_with(|| Value::Object(Default::default()))
+    });
+    match settings.and_then(Value::as_object_mut) {
+        Some(s) => {
+            s.insert(COLLAPSED.into(), closed.into_iter().collect());
+            Ok(())
+        }
+        None => Err("This pivot has no settings to change".into()),
+    }
+}
+
+/// Whether `key` looks like one of [`CollapseKeys::of`].
+pub fn is_key(key: &str) -> bool {
+    key.len() == 16 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// One pivot as the requester sees it before the edit.
+pub struct Seen {
+    pub viz: SheetViz,
+    /// `None`: only its anchor.
+    pub extent: Option<PivotExtent>,
+    /// Not calculated yet.
+    pub pending: bool,
+    /// The groups that open or close: where, from the anchor, and their key.
+    pub groups: Vec<((u32, u32), String)>,
+}
+
+/// A cell of a pivot's output as an input that pastes the same value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PivotCell {
+    pub input: String,
+    /// The pivot whose data it is; `None` for the error a pivot without output shows.
+    pub data_of: Option<String>,
+}
+
+type Remembered = Arc<dyn Fn(&SheetObject) -> Option<PivotExtent> + Send + Sync>;
+
+/// The requester's pivots, for the ops of one request.
+#[derive(Default)]
+pub struct Pivots {
+    /// By object id.
+    pub seen: BTreeMap<String, Seen>,
+    /// The size of a pivot that is not on a sheet now (undo of a delete or of a change).
+    pub remembered: Option<Remembered>,
+    pub keys: Option<CollapseKeys>,
+    /// The cells of pivots that `copy` reads, by sheet key.
+    pub cells: BTreeMap<String, BTreeMap<(u32, u32), PivotCell>>,
+}
+
+impl std::fmt::Debug for Pivots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Sizes and values are one viewer's: never in a log.
+        f.debug_struct("Pivots").finish_non_exhaustive()
+    }
+}
+
+fn meets(a: &CellRange, b: &CellRange) -> bool {
+    a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1
+}
+
+impl Pivots {
+    /// For documents without pivots.
+    pub fn none() -> &'static Pivots {
+        static NONE: LazyLock<Pivots> = LazyLock::new(Pivots::default);
+        &NONE
+    }
+
+    /// What is known of `o` as it is defined now; a changed one is not what was seen.
+    fn seen(&self, o: &SheetObject) -> Option<&Seen> {
+        let SheetObject::Pivot { id, viz, .. } = o else {
+            return None;
+        };
+        self.seen.get(id).filter(|s| s.viz == *viz)
+    }
+
+    /// The cells `o` takes for this requester ([`footprint`] for everything but pivots).
+    pub fn footprint(&self, o: &SheetObject) -> Option<CellRange> {
+        let at = footprint(o, (MAX_ROWS, MAX_COLS))?;
+        if !matches!(o, SheetObject::Pivot { .. }) {
+            return Some(at);
+        }
+        let extent = match (self.seen(o), &self.remembered) {
+            (Some(s), _) => s.extent,
+            (None, Some(f)) => f(o),
+            (None, None) => None,
+        };
+        Some(extent.map_or(at, |e| CellRange {
+            r1: at.r0.saturating_add(e.rows.max(1) - 1),
+            c1: at.c0.saturating_add(e.cols.max(1) - 1),
+            ..at
+        }))
+    }
+
+    /// The first of `objs` but `skip` that takes a cell of `range`, and what it takes.
+    pub fn first_overlap<'a>(
+        &self,
+        objs: &'a [SheetObject],
+        range: &CellRange,
+        skip: Option<&str>,
+    ) -> Option<(&'a SheetObject, CellRange)> {
+        objs.iter()
+            .filter(|o| Some(o.id()) != skip)
+            .filter_map(|o| Some((o, self.footprint(o)?)))
+            .find(|(_, at)| meets(at, range))
+    }
+
+    fn pivot_in<'a>(
+        &self,
+        objs: &'a [SheetObject],
+        range: &CellRange,
+    ) -> impl Iterator<Item = (&'a SheetObject, CellRange)> + use<'a, '_> {
+        let range = *range;
+        objs.iter()
+            .filter(|o| matches!(o, SheetObject::Pivot { .. }))
+            .filter_map(|o| Some((o, self.footprint(o)?)))
+            .filter(move |(_, at)| meets(at, &range))
+    }
+
+    /// Why cells of `range` cannot be `what` (`moved`, `filled from`): the pivot's name and a
+    /// sentence.
+    pub fn refuse_source(
+        &self,
+        objs: &[SheetObject],
+        range: &CellRange,
+        what: &str,
+    ) -> Option<(String, String)> {
+        let (o, at) = self.pivot_in(objs, range).next()?;
+        let (name, at) = (o.name().to_string(), a1_range(&at));
+        let why = format!(
+            "Cells of the pivot \"{name}\" ({at}) cannot be {what}. Copy them, or move the pivot."
+        );
+        Some((name, why))
+    }
+
+    /// Why `range` cannot be copied: a pivot in it has no values yet.
+    pub fn refuse_copy(&self, objs: &[SheetObject], range: &CellRange) -> Option<(String, String)> {
+        let (o, _) = self
+            .pivot_in(objs, range)
+            .find(|(o, _)| self.seen(o).is_some_and(|s| s.pending))?;
+        let name = o.name().to_string();
+        let why = format!(
+            "The pivot \"{name}\" has no values yet. Try again when it has been calculated."
+        );
+        Some((name, why))
+    }
+
+    /// The key of the group whose label is at `at` from the anchor of `o`.
+    pub fn group(&self, o: &SheetObject, at: Anchor) -> Option<&str> {
+        let groups = &self.seen(o)?.groups;
+        let found = groups.iter().find(|(p, _)| *p == (at.r, at.c));
+        found.map(|(_, k)| k.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn keys(server: u8, wb: u128) -> CollapseKeys {
+        CollapseKeys::new([server; 32], Uuid::from_u128(wb))
+    }
+
+    #[test]
+    fn a_group_key_depends_on_the_server_the_workbook_the_pivot_and_the_path() {
+        let path = [json!("North"), json!(null)];
+        let k = keys(1, 1).of("p1", &path);
+        assert!(is_key(&k), "{k}");
+        assert_eq!(k, keys(1, 1).of("p1", &path));
+        for other in [
+            keys(2, 1).of("p1", &path),
+            keys(1, 2).of("p1", &path),
+            keys(1, 1).of("p2", &path),
+            keys(1, 1).of("p1", &path[..1]),
+            keys(1, 1).of("p1", &[json!("North"), json!("null")]),
+            keys(1, 1).of("p1", &[json!("North,null")]),
+        ] {
+            assert_ne!(k, other);
+        }
+        assert!(!is_key("0123456789ABCDEF") && !is_key("0123") && !is_key("0123456789abcdeg"));
+    }
+
+    #[test]
+    fn a_pivot_can_have_a_thousand_closed_groups() {
+        let mut viz: SheetViz = serde_json::from_value(json!({
+            "source": { "tab": "t1" }, "viz_type": "pivot_table", "params": { "version": 2 }
+        }))
+        .unwrap();
+        let before = viz.clone();
+        for i in 0..1_000u32 {
+            toggle("p1", &mut viz, &format!("{i:016x}"), None).unwrap();
+        }
+        let full = viz.clone();
+        assert!(toggle("p1", &mut viz, "ffffffffffffffff", None).is_err());
+        assert_eq!(viz, full);
+        for i in 0..1_000u32 {
+            toggle("p1", &mut viz, &format!("{i:016x}"), None).unwrap();
+        }
+        assert_eq!(without_collapse(&viz), before_with_settings(before));
+    }
+
+    /// The first toggle gives a definition without settings an empty object.
+    fn before_with_settings(mut viz: SheetViz) -> SheetViz {
+        viz.params["settings"] = json!({});
+        viz
+    }
+}

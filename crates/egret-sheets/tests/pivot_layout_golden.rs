@@ -707,3 +707,35 @@ fn pivot_layout_swapped_percentages_differ() {
     let col = run(&fixture("pct_col")["input"], &[], MAX_PIVOT_CELLS).unwrap();
     assert_ne!(row.cells, col.cells);
 }
+
+/// `part_at` also says what a blank belongs to; where there is a cell it must agree with it.
+#[test]
+fn the_part_of_every_cell_is_known() {
+    for (name, f) in fixtures() {
+        let (viz, result) = to_plan(&f["input"], &[]);
+        let input = LayoutInput {
+            viz: &viz,
+            result: &result,
+            collapsed: &|_| false,
+        };
+        let Ok(l) = layout(&input, MAX_PIVOT_CELLS) else {
+            continue;
+        };
+        for c in &l.cells {
+            let at = l.part_at(c.r, c.c);
+            assert_eq!(at.part, c.part, "{name} ({}, {})", c.r, c.c);
+            if c.part != PivotPart::Header {
+                assert_eq!(at.metric, c.metric.as_deref(), "{name} ({}, {})", c.r, c.c);
+            }
+        }
+        let body =
+            (l.header_rows..l.rows).flat_map(|r| (l.label_cols..l.cols).map(move |c| (r, c)));
+        for (r, c) in body {
+            let at = l.part_at(r, c);
+            assert!(
+                at.metric.is_some() && at.part != PivotPart::Header,
+                "{name} ({r}, {c})"
+            );
+        }
+    }
+}

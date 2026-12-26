@@ -186,6 +186,20 @@ pub fn shift_anchors(
     count: u32,
     insert: bool,
 ) -> Result<Vec<AnchorChange>, Conflict> {
+    shift_anchors_in(objs, axis, at, count, insert, &|o| {
+        footprint(o, (MAX_ROWS, MAX_COLS))
+    })
+}
+
+/// [`shift_anchors`] where `taken` gives the cells of each object (a pivot's differ per viewer).
+pub fn shift_anchors_in(
+    objs: &mut [SheetObject],
+    axis: Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+    taken: &dyn Fn(&SheetObject) -> Option<CellRange>,
+) -> Result<Vec<AnchorChange>, Conflict> {
     let max = match axis {
         Axis::Rows => MAX_ROWS,
         Axis::Cols => MAX_COLS,
@@ -199,7 +213,7 @@ pub fn shift_anchors(
     for o in objs.iter() {
         let from = anchor_of(o);
         let line = axis_line(axis, &from);
-        let moved = if let Some(fp) = footprint(o, (MAX_ROWS, MAX_COLS)) {
+        let moved = if let Some(fp) = taken(o) {
             let (f0, f1) = match axis {
                 Axis::Rows => (fp.r0, fp.r1),
                 Axis::Cols => (fp.c0, fp.c1),

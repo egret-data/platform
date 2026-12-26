@@ -220,6 +220,7 @@ fn merge_over_a_connected_object_footprint_is_409_naming_it() {
         values: &values,
         max_rows: 100_000,
         footprints: &footprints,
+        pivots: egret_sheets::sheet::pivot_ops::Pivots::none(),
     };
     let mut grids: BTreeMap<String, &mut Grid> = BTreeMap::from([("t1".to_string(), &mut g)]);
     let e = apply_in(

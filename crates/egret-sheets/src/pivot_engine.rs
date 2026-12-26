@@ -42,6 +42,7 @@ use crate::sheet::content::{Grid, MAX_COLS, MAX_ROWS};
 use crate::sheet::model::{fold_tab_name, SheetModel};
 use crate::sheet::objects::{a1_range, footprint};
 use crate::sheet::overlay::{Overlay, OverlayOutcome, NOT_AVAILABLE, SPILL};
+use crate::sheet::pivot_ops::{self, CollapseKeys, Pivots, Seen};
 use crate::sheet::unknown::{Reach, Unknown};
 use crate::viz::cache::{CachedViz, Clock};
 use crate::viz::layout::{
@@ -149,6 +150,8 @@ pub(crate) type SheetRefs = BTreeMap<String, BTreeSet<String>>;
 #[derive(Default)]
 pub struct PivotMemory {
     pub extents: ExtentMemo,
+    /// Not of pivots, but kept as long and by the same clock: the tables beside them.
+    pub described: crate::describe_cache::DescribeCache,
     now: Option<Clock>,
     /// By workbook, the latest rev read. From the stored formulas alone, so shared by its readers.
     refs: Mutex<HashMap<Uuid, (i64, Arc<SheetRefs>)>>,
@@ -160,6 +163,7 @@ impl PivotMemory {
     pub fn with_clock(now: Clock) -> Self {
         Self {
             extents: ExtentMemo::new(10_000, now.clone()),
+            described: crate::describe_cache::DescribeCache::with_clock(now.clone()),
             now: Some(now),
             refs: Mutex::default(),
         }
@@ -270,6 +274,11 @@ pub(crate) fn sheets_of_ops(ops: &[dto::CellOp], doc: &WorkbookDoc) -> BTreeSet<
         .into_iter()
         .map(|(tab, _)| tab)
         .collect();
+    for op in ops {
+        if let dto::CellOp::Copy { src, .. } = op {
+            out.insert(src.tab.clone());
+        }
+    }
     let json = serde_json::to_value(ops).unwrap_or_default();
     strings(&json, &mut |s| named_sheets(s, &names, &mut out));
     out
@@ -334,6 +343,8 @@ enum Run {
 }
 
 struct Answered {
+    pivot: String,
+    keys: CollapseKeys,
     viz: SheetViz,
     result: Arc<CachedViz>,
     /// When the engine answered.
@@ -355,16 +366,21 @@ impl Answered {
                 data_as_of: self.data_as_of,
             };
             // The browser's keys of the groups shown collapsed (`JSON.stringify(path)`).
-            let keys = self.viz.params.settings.get("pivot.collapsedRows");
-            let closed: BTreeSet<&str> = keys
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
+            let settings = &self.viz.params.settings;
+            let list = |setting: &str| -> BTreeSet<&str> {
+                let list = settings.get(setting).and_then(Value::as_array);
+                list.into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect()
+            };
+            let closed = list(pivot_ops::COLLAPSED_LABELS);
+            let hashed = list(pivot_ops::COLLAPSED);
             let collapsed = |path: &[Value]| {
-                !closed.is_empty()
-                    && serde_json::to_string(path).is_ok_and(|k| closed.contains(k.as_str()))
+                (!closed.is_empty()
+                    && serde_json::to_string(path).is_ok_and(|k| closed.contains(k.as_str())))
+                    || (!hashed.is_empty()
+                        && hashed.contains(self.keys.of(&self.pivot, path).as_str()))
             };
             layout(
                 &LayoutInput {
@@ -405,6 +421,7 @@ pub struct PreparedPivots {
     /// The document the runs are of.
     doc: Option<Arc<WorkbookDoc>>,
     memory: Option<Arc<PivotMemory>>,
+    keys: Option<CollapseKeys>,
 }
 
 /// Computes the pivots of `wb` as `ctx` on `pins`, the snapshots its formulas are read at.
@@ -422,8 +439,15 @@ pub(crate) async fn prepare(
 ) -> SheetsResult<PreparedPivots> {
     let memory = &st.sheets.viz.pivots;
     let all: Vec<(&SheetTab, &SheetObject, &dto::SheetViz)> = pivots(&wb.doc.tabs).collect();
+    let keys = CollapseKeys::new(st.signer.key(), wb.id);
     if all.is_empty() {
-        return Ok(PreparedPivots::default());
+        return Ok(PreparedPivots {
+            viewer: ctx.principal.user_id.0,
+            workbook: wb.id,
+            memory: Some(memory.clone()),
+            keys: Some(keys),
+            ..PreparedPivots::default()
+        });
     }
     let mut needed = want.also;
     needed.insert(want.tab.to_string());
@@ -441,6 +465,7 @@ pub(crate) async fn prepare(
         session_as_of,
         settings: &settings,
         at: &at,
+        keys: &keys,
     };
 
     let ask = &ask;
@@ -450,7 +475,7 @@ pub(crate) async fn prepare(
         .iter()
         .map(|(_, o, viz)| async move {
             let run = match not_run(viz) {
-                Run::Pending => ask.run(viz, true, &OnceLock::new()).await,
+                Run::Pending => ask.run(o.id(), viz, true, &OnceLock::new()).await,
                 known => known,
             };
             (o.id().to_string(), ((*viz).clone(), run))
@@ -490,7 +515,7 @@ pub(crate) async fn prepare(
                 let started = OnceLock::new();
                 let ran = DEADLINE.scope(
                     deadline,
-                    tokio::time::timeout_at(deadline, ask.run(viz, false, &started)),
+                    tokio::time::timeout_at(deadline, ask.run(id, viz, false, &started)),
                 );
                 let run = ran.await.unwrap_or_else(|_| timed_out());
                 let whole = want.wait == Wait::Full
@@ -522,6 +547,7 @@ pub(crate) async fn prepare(
         runs,
         doc: Some(Arc::new(wb.doc.clone())),
         memory: Some(memory.clone()),
+        keys: Some(keys),
     })
 }
 
@@ -564,11 +590,13 @@ struct Ask<'a> {
     session_as_of: Option<DateTime<Utc>>,
     settings: &'a crate::settings::SheetsSettings,
     at: &'a OpenAt,
+    keys: &'a CollapseKeys,
 }
 
 impl Ask<'_> {
     async fn run(
         &self,
+        pivot: &str,
         viz: &dto::SheetViz,
         cache_only: bool,
         started: &OnceLock<tokio::time::Instant>,
@@ -610,6 +638,8 @@ impl Ask<'_> {
                     .saturating_duration_since(at);
                 let live = || Utc::now() - chrono::Duration::from_std(age).unwrap_or_default();
                 Run::Answered(Arc::new(Answered {
+                    pivot: pivot.to_string(),
+                    keys: self.keys.clone(),
                     viz,
                     result: result.0,
                     at,
@@ -776,7 +806,12 @@ impl PreparedPivots {
             if std::ptr::eq(before, doc) {
                 return true;
             }
-            let (was, is) = (reads(before, of), reads(doc, viz));
+            // Opening and closing groups is another picture of the same answer.
+            let (of, viz) = (
+                pivot_ops::without_collapse(of),
+                pivot_ops::without_collapse(viz),
+            );
+            let (was, is) = (reads(before, &of), reads(doc, &viz));
             // A calculated column may read any other table.
             let calculated = is.as_ref().is_some_and(|(t, _)| !t.calculated.is_empty());
             of == viz
@@ -784,11 +819,79 @@ impl PreparedPivots {
                 && (!calculated
                     || crate::doc::data_sources(before) == crate::doc::data_sources(doc))
         });
-        if same {
-            run.clone()
-        } else {
-            not_run(viz)
+        match run {
+            _ if !same => not_run(viz),
+            Run::Answered(a) if of != viz => match to_internal(viz) {
+                Ok(viz) => Run::Answered(Arc::new(Answered {
+                    pivot: a.pivot.clone(),
+                    keys: a.keys.clone(),
+                    viz,
+                    result: a.result.clone(),
+                    at: a.at,
+                    data_as_of: a.data_as_of,
+                    laid: OnceLock::new(),
+                })),
+                Err(_) => not_run(viz),
+            },
+            run => run.clone(),
         }
+    }
+
+    /// The pivots as the requester sees them, for the rules of an edit. `placed` is how they
+    /// stand before it; `groups`: the edit opens or closes one by its cell.
+    pub(crate) fn for_ops(&self, placed: &Placed, groups: bool) -> Pivots {
+        let mut out = Pivots {
+            keys: self.keys.clone(),
+            ..Pivots::default()
+        };
+        for (id, p) in placed {
+            let Some((viz, run)) = self.runs.get(id) else {
+                continue;
+            };
+            let pending = p.view.state == PivotState::Pending;
+            let extent = match p.view.state {
+                PivotState::Ok => p.view.extent,
+                // Not known anew: the size they saw last.
+                PivotState::Pending => {
+                    let memory = self.memory.as_ref().zip(p.key.as_ref());
+                    memory.and_then(|(m, key)| m.extents.get(key))
+                }
+                _ => None,
+            };
+            let laid = match run {
+                Run::Answered(a) if groups && p.view.state == PivotState::Ok => {
+                    a.layout().as_ref().ok().map(|l| (a, l))
+                }
+                _ => None,
+            };
+            let groups = laid.into_iter().flat_map(|(a, l)| {
+                let key = |t: &crate::viz::layout::Toggle| a.keys.of(id, &t.path);
+                l.toggles.iter().map(move |t| ((t.r, t.c), key(t)))
+            });
+            let seen = Seen {
+                viz: viz.clone(),
+                extent,
+                pending,
+                groups: groups.collect(),
+            };
+            out.seen.insert(id.clone(), seen);
+        }
+        let (viewer, workbook) = (self.viewer, self.workbook);
+        out.remembered = self.memory.clone().map(|m| {
+            let size = move |o: &SheetObject| {
+                let SheetObject::Pivot { id, viz, .. } = o else {
+                    return None;
+                };
+                m.extents.get(&ExtentKey {
+                    viewer,
+                    workbook,
+                    pivot: id.clone(),
+                    viz: viz_hash(viz),
+                })
+            };
+            Arc::new(size) as _
+        });
+        out
     }
 
     /// Puts the pivots of `doc` where they fit in `model` and says how each one stands. It does
@@ -818,7 +921,7 @@ impl PreparedPivots {
             let mut earlier: Vec<(&str, CellRange)> = Vec::new();
             let mut overlays = Vec::new();
             for (_, o, viz) in pivots(std::slice::from_ref(tab)) {
-                let SheetObject::Pivot { anchor, .. } = o else {
+                let SheetObject::Pivot { anchor, styles, .. } = o else {
                     continue;
                 };
                 let anchor = *anchor;
@@ -839,6 +942,7 @@ impl PreparedPivots {
                         anchor,
                         outcome,
                         computed_at: at,
+                        styles: styles.clone(),
                     });
                 }
                 let key = ExtentKey {

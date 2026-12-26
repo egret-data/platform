@@ -855,7 +855,12 @@ impl RunOn<'_> {
         if calculated && i.session_as_of.is_none() {
             return None;
         }
-        let (_, eff) = effective_viz(&doc_with_current_viz(i.doc, i.current), i.viz).ok()?;
+        let (_, mut eff) = effective_viz(&doc_with_current_viz(i.doc, i.current), i.viz).ok()?;
+        // Which groups are closed changes the picture, never the answer.
+        if let Some(s) = eff.params.settings.as_object_mut() {
+            use crate::sheet::pivot_ops::{COLLAPSED, COLLAPSED_LABELS};
+            s.retain(|k, _| k != COLLAPSED && k != COLLAPSED_LABELS);
+        }
         // Each lookup as it resolves for the viewer now: a lookup they lost changes the answer.
         let resolved: Vec<(String, source::ResolvedSource)> = if calculated {
             lookup_sources(st, ctx, i.doc, i.source_tab)

@@ -420,15 +420,18 @@ pub enum SheetObject {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct PivotPartStyle {
     pub part: PivotPart,
-    /// The value field the style is for, as the pivot's `metrics` spell it (`sum:amount`); null
-    /// for all of them. Only with `part: values`; anything else is 400.
+    /// The value field the style is for, as the pivot's `metrics` spell it (`sum:amount`), applied
+    /// after the styles for all of them. The number format of the values also shows the field's
+    /// totals, unless their part has one. Null for all of them. Only with `part: values`; anything else is 400.
     #[serde(default)]
     pub metric: Option<String>,
     pub style: StylePatch,
 }
 
 /// Which part of a pivot's output a cell belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PivotPart {
     Header,
@@ -1698,7 +1701,9 @@ pub enum CellOp {
         range: CellRange,
         input: String,
     },
-    /// Internal paste; refs shifted; a `dst` larger than `src` repeats it.
+    /// Internal paste; refs shifted; a `dst` larger than `src` repeats it. Cells of a pivot in
+    /// `src` paste their values in every mode but `formats`, which leaves them out; that is a data
+    /// paste (`sheets.paste_from_data`, audited as `sheet.paste` with the pivot's id).
     Copy {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,

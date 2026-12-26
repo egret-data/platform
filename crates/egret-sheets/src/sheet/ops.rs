@@ -20,6 +20,7 @@ use crate::sheet::content::{
     MAX_ROWS,
 };
 use crate::sheet::objects;
+use crate::sheet::pivot_ops::{self, Pivots};
 use crate::sheet::series;
 use crate::sheet::shift::{self, Axis, Edit};
 use crate::sheet::{borders, merges};
@@ -149,6 +150,19 @@ pub struct Applied {
     pub object_tabs: BTreeSet<String>,
     /// How many object ops applied (the audit's `objects_changed`).
     pub objects_changed: usize,
+    /// Copies that pasted a pivot's values (G4): data pastes, as those from a data tab are.
+    pub pivot_pastes: Vec<PivotPaste>,
+}
+
+/// Values of a pivot that op `index` pasted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PivotPaste {
+    pub index: usize,
+    /// Key of the sheet they went to.
+    pub tab: String,
+    /// Object id of the pivot.
+    pub pivot: String,
+    pub cells: u64,
 }
 
 fn invalid(index: usize, reason: impl Into<String>) -> OpFailure {
@@ -396,7 +410,7 @@ fn apply_borders(b: &mut StoredBorders, p: &BordersPatch) {
     }
 }
 
-fn apply_patch(s: &mut StyleAttrs, p: &StylePatch) {
+pub(super) fn apply_patch(s: &mut StyleAttrs, p: &StylePatch) {
     if let Some(v) = &p.num_fmt {
         s.num_fmt = v.clone();
     }
@@ -663,6 +677,8 @@ pub struct Env<'a> {
     /// Tab key → more footprints (name, range) a merge may not cut across, besides the sheet's
     /// own objects, which [`apply_in`] reads live from its `objects`. The route passes none.
     pub footprints: &'a BTreeMap<String, Vec<(String, CellRange)>>,
+    /// The pivots as the requester sees them (G4).
+    pub pivots: &'a Pivots,
 }
 
 /// Ranges whose computed values `copy` with `mode: values` pastes: (tab key, range).
@@ -696,6 +712,7 @@ pub fn apply(
         values: &values,
         max_rows: MAX_ROWS,
         footprints: &footprints,
+        pivots: Pivots::none(),
     };
     apply_in(grids, &env, default_tab, ops, &mut objects)
 }
@@ -760,14 +777,14 @@ pub fn apply_in(
         if let CellOp::Merge { range, mode, .. } = op {
             // The sheet's objects as they stand at this op, the ones this request placed too.
             let list = objects.get(&key).map_or(&[][..], Vec::as_slice);
-            merge_vs_objects(
-                index,
-                &merges::areas(range, *mode),
-                &objects::footprints(list),
-            )?;
+            let taken: Vec<(String, CellRange)> = list
+                .iter()
+                .filter_map(|o| Some((o.name().to_string(), env.pivots.footprint(o)?)))
+                .collect();
+            merge_vs_objects(index, &merges::areas(range, *mode), &taken)?;
         }
         check_rows(index, grids, &rows_before, env.max_rows)?;
-        check_cells_vs_objects(index, grids, objects, &applied.touched)?;
+        check_cells_vs_objects(index, grids, objects, env.pivots, &applied.touched)?;
         applied.tabs.insert(key);
         undo.push(inv);
     }
@@ -905,12 +922,18 @@ fn check_place(
     list: &[SheetObject],
     grid: &Grid,
     skip_id: Option<&str>,
+    pivots: &Pivots,
 ) -> Result<(), OpFailure> {
-    let Some(fp) = objects::footprint(object, (MAX_ROWS, MAX_COLS)) else {
+    let Some(fp) = pivots.footprint(object) else {
         return Ok(());
     };
-    if let Some(other) = objects::first_overlap(list, &fp, skip_id) {
-        let other_fp = objects::footprint(other, (MAX_ROWS, MAX_COLS)).unwrap_or(fp);
+    if fp.r1 >= MAX_ROWS || fp.c1 >= MAX_COLS {
+        return Err(invalid(
+            index,
+            format!("That is outside the sheet ({MAX_ROWS} rows × {MAX_COLS} columns)"),
+        ));
+    }
+    if let Some((other, other_fp)) = pivots.first_overlap(list, &fp, skip_id) {
         return Err(OpFailure::ObjectOverlap {
             index,
             object: Some(other.name().to_string()),
@@ -940,6 +963,7 @@ fn check_cells_vs_objects(
     index: usize,
     grids: &BTreeMap<String, &mut Grid>,
     objects: &ObjectMap,
+    pivots: &Pivots,
     touched: &BTreeMap<String, BTreeSet<(u32, u32)>>,
 ) -> Result<(), OpFailure> {
     for (tab, cells) in touched {
@@ -947,7 +971,7 @@ fn check_cells_vs_objects(
             continue;
         };
         for obj in list {
-            let Some(fp) = objects::footprint(obj, (MAX_ROWS, MAX_COLS)) else {
+            let Some(fp) = pivots.footprint(obj) else {
                 continue;
             };
             let hit = cells.iter().any(|&(r, c)| {
@@ -1032,7 +1056,14 @@ fn object_op(
                 ));
             }
             check_bounds(index, object, env.max_rows)?;
-            check_place(index, object, list, grid_mut(grids, &host), None)?;
+            check_place(
+                index,
+                object,
+                list,
+                grid_mut(grids, &host),
+                None,
+                env.pivots,
+            )?;
             let list = object_host(index, objects, &host)?;
             list.push(object.clone());
             mark(applied, &host);
@@ -1104,7 +1135,14 @@ fn object_op(
                     .cloned()
                     .collect()
             };
-            check_place(index, &moved, &others, grid_mut(grids, &target), None)?;
+            check_place(
+                index,
+                &moved,
+                &others,
+                grid_mut(grids, &target),
+                None,
+                env.pivots,
+            )?;
             if target == host {
                 object_host(index, objects, &host)?[pos] = moved;
             } else {
@@ -1160,7 +1198,14 @@ fn object_op(
             };
             let list = object_host(index, objects, &host)?.clone();
             check_bounds_from(index, &next, Some(&list[pos]), env.max_rows)?;
-            check_place(index, &next, &list, grid_mut(grids, &host), Some(id))?;
+            check_place(
+                index,
+                &next,
+                &list,
+                grid_mut(grids, &host),
+                Some(id),
+                env.pivots,
+            )?;
             object_host(index, objects, &host)?[pos] = next;
             mark(applied, &host);
             vec![inverse]
@@ -1182,12 +1227,50 @@ fn object_op(
             }
             let snapshot = list.clone();
             check_bounds_from(index, object, Some(&previous), env.max_rows)?;
-            check_place(index, object, &snapshot, grid_mut(grids, &host), Some(&id))?;
+            check_place(
+                index,
+                object,
+                &snapshot,
+                grid_mut(grids, &host),
+                Some(&id),
+                env.pivots,
+            )?;
             object_host(index, objects, &host)?[pos] = object.clone();
             mark(applied, &host);
             vec![CellOp::ObjectUpdate {
                 tab: Some(host),
                 object: previous,
+            }]
+        }
+        CellOp::PivotToggle { id, at, key, .. } => {
+            let list = object_host(index, objects, &host)?;
+            let found = list.iter_mut().find(|o| o.id() == id);
+            let Some(object) = found.filter(|o| matches!(o, SheetObject::Pivot { .. })) else {
+                return Err(invalid(index, format!("No pivot `{id}` on this sheet")));
+            };
+            let key = match (at, key) {
+                (Some(at), _) => env.pivots.group(object, *at).map(str::to_string),
+                (None, key) => key.clone().filter(|k| pivot_ops::is_key(k)),
+            };
+            let Some(key) = key else {
+                return Err(invalid(
+                    index,
+                    match at {
+                        Some(_) => "There is no group to expand or collapse at that cell",
+                        None => "`key` is the 16 hex digits an inverse gave",
+                    },
+                ));
+            };
+            if let SheetObject::Pivot { viz, .. } = object {
+                pivot_ops::toggle(id, viz, &key, env.pivots.keys.as_ref())
+                    .map_err(|reason| invalid(index, reason))?;
+            }
+            mark(applied, &host);
+            vec![CellOp::PivotToggle {
+                tab: Some(host),
+                id: id.clone(),
+                at: None,
+                key: Some(key),
             }]
         }
         _ => unreachable!("only object ops reach here"),
@@ -1577,15 +1660,9 @@ fn one_tab(
         | CellOp::ObjectMove { .. }
         | CellOp::ObjectResize { .. }
         | CellOp::ObjectUpdate { .. }
-        | CellOp::ObjectDelete { .. } => {
+        | CellOp::ObjectDelete { .. }
+        | CellOp::PivotToggle { .. } => {
             return Err(invalid(index, "Objects are not enabled on this server yet"))
-        }
-        // G4 T3: the contract only. The route answers 501 before ops apply; T6 implements it.
-        CellOp::PivotToggle { .. } => {
-            return Err(invalid(
-                index,
-                "Groups cannot be collapsed on this server yet",
-            ))
         }
         _ => unreachable!("reference-shifting ops are applied by `shifting`"),
     })
@@ -1671,16 +1748,17 @@ fn shift_objects(
     count: u32,
     insert: bool,
     applied: &mut Applied,
+    pivots: &Pivots,
 ) -> Result<Vec<CellOp>, OpFailure> {
     let Some(list) = objects.get_mut(key) else {
         return Ok(Vec::new());
     };
-    let changes = objects::shift_anchors(list, axis, at, count, insert).map_err(|c| {
-        OpFailure::ObjectOverlap {
-            index,
-            object: Some(c.object),
-            reason: c.message,
-        }
+    let taken = |o: &SheetObject| pivots.footprint(o);
+    let shifted = objects::shift_anchors_in(list, axis, at, count, insert, &taken);
+    let changes = shifted.map_err(|c| OpFailure::ObjectOverlap {
+        index,
+        object: Some(c.object),
+        reason: c.message,
     })?;
     if !changes.is_empty() {
         applied.object_tabs.insert(key.to_string());
@@ -1816,6 +1894,14 @@ fn shifting(
                 Vec::new()
             };
             let values = env.values.get(&src.tab);
+            // Cells of a pivot give their values whatever the mode (G4); formats leave them out.
+            let list = objects.get(&src.tab).map_or(&[][..], Vec::as_slice);
+            let mut pivot_cells = None;
+            if *mode != CopyMode::Formats {
+                refuse_pivot(index, env.pivots.refuse_copy(list, &src.range))?;
+                pivot_cells = env.pivots.cells.get(&src.tab);
+            }
+            let mut pasted: BTreeMap<&str, u64> = BTreeMap::new();
             let grid = grid_mut(grids, key);
             let mut inv = Vec::new();
             let mut old_dst = Vec::new();
@@ -1852,6 +1938,14 @@ fn shifting(
                         src.range.r0 + (r - area.r0) % sh,
                         src.range.c0 + (c - area.c0) % sw,
                     );
+                    if let Some(seen) = pivot_cells.and_then(|m| m.get(&from)) {
+                        set_input(grid, r, c, &seen.input);
+                        touch(applied, key, (r, c));
+                        if let Some(id) = &seen.data_of {
+                            *pasted.entry(id).or_default() += 1;
+                        }
+                        continue;
+                    }
                     let cell = cells.get(&from).cloned().unwrap_or_default();
                     let (dr, dc) = (
                         i64::from(r) - i64::from(from.0),
@@ -1907,11 +2001,21 @@ fn shifting(
             } else {
                 refuse_hidden(index, &grid.merges, &area, |r, c| has_input(grid, r, c))?;
             }
+            let pastes = pasted.into_iter().map(|(pivot, cells)| PivotPaste {
+                index,
+                tab: key.to_string(),
+                pivot: pivot.to_string(),
+                cells,
+            });
+            applied.pivot_pastes.extend(pastes);
             Ok(inv)
         }
         CellOp::Move { src, dst, .. } => {
             source_grid(index, grids, env, &src.tab)?;
             check_range(index, &src.range)?;
+            let list = objects.get(&src.tab).map_or(&[][..], Vec::as_slice);
+            let why = env.pivots.refuse_source(list, &src.range, "moved");
+            refuse_pivot(index, why)?;
             let to_rect = CellRange {
                 r0: dst.r,
                 c0: dst.c,
@@ -2036,6 +2140,9 @@ fn shifting(
         CellOp::Fill {
             src, dst, series, ..
         } => {
+            let list = objects.get(key).map_or(&[][..], Vec::as_slice);
+            let why = env.pivots.refuse_source(list, src, "filled from");
+            refuse_pivot(index, why)?;
             let grid = grid_mut(grids, key);
             refuse_partial(index, &grid.merges, src, "fill")?;
             refuse_partial(index, &grid.merges, dst, "fill")?;
@@ -2091,6 +2198,18 @@ fn shifting(
     }
 }
 
+/// 409 `object_overlap` for (the pivot's name, the sentence).
+fn refuse_pivot(index: usize, why: Option<(String, String)>) -> Result<(), OpFailure> {
+    match why {
+        None => Ok(()),
+        Some((object, reason)) => Err(OpFailure::ObjectOverlap {
+            index,
+            object: Some(object),
+            reason,
+        }),
+    }
+}
+
 /// The sheet-tab grid a `copy` or `move` reads from.
 fn source_grid<'g>(
     index: usize,
@@ -2130,7 +2249,9 @@ fn insert_lines(
         ));
     }
     let pushed_off = |v: u32| v >= at && u64::from(v) + u64::from(count) >= u64::from(max);
-    let anchors = shift_objects(index, objects, key, axis, at, count, true, applied)?;
+    let anchors = shift_objects(
+        index, objects, key, axis, at, count, true, applied, env.pivots,
+    )?;
     let grid = grid_mut(grids, key);
     if grid.cells.keys().any(|p| pushed_off(line_of(axis, *p)))
         || sizes_mut(grid, axis).keys().any(|v| pushed_off(*v))
@@ -2202,7 +2323,9 @@ fn delete_lines(
         ));
     };
     let deleted = |v: u32| v >= at && v < end;
-    let anchors = shift_objects(index, objects, key, axis, at, count, false, applied)?;
+    let anchors = shift_objects(
+        index, objects, key, axis, at, count, false, applied, env.pivots,
+    )?;
     // The inverse puts the lines back, then their cells, styles and sizes, then the formulas
     // the delete rewrote.
     let mut inv = vec![line_op(axis, true, key, at, count)];
