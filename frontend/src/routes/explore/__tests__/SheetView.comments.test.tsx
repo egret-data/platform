@@ -163,6 +163,23 @@ describe("workbook screen: comments while EditState.can.comment is false (plan F
     expect(screen.queryByRole("textbox", { name: /^Comment/ })).toBeNull();
   });
 
+  it.each([[false, 0], [true, 1]])("the cell menu has Add comment only for a person who may comment (%s)", async (may, times) => {
+    server.canComment = may;
+    server.open = [];
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    const canvas = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-name='sheet-tab-grid'] canvas[data-testid='data-grid-canvas']");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    if (may) await waitFor(() => expect(toggle()).not.toBeNull());
+    else await wait(100);
+    fireEvent.keyDown(canvas, { key: "F10", shiftKey: true });
+    await screen.findAllByRole("menuitem");
+    expect(screen.queryAllByRole("menuitem", { name: "Add comment" })).toHaveLength(times);
+  });
+
   it("with the flag on, the same screen shows the toggle, the marks, the thread and Ctrl+Alt+M (control)", async () => {
     server.canComment = true;
     renderScreen(`/explore/${WS}/sheets/${WORKBOOK}?comment=${THREAD_ID}`);

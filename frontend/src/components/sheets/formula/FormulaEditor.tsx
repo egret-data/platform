@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react";
+import { flushSync } from "react-dom";
 import { errorText } from "@/lib/errorText";
 import { cn } from "@/lib/utils";
 import { ArgTooltip } from "./ArgTooltip";
@@ -22,6 +23,8 @@ export interface FormulaEditorHandle {
   /** A click on a column header while editing: inserts `[@Col]` or `Tab[Col]` where a reference may go. */
   pickHeader: (pick: HeaderPick) => void;
   focus: () => void;
+  /** Goes on with this text, as typed: the caret at its end. */
+  setText?: (text: string) => void;
 }
 
 export interface FormulaEditorProps {
@@ -331,6 +334,8 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
     handleRef,
     () => ({
       focus,
+      // In the box at once: the focus that brought it reads the text from there.
+      setText: text => flushSync(() => apply({ ...psRef.current, buffer: text, caret: text.length, pointing: false, ref: null })),
       pickHeader: (pick: HeaderPick) => apply(reducePointHeader(psRef.current, { ...pick, tab: pick.tab === tab ? null : pick.tab })),
     }),
     [focus, apply, tab],
