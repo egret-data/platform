@@ -31,7 +31,7 @@ export function EngineRuntimeSwitch({ ws, projectId, env, canChange }: { ws: str
   }
 
   return (
-    <div className="flex max-w-[13rem] items-start gap-2 text-xs text-muted-foreground" data-testid={`engine-runtime-${env.name}`} data-state={on ? "on" : "off"}>
+    <div className="flex w-40 items-start gap-2 text-xs text-muted-foreground" data-testid={`engine-runtime-${env.name}`} data-state={on ? "on" : "off"}>
       {canChange ? (
         <Switch className="shrink-0" checked={on} disabled={update.isPending} onCheckedChange={(v) => void change(v)} aria-label={`${ENGINE_RUNTIME_LABEL} in ${env.name}`} />
       ) : null}

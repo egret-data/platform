@@ -16,6 +16,9 @@ export function wapLabel(wap: DbtEnvironmentDto["wap"] | undefined): string {
 export const WAP_EXPLAINER =
   "Safe publish (write–audit–publish): a new release is built into its own schema first, the build's tests run as an audit, and only then do the published views switch to it. Readers never see half-built data, and a failed audit leaves the current release in place.";
 
+/** A table cell keeps text on one line; a note wraps, or it runs under the pinned actions (#1350). */
+const NOTE = "min-w-40 max-w-64 whitespace-normal text-xs text-muted-foreground";
+
 /**
  * The Safe publish switch of one environment. The state is visible to everyone who sees the
  * environments; changing it needs `dbt:policy:manage`, so without it there is no switch at all.
@@ -65,11 +68,11 @@ export function WapSwitch({
         </Badge>
       </div>
       {disabledReason ? (
-        <span id={reasonId} className="text-xs text-muted-foreground" data-testid={`wap-unavailable-${env.name}`}>
+        <span id={reasonId} className={NOTE} data-testid={`wap-unavailable-${env.name}`}>
           {disabledReason}
         </span>
       ) : null}
-      {enabled && !env.wap.adopted ? <span className="text-xs text-muted-foreground">The first deployment moves the existing tables.</span> : null}
+      {enabled && !env.wap.adopted ? <span className={NOTE}>The first deployment moves the existing tables.</span> : null}
     </div>
   );
 }
