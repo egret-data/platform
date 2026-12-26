@@ -1,7 +1,7 @@
 //! XLSX formats (G7b plan B5): cell styles, merges, sizes, hidden lines, frozen panes and
 //! conditional rules, read from `xl/styles.xml`, `xl/theme/theme1.xml` and one worksheet.
 //!
-//! A pure module: bytes in, [`RawFormats`] out. Import does not call it yet (B6 does).
+//! A pure module: bytes in, [`RawFormats`] out. [`super::formats`] puts them on a tab.
 //!
 //! The file is hostile:
 //! - counts are checked before anything is stored, and `count` attributes are never read;
@@ -393,9 +393,9 @@ fn read_all(
 
 /// Counts the bytes taken since the last event; refuses to read once one event passes
 /// [`MAX_EVENT_BYTES`], so a huge attribute or text run is never buffered whole.
-struct Capped<R> {
-    inner: R,
-    used: Rc<Cell<u64>>,
+pub(super) struct Capped<R> {
+    pub(super) inner: R,
+    pub(super) used: Rc<Cell<u64>>,
 }
 
 impl<R: Read> Read for Capped<R> {
@@ -1200,7 +1200,7 @@ fn read_styles(bytes: &[u8], limits: &Limits) -> Step<Styles> {
 }
 
 /// Built-in number formats (ECMA-376 §18.8.30); other ids have no fixed code.
-fn builtin_num_fmt(id: u32) -> Option<&'static str> {
+pub(super) fn builtin_num_fmt(id: u32) -> Option<&'static str> {
     Some(match id {
         1 => "0",
         2 => "0.00",
@@ -1211,7 +1211,9 @@ fn builtin_num_fmt(id: u32) -> Option<&'static str> {
         11 => "0.00E+00",
         12 => "# ?/?",
         13 => "# ??/??",
-        14 => "mm-dd-yy",
+        // 14 and 22 are "the short date of whoever reads it" in Excel. `mm-dd-yy`, their code in
+        // the standard, would show 3 April as 04-03-24: Egret's unambiguous dates instead.
+        14 => "yyyy-mm-dd",
         15 => "d-mmm-yy",
         16 => "d-mmm",
         17 => "mmm-yy",
@@ -1219,14 +1221,14 @@ fn builtin_num_fmt(id: u32) -> Option<&'static str> {
         19 => "h:mm:ss AM/PM",
         20 => "h:mm",
         21 => "h:mm:ss",
-        22 => "m/d/yy h:mm",
+        22 => "yyyy-mm-dd hh:mm",
         37 => "#,##0 ;(#,##0)",
         38 => "#,##0 ;[Red](#,##0)",
         39 => "#,##0.00;(#,##0.00)",
         40 => "#,##0.00;[Red](#,##0.00)",
         45 => "mm:ss",
         46 => "[h]:mm:ss",
-        47 => "mmss.0",
+        47 => "mm:ss.0",
         48 => "##0.0E+0",
         49 => "@",
         _ => return None,
@@ -1597,6 +1599,15 @@ impl<'s> SheetReader<'s> {
             return;
         }
         if self.ext > 0 {
+            // Rules Excel keeps only in the extension list are left out and counted. A data bar
+            // there is the second half of one in the main list, counted already.
+            if name == "cfRule" {
+                match attr(e, "type").as_deref() {
+                    Some("dataBar") => {}
+                    Some("iconSet") => self.drop_rule(RuleKind::IconSet),
+                    _ => self.drop_rule(RuleKind::Other),
+                }
+            }
             return;
         }
         match name.as_str() {
@@ -1742,7 +1753,8 @@ impl<'s> SheetReader<'s> {
         let (lo, hi) = (min - 1, max.min(self.max_cols) - 1);
         let style = num::<u32>(e, "style").filter(|s| *s != 0);
         let width = num::<f64>(e, "width")
-            .filter(|w| w.is_finite() && *w >= 0.0 && flag(e, "customWidth", false))
+            .filter(|w| w.is_finite() && *w >= 0.0)
+            .filter(|_| flag(e, "customWidth", false) || flag(e, "bestFit", false))
             .map(|w| (w * 7.0).round().clamp(1.0, 2000.0) as u32);
         let hidden = flag(e, "hidden", false);
         if style.is_some() && self.col_styles.is_empty() {

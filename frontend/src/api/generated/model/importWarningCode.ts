@@ -16,4 +16,9 @@ export const ImportWarningCode = {
   text_truncated: 'text_truncated',
   fake_leap_day: 'fake_leap_day',
   too_many_cells: 'too_many_cells',
+  formats_changed: 'formats_changed',
+  formats_dropped: 'formats_dropped',
+  merges_dropped: 'merges_dropped',
+  rules_dropped: 'rules_dropped',
+  styles_unreadable: 'styles_unreadable',
 } as const;

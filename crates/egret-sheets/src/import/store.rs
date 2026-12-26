@@ -16,12 +16,21 @@ use egret_metastore::Db;
 use egret_storage::ObjectStore;
 use uuid::Uuid;
 
+use super::turns::{ReadTurns, Reader, Turn};
+
 /// Object key prefix of uploads (spec §5.1).
 pub const DEFAULT_PREFIX: &str = "sheets-imports";
 /// How long an upload is kept (spec §5.1).
 pub const DEFAULT_TTL_SECS: i64 = 3600;
 /// Parse time limit (spec §5.3).
 pub const DEFAULT_PARSE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Files read at once by one server. The largest file the limits allow took about 700 MB from
+/// reading to the stored content (200,000 cells, 119 MiB of text), so two take a third of a 4 GiB
+/// pod (the Helm default).
+pub const MAX_PARALLEL_READS: usize = 2;
+/// How long an import waits for its turn before it is told to try again: longer than most reads,
+/// short enough to look like a slow upload.
+pub const READ_WAIT: Duration = Duration::from_secs(10);
 /// How often the sweeper looks for expired uploads (plan §B6).
 pub const SWEEP_EVERY: Duration = Duration::from_secs(300);
 
@@ -38,6 +47,9 @@ pub struct ImportService {
     pub prefix: String,
     pub ttl: chrono::Duration,
     pub parse_timeout: Duration,
+    /// One turn per file being read, at most [`MAX_PARALLEL_READS`] and one per person.
+    pub read_turns: ReadTurns,
+    pub read_wait: Duration,
     /// Where uploads are spooled while they stream in and while they are parsed.
     pub temp_dir: PathBuf,
     /// `None` = the system clock.
@@ -55,6 +67,8 @@ impl Default for ImportService {
             prefix: DEFAULT_PREFIX.into(),
             ttl: chrono::Duration::seconds(DEFAULT_TTL_SECS),
             parse_timeout: DEFAULT_PARSE_TIMEOUT,
+            read_turns: ReadTurns::new(MAX_PARALLEL_READS),
+            read_wait: READ_WAIT,
             temp_dir: std::env::temp_dir(),
             clock: None,
             parse_delay: None,
@@ -79,6 +93,15 @@ impl ImportService {
     /// Object URI of an upload: `s3://<bucket>/<prefix>/<workspace>/<import id>`.
     pub fn object_uri(&self, workspace: Uuid, id: Uuid) -> String {
         format!("s3://{}/{}/{workspace}/{id}", self.bucket, self.prefix)
+    }
+
+    /// A turn for `reader` to read a file, within [`ImportService::read_wait`]; `None`: they are
+    /// reading another one, or too many are being read. The turn lasts until every clone is
+    /// dropped, so it can cover both the reading thread (which outlives a request that timed out)
+    /// and what the request does with the rows.
+    pub async fn read_turn(&self, reader: Reader) -> Option<Arc<Turn>> {
+        let turn = self.read_turns.take(reader, self.read_wait).await;
+        turn.map(Arc::new)
     }
 
     /// The store, or `None` when imports are not configured on this server.

@@ -983,8 +983,19 @@ fn wrong_declared_size_is_not_trusted() {
 
 // ── sharedStrings.xml: calamine loads every shared string into memory, so the part is capped ──
 
+/// Padded with empty strings: a run without a tag has a limit of its own.
 fn shared_strings(len: usize) -> Vec<u8> {
-    padded("xl/sharedStrings.xml", "</sst>", len)
+    let part = fixture_part("xl/sharedStrings.xml");
+    let at = part.len() - "</sst>".len();
+    assert_eq!(&part[at..], b"</sst>");
+    let tag = format!("<x>{}</x>", " ".repeat(1000)).into_bytes();
+    let pad = len - part.len();
+    let mut v = part[..at].to_vec();
+    v.extend(tag.iter().cycle().take(pad / tag.len() * tag.len()));
+    v.resize(len - "</sst>".len(), b' ');
+    v.extend_from_slice(&part[at..]);
+    assert_eq!(v.len(), len);
+    v
 }
 
 #[test]

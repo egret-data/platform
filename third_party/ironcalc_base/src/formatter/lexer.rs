@@ -359,6 +359,18 @@ impl Lexer {
                             //      Like [$$-409] (=1033 for en-US) or
                             //           [$$-40C] (=1036 for fr-FR)
                             self.read_next_char();
+                            // EGRET PATCH (locale-only): [$-409], [$-F400]: a locale and no
+                            // currency, as Excel writes its own time and date formats. It
+                            // shows nothing.
+                            if self.peek_char() == Some('-') {
+                                while let Some(c) = self.read_next_char() {
+                                    if c == ']' {
+                                        return Token::Text(String::new());
+                                    }
+                                }
+                                self.set_error("Failed to parse locale");
+                                return Token::ILLEGAL;
+                            }
                             if let Some(currency) = self.read_next_char() {
                                 // ignore the locale part for now, just check if it ends with ']'
                                 if Some('-') == self.peek_char() {

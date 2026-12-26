@@ -2199,6 +2199,29 @@ pub struct ExportJobError {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportWarningCode {
+    /// XLSX text longer than a cell holds was cut.
+    TextTruncated,
+    /// `NaN` or infinite numbers were left empty.
+    NotANumber,
+    /// Merged areas left out of an XLSX file.
+    MergesNotExported,
+    /// A CSV file of a formatted sheet tab holds values only.
+    FormatsNotInCsv,
+}
+
+/// One notice about a finished export (G7b): a fixed code, a sentence and a count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExportWarning {
+    pub code: ExportWarningCode,
+    pub message: String,
+    /// How many cells or areas it affects; `null` when not counted.
+    #[schema(required = true)]
+    pub count: Option<u64>,
+}
+
 /// An export job, visible only to its creator (S4 spec §6.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ExportJob {
@@ -2215,6 +2238,9 @@ pub struct ExportJob {
     pub bytes: Option<u64>,
     #[schema(required = true)]
     pub error: Option<ExportJobError>,
+    /// What the file holds differently from the tab, once `done`; absent when nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<ExportWarning>,
     pub created_at: DateTime<Utc>,
     /// When the file is deleted if never downloaded.
     pub expires_at: DateTime<Utc>,
@@ -2286,6 +2312,16 @@ pub enum ImportWarningCode {
     TextTruncated,
     FakeLeapDay,
     TooManyCells,
+    /// Formats changed to the closest Egret format.
+    FormatsChanged,
+    /// Formats left out.
+    FormatsDropped,
+    /// Merged areas left out; their cells keep their values.
+    MergesDropped,
+    /// Conditional formatting rules left out.
+    RulesDropped,
+    /// The file's formats could not be read: values only.
+    StylesUnreadable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -2298,6 +2334,15 @@ pub struct ImportWarning {
     /// How many cells it affects; `null` when not counted.
     #[schema(required = true)]
     pub count: Option<u64>,
+}
+
+/// The formats an XLSX worksheet brings when imported with `keep_formats` (G7b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ImportFormats {
+    /// Cells with a format, empty ones included.
+    pub styled_cells: u64,
+    /// Merged areas.
+    pub merges: u64,
 }
 
 /// An uploaded file, parsed but not stored as a tab yet (S4 spec §5.1).
@@ -2326,6 +2371,10 @@ pub struct ImportPreview {
     pub rows: Vec<Vec<Cell>>,
     pub total_rows: u64,
     pub cells: u64,
+    /// What `keep_formats` keeps; absent for CSV/TSV and when the formats cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formats: Option<ImportFormats>,
+    /// Notices of an import that keeps the formats.
     pub warnings: Vec<ImportWarning>,
     /// When the upload is deleted if not committed.
     pub expires_at: DateTime<Utc>,
@@ -2370,6 +2419,15 @@ pub struct ImportCommit {
     pub date_order: ImportDateOrder,
     pub decimal_sep: ImportDecimalSep,
     pub tab_name: String,
+    /// XLSX: keep number formats, fonts, colours, borders, alignment, merged cells, column
+    /// widths, row heights and frozen panes. `false`: values only. Ignored for CSV/TSV.
+    #[serde(default = "keep_formats_default")]
+    #[schema(default = true)]
+    pub keep_formats: bool,
+}
+
+fn keep_formats_default() -> bool {
+    true
 }
 
 /// The new sheet tab (not saved: the client adds it with the workbook PUT).

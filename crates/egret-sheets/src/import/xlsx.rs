@@ -1,25 +1,32 @@
-//! XLSX reading (spec §5.2, §5.3): values only, zip-bomb guard, streamed cells.
+//! XLSX reading (spec §5.2, §5.3): values, and formats when asked (G7b), zip-bomb guard, streamed
+//! cells.
 //!
 //! Order of work, so nothing large is built before it is known to fit:
 //! 1. size cap and content sniff (a CFB `.xls` or encrypted file never reaches the zip reader);
 //! 2. [`Layout::scan`] finds the workbook where `_rels/.rels` points, as calamine does, so the
 //!    per-part caps apply to the parts calamine will read (`.xlsb`/`.ods` refused); then every
 //!    zip entry is inflated into a counting sink under `max_uncompressed` (declared sizes are not
-//!    trusted);
+//!    trusted), and a worksheet or the shared strings with a run over [`MAX_RUN`] is refused;
 //! 3. calamine streams the chosen sheet's cells (`worksheet_cells_reader`, never
 //!    `worksheet_range`, which allocates the declared dimension) into a [`Builder`] that counts
 //!    against the cell and grid limits.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::rc::Rc;
 
 use calamine::{DataRef, Reader, SheetType, SheetVisible, Xlsx};
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use quick_xml::events::{BytesStart, Event};
 
+use super::xlsx_formats::{
+    builtin_num_fmt, read_format_parts, read_formats, Capped, RawFormats, MAX_EVENT_BYTES,
+    MAX_NUM_FMT,
+};
 use super::{
     sniff, text_cell, Builder, Format, ImportError, ImportSheetInfo, ImportWarning,
     ImportWarningCode, Limits, RawCell, RawSheet,
@@ -38,6 +45,17 @@ const MAX_SMALL_PART: u64 = 4 * 1024 * 1024;
 /// `sharedStrings.xml` in the workbook folder, unpacked: calamine holds every shared string in
 /// memory at once.
 const MAX_SHARED_STRINGS_PART: u64 = 128 * 1024 * 1024;
+/// The most one tag, comment or run of text of a worksheet or of the shared strings may span, and
+/// the most text one cell may hold in all. An XML reader keeps each whole, so without a limit a
+/// small file of spaces costs hundreds of megabytes. Real files stay far below: Excel's longest
+/// text is 32,767 characters, 230 KB with every one written as a character reference.
+const MAX_RUN: u64 = MAX_EVENT_BYTES;
+/// The most text a worksheet's cells may hold in all. Each cell gets its own copy of a shared
+/// string, so one string of 32 KB used by 200,000 cells would be 6.5 GB. As much as the shared
+/// strings part may hold: a file that uses each string once never meets it first.
+const MAX_SHEET_TEXT: u64 = MAX_SHARED_STRINGS_PART;
+/// How a time without a date is shown when its own format needs one.
+const TIME_FORMAT: &str = "h:mm:ss";
 /// Bytes inflated per read in the guard pass.
 pub(super) const INFLATE_BUF: usize = 64 * 1024;
 
@@ -45,11 +63,32 @@ fn fmt<E>(_: E) -> ImportError {
     ImportError::format()
 }
 
+/// Values only.
 pub fn read_xlsx(
     path: &Path,
     sheet: Option<&str>,
     limits: &Limits,
 ) -> Result<(Vec<ImportSheetInfo>, RawSheet), ImportError> {
+    read_checked(path, sheet, limits, false).map(|(infos, sheet, _)| (infos, sheet))
+}
+
+/// [`read_xlsx`] with the sheet's formats (G7b B6): the warnings are the notices of an import that
+/// keeps them. `None`: the formats could not be read, and the sheet is exactly what [`read_xlsx`]
+/// gives plus a `styles_unreadable` notice.
+pub fn read_xlsx_with_formats(
+    path: &Path,
+    sheet: Option<&str>,
+    limits: &Limits,
+) -> Result<(Vec<ImportSheetInfo>, RawSheet, Option<RawFormats>), ImportError> {
+    read_checked(path, sheet, limits, true)
+}
+
+fn read_checked(
+    path: &Path,
+    sheet: Option<&str>,
+    limits: &Limits,
+    keep_formats: bool,
+) -> Result<(Vec<ImportSheetInfo>, RawSheet, Option<RawFormats>), ImportError> {
     let len = std::fs::metadata(path).map_err(fmt)?.len();
     if len > limits.max_bytes {
         return Err(ImportError::TooLarge {
@@ -64,7 +103,9 @@ pub fn read_xlsx(
     }
     let parts = guard_zip(path, limits)?;
     limits.check_deadline()?;
-    match catch_unwind(AssertUnwindSafe(|| read_inner(path, sheet, limits, &parts))) {
+    match catch_unwind(AssertUnwindSafe(|| {
+        read_inner(path, sheet, limits, &parts, keep_formats)
+    })) {
         Ok(r) => r,
         Err(_) => Err(ImportError::format()),
     }
@@ -311,6 +352,125 @@ pub(super) fn inflate(
     }
 }
 
+/// Counts what it passes on in `total`, and fails once that is over `cap`.
+struct Counted<'a, R> {
+    inner: R,
+    total: &'a mut u64,
+    cap: u64,
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        *self.total += n as u64;
+        if *self.total > self.cap {
+            return Err(std::io::Error::other("part too large"));
+        }
+        Ok(n)
+    }
+}
+
+/// [`inflate`] for a part calamine reads as XML while it holds each event whole: also refused at
+/// the first event, or the first cell's text, over [`MAX_RUN`]. The same parser as calamine's
+/// decides where an event ends.
+fn inflate_xml(
+    entry: &mut impl Read,
+    buf: &mut [u8],
+    budget: u64,
+    limit: Option<u64>,
+    limits: &Limits,
+) -> Result<u64, ImportError> {
+    let mut total = 0;
+    let used = Rc::new(Cell::new(0));
+    let part = Counted {
+        inner: entry,
+        total: &mut total,
+        cap: limit.map_or(budget, |l| l.min(budget)),
+    };
+    let mut reader = quick_xml::Reader::from_reader(Capped {
+        inner: BufReader::with_capacity(INFLATE_BUF, part),
+        used: used.clone(),
+    });
+    // As calamine sets it, so it does not stop earlier than calamine does.
+    let config = reader.config_mut();
+    config.check_end_names = false;
+    config.check_comments = false;
+    let mut event = Vec::new();
+    // The text of the open `<c>` or `<si>`, which may come in many pieces.
+    let mut text: Option<u64> = None;
+    let mut seen: u64 = 0;
+    loop {
+        event.clear();
+        used.set(0);
+        seen += 1;
+        if seen.is_multiple_of(CHECK_EVERY) {
+            limits.check_deadline()?;
+        }
+        let read = reader.read_event_into(&mut event);
+        if used.get() > MAX_RUN {
+            return Err(ImportError::format());
+        }
+        let is_cell = |name: &str| matches!(name, "c" | "si");
+        match read {
+            Ok(Event::Start(e)) if is_cell(e.local_name().as_ref()) => text = Some(0),
+            Ok(Event::End(e)) if is_cell(e.local_name().as_ref()) => text = None,
+            Ok(Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)) => {
+                if let Some(n) = &mut text {
+                    *n += used.get();
+                    if *n > MAX_RUN {
+                        return Err(ImportError::format());
+                    }
+                }
+            }
+            // Not XML from here on, so no reader gets further; what is left still counts.
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    let mut rest = reader.into_inner().inner;
+    inflate(&mut rest, buf, u64::MAX, None, false, limits)?;
+    drop(rest);
+    Ok(total)
+}
+
+/// The [`part_key`]s of the parts the workbook's `<sheet>` elements name (see [`sheet_path`]).
+fn sheet_keys(workbook: &[u8], rels: &[u8], dir: &str) -> HashSet<Vec<u8>> {
+    let each = |xml: &[u8], name: &str, f: &mut dyn FnMut(&BytesStart<'_>)| {
+        let mut reader = quick_xml::Reader::from_reader(xml);
+        let mut buf = Vec::new();
+        loop {
+            match reader.read_event_into(&mut buf) {
+                Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.local_name().as_ref() == name => {
+                    f(&e)
+                }
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+    };
+    let mut ids = HashSet::new();
+    each(workbook, "sheet", &mut |e| ids.extend(attr(e, "id")));
+    let mut out = HashSet::new();
+    each(rels, "Relationship", &mut |e| {
+        if attr(e, "Id").is_some_and(|id| ids.contains(&id)) {
+            if let Some(target) = attr(e, "Target") {
+                out.insert(part_key(target_path(&target, dir).as_bytes()));
+            }
+        }
+    });
+    out
+}
+
+/// A relationship's target as a zip path: an absolute one without its `/`, a relative one joined
+/// to the workbook folder, as calamine joins it.
+fn target_path(target: &str, dir: &str) -> String {
+    match target.strip_prefix('/') {
+        Some(abs) => abs.to_string(),
+        None => format!("{dir}{target}"),
+    }
+}
+
 /// Inflate every entry under the byte budget, after [`Layout::scan`]; keep the small parts this
 /// module reads itself.
 fn guard_zip(path: &Path, limits: &Limits) -> Result<Parts, ImportError> {
@@ -323,7 +483,12 @@ fn guard_zip(path: &Path, limits: &Limits) -> Result<Parts, ImportError> {
         dir: layout.dir.clone(),
         ..Parts::default()
     };
-    for i in 0..zip.len() {
+    // The workbook and its relationships first: they name the worksheets.
+    let mut order: Vec<usize> = (0..zip.len()).collect();
+    let names: Vec<Vec<u8>> = zip.file_names_raw().map(part_key).collect();
+    order.sort_by_key(|&i| names[i] != layout.workbook && names[i] != layout.workbook_rels);
+    let mut sheets: Option<HashSet<Vec<u8>>> = None;
+    for i in order {
         limits.check_deadline()?;
         if i == layout.package_rels {
             continue;
@@ -333,6 +498,14 @@ fn guard_zip(path: &Path, limits: &Limits) -> Result<Parts, ImportError> {
             continue;
         }
         let key = part_key(entry.name_raw());
+        if key != layout.workbook && key != layout.workbook_rels {
+            let sheets =
+                sheets.get_or_insert_with(|| sheet_keys(&parts.workbook, &parts.rels, &parts.dir));
+            if key == layout.shared_strings || sheets.contains(&key) {
+                budget -= inflate_xml(&mut entry, &mut buf, budget, layout.limit(&key), limits)?;
+                continue;
+            }
+        }
         let slot = if key == layout.workbook {
             Some(&mut parts.workbook)
         } else if key == layout.workbook_rels {
@@ -363,7 +536,8 @@ fn read_inner(
     sheet: Option<&str>,
     limits: &Limits,
     parts: &Parts,
-) -> Result<(Vec<ImportSheetInfo>, RawSheet), ImportError> {
+    keep_formats: bool,
+) -> Result<(Vec<ImportSheetInfo>, RawSheet, Option<RawFormats>), ImportError> {
     let file = File::open(path).map_err(fmt)?;
     let mut wb: Xlsx<BufReader<File>> = Xlsx::new(BufReader::new(file)).map_err(fmt)?;
     let is_1904 = wb.has_1904_epoch();
@@ -381,16 +555,16 @@ fn read_inner(
     .ok_or_else(ImportError::format)?;
     let hidden = chosen.visible != SheetVisible::Visible;
 
-    // Percent formats are not exposed by calamine: read them from the styles and the sheet XML.
-    let percent_xfs = percent_styles(&parts.styles);
-    let percent_cells = if percent_xfs.is_empty() {
-        HashMap::new()
-    } else {
-        match sheet_path(&parts.workbook, &parts.rels, &parts.dir, &chosen.name) {
-            Some(p) => percent_cells(path, &p, &percent_xfs, limits)?,
-            None => HashMap::new(),
-        }
+    // Calamine does not expose the formats that decide what a number is: read the percent and
+    // time ones from the styles and the sheet XML.
+    let coded_xfs = coded_styles(&parts.styles);
+    let part = sheet_path(&parts.workbook, &parts.rels, &parts.dir, &chosen.name);
+    let codes = match &part {
+        Some(p) if !coded_xfs.is_empty() => coded_cells(path, p, &coded_xfs, limits)?,
+        _ => HashMap::new(),
     };
+    let percent = |at| codes.get(&at).filter(|c| is_percent_format(c)).cloned();
+    let time = |at| codes.get(&at).filter(|c| is_time_format(c));
 
     let mut warnings = Vec::new();
     // Formulas → cached values (O6): one pass to tell the user.
@@ -419,6 +593,7 @@ fn read_inner(
     {
         let mut reader = wb.worksheet_cells_reader(&chosen.name).map_err(fmt)?;
         let mut seen: u64 = 0;
+        let mut text: u64 = 0;
         while let Some(cell) = reader.next_cell().map_err(fmt)? {
             seen += 1;
             if seen.is_multiple_of(CHECK_EVERY) {
@@ -427,32 +602,71 @@ fn read_inner(
             let (row, col) = cell.get_position();
             let mut cut = 0;
             let raw = match cell.get_value() {
-                DataRef::Int(i) => {
-                    RawCell::Number(*i as f64, percent_cells.get(&(row, col)).cloned())
-                }
-                DataRef::Float(f) if f.is_finite() => {
-                    RawCell::Number(*f, percent_cells.get(&(row, col)).cloned())
-                }
+                DataRef::Int(i) => RawCell::Number(*i as f64, percent((row, col))),
+                DataRef::Float(f) if f.is_finite() => RawCell::Number(*f, percent((row, col))),
                 DataRef::Float(_) => RawCell::Error("#NUM!".into()),
                 DataRef::String(s) => text_cell(s, &mut cut),
                 DataRef::SharedString(s) => text_cell(s, &mut cut),
                 DataRef::Bool(v) => RawCell::Bool(*v),
                 DataRef::DateTime(dt) if dt.is_datetime() => {
-                    serial_to_cell(dt.as_f64(), is_1904, &mut fake_leap)
+                    let v = dt.as_f64();
+                    match time_of_day(v, is_1904, time((row, col))) {
+                        Some(cell) => cell,
+                        None => serial_to_cell(v, is_1904, &mut fake_leap),
+                    }
                 }
-                DataRef::DateTime(dt) => RawCell::Number(dt.as_f64(), None),
+                // A duration (`[h]:mm`): the same number of days in both date systems.
+                DataRef::DateTime(dt) => match time((row, col)) {
+                    Some(code) => RawCell::Time(dt.as_f64(), code.clone()),
+                    None => RawCell::Number(dt.as_f64(), None),
+                },
                 DataRef::DateTimeIso(s) => iso_cell(s, &mut cut),
                 DataRef::DurationIso(s) => text_cell(s, &mut cut),
                 DataRef::Error(e) => RawCell::Error(e.to_string()),
                 DataRef::Empty => RawCell::Empty,
             };
+            if let RawCell::Text(s) = &raw {
+                text += s.len() as u64;
+                if text > MAX_SHEET_TEXT {
+                    return Err(ImportError::format());
+                }
+            }
             b.note_truncated(col, cut);
             b.put(row, col, raw);
         }
     }
 
-    // Merged cells: the top-left value only.
-    if let Ok(regions) = wb.merge_cells_by_sheet_name(&chosen.name) {
+    let formats = if keep_formats {
+        let used = (clip(b.total_rows), clip(b.width));
+        let read = match &part {
+            Some(p) => sheet_formats(path, p, used, limits)?,
+            None => None,
+        };
+        match &read {
+            Some(f) => {
+                warnings.extend(super::formats::notices(f));
+                // Only the merges kept hide cells; under a dropped one every value stays.
+                for &(r0, c0, r1, c1) in &f.merges {
+                    for (r, c) in (r0..=r1).flat_map(|r| (c0..=c1).map(move |c| (r, c))) {
+                        if (r, c) != (r0, c0) {
+                            b.clear(r, c);
+                        }
+                    }
+                }
+            }
+            None => warnings.push(super::formats::unreadable_notice()),
+        }
+        read
+    } else {
+        None
+    };
+    // Values only: merged cells are split, each keeping the top-left value.
+    let split = if formats.is_none() {
+        wb.merge_cells_by_sheet_name(&chosen.name).ok()
+    } else {
+        None
+    };
+    if let Some(regions) = split {
         if !regions.is_empty() {
             let rows = u32::try_from(b.stored_rows()).unwrap_or(u32::MAX);
             let mut work: u64 = 0;
@@ -517,7 +731,41 @@ fn read_inner(
             hidden: m.visible != SheetVisible::Visible,
         });
     }
-    Ok((infos, raw))
+    Ok((infos, raw, formats))
+}
+
+fn clip(n: u64) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// The formats of the sheet part `sheet`; `None` when they cannot be read safely.
+fn sheet_formats(
+    path: &Path,
+    sheet: &str,
+    used: (u32, u32),
+    limits: &Limits,
+) -> Result<Option<RawFormats>, ImportError> {
+    let parts = read_format_parts(path, limits)?;
+    let file = File::open(path).map_err(fmt)?;
+    let mut zip = zip::ZipArchive::new(BufReader::new(file)).map_err(fmt)?;
+    let want = part_key(sheet.as_bytes());
+    let Some(index) = zip.file_names_raw().position(|n| part_key(n) == want) else {
+        return Ok(None);
+    };
+    let entry = zip.by_index(index).map_err(fmt)?;
+    let read = read_formats(&parts.parts(), BufReader::new(entry), used, limits)?;
+    Ok((!read.losses.unreadable).then_some(read))
+}
+
+/// A serial below one day that is no date: a time of day. Under a time format it is one in both
+/// date systems, midnight (0) included. Under a format with a date, 0.375 is a day that exists
+/// only in the 1904 system; `None`: read it as a date.
+fn time_of_day(v: f64, is_1904: bool, time_format: Option<&String>) -> Option<RawCell> {
+    match time_format {
+        Some(code) if (0.0..1.0).contains(&v) => Some(RawCell::Time(v, code.clone())),
+        None if !is_1904 && v > 0.0 && v < 1.0 => Some(RawCell::Time(v, TIME_FORMAT.into())),
+        _ => None,
+    }
 }
 
 /// An Excel serial date as a cell. 1900 system: serial 60 is the 1900-02-29 that never existed
@@ -602,8 +850,58 @@ pub fn is_percent_format(code: &str) -> bool {
     false
 }
 
-/// `cellXfs` index → number format code, for the styles that show a percent.
-fn percent_styles(styles: &[u8]) -> HashMap<u32, String> {
+/// Whether a number format code shows a time or a duration and no part of a date: `h`, `s` or an
+/// elapsed `[h]`, `[m]`, `[s]`, and no day, month name, year or era, in its first section.
+pub fn is_time_format(code: &str) -> bool {
+    let mut time = false;
+    let mut rest = code;
+    while let Some(ch) = rest.chars().next() {
+        let after = &rest[ch.len_utf8()..];
+        rest = match ch {
+            ';' => break,
+            '"' => after.split_once('"').map_or("", |(_, r)| r),
+            '\\' | '_' | '*' => {
+                let mut it = after.chars();
+                it.next();
+                it.as_str()
+            }
+            '[' => {
+                let (inside, r) = after.split_once(']').unwrap_or((after, ""));
+                let same = |l: char| inside.chars().all(|c| c.eq_ignore_ascii_case(&l));
+                time |= !inside.is_empty() && ['h', 'm', 's'].into_iter().any(same);
+                r
+            }
+            'h' | 'H' | 's' | 'S' => {
+                time = true;
+                after
+            }
+            // One or two are minutes beside hours or seconds; a month alone has neither.
+            'm' | 'M' => {
+                let r = rest.trim_start_matches(['m', 'M']);
+                if rest.len() - r.len() > 2 {
+                    return false;
+                }
+                r
+            }
+            'a' | 'A' => {
+                let mark = ["am/pm", "a/p"].into_iter().find(|m| {
+                    rest.get(..m.len())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(m))
+                });
+                match mark {
+                    Some(m) => &rest[m.len()..],
+                    None => return false, // `aaa`: a day of the week
+                }
+            }
+            'd' | 'D' | 'y' | 'Y' | 'b' | 'B' | 'e' | 'E' | 'g' | 'G' => return false,
+            _ => after,
+        };
+    }
+    time
+}
+
+/// `cellXfs` index → number format code, for the styles that show a percent or only a time.
+fn coded_styles(styles: &[u8]) -> HashMap<u32, String> {
     let mut custom: HashMap<u32, String> = HashMap::new();
     let mut out = HashMap::new();
     let mut reader = quick_xml::Reader::from_reader(styles);
@@ -627,13 +925,16 @@ fn percent_styles(styles: &[u8]) -> HashMap<u32, String> {
                     let id: u32 = attr(&e, "numFmtId")
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(0);
-                    let code = match id {
-                        9 => Some("0%".to_string()),
-                        10 => Some("0.00%".to_string()),
-                        _ => custom.get(&id).filter(|c| is_percent_format(c)).cloned(),
+                    let code = match custom.get(&id) {
+                        Some(c) => Some(c.as_str()),
+                        None => builtin_num_fmt(id),
                     };
-                    if let Some(code) = code {
-                        out.insert(index, code);
+                    if let Some(c) = code.filter(|c| is_percent_format(c)) {
+                        out.insert(index, c.to_string());
+                    } else if let Some(c) = code.filter(|c| is_time_format(c)) {
+                        // One the tab could not keep is a time all the same.
+                        let fits = c.chars().count() <= MAX_NUM_FMT;
+                        out.insert(index, if fits { c } else { TIME_FORMAT }.to_string());
                     }
                     index = index.saturating_add(1);
                 }
@@ -648,8 +949,7 @@ fn percent_styles(styles: &[u8]) -> HashMap<u32, String> {
     out
 }
 
-/// The zip path of a sheet, through the workbook part and its relationships: an absolute target
-/// without its `/`, a relative one joined to the workbook folder `dir`, as calamine joins it.
+/// The zip path of a sheet, through the workbook part and its relationships ([`target_path`]).
 fn sheet_path(workbook: &[u8], rels: &[u8], dir: &str, name: &str) -> Option<String> {
     let mut rid = None;
     let mut reader = quick_xml::Reader::from_reader(workbook);
@@ -677,10 +977,7 @@ fn sheet_path(workbook: &[u8], rels: &[u8], dir: &str, name: &str) -> Option<Str
                     && attr(&e, "Id").as_deref() == Some(rid.as_str()) =>
             {
                 let target = attr(&e, "Target")?;
-                return Some(match target.strip_prefix('/') {
-                    Some(abs) => abs.to_string(),
-                    None => format!("{dir}{target}"),
-                });
+                return Some(target_path(&target, dir));
             }
             Ok(Event::Eof) | Err(_) => return None,
             _ => {}
@@ -706,9 +1003,9 @@ fn parse_ref(r: &[u8]) -> Option<(u32, u32)> {
     Some((row.checked_sub(1)?, col - 1))
 }
 
-/// Positions of the sheet's cells whose style shows a percent, with the format code. Bounded by
-/// [`Limits::max_slots`] entries; past that, cells simply get no percent format.
-fn percent_cells(
+/// Positions of the sheet's cells whose style is in `xfs`, with the format code. Bounded by
+/// [`Limits::max_slots`] entries; past that, cells simply get no format.
+fn coded_cells(
     path: &Path,
     sheet: &str,
     xfs: &HashMap<u32, String>,
@@ -941,7 +1238,9 @@ mod tests {
         for (name, head, size) in entries {
             w.start_file(*name, o).unwrap();
             w.write_all(head).unwrap();
-            let chunk = vec![b' '; 1 << 20];
+            // A tag in every MiB: a run without one has a limit of its own.
+            let mut chunk = vec![b' '; 1 << 20];
+            chunk[..4].copy_from_slice(b"<x/>");
             let mut left = size.saturating_sub(head.len());
             while left > 0 {
                 let n = left.min(chunk.len());
@@ -1108,7 +1407,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!("egret-parts-sheet-{}", std::process::id()));
         std::fs::write(&p, b).unwrap();
         let xfs = HashMap::from([(1u32, "0%".to_string())]);
-        let r = percent_cells(&p, "xl/worksheets/sheet1.xml", &xfs, &lim);
+        let r = coded_cells(&p, "xl/worksheets/sheet1.xml", &xfs, &lim);
         let _ = std::fs::remove_file(&p);
         assert_eq!(r.unwrap().get(&(0, 0)).map(String::as_str), Some("0%"));
     }
@@ -1422,6 +1721,52 @@ mod tests {
         assert_eq!(parse_ref(b"A0"), None);
         assert_eq!(parse_ref(b"1"), None);
         assert_eq!(parse_ref(b"ABCD1"), None);
+    }
+
+    #[test]
+    fn time_formats() {
+        for yes in [
+            "h:mm",
+            "hh:mm:ss",
+            "[h]:mm",
+            "[hh]:mm:ss",
+            "[m]:ss",
+            "mm:ss",
+            "mmss.0",
+            "h:mm AM/PM",
+            "h:mm a/p",
+            "[$-409]h:mm:ss AM/PM",
+            "h\\d mm",
+            "h\"day\"",
+            "[Red]h:mm;dd",
+            "HH:MM",
+            "s",
+            "h_dmm",
+        ] {
+            assert!(is_time_format(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "General",
+            "0.00",
+            "yyyy-mm-dd",
+            "dd/mm/yyyy hh:mm",
+            "mm",
+            "mmm h:mm",
+            "h:mm ddd",
+            "aaa h:mm",
+            "@",
+            "\"h\"0",
+            "[Red]0",
+            "[]",
+            "0.0E+0",
+            "0;h:mm",
+            "\\h0",
+            "e h:mm",
+            "0\"s",
+        ] {
+            assert!(!is_time_format(no), "{no}");
+        }
     }
 
     #[test]

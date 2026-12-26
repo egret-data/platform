@@ -4611,6 +4611,11 @@ export type sheetsUploadImportResponse415 = {
   status: 415
 }
 
+export type sheetsUploadImportResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type sheetsUploadImportResponse500 = {
   data: ErrorBody
   status: 500
@@ -4624,7 +4629,7 @@ export type sheetsUploadImportResponse503 = {
 export type sheetsUploadImportResponseSuccess = (sheetsUploadImportResponse201) & {
   headers: Headers;
 };
-export type sheetsUploadImportResponseError = (sheetsUploadImportResponse400 | sheetsUploadImportResponse401 | sheetsUploadImportResponse403 | sheetsUploadImportResponse404 | sheetsUploadImportResponse413 | sheetsUploadImportResponse415 | sheetsUploadImportResponse500 | sheetsUploadImportResponse503) & {
+export type sheetsUploadImportResponseError = (sheetsUploadImportResponse400 | sheetsUploadImportResponse401 | sheetsUploadImportResponse403 | sheetsUploadImportResponse404 | sheetsUploadImportResponse413 | sheetsUploadImportResponse415 | sheetsUploadImportResponse429 | sheetsUploadImportResponse500 | sheetsUploadImportResponse503) & {
   headers: Headers;
 };
 
@@ -4640,7 +4645,7 @@ export const getSheetsUploadImportUrl = (ws: string,
 }
 
 /**
- * Needs write on the workbook and `sheet:write`. The file is recognised by its content, not its name. Values only: formulas arrive as their last values and text starting with `=` stays text. Nothing is added to the workbook until the commit.
+ * Needs write on the workbook and `sheet:write`. The file is recognised by its content, not its name. Formulas arrive as their last values and text starting with `=` stays text. An XLSX file keeps its formats unless the commit says otherwise; `warnings` names what does not come across. Nothing is added to the workbook until the commit.
  * @summary Upload a file to import
  */
 export const sheetsUploadImport = async (ws: string,
@@ -4731,6 +4736,11 @@ export type sheetsGetImportResponse410 = {
   status: 410
 }
 
+export type sheetsGetImportResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type sheetsGetImportResponse500 = {
   data: ErrorBody
   status: 500
@@ -4744,7 +4754,7 @@ export type sheetsGetImportResponse503 = {
 export type sheetsGetImportResponseSuccess = (sheetsGetImportResponse200) & {
   headers: Headers;
 };
-export type sheetsGetImportResponseError = (sheetsGetImportResponse400 | sheetsGetImportResponse401 | sheetsGetImportResponse404 | sheetsGetImportResponse410 | sheetsGetImportResponse500 | sheetsGetImportResponse503) & {
+export type sheetsGetImportResponseError = (sheetsGetImportResponse400 | sheetsGetImportResponse401 | sheetsGetImportResponse404 | sheetsGetImportResponse410 | sheetsGetImportResponse429 | sheetsGetImportResponse500 | sheetsGetImportResponse503) & {
   headers: Headers;
 };
 
@@ -5026,6 +5036,11 @@ export type sheetsCommitImportResponse410 = {
   status: 410
 }
 
+export type sheetsCommitImportResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type sheetsCommitImportResponse500 = {
   data: ErrorBody
   status: 500
@@ -5039,7 +5054,7 @@ export type sheetsCommitImportResponse503 = {
 export type sheetsCommitImportResponseSuccess = (sheetsCommitImportResponse200) & {
   headers: Headers;
 };
-export type sheetsCommitImportResponseError = (sheetsCommitImportResponse400 | sheetsCommitImportResponse401 | sheetsCommitImportResponse403 | sheetsCommitImportResponse404 | sheetsCommitImportResponse409 | sheetsCommitImportResponse410 | sheetsCommitImportResponse500 | sheetsCommitImportResponse503) & {
+export type sheetsCommitImportResponseError = (sheetsCommitImportResponse400 | sheetsCommitImportResponse401 | sheetsCommitImportResponse403 | sheetsCommitImportResponse404 | sheetsCommitImportResponse409 | sheetsCommitImportResponse410 | sheetsCommitImportResponse429 | sheetsCommitImportResponse500 | sheetsCommitImportResponse503) & {
   headers: Headers;
 };
 
@@ -6820,7 +6835,7 @@ export const getSheetsStartExportUrl = (ws: string,
 }
 
 /**
- * Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. Pivot and chart tabs export their flat result and offer no `selection`.
+ * Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. Pivot and chart tabs export their flat result and offer no `selection`.
  * @summary Export a tab as CSV or XLSX
  */
 export const sheetsStartExport = async (ws: string,

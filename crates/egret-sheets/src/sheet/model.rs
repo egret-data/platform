@@ -697,7 +697,7 @@ impl SheetModel {
     fn sheet_cell(
         &self,
         tab: &ModelTab,
-        table: &BTreeMap<u32, StyleAttrs>,
+        ids: &HashMap<&StyleAttrs, u32>,
         r: u32,
         c: u32,
     ) -> SheetCell {
@@ -719,8 +719,13 @@ impl SheetModel {
                 .map(|x| x.input.clone()),
             v,
             f,
-            s: cell.map(|x| Grid::style_id(table, &x.style)).unwrap_or(0),
+            s: cell.and_then(|x| ids.get(&x.style).copied()).unwrap_or(0),
         }
+    }
+
+    /// Attributes → id. A file can bring thousands of styles, so cells never search the table.
+    fn style_ids(table: &BTreeMap<u32, StyleAttrs>) -> HashMap<&StyleAttrs, u32> {
+        table.iter().map(|(id, a)| (a, *id)).collect()
     }
 
     fn api_styles(table: &BTreeMap<u32, StyleAttrs>) -> Vec<CellStyle> {
@@ -731,13 +736,14 @@ impl SheetModel {
     pub fn snapshot(&self, key: &str, max_cells: usize) -> Option<SheetSnapshot> {
         let tab = self.tab(key)?;
         let table = tab.grid.style_table();
+        let ids = Self::style_ids(&table);
         let content = tab.grid.to_content();
         let cells: Vec<SheetCell> = tab
             .grid
             .cells
             .keys()
             .take(max_cells)
-            .map(|(r, c)| self.sheet_cell(tab, &table, *r, *c))
+            .map(|(r, c)| self.sheet_cell(tab, &ids, *r, *c))
             .collect();
         Some(SheetSnapshot {
             rows: content.rows,
@@ -759,12 +765,13 @@ impl SheetModel {
     pub fn read(&self, key: &str, range: CellRange) -> Option<Vec<SheetCell>> {
         let tab = self.tab(key)?;
         let table = tab.grid.style_table();
+        let ids = Self::style_ids(&table);
         Some(
             tab.grid
                 .cells
                 .range((range.r0, 0)..=(range.r1, u32::MAX))
                 .filter(|((_, c), _)| *c >= range.c0 && *c <= range.c1)
-                .map(|((r, c), _)| self.sheet_cell(tab, &table, *r, *c))
+                .map(|((r, c), _)| self.sheet_cell(tab, &ids, *r, *c))
                 .collect(),
         )
     }
@@ -834,6 +841,11 @@ impl SheetModel {
             }
         }
         found
+    }
+
+    /// The computed value of a cell of `tab`, without its formatted text.
+    pub fn value(&self, tab: &ModelTab, r: u32, c: u32) -> Option<&Cell> {
+        self.values.get(&(tab.sheet, r, c)).map(|(v, _)| v)
     }
 
     /// Computed values of the formula cells of `range`, as inputs that paste the same value
@@ -907,11 +919,12 @@ impl SheetModel {
                 continue;
             }
             let table = t.grid.style_table();
+            let ids = Self::style_ids(&table);
             for s in Self::api_styles(&table) {
                 styles.insert(s.id, s);
             }
             for k in mine {
-                out.push((t.key.clone(), self.sheet_cell(t, &table, k.1, k.2)));
+                out.push((t.key.clone(), self.sheet_cell(t, &ids, k.1, k.2)));
             }
         }
         Ok((out, styles.into_values().collect()))

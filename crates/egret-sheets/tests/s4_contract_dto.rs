@@ -6,9 +6,9 @@ use chrono::{TimeZone, Utc};
 use egret_sheets::doc;
 use egret_sheets::{
     Cadence, ColumnMeta, ExportFormat, ExportJob, ExportRequest, ExportScope, ExportState,
-    ImportColumnType, ImportCommit, ImportDecimalSep, OpenTabResponse, RefreshMode,
-    RefreshPolicyUpdate, RefreshSchedule, RefreshStatus, StaleKind, StaleRef, TabKind, TabWarning,
-    TabWarningCode, Weekday,
+    ExportWarningCode, ImportColumnType, ImportCommit, ImportDecimalSep, ImportWarningCode,
+    OpenTabResponse, RefreshMode, RefreshPolicyUpdate, RefreshSchedule, RefreshStatus, StaleKind,
+    StaleRef, TabKind, TabWarning, TabWarningCode, Weekday,
 };
 use egret_sheets::{RefreshSchedulesMode, SheetsSettingsResponse, SheetsSettingsUpdate};
 use serde_json::{json, Value};
@@ -164,6 +164,7 @@ fn export_job_with_no_error_serialises_null() {
         file_name: "Sales - Orders.xlsx".into(),
         bytes: None,
         error: None,
+        warnings: Vec::new(),
         created_at: Utc.with_ymd_and_hms(2026, 12, 23, 1, 0, 0).unwrap(),
         expires_at: Utc.with_ymd_and_hms(2026, 12, 23, 2, 0, 0).unwrap(),
     };
@@ -238,4 +239,36 @@ fn s4_settings_spell_and_round_trip() {
         serde_json::to_value(SheetsSettingsUpdate::default()).unwrap(),
         json!({})
     );
+}
+
+/// G7b: a client that does not know `keep_formats` keeps the formats; new notices are absent
+/// from the JSON until there is one.
+#[test]
+fn keep_formats_defaults_to_true_and_empty_notices_are_absent() {
+    let mut body = json!({
+        "sheet": null, "header": false, "columns": [], "date_order": "dmy",
+        "decimal_sep": ".", "tab_name": "x"
+    });
+    let c: ImportCommit = serde_json::from_value(body.clone()).unwrap();
+    assert!(c.keep_formats);
+    body["keep_formats"] = json!(false);
+    let c: ImportCommit = serde_json::from_value(body).unwrap();
+    assert!(!c.keep_formats);
+    for (code, text) in [
+        (ImportWarningCode::FormatsChanged, "formats_changed"),
+        (ImportWarningCode::FormatsDropped, "formats_dropped"),
+        (ImportWarningCode::MergesDropped, "merges_dropped"),
+        (ImportWarningCode::RulesDropped, "rules_dropped"),
+        (ImportWarningCode::StylesUnreadable, "styles_unreadable"),
+    ] {
+        assert_eq!(serde_json::to_value(code).unwrap(), text);
+    }
+    for (code, text) in [
+        (ExportWarningCode::TextTruncated, "text_truncated"),
+        (ExportWarningCode::NotANumber, "not_a_number"),
+        (ExportWarningCode::MergesNotExported, "merges_not_exported"),
+        (ExportWarningCode::FormatsNotInCsv, "formats_not_in_csv"),
+    ] {
+        assert_eq!(serde_json::to_value(code).unwrap(), text);
+    }
 }

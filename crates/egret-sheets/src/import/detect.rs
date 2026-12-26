@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
+use super::xlsx_formats::RawFormats;
 use super::{
     DateOrder, ImportColumn, ImportColumnType as T, ImportCommit, ImportError, ImportWarning,
     ImportWarningCode, RawCell, RawSheet, SheetContent, DETECT_SAMPLE,
@@ -39,6 +40,7 @@ enum Kind {
     Pct,
     Date,
     DateTime,
+    Time,
     Bool,
     Text,
 }
@@ -252,6 +254,7 @@ fn kind(cell: &RawCell, dec: char, order: DateOrder) -> Option<Kind> {
         RawCell::Bool(_) => Kind::Bool,
         RawCell::Date(_, false) => Kind::Date,
         RawCell::Date(_, true) => Kind::DateTime,
+        RawCell::Time(..) => Kind::Time,
         RawCell::Text(s) => text_kind(s, dec, order),
     })
 }
@@ -328,10 +331,19 @@ pub fn display(cell: &RawCell) -> String {
         RawCell::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
         RawCell::Date(dt, false) => dt.format("%Y-%m-%d").to_string(),
         RawCell::Date(dt, true) => dt.format("%Y-%m-%d %H:%M:%S").to_string(),
+        RawCell::Time(v, _) => time_text(*v),
         RawCell::Error(e) => e.clone(),
     }
 }
 
+/// `0.375` → `09:00:00`; hours go on past a day (`1.25` → `30:00:00`).
+fn time_text(v: f64) -> String {
+    let s = (v.abs() * 86_400.0).round() as u64;
+    let sign = if v < 0.0 && s > 0 { "-" } else { "" };
+    format!("{sign}{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// A time has no type of its own: it is a number, or, among dates, a date and time.
 fn column_type(kinds: &[Kind]) -> T {
     if kinds.is_empty() {
         return T::Text;
@@ -341,11 +353,11 @@ fn column_type(kinds: &[Kind]) -> T {
         T::Boolean
     } else if all(&|k| k == Kind::Pct) {
         T::Percent
-    } else if all(&|k| matches!(k, Kind::Num | Kind::Pct)) {
+    } else if all(&|k| matches!(k, Kind::Num | Kind::Pct | Kind::Time)) {
         T::Number
     } else if all(&|k| k == Kind::Date) {
         T::Date
-    } else if all(&|k| matches!(k, Kind::Date | Kind::DateTime)) {
+    } else if all(&|k| matches!(k, Kind::Date | Kind::DateTime | Kind::Time)) {
         T::Datetime
     } else {
         T::Text
@@ -473,13 +485,22 @@ pub fn detect(sheet: &RawSheet) -> Detected {
 
 // ------------------------------------------------------------------------------ conversion
 
-struct Settings {
+pub(super) struct Settings {
     dec: char,
     order: DateOrder,
 }
 
+impl Settings {
+    pub(super) fn of(commit: &ImportCommit) -> Self {
+        Self {
+            dec: commit.decimal_sep,
+            order: commit.date_order,
+        }
+    }
+}
+
 /// One converted cell.
-enum Typed {
+pub(super) enum Typed {
     Blank,
     /// An input and its number format.
     Value(String, Option<String>),
@@ -556,7 +577,7 @@ fn date_value(dt: &NaiveDateTime, ty: T) -> Option<Typed> {
     Some(Typed::Value(number_text(v), Some(fmt.into())))
 }
 
-fn typed(cell: &RawCell, ty: T, st: &Settings) -> Typed {
+pub(super) fn typed(cell: &RawCell, ty: T, st: &Settings) -> Typed {
     let fit = match (cell, ty) {
         (RawCell::Empty, _) => return Typed::Blank,
         // Errors stay errors whatever the type.
@@ -578,6 +599,12 @@ fn typed(cell: &RawCell, ty: T, st: &Settings) -> Typed {
             .map(|(v, _, dec)| Typed::Value(number_text(v), Some(percent_format(dec)))),
 
         (RawCell::Date(dt, _), T::Date | T::Datetime) => date_value(dt, ty),
+        (RawCell::Time(v, fmt), T::Number | T::Datetime) => {
+            Some(Typed::Value(number_text(*v), Some(fmt.clone())))
+        }
+        (RawCell::Time(v, _), T::Percent) => {
+            Some(Typed::Value(number_text(*v), Some(percent_format(0))))
+        }
         (RawCell::Text(s), T::Date | T::Datetime) => {
             parse_date(s, st.order).and_then(|(dt, _)| date_value(&dt, ty))
         }
@@ -602,6 +629,15 @@ pub fn convert(
     sheet: &RawSheet,
     commit: &ImportCommit,
 ) -> Result<(SheetContent, Vec<ImportWarning>), ImportError> {
+    convert_with_formats(sheet, commit, None)
+}
+
+/// [`convert`], then the file's formats on top (G7b B6).
+pub fn convert_with_formats(
+    sheet: &RawSheet,
+    commit: &ImportCommit,
+    formats: Option<&RawFormats>,
+) -> Result<(SheetContent, Vec<ImportWarning>), ImportError> {
     let width = sheet.width();
     if commit.columns.is_empty() {
         return Err(refuse("Choose at least one column to import."));
@@ -609,14 +645,10 @@ pub fn convert(
     if commit.columns.iter().any(|c| c.index as usize >= width) {
         return Err(refuse("A chosen column is not in this file."));
     }
-    let dec = match commit.decimal_sep {
-        '.' | ',' => commit.decimal_sep,
-        _ => return Err(refuse("The decimal separator must be . or ,")),
-    };
-    let st = Settings {
-        dec,
-        order: commit.date_order,
-    };
+    if !matches!(commit.decimal_sep, '.' | ',') {
+        return Err(refuse("The decimal separator must be . or ,"));
+    }
+    let st = Settings::of(commit);
     let skip = usize::from(commit.header);
     let data_rows = sheet.rows.len().saturating_sub(skip) as u64;
     let out_rows = data_rows + u64::from(commit.header);
@@ -696,6 +728,9 @@ pub fn convert(
             count: Some(n),
         });
     }
+    if let Some(f) = formats {
+        warnings.extend(super::formats::apply(&mut grid, f, sheet, commit));
+    }
     Ok((grid.to_content(), warnings))
 }
 
@@ -726,6 +761,7 @@ pub fn preview_cell(cell: &RawCell, ty: T, dec: char, order: DateOrder) -> crate
         (_, T::Text) => Cell::S { v: display(cell) },
         (_, T::Number | T::Percent) => Cell::N { v: input },
         (_, T::Boolean) => Cell::B { v: input == "TRUE" },
+        (RawCell::Time(..), T::Datetime) => Cell::Ts { v: display(cell) },
         (_, T::Date | T::Datetime) => {
             let dt = match cell {
                 RawCell::Date(dt, _) => Some(*dt),

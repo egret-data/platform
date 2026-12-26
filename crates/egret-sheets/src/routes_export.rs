@@ -27,6 +27,7 @@ use crate::dto::{
 };
 use crate::export::job::{self, InsertError, JobRow};
 use crate::export::run::{run_job, AuditInfo, ExportPlan, JobInput, RowMap};
+use crate::export::styled::{has_formats, StyledSheet};
 use crate::export::{safe_file_name, ExportColumn, XLSX_MAX_DATA_ROWS};
 use crate::routes_cells::{check_session, with_model};
 use crate::routes_workbook::{
@@ -42,7 +43,7 @@ use crate::{seek, settings, window};
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/export",
     summary = "Export a tab as CSV or XLSX",
-    description = "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. Pivot and chart tabs export their flat result and offer no `selection`.",
+    description = "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. Pivot and chart tabs export their flat result and offer no `selection`.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -118,6 +119,7 @@ pub(crate) async fn start_export(
         file_name: safe_file_name(&wb.name, &tab.name, job::format_str(req.format)),
         bytes: None,
         error: None,
+        warnings: None,
         created_at: now,
         expires_at: now + svc.ttl,
     };
@@ -139,7 +141,7 @@ pub(crate) async fn start_export(
                 (c, p, "data")
             }
             TabKind::Sheet => {
-                let (c, p) = sheet_plan(&st, &ctx, &wb, &tab, &req, selection).await?;
+                let (c, p) = sheet_plan(&st, &ctx, &wb, &tab, &req, selection, cap).await?;
                 (c, p, "sheet")
             }
             TabKind::Pivot | TabKind::Chart => {
@@ -624,6 +626,8 @@ pub(crate) fn cell_value(c: &Cell) -> Value {
 }
 
 /// The sheet tab's evaluated values for the viewer: the used range, or exactly the selection.
+/// CSV holds the values under a row of column letters; XLSX holds the tab as it looks, every
+/// cell at its own address.
 async fn sheet_plan(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -631,6 +635,7 @@ async fn sheet_plan(
     tab: &SheetTab,
     req: &ExportRequest,
     selection: Option<CellRange>,
+    cap: u64,
 ) -> SheetsResult<(Vec<ExportColumn>, ExportPlan)> {
     if let Some(token) = req.session.as_deref() {
         check_tab_session(st, ctx, wb, &tab.key, token)?;
@@ -659,14 +664,33 @@ async fn sheet_plan(
         &pins,
     );
     let tab_key = tab.key.clone();
+    let gone = || Error::Internal(anyhow::anyhow!("export tab is not in the model"));
+    if req.format == ExportFormat::Xlsx {
+        let (model, sheet) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
+            let sheet = m
+                .tab(&tab_key)
+                .map(|t| StyledSheet::new(&t.grid, |r, c| m.value(t, r, c), selection, cap));
+            Ok((m, sheet))
+        })
+        .await?;
+        st.sheets.cache.put(key, model);
+        let sheet = sheet.ok_or_else(gone)?;
+        let c0 = selection.map_or(0, |r| r.c0);
+        return Ok((
+            letter_columns(c0..c0 + sheet.columns),
+            ExportPlan::Styled(Arc::new(sheet)),
+        ));
+    }
     let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
-        let cells = m.read(&tab_key, range);
+        let cells = m
+            .tab(&tab_key)
+            .map(|t| has_formats(&t.grid, range))
+            .zip(m.read(&tab_key, range));
         Ok((m, cells))
     })
     .await?;
     st.sheets.cache.put(key, model);
-    let cells =
-        cells.ok_or_else(|| Error::Internal(anyhow::anyhow!("export tab is not in the model")))?;
+    let (formatted, cells) = cells.ok_or_else(gone)?;
     let (r0, c0, r1, c1) = match selection {
         Some(r) => (r.r0, r.c0, r.r1, r.c1),
         None => {
@@ -684,6 +708,7 @@ async fn sheet_plan(
                         cells: Vec::new(),
                         n_rows: 0,
                         width: 0,
+                        formatted,
                     },
                 ));
             }
@@ -697,21 +722,25 @@ async fn sheet_plan(
         .filter(|c| c.r >= r0 && c.r <= r1 && c.c >= c0 && c.c <= c1)
         .map(|c| (c.r - r0, c.c - c0, cell_value(&c.v)))
         .collect();
-    let columns = (c0..=c1)
+    Ok((
+        letter_columns(c0..c1 + 1),
+        ExportPlan::Sheet {
+            cells: filled,
+            n_rows: u64::from(r1 - r0) + 1,
+            width,
+            formatted,
+        },
+    ))
+}
+
+fn letter_columns(range: std::ops::Range<u32>) -> Vec<ExportColumn> {
+    range
         .map(|c| ExportColumn {
             label: column_letters(c),
             ty: ColumnType::N,
             format: None,
         })
-        .collect();
-    Ok((
-        columns,
-        ExportPlan::Sheet {
-            cells: filled,
-            n_rows: u64::from(r1 - r0) + 1,
-            width,
-        },
-    ))
+        .collect()
 }
 
 /// `0 → A`, `25 → Z`, `26 → AA`.

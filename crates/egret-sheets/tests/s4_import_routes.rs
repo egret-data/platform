@@ -13,6 +13,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use chrono::Utc;
 use common::{fixture_with, sheet_mutation, Fixture};
 use egret_sheets::import::store::{sweep_expired, ImportService};
+use egret_sheets::import::turns::{ReadTurns, Reader};
 use egret_storage::MemStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -1142,6 +1143,160 @@ async fn a_parse_over_the_time_limit_is_503_and_leaves_no_temp_file() {
     assert!(t.temp_files().is_empty(), "{:?}", t.temp_files());
     assert_eq!(t.uploads().await, 0);
     assert!(t.store.keys().is_empty());
+}
+
+/// Reading a file takes memory, so only a few are read at once; past a short wait the answer is
+/// "try again", and the upload leaves nothing behind.
+#[tokio::test]
+async fn too_many_files_read_at_once_is_429_try_again() {
+    let t = setup_with(|svc| svc.parse_delay = Some(Duration::from_secs(12))).await;
+    let wb = t.workbook().await;
+    let file = csv_rows(3);
+    let one = |tok| t.upload_to(wb, tok, "r.csv", &file);
+    let (a, b, c) = tokio::join!(
+        one(&t.f.owner_tok),
+        one(&t.f.editor_tok),
+        one(&t.f.admin_tok)
+    );
+    let mut all = [a, b, c];
+    all.sort_by_key(|(s, _)| s.as_u16());
+    assert_eq!(all[0].0, StatusCode::CREATED, "{}", all[0].1);
+    assert_eq!(all[1].0, StatusCode::CREATED, "{}", all[1].1);
+    let (s, v) = &all[2];
+    assert_eq!(*s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["code"], "too_many_imports");
+    assert_eq!(
+        v["error"],
+        "Other files are being imported right now. Try again in a minute."
+    );
+    assert!(t.temp_files().is_empty(), "{:?}", t.temp_files());
+    assert_eq!(t.uploads().await, 2);
+}
+
+/// One person's uploads take one place, so a colleague gets through while they keep uploading.
+#[tokio::test]
+async fn one_person_with_many_uploads_does_not_keep_others_out() {
+    let turns = ReadTurns::new(2);
+    let given = turns.clone();
+    let t = setup_with(move |svc| {
+        svc.read_turns = given;
+        svc.read_wait = Duration::from_millis(1500);
+        svc.parse_delay = Some(Duration::from_secs(3));
+    })
+    .await;
+    let wb = t.workbook().await;
+    let file = csv_rows(3);
+    let flood = futures_util::future::join_all(
+        (0..12).map(|_| t.upload_to(wb, &t.f.editor_tok, "r.csv", &file)),
+    );
+    let others = async {
+        while turns.reading() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        t.upload_to(wb, &t.f.owner_tok, "r.csv", &file).await
+    };
+    let (flood, (s, v)) = tokio::join!(flood, others);
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let done = flood.iter().filter(|(s, _)| *s == StatusCode::CREATED);
+    assert_eq!(done.count(), 1, "one at a time, the rest try again");
+    for (s, v) in flood.iter().filter(|(s, _)| *s != StatusCode::CREATED) {
+        assert_eq!(*s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+        assert_eq!(v["code"], "too_many_imports");
+    }
+    assert_eq!(turns.reading(), 0);
+}
+
+/// A client that goes away, waiting or reading, leaves no turn behind.
+#[tokio::test]
+async fn a_dropped_upload_gives_its_turn_back() {
+    let turns = ReadTurns::new(1);
+    let given = turns.clone();
+    let t = setup_with(move |svc| {
+        svc.read_turns = given;
+        svc.parse_delay = Some(Duration::from_secs(1));
+    })
+    .await;
+    let wb = t.workbook().await;
+    let file = csv_rows(3);
+    let gone = async {
+        tokio::join!(
+            t.upload_to(wb, &t.f.editor_tok, "r.csv", &file),
+            t.upload_to(wb, &t.f.owner_tok, "r.csv", &file)
+        )
+    };
+    let gone = tokio::time::timeout(Duration::from_millis(500), gone).await;
+    assert!(gone.is_err(), "both were still going");
+    assert_eq!(turns.reading(), 1, "the reading thread still runs");
+    let (s, v) = t.upload_to(wb, &t.f.editor_tok, "r.csv", &file).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(turns.reading(), 0);
+}
+
+/// A preview and a commit wait for a turn too; refused, the upload is still there to try again.
+#[tokio::test]
+async fn a_refused_preview_or_commit_can_be_tried_again() {
+    let turns = ReadTurns::new(1);
+    let given = turns.clone();
+    let t = setup_with(move |svc| {
+        svc.read_turns = given;
+        svc.read_wait = Duration::from_millis(100);
+    })
+    .await;
+    let wb = t.workbook().await;
+    let tok = &t.f.editor_tok;
+    let (s, p) = t.upload_to(wb, tok, "r.csv", &csv_rows(3)).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let path = format!("/{wb}/imports/{}", id_of(&p));
+    let someone = Reader {
+        workspace: t.ws,
+        user: Uuid::new_v4(),
+    };
+    let held = turns.take(someone, Duration::ZERO).await.expect("free");
+    let (s, h, v) = t.send("GET", &path, tok, &[], Body::empty()).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(h["retry-after"], "30");
+    let commit = format!("{path}/commit");
+    let (s, v) = t.json("POST", &commit, tok, Some(accept(&p, "New"))).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["code"], "too_many_imports");
+    assert!(t.temp_files().is_empty(), "{:?}", t.temp_files());
+    drop(held);
+    let (s, v) = t.json("POST", &commit, tok, Some(accept(&p, "New"))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(turns.reading(), 0, "every turn is given back");
+}
+
+/// A read past the time limit goes on until it notices, and still holds its memory: so does its
+/// turn.
+#[tokio::test]
+async fn a_read_that_timed_out_keeps_its_turn_until_it_stops() {
+    let turns = ReadTurns::new(1);
+    let given = turns.clone();
+    let t = setup_with(move |svc| {
+        svc.read_turns = given;
+        svc.read_wait = Duration::from_millis(100);
+        svc.parse_timeout = Duration::from_millis(200);
+        svc.parse_delay = Some(Duration::from_secs(2));
+    })
+    .await;
+    let wb = t.workbook().await;
+    let tok = &t.f.editor_tok;
+    let (_, v) = t.upload_to(wb, tok, "r.csv", &csv_rows(3)).await;
+    assert_eq!(v["code"], "import_timeout");
+    let (_, v) = t.upload_to(wb, tok, "r.csv", &csv_rows(3)).await;
+    assert_eq!(v["code"], "too_many_imports");
+    assert_eq!(
+        turns.reading(),
+        1,
+        "the timed-out read still holds its turn"
+    );
+    let stopped = async {
+        while turns.reading() > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let back = tokio::time::timeout(Duration::from_secs(10), stopped).await;
+    assert!(back.is_ok(), "the turn comes back when the read stops");
 }
 
 #[tokio::test]

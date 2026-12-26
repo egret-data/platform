@@ -244,11 +244,41 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
         ParsePart::Date(p) => {
             let tokens = &p.tokens;
             let mut text = "".to_string();
-            let time_fract = value.fract();
-            let hours = (time_fract * 24.0).floor();
-            let minutes = ((time_fract * 24.0 - hours) * 60.0).floor();
-            let seconds = ((((time_fract * 24.0 - hours) * 60.0) - minutes) * 60.0).round();
-            let date = from_excel_date(value as i64).ok();
+            // EGRET PATCH (time-round): whole milliseconds first, and the last digit of the
+            // seconds when the format shows them. `minute / 1440` is rarely exact, and flooring the double itself
+            // showed 00:13 as 0:12 and 0:12:60.
+            const DAY_MS: i64 = 86_400_000;
+            let shows_seconds = tokens.iter().any(|t| {
+                matches!(
+                    t,
+                    TextToken::Second
+                        | TextToken::SecondPadded
+                        | TextToken::ElapsedSecond
+                        | TextToken::ElapsedSecondPadded
+                )
+            });
+            // The day and the time apart, so a large day takes no digits from the time.
+            let mut time_ms = (value.fract() * DAY_MS as f64).round() as i64;
+            let digits = tokens.iter().find_map(|t| match t {
+                TextToken::SecondFraction(digits) => Some(*digits),
+                _ => None,
+            });
+            // Milliseconds in the last digit shown.
+            let digit_ms = |digits: usize| 10_i64.pow(3 - digits.min(3) as u32);
+            if shows_seconds {
+                let step = digit_ms(digits.unwrap_or(0));
+                time_ms = (time_ms as f64 / step as f64).round() as i64 * step;
+            }
+            let days = (value.trunc() as i64).saturating_add(time_ms / DAY_MS);
+            time_ms %= DAY_MS;
+            let elapsed = |unit_ms: i64| {
+                let whole = days as i128 * DAY_MS as i128 + time_ms as i128;
+                i32::try_from(whole.div_euclid(unit_ms as i128)).unwrap_or(i32::MAX)
+            };
+            let hours = time_ms.div_euclid(3_600_000) as f64;
+            let minutes = (time_ms.rem_euclid(3_600_000) / 60_000) as f64;
+            let seconds = (time_ms.rem_euclid(60_000) / 1000) as f64;
+            let date = from_excel_date(days).ok();
             for token in tokens {
                 match token {
                     TextToken::Literal(c) => {
@@ -460,6 +490,11 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                         let second = seconds as i32;
                         text = format!("{text}{second:02}");
                     }
+                    TextToken::SecondFraction(digits) => {
+                        let part = time_ms.rem_euclid(1000) / digit_ms(*digits);
+                        let point = &locale.numbers.symbols.decimal;
+                        text = format!("{text}{point}{part:0digits$}");
+                    }
                     TextToken::AMPM => {
                         let ampm = if hours < 12.0 { "AM" } else { "PM" };
                         text = format!("{text}{ampm}");
@@ -473,27 +508,27 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                         text = format!("{text}{minute:02}");
                     }
                     TextToken::ElapsedHour => {
-                        let hour = (value * 24.0).floor() as i32;
+                        let hour = elapsed(3_600_000);
                         text = format!("{text}{hour}");
                     }
                     TextToken::ElapsedHourPadded => {
-                        let hour = (value * 24.0).floor() as i32;
+                        let hour = elapsed(3_600_000);
                         text = format!("{text}{hour:02}");
                     }
                     TextToken::ElapsedMinute => {
-                        let minute = (value * 24.0 * 60.0).floor() as i32;
+                        let minute = elapsed(60_000);
                         text = format!("{text}{minute}");
                     }
                     TextToken::ElapsedMinutePadded => {
-                        let minute = (value * 24.0 * 60.0).floor() as i32;
+                        let minute = elapsed(60_000);
                         text = format!("{text}{minute:02}");
                     }
                     TextToken::ElapsedSecond => {
-                        let second = (value * 24.0 * 60.0 * 60.0).floor() as i32;
+                        let second = elapsed(1000);
                         text = format!("{text}{second}");
                     }
                     TextToken::ElapsedSecondPadded => {
-                        let second = (value * 24.0 * 60.0 * 60.0).floor() as i32;
+                        let second = elapsed(1000);
                         text = format!("{text}{second:02}");
                     }
                 }
@@ -734,6 +769,7 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                     TextToken::MinutePadded => {}
                     TextToken::Second => {}
                     TextToken::SecondPadded => {}
+                    TextToken::SecondFraction(_) => {}
                     TextToken::AMPM => {}
                     TextToken::ElapsedHour => {}
                     TextToken::ElapsedHourPadded => {}

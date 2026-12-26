@@ -20,4 +20,9 @@ export interface ImportCommit {
   date_order: ImportDateOrder;
   decimal_sep: ImportDecimalSep;
   tab_name: string;
+  /**
+     * XLSX: keep number formats, fonts, colours, borders, alignment, merged cells, column
+     * widths, row heights and frozen panes. `false`: values only. Ignored for CSV/TSV.
+     */
+  keep_formats?: boolean;
 }

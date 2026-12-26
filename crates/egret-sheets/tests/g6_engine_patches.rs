@@ -481,3 +481,159 @@ fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
         started.elapsed()
     );
 }
+
+/// Patch `time-round`: `minute / 1440` is rarely an exact double, and cutting it down showed
+/// 646 of the day's 1,440 minutes one minute early (00:13 as 0:12).
+#[test]
+fn every_minute_of_a_day_shows_as_itself() {
+    let texts = |formats: [&str; 2], day: f64| {
+        let cells: Vec<(String, &str)> = (0..1440u32)
+            .flat_map(|m| {
+                let v = (day + f64::from(m) / 1440.0).to_string();
+                formats.map(|f| (v.clone(), f))
+            })
+            .collect();
+        let cells: Vec<(&str, &str)> = cells.iter().map(|(v, f)| (v.as_str(), *f)).collect();
+        shown(&cells)
+    };
+    for (day, elapsed) in [(0.0, 0), (2.0, 48), (45350.0, 45350 * 24)] {
+        let got = texts(["hh:mm:ss", "[h]:mm"], day);
+        for (m, pair) in got.chunks(2).enumerate() {
+            let (h, min) = (m / 60, m % 60);
+            assert_eq!(
+                pair[0],
+                format!("{h:02}:{min:02}:00"),
+                "{day} + {m} minutes"
+            );
+            assert_eq!(
+                pair[1],
+                format!("{}:{min:02}", h + elapsed),
+                "{day} + {m} minutes"
+            );
+        }
+    }
+}
+
+/// As in Excel: seconds round and carry, a format without seconds cuts them off, and a second
+/// that rounds up to midnight is the next day.
+#[test]
+fn seconds_round_and_carry() {
+    let second = 1.0 / 86_400.0;
+    let v = |day: f64, s: f64| (day + s * second).to_string();
+    let nine = 9.0 * 3600.0;
+    assert_eq!(
+        shown(&[
+            (&v(0.0, nine + 59.7), "h:mm:ss"),
+            (&v(0.0, nine + 59.7), "h:mm"),
+            (&v(0.0, nine + 59.2), "h:mm:ss"),
+            (&v(1.0, 86_399.8), "[h]:mm:ss"),
+            (&v(45350.0, 86_399.8), "yyyy-mm-dd hh:mm:ss"),
+            (&v(45350.0, 86_399.8), "yyyy-mm-dd hh:mm"),
+        ]),
+        [
+            "9:01:00",
+            "9:00",
+            "9:00:59",
+            "48:00:00",
+            "2024-02-29 00:00:00",
+            "2024-02-28 23:59",
+        ]
+    );
+}
+
+/// Patch `locale-only`: how Excel itself writes its default time and its date formats.
+#[test]
+fn a_format_with_only_a_locale_is_read() {
+    assert_eq!(
+        shown(&[
+            ("0.375", "[$-F400]h:mm:ss\\ AM/PM"),
+            ("0.375", "[$-409]hh:mm:ss"),
+            ("45350", "[$-409]d\\-mmm\\-yy;@"),
+            ("1234.5", "[$-409]#,##0.00"),
+            ("1234.5", "[$€-407]#,##0.00"),
+            // Not closed: still no format at all.
+            ("1234.5", "[$-409"),
+        ]),
+        [
+            "9:00:00 AM",
+            "09:00:00",
+            "28-Feb-24",
+            "1,234.50",
+            "€1,234.50",
+            "1234.5"
+        ]
+    );
+}
+
+/// Patch `second-fraction`: Excel's `mm:ss.0` (its built-in format 47) and `mm:ss` (45).
+#[test]
+fn minutes_and_parts_of_a_second_are_shown() {
+    let day = |s: f64| (s / 86_400.0).to_string();
+    let v = day(9.0 * 3600.0 + 5.0 * 60.0 + 7.26);
+    assert_eq!(
+        shown(&[
+            (&v, "mm:ss"),
+            (&v, "m:s"),
+            (&v, "mm:ss.0"),
+            (&v, "h:mm:ss.00"),
+            (&v, "hh:mm:ss.000"),
+            (&v, "[ss].0"),
+            (&v, "mm:ss.0 AM/PM"),
+            // The last digit shown rounds and carries, up to the hour.
+            (&day(3599.96), "h:mm:ss.0"),
+            (&day(3599.94), "h:mm:ss.0"),
+            ("45350.5", "yyyy-mm-dd hh:mm:ss.000"),
+            // A month stays a month.
+            ("45350.5", "mm/yyyy"),
+            // Four digits are more than Excel has.
+            ("0.5", "mm:ss.0000"),
+        ]),
+        [
+            "05:07",
+            "5:7",
+            "05:07.3",
+            "9:05:07.26",
+            "09:05:07.260",
+            "32707.3",
+            "05:07.3 AM",
+            "1:00:00.0",
+            "0:59:59.9",
+            "2024-02-28 12:00:00.000",
+            "02/2024",
+            "0.5",
+        ]
+    );
+}
+
+/// A cell shows the time that HOUR, MINUTE and SECOND answer for it: every whole hour on several
+/// dates, a minute and a second past it, and the last instant of a day.
+#[test]
+fn the_time_shown_is_the_time_hour_minute_and_second_answer() {
+    for day in [0, 36525, 45350, 45351, 46382] {
+        let mut seconds: Vec<f64> = (0..24)
+            .flat_map(|h| [0, 60, 3599].map(|s| f64::from(h * 3600 + s)))
+            .collect();
+        seconds.push(86_399.999_6);
+        let values: Vec<String> = seconds
+            .iter()
+            .map(|s| (f64::from(day) + s / 86_400.0).to_string())
+            .collect();
+        let cells: Vec<(&str, &str)> = values.iter().map(|v| (v.as_str(), "h:m:s")).collect();
+        let parts: Vec<(String, Cell)> = values
+            .iter()
+            .zip(shown(&cells))
+            .map(|(v, text)| {
+                let f = format!("=HOUR({v})&\":\"&MINUTE({v})&\":\"&SECOND({v})");
+                (f, s(&text))
+            })
+            .collect();
+        let parts: Vec<(&str, Cell)> = parts.iter().map(|(f, c)| (f.as_str(), c.clone())).collect();
+        expect(&[], &parts);
+        let want: Vec<String> = seconds
+            .iter()
+            .map(|s| s.round() as u32 % 86_400)
+            .map(|s| format!("{}:{}:{}", s / 3600, s / 60 % 60, s % 60))
+            .collect();
+        assert_eq!(shown(&cells), want, "{day}");
+    }
+}

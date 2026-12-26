@@ -1331,6 +1331,7 @@ fn s4_schemas_carry_exactly_the_spec_fields() {
                 "rows_written",
                 "state",
                 "truncated",
+                "warnings",
             ],
         ),
         (
@@ -1349,6 +1350,7 @@ fn s4_schemas_carry_exactly_the_spec_fields() {
                 "encoding",
                 "expires_at",
                 "format",
+                "formats",
                 "header",
                 "id",
                 "rows",
@@ -1367,10 +1369,13 @@ fn s4_schemas_carry_exactly_the_spec_fields() {
                 "date_order",
                 "decimal_sep",
                 "header",
+                "keep_formats",
                 "sheet",
                 "tab_name",
             ],
         ),
+        ("ImportFormats", &["merges", "styled_cells"]),
+        ("ExportWarning", &["code", "count", "message"]),
         ("ImportCommitColumn", &["index", "name", "type"]),
         (
             "ImportResult",
@@ -1406,6 +1411,15 @@ fn s4_schemas_carry_exactly_the_spec_fields() {
     }
     let job = required_names(schema(&doc, "ExportJob"));
     assert!(job.contains(&"error".to_string()) && job.contains(&"bytes".to_string()));
+    // G7b: added later, so a client from before them still fits.
+    for (name, field) in [
+        ("ExportJob", "warnings"),
+        ("ImportPreview", "formats"),
+        ("ImportCommit", "keep_formats"),
+    ] {
+        let required = required_names(schema(&doc, name));
+        assert!(!required.contains(&field.to_string()), "{name}.{field}");
+    }
 }
 
 #[test]

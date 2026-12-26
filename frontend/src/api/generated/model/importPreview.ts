@@ -10,6 +10,7 @@ import type { ImportColumn } from './importColumn';
 import type { ImportDateOrder } from './importDateOrder';
 import type { ImportDecimalSep } from './importDecimalSep';
 import type { ImportFormat } from './importFormat';
+import type { ImportFormats } from './importFormats';
 import type { ImportSheetInfo } from './importSheetInfo';
 import type { ImportWarning } from './importWarning';
 
@@ -49,6 +50,8 @@ export interface ImportPreview {
   total_rows: number;
   /** @minimum 0 */
   cells: number;
+  formats?: null | ImportFormats;
+  /** Notices of an import that keeps the formats. */
   warnings: ImportWarning[];
   /** When the upload is deleted if not committed. */
   expires_at: string;

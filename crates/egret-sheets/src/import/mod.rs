@@ -7,7 +7,7 @@
 //! - XLSX parts are inflated under a byte budget before calamine sees them (zip-bomb guard);
 //! - cells are streamed and counted against [`Limits`] **before** rows are built, so a tiny file
 //!   that declares a huge sheet never allocates it;
-//! - values only, never formulas (O6): a formula cell gives its cached value, and any text
+//! - values and, for XLSX, formats ([`xlsx_formats`], [`formats`]), never formulas (O6): a formula cell gives its cached value, and any text
 //!   starting with `=` is stored as a text input (`'=…`), never as a formula (S4-14);
 //! - nothing here panics on any input (proptest in `tests/s4_import_parse.rs`); calamine calls are
 //!   additionally wrapped in `catch_unwind`.
@@ -15,7 +15,9 @@
 pub mod commit;
 pub mod csv;
 pub mod detect;
+pub mod formats;
 pub mod store;
+pub mod turns;
 pub mod xlsx;
 pub mod xlsx_formats;
 
@@ -25,8 +27,8 @@ use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
 pub use self::csv::{read_csv, CsvOpts};
-pub use self::detect::{convert, detect, Detected};
-pub use self::xlsx::read_xlsx;
+pub use self::detect::{convert, convert_with_formats, detect, Detected};
+pub use self::xlsx::{read_xlsx, read_xlsx_with_formats};
 pub use crate::sheet::content::SheetContent;
 
 /// The sentence for every unreadable or refused file (spec §6.3 `import_format`).
@@ -213,6 +215,9 @@ pub enum RawCell {
     Bool(bool),
     /// A date and whether it has a time part.
     Date(NaiveDateTime, bool),
+    /// A time of day or a duration without a date, as a part of a day (09:00 is 0.375, 30 hours
+    /// 1.25), and the format code it is shown with.
+    Time(f64, String),
     /// An error value such as `#DIV/0!`.
     Error(String),
 }
@@ -280,6 +285,11 @@ pub enum ImportWarningCode {
     TextTruncated,
     FakeLeapDay,
     TooManyCells,
+    FormatsChanged,
+    FormatsDropped,
+    MergesDropped,
+    RulesDropped,
+    StylesUnreadable,
 }
 
 // TODO(B1): move to dto

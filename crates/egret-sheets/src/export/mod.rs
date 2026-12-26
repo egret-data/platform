@@ -16,12 +16,14 @@
 //! - XLSX: typed cells (numbers, date cells with a date format, booleans), the column's number
 //!   format (§7.3); a DECIMAL with more than 15 significant digits is a string cell; text is
 //!   always a string cell, never a formula.
+//! - XLSX of a sheet tab ([`styled`], G7b): the tab as it looks, each cell at its own address.
 //! - Either: NULL is an empty cell; `NaN` / `Infinity` is an empty cell counted in a warning.
 
 pub mod csv;
 pub mod format;
 pub mod job;
 pub mod run;
+pub mod styled;
 pub mod sweep;
 pub mod xlsx;
 
@@ -30,7 +32,7 @@ use std::fmt;
 use futures_util::StreamExt;
 use serde_json::Value;
 
-use crate::dto::{ColumnFormat, ColumnType};
+use crate::dto::{self, ColumnFormat, ColumnType};
 
 pub use self::csv::csv_writer;
 pub use self::format::{safe_file_name, xlsx_num_format};
@@ -117,6 +119,10 @@ pub enum ExportWarningCode {
     TextTruncated,
     /// A `NaN` or infinite number was left empty.
     NotANumber,
+    /// Merged areas the file leaves out ([`styled::StyledSheet::merges_left_out`]).
+    MergesNotExported,
+    /// A CSV file of a tab with formats; not counted.
+    FormatsNotInCsv,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +146,27 @@ impl ExportWarning {
                 if n == 1 { "value was" } else { "values were" },
                 if n == 1 { "was" } else { "were" },
             ),
+            ExportWarningCode::MergesNotExported => format!(
+                "{n} merged {} left out of the file.",
+                if n == 1 { "area was" } else { "areas were" },
+            ),
+            ExportWarningCode::FormatsNotInCsv => {
+                "CSV files hold values only; formatting is not included.".into()
+            }
+        }
+    }
+
+    pub fn dto(&self) -> dto::ExportWarning {
+        let code = match self.code {
+            ExportWarningCode::TextTruncated => dto::ExportWarningCode::TextTruncated,
+            ExportWarningCode::NotANumber => dto::ExportWarningCode::NotANumber,
+            ExportWarningCode::MergesNotExported => dto::ExportWarningCode::MergesNotExported,
+            ExportWarningCode::FormatsNotInCsv => dto::ExportWarningCode::FormatsNotInCsv,
+        };
+        dto::ExportWarning {
+            code,
+            message: self.message(),
+            count: (self.code != ExportWarningCode::FormatsNotInCsv).then_some(self.count),
         }
     }
 }
@@ -149,6 +176,7 @@ impl ExportWarning {
 pub(crate) struct Counts {
     pub truncated: u64,
     pub not_a_number: u64,
+    pub merges: u64,
 }
 
 impl Counts {
@@ -156,12 +184,22 @@ impl Counts {
         [
             (ExportWarningCode::TextTruncated, self.truncated),
             (ExportWarningCode::NotANumber, self.not_a_number),
+            (ExportWarningCode::MergesNotExported, self.merges),
         ]
         .into_iter()
         .filter(|(_, n)| *n > 0)
         .map(|(code, count)| ExportWarning { code, count })
         .collect()
     }
+}
+
+/// A finished file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    /// Data rows, without a header row.
+    pub rows: u64,
+    pub bytes: u64,
+    pub warnings: Vec<ExportWarning>,
 }
 
 /// A file being written: the header once, then row batches, then [`TableWriter::finish`].
