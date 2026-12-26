@@ -1587,6 +1587,43 @@ async fn an_undecided_mask_counts_as_masked_and_an_unmanaged_catalog_does_not() 
     assert_eq!(w.row_ids(&f.viewer_tok).await, vec![th], "no profile");
 }
 
+/// "Could not be looked up" is said, and says nothing of what is there: the answer and the work
+/// are the same for a table without comments and for one whose comments are all hidden.
+#[tokio::test]
+async fn an_engine_error_makes_the_list_unavailable_whether_or_not_there_are_comments() {
+    let w = world().await;
+    let f = &w.f;
+    w.keyed(json!(["id"])).await;
+    let ask = async |broken: bool| {
+        *w.e.broken.lock().unwrap() = broken;
+        w.e.clear();
+        let path = format!("/{}/comments/rows?object=t1&session=", w.wb);
+        let (s, v) = f.call("GET", &path, &f.viewer_tok, None).await;
+        *w.e.broken.lock().unwrap() = false;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        (v, shapes(&w.e.log()))
+    };
+    let (none, none_broken) = (ask(false).await, ask(true).await);
+    assert!(none.0.get("unavailable").is_none(), "{}", none.0);
+    assert_eq!(none_broken.0["unavailable"], true, "{}", none_broken.0);
+    w.thread(json!(["1"])).await;
+    assert_eq!(ask(false).await, none, "only a hidden one");
+    assert_eq!(ask(true).await, none_broken, "only a hidden one");
+    // One whose key is of another source is not looked up; that shows neither.
+    sqlx::query(
+        "UPDATE sheets.comment_threads SET row_key = jsonb_set(row_key, '{source}', '\"src:x\"')",
+    )
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(ask(true).await, none_broken, "of another source");
+    w.thread(json!(["2"])).await;
+    let shown = ask(false).await.0;
+    assert_eq!(shown["threads"].as_array().unwrap().len(), 1);
+    assert!(shown.get("unavailable").is_none(), "{shown}");
+    assert_eq!(ask(true).await, none_broken, "a visible one");
+}
+
 // ── live events, limits ─────────────────────────────────────────────────────────────────────
 
 /// Every reader hears that some comment changed, and nothing else: not the kind, the thread or

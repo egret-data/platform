@@ -250,7 +250,7 @@ pub(crate) async fn resolve_comment_thread(
     get,
     path = "/api/v1/ws/{ws}/sheets/{id}/comments/rows",
     summary = "Comment threads on rows of a connected table",
-    description = "Threads of one connected table, open and resolved, newest activity first. A thread on a row the caller cannot see is left out and never counted: not in `open_count`, not by `next`. `anchor.key` finds the row among loaded rows; `anchor.row` is its place in the session's window order, null for an unsorted and unfiltered table and when it is not known. Needs read.",
+    description = "Threads of one connected table, open and resolved, newest activity first. A thread on a row the caller cannot see is left out and never counted: not in `open_count`, not by `next`. `unavailable`: the rows could not be looked up now; it says nothing of whether there are threads. `anchor.key` finds the row among loaded rows; `anchor.row` is its place in the session's window order, null for an unsorted and unfiltered table and when it is not known. Needs read.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -321,7 +321,7 @@ pub(crate) async fn get_row_key(
     request_body = RowKey,
     responses(
         (status = 200, description = "The row key", body = RowKey),
-        (status = 400, description = "`invalid_input`: 1 to 4 columns, unknown column, a type that cannot be a key, a column you see masked; `unsupported_engine`", body = ErrorBody),
+        (status = 400, description = "`invalid_input`: 1 to 4 columns, unknown column, a type that cannot be a key, a column you see masked or for which Egret cannot tell; `unsupported_engine`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook; `source_forbidden`", body = ErrorBody),
         (status = 404, description = "No such workbook or table, or you cannot read it", body = ErrorBody),

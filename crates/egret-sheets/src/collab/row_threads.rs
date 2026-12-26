@@ -382,8 +382,13 @@ impl Table {
     }
 
     /// Asks about a key nobody has, over `columns` or, when the table lacks one of them, over its
-    /// first possible key column. The answer is thrown away: this only takes the time.
-    async fn decoy(&self, st: &SheetsApiState, ctx: &WorkspaceContext, columns: &[String]) {
+    /// first possible key column. Only the time it takes and whether it failed mean anything.
+    async fn decoy(
+        &self,
+        st: &SheetsApiState,
+        ctx: &WorkspaceContext,
+        columns: &[String],
+    ) -> Result<(), Error> {
         let known = |c: &String| self.key_type(c).is_some();
         let columns = if !columns.is_empty() && columns.iter().all(known) {
             columns.to_vec()
@@ -399,7 +404,8 @@ impl Table {
             column: None,
             source: self.source.clone(),
         };
-        let _ = self.visible(st, ctx, &[(Uuid::nil(), made_up)]).await;
+        let asked = self.visible(st, ctx, &[(Uuid::nil(), made_up)]).await;
+        asked.map(|_| ())
     }
 }
 
@@ -461,7 +467,7 @@ pub(crate) async fn require_visible(
         return Err(gone());
     };
     if !table.holds(&anchor) {
-        table.decoy(st, ctx, &anchor.columns).await;
+        let _ = table.decoy(st, ctx, &anchor.columns).await;
         return Err(gone());
     }
     let one = [(thread, anchor)];
@@ -489,7 +495,7 @@ async fn some_decoy(st: &SheetsApiState, ctx: &WorkspaceContext, wb: &Workbook) 
     let known = |object: &str| doc::resolve_source(&wb.doc, object).is_some();
     if let Some((object, columns)) = keys.iter().find(|(o, _)| known(o)) {
         if let Ok(table) = Table::open(st, ctx, wb, object).await {
-            table.decoy(st, ctx, columns).await;
+            let _ = table.decoy(st, ctx, columns).await;
         }
     }
 }
@@ -728,9 +734,9 @@ pub(crate) async fn list(
     let wb = target(st, ctx, id).await?;
     let v = viewer(st, ctx, &wb).await?;
     let after = q.cursor.as_deref().map(parse_cursor).transpose()?;
-    if stored_key(st, wb.id, &q.object).await?.is_none() {
+    let Some(key) = stored_key(st, wb.id, &q.object).await? else {
         return Err(domain(SheetsHttpError::RowKeyMissing));
-    }
+    };
     check_session(st, ctx, wb.id, &q.object, &q.session)?;
     // A table that cannot be read says so here, before anything is known of its threads.
     let table = Table::open(st, ctx, &wb, &q.object).await?;
@@ -749,7 +755,15 @@ pub(crate) async fn list(
         .iter()
         .filter_map(|t| Some((t.id, anchor_of(t.row_key.clone())?)))
         .collect();
-    let seen = table.visible(st, ctx, &anchors).await.unwrap_or_default();
+    // Without a thread to look up the engine is asked all the same: neither `unavailable` nor the
+    // time may tell that there are hidden ones.
+    let seen = if anchors.iter().any(|(_, a)| table.holds(a)) {
+        table.visible(st, ctx, &anchors).await
+    } else {
+        table.decoy(st, ctx, &key).await.map(|()| HashSet::new())
+    };
+    let unavailable = seen.is_err();
+    let seen = seen.unwrap_or_default();
     let shown: Vec<&Listed> = all.iter().filter(|t| seen.contains(&t.id)).collect();
     let open_count = shown.iter().filter(|t| t.open).count() as u64;
     let mut ids: Vec<Uuid> = shown
@@ -775,6 +789,7 @@ pub(crate) async fn list(
         threads,
         next,
         open_count,
+        unavailable,
     })
 }
 

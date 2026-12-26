@@ -332,6 +332,10 @@ pub struct CommentPage {
     pub next: Option<String>,
     #[schema(minimum = 0)]
     pub open_count: u64,
+    /// Only on `…/comments/rows`: the rows could not be looked up now, so `threads` is empty
+    /// whether or not there are any. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
 }
 
 /// The row key of a connected table; `columns` empty: not chosen.

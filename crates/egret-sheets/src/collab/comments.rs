@@ -471,6 +471,7 @@ pub(crate) async fn list(
         threads,
         next,
         open_count: open_count.max(0) as u64,
+        unavailable: false,
     })
 }
 
