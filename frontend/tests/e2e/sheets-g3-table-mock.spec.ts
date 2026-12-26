@@ -245,6 +245,33 @@ test.describe("Sheets G3 connected table on the workbook page (mock API)", () =>
     });
   }
 
+  test("with the table selected the toolbar leaves the cells under it alone and says why; Ctrl+Z in it undoes the sheet's last edit; a name box jump selects the cell", async ({ page }) => {
+    const server = newServer();
+    server.sheetOpsInverse = [{ op: "set", r: 0, c: 0, input: "" }];
+    await workbook(page, server);
+    await expect.poll(() => firstColumn(page)).toContain("11");
+    const bold = page.getByRole("button", { name: "Bold", exact: true });
+    await cell(page, 0);
+    await page.keyboard.type("mine");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => server.sheetOps.length).toBe(1);
+    await expect(bold).toBeEnabled();
+    const b = (await box(page).boundingBox())!;
+    await page.mouse.click(b.x + 20, b.y + 10);
+    await expect(bold).toHaveAttribute("aria-disabled", "true");
+    await bold.click({ force: true });
+    await shot(page, "bold-off");
+    expect(server.sheetOps).toHaveLength(1);
+    await page.mouse.click(b.x + 20, b.y + 60);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => server.sheetOps.length).toBe(2);
+    await page.getByRole("textbox", { name: "Name box" }).fill("A1");
+    await page.keyboard.press("Enter");
+    await expect(bold).not.toHaveAttribute("aria-disabled", "true");
+    await bold.click();
+    await expect.poll(() => ops(server).at(-1)).toMatchObject({ op: "format", range: { r0: 0, c0: 0, r1: 0, c1: 0 }, style: { b: true } });
+  });
+
   test("a save that keeps landing during the table's open: retried, then Try again; the draft open in the sheet is kept", async ({ page }) => {
     const server = newServer();
     let refuse = true;
