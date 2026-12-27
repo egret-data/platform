@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { ADMIN, Api, WS, loginAs, type Json } from "./sheetsS2Real";
 
 /**
- * Tables on a sheet against a REAL server and engine (G3 F7, F6, F9). Opt-in: EGRET_E2E_SHEETS_G3_REAL=1 with Vite proxying to a
+ * Tables on a sheet against a REAL server and engine (G3 F7, F6, F9, F11, F12). Opt-in: EGRET_E2E_SHEETS_G3_REAL=1 with Vite proxying to a
  * server run with `EGRET_SHEETS__DOC_SCHEMA=2` whose database is migrated and has an admin, and a Trino with the `tpch` catalog it
  * can reach without a password (`http-server.process-forwarded=true` in its config) at EGRET_E2E_TRINO_PORT on 127.0.0.1 (`docker run trinodb/trino` has it as it is). The numbers are
  * those of `tpch.tiny.orders`: 15,000 rows, order keys 1 to 60000. The connection and the workbooks are made here and removed.
@@ -90,6 +90,8 @@ test.describe("Sheets G3: a connected table on a sheet (real server, schema 2)",
     const name = page.getByRole("textbox", { name: "Name box" });
     await name.fill("A1");
     await name.press("Enter");
+    // The sheet was at the second table: the header is pressed once it is back at the top.
+    await expect.poll(() => page.locator('[data-name="sheet-tab-grid"] .dvn-scroller').first().evaluate((e) => e.scrollTop)).toBe(0);
     await (await columnMenu(page)).getByRole("menuitem", { name: "Sort Z → A" }).click();
     await expect.poll(() => firstColumn(page), { timeout: 30_000 }).toContain("60000");
     await (await columnMenu(page)).getByRole("menuitem", { name: "Filter…" }).click();
@@ -166,6 +168,73 @@ test.describe("Sheets G3: a connected table on a sheet (real server, schema 2)",
     await expect(dialog).toBeHidden({ timeout: 30_000 });
     await expect(page.getByText("5 rows").first()).toBeVisible({ timeout: 30_000 });
     expect((await objects(id))[1]).toMatchObject({ name: "region", fill_sheet: true, size: { cols: 3 } });
+  });
+
+  test("the side pane: renamed with its formula, the workbook's refresh set and run, a source that loses a column, and the name box", async ({ page }) => {
+    const id = await open(page, [{ key: "s1", name: "Plan", kind: "sheet" }]);
+    await expect(await insert(page, "B3")).toBeHidden({ timeout: 30_000 });
+    await expect(box(page)).toContainText("15,000 rows", { timeout: 30_000 });
+    // The new table takes the focus: what is typed before that would go to it.
+    await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-object-id]")?.getAttribute("data-object-id") ?? null)).toBe("o1");
+    const name = page.getByRole("textbox", { name: "Name box" });
+    await name.fill("A1");
+    await name.press("Enter");
+    await page.keyboard.type("=COUNT(orders[orderkey])");
+    await page.keyboard.press("Enter");
+    const cell = async (r: number, c: number) => (await api.call("POST", `/api/v1/ws/${WS}/sheets/${id}/tabs/s1/open`, {})).body.sheet.cells.find((x: Json) => x.r === r && x.c === c);
+    await expect.poll(async () => JSON.stringify(await cell(0, 0)), { timeout: 30_000 }).toContain("15000");
+
+    await name.fill("ORDERS");
+    await name.press("Enter");
+    await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-object-id]")?.getAttribute("data-object-id") ?? null)).toBe("o1");
+    await expect(name).toHaveValue("orders");
+    await page.keyboard.press("Shift+ArrowDown");
+    await expect(page.locator('[data-name="sheet-status-bar"]')).toContainText(/Count2Sum\d+/, { timeout: 30_000 });
+    await expect(page.locator('[data-name="sheet-status-bar"]')).toContainText("15,000 rows");
+    await page.getByRole("menuitem", { name: "Data", exact: true }).click();
+    await page.getByRole("menuitem", { name: /^Table options…/ }).click();
+    const pane = page.getByRole("complementary", { name: "Table options" });
+    await pane.getByRole("textbox", { name: "Name" }).fill("Sales");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await objects(id))[0].name, { timeout: 30_000 }).toBe("Sales");
+    // The formula follows the name, and still counts.
+    await expect.poll(async () => JSON.stringify(await cell(0, 0)), { timeout: 30_000 }).toMatch(/Sales\[orderkey\].*15000|15000.*Sales\[orderkey\]/);
+
+    await expect(pane.getByText("Every time a tab opens")).toBeVisible();
+    await pane.getByRole("button", { name: "Refresh settings…" }).click();
+    const settings = page.getByRole("dialog", { name: "Refresh settings" });
+    await settings.getByRole("radio", { name: "Manually" }).click();
+    await settings.getByRole("button", { name: "Save" }).click();
+    await expect(settings.getByRole("status")).toContainText("Saved.", { timeout: 30_000 });
+    await settings.getByRole("button", { name: "Close" }).first().click();
+    await expect(pane.getByText("Manually")).toBeVisible();
+    const opens = { o1: 0, s1: 0 };
+    page.on("request", (r) => {
+      const at = /\/tabs\/(o1|s1)\/open$/.exec(new URL(r.url()).pathname);
+      if (at !== null) opens[at[1] as "o1" | "s1"] += 1;
+    });
+    await pane.getByRole("button", { name: "Refresh now" }).click();
+    await expect(pane.getByRole("status")).toHaveText("Data refreshed.", { timeout: 30_000 });
+    await expect(pane.getByText(/^Succeeded, /)).toBeVisible();
+    await expect.poll(() => opens).toEqual({ o1: 1, s1: 1 });
+    await expect(box(page)).toContainText("15,000 rows", { timeout: 30_000 });
+    await shot(page, "pane");
+
+    await pane.getByRole("button", { name: "Options for totalprice" }).click();
+    await pane.getByRole("button", { name: "Sort descending" }).click();
+    await expect.poll(async () => (await objects(id))[0].sort, { timeout: 30_000 }).toEqual([{ column: "totalprice", dir: "desc" }]);
+    await pane.getByRole("button", { name: "Change source…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Change the table's source" });
+    await dialog.getByRole("textbox", { name: "Table", exact: true }).fill("customer");
+    await dialog.getByRole("button", { name: "Change source" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("The new source has no totalprice.", { timeout: 30_000 });
+    expect((await objects(id))[0].source.table).toBe("orders");
+    await shot(page, "source-loss");
+    await dialog.getByRole("button", { name: "Change anyway" }).click();
+    await expect(dialog).toBeHidden({ timeout: 30_000 });
+    await expect(box(page)).toContainText("1,500 rows", { timeout: 30_000 });
+    await expect(pane.getByRole("button", { name: "Options for custkey" })).toBeVisible();
+    expect((await objects(id))[0]).toMatchObject({ name: "Sales", source: { table: "customer" }, anchor: { r: 2, c: 1 } });
   });
 
   test("a data tab that a pivot and a chart on it read is deleted with both, and one Undo brings all three back", async ({ page }) => {
