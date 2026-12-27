@@ -25,7 +25,7 @@ describe("ServerWindowSource: columns and totals", () => {
     expect(source.rowCount()).toBe(1000);
     expect(source.dataAsOf()).toBe(server.dataAsOf);
     expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
-    expect(source.peek(20, 0)).toBeUndefined();
+    expect(source.peek(500, 0)).toBeUndefined();
   });
 
   it("asks the count route once after the open, with the session, and takes its total", async () => {
@@ -110,7 +110,7 @@ describe("ServerWindowSource: batching", () => {
     await Promise.all([source.ensure(0, 200), source.ensure(200, 200)]);
 
     expect(server.windows).toHaveLength(1);
-    expect(server.windows[0]).toMatchObject({ offset: 0, limit: 400 });
+    expect(server.windows[0]).toMatchObject({ offset: 0, limit: 500 });
     expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
     expect(source.peek(399, 0)).toEqual(server.cellAt(399, 0));
   });
@@ -121,10 +121,10 @@ describe("ServerWindowSource: batching", () => {
 
     await Promise.all([source.ensure(0, 100), source.ensure(600, 100)]);
 
-    expect(server.windows.map(w => [w.offset, w.limit])).toEqual([[0, 100], [600, 100]]);
+    expect(server.windows.map(w => [w.offset, w.limit])).toEqual([[0, 500], [600, 100]]);
     expect(source.peek(50, 0)).toEqual(server.cellAt(50, 0));
     expect(source.peek(650, 0)).toEqual(server.cellAt(650, 0));
-    expect(source.peek(300, 0)).toBeUndefined();
+    expect(source.peek(550, 0)).toBeUndefined();
   });
 
   it("never asks for more than 500 rows in one window", async () => {
@@ -139,6 +139,50 @@ describe("ServerWindowSource: batching", () => {
     expect(server.windows.reduce((sum, w) => sum + w.limit, 0)).toBe(1200);
     expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
     expect(source.peek(1199, 0)).toEqual(server.cellAt(1199, 0));
+  });
+});
+
+describe("ServerWindowSource: the first screen (#1365)", () => {
+  const asked = (server: FakeSheetsServer) => server.windows.map(w => [w.offset, w.limit]);
+
+  it("reads the first 500 rows in one statement and not again while scrolling among them", async () => {
+    const server = new FakeSheetsServer();
+    server.total = 5000;
+    const source = newSource(server);
+    await source.ensure(0, 170);
+    await source.ensure(110, 170);
+    await source.ensure(330, 170);
+    expect(asked(server)).toEqual([[0, 500]]);
+    expect(source.peek(499, 0)).toEqual(server.cellAt(499, 0));
+  });
+
+  it("a scroll across row 500 reads only the rows after it", async () => {
+    const server = new FakeSheetsServer();
+    server.total = 5000;
+    const source = newSource(server);
+    await source.ensure(0, 170);
+    await source.ensure(440, 170);
+    expect(asked(server)).toEqual([[0, 500], [500, 110]]);
+  });
+
+  it("a first request further down still reads them whole", async () => {
+    const server = new FakeSheetsServer();
+    server.total = 5000;
+    const source = newSource(server);
+    await source.ensure(300, 100);
+    expect(asked(server)).toEqual([[0, 500]]);
+  });
+
+  it("reads them again once the tab was opened again", async () => {
+    const server = new FakeSheetsServer();
+    server.total = 5000;
+    const source = newSource(server);
+    await source.ensure(0, 100);
+    server.onWindow = call => (call === 2 ? { status: 410, body: { error: "gone", code: "session_expired" } } : null);
+    await source.ensure(600, 100);
+    expect(server.opens).toBe(2);
+    await source.ensure(0, 100);
+    expect(asked(server)).toEqual([[0, 500], [600, 100], [600, 100], [0, 500]]);
   });
 });
 
@@ -173,7 +217,7 @@ describe("ServerWindowSource: building windows", () => {
     expect(progress).toHaveBeenCalledWith({ building: true, progress: 0.42 });
     expect(sleeps).toEqual([1000]);
     expect(server.windows).toHaveLength(2);
-    expect(server.windows[1]).toMatchObject({ offset: 0, limit: 100 });
+    expect(server.windows[1]).toMatchObject({ offset: 0, limit: 500 });
     expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
   });
 });
@@ -422,9 +466,9 @@ describe("ServerWindowSource: subscription", () => {
     const onChange = vi.fn();
     const unsubscribe = source.subscribe(onChange);
 
-    await source.ensure(100, 200);
+    await source.ensure(600, 200);
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange).toHaveBeenLastCalledWith({ from: 100, to: 300 });
+    expect(onChange).toHaveBeenLastCalledWith({ from: 600, to: 800 });
 
     unsubscribe();
     await source.ensure(600, 100);
@@ -504,7 +548,7 @@ describe("ServerWindowSource: window_max_rows (KI-467)", () => {
 
     await source.ensure(0, 250);
 
-    expect(server.windows.map(w => w.limit)).toEqual([250, 100, 100, 50]);
+    expect(server.windows.map(w => w.limit)).toEqual([500, 100, 100, 100, 100, 100]);
     expect(source.peek(249, 0)).toEqual(server.cellAt(249, 0));
   });
 });
