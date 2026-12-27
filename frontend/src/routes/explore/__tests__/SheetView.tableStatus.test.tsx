@@ -126,6 +126,17 @@ describe("the name box and tables", () => {
     expect(inTable()).toBeNull();
   });
 
+  it("the formula bar is not about the cell selected before while the box names a table", async () => {
+    const bar = () => document.querySelector<HTMLElement>("[data-name='sheet-formula-bar']")!;
+    await open();
+    expect(within(bar()).getAllByRole("textbox")).toHaveLength(2);
+    await type("orders{Enter}");
+    await waitFor(() => expect(within(bar()).getByText("Table cells are read-only.")).toBeInTheDocument());
+    expect(within(bar()).getAllByRole("textbox")).toEqual([nameBox()]);
+    await type("B1{Enter}");
+    await waitFor(() => expect(within(bar()).getAllByRole("textbox")).toHaveLength(2));
+  });
+
   it("a table that is still being read holds the keys, and its grid has them as soon as it is there", async () => {
     let ready = () => {};
     server.delay = (method, path) => (method === "POST" && path.endsWith("/tabs/o2/open") ? new Promise<void>(resolve => { ready = resolve; }) : null);

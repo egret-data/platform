@@ -23,7 +23,7 @@ import { overlayOpen } from "../../shell/overlay";
 import { footprintOf, type TableObject as TableObjectDoc } from "../../doc/objects";
 import { clampHostRange, stopBefore } from "../../objects/tableNav";
 import { contains, intersects } from "../../objects/pivot/pivotPlaces";
-import { useTableBridge, type TableBridge } from "../../objects/useTableBridge";
+import { TABLE_READ_ONLY, useTableBridge, type TableBridge } from "../../objects/useTableBridge";
 import { WorkbookFormulaBar } from "../../shell/WorkbookFormulaBar";
 import { formatAddress, type Jump, type NamedTable } from "../../shell/nameBoxParse";
 import { autofitWidths, clampSize, resizeOp } from "./headerOps";
@@ -993,7 +993,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           rows={source.rowCount()}
           cols={source.colCount()}
           input={source.input(activeRow, activeCol)}
-          readOnly={source.pivotAt(activeRow, activeCol) !== undefined ? PIVOT_READ_ONLY : hiding === undefined ? undefined : `Under the table "${hiding.name}"`}
+          readOnly={object?.type === "table" ? TABLE_READ_ONLY : source.pivotAt(activeRow, activeCol) !== undefined ? PIVOT_READ_ONLY : hiding === undefined ? undefined : `Under the table "${hiding.name}"`}
           tab={tab}
           functions={functions}
           check={check}
