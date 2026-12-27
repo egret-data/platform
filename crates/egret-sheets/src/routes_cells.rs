@@ -33,7 +33,7 @@ use crate::dto::{
     Workbook,
 };
 use crate::extract::{links, write};
-use crate::pivot_engine::{self, Placed, PreparedPivots, Wait, Want};
+use crate::pivot_engine::{self, NoKeys, Placed, PreparedPivots, Wait, Want};
 use crate::routes::{CELLS_BODY_LIMIT_BYTES, SHEETS_BODY_LIMIT_BYTES};
 use crate::routes_extract::{self, ExtractRefused, Prepared};
 use crate::routes_workbook::{
@@ -43,6 +43,7 @@ use crate::routes_workbook::{
 use crate::session::SessionClaims;
 use crate::settings;
 use crate::sheet::cache::CacheKey;
+use crate::sheet::cond_ops;
 use crate::sheet::content::{self, Grid};
 use crate::sheet::gate::{EvalGate, GateError};
 use crate::sheet::large_body::{self, Place};
@@ -51,7 +52,7 @@ use crate::sheet::ops::{self, OpFailure};
 use crate::sheet::RELOAD_OVER;
 use crate::store::{self, NewContent, UpdateOutcome};
 
-const DATA_TAB: &str = "This is a data tab; edit its cells in the source";
+pub(crate) const DATA_TAB: &str = "This is a data tab; edit its cells in the source";
 
 fn internal(msg: impl std::fmt::Display) -> ApiError<SheetsHttpError> {
     Error::Internal(anyhow::anyhow!("sheet tab: {msg}")).into()
@@ -476,6 +477,12 @@ pub(crate) async fn object_headers(
             px,
             fill_sheet,
             viz_type,
+            // A rule names columns: a viewer refused the source gets none.
+            // One whose source could not be read now may be refused it too.
+            cond_formats: match (obj, error) {
+                (SheetObject::Table { cond_formats, .. }, None) => cond_formats.clone(),
+                _ => Vec::new(),
+            },
             error,
             pivot: shown.map(|p| p.view.clone()),
         }
@@ -487,12 +494,47 @@ pub(crate) async fn object_headers(
 /// caller who can read it (403 `source_forbidden`, nothing stored), and `auto_cols` sets the
 /// table's width to the columns the caller sees, at most 500. The permission is checked before
 /// the engine is asked anything (`routes_workbook::probe_source`).
+///
+/// G7b: a table's rules name its columns, so only who can read the source may change them. The
+/// answer has the tables of the request this was checked for; `forget` gets those that are pointed
+/// at another source by someone who cannot read the one their rules are about: they lose them.
 async fn precheck_sources(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     before: &crate::dto::WorkbookDoc,
     ops: &mut [CellOp],
-) -> SheetsResult<()> {
+    forget: &mut BTreeSet<String>,
+) -> SheetsResult<BTreeSet<String>> {
+    let mut ruled = BTreeSet::new();
+    for op in ops.iter() {
+        if let CellOp::ObjectUpdate { object, .. } = op {
+            if loses_rules(st, ctx, before, object).await {
+                forget.insert(object.id().to_string());
+            }
+        }
+        let id = match op {
+            CellOp::CondInsert { object, .. }
+            | CellOp::CondUpdate { object, .. }
+            | CellOp::CondDelete { object, .. }
+            | CellOp::CondMove { object, .. } => object.as_deref(),
+            CellOp::ObjectUpdate {
+                object:
+                    SheetObject::Table {
+                        id, cond_formats, ..
+                    },
+                ..
+            } if !cond_formats.is_empty() => Some(id.as_str()),
+            _ => None,
+        };
+        let Some(id) = id.filter(|id| !ruled.contains(*id)) else {
+            continue;
+        };
+        // One this request adds is checked as a new table, below.
+        if let Some(source) = table_source(before, id) {
+            reads_source(st, ctx, source).await?;
+            ruled.insert(id.to_string());
+        }
+    }
     let mut known: Vec<crate::dto::TabSource> =
         crate::source::sources_of(before).cloned().collect();
     for (index, op) in ops.iter_mut().enumerate() {
@@ -540,7 +582,91 @@ async fn precheck_sources(
             size.cols = shown.min(500) as u32;
         }
     }
+    Ok(ruled)
+}
+
+/// An object as the answer to an edit has it: a table's rules only for one of `ruled`.
+fn told(object: &SheetObject, ruled: &BTreeSet<String>) -> SheetObject {
+    let mut object = object.clone();
+    if !ruled.contains(object.id()) {
+        crate::doc::drop_table_rules(&mut object);
+    }
+    object
+}
+
+/// Whether `object`, sent without rules, would carry the stored rules of its table to a source
+/// the caller can read from one they cannot: there the header would tell them the rules (G7b).
+pub(crate) async fn loses_rules(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    stored: &crate::dto::WorkbookDoc,
+    object: &SheetObject,
+) -> bool {
+    let SheetObject::Table {
+        id,
+        source,
+        cond_formats,
+        ..
+    } = object
+    else {
+        return false;
+    };
+    if !cond_formats.is_empty() || crate::cond_view::rules_of(stored, id).is_empty() {
+        return false;
+    }
+    match table_source(stored, id).filter(|old| *old != source) {
+        Some(old) => reads_source(st, ctx, old).await.is_err(),
+        None => false,
+    }
+}
+
+/// The source of table `id` of `doc`.
+pub(crate) fn table_source<'a>(
+    doc: &'a crate::dto::WorkbookDoc,
+    id: &str,
+) -> Option<&'a crate::dto::TabSource> {
+    let mut objects = doc.tabs.iter().flat_map(|t| &t.objects);
+    objects.find_map(|o| match o {
+        SheetObject::Table {
+            id: own, source, ..
+        } if own == id => Some(source),
+        _ => None,
+    })
+}
+
+/// An error unless the engine describes `source` to the caller now.
+pub(crate) async fn reads_source(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    source: &crate::dto::TabSource,
+) -> SheetsResult<()> {
+    use crate::routes_workbook::{describe, source_error};
+    let src = crate::source::resolve(&st.db, &*st.pdp, ctx, source).await;
+    let src = src.map_err(source_error)?;
+    describe(st, ctx, &src, &BTreeMap::new()).await?;
     Ok(())
+}
+
+/// Takes the rules of the tables an inverse puts back out of it for a caller who is not known to
+/// read their source (G7b). The caller could not send that inverse anyway: a table over a source
+/// they may not read is refused.
+async fn hide_rules_put_back(st: &SheetsApiState, ctx: &WorkspaceContext, inverse: &mut [CellOp]) {
+    for op in inverse {
+        let CellOp::ObjectInsert { object, .. } = op else {
+            continue;
+        };
+        let SheetObject::Table {
+            source,
+            cond_formats,
+            ..
+        } = object
+        else {
+            continue;
+        };
+        if !cond_formats.is_empty() && reads_source(st, ctx, source).await.is_err() {
+            cond_formats.clear();
+        }
+    }
 }
 
 /// The body of a cells write whose caller may write. Up to the limit of every sheets route it is
@@ -603,6 +729,7 @@ enum OpsOutcome {
         extent: (u32, u32),
         extracts: Vec<LinkedBlock>,
         merges: Vec<TabMerges>,
+        cond: cond_ops::Outcome,
         objects: ops::ObjectMap,
         object_tabs: BTreeSet<String>,
         objects_changed: usize,
@@ -617,7 +744,7 @@ enum OpsOutcome {
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells",
     summary = "Apply edit ops to a sheet tab",
-    description = "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
+    description = "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`. The `cond_*` ops edit conditional formatting rules and the `band_*` ops alternating colours; inserting, deleting and moving cells carries both along, and `cond_formats` and `banding` then hold the full new lists.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -631,11 +758,11 @@ enum OpsOutcome {
     responses(
         (status = 200, description = "New rev and version, changed cells and the inverse ops", body = ApplyOpsResponse,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
-        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns; an extract with nothing to write); `extract_not_alone` (`extract`, `extract_update` or `explode` beside another op); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
+        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`; a rule or alternating colours that break a limit or name a colour, number, range or formula that is not allowed, with the field such as `ops[i].rule.when.a` in `details.field`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns; an extract with nothing to write); `source_missing` (`auto_cols` on a table or query the engine cannot read, such as a table that does not exist; nothing is stored); `extract_not_alone` (`extract`, `extract_update` or `explode` beside another op); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent; or an extract of a table the caller may not read); `extract_forbidden` (an extract op without `sheet:export`); `extract_blocked` (an extract op while `sheets.paste_from_data = block`); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`, or a `copy` of cells of a pivot, whose values are data too; nothing is written. Advisory for `set_range`: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells, merged cells or other alternating colours are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`extract_too_large` (`details {cells, limit}`, or `details {max_bytes}` when its texts are over 16 MB together); `sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large`: a body over about 1 MB that does not say its size (`Content-Length`), or any over 20 MB", body = ErrorBody),
         (status = 408, description = "`body_timeout`: a body over about 1 MB took more than 2 minutes to arrive", body = ErrorBody),
@@ -706,7 +833,8 @@ pub(crate) async fn apply_ops(
             },
         })
     })?;
-    precheck_sources(&st, &ctx, &wb.doc, &mut req.ops).await?;
+    let mut forget = BTreeSet::new();
+    let ruled = precheck_sources(&st, &ctx, &wb.doc, &mut req.ops, &mut forget).await?;
     let paste_allowed = ws_settings.paste_allowed();
     if !paste_allowed {
         if let Some(index) = ops::first_data_paste(&req.ops) {
@@ -885,10 +1013,12 @@ pub(crate) async fn apply_ops(
                     ranges: t.grid.merges.clone(),
                 })
                 .collect();
+            let cond = cond_ops::Outcome::of(model.tabs(), &applied);
             Ok(OpsOutcome::Done {
                 extract,
                 extracts,
                 merges,
+                cond,
                 filled: model.filled(),
                 model,
                 inverse: applied.inverse,
@@ -925,7 +1055,8 @@ pub(crate) async fn apply_ops(
         extent,
         extracts,
         merges,
-        objects: object_map,
+        cond,
+        objects: mut object_map,
         object_tabs,
         objects_changed,
         placed,
@@ -953,6 +1084,9 @@ pub(crate) async fn apply_ops(
                 field,
                 reason,
             },
+            OpFailure::Input { field, reason } => {
+                SheetsHttpError::Validation(ValidationError::new(field, reason))
+            }
             OpFailure::Merged { index, reason } => SheetsHttpError::MergedCell { index, reason },
             OpFailure::ObjectOverlap {
                 index,
@@ -972,6 +1106,11 @@ pub(crate) async fn apply_ops(
         }));
     }
 
+    for o in object_map.values_mut().flatten() {
+        if forget.contains(o.id()) {
+            crate::doc::drop_table_rules(o);
+        }
+    }
     let mut doc = wb.doc.clone();
     for t in doc.tabs.iter_mut().filter(|t| object_tabs.contains(&t.key)) {
         if let Some(list) = object_map.get(&t.key) {
@@ -1008,12 +1147,14 @@ pub(crate) async fn apply_ops(
         expected,
         &new,
         ops::moves_layout(&req.ops),
+        cond.changed(),
         &req.ops,
         &tab,
     )
     .await?;
     let mut inverse = inverse;
     inverse.extend(attach);
+    hide_rules_put_back(&st, &ctx, &mut inverse).await;
     links::seal(&mut inverse, &st.signer, wb.id, viewer);
     let saved = match saved {
         UpdateOutcome::Updated(w) => w,
@@ -1084,6 +1225,7 @@ pub(crate) async fn apply_ops(
             if objects_changed > 0 {
                 detail["objects_changed"] = json!(objects_changed);
             }
+            cond.audit(&mut detail);
             (audit::UPDATE, detail)
         }
     };
@@ -1143,7 +1285,7 @@ pub(crate) async fn apply_ops(
                 };
                 list.map(|list| TabObjects {
                     tab: k.clone(),
-                    objects: list.clone(),
+                    objects: list.iter().map(|o| told(o, &ruled)).collect(),
                 })
             })
             .collect(),
@@ -1151,6 +1293,8 @@ pub(crate) async fn apply_ops(
         pivots_pending: waits,
         extract: extract.map(|x| x.cells.report),
         extracts,
+        cond_formats: cond.cond_formats,
+        banding: cond.banding,
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }
@@ -1302,6 +1446,61 @@ pub(crate) async fn run_pivots_on(
         objects,
         pivots_pending: waits,
     })
+}
+
+/// The keys of a value cell, and what the sheet it stands on reads: its pins and open time.
+pub(crate) type CellKeys = (
+    crate::viz::layout::DrillCell,
+    BTreeMap<String, i64>,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
+/// The keys behind cell `at` of pivot `id`, as `session`, one of the sheet it stands on, shows
+/// it: laid out for the requester at that session's pins, from their cache or by a run.
+pub(crate) async fn pivot_cell_keys(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    id: &str,
+    session: &str,
+    at: crate::dto::Anchor,
+) -> SheetsResult<CellKeys> {
+    let refuse = |m: &str| ApiError::from(ValidationError::new("at", m));
+    let is_pivot = |o: &SheetObject| matches!(o, SheetObject::Pivot { .. });
+    let named = |o: &SheetObject| is_pivot(o) && o.id() == id;
+    let host = wb.doc.tabs.iter().find(|t| t.objects.iter().any(named));
+    let host = host.ok_or_else(|| refuse("this pivot does not stand on a sheet; give cell"))?;
+    let (held, issued_at) = check_session(st, ctx, wb, &host.key, Some(session))?;
+    let pins = crate::lift_engine::read_pins(st, ctx, wb, held).await?;
+    let viewer = ctx.principal.user_id.0;
+    let key = CacheKey::new(wb.id, wb.rev, viewer, Some(session), &pins);
+    // Whether it has room depends on the pivots before it, on none after it.
+    let mut before = Vec::new();
+    for o in host.objects.iter().filter(|o| is_pivot(o)) {
+        before.push(o.id().to_string());
+        if o.id() == id {
+            break;
+        }
+    }
+    let want = Want {
+        only: Some(&before),
+        ..Want::new(&host.key, Wait::Full)
+    };
+    let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
+    let (of_pivots, tab, pivot) = (pivots.clone(), host.key.clone(), id.to_string());
+    let job = move |m: SheetModel, placed: Placed| {
+        let keys = of_pivots.cell_keys(&m, &placed, &tab, &pivot, at);
+        Ok((m, keys))
+    };
+    let (model, keys) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, job).await?;
+    st.sheets.cache.put(key, model);
+    let keys = keys.map_err(|e| match e {
+        NoKeys::Gone => internal("the pivot is not in the model"),
+        NoKeys::Outside => refuse("the cell is outside the pivot"),
+        NoKeys::Label => refuse("a heading or a label has no rows of its own; choose a value"),
+        NoKeys::NoResult(gap) => domain(SheetsHttpError::PivotUnavailable(gap)),
+    })?;
+    Ok((keys, pins, issued_at))
 }
 
 fn check_range(r: &CellRange) -> Result<(), ValidationError> {

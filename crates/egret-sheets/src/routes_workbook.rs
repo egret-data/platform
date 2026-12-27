@@ -30,7 +30,7 @@ use crate::sheet::large_body::NoPlace;
 use crate::source::{self, ResolvedSource, SourceError};
 use crate::tab::ViewerExec;
 use crate::window::{self, FIRST_SCREEN_ROWS};
-use crate::{audit, calc, doc, refresh, settings, store};
+use crate::{audit, calc, cond_view, doc, refresh, settings, store};
 use crate::{count, edge, seek, summary, tab};
 use egret_query_api::{Engine, Limits, QueryExecPort};
 use std::collections::BTreeMap;
@@ -182,6 +182,9 @@ pub enum SheetsHttpError {
     NotTrashed,
     /// 403 `source_forbidden`: the viewer may not read the tab's source.
     SourceForbidden { object: String },
+    /// 400 `source_missing`: the engine could not read a source a table was to be made of; the
+    /// message says which, without the engine's words.
+    SourceMissing { message: String },
     /// 400 `invalid_session`: malformed, tampered or for another workbook/tab.
     InvalidSession,
     /// 403 `session_forbidden`: the session was issued to another viewer.
@@ -437,6 +440,15 @@ impl IntoResponse for SheetsHttpError {
                     error: format!("you do not have read access to {object}"),
                     code: Some("source_forbidden".into()),
                     details: Some(serde_json::json!({ "object": object })),
+                }),
+            )
+                .into_response(),
+            Self::SourceMissing { message } => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: message,
+                    code: Some("source_missing".into()),
+                    details: None,
                 }),
             )
                 .into_response(),
@@ -911,6 +923,12 @@ pub(crate) struct ListQuery {
     trash: bool,
 }
 
+/// A workbook as a client gets it.
+fn sent(mut wb: Workbook) -> Workbook {
+    doc::without_table_rules(&mut wb.doc);
+    wb
+}
+
 pub(crate) fn etag(version: i64) -> HeaderValue {
     HeaderValue::from_str(&format!("\"{version}\"")).expect("digits and quotes are a valid header")
 }
@@ -1311,7 +1329,7 @@ pub(crate) async fn create_workbook(
         wb.version,
         Value::Null,
     );
-    Ok((StatusCode::CREATED, Json(wb)))
+    Ok((StatusCode::CREATED, Json(sent(wb))))
 }
 
 #[utoipa::path(
@@ -1351,7 +1369,7 @@ pub(crate) async fn get_workbook(
             .take()
             .map(crate::refresh::policy::without_reasons);
     }
-    Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
+    Ok(([(ETAG, etag(wb.rev))], Json(sent(wb))).into_response())
 }
 
 #[utoipa::path(
@@ -1404,6 +1422,25 @@ pub(crate) async fn update_workbook(
     let mut doc = parse_doc(&raw, &relaxed)?;
     at_schema(&st, &mut doc);
     check_schema_kept(&st, Some(&stored.doc), &doc)?;
+    // G7b: a table's rules are for people who can read its source, as in the ops route.
+    let mut forget = Vec::new();
+    for o in doc.tabs.iter().flat_map(|t| &t.objects) {
+        use crate::routes_cells::{loses_rules, reads_source, table_source};
+        let SheetObject::Table {
+            id, cond_formats, ..
+        } = o
+        else {
+            continue;
+        };
+        if loses_rules(&st, &ctx, &stored.doc, o).await {
+            forget.push(id.clone());
+        } else if !cond_formats.is_empty() {
+            if let Some(source) = table_source(&stored.doc, id) {
+                reads_source(&st, &ctx, source).await?;
+            }
+        }
+    }
+    doc::keep_table_rules(&mut doc, &stored.doc, &forget);
     doc::check_calc_columns(&doc, Some(&stored.doc), limits.max_calc_columns)?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
     // A6: a table over a source new to the document needs a caller who can read it.
@@ -1432,7 +1469,7 @@ pub(crate) async fn update_workbook(
                 wb.version,
                 Value::Null,
             );
-            Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
+            Ok(([(ETAG, etag(wb.rev))], Json(sent(wb))).into_response())
         }
         store::UpdateOutcome::NotFound => Err(Error::NotFound("sheet".into()).into()),
         store::UpdateOutcome::VersionConflict {
@@ -1528,7 +1565,7 @@ pub(crate) async fn duplicate_workbook(
         copy.version,
         json!({ "from": source.id }),
     );
-    Ok((StatusCode::CREATED, Json(copy)))
+    Ok((StatusCode::CREATED, Json(sent(copy))))
 }
 
 #[utoipa::path(
@@ -1848,6 +1885,7 @@ pub(crate) async fn get_version(
         .await?
         .ok_or_else(|| Error::NotFound("version".into()))?;
     at_schema(&st, &mut doc);
+    doc::without_table_rules(&mut doc);
     Ok(Json(VersionDetail { version: v, doc }))
 }
 
@@ -1921,7 +1959,7 @@ pub(crate) async fn restore_version(
                 wb.version,
                 json!({ "restored_from": v }),
             );
-            Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
+            Ok(([(ETAG, etag(wb.rev))], Json(sent(wb))).into_response())
         }
         store::RestoreOutcome::WorkbookNotFound => Err(Error::NotFound("sheet".into()).into()),
         store::RestoreOutcome::VersionNotFound => Err(Error::NotFound("version".into()).into()),
@@ -2058,6 +2096,8 @@ pub(crate) async fn read_window(
         Some(c) => c,
         None => describe(&st, &ctx, &src, &pins).await?,
     };
+    // The rules as they are now, not as they were when the session was opened.
+    let rules = cond_view::rules_of(&wb.doc, &tab_key);
     if req.offset >= FIRST_SCREEN_ROWS
         || !tab.sort.is_empty()
         || !tab.filters.is_empty()
@@ -2070,7 +2110,7 @@ pub(crate) async fn read_window(
         } else {
             LookupPins::Current
         };
-        let lookups = calc_lookups(&st, &ctx, &doc, tab, false, lookup_pins).await;
+        let lookups = calc_lookups(&st, &ctx, &doc, tab, !rules.is_empty(), lookup_pins).await;
         let plan = calc_plan(
             tab,
             &src,
@@ -2080,12 +2120,31 @@ pub(crate) async fn read_window(
             calc::now_for(req.session.as_ref().map(|_| as_of), as_of),
             limits.max_calc_columns,
         );
+        let window = cond_view::Window {
+            tab,
+            src: &src,
+            columns: &columns,
+            calc: &plan,
+            lookups: &lookups,
+            session: req.session.as_deref(),
+        };
+        let colours = cond_view::begin(&st, &ctx, rules, window).await;
         return deep_window(
-            &st, &ctx, wb.id, tab, &src, &pins, &columns, &plan, &req, data_as_of,
+            &st, &ctx, wb.id, tab, &src, &pins, &columns, &plan, &req, data_as_of, colours,
         )
         .await;
     }
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+    let bare = calc::CalcPlan::bare(&src.from_clause(&pins), &columns);
+    let window = cond_view::Window {
+        tab,
+        src: &src,
+        columns: &columns,
+        calc: &bare,
+        lookups: &[],
+        session: req.session.as_deref(),
+    };
+    let colours = cond_view::begin(&st, &ctx, rules, window).await;
     let sql = window::first_window_sql(
         src.engine,
         &src.from_clause(&pins),
@@ -2117,7 +2176,8 @@ pub(crate) async fn read_window(
         .iter()
         .take(req.limit as usize)
         .map(|r| window::row_cells(tag_columns, r))
-        .collect();
+        .collect::<Vec<_>>();
+    let cond = colours_of(colours, &rows).await;
     Ok(Json(WindowResponse {
         offset: req.offset,
         rows,
@@ -2125,8 +2185,20 @@ pub(crate) async fn read_window(
         total_exact: false,
         session: req.session,
         data_as_of,
+        cond,
     })
     .into_response())
+}
+
+/// What the table's rules set on the rows of the answer; `None` without a rule.
+async fn colours_of(
+    view: Option<cond_view::TableView>,
+    rows: &[Vec<crate::dto::Cell>],
+) -> Option<crate::cond_dto::WindowCond> {
+    match view {
+        Some(v) => Some(v.finish(rows).await),
+        None => None,
+    }
 }
 
 /// A sorted, filtered or deep window: `200 WindowResponse`, or `202
@@ -2143,6 +2215,7 @@ async fn deep_window(
     plan: &calc::CalcPlan,
     req: &WindowRequest,
     data_as_of: chrono::DateTime<chrono::Utc>,
+    colours: Option<cond_view::TableView>,
 ) -> SheetsResult<Response> {
     use crate::deep::{WindowCall, WindowOutcome};
     if src.engine != egret_query_api::Engine::Trino {
@@ -2207,7 +2280,8 @@ async fn deep_window(
                         window::row_cells(tag_columns, r)
                     }
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            let cond = colours_of(colours, &rows).await;
             Ok(Json(WindowResponse {
                 offset: req.offset,
                 rows,
@@ -2215,6 +2289,7 @@ async fn deep_window(
                 total_exact: total.is_some(),
                 session: req.session.clone(),
                 data_as_of,
+                cond,
             })
             .into_response())
         }
@@ -2760,6 +2835,19 @@ pub(crate) async fn describe(
     src: &ResolvedSource,
     pins: &BTreeMap<String, i64>,
 ) -> SheetsResult<Vec<egret_core::ColumnMeta>> {
+    describe_unscrubbed(st, ctx, src, pins)
+        .await
+        .map_err(|e| scrubbed_engine_error(e, src))
+}
+
+/// [`describe`] with the engine's own error: for a caller that has to tell a missing table from
+/// an engine that is down. Its text never goes to a client.
+async fn describe_unscrubbed(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+    pins: &BTreeMap<String, i64>,
+) -> Result<Vec<egret_core::ColumnMeta>, Error> {
     st.exec
         .describe_as(
             ctx.workspace_id.0,
@@ -2768,7 +2856,19 @@ pub(crate) async fn describe(
             &src.describe_sql(pins),
         )
         .await
-        .map_err(|e| scrubbed_engine_error(e, src))
+}
+
+/// What a person is told about a source the engine answered it cannot read.
+fn source_missing(spec: &TabSource, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+    let message = match spec {
+        TabSource::Table { .. } => format!(
+            "{} could not be read: it does not exist, or it is not a table. Check its name.",
+            src.object
+        ),
+        _ => "The query of this table could not be read. Check its SQL and the tables it names."
+            .to_string(),
+    };
+    domain(SheetsHttpError::SourceMissing { message })
 }
 
 /// G3 A6: the caller must be able to read a source before a document stores it. The order is the
@@ -2793,14 +2893,13 @@ pub(crate) async fn probe_source(
         Err(e) if strict => return Err(source_error(e)),
         Err(_) => return Ok(None),
     };
-    match describe(st, ctx, &src, &BTreeMap::new()).await {
+    match describe_unscrubbed(st, ctx, &src, &BTreeMap::new()).await {
         Ok(cols) => Ok(Some(cols)),
-        Err(e)
-            if strict || matches!(e, ApiError::Domain(SheetsHttpError::SourceForbidden { .. })) =>
-        {
-            Err(e)
-        }
-        Err(_) => Ok(None),
+        Err(e @ Error::Forbidden) => Err(scrubbed_engine_error(e, &src)),
+        Err(_) if !strict => Ok(None),
+        // The statement is egret's own, so the engine refusing it means the source.
+        Err(Error::InvalidInput(_) | Error::NotFound(_)) => Err(source_missing(spec, &src)),
+        Err(e) => Err(scrubbed_engine_error(e, &src)),
     }
 }
 

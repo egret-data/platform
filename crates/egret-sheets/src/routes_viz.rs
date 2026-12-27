@@ -79,7 +79,7 @@ pub(crate) async fn run_viz(
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/viz/drill",
     summary = "Drill through a pivot cell",
-    description = "The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.",
+    description = "The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. `session` is one of the tab that shows the cell: the source table's with `cell`, the sheet's with `at`. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -89,14 +89,14 @@ pub(crate) async fn run_viz(
     request_body = VizDrillRequest,
     responses(
         (status = 200, description = "The drill-through data tab, not saved. On a schema-2 document it is a `sheet` tab holding one filled table object instead of a `data` tab", body = VizDrillResponse),
-        (status = 400, description = "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field; both or neither of `cell` and `at`, on the field `at`)", body = ErrorBody),
+        (status = 400, description = "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field; both or neither of `cell` and `at`, or an `at` that is a heading, a label or outside the pivot, on the field `at`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to the workbook or its source (`source_forbidden`)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 409, description = "With `at`: `version_conflict` (`details.current_version`), the workbook is no longer at `rev`: read the cells again; or the pivot is pending, blocked, failed or without a result (`pivot_unavailable`); the message is the pivot's own, `details.pivot` its `id`, `state` and `code`", body = ErrorBody),
         (status = 410, description = "The session expired (`session_expired`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "`at` is not built yet (`not_implemented`)", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); with `at`, calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn drill_viz(
@@ -109,12 +109,41 @@ pub(crate) async fn drill_viz(
     let req: VizDrillRequest = serde_json::from_value(read_json(body)?)
         .map_err(|e| ValidationError::new("body", e.to_string()))?;
     // Read access first: a non-reader learns nothing about the doc or the session.
-    let wb = readable_workbook(&st, &ctx, id).await?;
-    let cell = match (&req.cell, &req.at) {
-        (Some(cell), None) => cell,
-        // G4 T3 froze `at`; T7 implements it.
-        (None, Some(_)) => return Err(domain(SheetsHttpError::NotImplemented)),
+    let mut wb = readable_workbook(&st, &ctx, id).await?;
+    let at = match (&req.cell, &req.at) {
+        (Some(_), None) => None,
+        (None, Some(at)) => Some(*at),
         _ => return Err(ValidationError::new("at", "give exactly one of cell and at").into()),
+    };
+    if find_tab(&wb.doc, &tab_key)?.kind != TabKind::Pivot {
+        return Err(drill_http(DrillError::NotAPivot, &[], ""));
+    }
+    let by_place = match at {
+        None => None,
+        Some(at) => {
+            use crate::routes_cells::{moved_on, pivot_cell_keys};
+            // The place was read on a screen of `rev`.
+            let same = |wb: &crate::dto::Workbook| match req.rev {
+                Some(rev) if rev != wb.rev => Err(domain(SheetsHttpError::VersionConflict {
+                    current_rev: wb.rev,
+                    applied: false,
+                })),
+                _ => Ok(()),
+            };
+            let first = match same(&wb) {
+                Ok(()) => pivot_cell_keys(&st, &ctx, &wb, &tab_key, &req.session, at).await,
+                Err(e) => Err(e),
+            };
+            Some(match first {
+                // As `run_pivots`: once more on the fresh row when the workbook moved on.
+                Err(e) if moved_on(&e) => {
+                    wb = readable_workbook(&st, &ctx, id).await?;
+                    same(&wb)?;
+                    pivot_cell_keys(&st, &ctx, &wb, &tab_key, &req.session, at).await?
+                }
+                done => done?,
+            })
+        }
     };
     let pivot = find_tab(&wb.doc, &tab_key)?;
     let pivot = &*pivot;
@@ -131,21 +160,28 @@ pub(crate) async fn drill_viz(
         return Err(drill_http(DrillError::SourceMissing, &[], ""));
     };
     let source_tab = &source_tab;
-    // The pivot reads its data tab with that tab's session (S3 §4.2), so the drill checks it
-    // against the data tab, and a source, sort or filter edited since the open ends it.
-    let claims = st
-        .signer
-        .validate(
-            &req.session,
-            wb.id,
-            &source_key,
-            ctx.principal.user_id.0,
-            chrono::Utc::now(),
-        )
-        .map_err(session_error)?;
-    if !claims.matches_tab(source_tab) {
-        return Err(domain(SheetsHttpError::SessionExpired));
-    }
+    let (cell, pins, opened_at) = match by_place {
+        Some(keys) => keys,
+        None => {
+            // A pivot tab reads its data tab with that tab's session (S3 §4.2), so the drill checks
+            // it against the data tab, and a source, sort or filter edited since the open ends it.
+            let claims = st
+                .signer
+                .validate(
+                    &req.session,
+                    wb.id,
+                    &source_key,
+                    ctx.principal.user_id.0,
+                    chrono::Utc::now(),
+                )
+                .map_err(session_error)?;
+            if !claims.matches_tab(source_tab) {
+                return Err(domain(SheetsHttpError::SessionExpired));
+            }
+            let opened_at = claims.issued_at();
+            (req.cell.unwrap_or_default(), claims.snaps, Some(opened_at))
+        }
+    };
     let src = source::resolve(&st.db, &*st.pdp, &ctx, data_source(source_tab)?)
         .await
         .map_err(source_error)?;
@@ -153,7 +189,7 @@ pub(crate) async fn drill_viz(
         return Err(domain(SheetsHttpError::UnsupportedEngine));
     }
     // The viewer's columns (types, labels, broken calculated columns); no rows are read.
-    let engine_columns = describe(&st, &ctx, &src, &claims.snaps).await?;
+    let engine_columns = describe(&st, &ctx, &src, &pins).await?;
     let lookups = if source_tab.calculated.is_empty() {
         Vec::new()
     } else {
@@ -163,21 +199,21 @@ pub(crate) async fn drill_viz(
             &wb.doc,
             source_tab,
             false,
-            LookupPins::Session(&claims.snaps),
+            LookupPins::Session(&pins),
         )
         .await
     };
     let plan = calc_plan(
         source_tab,
         &src,
-        &claims.snaps,
+        &pins,
         &engine_columns,
         &lookups,
-        calc::now_for(Some(claims.issued_at()), chrono::Utc::now()),
+        calc::now_for(opened_at, chrono::Utc::now()),
         limits.max_calc_columns,
     );
     let columns = plan.open_columns(source_tab, &[], &lookups);
-    let tab = match drill_tab(&wb.doc, &tab_key, cell, &columns, chrono_tz::UTC) {
+    let tab = match drill_tab(&wb.doc, &tab_key, &cell, &columns, chrono_tz::UTC) {
         Ok(tab) => tab,
         Err(e) => return Err(drill_http(e, &columns, &source_tab.name)),
     };

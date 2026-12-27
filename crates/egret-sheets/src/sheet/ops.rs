@@ -25,6 +25,7 @@ use crate::sheet::pivot_ops::{self, Pivots};
 use crate::sheet::series;
 use crate::sheet::shift::{self, Axis, Edit};
 use crate::sheet::{borders, merges};
+use crate::sheet::{cond_ops, cond_rules};
 
 /// Why op `index` could not apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,8 @@ pub enum OpFailure {
         field: String,
         reason: String,
     },
+    /// `400 invalid_input { field }`: a rule or alternating colours that may not be stored (G7b).
+    Input { field: String, reason: String },
     /// `400 merged_cell { index, reason }`: the op cuts through or writes into a merged area.
     Merged { index: usize, reason: String },
     /// `409 object_overlap { index, object, reason }` (C3, one shape for every cause): a merge
@@ -85,6 +88,12 @@ pub fn op_tab<'a>(op: &'a CellOp, default_tab: &'a str) -> &'a str {
         CellOp::Extract { .. } | CellOp::ExtractUpdate { .. } | CellOp::Explode { .. } => {
             return default_tab
         }
+        CellOp::CondInsert { tab, .. }
+        | CellOp::CondUpdate { tab, .. }
+        | CellOp::CondDelete { tab, .. }
+        | CellOp::CondMove { tab, .. }
+        | CellOp::BandSet { tab, .. }
+        | CellOp::BandDelete { tab, .. } => tab,
     };
     tab.as_deref().unwrap_or(default_tab)
 }
@@ -132,6 +141,13 @@ pub fn cells_touched(ops: &[CellOp]) -> u64 {
             | CellOp::ExtractUnlink { .. }
             | CellOp::ExtractRelink { .. }
             | CellOp::Explode { .. } => 0,
+            // G7b: rules and alternating colours change no cell.
+            CellOp::CondInsert { .. }
+            | CellOp::CondUpdate { .. }
+            | CellOp::CondDelete { .. }
+            | CellOp::CondMove { .. }
+            | CellOp::BandSet { .. }
+            | CellOp::BandDelete { .. } => 0,
         })
         .sum()
 }
@@ -212,6 +228,8 @@ pub struct Applied {
     pub object_tabs: BTreeSet<String>,
     /// How many object ops applied (the audit's `objects_changed`).
     pub objects_changed: usize,
+    /// What the ops did to rules and alternating colours (G7b).
+    pub cond: cond_ops::Changes,
     /// Copies that pasted a pivot's values (G4): data pastes, as those from a data tab are.
     pub pivot_pastes: Vec<PivotPaste>,
 }
@@ -227,7 +245,7 @@ pub struct PivotPaste {
     pub cells: u64,
 }
 
-fn invalid(index: usize, reason: impl Into<String>) -> OpFailure {
+pub(super) fn invalid(index: usize, reason: impl Into<String>) -> OpFailure {
     OpFailure::Invalid {
         index,
         reason: reason.into(),
@@ -395,7 +413,8 @@ pub fn check_object_styles(object: &SheetObject) -> Result<(), (String, String)>
 /// alignment only (`borders` and `num_fmt` are refused: the frame is `outline`, the number
 /// format lives on the column), values pass the same checks as a `format` op, and a column
 /// entry names a column the table lists. Returns the field path and a sentence.
-fn check_table_styles(object: &SheetObject) -> Result<(), (String, String)> {
+pub fn check_table_styles(object: &SheetObject) -> Result<(), (String, String)> {
+    cond_rules::check_object(object)?;
     let SheetObject::Table {
         styles: Some(styles),
         columns,
@@ -828,6 +847,7 @@ pub fn apply_in(
         .iter()
         .map(|(k, g)| (k.clone(), g.merges.clone()))
         .collect();
+    let cond_before = cond_ops::lists(grids);
     for (index, op) in ops.iter().enumerate() {
         let key = op_tab(op, default_tab).to_string();
         if env.data_tabs.contains(&key) {
@@ -845,6 +865,18 @@ pub fn apply_in(
         // G6: `extract::write` applies these with the rows the route read.
         if op.reads_source() {
             return Err(invalid(index, "Extract must be the only change"));
+        }
+        if cond_ops::is_cond_op(op) {
+            undo.push(cond_ops::apply(
+                index,
+                op,
+                &key,
+                grids,
+                env,
+                objects,
+                &mut applied,
+            )?);
+            continue;
         }
         if is_object_op(op) {
             let inv = object_op(index, op, &key, grids, env, objects, &mut applied)?;
@@ -906,6 +938,7 @@ pub fn apply_in(
         .filter(|(k, g)| merges_before.get(*k) != Some(&g.merges))
         .map(|(k, _)| k.clone())
         .collect();
+    cond_ops::note_changes(&cond_before, grids, &mut applied);
     Ok(applied)
 }
 
@@ -1374,7 +1407,24 @@ fn object_op(
                 env.pivots,
                 may_be_blocked(env, &previous),
             )?;
-            object_host(index, objects, &host)?[pos] = object.clone();
+            // A client is not told a table's rules with the document, so one without rules leaves
+            // them as they are, and so does its inverse (G7b).
+            let mut object = object.clone();
+            let mut previous = previous;
+            if let (
+                SheetObject::Table {
+                    cond_formats: new, ..
+                },
+                SheetObject::Table {
+                    cond_formats: old, ..
+                },
+            ) = (&mut object, &mut previous)
+            {
+                if new.is_empty() || new == old {
+                    *new = std::mem::take(old);
+                }
+            }
+            object_host(index, objects, &host)?[pos] = object;
             mark(applied, &host);
             vec![CellOp::ObjectUpdate {
                 tab: Some(host),
@@ -1532,14 +1582,14 @@ pub fn data_pastes<'a>(ops: &'a [CellOp], default_tab: &'a str) -> Vec<(&'a str,
         .collect()
 }
 
-fn grid_mut<'g>(grids: &'g mut BTreeMap<String, &mut Grid>, key: &str) -> &'g mut Grid {
+pub(super) fn grid_mut<'g>(grids: &'g mut BTreeMap<String, &mut Grid>, key: &str) -> &'g mut Grid {
     grids
         .get_mut(key)
         .map(|g| &mut **g)
         .expect("the tab was checked")
 }
 
-fn name_of<'a>(env: &Env<'a>, key: &'a str) -> &'a str {
+pub(super) fn name_of<'a>(env: &Env<'a>, key: &'a str) -> &'a str {
     env.names.get(key).map_or(key, String::as_str)
 }
 
@@ -2305,6 +2355,7 @@ fn shifting(
             let landed = links::land(grid_mut(grids, key), lifted, covered, way, (dr, dc));
             inv.extend(landed.map_err(|r| invalid(index, r))?);
             applied.tabs.insert(src.tab.clone());
+            inv.extend(cond_ops::follow_block(grids, env, src, key, dr, dc));
             Ok(inv)
         }
         CellOp::Fill {
@@ -2471,6 +2522,9 @@ fn insert_lines(
     let mut inv = vec![line_op(axis, false, key, at, count)];
     inv.extend(restores);
     inv.extend(anchors);
+    inv.extend(cond_ops::follow_lines(
+        grids, env, key, axis, at, count, true,
+    ));
     Ok(inv)
 }
 
@@ -2593,6 +2647,9 @@ fn delete_lines(
     links::lines(grid, axis, at, count, false);
     inv.extend(links_back);
     inv.extend(anchors);
+    inv.extend(cond_ops::follow_lines(
+        grids, env, key, axis, at, count, false,
+    ));
     Ok(inv)
 }
 

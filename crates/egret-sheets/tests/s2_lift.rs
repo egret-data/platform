@@ -63,6 +63,7 @@ fn env(lifter: Arc<Fake>, tabs: Vec<(&str, TabAccess)>) -> LiftEnv {
         max_queries: egret_sheets::sheet::lift::MAX_LIFT_QUERIES,
         deadline: None,
         unsettled: false,
+        masked_calcs: Default::default(),
     }
 }
 

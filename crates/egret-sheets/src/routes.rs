@@ -21,6 +21,7 @@ use crate::dto::*;
 use crate::routes_cells::*;
 use crate::routes_export::*;
 use crate::routes_extract::*;
+use crate::routes_format_view::*;
 use crate::routes_formula::*;
 use crate::routes_import::*;
 use crate::routes_refresh::*;
@@ -73,6 +74,10 @@ pub(crate) fn sheets_router() -> Router<SheetsApiState> {
         .route(
             "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/cells/read",
             post(read_cells),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/cells/format-view",
+            post(format_view),
         )
         .route(
             "/v1/ws/{workspace}/sheets/{id}/duplicate",
@@ -306,6 +311,7 @@ where
         check_formula,
         apply_ops,
         read_cells,
+        format_view,
         run_viz,
         drill_viz,
         run_pivots,
@@ -428,6 +434,22 @@ where
         ApplyOpsResponse,
         ReadCellsRequest,
         ReadCellsResponse,
+        CondRule,
+        CondTarget,
+        CondWhen,
+        NumOp,
+        TextOp,
+        ScalePoint,
+        PointKind,
+        CondStyle,
+        Banding,
+        FormatViewRequest,
+        FormatViewResponse,
+        WindowCond,
+        CondSkip,
+        CondSkipReason,
+        TabCondFormats,
+        TabBanding,
         SheetViz,
         SheetObject,
         ObjectHeader,

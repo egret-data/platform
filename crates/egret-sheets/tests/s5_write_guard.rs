@@ -674,6 +674,7 @@ fn every_sheets_write_route_is_guarded_or_listed_with_a_reason() {
             "row keys for comments (B5)",
         ),
         ("post", "/{id}/mention-candidates", "reads only"),
+        ("post", "/{id}/tabs/{tab}/cells/format-view", "reads only"),
         ("post", "/{id}/tabs/{tab}/cells/read", "reads only"),
         ("post", "/{id}/tabs/{tab}/count", "reads only"),
         ("post", "/{id}/tabs/{tab}/edge", "reads only"),

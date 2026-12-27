@@ -24,6 +24,8 @@ struct Probe {
     cols: AtomicUsize,
     calls: AtomicUsize,
     forbidden: Mutex<Vec<Uuid>>,
+    /// What the engine says about every source, when it cannot describe one.
+    broken: Mutex<Option<fn() -> Error>>,
 }
 
 #[async_trait::async_trait]
@@ -38,6 +40,9 @@ impl QueryExecPort for Probe {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.forbidden.lock().unwrap().contains(&principal.0) {
             return Err(Error::Forbidden);
+        }
+        if let Some(broken) = *self.broken.lock().unwrap() {
+            return Err(broken());
         }
         Ok((0..self.cols.load(Ordering::SeqCst))
             .map(|i| ColumnMeta {
@@ -86,6 +91,7 @@ impl T {
             cols: AtomicUsize::new(cols),
             calls: AtomicUsize::new(0),
             forbidden: Mutex::new(Vec::new()),
+            broken: Mutex::new(None),
         });
         f.st.exec = probe.clone();
         f.app = sheets_app(f.st.clone());
@@ -247,6 +253,58 @@ async fn auto_cols_on_a_forbidden_source_stores_nothing() {
     assert_eq!(b["code"], "source_forbidden", "{b}");
     assert_no_leak(&b);
     assert!(!b.to_string().contains("12"), "a column count leaked: {b}");
+    t.assert_untouched(0).await;
+}
+
+/// The port hands a missing table over as the engine's sentence (Trino `TABLE_NOT_FOUND`,
+/// StarRocks 5502) in `InvalidInput`, or as `NotFound`.
+#[tokio::test]
+async fn auto_cols_on_a_table_that_does_not_exist_is_a_400_naming_only_the_table() {
+    let t = T::new(12).await;
+    let missing: [fn() -> Error; 2] = [
+        || {
+            Error::InvalidInput(
+                "line 2:15: Table 'iceberg.sales.gone' does not exist at 10.0.0.7".into(),
+            )
+        },
+        || Error::NotFound("table gone at 10.0.0.7".into()),
+    ];
+    for broken in missing {
+        *t.probe.broken.lock().unwrap() = Some(broken);
+        for (source, sentence) in [
+            (
+                t.source("gone"),
+                "iceberg.sales.gone could not be read: it does not exist, or it is not a table. Check its name.",
+            ),
+            (
+                t.sql_source(),
+                "The query of this table could not be read. Check its SQL and the tables it names.",
+            ),
+        ] {
+            let table = t.table("t1", "Gone", 0, source);
+            let (s, b) = t
+                .ops_as(
+                    &t.f.owner_tok,
+                    json!([{ "op": "object_insert", "object": table, "auto_cols": true }]),
+                )
+                .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+            assert_eq!(b["code"], "source_missing", "{b}");
+            assert_eq!(b["error"], sentence, "{b}");
+            assert!(!b.to_string().contains("10.0.0.7"), "{b}");
+            t.assert_untouched(0).await;
+        }
+    }
+    // An engine that is down is not a missing table.
+    *t.probe.broken.lock().unwrap() = Some(|| Error::DependencyUnavailable("down".into()));
+    let table = t.table("t1", "Orders", 0, t.source("orders"));
+    let (s, b) = t
+        .ops_as(
+            &t.f.owner_tok,
+            json!([{ "op": "object_insert", "object": table, "auto_cols": true }]),
+        )
+        .await;
+    assert!(s.is_server_error(), "{s} {b}");
     t.assert_untouched(0).await;
 }
 

@@ -44,7 +44,7 @@ function failure(entry: ExportEntry): string | null {
 
 /**
  * The downloads toast (S4 F3): one line per export with rows written and Cancel while it runs, the capped-rows warning
- * when done, and the server's sentence when it failed. It belongs to the workbook screen, so switching tabs keeps it.
+ * and what the file leaves out when done, and the server's sentence when it failed. It belongs to the workbook screen, so switching tabs keeps it.
  */
 export function ExportToast({ entries, onCancel, onDismiss }: { entries: readonly ExportEntry[]; onCancel: (key: number) => void; onDismiss: (key: number) => void }) {
   if (entries.length === 0) return null;
@@ -63,6 +63,12 @@ export function ExportToast({ entries, onCancel, onDismiss }: { entries: readonl
                 {job === null ? (why === null ? "Starting export…" : "Export not started") : line(job)}
               </p>
               {job?.state === "done" && job.truncated && <p className="text-xs text-warning">{truncatedText(job.rows_written)}</p>}
+              {job?.state === "done" &&
+                (job.warnings ?? []).map(w => (
+                  <p key={w.message} className="break-words text-xs text-warning">
+                    {w.message}
+                  </p>
+                ))}
               {why !== null && (
                 <p role="alert" className="text-xs text-destructive">
                   {why}

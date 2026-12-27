@@ -5,6 +5,10 @@ pub mod borders;
 pub mod cache;
 pub mod charts;
 pub mod cond;
+pub mod cond_cells;
+pub mod cond_eval;
+pub mod cond_ops;
+pub mod cond_rules;
 pub mod content;
 pub mod cost;
 pub mod gate;
@@ -39,6 +43,8 @@ pub struct SheetLimits {
     pub max_filled_cells: u64,
     pub max_cells_per_request: u64,
     pub eval_timeout: Duration,
+    /// Custom formula rules give up after this, so the other colours still come in time (G7b).
+    pub rule_timeout: Duration,
 }
 
 impl Default for SheetLimits {
@@ -47,6 +53,7 @@ impl Default for SheetLimits {
             max_filled_cells: MAX_FILLED_CELLS,
             max_cells_per_request: MAX_CELLS_PER_REQUEST,
             eval_timeout: EVAL_TIMEOUT,
+            rule_timeout: EVAL_TIMEOUT / 2,
         }
     }
 }
@@ -66,6 +73,8 @@ pub struct SheetService {
     pub imports: crate::import::store::ImportService,
     /// Export jobs: where files are kept, for how long, and the jobs running here (S4 §6.2).
     pub exports: crate::export::job::ExportService,
+    /// The ends of colour scales on tables (G7b).
+    pub scales: Arc<crate::cond_view::ScaleMemo>,
     /// Pivot and chart runs: result cache, per-viewer run limit, engine timeout (S3).
     pub viz: crate::viz::run::VizService,
     /// Keeps a workbook's hidden refresh flow in step with its schedule (S4 spec §4.2).
@@ -95,6 +104,7 @@ impl SheetService {
             large_bodies: Default::default(),
             imports: Default::default(),
             exports: Default::default(),
+            scales: Default::default(),
             viz: Default::default(),
             refresh_flow: None,
             notifier: None,

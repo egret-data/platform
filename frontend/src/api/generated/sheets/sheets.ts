@@ -47,6 +47,8 @@ import type {
   ExportRequest,
   ExtractPreview,
   ExtractPreviewRequest,
+  FormatViewRequest,
+  FormatViewResponse,
   FormulaCheckRequest,
   FormulaCheckResponse,
   FunctionList,
@@ -2603,7 +2605,7 @@ export const getSheetsResolveCommentThreadUrl = (ws: string,
 }
 
 /**
- * Who may: S5 spec §7.3.
+ * The author of the thread, anyone who may edit the workbook, and the person who created the workbook can resolve or reopen a thread.
  * @summary Resolve or reopen a thread
  */
 export const sheetsResolveCommentThread = async (ws: string,
@@ -6018,7 +6020,7 @@ export const getSheetsOpenStreamUrl = (ws: string,
 }
 
 /**
- * Server-sent events (S5 spec §9.3): `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.
+ * Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.
  * @summary Live changes of a workbook
  */
 export const sheetsOpenStream = async (ws: string,
@@ -6485,7 +6487,7 @@ export const getSheetsApplyOpsUrl = (ws: string,
 }
 
 /**
- * Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.
+ * Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`. The `cond_*` ops edit conditional formatting rules and the `band_*` ops alternating colours; inserting, deleting and moving cells carries both along, and `cond_formats` and `banding` then hold the full new lists.
  * @summary Apply edit ops to a sheet tab
  */
 export const sheetsApplyOps = async (ws: string,
@@ -6549,6 +6551,126 @@ export const useSheetsApplyOps = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getSheetsApplyOpsMutationOptions(options), queryClient);
+    }
+    export type sheetsFormatViewResponse200 = {
+  data: FormatViewResponse
+  status: 200
+}
+
+export type sheetsFormatViewResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsFormatViewResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsFormatViewResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsFormatViewResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsFormatViewResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type sheetsFormatViewResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsFormatViewResponseSuccess = (sheetsFormatViewResponse200) & {
+  headers: Headers;
+};
+export type sheetsFormatViewResponseError = (sheetsFormatViewResponse400 | sheetsFormatViewResponse401 | sheetsFormatViewResponse403 | sheetsFormatViewResponse404 | sheetsFormatViewResponse410 | sheetsFormatViewResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsFormatViewResponse = (sheetsFormatViewResponseSuccess | sheetsFormatViewResponseError)
+
+export const getSheetsFormatViewUrl = (ws: string,
+    id: string,
+    tab: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tabs/${encodeURIComponent(tab)}/cells/format-view`
+}
+
+/**
+ * What the conditional formatting rules set on the cells of the range, worked out from the caller's own values, so two people may see different colours. Ask only when the sheet has rules, and again after an edit. A rule that cannot run for the caller is in `skipped` and colours nothing; the values are never affected.
+ * @summary Colours of a sheet tab's rules for the visible cells
+ */
+export const sheetsFormatView = async (ws: string,
+    id: string,
+    tab: string,
+    formatViewRequest: FormatViewRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsFormatViewResponse> => {
+
+  return customInstance<sheetsFormatViewResponse>(getSheetsFormatViewUrl(ws,id,tab),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(formatViewRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsFormatViewMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsFormatView>>, TError,{ws: string;id: string;tab: string;data: FormatViewRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsFormatView>>, TError,{ws: string;id: string;tab: string;data: FormatViewRequest}, TContext> => {
+
+const mutationKey = ['sheetsFormatView'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsFormatView>>, {ws: string;id: string;tab: string;data: FormatViewRequest}> = (props) => {
+          const {ws,id,tab,data} = props ?? {};
+
+          return  sheetsFormatView(ws,id,tab,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsFormatViewMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsFormatView>>>
+    export type SheetsFormatViewMutationBody = FormatViewRequest
+    export type SheetsFormatViewMutationError = ErrorBody
+
+    /**
+ * @summary Colours of a sheet tab's rules for the visible cells
+ */
+export const useSheetsFormatView = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsFormatView>>, TError,{ws: string;id: string;tab: string;data: FormatViewRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsFormatView>>,
+        TError,
+        {ws: string;id: string;tab: string;data: FormatViewRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsFormatViewMutationOptions(options), queryClient);
     }
     export type sheetsReadCellsResponse200 = {
   data: ReadCellsResponse
@@ -6988,7 +7110,7 @@ export const getSheetsStartExportUrl = (ws: string,
 }
 
 /**
- * Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. Pivot and chart tabs export their flat result and offer no `selection`.
+ * Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. Pivot and chart tabs export their flat result and offer no `selection`.
  * @summary Export a tab as CSV or XLSX
  */
 export const sheetsStartExport = async (ws: string,
@@ -7688,6 +7810,11 @@ export type sheetsDrillVizResponse404 = {
   status: 404
 }
 
+export type sheetsDrillVizResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type sheetsDrillVizResponse410 = {
   data: ErrorBody
   status: 410
@@ -7698,11 +7825,6 @@ export type sheetsDrillVizResponse500 = {
   status: 500
 }
 
-export type sheetsDrillVizResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsDrillVizResponse503 = {
   data: ErrorBody
   status: 503
@@ -7711,7 +7833,7 @@ export type sheetsDrillVizResponse503 = {
 export type sheetsDrillVizResponseSuccess = (sheetsDrillVizResponse200) & {
   headers: Headers;
 };
-export type sheetsDrillVizResponseError = (sheetsDrillVizResponse400 | sheetsDrillVizResponse401 | sheetsDrillVizResponse403 | sheetsDrillVizResponse404 | sheetsDrillVizResponse410 | sheetsDrillVizResponse500 | sheetsDrillVizResponse501 | sheetsDrillVizResponse503) & {
+export type sheetsDrillVizResponseError = (sheetsDrillVizResponse400 | sheetsDrillVizResponse401 | sheetsDrillVizResponse403 | sheetsDrillVizResponse404 | sheetsDrillVizResponse409 | sheetsDrillVizResponse410 | sheetsDrillVizResponse500 | sheetsDrillVizResponse503) & {
   headers: Headers;
 };
 
@@ -7728,7 +7850,7 @@ export const getSheetsDrillVizUrl = (ws: string,
 }
 
 /**
- * The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.
+ * The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. `session` is one of the tab that shows the cell: the source table's with `cell`, the sheet's with `at`. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.
  * @summary Drill through a pivot cell
  */
 export const sheetsDrillViz = async (ws: string,
