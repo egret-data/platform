@@ -201,10 +201,10 @@ async fn lease_of(
 ///
 /// Asserted on the **claimed ids** — disjoint, and their union is every
 /// runnable run — rather than on the absence of an error, because a test that
-/// only checks "no error" passes with `SKIP LOCKED` deleted. The 500 ms timeout
-/// is the other half: plain `FOR UPDATE` also ends up returning the right rows
-/// here, by BLOCKING until the first claimer commits, so an untimed assertion
-/// proves only that the marker works. `egret-automation`'s
+/// only checks "no error" passes with `SKIP LOCKED` deleted. The second claim's
+/// `lock_timeout` is the other half: plain `FOR UPDATE` would BLOCK on the first
+/// claimer's rows, and Postgres then fails it. That limit counts only time spent
+/// waiting for a lock, so a loaded machine cannot reach it. `egret-automation`'s
 /// `two_concurrent_claimers_never_take_the_same_row` records the same pair of
 /// reasons for the same statement.
 #[sqlx::test(migrations = "../../migrations")]
@@ -237,10 +237,15 @@ async fn two_concurrent_claims_partition_the_runnable_set(pool: sqlx::PgPool) {
         "the first claimer must take exactly its limit of 2 runnable runs, took {first_ids:?}"
     );
 
-    let second = tokio::time::timeout(std::time::Duration::from_millis(500), claim(&pool, 10))
+    let mut other = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout = '500ms'")
+        .execute(&mut *other)
         .await
-        .expect("a locked row must be SKIPPED immediately, not waited on")
-        .expect("second claim");
+        .unwrap();
+    let second = claim(&mut *other, 10)
+        .await
+        .expect("a locked row must be SKIPPED immediately, not waited on");
+    other.commit().await.unwrap();
     let second_ids: Vec<Uuid> = second.iter().map(|c| c.id).collect();
     assert_eq!(
         second_ids.len(),

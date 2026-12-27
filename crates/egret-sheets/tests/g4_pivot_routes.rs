@@ -439,7 +439,9 @@ async fn open_never_waits_edits_wait_two_seconds_and_a_run_waits_for_sql() {
     })
     .await;
     let tok = t.f.owner_tok.clone();
-    *t.e.delay.lock().unwrap() = Duration::from_secs(3);
+    // It answers only once the gate opens.
+    let gate = Arc::new(Semaphore::new(0));
+    *t.e.gate.lock().unwrap() = Some(gate.clone());
     let (v, s) = t.open(&tok, "s1").await;
     assert_eq!(header(&v["objects"], "p1")["state"], "pending");
     assert_eq!(at(&v["sheet"]["cells"], 0, 0), "#N/A");
@@ -449,21 +451,29 @@ async fn open_never_waits_edits_wait_two_seconds_and_a_run_waits_for_sql() {
         "open asks the engine for no pivot"
     );
 
+    // The engine would answer after 6 s: an edit that waited much longer than 2 s has the result.
+    let late = tokio::spawn({
+        let gate = gate.clone();
+        async move {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            gate.add_permits(10);
+        }
+    });
     let start = Instant::now();
     let v = t
         .set(&tok, "s1", Some(&s), json!([[0, 5, "=B2"], [1, 5, "=A1"]]))
         .await;
     let took = start.elapsed();
-    assert!(
-        took >= Duration::from_millis(1900) && took < Duration::from_millis(2900),
-        "{took:?}"
-    );
+    late.abort();
+    assert!(took >= Duration::from_millis(1900), "{took:?}");
     assert_eq!(header(&v["headers"], "p1")["state"], "pending", "{v}");
     assert_eq!(at(&v["changed"], 1, 5), "#N/A");
 
-    let start = Instant::now();
-    let v = t.run(&tok, "s1", &s, &[]).await.ok();
-    assert!(start.elapsed() >= Duration::from_secs(3));
+    let (v, ()) = tokio::join!(t.run(&tok, "s1", &s, &[]), async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        gate.add_permits(10);
+    });
+    let v = v.ok();
     assert_eq!(header(&v["objects"], "p1")["state"], "ok");
     assert_eq!(at(&v["sheet"]["cells"], 0, 5), "1");
     // The next open of the same data finds it in the viewer's cache.

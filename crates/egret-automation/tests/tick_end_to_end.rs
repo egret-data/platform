@@ -27,8 +27,8 @@ struct FakeEngine {
     value: Mutex<serde_json::Value>,
     seen: Mutex<Vec<RunIdentity>>,
     fail: bool,
-    /// How long each query takes — a slow engine or render (KI-173).
-    delay: std::time::Duration,
+    /// Every query waits here until as many are running as the barrier counts (KI-173).
+    meet: Option<tokio::sync::Barrier>,
 }
 
 #[async_trait::async_trait]
@@ -41,7 +41,15 @@ impl QueryRunner for FakeEngine {
         _limit: Option<usize>,
     ) -> Result<TabularResult, String> {
         self.seen.lock().unwrap().push(identity.clone());
-        tokio::time::sleep(self.delay).await;
+        if let Some(meet) = &self.meet {
+            // Runs one after another never meet. The limit only ends that wait.
+            if tokio::time::timeout(std::time::Duration::from_secs(30), meet.wait())
+                .await
+                .is_err()
+            {
+                return Err("the other runs never started beside this one".into());
+            }
+        }
         if self.fail {
             return Err("Access Denied: Cannot select from table orders".into());
         }
@@ -231,7 +239,7 @@ async fn setup(pool: sqlx::PgPool, value: serde_json::Value, fail: bool, webhook
         value: Mutex::new(value),
         seen: Mutex::new(vec![]),
         fail,
-        delay: std::time::Duration::ZERO,
+        meet: None,
     });
     let secrets = egret_secrets::SecretStore::new(db.clone(), None);
     let ws_secrets = egret_secrets::WorkspaceSecretStore::new(db.clone(), secrets.clone());
@@ -578,15 +586,15 @@ async fn a_firing_that_reached_someone_still_starts_the_grace_period(pool: sqlx:
 #[sqlx::test(migrations = "../../migrations")]
 async fn schedules_due_in_one_tick_run_side_by_side(pool: sqlx::PgPool) {
     // KI-173: twelve items due at 12:10:00 started between 12:10:18 and
-    // 12:11:21 — one slow run delayed every other. Four due schedules, each
-    // taking 400 ms, must not take 4 x 400 ms.
+    // 12:11:21 — one slow run delayed every other. No query of the four due
+    // schedules answers before all four are running, so they finish only side
+    // by side. No clock: a loaded machine makes this slower, never wrong.
     let mut fx = setup(pool, serde_json::json!(0), false, false).await;
-    let delay = std::time::Duration::from_millis(400);
     fx.runner.query = Arc::new(FakeEngine {
         value: Mutex::new(serde_json::json!(0)),
         seen: Mutex::new(vec![]),
         fail: false,
-        delay,
+        meet: Some(tokio::sync::Barrier::new(4)),
     });
     for i in 0..3 {
         let copy: Uuid = sqlx::query_scalar(
@@ -613,22 +621,20 @@ async fn schedules_due_in_one_tick_run_side_by_side(pool: sqlx::PgPool) {
         .unwrap();
     }
 
-    let started = std::time::Instant::now();
     assert_eq!(fx.runner.tick_once().await, 4);
-    let took = started.elapsed();
 
-    let runs: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM automation.schedule_runs r JOIN automation.schedules s \
-           ON s.id = r.schedule_id WHERE s.workspace_id = $1 AND r.state = 'noop'",
+    let runs: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT r.state, r.error FROM automation.schedule_runs r JOIN automation.schedules s \
+           ON s.id = r.schedule_id WHERE s.workspace_id = $1",
     )
     .bind(fx.ws)
-    .fetch_one(&fx.db.pool)
+    .fetch_all(&fx.db.pool)
     .await
     .unwrap();
-    assert_eq!(runs, 4, "every due schedule ran");
-    assert!(
-        took < delay * 3,
-        "four 400 ms runs took {took:?}: they ran one after another"
+    assert_eq!(
+        runs,
+        vec![("noop".to_string(), None); 4],
+        "every due schedule ran, beside the others"
     );
 }
 
@@ -762,7 +768,7 @@ async fn an_alert_with_a_foreign_chart_id_still_fires_and_notifies_by_webhook(po
         value: Mutex::new(serde_json::json!(9)),
         seen: Mutex::new(vec![]),
         fail: false,
-        delay: std::time::Duration::ZERO,
+        meet: None,
     });
     let secrets = egret_secrets::SecretStore::new(db.clone(), None);
     let ws_secrets = egret_secrets::WorkspaceSecretStore::new(db.clone(), secrets.clone());

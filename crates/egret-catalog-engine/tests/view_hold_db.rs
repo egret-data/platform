@@ -1568,20 +1568,28 @@ async fn a_slow_explain_is_refused_at_its_bound() {
 #[tokio::test]
 async fn the_explain_and_the_wait_share_one_deadline() {
     let _serial = serial().await;
-    let limit = Duration::from_secs(3);
+    let limit = Duration::from_secs(6);
     let Some(env) = env(limit, true).await else {
         return;
     };
+    // The EXPLAIN takes half of the deadline.
+    let (entered, release) = env.arm_explain_gate("HALF");
     let start = Instant::now();
-    let (status, body) = env.create("v1", "SELECT id, ssn FROM pii -- SLOW1").await;
+    let ((status, body), explained) =
+        tokio::join!(env.create("v1", "SELECT id, ssn FROM pii -- HALF"), async {
+            entered.notified().await;
+            tokio::time::sleep(limit / 2).await;
+            let explained = Instant::now();
+            release.notify_one();
+            explained
+        });
     let took = start.elapsed();
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(message(&body).contains(UNCONFIRMED_REFUSAL), "{body}");
     assert!(took >= limit, "{took:?}");
-    assert!(
-        took < limit + Duration::from_secs(1),
-        "the deadline was not shared: {took:?}"
-    );
+    // A wait with a deadline of its own lasts a whole `limit` after the EXPLAIN.
+    let waited = explained.elapsed();
+    assert!(waited < limit, "the deadline was not shared: {waited:?}");
     assert!(env.assignments("v1").await.is_empty());
 }
 
@@ -1649,21 +1657,25 @@ async fn a_full_hold_semaphore_refuses_fast() {
     else {
         return;
     };
-    // No plugin polls, so the first hold waits out its 5 s.
-    let (first, (second, took)) =
-        tokio::join!(env.create("v1", "SELECT id, ssn FROM pii"), async {
-            tokio::time::sleep(Duration::from_millis(1000)).await;
-            let start = Instant::now();
+    // The first hold keeps the only permit in its EXPLAIN until the second one has its answer. If
+    // the second waited for the permit, the EXPLAIN would end at its own bound, with another
+    // refusal than the one below. No plugin polls, so the first hold then waits out its 5 s.
+    let (entered, release) = env.arm_explain_gate("FIRST");
+    let (first, second) = tokio::join!(
+        env.create("v1", "SELECT id, ssn FROM pii -- FIRST"),
+        async {
+            entered.notified().await;
             let r = env.create("v2", "SELECT id, ssn FROM pii").await;
-            (r, start.elapsed())
-        });
+            release.notify_one();
+            r
+        }
+    );
     let (status, body) = second;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(
         message(&body).contains("classified view changes already"),
         "{body}"
     );
-    assert!(took < Duration::from_secs(1), "{took:?}");
     assert_eq!(first.0, StatusCode::CONFLICT, "{}", first.1);
     assert!(
         message(&first.1).contains(UNCONFIRMED_REFUSAL),

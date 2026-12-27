@@ -1785,8 +1785,8 @@ async fn a_writer_that_never_acks_does_not_hang_the_run() {
     let log = fx.run_log(exec, Arc::new(sink.clone()));
     log.info("held").await;
 
-    // The insert never completes while the barrier waits: `finish` gives up
-    // after `flush_within` and returns, it does not hang the run.
+    // The insert never completes while the barrier waits, so only
+    // `flush_within` can end `finish`: it returns, it does not hang the run.
     let t0 = std::time::Instant::now();
     tokio::time::timeout(Duration::from_secs(5), log.finish())
         .await
@@ -1795,10 +1795,6 @@ async fn a_writer_that_never_acks_does_not_hang_the_run() {
     assert!(
         took >= cfg.flush_within,
         "control: finish did wait for the barrier ({took:?})"
-    );
-    assert!(
-        took < Duration::from_secs(2),
-        "bounded by flush_within ({took:?})"
     );
 
     // Release the insert and stop the writer. The line is still stored: the
@@ -1809,14 +1805,12 @@ async fn a_writer_that_never_acks_does_not_hang_the_run() {
     assert_eq!(fx.count(exec).await, 1);
 
     // A writer that is gone answers the barrier at once.
-    let after = fx.run_log(exec, Arc::new(sink));
-    let t0 = std::time::Instant::now();
-    after.finish().await;
-    assert!(
-        t0.elapsed() < Duration::from_millis(200),
-        "a stopped writer does not make finish wait ({:?})",
-        t0.elapsed()
+    assert_eq!(
+        sink.barrier().await,
+        Barrier::WriterGone,
+        "answered, not timed out: a stopped writer does not make finish wait"
     );
+    fx.run_log(exec, Arc::new(sink)).finish().await;
 }
 
 #[tokio::test]
@@ -2001,7 +1995,6 @@ async fn a_refused_line_costs_only_itself_not_its_batch() {
     let cfg = WriterConfig { batch: 4, ..wcfg() };
     let (sink, handle) = spawn_writer(rigged.clone(), cfg, cancel.clone());
 
-    let t0 = std::time::Instant::now();
     sink.write(fx.line(exec, LogLevel::Info, "ok-1")).await;
     sink.write(fx.line(exec, LogLevel::Info, "bad\0line")).await;
     sink.write(LogLine {
@@ -2011,15 +2004,10 @@ async fn a_refused_line_costs_only_itself_not_its_batch() {
     .await;
     sink.write(fx.line(exec, LogLevel::Info, "ok-2")).await;
     assert_eq!(sink.barrier().await, Barrier::Acked);
-    assert!(
-        t0.elapsed() < Duration::from_secs(2),
-        "no retry window was waited out ({:?})",
-        t0.elapsed()
-    );
     assert_eq!(
         rigged.calls(),
         1 + 4,
-        "the batch once, then each of its four lines once"
+        "the batch once, then each of its four lines once: no retry was waited out"
     );
     assert_eq!(fx.count(other_exec).await, 1, "the other workspace's line");
     fx.settle(exec).await;
@@ -2053,26 +2041,18 @@ async fn a_failing_writer_does_not_slow_finish() {
     );
     let (sink, handle) = spawn_writer(rigged.clone(), cfg, cancel.clone());
 
-    let t0 = std::time::Instant::now();
     for i in 0..5 {
         let log = fx.run_log(exec, Arc::new(sink.clone()));
         log.info(&format!("run-{i}")).await;
-        let t = std::time::Instant::now();
         log.finish().await;
-        assert!(
-            t.elapsed() < Duration::from_millis(500),
-            "run {i}: finish waited {:?} on a failing writer",
-            t.elapsed()
-        );
     }
-    assert!(
-        t0.elapsed() < Duration::from_secs(1),
-        "five runs took {:?}",
-        t0.elapsed()
-    );
     assert!(rigged.calls() >= 1, "control: an insert was attempted");
     assert!(sink.is_failing(), "the breaker is set");
-    assert_eq!(sink.barrier_skips(), 5, "every barrier was skipped");
+    assert_eq!(
+        sink.barrier_skips(),
+        5,
+        "every barrier was skipped, so no finish waited"
+    );
     assert_eq!(fx.count(exec).await, 0, "control: nothing stored yet");
 
     // The database is back: the first batch's retry lands, the breaker
@@ -2124,20 +2104,15 @@ async fn a_failing_writer_does_not_block_write() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let t = std::time::Instant::now();
     for i in 0..20 {
         sink.write(fx.line(exec, LogLevel::Info, &format!("w{i}")))
             .await;
     }
-    assert!(
-        t.elapsed() < Duration::from_millis(500),
-        "writes waited {:?} on a failing writer",
-        t.elapsed()
-    );
     assert_eq!(
         sink.dropped_while_failing(),
         18,
-        "the channel took 2 (its writer is backing off); 18 were dropped and counted"
+        "the channel took 2 (its writer is backing off); 18 were dropped and counted, \
+         none waited for room"
     );
     cancel.cancel();
     handle.await.unwrap();
@@ -2200,13 +2175,8 @@ async fn a_barrier_behind_a_lost_batch_is_acknowledged() {
     rigged.deleted_next.store(2, Ordering::SeqCst);
     sink.write(fx.line(exec, LogLevel::Info, "lost")).await;
 
-    let t = std::time::Instant::now();
+    // `TimedOut` is the answer of a barrier that was left to wait.
     assert_eq!(sink.barrier().await, Barrier::Acked);
-    assert!(
-        t.elapsed() < Duration::from_secs(1),
-        "acknowledged, not timed out ({:?})",
-        t.elapsed()
-    );
     assert_eq!(rigged.calls(), 2, "control: 23503, re-run, 23503: dropped");
     assert_eq!(fx.count(exec).await, 0, "control: the batch was lost");
     assert!(!sink.is_failing(), "control: the breaker played no part");
