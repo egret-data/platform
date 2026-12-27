@@ -213,6 +213,7 @@ fn full() -> Vec<u8> {
 <mergeCells count="1"><mergeCell ref="A4:B5"/></mergeCells>
 <conditionalFormatting sqref="B2:B9"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>5</formula></cfRule>
 <cfRule type="expression" dxfId="0" priority="2"><formula>B2&gt;1</formula></cfRule>
+<cfRule type="expression" dxfId="0" priority="4"><formula>INDIRECT("A1")&gt;1</formula></cfRule>
 <cfRule type="dataBar" priority="3"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule></conditionalFormatting>"#,
         row(
             1,
@@ -228,7 +229,7 @@ fn full() -> Vec<u8> {
 }
 
 #[test]
-fn styles_merges_and_widths_arrive() {
+fn styles_merges_widths_and_rules_arrive() {
     let (g, _, w) = import(&full());
     let a1 = style(&g, 0, 0);
     assert!(a1.b);
@@ -261,17 +262,189 @@ fn styles_merges_and_widths_arrive() {
     assert_eq!(g.row_heights.get(&2), Some(&40));
     assert_eq!((g.frozen.rows, g.frozen.columns), (2, 1));
     assert!(warning(&w, W::MergedCells).is_none(), "{w:?}");
+    let red = json!({ "fill": "#ff0000" });
+    assert_eq!(
+        rules(&g),
+        [
+            json!({ "id": "cf_1", "target": on(&[(1, 1, 8, 1)]), "style": red,
+                    "when": { "kind": "number", "op": "gt", "a": "5" } }),
+            json!({ "id": "cf_2", "target": on(&[(1, 1, 8, 1)]), "style": red,
+                    "when": { "kind": "formula", "formula": "=B2>1" } }),
+        ]
+    );
+    let r = warning(&w, W::RulesDropped).expect("rules notice");
+    assert_eq!(r.count, Some(2));
+    assert_eq!(
+        r.message,
+        "2 conditional formatting rules were left out: custom formulas, data bars."
+    );
+}
+
+// ── rules ───────────────────────────────────────────────────────────────────
+
+fn rules(g: &Grid) -> Vec<Value> {
+    let list = g.cond_formats.iter();
+    list.map(|r| serde_json::to_value(r).unwrap()).collect()
+}
+
+fn on(ranges: &[(u32, u32, u32, u32)]) -> Value {
+    let ranges: Vec<CellRange> = ranges.iter().map(|r| area(r.0, r.1, r.2, r.3)).collect();
+    json!({ "kind": "cells", "ranges": ranges })
+}
+
+/// A file with values in A1:D3 and these `<cfRule>`s on `sqref`.
+fn ruled(sqref: &str, rules: &str) -> Vec<u8> {
+    let cells = |r: u32| ["A", "B", "C", "D"].map(|c| n(&format!("{c}{r}"), 0, f64::from(r)));
+    let rows: String = (1..4).map(|r| row(r, &cells(r))).collect();
+    book(&format!(
+        r#"<sheetData>{rows}</sheetData><conditionalFormatting sqref="{sqref}">{rules}</conditionalFormatting>"#
+    ))
+}
+
+fn expression(priority: u32, f: &str) -> String {
+    format!(
+        r#"<cfRule type="expression" dxfId="0" priority="{priority}"><formula>{f}</formula></cfRule>"#
+    )
+}
+
+fn formulas(g: &Grid) -> Vec<String> {
+    let list = rules(g).into_iter();
+    list.filter_map(|r| r["when"]["formula"].as_str().map(str::to_string))
+        .collect()
 }
 
 #[test]
-fn rules_are_counted_and_named_in_a_notice() {
-    let (_, _, w) = import(&full());
-    let r = warning(&w, W::RulesDropped).expect("rules notice");
-    assert_eq!(r.count, Some(3));
+fn rules_keep_their_order_and_stop_and_a_file_with_only_rules_has_a_look() {
+    let text = |p: u32, kind: &str, text: &str| {
+        format!(
+            r#"<cfRule type="{kind}" dxfId="0" priority="{p}" stopIfTrue="1" text="{text}"><formula>1</formula></cfRule>"#
+        )
+    };
+    let (g, _, w) = import(&ruled(
+        "A1:B2 D3",
+        &[
+            text(9, "containsText", "a~*b*"),
+            text(2, "beginsWith", "a~*b"),
+            r#"<cfRule type="cellIs" dxfId="0" priority="5" operator="equal"><formula>"say ""x"""</formula></cfRule>"#.into(),
+            r#"<cfRule type="cellIs" dxfId="0" priority="6" operator="notEqual"><formula>"x"</formula></cfRule>"#.into(),
+            expression(1, "AND(ISNUMBER(A1),A1&lt;=2.50)"),
+            expression(3, "AND(ISNUMBER(A1),A1&lt;=B1)"),
+            r#"<cfRule type="colorScale" priority="4" stopIfTrue="1"><colorScale><cfvo type="min"/><cfvo type="num" val="7"/><color rgb="FFABCDEF"/><color rgb="FF63BE7B"/></colorScale></cfRule>"#.into(),
+        ]
+        .concat(),
+    ));
+    assert_eq!(warning(&w, W::RulesDropped), None);
+    let got: Vec<(Value, bool)> = rules(&g)
+        .into_iter()
+        .map(|r| {
+            assert_eq!(r["target"], on(&[(0, 0, 1, 1), (2, 3, 2, 3)]));
+            (r["when"].clone(), r["stop"] == true)
+        })
+        .collect();
+    let formula = |f: &str| json!({ "kind": "formula", "formula": f });
+    let text = |op: &str, v: &str| json!({ "kind": "text", "op": op, "value": v });
+    let scale = json!({ "kind": "scale", "min": { "kind": "min", "color": "#abcdef" },
+                        "max": { "kind": "number", "value": "7", "color": "#63be7b" } });
+    assert_eq!(
+        got,
+        [
+            // What our own files say for "Egret's number rule".
+            (json!({ "kind": "number", "op": "lte", "a": "2.50" }), false),
+            (text("starts_with", "a~*b"), true),
+            (formula("=AND(ISNUMBER(A1),A1<=B1)"), false),
+            (scale, false),
+            (text("equals", "say \"x\""), false),
+            (formula("=A1<>(\"x\")"), false),
+            (text("contains", "a*b*"), true),
+        ]
+    );
+    assert!(!style(&g, 0, 0).b, "no bold header of ours");
+    assert_eq!(g.frozen.rows, 0);
+}
+
+#[test]
+fn rule_with_unsupported_function_is_dropped_and_counted() {
+    let (g, _, w) = import(&ruled(
+        "A1:A3",
+        &[
+            expression(1, "INDIRECT(&quot;A1&quot;)&gt;1"),
+            expression(2, "A1&gt;_xlfn.XLOOKUP(1,B:B,C:C)"),
+            expression(3, "FACT(A1+1)&gt;1"),
+            expression(4, "Table1[Amount]&gt;1"),
+            r#"<cfRule type="colorScale" priority="5"><colorScale><cfvo type="percent" val="400"/><cfvo type="max"/><color rgb="FFFFFFFF"/><color rgb="FF63BE7B"/></colorScale></cfRule>"#.into(),
+        ]
+        .concat(),
+    ));
+    assert_eq!(formulas(&g), ["=A1>XLOOKUP(1,B:B,C:C)"]);
+    assert_eq!(g.cond_formats.len(), 1);
+    let r = warning(&w, W::RulesDropped).expect("a notice");
+    assert_eq!(r.count, Some(4));
     assert_eq!(
         r.message,
-        "3 conditional formatting rules are not kept yet: number rules, custom formulas, data bars."
+        "4 conditional formatting rules were left out: custom formulas, colour scales."
     );
+}
+
+/// Only one worksheet is imported. Its own name goes: the tab can get another one.
+#[test]
+fn rule_reading_another_sheet_is_dropped() {
+    let (g, _, w) = import(&ruled(
+        "A1:A3",
+        &[
+            expression(1, "A1&gt;Rates!$A$1"),
+            expression(2, "A1&gt;Data!$B$1+SUM('data'!C:C)"),
+        ]
+        .concat(),
+    ));
+    assert_eq!(formulas(&g), ["=A1>$B$1+SUM(C:C)"]);
+    assert_eq!(warning(&w, W::RulesDropped).unwrap().count, Some(1));
+}
+
+#[test]
+fn rules_follow_the_chosen_columns() {
+    let file = ruled(
+        "A1:B3 D1:D3",
+        &[
+            r#"<cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>5</formula></cfRule>"#.into(),
+            expression(2, "A1&gt;$D$1"),
+            expression(3, "$C1&gt;1"),
+        ]
+        .concat(),
+    );
+    let pick = |keep: &[usize]| {
+        let keep = keep.to_vec();
+        let (g, _, w) = import_with(&file, |c| {
+            c.columns = keep.iter().map(|i| c.columns[*i].clone()).collect();
+        });
+        let targets: Vec<Value> = rules(&g).iter().map(|r| r["target"].clone()).collect();
+        (targets, formulas(&g), warning(&w, W::RulesDropped).cloned())
+    };
+    let (targets, f, w) = pick(&[0, 1, 2, 3]);
+    assert_eq!(targets, vec![on(&[(0, 0, 2, 1), (0, 3, 2, 3)]); 3]);
+    assert_eq!(
+        (f.as_slice(), w),
+        (&["=A1>$D$1".into(), "=$C1>1".into()][..], None)
+    );
+    // Without B: the ranges close up. Without C: the rule that reads it goes, with a notice.
+    let (targets, f, w) = pick(&[0, 2, 3]);
+    assert_eq!(targets, vec![on(&[(0, 0, 2, 0), (0, 2, 2, 2)]); 3]);
+    assert_eq!(
+        (f.as_slice(), w),
+        (&["=A1>$C$1".into(), "=$B1>1".into()][..], None)
+    );
+    let (targets, f, w) = pick(&[0, 1, 3]);
+    assert_eq!(targets, vec![on(&[(0, 0, 2, 1), (0, 2, 2, 2)]); 2]);
+    assert_eq!(f, ["=A1>$C$1"]);
+    let w = w.expect("a notice");
+    assert_eq!(w.count, Some(1));
+    assert!(w.message.ends_with("left out: custom formulas."), "{w:?}");
+    // None of its cells: nothing to tell.
+    let (targets, _, w) = pick(&[2]);
+    assert_eq!((targets.len(), w), (0, None));
+    // In another order: D, B, A.
+    let (targets, f, w) = pick(&[3, 1, 0]);
+    assert_eq!(targets, [on(&[(0, 1, 2, 2), (0, 0, 2, 0)])]);
+    assert_eq!((f.len(), w.unwrap().count), (0, Some(2)));
 }
 
 /// Excel 2010 and later write some rules only in the extension list: they are counted too. A
@@ -942,16 +1115,18 @@ async fn preview_counts_equal_commit_counts() {
     assert_eq!(s, StatusCode::CREATED, "{p}");
     assert_eq!(
         p["formats"],
-        json!({ "styled_cells": 9, "merges": 1 }),
+        json!({ "styled_cells": 9, "merges": 1, "rules": 2 }),
         "{p}"
     );
     assert_eq!(p["warnings"][0]["code"], "rules_dropped", "{p}");
+    assert_eq!(p["warnings"][0]["count"], 2, "{p}");
     let (s, r) = commit(&f, wb, &p, accept(&p)).await;
     assert_eq!(s, StatusCode::OK, "{r}");
     assert_eq!(p["warnings"], r["warnings"]);
     assert_eq!(p["cells"], r["cells"]);
     let c = stored(&f, &r).await;
     assert_eq!(c["merges"], json!([[3, 0, 4, 1]]));
+    assert_eq!(c["cond_formats"].as_array().map(Vec::len), Some(2), "{c}");
 }
 
 #[tokio::test]

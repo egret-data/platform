@@ -11,10 +11,13 @@ use calamine::{Data, Reader, Xlsx};
 use egret_sheets::export::styled::{write_styled_sheet, StyledSheet};
 use egret_sheets::export::{ExportWarningCode, Written};
 use egret_sheets::import::{
-    convert_with_formats, detect, read_xlsx_with_formats, ImportCommit, ImportCommitColumn, Limits,
+    convert_with_formats, detect, read_xlsx_with_formats, ImportCommit, ImportCommitColumn,
+    ImportWarningCode, Limits,
 };
 use egret_sheets::sheet::content::{Grid, GridCell, StoredFrozen, StyleAttrs};
-use egret_sheets::{BorderSide, BorderStyle, Cell, CellRange, VAlign, Wrap};
+use egret_sheets::{
+    Banding, BorderSide, BorderStyle, Cell, CellRange, CondRule, CondWhen, VAlign, Wrap,
+};
 use export_common::*;
 use serde_json::json;
 
@@ -66,9 +69,21 @@ fn value(input: &str) -> Cell {
 }
 
 fn styled(g: &Grid, selection: Option<CellRange>, max_rows: u64) -> StyledSheet {
+    styled_without(g, selection, max_rows, &[])
+}
+
+/// The rules named in `hidden` may not run for the exporter.
+fn styled_without(
+    g: &Grid,
+    selection: Option<CellRange>,
+    max_rows: u64,
+    hidden: &[&str],
+) -> StyledSheet {
     let values: std::collections::HashMap<(u32, u32), Cell> =
         g.cells.iter().map(|(k, c)| (*k, value(&c.input))).collect();
-    StyledSheet::new(g, |r, c| values.get(&(r, c)), selection, max_rows)
+    let hidden = hidden.iter().map(|id| id.to_string()).collect();
+    let value = |r, c| values.get(&(r, c));
+    StyledSheet::new(g, value, selection, max_rows, "Plan", &hidden)
 }
 
 fn write(s: &StyledSheet) -> (Vec<u8>, Written) {
@@ -139,7 +154,12 @@ fn import(bytes: &[u8], header: Option<bool>) -> Grid {
         (0, 0, 0),
         "nothing is lost on the way back"
     );
-    let (content, _) = convert_with_formats(&s, &c, Some(&f)).expect("converts");
+    assert!(f.losses.rules.is_empty(), "{:?}", f.losses.rules);
+    let (content, w) = convert_with_formats(&s, &c, Some(&f)).expect("converts");
+    assert!(
+        !w.iter().any(|w| w.code == ImportWarningCode::RulesDropped),
+        "{w:?}"
+    );
     Grid::from_content(&content).unwrap()
 }
 
@@ -159,6 +179,16 @@ fn plain_spelling(g: &Grid) -> Grid {
     g
 }
 
+/// Rules without their ids, which a file does not have. A scale cannot stop in Excel.
+fn rules_of(g: &Grid) -> Vec<CondRule> {
+    let mut rules = g.cond_formats.clone();
+    for r in &mut rules {
+        r.id = String::new();
+        r.stop &= !matches!(r.when, CondWhen::Scale { .. });
+    }
+    rules
+}
+
 fn assert_comes_back(g: &Grid, what: &str) {
     let want = plain_spelling(g);
     let bytes = export(g);
@@ -172,6 +202,7 @@ fn assert_comes_back(g: &Grid, what: &str) {
         assert_eq!(sizes(&got.col_widths), sizes(&want.col_widths), "{what}");
         assert_eq!(sizes(&got.row_heights), sizes(&want.row_heights), "{what}");
         assert_eq!(got.frozen, want.frozen, "{what}");
+        assert_eq!(rules_of(&got), rules_of(&want), "{what}");
     }
 }
 
@@ -591,6 +622,23 @@ fn random_style(r: &mut Rng) -> StyleAttrs {
     s
 }
 
+fn random_rules(r: &mut Rng) -> Vec<CondRule> {
+    let mut out = Vec::new();
+    for i in 0..r.below(6) {
+        let on: Vec<CellRange> = (0..1 + r.below(3))
+            .map(|_| {
+                let (r0, c0) = (r.below(12), r.below(6));
+                area(r0, c0, r0 + r.below(40), c0 + r.below(3))
+            })
+            .collect();
+        let mut rule = r.pick(&every_kind(&on));
+        rule.id = format!("r{i}");
+        rule.stop = r.one_in(3);
+        out.push(rule);
+    }
+    out
+}
+
 fn random_sheet(seed: u64) -> Grid {
     let r = &mut Rng(seed);
     let (rows, cols) = (2 + r.below(20), 1 + r.below(9));
@@ -657,6 +705,7 @@ fn random_sheet(seed: u64) -> Grid {
         };
     }
     g.normalise();
+    g.cond_formats = random_rules(r);
     g
 }
 
@@ -926,12 +975,12 @@ async fn the_row_cap_applies_to_a_styled_export() {
     assert_eq!(at(&bytes, 3, 2), Data::Empty);
 }
 
-/// Until rules are written to files (B7), a file says that it leaves them out, with a count only.
+/// A CSV has no colours; an XLSX has both, the alternating ones as fills.
 #[tokio::test]
-async fn a_file_says_that_rules_and_alternating_colours_are_not_in_it() {
+async fn an_xlsx_has_the_rules_and_a_csv_says_it_has_not() {
     let f = fixture().await;
     let wb = formatted_tab(&f).await;
-    let range = json!({ "r0": 0, "c0": 0, "r1": 1, "c1": 0 });
+    let range = json!({ "r0": 0, "c0": 0, "r1": 3, "c1": 0 });
     f.ops(
         wb,
         "s1",
@@ -948,15 +997,352 @@ async fn a_file_says_that_rules_and_alternating_colours_are_not_in_it() {
         let list = done["warnings"].as_array().cloned().unwrap_or_default();
         list.into_iter().find(|w| w["code"] == "rules_not_exported")
     };
-    for format in ["xlsx", "csv"] {
-        let (done, _) = xlsx(&f, wb, json!({ "format": format, "scope": "tab" })).await;
-        let w = notice(&done).unwrap_or_else(|| panic!("{format}: {done}"));
-        assert_eq!(w["count"], 2);
-        assert!(!w.to_string().contains("48151623"), "{w}");
-        // A part without them.
-        let body = json!({ "format": format, "scope": "selection",
-                           "selection": { "r0": 3, "c0": 2, "r1": 3, "c1": 2 } });
-        let (done, _) = xlsx(&f, wb, body).await;
-        assert_eq!(notice(&done), None, "{format}: {done}");
+    let (done, _) = xlsx(&f, wb, json!({ "format": "csv", "scope": "tab" })).await;
+    let w = notice(&done).unwrap_or_else(|| panic!("{done}"));
+    assert_eq!(w["count"], 2);
+    assert!(!w.to_string().contains("48151623"), "{w}");
+    // A part without them.
+    let body = json!({ "format": "csv", "scope": "selection",
+                       "selection": { "r0": 3, "c0": 2, "r1": 3, "c1": 2 } });
+    assert_eq!(notice(&xlsx(&f, wb, body).await.0), None);
+
+    let (done, bytes) = xlsx(&f, wb, json!({ "format": "xlsx", "scope": "tab" })).await;
+    assert!(done.get("warnings").is_none(), "{done}");
+    let g = import(&bytes, Some(false));
+    assert_eq!(g.cond_formats.len(), 1);
+    assert_eq!(g.cells[&(3, 0)].style.fill.as_deref(), Some("#f3f4f6"));
+    assert_eq!(g.cells[&(0, 0)].style.fill.as_deref(), Some("#fde68a"));
+}
+
+// ── rules and alternating colours ───────────────────────────────────────────
+
+fn rule(id: &str, ranges: &[CellRange], when: serde_json::Value) -> CondRule {
+    let scale = when["kind"] == "scale";
+    let mut r = json!({ "id": id, "target": { "kind": "cells", "ranges": ranges }, "when": when });
+    if !scale {
+        r["style"] = json!({ "fill": "#fde2e1" });
     }
+    serde_json::from_value(r).unwrap()
+}
+
+fn number(op: &str, a: &str, b: Option<&str>) -> serde_json::Value {
+    json!({ "kind": "number", "op": op, "a": a, "b": b })
+}
+fn text(op: &str, value: &str) -> serde_json::Value {
+    json!({ "kind": "text", "op": op, "value": value })
+}
+fn formula(f: &str) -> serde_json::Value {
+    json!({ "kind": "formula", "formula": f })
+}
+
+/// Numbers in A1:A9, words in B1:B9, C with a header, gaps and an error.
+fn values() -> Grid {
+    let mut g = Grid::default();
+    for r in 0..9 {
+        put(&mut g, r, 0, &r.to_string(), StyleAttrs::default());
+        put(&mut g, r, 1, &format!("'word {r}"), StyleAttrs::default());
+    }
+    put(&mut g, 0, 2, "Amount", StyleAttrs::default());
+    put(&mut g, 3, 2, "7", StyleAttrs::default());
+    g
+}
+
+fn every_kind(on: &[CellRange]) -> Vec<CondRule> {
+    let point = |kind: &str, value: Option<&str>, color: &str| json!({ "kind": kind, "value": value, "color": color });
+    let mut whens = vec![
+        json!({ "kind": "empty" }),
+        json!({ "kind": "not_empty" }),
+        formula("=$A1>B$2"),
+        json!({ "kind": "scale", "min": point("min", None, "#f8696b"),
+                "max": point("max", None, "#63be7b") }),
+        json!({ "kind": "scale", "min": point("number", Some("-1.5"), "#f8696b"),
+                "mid": point("percentile", Some("50"), "#ffeb84"),
+                "max": point("percent", Some("90"), "#63be7b") }),
+    ];
+    for op in ["gt", "gte", "lt", "lte", "eq", "ne"] {
+        whens.push(number(op, "0.10", None));
+        whens.push(number(op, "-12345678901234567890.5", None));
+    }
+    for op in ["between", "not_between"] {
+        whens.push(number(op, "10", Some("1")));
+        whens.push(number(op, "-1", Some("2.50")));
+    }
+    for op in [
+        "contains",
+        "not_contains",
+        "starts_with",
+        "ends_with",
+        "equals",
+    ] {
+        for value in [
+            "word",
+            "a*b?~c",
+            "say \"hi\" & <go>",
+            "Hà Nội",
+            "=1+1",
+            "AND(1)",
+        ] {
+            whens.push(text(op, value));
+        }
+    }
+    let rules = whens.into_iter().enumerate();
+    rules.map(|(i, w)| rule(&format!("r{i}"), on, w)).collect()
+}
+
+/// Every kind of rule, on cells of every type, comes back as the rule it was: also where the file
+/// needs a formula to colour the same cells.
+#[test]
+fn every_kind_of_rule_comes_back() {
+    for on in [
+        vec![area(0, 0, 8, 0)],
+        vec![area(0, 1, 8, 1)],
+        vec![area(0, 2, 99, 2)],
+        vec![area(2, 0, 5, 1), area(30, 4, 30, 4)],
+    ] {
+        for rules in every_kind(&on).chunks(10) {
+            let mut g = values();
+            g.cond_formats = rules.to_vec();
+            assert_comes_back(&g, &format!("{on:?}"));
+        }
+    }
+}
+
+#[test]
+fn rule_order_and_stop_survive() {
+    let mut g = values();
+    let (a, b) = (area(0, 0, 8, 0), area(0, 1, 8, 1));
+    // The first and the last share a range, which the file groups.
+    let mut rules = vec![
+        rule("one", &[a], number("gt", "1", None)),
+        rule("two", &[a, b], number("gt", "2", None)),
+        rule("three", &[a], number("gt", "3", None)),
+    ];
+    rules[1].stop = true;
+    let style = json!({ "b": true, "i": true, "u": true, "strike": true, "color": "#000000" });
+    rules[2].style = Some(serde_json::from_value(style).unwrap());
+    g.cond_formats = rules;
+    assert_comes_back(&g, "order");
+    let xml = sheet_xml(&export(&g));
+    let priority = |n: &str| {
+        let i = xml.find(&format!("<formula>{n}</formula>")).unwrap();
+        let from = xml[..i].rfind("<cfRule").unwrap();
+        xml[from..i].to_string()
+    };
+    assert!(priority("1").contains(r#"priority="1""#), "{xml}");
+    assert!(xml.contains(r#"priority="2" stopIfTrue="1""#), "{xml}");
+    assert!(priority("3").contains(r#"priority="3""#), "{xml}");
+    assert_eq!(xml.matches("stopIfTrue").count(), 1);
+}
+
+#[test]
+fn rules_use_excel_function_names() {
+    let mut g = values();
+    let on = [area(0, 0, 8, 0)];
+    let f = r#"=ifs(A1>1,TRUE,textjoin("",TRUE,"ifs(1)")="x",TRUE)"#;
+    g.cond_formats = vec![
+        rule("a", &on, formula(f)),
+        rule("b", &on, formula("=A1=_xlfn.XLOOKUP(1,A:A,A:A)")),
+        rule(
+            "c",
+            &on,
+            formula("=SUM(Plan!A1,'plan'!B1:B2)>MAXIFS(A:A,A:A,1)"),
+        ),
+    ];
+    let xml = sheet_xml(&export(&g));
+    for want in [
+        r#"<formula>_xlfn.IFS(A1&gt;1,TRUE,_xlfn.TEXTJOIN("",TRUE,"ifs(1)")="x",TRUE)</formula>"#,
+        "<formula>A1=_xlfn.XLOOKUP(1,A:A,A:A)</formula>",
+        // The worksheet of a file can have another name than the tab.
+        "<formula>SUM(A1,B1:B2)&gt;_xlfn.MAXIFS(A:A,A:A,1)</formula>",
+    ] {
+        assert!(xml.contains(want), "{want} in {xml}");
+    }
+    let back = import(&export(&g), Some(false));
+    let CondWhen::Formula { formula } = &back.cond_formats[1].when else {
+        panic!("a formula")
+    };
+    assert_eq!(formula, "=A1=XLOOKUP(1,A:A,A:A)");
+}
+
+/// Excel's own number rule takes a header for a large number and a blank for 0.
+#[test]
+fn a_rule_colours_no_cell_in_excel_that_it_leaves_alone_here() {
+    let written = |on: CellRange, when: serde_json::Value| {
+        let mut g = values();
+        g.cond_formats = vec![rule("a", &[on], when)];
+        let xml = sheet_xml(&export(&g));
+        let from = xml.find("<cfRule").unwrap();
+        xml[from..].contains(r#"type="expression""#)
+    };
+    let (numbers, words, mixed) = (area(0, 0, 8, 0), area(0, 1, 8, 1), area(0, 2, 8, 2));
+    let below = area(0, 0, 20, 0);
+    for (on, when, guarded) in [
+        (numbers, number("gt", "5", None), false),
+        (numbers, number("lt", "5", None), false),
+        (mixed, number("gt", "5", None), true),
+        (words, number("not_between", "1", Some("2")), true),
+        (words, number("lt", "5", None), false),
+        (below, number("gt", "5", None), false),
+        (below, number("lt", "5", None), true),
+        (below, number("between", "3", Some("-3")), true),
+        (below, number("eq", "0.0", None), true),
+        (below, number("ne", "0", None), false),
+        (words, text("contains", "5"), false),
+        (numbers, text("contains", "5"), true),
+        (words, text("not_contains", "5"), false),
+        (mixed, text("not_contains", "5"), true),
+        (mixed, text("equals", "5"), false),
+    ] {
+        assert_eq!(written(on, when.clone()), guarded, "{when} on {on:?}");
+    }
+    let mut g = values();
+    g.cond_formats = vec![rule("a", &[mixed], number("gt", "5", None))];
+    let xml = sheet_xml(&export(&g));
+    assert!(
+        xml.contains("<formula>AND(ISNUMBER(C1),C1&gt;5)</formula>"),
+        "{xml}"
+    );
+}
+
+/// `*`, `?` and `~` are ordinary characters here and special in Excel's SEARCH.
+#[test]
+fn a_rules_text_is_no_pattern_in_excel() {
+    let mut g = values();
+    g.cond_formats = vec![rule("a", &[area(0, 1, 8, 1)], text("contains", "a*b?~"))];
+    let xml = sheet_xml(&export(&g));
+    assert!(xml.contains(r#"SEARCH("a~*b~?~~",B1)"#), "{xml}");
+}
+
+/// A pivot's date is a number for a rule, and a real date in the file: the same rule fits both.
+#[test]
+fn a_number_rule_on_dates_is_excels_own() {
+    let mut g = Grid::default();
+    put(&mut g, 0, 0, "", StyleAttrs::default());
+    g.cond_formats = vec![rule("a", &[area(0, 0, 0, 0)], number("gt", "45000", None))];
+    let day = Cell::D {
+        v: "2026-12-27".into(),
+    };
+    let s = StyledSheet::new(&g, |_, _| Some(&day), None, 10, "Plan", &Default::default());
+    let xml = sheet_xml(&write(&s).0);
+    assert!(xml.contains("<v>46383</v>"), "{xml}");
+    assert!(xml.contains(r#"type="cellIs""#), "{xml}");
+}
+
+#[test]
+fn a_rule_that_cannot_be_the_same_in_the_file_is_left_out_and_counted() {
+    let mut g = values();
+    let on = [area(2, 0, 8, 1)];
+    let ends = json!({ "kind": "scale", "min": { "kind": "min", "color": "#f8696b" },
+                       "max": { "kind": "max", "color": "#63be7b" } });
+    let fixed = json!({ "kind": "scale", "min": { "kind": "number", "value": "1", "color": "#f8696b" },
+                        "max": { "kind": "number", "value": "9", "color": "#63be7b" } });
+    let mut off = rule("off", &on, number("gt", "1", None));
+    off.style = Some(serde_json::from_value(json!({ "b": false })).unwrap());
+    g.cond_formats = vec![
+        rule("number", &on, number("gt", "1", None)),
+        rule("own_row", &on, formula("=$A3>1")),
+        rule("header", &on, formula("=A3>$C$1")),
+        rule("column", &on, formula("=A3>SUM(A:A)")),
+        rule("blank", &on, formula("=A3>$Z$1")),
+        rule("ends", &on, ends),
+        rule("fixed", &on, fixed),
+        rule("other_sheet", &on, formula("=A3>Rates!A1")),
+        off,
+        rule("masked", &on, number("gt", "48151623", None)),
+        rule("away", &[area(50, 0, 60, 0)], number("gt", "1", None)),
+    ];
+    let count = |s: &StyledSheet| {
+        let (bytes, w) = write(s);
+        let n = w
+            .warnings
+            .iter()
+            .find(|w| w.code == ExportWarningCode::RulesNotExported);
+        assert!(!sheet_xml(&bytes).contains("48151623"));
+        (bytes, s.rules.len(), n.map_or(0, |w| w.count))
+    };
+    // The whole tab: only another sheet, "not bold" and the masked one.
+    let (_, kept, left) = count(&styled_without(&g, None, 1_000, &["masked"]));
+    assert_eq!((kept, left), (8, 3));
+    // A4:B6: no header, no whole column, no ends of the whole range; `away` is not in it at all.
+    let part = Some(area(3, 0, 5, 1));
+    let (bytes, kept, left) = count(&styled_without(&g, part, 1_000, &["masked"]));
+    assert_eq!((kept, left), (4, 6));
+    let xml = sheet_xml(&bytes);
+    assert!(xml.contains(r#"sqref="A4:B6""#), "{xml}");
+    assert!(
+        xml.contains("<formula>$A4&gt;1</formula>"),
+        "for its new first cell: {xml}"
+    );
+    // The row cap cuts like a selection.
+    let (_, kept, left) = count(&styled_without(&g, None, 5, &["masked"]));
+    assert_eq!((kept, left), (5, 5), "`header` and `blank` are in the file");
+}
+
+fn band(range: CellRange, header: Option<&str>) -> Banding {
+    let v = json!({ "id": "b", "range": range, "header": header, "first": "#aaaaaa",
+                    "second": "#bbbbbb" });
+    serde_json::from_value(v).unwrap()
+}
+
+#[test]
+fn a_cells_own_fill_beats_alternating_colours_in_the_file() {
+    let mut g = values();
+    let own = StyleAttrs {
+        fill: Some("#112233".into()),
+        b: true,
+        ..StyleAttrs::default()
+    };
+    put(&mut g, 2, 0, "9", own.clone());
+    put(&mut g, 3, 5, "", own);
+    g.cells.get_mut(&(1, 0)).unwrap().style.b = true;
+    g.banding = vec![band(area(0, 0, 11, 0), Some("#cccccc")), {
+        let mut b = band(area(3, 4, 4, 5), None);
+        b.id = "c".into();
+        b
+    }];
+    // An import drops the look of blank cells past the last value.
+    put(&mut g, 12, 5, "1", StyleAttrs::default());
+    let back = import(&export(&g), Some(false));
+    let fill = |r, c| back.cells.get(&(r, c)).and_then(|x| x.style.fill.clone());
+    let column: Vec<_> = (0..13).map(|r| fill(r, 0).unwrap_or_default()).collect();
+    let (h, a, b) = ("#cccccc", "#aaaaaa", "#bbbbbb");
+    assert_eq!(
+        column,
+        [h, a, "#112233", a, b, a, b, a, b, a, b, a, ""],
+        "also on blank cells"
+    );
+    assert!(back.cells[&(1, 0)].style.b, "the other formats stay");
+    assert_eq!(back.cells[&(4, 0)].input, "4");
+    assert_eq!(
+        [fill(3, 4), fill(3, 5), fill(4, 4), fill(4, 5)].map(Option::unwrap_or_default),
+        [a, "#112233", b, b]
+    );
+    assert!(back.banding.is_empty());
+
+    // A part starts in the middle of the turn.
+    let (bytes, _) = write(&styled(&g, Some(area(5, 0, 6, 0)), 100));
+    assert_eq!(sheet_xml(&bytes).matches("<c ").count(), 2);
+    let back = import(&bytes, Some(false));
+    let fill = |r| back.cells.get(&(r, 0)).and_then(|x| x.style.fill.clone());
+    assert_eq!(
+        (fill(4), fill(5), fill(6)),
+        (None, Some(a.into()), Some(b.into()))
+    );
+}
+
+#[test]
+fn alternating_colours_over_too_many_cells_are_left_out() {
+    let mut g = values();
+    let mut far = band(area(0, 10, 0, 10), None);
+    far.id = "c".into();
+    g.banding = vec![band(area(0, 0, 99_999, 2), None), far];
+    put(&mut g, 0, 10, "1", StyleAttrs::default());
+    let s = styled(&g, None, 1_000_000);
+    assert_eq!((s.rules_left_out, s.rows), (1, 9));
+    let back = import(&write(&s).0, Some(false));
+    assert!(back.cells[&(0, 0)].style.fill.is_none());
+    assert!(back.cells[&(0, 10)].style.fill.is_some());
+    // The row cap makes it small enough.
+    let s = styled(&g, None, 5);
+    assert_eq!((s.rules_left_out, s.rows, s.truncated), (0, 5, true));
 }

@@ -1463,6 +1463,13 @@ fn a1(row: u32, col: u32) -> String {
     format!("{}{}", String::from_utf8_lossy(&letters), row + 1)
 }
 
+/// The text of a formula that is one string: `"a ""b"""` is `a "b"`.
+fn string_literal(f: &str) -> Option<String> {
+    let inner = f.strip_prefix('"')?.strip_suffix('"')?;
+    let bare = inner.replace("\"\"", "");
+    (!inner.is_empty() && !bare.contains('"')).then(|| inner.replace("\"\"", "\""))
+}
+
 fn overlaps(a: (u32, u32, u32, u32), b: (u32, u32, u32, u32)) -> bool {
     a.0 <= b.2 && b.0 <= a.2 && a.1 <= b.3 && b.1 <= a.3
 }
@@ -2006,6 +2013,13 @@ impl<'s> SheetReader<'s> {
                 let two = matches!(op, NumOp::Between | NumOp::NotBetween);
                 let a = formula(0)?;
                 let b = if two { Some(formula(1)?) } else { None };
+                // `="x"`: the text itself, the one comparison of text Egret has.
+                if let (NumOp::Eq, Some(value)) = (op, string_literal(&a)) {
+                    return Ok(RawWhen::Text {
+                        op: TextOp::Equals,
+                        value,
+                    });
+                }
                 let literal = |s: &str| s.parse::<f64>().is_ok_and(f64::is_finite);
                 if literal(&a) && b.as_deref().is_none_or(literal) {
                     RawWhen::Number { op, a, b }
