@@ -355,7 +355,7 @@ fn a_rule_that_would_take_too_long_does_not_run() {
     let started = Instant::now();
     let rules = [
         rule("=FACT(A1+1000000)>1", &[on]),
-        rule("=A1>AVERAGE($A:$A)", &[on]),
+        rule("=A1>MATCH(A1,$A:$A,0)", &[on]),
         rule("=VLOOKUP(A1,$A:$B,2,FALSE)>1", &[on]),
         rule("=SUM($A$1:B5000)>1", &[on]),
         rule("=SUMPRODUCT($A$1:$A$1000*1)>1", &[on]),
@@ -376,6 +376,62 @@ fn a_rule_that_would_take_too_long_does_not_run() {
     let few = range(0, 0, 9, 0);
     let (_, out) = eval(m, few, &[rule("=A1>SUM($A$1:$A$5000)", &[on])]);
     assert!(matches!(out[0], RuleEval::Cells(_)));
+}
+
+/// Whole columns are read down to the last used row, so the rule people write most runs on a full
+/// window; blanks below cannot change these functions.
+#[test]
+fn a_whole_column_is_read_to_its_last_used_row() {
+    let mut cells: Vec<(u32, u32, String)> = (0..9_000).map(|r| (r, 0, r.to_string())).collect();
+    cells.extend([(0, 1, "90".into()), (3, 1, "4".into())]);
+    let refs: Vec<_> = cells.iter().map(|(r, c, i)| (*r, *c, i.as_str())).collect();
+    let sheets = vec![
+        ("s1".into(), "Plan".into(), grid(&refs)),
+        (
+            "s2".into(),
+            "My rates, (new)".into(),
+            grid(&[(0, 0, "95"), (14_999, 0, "97")]),
+        ),
+    ];
+    let mut m = SheetModel::build(sheets).unwrap();
+    let (area, on) = (range(0, 0, 499, 1), range(0, 0, 9_999, 1));
+    for (f, a, b) in [
+        ("=A1>AVERAGE(A:A)", 0..0, vec![0]),
+        ("=A1>average( $A:$A )/100", 45..500, vec![0]),
+        ("=A1=MAX(B:B,1)-47", 43..44, vec![]),
+        ("=A1=MEDIAN($B:$B)", 47..48, vec![]),
+        ("=A1=COUNT($B:$B)", 2..3, vec![]),
+        ("=A1=LARGE($B:$B,2)", 4..5, vec![3]),
+        ("=A1=MAX('My rates, (new)'!$A:$A)", 97..98, vec![]),
+        ("=A1=MAX('My rates, (new)'!$A:$A)-93", 4..5, vec![3]),
+        // Text that only looks like a call.
+        ("=A1&\"\"=\"MAX(A:A)\"", 0..0, vec![]),
+    ] {
+        let (back, out) = eval(m, area, &[rule(f, &[on])]);
+        m = back;
+        let mut want: BTreeSet<_> = a.map(|r| (r, 0)).collect();
+        want.extend(b.into_iter().map(|r| (r, 1)));
+        assert_eq!(hits(area, &out[0]), want, "{f}");
+    }
+    // Written with its rows a column is read as it is: the same answer. Functions that do see the
+    // blanks below keep the whole column.
+    let mut same: Vec<String> = [
+        "AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "MEDIAN", "PRODUCT",
+    ]
+    .iter()
+    .map(|n| format!("={n}($B:$B)={n}($B$1:$B$1048576)"))
+    .collect();
+    for n in ["LARGE", "SMALL", "PERCENTILE.INC", "QUARTILE.INC"] {
+        same.push(format!("={n}($B:$B,1)={n}($B$1:$B$1048576,1)"));
+    }
+    same.push("=ROWS(A:A)=1048576".into());
+    same.push("=COUNTBLANK(A:A)=1048576-9000".into());
+    for f in &same {
+        let few = range(0, 0, 0, 0);
+        let (back, out) = eval(m, few, &[rule(f, &[on])]);
+        m = back;
+        assert_eq!(out[0], RuleEval::Cells(vec![true]), "{f}");
+    }
 }
 
 /// `$A$1:A1` grows down the column: the last cell, not the first, says what it costs.

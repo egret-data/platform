@@ -9,6 +9,7 @@ use crate::sheet::cond::{
     cmp_decimal, Banding, CondRule, CondStyle, CondTarget, CondWhen, NumOp, PointKind, ScalePoint,
 };
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
+use crate::sheet::cost;
 use crate::sheet::merges;
 use crate::sheet::shift::{self, Axis, Edit};
 use crate::sheet::whitelist::{self, HIDDEN_SHEET};
@@ -276,8 +277,18 @@ fn check_formula(
         row: anchor.r0,
         col: anchor.c0,
     };
-    if let Some((_, sentence)) = whitelist::check_in(formula, &ctx).substitute() {
+    let (verdict, calls) = whitelist::check_costed(formula, &ctx);
+    if let Some((_, sentence)) = verdict.substitute() {
         return Err(sentence);
+    }
+    // Whatever the cells hold and however few are asked for, it would never run. A rule that is
+    // too slow only for a large part of the sheet is stored: a smaller part still gets its colours.
+    let once = std::iter::once(((sheet, 0, 0), calls.as_slice()));
+    if let Err(e) = cost::check_workbook_with(once, |_, _, _| Some(0.0)) {
+        let name = e.refused.first().map_or("It", |(_, name)| name);
+        return Err(format!(
+            "{name} would take too long in a rule. Use smaller numbers, or point it at a cell"
+        ));
     }
     if formula_len(formula) > MAX_RULE_TEXT {
         return Err(too_long());

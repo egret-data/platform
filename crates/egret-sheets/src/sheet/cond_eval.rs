@@ -29,6 +29,88 @@ pub const COND_SHEET: &str = "__cf";
 /// reads one in 13 to 120 ns (release build, 2026-12-27), so this is 0.3 to 2.4 s at most.
 pub const MAX_RANGE_READS: u64 = 20_000_000;
 
+/// Functions whose result blank cells never change. IronCalc still walks all 1,048,576 rows of a
+/// whole column for them (82 ms for `AVERAGE(A:A)`), once per coloured cell.
+const PASS_BLANKS: [&str; 11] = [
+    "AVERAGE",
+    "COUNT",
+    "COUNTA",
+    "LARGE",
+    "MAX",
+    "MEDIAN",
+    "MIN",
+    "PERCENTILE.INC",
+    "PRODUCT",
+    "QUARTILE.INC",
+    "SMALL",
+];
+
+/// `A:C` as `A$1:C$9` for `rows` 9; `None` when `arg` is not whole columns.
+fn first_rows(arg: &str, rows: u64) -> Option<String> {
+    let (sheet, cols) = match arg.rfind('!') {
+        Some(i) => arg.split_at(i + 1),
+        None => ("", arg),
+    };
+    let (a, b) = cols.trim().split_once(':')?;
+    let column = |c: &str| {
+        let c = c.strip_prefix('$').unwrap_or(c);
+        (1..=3).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_alphabetic())
+    };
+    (column(a) && column(b)).then(|| format!("{sheet}{a}$1:{b}${rows}"))
+}
+
+/// `formula` with the whole columns that [`PASS_BLANKS`] functions read cut at `rows`, the last
+/// used row of the workbook: `=A1>AVERAGE(A:A)` costs what the sheet holds. Only plain arguments
+/// are cut: in `COUNT(IF(A:A="",1))` the blanks do count.
+fn to_last_row(formula: &str, rows: u64) -> String {
+    let mut out = String::with_capacity(formula.len() + 16);
+    let mut rest = formula;
+    while let Some(ch) = rest.chars().next() {
+        if ch == '"' || ch == '\'' {
+            let end = rest[1..].find(ch).map_or(rest.len(), |i| i + 2);
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        let name = rest
+            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '$')))
+            .unwrap_or(rest.len());
+        if name == 0 {
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
+            continue;
+        }
+        out.push_str(&rest[..name]);
+        let known = PASS_BLANKS.contains(&cost::bare_upper(&rest[..name]).as_str());
+        rest = &rest[name..];
+        let Some(args) = rest.strip_prefix('(').filter(|_| known) else {
+            continue;
+        };
+        let (mut quoted, mut from, mut cut) = (false, 0, Vec::new());
+        for (i, c) in args.char_indices() {
+            match c {
+                '\'' => quoted = !quoted,
+                _ if quoted => {}
+                ',' | ')' => {
+                    let arg = &args[from..i];
+                    cut.push(first_rows(arg, rows).unwrap_or_else(|| arg.to_string()));
+                    from = i + 1;
+                    if c == ')' {
+                        out.push('(');
+                        out.push_str(&cut.join(","));
+                        out.push(')');
+                        rest = &args[from..];
+                        break;
+                    }
+                }
+                c if c.is_alphanumeric() || " $:.!_".contains(c) => {}
+                _ => break,
+            }
+        }
+    }
+    out
+}
+
 /// What one formula rule gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleEval {
@@ -127,7 +209,7 @@ impl SheetModel {
             let job = Job {
                 rule: i,
                 cells: cells_of(&area, ranges, size),
-                formula: formula.clone(),
+                formula: to_last_row(formula, spent.used.0),
                 anchor: ranges.first().map_or((0, 0), |r| (r.r0, r.c0)),
             };
             if job.cells.is_empty() {

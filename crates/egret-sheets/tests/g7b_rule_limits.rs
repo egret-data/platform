@@ -358,6 +358,28 @@ fn formulas() {
     }
 }
 
+/// Refused on save is only what no part of a sheet could ever show: the rest depends on how much
+/// of it is asked for.
+#[test]
+fn only_a_formula_that_can_never_run_is_too_slow_to_save() {
+    for f in [
+        "=FACT(1E12)>1",
+        "=FACT(A1+1)>1",
+        "=A1>WORKDAY(1,1E9)+COMBIN(1E9,5E8)",
+    ] {
+        let says = bad(formula(f), "when.formula");
+        assert!(says.contains(" would take too long in a rule"), "{says}");
+    }
+    for f in [
+        "=A1>AVERAGE(A:A)",
+        "=FACT(A1)>100",
+        "=VLOOKUP(A1,$A:$B,2,FALSE)>1",
+        "=SUMPRODUCT($A$1:$A$1000*1)>1",
+    ] {
+        ok(formula(f));
+    }
+}
+
 #[test]
 fn a_formula_counts_a_reference_as_two() {
     let text = |n: usize, r: &str| format!("={r}=\"{}\"", "x".repeat(n));
