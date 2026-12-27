@@ -64,6 +64,7 @@ async function openWorkbook(page: Page, st: State) {
     // No live stream, so the screen polls the edit state; the person may comment, which puts Comments beside Share.
     if (call === `GET ${SHEETS}/${WB}/stream`) return json({ error: "busy", code: "rate_limited" }, 429);
     if (path.startsWith(`${SHEETS}/${WB}/edit`)) return json(EDIT_STATE);
+    if (call === `GET ${SHEETS}/${WB}/tables/t1/row-key`) return json({ columns: [] });
     if (call === `GET ${SHEETS}/${WB}/comments`) return json({ threads: [], next: null, open_count: 0 });
     if (call === "GET /api/control-plane/principals") return json([{ name: "carla@example.com", label: "carla@example.com", kind: "user" }]);
     if (call === `GET ${GRANTS}`) {

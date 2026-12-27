@@ -7,6 +7,8 @@ import { ADMIN, Api, WS, type Json } from "./sheetsS2Real";
  * parts the server has, for example `pivots,comments,extract,tables`. The server runs with EGRET_SHEETS__DOC_SCHEMA=2 and has a Trino
  * connection EGRET_E2E_SHEETS_DB (default `fe2-trino`) with `memory.default.fe2_orders`:
  *   id bigint 1..60 · region North/South/East by id % 3 = 0/1/2 · product Coffee/Tea by id % 2 = 0/1 · amount double = id * 10
+ * With EGRET_E2E_TRINO_PORT the connection is made here, to a Trino on 127.0.0.1 without a password, and removed. The part `schema1` is
+ * for a server that keeps documents at schema 1 (EGRET_SHEETS__DOC_SCHEMA=1).
  * Each test makes its own workbook and moves it to the trash.
  */
 const PARTS = (process.env.EGRET_E2E_SHEETS_OBJECTS_REAL ?? "").split(",");
@@ -21,13 +23,21 @@ test.describe("Sheets objects (real server)", () => {
   let admin: Api;
   let source: Json;
   const made: string[] = [];
+  let connection: string | null = null;
   test.beforeAll(async () => {
     if (PARTS[0] === "") return;
     admin = await Api.login("admin", ADMIN);
+    const port = process.env.EGRET_E2E_TRINO_PORT;
+    if (port !== undefined) {
+      const created = await admin.call("POST", `/api/ws/${WS}/databases`, { name: process.env.EGRET_E2E_SHEETS_DB ?? "fe2-trino", engine: "trino", host: "127.0.0.1", port: Number(port), options: { user: "egret" } });
+      expect(created.status, JSON.stringify(created.body)).toBe(200);
+      connection = created.body.id;
+    }
     source = { type: "table", database_id: await admin.databaseId(process.env.EGRET_E2E_SHEETS_DB ?? "fe2-trino"), catalog: "memory", schema: "default", table: "fe2_orders" };
   });
   test.afterAll(async () => {
     for (const id of made) await admin.trash(id).catch(() => {});
+    if (connection !== null) await admin.call("DELETE", `/api/ws/${WS}/databases/${connection}`).catch(() => {});
     await admin?.dispose();
   });
 
@@ -76,6 +86,33 @@ test.describe("Sheets objects (real server)", () => {
     await click(page, 11, 0);
     await says(page, /A12, 18,?300/);
     await shot(page, "table");
+  });
+
+  test("an edit that reaches under a table is refused with its reason, and the next one is saved", async ({ page }) => {
+    needs("tables");
+    const id = await open(page, [table()]);
+    const goTo = async (address: string) => {
+      const name = page.getByRole("textbox", { name: "Name box" });
+      await name.fill(address);
+      await name.press("Enter");
+      await says(page, address);
+    };
+    await goTo("B4");
+    await page.keyboard.type("x");
+    await expect(page.locator('[data-name="pivot-notice"]')).toHaveText('That would overlap the table "Orders" (A2:D11). Move the table or pick another place.');
+    // Rows through the table: only the server says no.
+    await goTo("F5");
+    const b = (await page.locator('[data-name="sheet-tab-grid"] .dvn-scroller').first().boundingBox())!;
+    await page.mouse.click(b.x + 20, b.y + 24 + 4 * 21 + 10, { button: "right" });
+    await page.getByRole("menuitem", { name: /^Insert 1 row above/ }).click();
+    await expect(page.locator('[data-name="sheet-refusal"]')).toContainText('That would split the table "Orders" (A2:D11).');
+    await shot(page, "refused");
+    await expect(page.getByText(/changed by someone else/)).toHaveCount(0);
+    await goTo("F5");
+    await page.keyboard.type("saved");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await cells(id))(4, 5), { timeout: 20_000 }).toBe("saved");
+    await expect(page.locator('[data-name="sheet-refusal"]')).toHaveCount(0);
   });
 
   test("a pivot: its groups and totals are cells of the sheet, read-only, beside its table", async ({ page }) => {
@@ -154,5 +191,38 @@ test.describe("Sheets objects (real server)", () => {
     at = await cells(id);
     expect(column(3, 2).reduce((a, b) => a + b)).toBe(18_300);
     await shot(page, "exploded");
+  });
+
+  test("schema 1: a sheet and a data tab work as before, and nothing offers a table", async ({ page }) => {
+    needs("schema1");
+    const id = await admin.createWorkbook("schema1", { schema: 1, active_tab: "s1", tabs: [{ key: "s1", name: "Plan", kind: "sheet" }, { key: "t1", name: "Orders", kind: "data", source }] });
+    made.push(id);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loginLocalAdmin(page);
+    await page.goto(`/explore/${WS}/sheets/${id}`);
+    await expect(page.locator('[data-name="sheet-tab-grid"] canvas').first()).toBeVisible({ timeout: 60_000 });
+    await click(page, 1, 1);
+    await page.keyboard.type("=SUM(Orders[amount])");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => Number((await cells(id))(1, 1)), { timeout: 30_000 }).toBe(18_300);
+    await page.getByRole("menuitem", { name: "Data", exact: true }).click();
+    for (const name of [/^Extract to cells…/, /^Explode table…/, /^Move or resize table…/]) await expect(page.getByRole("menuitem", { name })).toHaveAttribute("aria-disabled", "true");
+    await expect(page.getByRole("menuitem", { name: /^Explode table…/ })).toHaveAccessibleDescription("This sheet has no connected table");
+    await page.keyboard.press("Escape");
+    // A comment on a row of the data tab.
+    await page.getByRole("tab", { name: "Orders" }).click();
+    const grid = page.locator('[data-name="sheet-grid"]');
+    await expect(grid.locator("canvas").first()).toBeVisible({ timeout: 60_000 });
+    const b = (await grid.boundingBox())!;
+    await page.mouse.click(b.x + 100, b.y + 90, { button: "right" });
+    await page.getByRole("menuitem", { name: "Comment on this row" }).click();
+    const dialog = page.getByRole("dialog", { name: "Row key of Orders" });
+    await dialog.getByRole("checkbox", { name: "id" }).click();
+    await dialog.getByRole("button", { name: "Save row key" }).click();
+    await page.getByRole("textbox", { name: /^Comment on Orders, id \d+/ }).fill("Seen at schema 1");
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await expect(page.locator("[data-thread-id]", { hasText: "Seen at schema 1" })).toBeVisible();
+    await shot(page, "schema1");
+    expect((await admin.workbook(id)).doc.schema).toBe(1);
   });
 });
