@@ -1,4 +1,4 @@
-import type { SheetObject, WorkbookDoc } from "@/api/generated/model";
+import type { ObjectHeader, SheetObject, WorkbookDoc } from "@/api/generated/model";
 import type { CellOp } from "../sheet/types";
 import { footprintOf, tableTab, type TableObject } from "../../doc/objects";
 import { FakeSheetsServer, WB_URL, type Reply } from "./fakeSheetsServer";
@@ -23,6 +23,10 @@ export class FakeObjectsServer extends FakeSheetsServer {
   objectOps: { op: CellOp; write: string | null }[] = [];
   /** Answers the next cells requests with this reply; null lets them through. */
   onOps: ((call: number, ops: CellOp[]) => Reply | null) | null = null;
+  /** The sheet's open says of each table when its data was read, as the server does: pinned while the workbook has a refresh point. */
+  describes = false;
+  /** The source keeps no snapshots, so no refresh point holds its tables. */
+  unpinnable = false;
   /** The write is made, then its answer is lost. */
   loseNextAnswer = false;
   private lastWrite: string | null = null;
@@ -119,6 +123,12 @@ export class FakeObjectsServer extends FakeSheetsServer {
       };
     }
     const reply = super.handle(method, url, body, headers);
+    const host = method === "POST" && route[1] === "open" && this.describes ? this.workbook.doc.tabs?.find(t => t.key === route[0]) : undefined;
+    if (host !== undefined && reply.status === 200) {
+      const pinned = this.refreshPolicy.mode !== "on_open" && !this.unpinnable;
+      const objects = (host.objects ?? []).map((o): ObjectHeader => ({ id: o.id, type: o.type, name: o.name, anchor: o.anchor, footprint: footprintOf(o), columns: [...this.columns], data_as_of: this.dataAsOf, pinned, px: null, fill_sheet: false, viz_type: null }));
+      return { ...reply, body: { ...(reply.body as object), objects } };
+    }
     // A table is read as the data tab it is shaped like: its own sort decides the order of its rows.
     const read = method === "POST" && route[1] === "open" ? this.objects.find(o => o.id === route[0]) : undefined;
     if (read?.type === "table") this.sessionDocs.set(this.sessions.at(-1)!, { schema: 1, active_tab: read.id, tabs: [tableTab(read)] });

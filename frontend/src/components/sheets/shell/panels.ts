@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { hostCanvas } from "../objects/hostCanvas";
 
-export type PanelKind = "history" | "columns" | "pivot" | "chart" | "connections" | "comments";
+export type PanelKind = "history" | "columns" | "pivot" | "chart" | "connections" | "comments" | "table";
 
 export interface PanelState {
   kind: PanelKind;
@@ -16,6 +16,7 @@ export const PANEL_TITLES: Record<PanelKind, string> = {
   chart: "Chart",
   connections: "Data connections",
   comments: "Comments",
+  table: "Table options",
 };
 
 export const GRID_TEST_ID = "workbook-grid";
@@ -34,6 +35,8 @@ export function useSidePanel(): {
   close: () => void;
   /** Follows the active tab with no focus move: a pivot or chart tab shows its editor; `null` closes a pivot or chart editor only. */
   follow: (p: PanelState | null) => void;
+  /** What the panel was about is gone: it closes, and the sheet gets the focus only if the panel had it (or nobody has). */
+  drop: () => void;
 } {
   const [panel, setPanel] = useState<PanelState | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -62,5 +65,13 @@ export function useSidePanel(): {
     });
   }, []);
 
-  return { panel, open, close, follow };
+  const drop = useCallback(() => {
+    const at = document.activeElement;
+    const had = at === null || at === document.body || at.closest("[data-name='side-panel']") !== null;
+    opener.current = null;
+    setPanel(null);
+    if (had) focusGrid();
+  }, []);
+
+  return { panel, open, close, follow, drop };
 }

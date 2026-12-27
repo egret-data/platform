@@ -20,6 +20,10 @@ export type SourceType = TabSource["type"];
 /** What the dialog opens with: a source type and, for a table, the three-part name a catalog page knows. */
 export interface OpenSourceInitial {
   type?: SourceType;
+  databaseId?: string;
+  datasetId?: string;
+  queryId?: string;
+  sql?: string;
   catalog?: string;
   schema?: string;
   table?: string;
@@ -74,16 +78,18 @@ function SourceForm({
 }) {
   const nameErrorId = useId();
   const [type, setType] = useState<SourceType>(initial?.type ?? "table");
-  const [databaseId, setDatabaseId] = useState("");
+  const [databaseId, setDatabaseId] = useState(initial?.databaseId ?? "");
   const [catalog, setCatalog] = useState(initial?.catalog ?? "");
   const [schema, setSchema] = useState(initial?.schema ?? "");
   const [table, setTable] = useState(initial?.table ?? "");
-  const [datasetId, setDatasetId] = useState("");
-  const [queryId, setQueryId] = useState("");
-  const [sql, setSql] = useState("");
+  const [datasetId, setDatasetId] = useState(initial?.datasetId ?? "");
+  const [queryId, setQueryId] = useState(initial?.queryId ?? "");
+  const [sql, setSql] = useState(initial?.sql ?? "");
   const [typedName, setTypedName] = useState<string | null>(null);
   const [forbidden, setForbidden] = useState<string | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
+  /** Said before a change that loses something; the same form sent again makes it. */
+  const [warning, setWarning] = useState<{ asked: string; text: string; again: string } | null>(null);
   const [asking, setAsking] = useState(false);
   // Read by the second of two quick clicks, before React has drawn the first.
   const asked = useRef(false);
@@ -118,8 +124,13 @@ function SourceForm({
           ? queryId ? { type: "saved_query", query_id: queryId } : null
           : databaseId && sql.trim() ? { type: "sql", database_id: databaseId, sql: sql.trim() } : null;
 
+  // Something that is there already keeps its name.
+  const named = !onPicked || words.nameLabel !== null;
+  const ready = source !== null && (!named || (name.trim() !== "" && nameError === null));
+  const warned = warning !== null && warning.asked === JSON.stringify(source) ? warning : null;
+
   async function submit() {
-    if (!source || !name.trim() || nameError !== null) return;
+    if (source === null || !ready) return;
     setForbidden(null);
     if (onPicked) {
       if (asked.current) return;
@@ -130,12 +141,14 @@ function SourceForm({
       onAsking(true);
       setAsking(true);
       setRefused(null);
+      setWarning(null);
       const refusal = await answer;
       asked.current = false;
       onAsking(false);
       setAsking(false);
       if (refusal === null) onOpenChange(false);
       else if (refusal.forbidden !== null) setForbidden(refusal.forbidden);
+      else if (refusal.again !== undefined) setWarning({ asked: JSON.stringify(source), text: refusal.text, again: refusal.again });
       else setRefused(refusal.text);
       return;
     }
@@ -194,7 +207,7 @@ function SourceForm({
             </div>
           )}
 
-          <label className={FIELD}>
+          {named && <label className={FIELD}>
             {onPicked ? words.nameLabel : "Workbook name"}
             <Input
               value={shownName}
@@ -203,7 +216,7 @@ function SourceForm({
               aria-describedby={nameError !== null ? nameErrorId : undefined}
               onChange={(e) => setTypedName(e.target.value)}
             />
-          </label>
+          </label>}
           {nameError !== null && (
             <p id={nameErrorId} role="alert" className="-mt-2 text-xs text-destructive">
               {nameError}
@@ -211,6 +224,11 @@ function SourceForm({
           )}
 
           {forbidden && <SourceForbidden ws={ws} object={forbidden} />}
+          {warned !== null && (
+            <p role="alert" className="text-sm">
+              {warned.text}
+            </p>
+          )}
           {refused !== null && (
             <p role="alert" className="text-sm text-destructive">
               {refused}
@@ -219,23 +237,27 @@ function SourceForm({
 
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" disabled={asking} onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={!source || !name.trim() || nameError !== null || create.isPending || asking}>
-              {onPicked ? (asking ? words.submitting : words.submit) : create.isPending ? "Creating…" : "Create"}
+            <Button type="submit" disabled={!ready || create.isPending || asking}>
+              {onPicked ? (asking ? words.submitting : (warned?.again ?? words.submit)) : create.isPending ? "Creating…" : "Create"}
             </Button>
           </div>
         </form>
   );
 }
 
-/** What a pick was answered: nothing to wait for, or a promise of the refusal (null: done). The dialog stays open, as filled in, until then and after a refusal. */
-export type OnPicked = (source: TabSource, name: string) => void | Promise<{ text: string; forbidden: string | null } | null>;
+/**
+ * What a pick was answered: nothing to wait for, or a promise of the refusal (null: done). The dialog stays open, as filled in, until then
+ * and after a refusal. `again`: not a refusal but a warning; the button says this, and the same source sent again is meant.
+ */
+export type OnPicked = (source: TabSource, name: string) => void | Promise<{ text: string; forbidden: string | null; again?: string } | null>;
 
 /** The dialog's words for what it adds to an open workbook. */
 export interface PickWords {
   title: string;
   description: string;
   noun: "tab" | "table";
-  nameLabel: string;
+  /** Null: what the source is picked for has a name already, so none is asked. */
+  nameLabel: string | null;
   submit: string;
   submitting: string;
 }

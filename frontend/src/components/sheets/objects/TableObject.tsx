@@ -15,6 +15,7 @@ import { MaskedColumnsA11y } from "../grid/maskedHeader";
 import { useGridRows, useSheetTokens } from "../grid/SheetGrid";
 import { isMovedOn, SHEET_MOVED_ON_TEXT } from "../grid/sheet/readRetry";
 import type { CellSource } from "../grid/source/CellSource";
+import type { ServerWindowSource } from "../grid/source/ServerWindowSource";
 import { SHEET_ROW_HEIGHT, sheetTheme, zoomTheme, type SheetThemeMode } from "../grid/theme/sheetTheme";
 import { isUnsupportedEngine } from "../chrome/StatusBar";
 import { NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal } from "../sheetErrors";
@@ -29,6 +30,14 @@ import { TABLE_READ_ONLY, type TableBridge, type TableHandle } from "./useTableB
 import { useTableSource } from "./useTableSource";
 
 export type { TableHandle } from "./useTableBridge";
+
+/** What this table has read: its session once it is open, the columns and the time of its data, or why it could not. */
+export interface TableRead {
+  source: ServerWindowSource | null;
+  meta: readonly SheetColumnMeta[] | null;
+  asOf: string | null;
+  error: unknown;
+}
 
 export interface TableObjectProps {
   ws: string;
@@ -56,7 +65,9 @@ export interface TableObjectProps {
   /** `at`: the header's box in the window. */
   onHeaderMenu?: (columnId: string, at: Rectangle) => void;
   /** The columns this viewer has, and why the rows cannot be read, each time either changes. Must be stable. */
-  onRead?: (read: { meta: readonly SheetColumnMeta[] | null; error: unknown }) => void;
+  onRead?: (read: TableRead) => void;
+  /** Counts up when the person asks to read an unpinned table again (Refresh now). */
+  again?: number;
   gridlines?: boolean;
   /** The viewer's zoom (1 is 100 %). `box`, the heights and `colWidths` have it already; row height, own widths and fonts get it here. */
   zoom?: number;
@@ -89,7 +100,7 @@ const OPEN_FAILED = "This table could not be read from its source.";
  * Its columns are as wide as the sheet's under it, so the sheet's letters line up; the ones past its last sheet column are
  * reached by scrolling sideways inside. Cells are read-only.
  */
-export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, bridge, onSelection, onSelect, onHeaderMenu, onRead, gridlines = true, zoom = 1, movable, chips, menu }: TableObjectProps) {
+export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, bridge, onSelection, onSelect, onHeaderMenu, onRead, again: readAgain = 0, gridlines = true, zoom = 1, movable, chips, menu }: TableObjectProps) {
   // The server could not describe the table for this viewer. Someone without access is not asked again; after another failure
   // Retry asks; a save that got in between is simply read again.
   // What it said holds for the source the table had then: one changed since is asked itself.
@@ -101,7 +112,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   const refused = holds && header?.error === "source_forbidden";
   const [retried, setRetried] = useState(false);
   const unread = holds && header?.error === "source_error" && !retried;
-  const { source, ready, meta, error: openError, retry } = useTableSource({ ws, workbookId, table, header, enabled: !refused && !unread });
+  const { source, ready, meta, asOf, error: openError, retry } = useTableSource({ ws, workbookId, table, header, enabled: !refused && !unread, again: readAgain });
   const [windowError, setWindowError] = useState<{ source: CellSource; error: unknown } | null>(null);
   const failedWindow = windowError !== null && windowError.source === source ? windowError.error : null;
 
@@ -376,7 +387,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
 
   // Access can also end while the table is read: the rows read before go too.
   const refusal = openError ?? failedWindow;
-  useEffect(() => onRead?.({ meta, error: refusal }), [meta, onRead, refusal]);
+  useEffect(() => onRead?.({ source: ready ? source : null, meta, asOf, error: refusal }), [asOf, meta, onRead, ready, refusal, source]);
   const forbidden = refused ? sourceLabel(table.source) : refusal === null ? null : sourceForbiddenObject(refusal);
   const failed = forbidden !== null || unread || openError !== null;
   const again = () => {

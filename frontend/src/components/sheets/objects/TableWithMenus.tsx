@@ -1,7 +1,7 @@
-import type { Rectangle } from "@glide-grid";
+import type { GridSelection, Rectangle } from "@glide-grid";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
-import type { SheetColumnMeta, SortSpec } from "@/api/generated/model";
+import type { SortSpec } from "@/api/generated/model";
 import { ColumnMenu, type MenuAnchor } from "../ColumnMenu";
 import type { ColumnActions } from "../ColumnsPanel";
 import { columnTitle, removeFilter, sortFilterKey, viewColumns } from "../doc/docOps";
@@ -9,12 +9,15 @@ import { editTable, tableTab, type TableObject as TableObjectDoc } from "../doc/
 import { sortRefusal, unsortableText } from "../sheetErrors";
 import { tableActions } from "./tableActions";
 import { TableFilters } from "./TableFilters";
-import { TableObject, type TableHandle, type TableObjectProps } from "./TableObject";
+import type { LiveTables } from "./liveTables";
+import { TableObject, type TableHandle, type TableObjectProps, type TableRead } from "./TableObject";
 
-export interface TableWithMenusProps extends Omit<TableObjectProps, "handleRef" | "onHeaderMenu" | "onRead"> {
+export interface TableWithMenusProps extends Omit<TableObjectProps, "handleRef" | "onHeaderMenu" | "onRead" | "onSelection"> {
   handle: RefObject<TableHandle | null>;
   /** One change of this table; false when it was refused (and said). */
   onChange?: (id: string, fn: (table: TableObjectDoc) => TableObjectDoc) => Promise<boolean>;
+  /** Where it says what it has read and what is selected in it. */
+  live?: LiveTables;
 }
 
 /** The menus and lists below are children of the table to React only; that they have the focus does not mean the person left it. */
@@ -24,11 +27,12 @@ const keepIn = (event: SyntheticEvent) => event.stopPropagation();
  * A connected table with what its headers and its caption offer: the column menu, and filter chips before the table's own menu. A sort the
  * source cannot do is taken back and explained; all of it is kept per table, so what one does never shows on another.
  */
-export function TableWithMenus({ handle, onChange, ...table }: TableWithMenusProps) {
+export function TableWithMenus({ handle, onChange, live, ...table }: TableWithMenusProps) {
   const { table: doc, canWrite, box, zoom = 1 } = table;
   const { id } = doc;
   const may = canWrite && onChange !== undefined;
-  const [read, setRead] = useState<{ meta: readonly SheetColumnMeta[] | null; error: unknown }>({ meta: null, error: null });
+  const [read, setRead] = useState<TableRead>({ source: null, meta: null, asOf: null, error: null });
+  const [picked, setPicked] = useState<GridSelection | null>(null);
   const [menu, setMenu] = useState<({ column: string } & MenuAnchor) | null>(null);
   /** Why the last sort was taken back: in the menu it was picked from. */
   const [refused, setRefused] = useState<{ column: string; text: string } | null>(null);
@@ -37,6 +41,10 @@ export function TableWithMenus({ handle, onChange, ...table }: TableWithMenusPro
 
   const columns = useMemo(() => (read.meta === null ? [] : viewColumns(tableTab(doc), read.meta)), [doc, read.meta]);
   const titles = useMemo(() => new Map(columns.map(c => [c.id, columnTitle(c)])), [columns]);
+  useEffect(() => {
+    live?.set(id, { source: read.source, meta: read.meta, columns: columns.filter(c => !c.hidden), asOf: read.asOf, selection: picked });
+  }, [columns, id, live, picked, read]);
+  useEffect(() => () => live?.rest(id), [id, live]);
   const change = useCallback((fn: (t: TableObjectDoc) => TableObjectDoc) => (onChange === undefined ? Promise.resolve(false) : onChange(id, fn)), [id, onChange]);
 
   const actions = useMemo((): ColumnActions => {
@@ -92,7 +100,7 @@ export function TableWithMenus({ handle, onChange, ...table }: TableWithMenusPro
   );
   return (
     <>
-      <TableObject {...table} handleRef={handle} chips={chips} onRead={setRead} onHeaderMenu={may ? openMenu : undefined} />
+      <TableObject {...table} handleRef={handle} chips={chips} onRead={setRead} onSelection={setPicked} onHeaderMenu={may ? openMenu : undefined} />
       {menu !== null &&
         shown !== undefined &&
         // On the page itself: the table sits in a moved (transformed) layer, where "fixed" is counted from that layer.

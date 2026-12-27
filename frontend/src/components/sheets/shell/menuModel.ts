@@ -38,6 +38,7 @@ import type { SheetGridApi } from "./gridApi";
 import type { MergeMode } from "../grid/sheet/types";
 import { BORDER_PRESETS, DEFAULT_SIDE } from "./format/BorderPicker";
 import type { PanelKind } from "./panels";
+import { tableOptionsAction, type TableOptions } from "../objects/optionsAction";
 
 export type MenuName = "File" | "Edit" | "View" | "Insert" | "Format" | "Data" | "Help";
 export const MENU_ORDER: readonly MenuName[] = ["File", "Edit", "View", "Insert", "Format", "Data", "Help"];
@@ -80,11 +81,13 @@ export interface ShellContext {
   insertChart: () => void;
   insertSheet: () => void;
   insertDataTab: () => void;
-  /** Insert > table when the workbook takes tables on sheets: its label, what it says under it, and why it is off. Without it the item adds a data tab. */
+  /** Data > Table options… (G3 F11); null in a workbook without tables on its sheets. */
+  tableOptions?: TableOptions | null;
   /** Data > Show as a table in the sheet: on a sheet one table fills; null elsewhere. */
   unfill?: (() => void) | null;
+  /** Insert > table when the workbook takes tables on sheets: its label, what it says under it, and why it is off. Without it the item adds a data tab. */
   insertTable?: { label: string; note: string | null; why: string | null } | null;
-  /** The active tab is a data tab whose grid is open. */
+  /** The active tab is a data tab whose grid is open, or a sheet with a connected table. */
   canRefresh: boolean;
   refresh: () => void;
   /** The server has refresh settings for this workbook; without them the menu item is left out. */
@@ -467,6 +470,7 @@ export function buildActions(): ShellAction[] {
     { id: "data.refresh-settings", menu: "Data", label: "Refresh settings…", enabled: always, hidden: ctx => !ctx.hasRefreshSettings, run: ctx => ctx.openRefreshSettings() },
     { id: "data.columns", menu: "Data", label: "Columns…", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
     { id: "data.unfill", menu: "Data", label: "Show as a table in the sheet", write: true, hidden: ctx => ctx.unfill == null, enabled: always, run: ctx => ctx.unfill?.() },
+    tableOptionsAction,
     ...extractActions(),
     moveTableAction,
     // Help

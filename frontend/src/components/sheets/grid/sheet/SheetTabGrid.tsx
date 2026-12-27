@@ -531,7 +531,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const editorRef = useRef<FormulaEditorHandle | null>(null);
   /** The formula bar takes the focus: it goes on with the text of the open cell editor, which closes. */
   const barRef = useRef<FormulaEditorHandle | null>(null);
-  const { bridge, footprints, covered, enterAt, enterTable } = useTableBridge({
+  const { bridge, footprints, covered, enterAt, enterTable, focusTable } = useTableBridge({
     frameRef,
     tables,
     sheet: () => ({ rows: source.rowCount(), cols: source.colCount() }),
@@ -575,6 +575,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       },
       focus: () => gridRef.current?.focus(),
       enterTable: (id, cell) => enterTable(id, cell),
+      focusTable,
       borders: (preset, side) => {
         if (!mayWrite()) return;
         sendNow.current([{ op: "borders", range: rangeNow.current, preset, ...(side === undefined ? {} : { side }) }]);
@@ -599,7 +600,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       commitEditor: () => commitNow.current(),
       editorOpen: () => editingNow.current !== null,
     }),
-    [styleKey, canWrite, object, mayWrite, selectionIsSingle, selectionHasMerge, painter, source, enterTable],
+    [styleKey, canWrite, object, mayWrite, selectionIsSingle, selectionHasMerge, painter, source, enterTable, focusTable],
   );
   useEffect(() => {
     onApi?.(api);

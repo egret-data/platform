@@ -8,7 +8,7 @@ const byId = (id: string) => actions.find(a => a.id === id)!;
 const run = (id: string, ctx = makeCtx()) => byId(id).run(ctx);
 
 describe("a table is selected on the sheet", () => {
-  const ctx = makeCtx({ sheetGrid: makeGrid({ object: { type: "table", name: "Orders" }, selection: { single: false, merged: true, hiddenValues: () => false } }) });
+  const ctx = makeCtx({ sheetGrid: makeGrid({ object: { type: "table", id: "o1", name: "Orders" }, selection: { single: false, merged: true, hiddenValues: () => false } }) });
   it.each(["format.bold", "format.strike", "format.num.dec-more", "format.merge.all", "format.unmerge", "format.borders.all", "format.clear", "format.paint", "edit.cut", "edit.copy", "edit.delete"])("%s is off and says why: its cells are not on screen", id => {
     expect(availability(byId(id), ctx)).toBe('"Orders" is selected. Select cells of the sheet first.');
   });

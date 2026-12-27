@@ -5,9 +5,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { EXTRACT_LABEL } from "./extractActions";
 import { EXTRACT_FORBIDDEN_WHY } from "./extractErrors";
 import { MOVE_TABLE_LABEL } from "../objects/moveActions";
+import { TABLE_OPTIONS_LABEL } from "../objects/optionsAction";
 
 /** The menu of a connected table, in its caption; a right click anywhere on the caption opens it too. */
-export function TableMenu({ name, canExport, onPick, onMove, onFill }: { name: string; canExport: boolean; onPick: (mode: ExtractMode) => void; onMove?: () => void; onFill?: () => void }) {
+export function TableMenu({ name, canExport, onPick, onMove, onFill, onOptions }: { name: string; canExport: boolean; onPick: (mode: ExtractMode) => void; onMove?: () => void; onFill?: () => void; onOptions?: () => void }) {
   const why = useId();
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement | null>(null);
@@ -68,6 +69,16 @@ export function TableMenu({ name, canExport, onPick, onMove, onFill }: { name: s
             }}
           >
             {MOVE_TABLE_LABEL}
+          </DropdownMenuItem>
+        )}
+        {onOptions !== undefined && (
+          <DropdownMenuItem
+            onSelect={() => {
+              picked.current = true;
+              onOptions();
+            }}
+          >
+            {TABLE_OPTIONS_LABEL}
           </DropdownMenuItem>
         )}
         {!canExport && <p id={why} className="px-2 py-1.5 text-xs text-muted-foreground">{EXTRACT_FORBIDDEN_WHY}</p>}

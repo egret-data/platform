@@ -23,8 +23,9 @@ export interface TableEdits {
   /**
    * One change of one table, as one `object_update` and one undo step. It is made on the newest table when its turn comes, so two
    * quick changes add up. Answers null when it is made (or changes nothing), else why not.
+   * `sql`: it brings a SQL query, which needs a permission of its own.
    */
-  change: (id: string, fn: ChangeTable) => Promise<ObjectRefusal | null>;
+  change: (id: string, fn: ChangeTable, options?: { sql?: boolean }) => Promise<ObjectRefusal | null>;
   /** The table as it will be once the changes on their way are made; `table` itself while there are none. */
   shown: (table: TableObject) => TableObject;
 }
@@ -35,7 +36,7 @@ export function useTableEdits(options: TableEditsOptions): TableEdits {
     now.current = options;
   });
   const [waiting, setWaiting] = useState<readonly { id: string; fn: ChangeTable }[]>([]);
-  const change = useCallback(async (id: string, fn: ChangeTable): Promise<ObjectRefusal | null> => {
+  const change = useCallback(async (id: string, fn: ChangeTable, { sql = false }: { sql?: boolean } = {}): Promise<ObjectRefusal | null> => {
     const { gate, ops } = now.current;
     const sender = ops();
     if (sender === null) return { text: "The sheet is still opening, so nothing was changed. Try again in a moment.", forbidden: null, unsure: false, stale: false };
@@ -52,7 +53,7 @@ export function useTableEdits(options: TableEditsOptions): TableEdits {
       );
       return null;
     } catch (error) {
-      const refusal = objectRefusal(error, { control: gate.refusal(), fallback: "The table was not changed." });
+      const refusal = objectRefusal(error, { control: gate.refusal(), sql, fallback: "The table was not changed." });
       if (refusal.stale) sender.reload();
       return refusal;
     } finally {

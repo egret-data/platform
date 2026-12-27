@@ -6,7 +6,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useHasRefreshSettings, useSheetsImportMaxMb, useSheetsMaxRows, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabWarning, Workbook } from "@/api/generated/model";
+import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabSource, TabWarning, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { MenuBar } from "@/components/sheets/shell/MenuBar";
@@ -86,9 +86,14 @@ import {
   takenNames,
   removeTab,
   uniqueTabName,
+  validateTabName,
   viewColumns,
 } from "@/components/sheets/doc/docOps";
-import { editTable, fillTable, tableTab, unfilled } from "@/components/sheets/doc/objects";
+import { editTable, fillTable, tableObjects, tableTab, unfilled, type TableObject as TableObjectDoc } from "@/components/sheets/doc/objects";
+import { LiveTables } from "@/components/sheets/objects/liveTables";
+import { optionsTable } from "@/components/sheets/objects/optionsAction";
+import { TablePane } from "@/components/sheets/objects/TablePanel";
+import { RefreshSection } from "@/components/sheets/refresh/RefreshSection";
 import { StepStores } from "@/components/sheets/doc/stepStore";
 import { redoFrom, undoFrom } from "@/components/sheets/doc/docHistory";
 import { useInsertTable } from "@/components/sheets/objects/useInsertTable";
@@ -1106,10 +1111,47 @@ function Workbench({
   const onRefreshed = () => {
     const doc = valueRef.current.doc;
     dropIdleSources(queryClient, ws, id);
-    retry();
+    if (sheetTab) refreshSheet();
+    else retry();
     void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
   };
   const tabsNow = value.doc.tabs ?? [];
+  // Tables on the open sheet (G3 F11): what each has read, the one that is selected, and the side pane about one of them.
+  const [liveTables] = useState(() => new LiveTables());
+  const [readAgain, setReadAgain] = useState(0);
+  /**
+   * Opens the sheet again, for its formulas, then its tables. A table held at a refresh point follows that point, which the sheet's open
+   * tells it; one that is not (the workbook has none, or its source cannot be held at one) is read again. In this order each opens once.
+   */
+  const refreshSheet = () => void sheetOps.current?.reopen().then(() => setReadAgain(n => n + 1));
+  const sheetTables = sheetTab ? (tab?.objects ?? []).filter((o): o is TableObjectDoc => o.type === "table") : [];
+  const selectedTable = filled?.id ?? (sheetTab && sheetGrid?.object?.type === "table" ? sheetGrid.object.id : null);
+  const paneId = sidePanel.panel?.kind === "table" ? (sidePanel.panel.tabKey ?? null) : null;
+  const paneTable = shownFill !== null && shownFill.id === paneId ? shownFill : (sheetTables.find(t => t.id === paneId) ?? null);
+  const { drop: dropPanel } = sidePanel;
+  useEffect(() => {
+    if (paneId === null) return;
+    if (selectedTable !== null && selectedTable !== paneId) followPanel({ kind: "table", tabKey: selectedTable });
+    else if (paneTable === null) dropPanel();
+  }, [dropPanel, followPanel, paneId, paneTable, selectedTable]);
+  const openTableOptions = (key: string) => sidePanel.open({ kind: "table", tabKey: key });
+  const optionsOf = optionsTable(selectedTable, sheetTables);
+  const tableNames = tableObjects(value.doc).map(({ table }) => ({ key: table.id, name: table.name }));
+  const renameTable = async (table: TableObjectDoc, name: string): Promise<string | null> => {
+    // Its own name is free to it, and so is that of the sheet it fills: both get the new one.
+    const others = [...tabsNow.filter(t => filled?.id !== table.id || t.key !== activeKey), ...tableNames.filter(t => t.key !== table.id)];
+    const why = validateTabName(name, others, null, "table");
+    if (why !== null) return why;
+    const refusal = await changeTable(table.id, t => ({ ...t, name }));
+    if (refusal === null && filled?.id === table.id) edit(c => ({ ...c, doc: patchTab(c.doc, activeKey, x => ({ ...x, name })) }));
+    return refusal?.text ?? null;
+  };
+  const changeSource = async (key: string, next: TabSource) => {
+    const refusal = await changeTable(key, t => ({ ...t, source: next }), { sql: next.type === "sql" });
+    // A table over its cells sees its new source by itself; the grid of a filled sheet opens for the same table, so it is told.
+    if (refusal === null && filled?.id === key) retry();
+    return refusal;
+  };
   // A sheet one table fills is a data tab to the person, in the strip too.
   const stripTabs = tabsNow.map(t => (fillTable(t) === null ? t : { ...t, kind: "data" as const }));
   // Pivots and charts of a schema-2 workbook are objects on a sheet (G4, G5): the tabs made here would be refused by the server.
@@ -1283,8 +1325,9 @@ function Workbench({
     // Refresh of the data tab: its grid opens a new session, and that open is handed to the pivots and charts reading
     // this tab (seedSource), so they re-run on it; no other tab is opened. Not refreshSource here: it would open the
     // tab a second time (a second audit row) and leave the grid and its pivots on different sessions (spec S3-7).
-    canRefresh: tab !== undefined && !sheetTab && !vizTab && current !== null,
-    refresh: retry,
+    canRefresh: sheetTab ? sheetTables.length > 0 : tab !== undefined && !vizTab && current !== null,
+    refresh: sheetTab ? refreshSheet : retry,
+    tableOptions: onSheets ? { why: optionsOf.why, open: () => optionsOf.id !== null && openTableOptions(optionsOf.id) } : null,
     hasRefreshSettings,
     openRefreshSettings: () => setRefreshSettingsOpen(true),
     canGoToRow: tab !== undefined && !sheetTab && !vizTab && meta !== null,
@@ -1614,6 +1657,9 @@ function Workbench({
               onChangeTable={askTable}
               onUndo={undoAny}
               onRedo={redoAny}
+              onTableOptions={openTableOptions}
+              liveTables={liveTables}
+              readAgain={readAgain}
               steps={steps}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
@@ -1777,13 +1823,12 @@ function Workbench({
           open={refreshSettingsOpen}
           onOpenChange={setRefreshSettingsOpen}
           canWrite={writable}
-          tabs={tabsNow}
-          onSheetTab={sheetTab}
+          tabs={[...tableNames, ...tabsNow]}
           onRefreshed={onRefreshed}
           onCloseFocus={() => {
             const grid = sheetTab ? sheetGrid : vizTab ? null : gridHandle.current;
             if (grid === null) return focusMenuBar();
-            grid.focus();
+            if (!sheetTab || selectedTable === null || sheetGrid?.focusTable?.(selectedTable) !== true) grid.focus();
             return true;
           }}
         />
@@ -1805,6 +1850,20 @@ function Workbench({
             <Suspense fallback={<p className="p-3 text-sm text-muted-foreground">Loading comments…</p>}>
               <CommentsPane store={rowStore} canWrite={writable} comments={comments} target={commentTarget} tabName={key => tabByKey(value.doc, key)?.name} onShow={showThread} focusKey={commentFocus} reveal={reveal} onShare={onShare} />
             </Suspense>
+          )}
+          {paneTable !== null && (
+            <TablePane
+              key={paneTable.id}
+              live={liveTables}
+              ws={ws}
+              table={paneTable}
+              meta={paneTable.id === filled?.id ? meta : undefined}
+              canWrite={writable && !lease.blocked}
+              onChange={fn => void askTable(paneTable.id, fn)}
+              onRename={name => renameTable(paneTable, name)}
+              onChangeSource={next => changeSource(paneTable.id, next)}
+              refresh={hasRefreshSettings ? <RefreshSection ws={ws} id={id} canWrite={writable} tabs={[...tableNames, ...tabsNow]} onRefreshed={onRefreshed} onReadAgain={sheetTab ? refreshSheet : retry} onSettings={() => setRefreshSettingsOpen(true)} /> : null}
+            />
           )}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>

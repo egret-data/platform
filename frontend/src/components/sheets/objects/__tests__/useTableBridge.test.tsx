@@ -117,7 +117,7 @@ describe("the keys walk through the sheet and the table", () => {
     await press(into);
     expect(inTable()).toBe(true);
     expect(cellOf("table")).toBe(cell);
-    expect(api!.object).toEqual({ type: "table", name: "Orders" });
+    expect(api!.object).toEqual({ type: "table", id: "o1", name: "Orders" });
     await press(out);
     expect(document.activeElement).toBe(sheetCanvas());
     expect(cellOf("sheet")).toBe(back);
@@ -198,7 +198,7 @@ describe("the keys walk through the sheet and the table", () => {
     await press("ArrowRight");
     for (let i = 0; i < 3; i++) await press("ArrowRight");
     expect([inTable("o1"), inTable("o2")]).toEqual([false, true]);
-    expect(api!.object).toEqual({ type: "table", name: "Items" });
+    expect(api!.object).toEqual({ type: "table", id: "o2", name: "Items" });
   });
 
   it("a merged cell beside the table is reached and left as one cell", async () => {
@@ -542,7 +542,7 @@ describe("copy", () => {
     try {
       await mount([1, 1]);
       await press("ArrowDown");
-      expect(api!.object).toEqual({ type: "table", name: "Orders" });
+      expect(api!.object).toEqual({ type: "table", id: "o1", name: "Orders" });
       act(() => {
         api!.exec("cut");
         api!.exec("copy");
@@ -661,6 +661,6 @@ describe("a formula points at a table", () => {
     click(canvas(), 10, DATA);
     await settle();
     expect(inTable()).toBe(true);
-    expect(api!.object).toEqual({ type: "table", name: "Orders" });
+    expect(api!.object).toEqual({ type: "table", id: "o1", name: "Orders" });
   });
 });
