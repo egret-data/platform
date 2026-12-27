@@ -214,8 +214,13 @@ test.describe("Sheets objects (real server)", () => {
     const grid = page.locator('[data-name="sheet-grid"]');
     await expect(grid.locator("canvas").first()).toBeVisible({ timeout: 60_000 });
     const b = (await grid.boundingBox())!;
-    await page.mouse.click(b.x + 100, b.y + 90, { button: "right" });
-    await page.getByRole("menuitem", { name: "Comment on this row" }).click();
+    // The menu is there once the rows and their comments are read, which comes after the grid is drawn.
+    const onRow = page.getByRole("menuitem", { name: "Comment on this row" });
+    await expect(async () => {
+      await page.mouse.click(b.x + 100, b.y + 90, { button: "right" });
+      await expect(onRow).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: 30_000 });
+    await onRow.click();
     const dialog = page.getByRole("dialog", { name: "Row key of Orders" });
     await dialog.getByRole("checkbox", { name: "id" }).click();
     await dialog.getByRole("button", { name: "Save row key" }).click();
