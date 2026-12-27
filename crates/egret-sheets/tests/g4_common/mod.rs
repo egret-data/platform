@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,8 @@ pub struct Engine {
     /// What each viewer's row filter and masks leave of the table: (region, amount).
     pub rows: Mutex<HashMap<Uuid, Rows>>,
     pub forbidden: Mutex<HashSet<Uuid>>,
+    /// Tables one person is refused: (person, name).
+    pub refused: Mutex<HashSet<(Uuid, String)>>,
     pub expired: Mutex<Option<i64>>,
     /// Pivot statements fail with this text, which holds a value.
     pub failing: Mutex<Option<String>>,
@@ -35,6 +37,8 @@ pub struct Engine {
     pub gate: Mutex<Option<Arc<Semaphore>>>,
     pub delay: Mutex<Duration>,
     pub log: Mutex<Vec<(Uuid, String)>>,
+    /// The table has a date column, `day`.
+    pub dated: AtomicBool,
     pub now: AtomicUsize,
     pub most: AtomicUsize,
 }
@@ -59,6 +63,11 @@ impl Engine {
         if self.forbidden.lock().unwrap().contains(&who.0) {
             return Err(Error::Forbidden);
         }
+        let refused = self.refused.lock().unwrap();
+        if refused.iter().any(|(w, t)| *w == who.0 && sql.contains(t)) {
+            return Err(Error::Forbidden);
+        }
+        drop(refused);
         let at = pinned_ids(&[sql.to_string()]).first().copied();
         if let Some(id) = at.filter(|_| at == *self.expired.lock().unwrap()) {
             return Err(Error::InvalidInput(format!(
@@ -92,6 +101,15 @@ impl Engine {
     }
 }
 
+/// A group's key; [`NO_KEY`] is SQL NULL.
+fn key(k: &str) -> Value {
+    if k == NO_KEY {
+        return Value::Null;
+    }
+    json!(k)
+}
+pub const NO_KEY: &str = "<null>";
+
 /// Keys `region/city`: a row per pair, one per region and the grand total.
 fn two_levels(mine: &Rows, at: i64, total: i64) -> TabularResult {
     let mut rows: Vec<Vec<Value>> = Vec::new();
@@ -99,8 +117,8 @@ fn two_levels(mine: &Rows, at: i64, total: i64) -> TabularResult {
     for (k, v) in mine {
         let (region, city) = k.split_once('/').expect("region/city");
         rows.push(vec![
-            json!(region),
-            json!(city),
+            key(region),
+            key(city),
             json!((v * at).to_string()),
             json!(0),
             json!(0),
@@ -151,11 +169,15 @@ impl QueryExecPort for Engine {
         sql: &str,
     ) -> Result<Vec<ColumnMeta>, Error> {
         self.check(who, sql)?;
-        Ok(vec![
+        let mut cols = vec![
             col("amount", "decimal(12, 2)"),
             col("region", "varchar"),
             col("city", "varchar"),
-        ])
+        ];
+        if self.dated.load(Ordering::SeqCst) {
+            cols.push(col("day", "date"));
+        }
+        Ok(cols)
     }
 
     async fn current_snapshot_as_service(
@@ -229,14 +251,19 @@ impl QueryExecPort for Engine {
         if sql.contains("\"city\"") {
             return Ok(two_levels(&mine, at, total));
         }
+        let dim = if sql.contains("\"day\"") {
+            "day"
+        } else {
+            "region"
+        };
         let mut rows: Vec<Vec<Value>> = mine
             .iter()
-            .map(|(k, v)| vec![json!(k), json!((v * at).to_string()), json!(0)])
+            .map(|(k, v)| vec![key(k), json!((v * at).to_string()), json!(0)])
             .collect();
         rows.push(vec![Value::Null, json!(total.to_string()), json!(1)]);
         Ok(TabularResult {
             columns: vec![
-                col("region", "varchar"),
+                col(dim, "varchar"),
                 col("sum:amount", "decimal(38, 2)"),
                 col("__grp_0", "bigint"),
             ],

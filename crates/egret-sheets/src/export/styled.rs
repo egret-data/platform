@@ -13,13 +13,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Worksheet, XlsxError};
 use serde_json::Value;
 
-use super::format::{classify, CellValue};
+use super::format::{classify, CellValue, DATE_FORMAT};
 use super::xlsx::{fit_text, set_sheet_name, workbook_beside, xlsx_err};
 use super::{Counts, ExportWarning, Result, Written};
 use crate::dto::{BorderSide, BorderStyle, Cell, CellRange, ColumnType, HAlign, VAlign, Wrap};
 use crate::import::detect::number_text;
 use crate::import::xlsx_formats::MAX_MERGED_CELLS;
 use crate::sheet::content::{Grid, StyleAttrs, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT};
+use crate::sheet::overlay::date_serial;
 
 /// What a cell without a font or a size shows (the grid font). The file's default is the same,
 /// so only a font the user chose is one in the file.
@@ -54,6 +55,8 @@ pub struct StyledSheet {
     pub truncated: bool,
     /// Merges past the limit, or cut by the edge of the selection or by the row cap.
     pub merges_left_out: u64,
+    /// Conditional formatting rules and alternating colours that touch the file's cells.
+    pub rules_left_out: u64,
 }
 
 impl StyledSheet {
@@ -65,6 +68,14 @@ impl StyledSheet {
         selection: Option<CellRange>,
         max_rows: u64,
     ) -> Self {
+        // Without a selection also those past the last filled cell.
+        let everything = CellRange {
+            r0: 0,
+            c0: 0,
+            r1: u32::MAX,
+            c1: u32::MAX,
+        };
+        let rules_left_out = rules_on(grid, &selection.unwrap_or(everything));
         let range = match selection {
             Some(r) => r,
             None => {
@@ -75,7 +86,10 @@ impl StyledSheet {
                     .map(|(&k, _)| k)
                     .chain(grid.merges.iter().map(|m| (m.r1, m.c1)));
                 let Some((r1, c1)) = corners.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))) else {
-                    return Self::default();
+                    return Self {
+                        rules_left_out,
+                        ..Self::default()
+                    };
                 };
                 CellRange {
                     r0: 0,
@@ -96,7 +110,10 @@ impl StyledSheet {
             ..Self::default()
         };
 
-        let mut index: HashMap<&StyleAttrs, usize> = HashMap::new();
+        out.rules_left_out = rules_left_out;
+
+        // By look, and whether it gets the format of a date.
+        let mut index: HashMap<(&StyleAttrs, bool), usize> = HashMap::new();
         for (&(r, c), cell) in grid.cells.range((range.r0, 0)..=(last, u32::MAX)) {
             if c < range.c0 || c > range.c1 {
                 continue;
@@ -105,8 +122,16 @@ impl StyledSheet {
             if v == Cell::Null && cell.style.is_default() {
                 continue;
             }
-            let style = *index.entry(&cell.style).or_insert_with(|| {
-                out.styles.push(cell.style.clone());
+            let (v, is_date) = match real_date(&v) {
+                Some(serial) => (serial, cell.style.num_fmt.is_none()),
+                None => (v, false),
+            };
+            let style = *index.entry((&cell.style, is_date)).or_insert_with(|| {
+                let mut style = cell.style.clone();
+                if is_date {
+                    style.num_fmt = Some(DATE_FORMAT.into());
+                }
+                out.styles.push(style);
                 out.styles.len() - 1
             });
             out.cells.push((r, c, v, style));
@@ -235,6 +260,16 @@ fn format(s: &StyleAttrs) -> Format {
     f
 }
 
+/// A date (the label of a pivot's date group) as the number Excel keeps for it. Text before
+/// March 1900: Excel's calendar is a day off there.
+fn real_date(v: &Cell) -> Option<Cell> {
+    let Cell::D { v } = v else { return None };
+    let serial = date_serial(v).filter(|n| *n >= 61.0)?;
+    Some(Cell::N {
+        v: serial.to_string(),
+    })
+}
+
 /// Write `sheet` to `path`, its one worksheet named after `name`. `Ok(None)`: `stop` was set.
 pub fn write_styled_sheet(
     path: &Path,
@@ -248,6 +283,7 @@ pub fn write_styled_sheet(
         .map_err(xlsx_err)?;
     let mut counts = Counts {
         merges: sheet.merges_left_out,
+        rules: sheet.rules_left_out,
         ..Counts::default()
     };
     let ws = wb.add_worksheet_with_constant_memory().map_err(xlsx_err)?;
@@ -354,6 +390,23 @@ pub fn has_formats(grid: &Grid, range: CellRange) -> bool {
             .cells
             .range((range.r0, 0)..=(range.r1, u32::MAX))
             .any(|(&(_, c), cell)| c >= range.c0 && c <= range.c1 && !cell.style.is_default())
+}
+
+/// The conditional formatting rules and alternating colours of `grid` that touch `range`.
+pub fn rules_on(grid: &Grid, range: &CellRange) -> u64 {
+    use crate::sheet::cond::CondTarget;
+    let on = |r: &CellRange| crate::sheet::merges::intersects(r, range);
+    let rules = grid.cond_formats.iter().filter(|r| match &r.target {
+        CondTarget::Cells { ranges } => ranges.iter().any(on),
+        CondTarget::Columns { .. } => false,
+    });
+    (rules.count() + grid.banding.iter().filter(|b| on(&b.range)).count()) as u64
+}
+
+/// The notice of a file whose table or tab has `n` rules or alternating colours.
+pub fn rules_not_exported(n: u64) -> Option<ExportWarning> {
+    let code = super::ExportWarningCode::RulesNotExported;
+    (n > 0).then_some(ExportWarning { code, count: n })
 }
 
 /// The notice of a CSV file made from a formatted tab.

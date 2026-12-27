@@ -47,7 +47,8 @@ use crate::sheet::unknown::{Reach, Unknown};
 use crate::source::ResolvedSource;
 use crate::viz::cache::{CachedViz, Clock};
 use crate::viz::layout::{
-    columns_by_definition, layout, LayoutError, LayoutInput, PivotLayout, MAX_PIVOT_CELLS,
+    columns_by_definition, layout, DrillCell, LayoutError, LayoutInput, PivotLayout,
+    MAX_PIVOT_CELLS,
 };
 use crate::viz::run::{effective_viz, run_with_pins, to_internal, Answer, DEADLINE};
 use crate::viz::{Labels, SheetViz, VizError};
@@ -799,6 +800,32 @@ impl PivotGap {
     }
 }
 
+/// Why a cell of a pivot has no keys.
+#[derive(Debug)]
+pub(crate) enum NoKeys {
+    /// No such pivot on the sheet.
+    Gone,
+    Outside,
+    /// A header, or the name of a group.
+    Label,
+    NoResult(Box<PivotGap>),
+}
+
+/// The gap a pivot that is not `ok` leaves. `place`: what follows its name.
+fn no_result(o: &SheetObject, view: &PivotView, place: &str) -> PivotGap {
+    let why = match (view.state, &view.message) {
+        (_, Some(m)) => m.as_str(),
+        (PivotState::Empty, None) => "It has nothing to show yet.",
+        (_, None) => "It is not calculated yet. Try again in a moment.",
+    };
+    PivotGap {
+        id: o.id().to_string(),
+        state: view.state,
+        code: view.code.clone(),
+        message: format!("The pivot \"{}\"{place} has no result. {why}", o.name()),
+    }
+}
+
 fn view(state: PivotState) -> PivotView {
     PivotView {
         state,
@@ -1186,21 +1213,10 @@ impl PreparedPivots {
             let Some(p) = placed.get(o.id()) else {
                 continue;
             };
-            let why = match (p.view.state, &p.view.message) {
-                (PivotState::Ok, _) => continue,
-                (_, Some(m)) => m.as_str(),
-                (PivotState::Empty, None) => "It has nothing to show yet.",
-                (_, None) => "It is not calculated yet. Try again in a moment.",
-            };
-            let gap = || PivotGap {
-                id: o.id().to_string(),
-                state: p.view.state,
-                code: p.view.code.clone(),
-                message: format!(
-                    "The pivot \"{}\" in this range has no result. {why}",
-                    o.name()
-                ),
-            };
+            if p.view.state == PivotState::Ok {
+                continue;
+            }
+            let gap = || no_result(o, &p.view, " in this range");
             let inside = meets(&p.footprint, range);
             if p.view.state == PivotState::Empty {
                 if inside {
@@ -1217,6 +1233,82 @@ impl PreparedPivots {
             }
         }
         reaching.or(empty)
+    }
+
+    /// The keys behind the value cell `at` of pivot `id` on sheet `tab`, from its anchor.
+    pub(crate) fn cell_keys(
+        &self,
+        model: &SheetModel,
+        placed: &Placed,
+        tab: &str,
+        id: &str,
+        at: Anchor,
+    ) -> Result<DrillCell, NoKeys> {
+        let doc = self.doc.as_deref().ok_or(NoKeys::Gone)?;
+        let sheet = doc.tabs.iter().find(|t| t.key == tab);
+        let pivot = sheet.and_then(|t| t.objects.iter().find(|o| o.id() == id));
+        let (Some(pivot), Some(stands)) = (pivot, placed.get(id)) else {
+            return Err(NoKeys::Gone);
+        };
+        let shown = model.overlays(tab).iter().find(|o| o.object == id);
+        match shown.map(|o| &o.outcome) {
+            Some(OverlayOutcome::Placed(l)) if stands.view.state == PivotState::Ok => {
+                if at.r >= l.rows || at.c >= l.cols {
+                    return Err(NoKeys::Outside);
+                }
+                l.paths(at.r, at.c).ok_or(NoKeys::Label)
+            }
+            _ => Err(NoKeys::NoResult(Box::new(no_result(
+                pivot,
+                &stands.view,
+                "",
+            )))),
+        }
+    }
+
+    /// A notice for every pivot without a result that leaves something out of a file of `range` of
+    /// sheet `tab`: it stands there or may fill a cell there, or a formula there reads it, on any
+    /// sheet. The file's job is stored, so none of them says how large a pivot is.
+    pub(crate) fn left_out(
+        &self,
+        model: &mut SheetModel,
+        placed: &Placed,
+        tab: &str,
+        range: &CellRange,
+    ) -> Vec<dto::ExportWarning> {
+        let mut out = Vec::new();
+        for (on, o, viz) in self.doc.iter().flat_map(|d| pivots(&d.tabs)) {
+            let Some(p) = placed.get(o.id()) else {
+                continue;
+            };
+            let merges = model.tab(&on.key).map_or(&[][..], |t| &t.grid.merges);
+            let Some(area) = self.unknown_cells(p, viz, &on.objects, merges) else {
+                continue;
+            };
+            let here = on.key == tab
+                && (meets(&p.footprint, range) || model.reads_unknown(tab, &area, range));
+            if !here && !model.rests_on(tab, range, &on.key, &area) {
+                continue;
+            }
+            let why = match (p.view.state, &p.view.message) {
+                (PivotState::Blocked, _) => {
+                    "It does not fit where it is. Open its sheet to see what is in the way."
+                }
+                (PivotState::Pending, _) | (_, None) => {
+                    "It was not calculated in time. Try the export again."
+                }
+                (_, Some(m)) => m.as_str(),
+            };
+            out.push(dto::ExportWarning {
+                code: dto::ExportWarningCode::PivotWithoutResult,
+                message: format!(
+                    "The pivot \"{}\" has no result in this file. {why}",
+                    o.name()
+                ),
+                count: None,
+            });
+        }
+        out
     }
 
     /// Whether a pivot that sheet `tab` shows, or its formulas read on another sheet, is not

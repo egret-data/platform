@@ -102,6 +102,8 @@ struct Ref {
     form: Form,
     a: Pt,
     b: Pt,
+    /// Characters it takes as written, the sheet name included.
+    len: usize,
 }
 
 enum Outcome {
@@ -161,6 +163,14 @@ pub fn refs(input: &str) -> Vec<(Option<String>, CellRange)> {
     if read.is_err() {
         out.clear();
     }
+    out
+}
+
+/// Characters each cell reference of formula `input` takes as written, the sheet name included.
+pub(crate) fn ref_lengths(input: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let still = Edit::Offset { dr: 0, dc: 0 };
+    rewrite_seen(input, "", &still, &mut |r| out.push(r.len));
     out
 }
 
@@ -271,6 +281,7 @@ fn rewrite_seen(
                     form: Form::Cell,
                     a: pt,
                     b: pt,
+                    len: n,
                 };
                 seen(&r);
                 changed |= emit(&mut out, &text, &r, here, edit);
@@ -299,6 +310,7 @@ fn rewrite_seen(
                         abs_row: right.absolute_row,
                         abs_col: right.absolute_column,
                     },
+                    len: n,
                 };
                 seen(&r);
                 changed |= emit(&mut out, &text, &r, here, edit);

@@ -57,13 +57,18 @@ impl UnknownCells {
         self.reads.remove(k);
     }
 
+    /// The formulas held because of a pivot without a result.
+    pub(super) fn held(&self) -> impl Iterator<Item = &Key> + '_ {
+        self.held.iter()
+    }
+
     pub(super) fn holds(&self, k: &Key) -> bool {
         self.held.contains(k)
     }
 }
 
 /// Rows with something in them, in order, by sheet and column.
-type Columns = BTreeMap<(u32, u32), Vec<u32>>;
+pub(super) type Columns = BTreeMap<(u32, u32), Vec<u32>>;
 
 fn overlap(a: &CellRange, b: &CellRange) -> Option<CellRange> {
     let both = CellRange {
@@ -199,6 +204,38 @@ impl SheetModel {
         area.meets(t.sheet, range, &filled)
     }
 
+    /// Whether one of `ranges` (sheet, cells) has a cell a pivot without a result may fill.
+    pub(super) fn meets_unknown(&self, ranges: &[(u32, CellRange)]) -> bool {
+        ranges.iter().any(|(sheet, range)| {
+            let areas = self.unknown.areas.get(sheet).into_iter().flatten();
+            let tab = self.tabs.get(*sheet as usize).map(|t| t.key.as_str());
+            areas
+                .into_iter()
+                .any(|a| tab.is_some_and(|t| self.reads_unknown(t, a, range)))
+        })
+    }
+
+    /// Whether a formula in `range` of `tab` rests on a cell of `area`, which is on sheet `on`.
+    pub(crate) fn rests_on(
+        &mut self,
+        tab: &str,
+        range: &CellRange,
+        on: &str,
+        area: &Unknown,
+    ) -> bool {
+        let key = |m: &Self, t: &str| m.tab(t).map(|t| t.sheet);
+        let (Some(tab), Some(on)) = (key(self, tab), key(self, on)) else {
+            return false;
+        };
+        let resting = self.resting_on(
+            |sheet| sheet == on,
+            |sheet, read, filled| sheet == on && area.meets(sheet, read, filled),
+        );
+        resting.iter().any(|(s, r, c)| {
+            *s == tab && (range.r0..=range.r1).contains(r) && (range.c0..=range.c1).contains(c)
+        })
+    }
+
     /// The other sheets the formulas of each sheet point at, by key, for a model with unknown
     /// cells; empty for any other.
     pub(crate) fn sheets_read(&self) -> BTreeMap<String, BTreeSet<String>> {
@@ -318,7 +355,7 @@ impl SheetModel {
 
     /// The formulas that read a cell for which `direct` holds (sheet, range, the filled cells of
     /// the `watched` sheets), or read a formula that does.
-    fn resting_on(
+    pub(super) fn resting_on(
         &mut self,
         watched: impl Fn(u32) -> bool,
         direct: impl Fn(u32, &CellRange, &Columns) -> bool,

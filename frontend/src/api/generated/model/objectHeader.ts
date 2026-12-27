@@ -8,6 +8,7 @@
 import type { Anchor } from './anchor';
 import type { CellRange } from './cellRange';
 import type { ChartPx } from './chartPx';
+import type { CondRule } from './condRule';
 import type { ObjectHeaderError } from './objectHeaderError';
 import type { PivotView } from './pivotView';
 import type { SheetColumnMeta } from './sheetColumnMeta';
@@ -41,5 +42,10 @@ export interface ObjectHeader {
      */
   viz_type: string | null;
   error?: null | ObjectHeaderError;
+  /**
+     * A table's conditional formatting rules, first rule first (G7b); absent when there are
+     * none, and with any `error`, because a rule names columns. The only place they are sent.
+     */
+  cond_formats?: CondRule[];
   pivot?: null | PivotView;
 }

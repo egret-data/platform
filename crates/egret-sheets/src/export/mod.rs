@@ -121,6 +121,8 @@ pub enum ExportWarningCode {
     NotANumber,
     /// Merged areas the file leaves out ([`styled::StyledSheet::merges_left_out`]).
     MergesNotExported,
+    /// Conditional formatting rules and alternating colours, which no file has yet.
+    RulesNotExported,
     /// A CSV file of a tab with formats; not counted.
     FormatsNotInCsv,
 }
@@ -150,6 +152,14 @@ impl ExportWarning {
                 "{n} merged {} left out of the file.",
                 if n == 1 { "area was" } else { "areas were" },
             ),
+            ExportWarningCode::RulesNotExported => format!(
+                "{n} conditional formatting {} left out of the file; its colours are not exported.",
+                if n == 1 {
+                    "rule or range of alternating colours was"
+                } else {
+                    "rules and ranges of alternating colours were"
+                },
+            ),
             ExportWarningCode::FormatsNotInCsv => {
                 "CSV files hold values only; formatting is not included.".into()
             }
@@ -161,6 +171,7 @@ impl ExportWarning {
             ExportWarningCode::TextTruncated => dto::ExportWarningCode::TextTruncated,
             ExportWarningCode::NotANumber => dto::ExportWarningCode::NotANumber,
             ExportWarningCode::MergesNotExported => dto::ExportWarningCode::MergesNotExported,
+            ExportWarningCode::RulesNotExported => dto::ExportWarningCode::RulesNotExported,
             ExportWarningCode::FormatsNotInCsv => dto::ExportWarningCode::FormatsNotInCsv,
         };
         dto::ExportWarning {
@@ -177,6 +188,7 @@ pub(crate) struct Counts {
     pub truncated: u64,
     pub not_a_number: u64,
     pub merges: u64,
+    pub rules: u64,
 }
 
 impl Counts {
@@ -185,6 +197,7 @@ impl Counts {
             (ExportWarningCode::TextTruncated, self.truncated),
             (ExportWarningCode::NotANumber, self.not_a_number),
             (ExportWarningCode::MergesNotExported, self.merges),
+            (ExportWarningCode::RulesNotExported, self.rules),
         ]
         .into_iter()
         .filter(|(_, n)| *n > 0)

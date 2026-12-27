@@ -65,6 +65,34 @@ pub fn normalise(merges: &mut Vec<CellRange>) {
     merges.dedup();
 }
 
+/// Lines `lo..=hi` after inserting or deleting `count` lines at `at`; `None` when all are deleted.
+pub(crate) fn shift_line(
+    lo: u32,
+    hi: u32,
+    at: u32,
+    count: u32,
+    insert: bool,
+) -> Option<(u32, u32)> {
+    let end = at.saturating_add(count);
+    if insert {
+        Some(if lo >= at {
+            (lo.saturating_add(count), hi.saturating_add(count))
+        } else if hi >= at {
+            (lo, hi.saturating_add(count))
+        } else {
+            (lo, hi)
+        })
+    } else {
+        let len = hi - lo + 1;
+        let gone = (hi.min(end.saturating_sub(1)) + 1).saturating_sub(lo.max(at));
+        if gone >= len {
+            return None;
+        }
+        let start = if lo >= end { lo - count } else { lo.min(at) };
+        Some((start, start + len - gone - 1))
+    }
+}
+
 /// `range` after inserting (`insert`) or deleting `count` rows or columns at `at`.
 ///
 /// Insert: a range starting at or after `at` moves; one that `at` falls inside (after its
@@ -78,26 +106,7 @@ pub fn shift_range(
     insert: bool,
 ) -> Option<CellRange> {
     use crate::sheet::shift::Axis;
-    let end = at.saturating_add(count);
-    let line = |lo: u32, hi: u32| -> Option<(u32, u32)> {
-        if insert {
-            Some(if lo >= at {
-                (lo + count, hi + count)
-            } else if hi >= at {
-                (lo, hi + count)
-            } else {
-                (lo, hi)
-            })
-        } else {
-            let len = hi - lo + 1;
-            let gone = (hi.min(end.saturating_sub(1)) + 1).saturating_sub(lo.max(at));
-            if gone >= len {
-                return None;
-            }
-            let start = if lo >= end { lo - count } else { lo.min(at) };
-            Some((start, start + len - gone - 1))
-        }
-    };
+    let line = |lo: u32, hi: u32| shift_line(lo, hi, at, count, insert);
     match axis {
         Axis::Rows => line(range.r0, range.r1).map(|(r0, r1)| CellRange { r0, r1, ..*range }),
         Axis::Cols => line(range.c0, range.c1).map(|(c0, c1)| CellRange { c0, c1, ..*range }),

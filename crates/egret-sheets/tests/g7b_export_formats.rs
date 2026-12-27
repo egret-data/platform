@@ -776,6 +776,38 @@ fn a_selection_takes_only_its_own_part() {
     assert!(cols.iter().all(|&(a, b)| a >= 3 && b <= 5), "{cols:?}");
 }
 
+/// The labels of a pivot's date group. Excel's calendar is a day off before March 1900, so those
+/// stay text; a format the author gave the label wins over the plain date format.
+#[test]
+fn dates_of_a_pivot_are_excels_from_march_1900() {
+    let days = ["1900-01-01", "1900-02-28", "1900-03-01", "2026-12-27"];
+    let mut g = Grid::default();
+    for r in 0..4 {
+        put(&mut g, r, 0, "", StyleAttrs::default());
+    }
+    let own = StyleAttrs {
+        num_fmt: Some("mmm yyyy".into()),
+        ..StyleAttrs::default()
+    };
+    put(&mut g, 4, 0, "", own);
+    let values: Vec<Cell> = days
+        .iter()
+        .chain([&days[3]])
+        .map(|v| Cell::D { v: v.to_string() })
+        .collect();
+    let s = StyledSheet::new(&g, |r, _| values.get(r as usize), None, 10);
+    let bytes = write(&s).0;
+    for (r, day) in (0..2).zip(days) {
+        assert_eq!(at(&bytes, r, 0), Data::String(day.into()));
+    }
+    let xml = sheet_xml(&bytes);
+    assert!(xml.contains("<v>61</v>"), "{xml}");
+    assert_eq!(xml.matches("<v>46383</v>").count(), 2, "{xml}");
+    let styles = part(&bytes, "xl/styles.xml");
+    assert!(styles.contains(r#"formatCode="mmm yyyy""#), "{styles}");
+    assert!(styles.contains(r#"formatCode="yyyy-mm-dd""#), "{styles}");
+}
+
 #[test]
 fn a_stop_ends_the_writing() {
     let d = tmp();
@@ -892,4 +924,39 @@ async fn the_row_cap_applies_to_a_styled_export() {
     assert_eq!(done["truncated"], true);
     assert_eq!(at(&bytes, 1, 0), Data::Float(2469.0));
     assert_eq!(at(&bytes, 3, 2), Data::Empty);
+}
+
+/// Until rules are written to files (B7), a file says that it leaves them out, with a count only.
+#[tokio::test]
+async fn a_file_says_that_rules_and_alternating_colours_are_not_in_it() {
+    let f = fixture().await;
+    let wb = formatted_tab(&f).await;
+    let range = json!({ "r0": 0, "c0": 0, "r1": 1, "c1": 0 });
+    f.ops(
+        wb,
+        "s1",
+        json!([
+            { "op": "cond_insert", "at": 0, "rule": { "id": "a", "style": { "fill": "#fde2e1" },
+              "target": { "kind": "cells", "ranges": [range] },
+              "when": { "kind": "number", "op": "gt", "a": "48151623" } } },
+            { "op": "band_set", "band": { "id": "b", "range": range, "first": "#ffffff",
+              "second": "#f3f4f6" } },
+        ]),
+    )
+    .await;
+    let notice = |done: &serde_json::Value| {
+        let list = done["warnings"].as_array().cloned().unwrap_or_default();
+        list.into_iter().find(|w| w["code"] == "rules_not_exported")
+    };
+    for format in ["xlsx", "csv"] {
+        let (done, _) = xlsx(&f, wb, json!({ "format": format, "scope": "tab" })).await;
+        let w = notice(&done).unwrap_or_else(|| panic!("{format}: {done}"));
+        assert_eq!(w["count"], 2);
+        assert!(!w.to_string().contains("48151623"), "{w}");
+        // A part without them.
+        let body = json!({ "format": format, "scope": "selection",
+                           "selection": { "r0": 3, "c0": 2, "r1": 3, "c1": 2 } });
+        let (done, _) = xlsx(&f, wb, body).await;
+        assert_eq!(notice(&done), None, "{format}: {done}");
+    }
 }

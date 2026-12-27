@@ -31,6 +31,9 @@ export interface Workbook {
      * reapplied.
      */
   layout_rev?: number;
-  /** S5 §5: the last `rev` made by a document PUT or a version restore (not cell ops). */
+  /**
+     * S5 §5: the last `rev` made by a document PUT or a version restore, or by cell ops that
+     * changed conditional formatting rules or alternating colours: open the tab again.
+     */
   doc_rev?: number;
 }

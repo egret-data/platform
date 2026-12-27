@@ -558,6 +558,7 @@ async fn rename_in_formulas(
                 changed = true;
             }
         }
+        changed |= crate::sheet::cond_rules::rename(&mut grid.cond_formats, &edit);
         if changed {
             let c = NewContent::of(grid.to_content(), grid.filled());
             put_content(conn, workbook_id, &c).await?;
@@ -1036,6 +1037,23 @@ fn moves_layout(previous: &WorkbookDoc, doc: &WorkbookDoc) -> bool {
     names(previous) != names(doc)
 }
 
+/// Whether a table has other conditional formatting rules in `doc` than in `previous` (G7b). The
+/// tables that came or went move the layout.
+fn changes_table_rules(previous: &WorkbookDoc, doc: &WorkbookDoc) -> bool {
+    fn rules(d: &WorkbookDoc) -> impl Iterator<Item = (&str, &[crate::dto::CondRule])> {
+        let objects = d.tabs.iter().flat_map(|t| &t.objects);
+        objects.filter_map(|o| match o {
+            crate::dto::SheetObject::Table {
+                id, cond_formats, ..
+            } => Some((id.as_str(), cond_formats.as_slice())),
+            _ => None,
+        })
+    }
+    let before: std::collections::BTreeMap<_, _> = rules(previous).collect();
+    let mut now = rules(doc);
+    now.any(|(id, list)| before.get(id).is_some_and(|old| *old != list))
+}
+
 /// What a save writes besides the document.
 enum Save<'a> {
     /// A client PUT: content refs are settled against the stored document.
@@ -1044,8 +1062,13 @@ enum Save<'a> {
         max_sheet_rows: u32,
     },
     /// A cell-ops save: the server built the refs and brings the new contents. `layout`: the
-    /// ops inserted or deleted rows or columns (S5 `layout_rev`).
-    Ops(&'a [NewContent], bool),
+    /// ops inserted or deleted rows or columns (S5 `layout_rev`). `rules`: a sheet's rules or
+    /// alternating colours changed (`doc_rev`, as other readers must open the tab again).
+    Ops {
+        contents: &'a [NewContent],
+        layout: bool,
+        rules: bool,
+    },
 }
 
 /// Save a new document under optimistic concurrency.
@@ -1135,6 +1158,7 @@ pub async fn update_contents(
         expected_rev,
         contents,
         layout,
+        false,
         &[],
         "",
     )
@@ -1154,10 +1178,15 @@ pub async fn update_contents_placed(
     expected_rev: i64,
     contents: &[NewContent],
     layout: bool,
+    rules: bool,
     ops: &[crate::dto::CellOp],
     tab: &str,
 ) -> Result<(UpdateOutcome, bool, Vec<crate::dto::CellOp>)> {
-    let save = Save::Ops(contents, layout);
+    let save = Save::Ops {
+        contents,
+        layout,
+        rules,
+    };
     let mut rewrote = false;
     let mut job = places::Job {
         ops,
@@ -1283,7 +1312,11 @@ async fn save_doc_flagged(
                 previous.as_ref().is_none_or(|p| moves_layout(p, &doc)),
             )
         }
-        Save::Ops(contents, layout) => {
+        Save::Ops {
+            contents,
+            layout,
+            rules,
+        } => {
             for c in contents {
                 put_content(&mut tx, id, c).await?;
             }
@@ -1295,8 +1328,12 @@ async fn save_doc_flagged(
             }
             // An `object_update` that renames a table moves it like the same PUT would.
             let renamed = previous.as_ref().is_some_and(|p| moves_layout(p, &doc));
+            let rules = rules
+                || previous
+                    .as_ref()
+                    .is_some_and(|p| changes_table_rules(p, &doc));
             prev_doc = previous;
-            (false, layout || renamed)
+            (rules, layout || renamed)
         }
     };
     let doc_json = doc_to_json(&doc)?;

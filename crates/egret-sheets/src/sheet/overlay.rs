@@ -140,6 +140,10 @@ impl SheetOverlays {
         })
     }
 
+    pub(super) fn shown(&self) -> &[Overlay] {
+        &self.list
+    }
+
     /// The row and column after the last covered cell.
     pub(super) fn end(&self) -> (u32, u32) {
         self.list.iter().fold((0, 0), |(r, c), o| {
@@ -206,7 +210,7 @@ impl SheetOverlays {
 }
 
 /// The serial of `YYYY-MM-DD` when spreadsheets have one (from 1900 on).
-fn date_serial(v: &str) -> Option<f64> {
+pub(crate) fn date_serial(v: &str) -> Option<f64> {
     let d = chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()?;
     let epoch = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?;
     let days = d.signed_duration_since(epoch).num_days();

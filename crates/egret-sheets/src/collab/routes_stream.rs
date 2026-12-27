@@ -46,7 +46,7 @@ pub const RETRY_MS: u64 = 1_000;
     get,
     path = "/api/v1/ws/{ws}/sheets/{id}/stream",
     summary = "Live changes of a workbook",
-    description = "Server-sent events (S5 spec §9.3): `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
+    description = "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
