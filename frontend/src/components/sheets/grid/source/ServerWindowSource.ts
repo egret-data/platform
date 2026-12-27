@@ -17,6 +17,8 @@ import type { Cell, CellSource } from "./CellSource.js";
 
 /** Spec §6: one window request reads at most this many rows (the workspace's `window_max_rows` can only lower it). */
 export const MAX_WINDOW_ROWS = 500;
+/** Rows below this are read without an order (`FIRST_SCREEN_ROWS` in the server's `window.rs`). */
+const FIRST_SCREEN_ROWS = 500;
 
 /** How long the build bar stays after its only read is aborted, so the read that replaces it can join. */
 const BUILDING_GRACE_MS = 300;
@@ -125,17 +127,29 @@ function sleepMs(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** Merges overlapping or contiguous requests, then splits the span at the window cap. */
-function planWindows(requests: readonly PendingRequest[], maxRows: number): PlannedWindow[] {
-  const sorted = [...requests].sort((a, b) => a.from - b.from || a.to - b.to);
+/**
+ * Merges overlapping or contiguous requests, then splits the span at the window cap.
+ *
+ * The server reads the first rows of an unsorted table without an order, so two statements over them may disagree and a
+ * row could show twice or never. `firstScreen` is their number: a request that starts among them is widened to all of
+ * them, in one statement. When they are loaded (`firstScreenLoaded`) they are not read again.
+ */
+function planWindows(requests: readonly PendingRequest[], maxRows: number, firstScreen: number, firstScreenLoaded: boolean): PlannedWindow[] {
+  const sorted = requests
+    .map(owner => {
+      if (owner.from >= firstScreen) return { owner, from: owner.from, to: owner.to };
+      return firstScreenLoaded ? { owner, from: firstScreen, to: owner.to } : { owner, from: 0, to: Math.max(owner.to, firstScreen) };
+    })
+    .filter(span => span.from < span.to)
+    .sort((a, b) => a.from - b.from || a.to - b.to);
   const merged: PlannedWindow[] = [];
   for (const request of sorted) {
     const last = merged[merged.length - 1];
     if (last !== undefined && request.from <= last.to) {
       last.to = Math.max(last.to, request.to);
-      last.owners.push(request);
+      last.owners.push(request.owner);
     } else {
-      merged.push({ from: request.from, to: request.to, owners: [request] });
+      merged.push({ from: request.from, to: request.to, owners: [request.owner] });
     }
   }
   const planned: PlannedWindow[] = [];
@@ -186,6 +200,9 @@ export class ServerWindowSource implements CellSource {
   private header: readonly ColumnHeader[] = [];
   /** Counts the opens that changed the columns: a row's cells are in the column order of the open it was read under. */
   private columnsRev = 0;
+  /** Counts the opens, and names the one whose first screen is loaded whole. */
+  private opens = 0;
+  private firstScreenOf: number | null = null;
   private readonly countTimeoutMs: number;
   private countStatus: CountState = "pending";
   private readonly movedOnRetry: boolean;
@@ -402,7 +419,8 @@ export class ServerWindowSource implements CellSource {
       for (const request of requests) this.settle(request, error);
       return;
     }
-    const windows = planWindows(requests, this.maxRows);
+    const firstScreen = this.firstScreenRows();
+    const windows = planWindows(requests, this.maxRows, firstScreen, this.hasFirstScreen(firstScreen));
     const failures = new Map<PendingRequest, unknown>();
     for (const window of windows) {
       await this.loadWindow(window, failures);
@@ -412,6 +430,19 @@ export class ServerWindowSource implements CellSource {
       if (failure === undefined) this.settle(request);
       else this.settle(request, failure);
     }
+  }
+
+  /** The rows to read in one statement; 0 when the workspace's `window_max_rows` is too small for it. */
+  private firstScreenRows(): number {
+    const rows = Math.min(this.total ?? FIRST_SCREEN_ROWS, FIRST_SCREEN_ROWS);
+    return this.maxRows >= rows ? rows : 0;
+  }
+
+  /** Whether they were read since the last open and are still kept. */
+  private hasFirstScreen(rows: number): boolean {
+    if (this.firstScreenOf !== this.opens) return false;
+    for (let row = 0; row < rows; row += 1) if (!this.cache.has(row)) return false;
+    return true;
   }
 
   private async loadWindow(window: PlannedWindow, failures: Map<PendingRequest, unknown>): Promise<void> {
@@ -475,6 +506,7 @@ export class ServerWindowSource implements CellSource {
     // Another read opened the tab again meanwhile and the columns changed: these rows are in the old order.
     if (askedUnder !== this.columnsRev) return this.readWindow(from, limit, signal);
     this.applyWindow(window, limit);
+    if (from === 0 && limit >= Math.min(this.total ?? FIRST_SCREEN_ROWS, FIRST_SCREEN_ROWS)) this.firstScreenOf = this.opens;
   }
 
   /**
@@ -616,6 +648,7 @@ export class ServerWindowSource implements CellSource {
     if (response.status !== 200) throw new Error(`the open route answered ${response.status}`);
     const opened = response.data;
     this.sessionToken = opened.session ?? null;
+    this.opens += 1;
     const header = opened.columns.map(headerOf);
     if (this.header.length > 0 && (this.header.length !== header.length || this.header.some((c, i) => c.id !== header[i]!.id || c.holds !== header[i]!.holds))) {
       // Rows are kept as lists in column order: under other columns their values would stand under the wrong header. Those of a

@@ -728,3 +728,87 @@ async fn starrocks_cancels_a_parameterised_select_when_egret_drops_it() {
     )
     .await;
 }
+
+/// #1365, on a real engine: the refusal of the reader's own statement keeps StarRocks' code
+/// (5203 with native grants), a missing table keeps 5502, and `EXECUTE AS` without IMPERSONATE,
+/// which StarRocks answers with 5203 too, is the connection's setup fault.
+#[tokio::test]
+async fn a_refused_reader_and_a_login_without_impersonate_are_told_apart() {
+    use egret_query::EngineError;
+    use mysql_async::prelude::Queryable;
+    let Some((h, p)) = parse() else {
+        eprintln!("skip: no EGRET_TEST_STARROCKS_URL");
+        return;
+    };
+    let mut admin = probe_conn(&h, p).await;
+    for sql in [
+        "CREATE DATABASE IF NOT EXISTS egret_1365",
+        "CREATE TABLE IF NOT EXISTS egret_1365.t (id INT) DUPLICATE KEY(id) \
+         DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES('replication_num'='1')",
+        "CREATE USER IF NOT EXISTS 'e1365_svc'@'%'",
+        "CREATE USER IF NOT EXISTS 'e1365_bare'@'%'",
+        "CREATE USER IF NOT EXISTS 'e1365_ann'@'%'",
+        "CREATE USER IF NOT EXISTS 'e1365_bob'@'%'",
+        "GRANT SELECT ON TABLE egret_1365.t TO USER 'e1365_bob'@'%'",
+        "GRANT IMPERSONATE ON USER 'e1365_ann'@'%' TO USER 'e1365_svc'@'%'",
+        "GRANT IMPERSONATE ON USER 'e1365_bob'@'%' TO USER 'e1365_svc'@'%'",
+    ] {
+        admin.query_drop(sql).await.expect(sql);
+    }
+    let as_user = |login: &str, reader: &str| {
+        let mut s = spec(&h, p);
+        s.options.user = Some(login.into());
+        s.options.impersonate = Some(true);
+        s.session_user = Some(reader.into());
+        build_connector(&s)
+    };
+    let limits = Limits {
+        max_rows: 10,
+        timeout: Duration::from_secs(30),
+    };
+    let t = Duration::from_secs(30);
+    let one = [Param::I64(1)];
+    let bound = "SELECT id FROM egret_1365.t WHERE id = CAST(? AS INT)";
+    let all = async |c: &dyn egret_query::execution::connector::Connector, table: &str| {
+        let plain = format!("SELECT id FROM egret_1365.{table}");
+        let bound = bound.replace("egret_1365.t", &format!("egret_1365.{table}"));
+        let cancel = CancellationToken::new;
+        [
+            c.execute(&plain, &limits, cancel()).await.map(|_| ()),
+            c.execute_with_params(&bound, &one, &limits, cancel())
+                .await
+                .map(|_| ()),
+            c.describe(&plain, t).await.map(|_| ()),
+            c.describe_with_params(&bound, 1, t).await.map(|_| ()),
+        ]
+    };
+    let code = |r: &Result<(), EngineError>| match r {
+        Err(EngineError::EngineCode { code, .. }) => code.clone(),
+        other => format!("{other:?}"),
+    };
+    for r in all(&*as_user("e1365_svc", "e1365_bob"), "t").await {
+        r.expect("the reader with a grant reads");
+    }
+    let ann = all(&*as_user("e1365_svc", "e1365_ann"), "t").await;
+    for r in &ann[..3] {
+        assert_eq!(code(r), "5203");
+    }
+    // Measured on 4.2.0: PREPARE checks no grant, so a parameterised describe names the columns
+    // of a refused table (never a row; running it is refused). Red here means that changed.
+    assert!(ann[3].is_ok(), "{:?}", ann[3]);
+    for r in all(&*as_user("e1365_svc", "e1365_bob"), "gone").await {
+        assert_eq!(code(&r), "5502");
+    }
+    for r in all(&*as_user("e1365_bare", "e1365_bob"), "t").await {
+        assert!(matches!(r, Err(EngineError::Impersonation(_))), "{r:?}");
+    }
+    for sql in [
+        "DROP DATABASE egret_1365 FORCE",
+        "DROP USER 'e1365_svc'@'%'",
+        "DROP USER 'e1365_bare'@'%'",
+        "DROP USER 'e1365_ann'@'%'",
+        "DROP USER 'e1365_bob'@'%'",
+    ] {
+        admin.query_drop(sql).await.expect(sql);
+    }
+}

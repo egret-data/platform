@@ -17,6 +17,16 @@ pub enum EngineError {
     /// The payload is the engine's own reason, logged and never sent to a client.
     #[error("engine authentication failed")]
     AuthFailed(String),
+    /// The engine refused to switch the connection's service login to the caller
+    /// (StarRocks `EXECUTE AS`): a missing IMPERSONATE right or an unknown user.
+    /// A setup fault, never the caller's missing grant, although StarRocks answers
+    /// both with the same code. The payload is the engine's own reason, logged by
+    /// the connector and never sent to a client.
+    #[error(
+        "the connection could not switch to the signed-in user. An administrator must check \
+         that the user exists in the engine and that the connection's login may impersonate them"
+    )]
+    Impersonation(String),
     #[error("bad request: {0}")]
     BadRequest(String),
     #[error("connect: {0}")]
@@ -24,7 +34,8 @@ pub enum EngineError {
     #[error("engine: {0}")]
     Engine(String),
     /// Engine rejected the statement with a machine-readable error name/code
-    /// (Trino `errorName`, e.g. `TABLE_NOT_FOUND`). Display matches `Engine`.
+    /// (Trino `errorName`, e.g. `TABLE_NOT_FOUND`; StarRocks' MySQL error number,
+    /// e.g. `5502`). Display matches `Engine`.
     #[error("engine: {message}")]
     EngineCode { code: String, message: String },
     #[error("timeout")]
@@ -71,7 +82,9 @@ impl IntoResponse for EngineError {
         let (status, msg) = match &self {
             EngineError::NotFound(_) => (StatusCode::NOT_FOUND, self.to_string()),
             EngineError::Forbidden => (StatusCode::FORBIDDEN, "forbidden".to_string()),
-            EngineError::AuthFailed(_) => (StatusCode::BAD_GATEWAY, self.to_string()),
+            EngineError::AuthFailed(_) | EngineError::Impersonation(_) => {
+                (StatusCode::BAD_GATEWAY, self.to_string())
+            }
             EngineError::BadRequest(_) | EngineError::Limit(_) => {
                 (StatusCode::BAD_REQUEST, self.to_string())
             }
@@ -108,6 +121,17 @@ mod tests {
             "engine authentication failed",
             "the engine's reason is for the log, not the message"
         );
+    }
+
+    /// #1365: a login that may not impersonate is a 502 that names the setup, and never the
+    /// 403 of a reader without a grant; the engine's words stay out.
+    #[tokio::test]
+    async fn a_failed_identity_switch_is_a_setup_fault_on_the_wire() {
+        let resp = EngineError::Impersonation("ERROR 5203: on USER ann".into()).into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        let body = body_json(resp).await.to_string();
+        assert!(body.contains("administrator"), "{body}");
+        assert!(!body.contains("5203") && !body.contains("ann"), "{body}");
     }
 
     async fn body_json(resp: Response) -> serde_json::Value {
