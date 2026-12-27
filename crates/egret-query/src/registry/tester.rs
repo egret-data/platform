@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::execution::connector::{build_connector, ConnSpec};
 use crate::execution::model::Limits;
+use crate::execution::EngineError;
 use crate::registry::model::{ConnOptions, Engine, TestOutcome};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -47,6 +48,8 @@ pub async fn test_connection(
     let work = connector.execute("SELECT 1", &limits, CancellationToken::new());
     match tokio::time::timeout(TIMEOUT, work).await {
         Ok(Ok(_)) => ok(started),
+        // The person who tests a connection manages it, and has to see what StarRocks refused.
+        Ok(Err(EngineError::AuthFailed(why))) if engine == Engine::StarRocks => fail(started, why),
         Ok(Err(e)) => fail(started, e.to_string()),
         Err(_) => fail(started, "timeout".into()),
     }

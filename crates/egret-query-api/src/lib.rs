@@ -45,7 +45,9 @@ pub mod starrocks_session;
 pub use owner::DatabaseOwnerPort;
 
 pub mod failure;
-pub use failure::{ExecFailure, ExecFailureKind, IDENTITY_REFUSED, SIGN_IN_REFUSED};
+pub use failure::{
+    ExecFailure, ExecFailureKind, IDENTITY_REFUSED, SIGN_IN_REFUSED, TOKEN_NOT_ISSUED,
+};
 
 /// Execution guards for one query: the row cap and the wall-clock budget.
 ///

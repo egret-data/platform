@@ -25,6 +25,18 @@ pub(crate) fn engine_claims(
     })
 }
 
+/// A signing key that could not be read because the database is down is an internal failure like
+/// the lookups beside it, and passes. Any other one is the key's own fault, and stays.
+fn signing_error(e: egret_machine_idp::IdpError) -> egret_analytics_api::engine_token::BrokerError {
+    use egret_analytics_api::engine_token::BrokerError;
+    match e {
+        egret_machine_idp::IdpError::Db(_) => {
+            BrokerError::Other(egret_core::Error::Internal(anyhow::anyhow!("{e}")))
+        }
+        e => BrokerError::Idp(e.to_string()),
+    }
+}
+
 /// Signs `aud:"engine"` JWTs with egret's own machine-IdP key. Unlike the
 /// Keycloak `EngineTokenBroker`, this needs no stored refresh token — it works
 /// for any user (local/password logins included), since egret is the sole
@@ -74,16 +86,11 @@ impl MachineIdpEngineMinter {
         // "idp" failure. Only the machine-IdP signing path below is `Idp`.
         let username = self.users.ensure_username(uid).await?;
         let groups = self.groups.groups_of_user(uid).await?;
-        let km = self
-            .keys
-            .active()
-            .await
-            .map_err(|e| BrokerError::Idp(e.to_string()))?;
+        let km = self.keys.active().await.map_err(signing_error)?;
 
         let iat = chrono::Utc::now().timestamp();
         let claims = engine_claims(&username, &groups, &self.issuer, iat, ttl_secs);
-        let jwt = egret_machine_idp::sign_claims(&km, &claims)
-            .map_err(|e| BrokerError::Idp(e.to_string()))?;
+        let jwt = egret_machine_idp::sign_claims(&km, &claims).map_err(signing_error)?;
         let expires_at = chrono::DateTime::from_timestamp(iat + ttl_secs, 0)
             .ok_or_else(|| BrokerError::Idp("exp out of range".into()))?;
 
@@ -191,6 +198,17 @@ pub(crate) fn lineage_claims(issuer: &str, iat_ts: i64, ttl_secs: i64) -> serde_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_that_cannot_sign_is_told_apart_from_a_database_that_is_down() {
+        use egret_analytics_api::engine_token::BrokerError;
+        let mut km = egret_machine_idp::generate_rsa_key("k").unwrap();
+        km.private_pem = "not a key".into();
+        let e = egret_machine_idp::sign_claims(&km, &serde_json::json!({})).unwrap_err();
+        assert!(matches!(signing_error(e), BrokerError::Idp(_)));
+        let down = egret_machine_idp::IdpError::from(sqlx::Error::PoolTimedOut);
+        assert!(matches!(signing_error(down), BrokerError::Other(_)));
+    }
 
     #[test]
     fn engine_claims_shape() {

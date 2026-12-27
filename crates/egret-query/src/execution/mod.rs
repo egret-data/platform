@@ -30,8 +30,28 @@ pub use limit::{strip_trailing_semicolons, unshift_error_lines};
 pub use routes::{engine_router, rows_to_csv, EngineState, QueryExecutionApi};
 pub use store::{Query, QueryStore};
 
+use egret_analytics_api::engine_token::BrokerError;
 use egret_query_api::Database;
 use uuid::Uuid;
+
+/// Why there is no token for the person. A token that could not be signed is typed: it stays so
+/// until an administrator changes something, so a caller with nobody waiting must not wait. The
+/// reason goes to the log only.
+fn token_error(e: BrokerError) -> egret_core::Error {
+    match e {
+        BrokerError::NoRefreshToken => egret_core::Error::Forbidden,
+        BrokerError::Idp(why) => {
+            tracing::error!(reason = %why, "the engine token could not be signed");
+            egret_query_api::ExecFailure::new(
+                egret_query_api::ExecFailureKind::TokenNotIssued,
+                egret_query_api::TOKEN_NOT_ISSUED,
+            )
+            .into_error()
+        }
+        // egret's own database.
+        BrokerError::Other(e) => egret_core::Error::Internal(anyhow::anyhow!(e.to_string())),
+    }
+}
 
 /// Resolve the per-user delegation credentials for `database_id`.
 ///
@@ -76,14 +96,7 @@ pub(crate) async fn delegation_for(
                 .engine_minter
                 .mint(principal.0)
                 .await
-                .map_err(|e| match e {
-                    egret_analytics_api::engine_token::BrokerError::NoRefreshToken => {
-                        EngineApiError::from(egret_core::Error::Forbidden)
-                    }
-                    other => EngineApiError::from(egret_core::Error::Internal(anyhow::anyhow!(
-                        other.to_string()
-                    ))),
-                })?;
+                .map_err(|e| EngineApiError::from(token_error(e)))?;
             let username = st
                 .users
                 .ensure_username(principal)
@@ -95,4 +108,28 @@ pub(crate) async fn delegation_for(
         (Some(principal_email.to_string()), None)
     };
     Ok((db, session_user, bearer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{token_error, BrokerError};
+    use egret_core::Error;
+    use egret_query_api::{ExecFailure, ExecFailureKind};
+
+    #[test]
+    fn a_token_that_cannot_be_signed_is_typed_and_egrets_database_is_not() {
+        let e = token_error(BrokerError::Idp("crypto error: InvalidKeyFormat".into()));
+        assert_eq!(
+            ExecFailure::kind_of(&e),
+            Some(ExecFailureKind::TokenNotIssued)
+        );
+        assert!(!format!("{e:#}").contains("crypto"), "{e:#}");
+        let e = token_error(BrokerError::Other(Error::Internal(anyhow::anyhow!(
+            "db down"
+        ))));
+        assert!(matches!(e, Error::Internal(_)), "{e:?}");
+        assert_eq!(ExecFailure::kind_of(&e), None);
+        let e = token_error(BrokerError::NoRefreshToken);
+        assert!(matches!(e, Error::Forbidden), "{e:?}");
+    }
 }

@@ -161,7 +161,9 @@ impl egret_analytics_api::engine_token::EngineTokenMinter for NoMinter {
         egret_analytics_api::engine_token::EngineToken,
         egret_analytics_api::engine_token::BrokerError,
     > {
-        Err(egret_analytics_api::engine_token::BrokerError::NoRefreshToken)
+        Err(egret_analytics_api::engine_token::BrokerError::Idp(
+            "crypto error: InvalidKeyFormat".into(),
+        ))
     }
 }
 
@@ -874,6 +876,44 @@ async fn a_refused_sign_in_fails_the_flow_and_one_that_passed_is_retried() {
     assert_eq!(state, "FAILED");
     let message = message.unwrap();
     assert!(message.contains("could not be reached"), "{message}");
+}
+
+/// StarRocks refuses the connection's own login, and egret cannot sign the person's token: neither
+/// passes by waiting, so the task fails and says which of the two it is.
+#[tokio::test]
+async fn a_refused_starrocks_login_and_a_token_that_cannot_be_signed_fail_the_flow() {
+    let _turn = TICKING.lock().await;
+    let f = fixture!();
+    let nobody = format!("nobody_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    for (options, delegated, sentence) in [
+        (
+            serde_json::json!({ "user": nobody }),
+            false,
+            egret_query_api::SIGN_IN_REFUSED,
+        ),
+        (
+            serde_json::json!({ "user": "root" }),
+            true,
+            egret_query_api::TOKEN_NOT_ISSUED,
+        ),
+    ] {
+        let database: Uuid = sqlx::query_scalar(
+            "INSERT INTO query.databases (workspace_id, name, engine, host, port, options, delegated, created_by) \
+             SELECT workspace_id, 'login-' || gen_random_uuid(), engine, host, port, $2, $3, created_by \
+               FROM query.databases WHERE id = $1 RETURNING id",
+        )
+        .bind(f.database_id)
+        .bind(options)
+        .bind(delegated)
+        .fetch_one(&f.db.pool)
+        .await
+        .expect("insert a connection");
+        let (state, attempts, message, handled, heard) = run_failing_flow(&f, database).await;
+        assert_eq!(state, "FAILED", "{sentence}: {message:?}");
+        assert_eq!((attempts, heard), (2, 2), "{sentence}");
+        assert_eq!(handled.as_deref(), Some("SUCCESS"), "{sentence}");
+        assert_eq!(message, Some(format!("{TYPE_ID}: {sentence}")));
+    }
 }
 
 /// How many requests are refused before one is answered.

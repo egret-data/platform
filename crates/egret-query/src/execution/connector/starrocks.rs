@@ -141,6 +141,22 @@ fn reject_statement_separator(sql: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// StarRocks' `ERR_AUTHENTICATION_FAIL`: a wrong password or a login it does not know.
+const LOGIN_REFUSED: u16 = 1045;
+
+/// An error of the connection itself. A refused login is not an engine that is down: only the
+/// first needs somebody to change the connection. A login StarRocks turns away for another
+/// reason (too many connections) passes, and stays `Connect`.
+fn connect_error(e: mysql_async::Error) -> EngineError {
+    match &e {
+        mysql_async::Error::Server(s) if s.code == LOGIN_REFUSED => {
+            tracing::warn!(engine_message = %e, "starrocks refused egret's sign-in");
+            EngineError::AuthFailed(e.to_string())
+        }
+        _ => EngineError::Connect(e.to_string()),
+    }
+}
+
 /// An error the driver raised for a statement. A server error keeps its number, so callers
 /// tell a refused table (5203, 5204) or a missing one (5502) by code and not by words; the
 /// message stays exactly what the driver renders.
@@ -312,7 +328,7 @@ impl Connector for StarRocksConnector {
         self.guard_shared_login(sql)?;
         let mut conn = mysql_async::Conn::new(self.opts.clone())
             .await
-            .map_err(|e| EngineError::Connect(e.to_string()))?;
+            .map_err(connect_error)?;
 
         if let Some(u) = &self.execute_as {
             Self::switch_identity(&mut conn, u).await?;
@@ -372,7 +388,7 @@ impl Connector for StarRocksConnector {
         self.guard_shared_login(sql)?;
         let mut conn = mysql_async::Conn::new(self.opts.clone())
             .await
-            .map_err(|e| EngineError::Connect(e.to_string()))?;
+            .map_err(connect_error)?;
 
         if let Some(u) = &self.execute_as {
             Self::switch_identity(&mut conn, u).await?;
@@ -415,9 +431,7 @@ impl Connector for StarRocksConnector {
         // Bound the whole connect+query under `timeout` — unlike `execute`, `describe`
         // is called directly (no JobManager outer timeout), so a hung query would block.
         let fut = async move {
-            let mut conn = mysql_async::Conn::new(opts)
-                .await
-                .map_err(|e| EngineError::Connect(e.to_string()))?;
+            let mut conn = mysql_async::Conn::new(opts).await.map_err(connect_error)?;
             // Impersonate (Trino parity): switch to the end-user before introspecting so
             // dataset preview/describe honors per-user Ranger, matching `execute`.
             if let Some(u) = &execute_as {
@@ -487,9 +501,7 @@ impl Connector for StarRocksConnector {
         let opts = self.opts.clone();
         let execute_as = self.execute_as.clone();
         let fut = async move {
-            let mut conn = mysql_async::Conn::new(opts)
-                .await
-                .map_err(|e| EngineError::Connect(e.to_string()))?;
+            let mut conn = mysql_async::Conn::new(opts).await.map_err(connect_error)?;
             if let Some(u) = &execute_as {
                 StarRocksConnector::switch_identity(&mut conn, u).await?;
             }

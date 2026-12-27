@@ -881,6 +881,56 @@ async fn starrocks_describe_with_params_refuses_a_table_without_a_grant() {
     );
 }
 
+/// A login StarRocks refuses is told apart from a StarRocks that is not there, on every verb. The
+/// error names neither the login nor the engine's words.
+#[tokio::test]
+async fn starrocks_a_refused_login_is_not_an_engine_that_is_down() {
+    use egret_query::EngineError;
+    let Some((h, p)) = parse() else {
+        eprintln!("skip");
+        return;
+    };
+    let limits = Limits {
+        max_rows: 10,
+        timeout: Duration::from_secs(30),
+    };
+    let t = Duration::from_secs(30);
+    let one = [Param::I64(1)];
+    for (port, refused) in [(p, true), (1, false)] {
+        let c = build_connector(&spec_as(&h, port, "egret_no_such_login"));
+        let cancel = CancellationToken::new;
+        for got in [
+            c.execute("SELECT 1", &limits, cancel()).await.map(|_| ()),
+            c.execute_with_params("SELECT ?", &one, &limits, cancel())
+                .await
+                .map(|_| ()),
+            c.describe("SELECT 1 AS a", t).await.map(|_| ()),
+            c.describe_with_params("SELECT ? AS a", 1, t)
+                .await
+                .map(|_| ()),
+        ] {
+            let e = got.unwrap_err();
+            assert_eq!(matches!(e, EngineError::AuthFailed(_)), refused, "{e:?}");
+            assert_eq!(matches!(e, EngineError::Connect(_)), !refused, "{e:?}");
+            assert!(!e.to_string().contains("no_such_login"), "{e}");
+        }
+    }
+    // The test of a connection is an administrator's: it still says what the engine said.
+    let outcome = egret_query::registry::tester::test_connection(
+        Engine::StarRocks,
+        &h,
+        p,
+        &spec_as(&h, p, "egret_no_such_login").options,
+        None,
+    )
+    .await;
+    assert!(
+        !outcome.ok && outcome.detail.contains("Access denied"),
+        "{}",
+        outcome.detail
+    );
+}
+
 /// What the engine would judge by the shared login is not sent, on a plain connection and on one
 /// that switches to the person. Another person's query keeps running and the login keeps working.
 #[tokio::test]

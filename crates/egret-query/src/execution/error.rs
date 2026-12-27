@@ -11,8 +11,8 @@ pub enum EngineError {
     NotFound(String),
     #[error("forbidden")]
     Forbidden,
-    /// The engine answered 401: it could not authenticate the identity egret
-    /// presented (bad/expired JWT, an empty or unreachable JWKS). Distinct from
+    /// The engine (Trino 401, StarRocks 1045) could not authenticate the identity egret
+    /// presented (a wrong password, a bad/expired JWT, an empty or unreachable JWKS). Distinct from
     /// [`EngineError::Forbidden`], which is an authenticated caller being denied.
     /// The payload is the engine's own reason, logged and never sent to a client.
     #[error("engine authentication failed")]

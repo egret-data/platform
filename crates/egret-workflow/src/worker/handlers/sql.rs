@@ -336,6 +336,9 @@ impl Sql {
                 ExecFailureKind::SignInRefused => {
                     format!("{TYPE_ID}: {}", egret_query_api::SIGN_IN_REFUSED)
                 }
+                ExecFailureKind::TokenNotIssued => {
+                    format!("{TYPE_ID}: {}", egret_query_api::TOKEN_NOT_ISSUED)
+                }
                 // Only `execute_viz_as` reports it, which this handler never calls;
                 // named so the match stays exhaustive and the author still reads why.
                 ExecFailureKind::ResourceExhausted => {
