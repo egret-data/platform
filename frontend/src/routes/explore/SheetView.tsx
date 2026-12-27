@@ -1163,14 +1163,18 @@ function Workbench({
   const namedTables = tableObjects(value.doc).map(({ host, table }) => ({ id: table.id, name: table.name, tab: host.key }));
   /** The table over the sheet's cells that has the selection: the status bar and Go to row are about it. */
   const statusTable = sheetTab ? selectedTable : null;
+  // The table that fills a sheet is renamed with it, in the one change: at schema 1 the two were one thing.
+  const renameTab = (key: string, name: string) => edit(c => ({ ...c, doc: renamedTab(c.doc, key, name) }));
   const renameTable = async (table: TableObjectDoc, name: string): Promise<string | null> => {
     // Its own name is free to it, and so is that of the sheet it fills: both get the new one.
     const others = [...tabsNow.filter(t => filled?.id !== table.id || t.key !== activeKey), ...tableNames.filter(t => t.key !== table.id)];
     const why = validateTabName(name, others, null, "table");
     if (why !== null) return why;
-    const refusal = await changeTable(table.id, t => ({ ...t, name }));
-    if (refusal === null && filled?.id === table.id) edit(c => ({ ...c, doc: patchTab(c.doc, activeKey, x => ({ ...x, name })) }));
-    return refusal?.text ?? null;
+    if (filled?.id === table.id) {
+      renameTab(activeKey, name);
+      return null;
+    }
+    return (await changeTable(table.id, t => ({ ...t, name })))?.text ?? null;
   };
   const changeSource = async (key: string, next: TabSource) => {
     const refusal = await changeTable(key, t => ({ ...t, source: next }), { sql: next.type === "sql" });
@@ -1316,8 +1320,6 @@ function Workbench({
       else setEnterTable(e => ({ id: key, seq: (e?.seq ?? 0) + 1 }));
     });
   };
-  // The table that fills a sheet is renamed with it, in the one change: at schema 1 the two were one thing.
-  const renameTab = (key: string, name: string) => edit(c => ({ ...c, doc: renamedTab(c.doc, key, name) }));
   const editorTops = editor.tops();
   const shell: ShellContext = {
     // The toolbars and menus are off while someone else has control; typing in the grid is not (it waits in the editor).
