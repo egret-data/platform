@@ -990,7 +990,7 @@ fn s3_schemas_carry_exactly_the_spec_fields() {
                 "warnings",
             ],
         ),
-        ("VizDrillRequest", &["at", "cell", "session"]),
+        ("VizDrillRequest", &["at", "cell", "rev", "session"]),
         ("VizDrillResponse", &["tab"]),
         ("WorkbookDashboards", &["items"]),
         ("WorkbookDashboard", &["dashboard_id", "name", "tab_keys"]),
