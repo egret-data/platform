@@ -13,6 +13,7 @@ import { columnLetter, measureSheetText, sheetTheme, SHEET_ROW_HEIGHT, zoomedSiz
 import { useFontRevision } from "../theme/textCanvas";
 import { MAX_DRAG_WIDTH, MIN_DRAG_WIDTH, useColumnDrag } from "../columnDrag";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
+import { withFormats, type FormatLayers } from "../../format/condPaint";
 import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, measureToFit, paintCommentMark, paintOverlay, textPlan, type Painted } from "./cellPaint";
 import { HeaderMenu } from "./HeaderMenus";
 import type { LeaseGate } from "../../collab/gate";
@@ -120,6 +121,8 @@ export interface SheetTabGridProps {
   objectLayer?: (host: HostGeometry, bridge: TableBridge) => ReactNode;
   /** The tables over the cells (not one that fills the sheet): the keys go into them, and a selection stops at them. */
   tables?: readonly TableObjectDoc[];
+  /** What is painted over the cells' own formats, and who hears which cells are on screen (G7b). */
+  formats?: { layers: FormatLayers | null; onArea: (area: CellRange) => void };
   /** The call that calculates the sheet's pivots, for the note that some cells still wait for it. */
   pivots?: Pick<PivotCells, "phase" | "calculating" | "problem" | "run">;
 }
@@ -179,7 +182,7 @@ function stopAtTables(next: GridSelection, before: GridSelection, footprints: re
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], namedTables, onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo, onPivotOpen, canToggle = true }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], namedTables, onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo, onPivotOpen, canToggle = true, formats }: SheetTabGridProps) {
   // The screen knows every undo stack; without it (a grid on its own) this sheet's is all there is.
   const undo = onUndo ?? (() => void ops.undo());
   const redo = onRedo ?? (() => void ops.redo());
@@ -326,6 +329,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     if (region !== null) ensureRegion(region.y, region.height);
   }, [opened, ensureRegion]);
 
+  const layers = formats?.layers ?? null;
   const paintGrid = useMemo(() => {
     const grid = gridOf(source, zoom);
     // A group label of a pivot starts with its open/close mark, in every way its text is drawn.
@@ -333,8 +337,8 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       const toggle = source.toggleAt(r, c);
       return toggle === undefined ? source.display(r, c) : `${toggle.collapsed ? "▸" : "▾"} ${source.display(r, c)}`;
     };
-    return grid;
-  }, [source, zoom]);
+    return layers === null ? grid : withFormats(grid, layers, theme.textDark);
+  }, [source, zoom, layers, theme.textDark]);
   const measure = useMemo(() => canvasMeasure({ baseFontPx: 13, zoom, fontFamily: theme.fontFamily, fallback: measureSheetText }), [theme.fontFamily, zoom]);
   const toFit = useMemo(() => measureToFit(ZOOM_LEVELS.map(percent => percent / 100), { baseFontPx: 13, fontFamily: theme.fontFamily, fallback: measureSheetText }), [theme.fontFamily]);
 
@@ -344,7 +348,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       // painted after the grid lines (`drawCell.afterGrid`), so the cell itself stays empty.
       const planned = source.mergeAt(row, col) !== undefined || textPlan(paintGrid, row, col, measure) !== null;
       const text = planned ? "" : paintGrid.display(row, col);
-      const style = source.style(row, col);
+      const style = paintGrid.style(row, col);
       const cell = source.peek(row, col);
       const numeric = cell?.t === "n" || cell?.t === "d" || cell?.t === "ts";
       const error = cell?.t === "e";
@@ -377,7 +381,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       if (source.mergeAt(row, col) !== undefined) return;
       drawContent();
       paintCommentMark(ctx, rect, row, col, commentMarks, zoom);
-      if (!source.style(row, col).u || cell.kind !== GridCellKind.Text) return;
+      if (!paintGrid.style(row, col).u || cell.kind !== GridCellKind.Text) return;
       const align = cell.contentAlign === "right" || cell.contentAlign === "center" ? cell.contentAlign : "left";
       drawUnderline(ctx, rect, cell.displayData, align, args.theme.textDark, zoom);
     };
@@ -1100,7 +1104,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
             // The second press of a quick pair on a group's mark is not one on its text.
             if (!fill.isOverHandle() && source.toggleAt(r, c) === undefined && !openPivot(r, c)) startEditing(r, c, source.input(r, c), "edit");
           }}
-          onVisibleRegionChanged={range => ensureRegion(range.y, range.height)}
+          onVisibleRegionChanged={range => {
+            ensureRegion(range.y, range.height);
+            formats?.onArea({ r0: range.y, c0: range.x, r1: range.y + range.height - 1, c1: range.x + range.width - 1 });
+          }}
           drawCell={drawCell}
           // The grid reports widths on screen, and its limits are on screen too; widths are kept and saved at 100 %.
           minColumnWidth={MIN_DRAG_WIDTH * zoom}

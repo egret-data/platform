@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ObjectHeader, SheetColumnMeta } from "@/api/generated/model";
+import type { CondRule, ObjectHeader, SheetColumnMeta } from "@/api/generated/model";
 import { sortFilterKey } from "../doc/docOps";
 import { tableTab, type TableObject } from "../doc/objects";
 import { ServerWindowSource } from "../grid/source/ServerWindowSource";
@@ -26,11 +26,12 @@ interface Opened {
   error: unknown;
 }
 
-/** Everything of the table that changes which rows the server reads. A new name, label, format, place or size does not. */
-function sessionKey(table: TableObject, header: ObjectHeader | null, again: number): string {
+/** Everything of the table that changes which rows the server reads. A new name, label, format, place or size does not; a rule does: its
+ * colours come with the rows. */
+function sessionKey(table: TableObject, header: ObjectHeader | null, rules: readonly CondRule[] | undefined, again: number): string {
   // A refresh pins the table to newer data, which its header says. An unpinned table's time is only when it was described: it is read
   // again when the person asks (`again`).
-  return JSON.stringify([table.id, table.source, sortFilterKey(tableTab(table)), header?.pinned === true ? header.data_as_of : again]);
+  return JSON.stringify([table.id, table.source, sortFilterKey(tableTab(table)), header?.pinned === true ? header.data_as_of : again, rules ?? header?.cond_formats ?? []]);
 }
 
 /**
@@ -38,10 +39,10 @@ function sessionKey(table: TableObject, header: ObjectHeader | null, again: numb
  * two tables on one source scroll and sort apart. Opened when the table is mounted, which is when it comes near the view, and
  * let go when it is unmounted.
  */
-export function useTableSource({ ws, workbookId, table, header, enabled, again = 0 }: { ws: string; workbookId: string; table: TableObject; header: ObjectHeader | null; enabled: boolean; again?: number }): TableSource {
+export function useTableSource({ ws, workbookId, table, header, rules, enabled, again = 0 }: { ws: string; workbookId: string; table: TableObject; header: ObjectHeader | null; rules?: readonly CondRule[]; enabled: boolean; again?: number }): TableSource {
   const [attempt, setAttempt] = useState(0);
   const [opened, setOpened] = useState<Opened | null>(null);
-  const key = sessionKey(table, header, again);
+  const key = sessionKey(table, header, rules, again);
   const { id } = table;
   useEffect(() => {
     if (!enabled) return;

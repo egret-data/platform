@@ -1,6 +1,8 @@
 import { ApiError } from "@/api/client";
 import { sheetsCountRows, sheetsFindEdge, sheetsGetSettings, sheetsOpenTab, sheetsReadWindow, sheetsSummarizeColumn } from "@/api/generated/sheets/sheets";
 import type {
+  CondSkip,
+  CondStyle,
   ColumnType,
   CountResponse,
   EdgeDir,
@@ -43,6 +45,7 @@ export type CountState = "pending" | "done" | "unavailable";
 const DEFAULT_WIDTHS: Record<ColumnType, number> = { n: 110, s: 140, b: 80, d: 110, ts: 170 };
 
 type ColumnHeader = CellSource["columns"][number];
+const NO_SKIPS: readonly CondSkip[] = [];
 type Listener = (rows: { from: number; to: number }) => void;
 
 export interface ServerWindowSourceOptions {
@@ -184,6 +187,9 @@ export class ServerWindowSource implements CellSource {
   private readonly onProgress: ((building: WindowBuilding) => void) | undefined;
   private readonly onOpen: ((opened: OpenTabResponse) => void) | undefined;
   private readonly cache = new Map<number, Cell[]>();
+  /** What a table's rules set on the cells of a kept row (G7b): it comes and goes with the row's values. */
+  private readonly conds = new Map<number, Map<number, CondStyle>>();
+  private skippedRules: readonly CondSkip[] = NO_SKIPS;
   private readonly listeners = new Set<Listener>();
   private readonly buildingListeners = new Set<() => void>();
   /** Requests now waiting on `202 building`, and the latest progress (0..1) any of them was told. */
@@ -231,6 +237,7 @@ export class ServerWindowSource implements CellSource {
     this.totalListeners.clear();
     this.buildingListeners.clear();
     this.cache.clear();
+    this.conds.clear();
   }
 
   private send<T>(run: () => Promise<T>, signal: AbortSignal): Promise<T> {
@@ -326,6 +333,16 @@ export class ServerWindowSource implements CellSource {
     if (row < 0 || col < 0 || col >= this.header.length) return undefined;
     if (this.total !== null && row >= this.total) return undefined;
     return this.cache.get(row)?.[col];
+  }
+
+  /** What the table's rules set on the cell for this viewer. */
+  condAt(row: number, col: number): CondStyle | undefined {
+    return this.conds.get(row)?.get(col);
+  }
+
+  /** The rules that did not run for this viewer, as the last window said. */
+  condSkipped(): readonly CondSkip[] {
+    return this.skippedRules;
   }
 
   /**
@@ -618,13 +635,28 @@ export class ServerWindowSource implements CellSource {
     }
   }
 
+  private takeCond({ cond, offset }: WindowResponse): void {
+    const skipped = cond?.skipped ?? NO_SKIPS;
+    if (JSON.stringify(skipped) !== JSON.stringify(this.skippedRules)) this.skippedRules = skipped;
+    for (const [r, c, i] of (cond?.cells ?? []) as [number, number, number][]) {
+      const style = cond?.styles[i];
+      const row = offset + r;
+      if (style === undefined || !this.cache.has(row)) continue;
+      const cells = this.conds.get(row) ?? new Map<number, CondStyle>();
+      cells.set(c, style);
+      this.conds.set(row, cells);
+    }
+  }
+
   private applyWindow(window: WindowResponse, limit?: number): void {
     if (this.life.signal.aborted) return;
     for (let index = 0; index < window.rows.length; index += 1) {
       const row = window.offset + index;
       if (this.total !== null && row >= this.total) break;
       this.cache.set(row, window.rows[index] as Cell[]);
+      this.conds.delete(row);
     }
+    this.takeCond(window);
     if (typeof window.total === "number") this.total = window.total;
     const to = window.offset + window.rows.length;
     this.loadedEnd = Math.max(this.loadedEnd, to);
@@ -659,6 +691,7 @@ export class ServerWindowSource implements CellSource {
       // Rows are kept as lists in column order: under other columns their values would stand under the wrong header. Those of a
       // column masked since are not the reader's any more.
       this.cache.clear();
+      this.conds.clear();
       this.columnsRev += 1;
     }
     this.header = header;
@@ -680,6 +713,7 @@ export class ServerWindowSource implements CellSource {
       const key = iterator.next();
       if (key.done === true) break;
       this.cache.delete(key.value);
+      this.conds.delete(key.value);
     }
   }
 }
