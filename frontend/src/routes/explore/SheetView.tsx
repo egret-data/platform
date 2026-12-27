@@ -73,6 +73,8 @@ import {
   dataTabsOf,
   sessionTabsOf,
   dependentsOf,
+  leavingWith,
+  renameTab as renamedTab,
   addDrillTab,
   setColumnProp,
   setFrozen,
@@ -87,7 +89,8 @@ import {
   viewColumns,
 } from "@/components/sheets/doc/docOps";
 import { editTable, fillTable, tableTab, unfilled } from "@/components/sheets/doc/objects";
-import { StepStore } from "@/components/sheets/doc/stepStore";
+import { StepStores } from "@/components/sheets/doc/stepStore";
+import { redoFrom, undoFrom } from "@/components/sheets/doc/docHistory";
 import { useInsertTable } from "@/components/sheets/objects/useInsertTable";
 import type { InsertPlace } from "@/components/sheets/objects/insertTable";
 import { FillTablePane } from "@/components/sheets/objects/FillTablePane";
@@ -349,13 +352,14 @@ function Workbench({
       void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) });
     },
   });
-  const { value, saved, edit: editRaw, followDoc } = editor;
+  const { value, saved, edit: editRaw, replay } = editor;
   const layoutRevNow = useCallback(() => editor.shownRevs().layout_rev, [editor]);
   // `sheetOps`, the open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
   // open goes on it too (spec §9). A change that only moves `active_tab`, or one coalesced into the previous (typing a name), stays in
   // the document's own history.
   const [sheetUndo, setSheetUndo] = useState({ canUndo: false, canRedo: false });
   const applyingDocStep = useRef(false);
+  const dataOpen = useRef(false);
   const onOps = useCallback((ops: SheetOps | null) => {
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
@@ -414,9 +418,10 @@ function Workbench({
   }, []);
   const onDocStep = useCallback<NonNullable<UseSheetOpsOptions["onDocStep"]>>(
     (direction, step) => {
-      const kept = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
-      // Object ops moved on since this step was kept: it never brings an old table, pivot or chart back over them.
-      const target = { ...kept, doc: followDoc(kept.doc) };
+      type Kept = ReturnType<Parameters<typeof editRaw>[0]>;
+      const [from, to] = (direction === "undo" ? [step.after, step.before] : [step.before, step.after]) as [Kept, Kept];
+      // Made on the document as it is: this step may be from an earlier visit of the sheet, and object ops moved on since.
+      const target = replay(from, to);
       const apply = (doc: typeof target) => {
         applyingDocStep.current = true;
         try {
@@ -429,7 +434,8 @@ function Workbench({
       // A sheet tab this step brings back carries the content ref the document held when the step was recorded; cell ops since then
       // moved the server's, so take the server's before putting the tab back (the old ref is still stored, and would bring old content).
       const present = valueRef.current.doc.tabs ?? [];
-      const back = (target.doc.tabs ?? []).filter(t => tabKind(t) === "sheet" && !present.some(p => p.key === t.key));
+      // (A sheet one table fills has no cells to lose.)
+      const back = (target.doc.tabs ?? []).filter(t => tabKind(t) === "sheet" && fillTable(t) === null && !present.some(p => p.key === t.key));
       if (back.length === 0) {
         apply(target);
         return;
@@ -452,7 +458,7 @@ function Workbench({
         }
       })();
     },
-    [editRaw, followDoc, id, ws],
+    [editRaw, replay, id, ws],
   );
   const edit = useCallback<typeof editRaw>(
     (change, options) => {
@@ -461,7 +467,8 @@ function Workbench({
         // A change that goes on the sheet tab's stack is not also a step of the document's own history.
         replace: (before, after) => {
           const ops = sheetOps.current;
-          if (ops === null || applyingDocStep.current || options?.coalesce !== undefined || before.doc.active_tab !== after.doc.active_tab) return false;
+          // On a data tab (a sheet one table fills) they stay in the document's own, as they do at schema 1, and can be undone from any tab.
+          if (ops === null || dataOpen.current || applyingDocStep.current || options?.coalesce !== undefined || before.doc.active_tab !== after.doc.active_tab) return false;
           ops.recordDocStep(before, after);
           return true;
         },
@@ -516,9 +523,16 @@ function Workbench({
   const shownFill = filled === null ? null : tableEdits.shown(filled);
   const tab = useMemo(() => (shownFill === null ? hostTab : tableTab(shownFill)), [hostTab, shownFill]);
   const dataKey = filled?.id ?? activeKey;
-  // One undo stack per visit of a sheet, whatever draws it.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const steps = useMemo(() => new StepStore(), [activeKey]);
+  useEffect(() => {
+    dataOpen.current = filled !== null;
+  });
+  // One undo stack per sheet while the workbook is open, whatever draws it; coming back to a sheet finds its steps again.
+  const [stores] = useState(() => new StepStores());
+  const steps = stores.of(activeKey);
+  useEffect(() => {
+    stores.enter(activeKey, layoutRevNow());
+    return () => stores.leave(activeKey, layoutRevNow());
+  }, [activeKey, layoutRevNow, stores]);
   const copyOrigin = useMemo(() => ({ ws, workbook: id, tab: dataKey, kind: "data" as const }), [ws, id, dataKey]);
   const savedHost = tabByKey(saved.doc, activeKey);
   const savedFill = fillTable(savedHost);
@@ -636,9 +650,16 @@ function Workbench({
   );
   // "Data as of" per data tab, kept when a pivot or chart reads through that tab.
   const [asOfByTab, setAsOfByTab] = useState<Record<string, string>>({});
-  // The mixed stack first; the document's own history for what never went on it.
-  const undoAny = () => (sheetOps.current?.canUndo === true ? void sheetOps.current.undo() : editor.undo());
-  const redoAny = () => (sheetOps.current?.canRedo === true ? void sheetOps.current.redo() : editor.redo());
+  // The steps of the open sheet and the document's own history are one line to the person: the newest goes first.
+  const undoAny = () => {
+    if (undoFrom(sheetOps.current?.canUndo === true ? steps.tops : {}, editor.tops()) === "own") void sheetOps.current?.undo();
+    else editor.undo();
+  };
+  const redoAny = () => {
+    const next = redoFrom(sheetOps.current === null ? {} : steps.tops, editor.tops());
+    if (next === "own") void sheetOps.current?.redo();
+    else if (next === "doc") editor.redo();
+  };
   // A copy of a sheet tab takes the content the server holds now: cell ops move it and their replies do not say where to.
   const duplicate = async (key: string) => {
     const source = tabByKey(value.doc, key);
@@ -1229,13 +1250,9 @@ function Workbench({
       else setEnterTable(e => ({ id: key, seq: (e?.seq ?? 0) + 1 }));
     });
   };
-  // Formulas name a table by its own name (`Orders[Amount]`), which a data tab shared with its tab: both are renamed.
-  const renameTab = (key: string, name: string) => {
-    const renameHost = () => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }));
-    const table = fillTable(tabByKey(value.doc, key));
-    if (table === null || table.name === name) return renameHost();
-    void askTable(table.id, t => ({ ...t, name })).then(done => done && renameHost());
-  };
+  // The table that fills a sheet is renamed with it, in the one change: at schema 1 the two were one thing.
+  const renameTab = (key: string, name: string) => edit(c => ({ ...c, doc: renamedTab(c.doc, key, name) }));
+  const editorTops = editor.tops();
   const shell: ShellContext = {
     // The toolbars and menus are off while someone else has control; typing in the grid is not (it waits in the editor).
     writable: writable && !lease.blocked,
@@ -1245,7 +1262,7 @@ function Workbench({
     trashing: trash.isPending,
     tab: tab === undefined ? null : tabKind(tab),
     canUndo: editor.canUndo || sheetUndo.canUndo,
-    canRedo: editor.canRedo || sheetUndo.canRedo,
+    canRedo: (editor.canRedo || sheetUndo.canRedo) && redoFrom(sheetUndo.canRedo || sheetUndo.canUndo ? steps.tops : {}, editorTops) !== null,
     undo: undoAny,
     redo: redoAny,
     sheetGrid: sheetTab ? sheetGrid : null,
@@ -1595,6 +1612,8 @@ function Workbench({
               onTableEntered={onTableEntered}
               onFillTable={key => setFill(key, true)}
               onChangeTable={askTable}
+              onUndo={undoAny}
+              onRedo={redoAny}
               steps={steps}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
@@ -1803,8 +1822,8 @@ function Workbench({
           onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
           onRename={renameTab}
           onDelete={deleteTabWithDependents}
-          dependents={key => dependentsOf(value.doc, key).map(t => t.name)}
-          deleteExtra={key => <DashboardWarnings workbookId={id} going={[tabByKey(value.doc, key), ...dependentsOf(value.doc, key)].filter((t): t is SheetTab => t !== undefined)} />}
+          dependents={key => dependentsOf(value.doc, key)}
+          deleteExtra={key => <DashboardWarnings workbookId={id} going={leavingWith(value.doc, key)} />}
           onDuplicate={key => void duplicate(key)}
           onMove={(key, toIndex) => edit(c => ({ ...c, doc: moveTab(c.doc, key, toIndex) }))}
           onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}

@@ -1,6 +1,6 @@
 import type { SheetObject, WorkbookDoc } from "@/api/generated/model";
 import type { CellOp } from "../sheet/types";
-import { fillTable, footprintOf, tableTab, type TableObject } from "../../doc/objects";
+import { footprintOf, tableTab, type TableObject } from "../../doc/objects";
 import { FakeSheetsServer, WB_URL, type Reply } from "./fakeSheetsServer";
 
 export const SOURCE = { type: "table" as const, database_id: "db1", catalog: "iceberg", schema: "sales", table: "orders" };
@@ -82,6 +82,13 @@ export class FakeObjectsServer extends FakeSheetsServer {
     const route = path.startsWith(`${WB_URL}/tabs/`) ? path.slice(`${WB_URL}/tabs/`.length).split("/") : [];
     if (method === "PUT" && path === WB_URL && this.workbook.doc.schema === 2 && (body as { doc: WorkbookDoc }).doc.tabs?.some(t => t.kind !== "sheet") === true)
       return refuse(400, "invalid_input", "a schema-2 document has only sheet tabs; tables, pivots and charts are objects", { field: "tabs" });
+    // `check_viz_node`: a pivot or chart whose source is not in the document any more refuses the save.
+    if (method === "PUT" && path === WB_URL) {
+      const tabs = (body as { doc: WorkbookDoc }).doc.tabs ?? [];
+      const known = new Set(tabs.flatMap(t => [t.key, ...(t.objects ?? []).map(o => o.id)]));
+      const orphan = tabs.flatMap(t => t.objects ?? []).find(o => o.type !== "table" && !known.has("tab" in o.viz.source ? o.viz.source.tab : "pivot" in o.viz.source ? o.viz.source.pivot : o.viz.source.range.tab));
+      if (orphan !== undefined) return refuse(400, "invalid_input", `${orphan.name} uses this tab`, { field: "tabs" });
+    }
     if (method === "POST" && route[1] === "cells") {
       const { ops } = body as { ops: CellOp[] };
       const write = headers.get("X-Egret-Sheet-Write");
@@ -132,15 +139,20 @@ export class FakeObjectsServer extends FakeSheetsServer {
   }
 }
 
-/** What `sheets.doc_schema = 2` makes of a one-data-tab workbook: the sheet `s1`, filled by a table that kept the tab's key as its id. */
+/** What `sheets.doc_schema = 2` makes of a workbook: each data, pivot and chart tab is a sheet (`s1`, `s2`…) with an object that kept the tab's key as its id. */
 export function migrated(doc: WorkbookDoc): WorkbookDoc {
   const tabs = (doc.tabs ?? []).map((tab, i) => {
+    if (tab.kind === "pivot" || tab.kind === "chart") {
+      const own = { id: tab.key, name: tab.name, viz: tab.viz! };
+      const object: SheetObject = tab.kind === "pivot" ? { type: "pivot", ...own, anchor: { r: 0, c: 0 } } : { type: "chart", ...own, anchor: { r: 1, c: 1 }, px: { w: 640, h: 360 } };
+      return { key: `s${i + 1}`, name: tab.name, kind: "sheet" as const, objects: [object] };
+    }
     if (tab.kind !== "data") return tab;
     const { key, name, kind: _kind, source, ...own } = tab;
     const shown = (tab.columns ?? []).filter(c => c.hidden !== true).length;
     const filled: TableObject = { type: "table", id: key, name, anchor: { r: 0, c: 0 }, size: { rows: 15, cols: Math.max(1, shown) }, fill_sheet: true, source: source!, ...own };
     return { key: `s${i + 1}`, name, kind: "sheet" as const, objects: [filled] };
   });
-  const active = tabs.find(t => t.key === doc.active_tab || fillTable(t)?.id === doc.active_tab);
+  const active = tabs.find(t => t.key === doc.active_tab || t.objects?.some(o => o.id === doc.active_tab) === true);
   return { ...doc, schema: 2, tabs, active_tab: active?.key ?? tabs[0]?.key };
 }

@@ -87,7 +87,8 @@ export function footprintOf(o: SheetObject, extent?: PivotExtent | null): CellRa
   return { r0: r, c0: c, r1: r + o.size.rows + 1, c1: c + Math.max(1, o.size.cols) - 1 };
 }
 
-function setObjects(tab: SheetTab, objects: readonly SheetObject[]): SheetTab {
+/** The sheet with these objects; the same sheet when they are the ones it has. */
+export function setObjects(tab: SheetTab, objects: readonly SheetObject[]): SheetTab {
   if (tab.objects === objects || (objects.length === 0 && tab.objects === undefined)) return tab;
   const { objects: _old, ...rest } = tab;
   return objects.length === 0 ? rest : { ...rest, objects: [...objects] };
@@ -105,6 +106,24 @@ export function withObjects(doc: WorkbookDoc, changed: readonly TabObjects[]): W
     return next;
   });
   return moved ? { ...doc, tabs } : doc;
+}
+
+/**
+ * The same for a document that is not what the server holds (typed on since, waiting to be saved, or an undo step). `held`: the document
+ * the server had before the reply. Only what the reply changed is taken over: a table, pivot or chart this document removed stays
+ * removed, one it brought back stays, and so does a name it gave.
+ */
+export function withObjectsOver(doc: WorkbookDoc, held: WorkbookDoc, changed: readonly TabObjects[]): WorkbookDoc {
+  const merged = changed.map(({ tab, objects }): TabObjects => {
+    const own = new Map((doc.tabs?.find(t => t.key === tab)?.objects ?? []).map(o => [o.id, o] as const));
+    const before = new Map((held.tabs?.find(t => t.key === tab)?.objects ?? []).map(o => [o.id, o] as const));
+    const taken = objects.filter(o => own.has(o.id) || !before.has(o.id)).map(o => {
+      const [mine, old] = [own.get(o.id), before.get(o.id)];
+      return mine === undefined || old === undefined || mine.name === old.name ? o : { ...o, name: mine.name };
+    });
+    return { tab, objects: [...taken, ...[...own.values()].filter(o => !before.has(o.id) && !objects.some(x => x.id === o.id))] };
+  });
+  return withObjects(doc, merged);
 }
 
 /** The save that moved the workbook to schema 2: what was sent, what the server made of it, and host keys given here to tabs it did not have. */

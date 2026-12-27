@@ -484,7 +484,7 @@ describe("TabStrip", () => {
 
   describe("deleting a tab other tabs read", () => {
     const withPivot = [...tabs, { key: "p1", name: "Revenue by region", kind: "pivot" as const }, { key: "c1", name: "Revenue chart", kind: "chart" as const }];
-    const dependents = (key: string) => (key === "t1" ? ["Revenue by region", "Revenue chart"] : []);
+    const dependents = (key: string) => (key === "t1" ? [{ name: "Revenue by region", kind: "pivot", tab: true }, { name: "Revenue chart", kind: "chart", tab: true }] : []);
 
     it("asks 'Also delete …?', shows the extra warnings, and one confirm deletes once", async () => {
       const { u, onDelete } = setup({ tabs: withPivot, dependents, deleteExtra: () => <p>Revenue chart is on 2 dashboards</p> });
@@ -496,6 +496,13 @@ describe("TabStrip", () => {
       await u.click(within(dialog).getByRole("button", { name: "Delete 3 tabs" }));
       expect(onDelete).toHaveBeenCalledTimes(1);
       expect(onDelete).toHaveBeenCalledWith("t1");
+    });
+
+    it.each([[["pivot"], "Delete tab and pivot"], [["pivot", "chart"], "Delete tab and 2 more"]])("readers that are objects on sheets (%s) are not counted as tabs", async (kinds, label) => {
+      const { u } = setup({ tabs, dependents: () => kinds.map(kind => ({ name: `A ${kind}`, kind, tab: false })) });
+      await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Orders" }) });
+      await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      expect(within(await screen.findByRole("alertdialog")).getByRole("button", { name: label })).toBeInTheDocument();
     });
 
     it("Cancel deletes nothing", async () => {

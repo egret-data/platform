@@ -167,4 +167,26 @@ test.describe("Sheets G3: a connected table on a sheet (real server, schema 2)",
     await expect(page.getByText("5 rows").first()).toBeVisible({ timeout: 30_000 });
     expect((await objects(id))[1]).toMatchObject({ name: "region", fill_sheet: true, size: { cols: 3 } });
   });
+
+  test("a data tab that a pivot and a chart on it read is deleted with both, and one Undo brings all three back", async ({ page }) => {
+    const viz = (from: object, type: string) => ({ source: from, viz_type: type, params: { version: 2, spec: { metrics: [], dimensions: [], columns: [], filters: [], orderby: [], row_limit: 10_000, rollup_groups: [] }, settings: {} }, filters: [] });
+    const id = await open(page, [
+      { key: "t1", name: "Orders", kind: "data", source: source() },
+      { key: "p1", name: "By status", kind: "pivot", viz: viz({ tab: "t1" }, "pivot_table") },
+      { key: "c1", name: "Status chart", kind: "chart", viz: viz({ pivot: "p1" }, "bar") },
+    ]);
+    const all = async () => (await objects(id)).map((o) => o.id).sort();
+    expect(await all()).toEqual(["c1", "p1", "t1"]);
+    const tab = page.getByRole("tab", { name: "Orders" });
+    await tab.click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Delete/ }).click();
+    const ask = page.getByRole("alertdialog");
+    await expect(ask).toContainText("Also delete By status and Status chart?");
+    await ask.getByRole("button", { name: /^Delete/ }).click();
+    await expect.poll(all, { timeout: 15_000 }).toEqual([]);
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect.poll(all, { timeout: 15_000 }).toEqual(["c1", "p1", "t1"]);
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  });
 });

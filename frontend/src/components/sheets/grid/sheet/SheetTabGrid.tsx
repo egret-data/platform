@@ -98,6 +98,9 @@ export interface SheetTabGridProps {
   opened?: unknown;
   /** The object selected over the cells; the toolbar, the menus and the keys leave the cells alone while there is one. */
   object?: SheetGridApi["object"];
+  /** Undo and Redo over all the undo stacks of the screen, not this sheet's alone. */
+  onUndo?: () => void;
+  onRedo?: () => void;
   /** The cells take the focus: they are what is selected now. */
   onCells?: () => void;
   /** What lies over the cells and scrolls with them (`HostObjects`): tables, pivots and charts. */
@@ -163,7 +166,10 @@ function stopAtTables(next: GridSelection, before: GridSelection, footprints: re
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo }: SheetTabGridProps) {
+  // The screen knows every undo stack; without it (a grid on its own) this sheet's is all there is.
+  const undo = onUndo ?? (() => void ops.undo());
+  const redo = onRedo ?? (() => void ops.redo());
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -808,12 +814,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       const mod = event.ctrlKey || event.metaKey;
       if (id === "edit.undo") {
         event.cancel();
-        void ops.undo();
+        undo();
         return;
       }
       if (id === "edit.redo") {
         event.cancel();
-        void ops.redo();
+        redo();
         return;
       }
       if (event.key === "Escape" && painter !== null) {
@@ -971,7 +977,8 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         const id = match(browserKey(event), "grid", isMacPlatform());
         if (id !== "edit.undo" && id !== "edit.redo") return;
         event.preventDefault();
-        void (id === "edit.undo" ? ops.undo() : ops.redo());
+        if (id === "edit.undo") undo();
+        else redo();
       }}
       data-name="sheet-tab-grid" className="relative min-h-0 w-full flex-1 overflow-hidden bg-background" style={{ letterSpacing: 0 }}>
       {size.width > 0 && size.height > 0 && (
