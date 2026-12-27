@@ -1,4 +1,5 @@
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { leaseCode } from "../collab/leaseErrors";
 import { isMovedOn } from "../grid/sheet/readRetry";
 import { isSessionExpired, sheetOpsErrorText } from "../grid/sheet/sheetOpsErrors";
@@ -10,6 +11,9 @@ export const NO_ANSWER_TEXT = "No answer came back, so the cells may already be 
 export const REOPENED_TEXT = "The table was opened again because its session had expired. Check the numbers, then try again.";
 export const MOVED_ON_TEXT = "The workbook was changed by someone else, so nothing was written. Close this, press Reload above the sheet, then try again.";
 export const EARLIER_CHANGE_TEXT = "An earlier change on this sheet is not saved yet. Close this and deal with it first.";
+
+const NOT_READ = "The table could not be read. Try again.";
+const NO_CONTROL = "You no longer have control of this workbook, so nothing was written. Ask for control, then try again.";
 
 export class EarlierChange extends Error {}
 
@@ -39,8 +43,8 @@ export function isAboutTarget(error: unknown): boolean {
 
 /** The sentence for a refused preview: the server's own for each `extract_…` code. */
 export function previewErrorText(error: unknown): string {
-  if (error instanceof ApiError && error.code?.startsWith("extract_") === true) return error.message;
-  return reasonOf(error) ?? sheetOpsErrorText(error, "The table could not be read. Try again.");
+  if (error instanceof ApiError && error.code?.startsWith("extract_") === true) return errorText(error, NOT_READ);
+  return reasonOf(error) ?? sheetOpsErrorText(error, NOT_READ);
 }
 
 /** The sentence for a refused write. */
@@ -48,7 +52,7 @@ export function applyErrorText(error: unknown): string {
   if (error instanceof EarlierChange) return EARLIER_CHANGE_TEXT;
   if (isUnanswered(error)) return NO_ANSWER_TEXT;
   if (isSessionExpired(error)) return REOPENED_TEXT;
-  if (leaseCode(error) !== null) return (error as ApiError).message;
+  if (leaseCode(error) !== null) return errorText(error, NO_CONTROL);
   if (isMovedOn(error)) return MOVED_ON_TEXT;
   return previewErrorText(error);
 }

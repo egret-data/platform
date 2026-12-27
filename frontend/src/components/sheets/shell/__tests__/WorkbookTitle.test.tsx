@@ -21,7 +21,7 @@ function setup(canRename = true) {
 describe("workbook title", () => {
   it("has no visible border until it is edited", async () => {
     const { u, field } = setup();
-    expect(field).toHaveClass("border-transparent", "bg-transparent", "focus:border-ring");
+    expect(field).toHaveClass("border-transparent", "bg-transparent", "focus-visible:border-ring", "focus-visible:ring-2");
     await u.click(field);
     expect(field).toHaveFocus();
   });

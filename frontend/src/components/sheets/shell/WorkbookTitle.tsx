@@ -57,9 +57,9 @@ export function WorkbookTitle({ name, canRename, onChange }: WorkbookTitleProps)
         onKeyDown={onKeyDown}
         className={cn(
           "col-start-1 row-start-1 h-8 w-full min-w-0 text-ellipsis rounded-md border border-transparent bg-transparent px-2 outline-none",
-          canRename
-            ? "cursor-text hover:bg-muted focus:border-ring focus:bg-background focus:ring-1 focus:ring-inset focus:ring-ring"
-            : "cursor-default focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          // A browser shows focus-visible on a text field for a mouse click too, so the frame is there however the edit began.
+          "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          canRename ? "cursor-text hover:bg-muted focus:bg-background" : "cursor-default",
         )}
       />
     </div>

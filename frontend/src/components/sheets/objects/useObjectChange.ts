@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import type { LeaseGate } from "../collab/gate";
 import { leaseCode } from "../collab/leaseErrors";
 import { EARLIER_CHANGE_TEXT, EarlierChange, isUnanswered } from "../extract/extractErrors";
@@ -14,7 +15,7 @@ const NOT_CHANGED = "The table was not changed.";
 export function objectChangeText(error: unknown, control: string | null): string {
   if (error instanceof EarlierChange) return EARLIER_CHANGE_TEXT;
   if (error instanceof LayoutMoved) return "Rows or columns moved while this was waiting, so nothing was changed. Try again.";
-  if (leaseCode(error) !== null) return control ?? (error as ApiError).message;
+  if (leaseCode(error) !== null) return control ?? errorText(error, NOT_CHANGED);
   if (isUnanswered(error)) return "No answer came back, so the table may already have changed. Look at the sheet before you try again.";
   if (isMovedOn(error)) return "The workbook was changed by someone else, so nothing was changed. Press Reload above the sheet, then try again.";
   const reason = (error as ApiError).body as { details?: { reason?: unknown } | null } | undefined;

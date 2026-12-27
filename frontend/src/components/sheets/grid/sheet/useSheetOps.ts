@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, apiFetch } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { pasteProblemText } from "../clipboard/pasteParse";
 import { cellName } from "../theme/sheetTheme";
 import { canRedoStep, canUndoStep, createSteps, popRedoStep, popUndoStep, pushStep, type Step, type StepHistory } from "../../doc/docHistory";
@@ -717,7 +718,8 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       const typed = batch.kind === "edit" ? batch.ops.filter(holdsText) : [];
       if (typed.length > 0) list([typed], baseRef.current, false);
       keep(waiting(), baseRef.current);
-      setRefusal(/[.!?]$/.test(error.message) ? error.message : `${error.message}.`);
+      const said = errorText(error, "This change does not fit where it was made, so it was not saved.");
+      setRefusal(/[.!?]$/.test(said) ? said : `${said}.`);
       setPending(queue.current.length);
     },
     [keep, list, waiting],
