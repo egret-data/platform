@@ -11,6 +11,8 @@ import type { ExtractReport } from './extractReport';
 import type { LinkedBlock } from './linkedBlock';
 import type { ObjectHeader } from './objectHeader';
 import type { SheetCell } from './sheetCell';
+import type { TabBanding } from './tabBanding';
+import type { TabCondFormats } from './tabCondFormats';
 import type { TabMerges } from './tabMerges';
 import type { TabObjects } from './tabObjects';
 
@@ -38,6 +40,13 @@ export interface ApplyOpsResponse {
   merges?: TabMerges[];
   /** The full object list of every sheet whose objects changed (G2); absent when none did. */
   objects?: TabObjects[];
+  /**
+     * The full rule list of every sheet whose rules changed, by an op on them or by moved rows,
+     * columns or cells (G7b); absent when none did. A table's rules are in `objects`.
+     */
+  cond_formats?: TabCondFormats[];
+  /** The same for alternating colours. */
+  banding?: TabBanding[];
   /**
      * The object headers of the path's sheet as `open` returns them, when that sheet shows or
      * reads a pivot (G4): an edit can block one or make room for it. Absent otherwise.

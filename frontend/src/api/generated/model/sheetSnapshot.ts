@@ -5,8 +5,10 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { Banding } from './banding';
 import type { CellRange } from './cellRange';
 import type { CellStyle } from './cellStyle';
+import type { CondRule } from './condRule';
 import type { LinkedBlock } from './linkedBlock';
 import type { SheetCell } from './sheetCell';
 import type { SheetFrozen } from './sheetFrozen';
@@ -34,4 +36,11 @@ export interface SheetSnapshot {
   merges: CellRange[];
   /** Blocks extracted from a table with a link (G6); absent when the sheet has none. */
   extracts?: LinkedBlock[];
+  /**
+     * Conditional formatting rules of the sheet's cells, first rule first (G7b); absent when none.
+     * Ask `cells/format-view` for what they set.
+     */
+  cond_formats?: CondRule[];
+  /** Alternating colours, sorted by top-left cell (G7b); absent when none. */
+  banding?: Banding[];
 }

@@ -24472,7 +24472,7 @@
           "sheets"
         ],
         "summary": "Resolve or reopen a thread",
-        "description": "Who may: S5 spec §7.3.",
+        "description": "The author of the thread, anyone who may edit the workbook, and the person who created the workbook can resolve or reopen a thread.",
         "operationId": "resolve_comment_thread",
         "parameters": [
           {
@@ -27690,7 +27690,7 @@
           "sheets"
         ],
         "summary": "Live changes of a workbook",
-        "description": "Server-sent events (S5 spec §9.3): `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
+        "description": "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
         "operationId": "open_stream",
         "parameters": [
           {
@@ -28051,7 +28051,7 @@
           "sheets"
         ],
         "summary": "Apply edit ops to a sheet tab",
-        "description": "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
+        "description": "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`. The `cond_*` ops edit conditional formatting rules and the `band_*` ops alternating colours; inserting, deleting and moving cells carries both along, and `cond_formats` and `banding` then hold the full new lists.",
         "operationId": "apply_ops",
         "parameters": [
           {
@@ -28148,7 +28148,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns; an extract with nothing to write); `extract_not_alone` (`extract`, `extract_update` or `explode` beside another op); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`",
+            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`; a rule or alternating colours that break a limit or name a colour, number, range or formula that is not allowed, with the field such as `ops[i].rule.when.a` in `details.field`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns; an extract with nothing to write); `source_missing` (`auto_cols` on a table or query the engine cannot read, such as a table that does not exist; nothing is stored); `extract_not_alone` (`extract`, `extract_update` or `explode` beside another op); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`",
             "content": {
               "application/json": {
                 "schema": {
@@ -28198,7 +28198,7 @@
             }
           },
           "409": {
-            "description": "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells, merged cells or other alternating colours are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28249,6 +28249,138 @@
           },
           "501": {
             "description": "`not_implemented`, nothing is stored: `object_order`, `index` of `object_move`, and object ops on a chart that fills its sheet (save the document instead)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells/format-view": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Colours of a sheet tab's rules for the visible cells",
+        "description": "What the conditional formatting rules set on the cells of the range, worked out from the caller's own values, so two people may see different colours. Ask only when the sheet has rules, and again after an edit. A rule that cannot run for the caller is in `skipped` and colours nothing; the values are never affected.",
+        "operationId": "format_view",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "path",
+            "description": "Tab key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FormatViewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Matched cells and what the rules set on them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatViewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range or more than 5,000 cells (`invalid_input`), a data tab (`invalid_input`) or an invalid session (`invalid_session`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook; `session_forbidden` (the session belongs to another user)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Session expired (`session_expired`); open the tab again",
             "content": {
               "application/json": {
                 "schema": {
@@ -28718,7 +28850,7 @@
           "sheets"
         ],
         "summary": "Export a tab as CSV or XLSX",
-        "description": "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. Pivot and chart tabs export their flat result and offer no `selection`.",
+        "description": "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. Pivot and chart tabs export their flat result and offer no `selection`.",
         "operationId": "start_export",
         "parameters": [
           {
@@ -29545,7 +29677,7 @@
           "sheets"
         ],
         "summary": "Drill through a pivot cell",
-        "description": "The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.",
+        "description": "The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. `session` is one of the tab that shows the cell: the source table's with `cell`, the sheet's with `at`. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.",
         "operationId": "drill_viz",
         "parameters": [
           {
@@ -29599,7 +29731,7 @@
             }
           },
           "400": {
-            "description": "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field; both or neither of `cell` and `at`, on the field `at`)",
+            "description": "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field; both or neither of `cell` and `at`, or an `at` that is a heading, a label or outside the pivot, on the field `at`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29638,6 +29770,16 @@
               }
             }
           },
+          "409": {
+            "description": "With `at`: `version_conflict` (`details.current_version`), the workbook is no longer at `rev`: read the cells again; or the pivot is pending, blocked, failed or without a result (`pivot_unavailable`); the message is the pivot's own, `details.pivot` its `id`, `state` and `code`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "410": {
             "description": "The session expired (`session_expired`)",
             "content": {
@@ -29658,18 +29800,8 @@
               }
             }
           },
-          "501": {
-            "description": "`at` is not built yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "503": {
-            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`); with `at`, calculation took too long (`sheet_eval_timeout`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -87538,6 +87670,20 @@
             },
             "description": "The full object list of every sheet whose objects changed (G2); absent when none did."
           },
+          "cond_formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TabCondFormats"
+            },
+            "description": "The full rule list of every sheet whose rules changed, by an op on them or by moved rows,\ncolumns or cells (G7b); absent when none did. A table's rules are in `objects`."
+          },
+          "banding": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TabBanding"
+            },
+            "description": "The same for alternating colours."
+          },
           "headers": {
             "type": "array",
             "items": {
@@ -88118,6 +88264,40 @@
             "format": "int32",
             "description": "0-100: Kestra's `(current_tick − start) / (end − start)`, rounded, clamped; 100 for an empty span.",
             "minimum": 0
+          }
+        }
+      },
+      "Banding": {
+        "type": "object",
+        "description": "Alternating colours of a range of sheet cells. The rows take `first` and `second` in turn,\nfrom the row after the header when there is one. Colours are `#rrggbb`, lower case.",
+        "required": [
+          "id",
+          "range",
+          "first",
+          "second"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Made by the client, unique on the sheet: as [`CondRule::id`].",
+            "maxLength": 32,
+            "minLength": 1
+          },
+          "range": {
+            "$ref": "#/components/schemas/CellRange"
+          },
+          "header": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The colour of the first row, when that row is a header."
+          },
+          "first": {
+            "type": "string"
+          },
+          "second": {
+            "type": "string"
           }
         }
       },
@@ -90536,6 +90716,192 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Add a conditional formatting rule at place `at` (0 is first, the number of rules is last)\n(G7b). `object` is a table on the tab; absent means the sheet's own cells. The inverse is\n`cond_delete`.",
+            "required": [
+              "rule",
+              "at",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "object": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rule": {
+                "$ref": "#/components/schemas/CondRule"
+              },
+              "at": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "cond_insert"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Replace the rule with `rule.id`, in its place. The inverse is `cond_update`.",
+            "required": [
+              "rule",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "object": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rule": {
+                "$ref": "#/components/schemas/CondRule"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "cond_update"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Remove a rule. The inverse is `cond_insert` at its old place.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "object": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "cond_delete"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Move a rule to place `to` of the list as it is without the rule. The inverse is\n`cond_move`.",
+            "required": [
+              "id",
+              "to",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "object": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "to": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "cond_move"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Add alternating colours to a range, or replace those with the same `id` (G7b). 409\n`object_overlap` (`object` null) when another one shares a cell. The inverse is\n`band_delete` or `band_set`.",
+            "required": [
+              "band",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "band": {
+                "$ref": "#/components/schemas/Banding"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "band_set"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Remove alternating colours. The inverse is `band_set`.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "band_delete"
+                ]
+              }
+            }
           }
         ],
         "description": "One edit of a sheet tab (spec §6.3). Every op may name another `tab`; the default is the\npath's tab.",
@@ -92070,6 +92436,368 @@
           "CANCEL",
           "FAIL"
         ]
+      },
+      "CondNumOp": {
+        "type": "string",
+        "enum": [
+          "gt",
+          "gte",
+          "lt",
+          "lte",
+          "eq",
+          "ne",
+          "between",
+          "not_between"
+        ]
+      },
+      "CondPointKind": {
+        "type": "string",
+        "description": "`min` is only for the low end of a scale and `max` only for the high end.",
+        "enum": [
+          "min",
+          "max",
+          "number",
+          "percent",
+          "percentile"
+        ]
+      },
+      "CondRule": {
+        "type": "object",
+        "description": "One conditional formatting rule. A sheet tab has a list for its cells and every table its own;\nthe list order is the priority: the first rule that sets a property wins it.\n\nEveryone who can open the workbook can read its rules, thresholds included. The colours are\nworked out for each viewer from the values they may see.",
+        "required": [
+          "id",
+          "target",
+          "when"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Made by the client, unique in its list: 1 to 32 characters of `a-z`, `0-9` and `_`, such\nas `cf_1a2b3c4d`.",
+            "maxLength": 32,
+            "minLength": 1
+          },
+          "target": {
+            "$ref": "#/components/schemas/CondTarget"
+          },
+          "when": {
+            "$ref": "#/components/schemas/CondWhen"
+          },
+          "style": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CondStyle",
+                "description": "What a matching cell looks like, at least one property; absent for a `scale`, which has\nits own colours."
+              }
+            ]
+          },
+          "stop": {
+            "type": "boolean",
+            "description": "No later rule runs for a cell this one matches. Absent when false."
+          }
+        }
+      },
+      "CondScalePoint": {
+        "type": "object",
+        "description": "One end (or the middle) of a colour scale.",
+        "required": [
+          "kind",
+          "color"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/CondPointKind"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A decimal for `number`, 0 to 100 for `percent` and `percentile`; absent for `min` and\n`max`."
+          },
+          "color": {
+            "type": "string",
+            "description": "`#rrggbb`, lower case."
+          }
+        }
+      },
+      "CondSkip": {
+        "type": "object",
+        "description": "A rule that did not run for this viewer. Only the rule's id and a fixed reason: never a value,\na count or an engine message.",
+        "required": [
+          "rule",
+          "reason"
+        ],
+        "properties": {
+          "rule": {
+            "type": "string",
+            "description": "`CondRule.id`."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/CondSkipReason"
+          }
+        }
+      },
+      "CondSkipReason": {
+        "type": "string",
+        "enum": [
+          "masked",
+          "too_slow",
+          "formula_error",
+          "source_unavailable"
+        ]
+      },
+      "CondStyle": {
+        "type": "object",
+        "description": "The properties a rule sets; an absent one is left as it is. Colours are `#rrggbb`, lower case.",
+        "properties": {
+          "b": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "i": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "u": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "strike": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fill": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CondTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "ranges",
+              "kind"
+            ],
+            "properties": {
+              "ranges": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CellRange"
+                },
+                "maxItems": 20,
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "cells"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Source or calculated column ids of the table.",
+            "required": [
+              "columns",
+              "kind"
+            ],
+            "properties": {
+              "columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "columns"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What a rule colours: `cells` in a sheet's list, `columns` in a table's.",
+        "discriminator": {
+          "propertyName": "kind"
+        }
+      },
+      "CondTextOp": {
+        "type": "string",
+        "enum": [
+          "contains",
+          "not_contains",
+          "starts_with",
+          "ends_with",
+          "equals"
+        ]
+      },
+      "CondWhen": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Numbers and dates (as serial numbers); never text, booleans, blanks or errors.",
+            "required": [
+              "op",
+              "a",
+              "kind"
+            ],
+            "properties": {
+              "op": {
+                "$ref": "#/components/schemas/CondNumOp"
+              },
+              "a": {
+                "type": "string",
+                "description": "A decimal such as `50000` or `-1.5`, compared exactly."
+              },
+              "b": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The other end, for `between` and `not_between` only; both ends count as between and\nmay come in either order."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "number"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Text only, ignoring case; `*` and `?` are ordinary characters. At most 255 characters.",
+            "required": [
+              "op",
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "op": {
+                "$ref": "#/components/schemas/CondTextOp"
+              },
+              "value": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A blank cell or `\"\"`; a space is not empty.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "empty"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "not_empty"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Sheet cells only. Written for the top-left cell of the first range and shifted for the\nothers like a copied formula; `TRUE` or a number other than 0 matches. At most 255\ncharacters, a cell reference counting as two however long it is.",
+            "required": [
+              "formula",
+              "kind"
+            ],
+            "properties": {
+              "formula": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "formula"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Colours between two or three points. A table takes no `percentile`.",
+            "required": [
+              "min",
+              "max",
+              "kind"
+            ],
+            "properties": {
+              "min": {
+                "$ref": "#/components/schemas/CondScalePoint"
+              },
+              "mid": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CondScalePoint"
+                  }
+                ]
+              },
+              "max": {
+                "$ref": "#/components/schemas/CondScalePoint"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "scale"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "When a rule applies.",
+        "discriminator": {
+          "propertyName": "kind"
+        }
       },
       "ConditionDto": {
         "type": "object",
@@ -111383,7 +112111,9 @@
           "text_truncated",
           "not_a_number",
           "merges_not_exported",
-          "formats_not_in_csv"
+          "rules_not_exported",
+          "formats_not_in_csv",
+          "pivot_without_result"
         ]
       },
       "ExtractBlock": {
@@ -112241,6 +112971,67 @@
               "format": "int32",
               "minimum": 0
             }
+          }
+        }
+      },
+      "FormatViewRequest": {
+        "type": "object",
+        "description": "`POST …/tabs/{tab}/cells/format-view`.",
+        "required": [
+          "range"
+        ],
+        "properties": {
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "range": {
+            "$ref": "#/components/schemas/CellRange",
+            "description": "At most 5,000 cells."
+          }
+        }
+      },
+      "FormatViewResponse": {
+        "type": "object",
+        "description": "What the sheet's rules set on the cells of the range, worked out from this viewer's own\nvalues. Never cached for another viewer.",
+        "required": [
+          "rev",
+          "styles",
+          "cells",
+          "skipped"
+        ],
+        "properties": {
+          "rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The workbook rev the colours belong to; drop the answer when it is not the one shown."
+          },
+          "styles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CondStyle"
+            }
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "description": "`[row, column, index in styles]`, matched cells only."
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CondSkip"
+            },
+            "description": "Rules that did not run for this viewer."
           }
         }
       },
@@ -117022,6 +117813,13 @@
                 "description": "Why `columns` is empty when the describe failed (G3 C8); omitted when it worked."
               }
             ]
+          },
+          "cond_formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CondRule"
+            },
+            "description": "A table's conditional formatting rules, first rule first (G7b); absent when there are\nnone, and with any `error`, because a rule names columns. The only place they are sent."
           },
           "pivot": {
             "oneOf": [
@@ -123364,6 +124162,14 @@
                   }
                 ]
               },
+              "cond_formats": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CondRule"
+                },
+                "description": "Conditional formatting of this table's columns, first rule first (G7b).\n\nA rule names columns, so a workbook or version the server sends never has them: read\n`ObjectHeader.cond_formats`. The answer to an edit has them for a table whose rules\nthat edit changed. Sent without them, a table that is stored keeps its rules;\n`cond_delete` removes one.",
+                "maxItems": 100
+              },
               "type": {
                 "type": "string",
                 "enum": [
@@ -123614,6 +124420,20 @@
               "$ref": "#/components/schemas/LinkedBlock"
             },
             "description": "Blocks extracted from a table with a link (G6); absent when the sheet has none."
+          },
+          "cond_formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CondRule"
+            },
+            "description": "Conditional formatting rules of the sheet's cells, first rule first (G7b); absent when none.\nAsk `cells/format-view` for what they set."
+          },
+          "banding": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Banding"
+            },
+            "description": "Alternating colours, sorted by top-left cell (G7b); absent when none."
           }
         }
       },
@@ -125570,6 +126390,25 @@
           }
         }
       },
+      "TabBanding": {
+        "type": "object",
+        "description": "The full list of alternating colours of one sheet tab.",
+        "required": [
+          "tab",
+          "bands"
+        ],
+        "properties": {
+          "tab": {
+            "type": "string"
+          },
+          "bands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Banding"
+            }
+          }
+        }
+      },
       "TabColumn": {
         "type": "object",
         "required": [
@@ -125597,6 +126436,25 @@
           },
           "format": {
             "$ref": "#/components/schemas/ColumnFormat"
+          }
+        }
+      },
+      "TabCondFormats": {
+        "type": "object",
+        "description": "The full rule list of one sheet tab.",
+        "required": [
+          "tab",
+          "rules"
+        ],
+        "properties": {
+          "tab": {
+            "type": "string"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CondRule"
+            }
           }
         }
       },
@@ -128726,7 +129584,8 @@
         ],
         "properties": {
           "session": {
-            "type": "string"
+            "type": "string",
+            "description": "Of the pivot's source table with `cell`; of the sheet the pivot stands on with `at`."
           },
           "cell": {
             "type": [
@@ -128745,6 +129604,14 @@
                 "description": "Relative to the pivot's anchor."
               }
             ]
+          },
+          "rev": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "With `at`: the workbook rev of the cells on the screen. Another one is 409\n`version_conflict`, because the place may hold another group by now. Without it the place is\nlooked up in the pivot as it is now."
           }
         }
       },
@@ -129082,6 +129949,41 @@
           }
         }
       },
+      "WindowCond": {
+        "type": "object",
+        "description": "What a table's rules set on the rows of one window.",
+        "required": [
+          "styles",
+          "cells",
+          "skipped"
+        ],
+        "properties": {
+          "styles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CondStyle"
+            }
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "description": "`[row, column, index in styles]`, matched cells only; rows count from `offset`, columns as\nin `rows`."
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CondSkip"
+            }
+          }
+        }
+      },
       "WindowDto": {
         "type": "object",
         "description": "The open `dependsOn` window.",
@@ -129175,6 +130077,17 @@
           "data_as_of": {
             "type": "string",
             "format": "date-time"
+          },
+          "cond": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WindowCond",
+                "description": "What the table's rules set on these rows for this viewer (G7b); absent when it has none."
+              }
+            ]
           }
         }
       },
@@ -131073,7 +131986,7 @@
           "doc_rev": {
             "type": "integer",
             "format": "int64",
-            "description": "S5 §5: the last `rev` made by a document PUT or a version restore (not cell ops)."
+            "description": "S5 §5: the last `rev` made by a document PUT or a version restore, or by cell ops that\nchanged conditional formatting rules or alternating colours: open the tab again."
           }
         }
       },
