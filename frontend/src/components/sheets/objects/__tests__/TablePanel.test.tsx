@@ -5,6 +5,7 @@ import { menuItem } from "@/routes/explore/__tests__/shellMenu";
 import type { SheetObject } from "@/api/generated/model";
 import { FakeObjectsServer, migrated, sheetDoc, SOURCE, table } from "../../grid/__tests__/fakeObjectsServer";
 import { baseDoc, type Reply } from "../../grid/__tests__/fakeSheetsServer";
+import { withRules } from "../../format/__tests__/fakeRules";
 import { OWNER_ONLY_TEXT } from "../../refresh/refreshText";
 
 /** The side pane of a table, on the workbook screen. */
@@ -164,6 +165,34 @@ describe("the side pane of a table", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await waitFor(() => expect(server.openedTabs.filter(t => t === "o1").length).toBe(opened + 1));
     expect(section("Source").getByText("iceberg.sales.orders_v2")).toBeInTheDocument();
+  });
+
+  it("a column only a conditional formatting rule colours counts too, also when the rule is added after the sheet was opened", async () => {
+    const u = user();
+    const rules = withRules(server);
+    server.catalog = { orders_v2: ["order_id"] };
+    await open();
+    await openPane(u);
+    await u.click(section("Source").getByRole("button", { name: "Change source…" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Change the table's source" }));
+    await u.type(dialog.getByRole("textbox", { name: "Table" }), "_v2");
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await u.click(screen.getByRole("menuitem", { name: "Format" }));
+    await u.click(await screen.findByRole("menuitemcheckbox", { name: "Conditional formatting" }));
+    await u.click(await screen.findByRole("button", { name: "Add rule" }));
+    await u.click(screen.getByRole("checkbox", { name: "status" }));
+    await u.type(screen.getByRole("textbox", { name: "Value" }), "5");
+    await u.click(screen.getByRole("button", { name: "Save rule" }));
+    await waitFor(() => expect(rules.tables.get("o1")).toHaveLength(1));
+
+    await openPane(u);
+    await u.click(section("Source").getByRole("button", { name: "Change source…" }));
+    const again = within(await screen.findByRole("dialog", { name: "Change the table's source" }));
+    await u.type(again.getByRole("textbox", { name: "Table" }), "_v2");
+    await u.click(again.getByRole("button", { name: "Change source" }));
+    expect(await again.findByRole("alert")).toHaveTextContent("The new source has no status.");
   });
 
   it("a source this person may not read: said in the dialog, the form kept, the table as it was", async () => {

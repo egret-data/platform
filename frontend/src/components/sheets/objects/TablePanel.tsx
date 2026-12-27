@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
-import type { SheetColumnMeta, TabSource } from "@/api/generated/model";
+import type { CondRule, SheetColumnMeta, TabSource } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -17,6 +17,8 @@ export interface TablePanelProps {
   table: TableObjectDoc;
   /** The columns the source has for this viewer; null until they are known. */
   meta: readonly SheetColumnMeta[] | null;
+  /** Its conditional formatting rules: they name columns of the source too. */
+  rules?: readonly CondRule[];
   canWrite: boolean;
   /** One change, made on the newest table; a refusal is said by the screen. */
   onChange: (fn: (table: TableObjectDoc) => TableObjectDoc) => void;
@@ -111,14 +113,14 @@ function NameForm({ name, onRename }: { name: string; onRename: TablePanelProps[
 }
 
 /** The side pane of one connected table: its name and source, its columns and filters, and the workbook's refresh. Read-only for a viewer. */
-export function TablePanel({ ws, table, meta, canWrite, onChange, onRename, onChangeSource, refresh }: TablePanelProps) {
+export function TablePanel({ ws, table, meta, rules, canWrite, onChange, onRename, onChangeSource, refresh }: TablePanelProps) {
   const [openColumn, setOpenColumn] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const known = meta ?? [];
   const columns = viewColumns(tableTab(table), known);
   const titles = new Map(columns.map(c => [c.id, columnTitle(c)]));
   const filters = table.filters ?? [];
-  const onPicked = useChangeSource({ ws, table, meta: known, send: onChangeSource });
+  const onPicked = useChangeSource({ ws, table, meta: known, rules, send: onChangeSource });
   return (
     <div data-name="table-panel">
       {!canWrite && <p className="border-b px-3 py-2 text-xs text-muted-foreground">View only: you can read this table&apos;s settings but not change them.</p>}
@@ -158,7 +160,7 @@ export function TablePanel({ ws, table, meta, canWrite, onChange, onRename, onCh
 }
 
 /** The pane of a table on screen: its columns come from what the table itself has read, unless given. */
-export function TablePane({ live, meta, ...rest }: Omit<TablePanelProps, "meta"> & { live: LiveTables; meta?: TablePanelProps["meta"] }) {
+export function TablePane({ live, meta, ...rest }: Omit<TablePanelProps, "meta" | "rules"> & { live: LiveTables; meta?: TablePanelProps["meta"] }) {
   const read = useLiveTable(live, rest.table.id);
-  return <TablePanel {...rest} meta={meta === undefined ? (read?.meta ?? null) : meta} />;
+  return <TablePanel {...rest} rules={read?.rules} meta={meta === undefined ? (read?.meta ?? null) : meta} />;
 }

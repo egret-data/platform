@@ -29,6 +29,7 @@ const keepIn = (event: SyntheticEvent) => event.stopPropagation();
  */
 export function TableWithMenus({ handle, onChange, live, ...table }: TableWithMenusProps) {
   const { table: doc, canWrite, box, zoom = 1 } = table;
+  const rules = table.rules ?? table.header?.cond_formats;
   const { id } = doc;
   const may = canWrite && onChange !== undefined;
   const [read, setRead] = useState<TableRead>({ source: null, meta: null, asOf: null, error: null });
@@ -42,8 +43,8 @@ export function TableWithMenus({ handle, onChange, live, ...table }: TableWithMe
   const columns = useMemo(() => (read.meta === null ? [] : viewColumns(tableTab(doc), read.meta)), [doc, read.meta]);
   const titles = useMemo(() => new Map(columns.map(c => [c.id, columnTitle(c)])), [columns]);
   useEffect(() => {
-    live?.set(id, { source: read.source, meta: read.meta, columns: columns.filter(c => !c.hidden), asOf: read.asOf, selection: picked });
-  }, [columns, id, live, picked, read]);
+    live?.set(id, { source: read.source, meta: read.meta, columns: columns.filter(c => !c.hidden), asOf: read.asOf, selection: picked, rules });
+  }, [columns, id, live, picked, read, rules]);
   useEffect(() => () => live?.rest(id), [id, live]);
   const change = useCallback((fn: (t: TableObjectDoc) => TableObjectDoc) => (onChange === undefined ? Promise.resolve(false) : onChange(id, fn)), [id, onChange]);
 

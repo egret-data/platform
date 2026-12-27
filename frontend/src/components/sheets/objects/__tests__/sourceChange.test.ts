@@ -36,6 +36,13 @@ describe("what a table loses with another source", () => {
     // Nothing is known of the source of now: nothing can be called missing.
     expect(usedColumns(t, [])).toEqual(["gone", "day"]);
   });
+  it("sees a column a conditional formatting rule colours; not a calculated one", () => {
+    const rules = [{ id: "cf_1", target: { kind: "columns" as const, columns: ["note", "c_net"] }, when: { kind: "empty" as const }, style: { b: true } }];
+    const t = table({ calculated: [{ id: "c_net", name: "Net", formula: "=1" }] });
+    expect(usedColumns(t, META, rules)).toEqual(["note"]);
+    expect(lossText(t, META, ["amount"], rules)).toMatch(/^The new source has no note\. Orders sorts, filters, formats or calculates with it/);
+    expect(lossText(t, META, ["note"], rules)).toBeNull();
+  });
   it("names the used columns the new source has not, and says nothing when it has them all", () => {
     expect(lossText(T, META, ["day", "status", "amount", "unit price", "region"])).toBeNull();
     expect(lossText(T, META, ["day", "status", "amount", "unit price"])).toBe("The new source has no region. Orders sorts, filters, formats or calculates with it, and that stops working.");
