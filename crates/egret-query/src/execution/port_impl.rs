@@ -24,6 +24,16 @@ const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// when it comes back as a query failure inside a 200 rather than an HTTP 403.
 const TRINO_PERMISSION_DENIED: &str = "PERMISSION_DENIED";
 
+/// StarRocks' error numbers for the same refusal: `ERR_ACCESS_DENIED` (native grants) and
+/// `ERR_ACCESS_DENIED_FOR_EXTERNAL_ACCESS_CONTROLLER` (Ranger), from its `ErrorCode.java`.
+/// A failed `EXECUTE AS` answers 5203 too, but the connector reports that one as
+/// [`EngineError::Impersonation`], so it never gets here.
+const STARROCKS_ACCESS_DENIED: [&str; 2] = ["5203", "5204"];
+
+fn is_policy_denial(code: &str) -> bool {
+    code == TRINO_PERMISSION_DENIED || STARROCKS_ACCESS_DENIED.contains(&code)
+}
+
 /// A policy denial the engine reported in its own words. The words name the
 /// columns and tables refused ("Cannot select from columns [ssn] in table
 /// ..."), which is exactly what a viewer without access must not be told, so
@@ -72,7 +82,7 @@ fn describe_error(e: EngineError) -> Error {
         EngineError::BadRequest(s) | EngineError::Engine(s) | EngineError::Limit(s) => {
             Error::InvalidInput(s)
         }
-        EngineError::EngineCode { code, message } if code == TRINO_PERMISSION_DENIED => {
+        EngineError::EngineCode { code, message } if is_policy_denial(&code) => {
             policy_denial(&message)
         }
         EngineError::EngineCode { message, .. } => Error::InvalidInput(message),
@@ -93,6 +103,7 @@ fn describe_error(e: EngineError) -> Error {
             _ => Error::Internal(anyhow::anyhow!("query port: {detail}")),
         },
         EngineError::AuthFailed(_)
+        | EngineError::Impersonation(_)
         | EngineError::Connect(_)
         | EngineError::Db(_)
         | EngineError::Cancelled => Error::Internal(anyhow::anyhow!("query port: {detail}")),
@@ -143,7 +154,7 @@ pub(crate) fn execute_error(e: EngineError) -> Error {
         EngineError::BadRequest(s) | EngineError::Engine(s) | EngineError::Limit(s) => {
             Error::InvalidInput(s)
         }
-        EngineError::EngineCode { code, message } if code == TRINO_PERMISSION_DENIED => {
+        EngineError::EngineCode { code, message } if is_policy_denial(&code) => {
             policy_denial(&message)
         }
         EngineError::EngineCode { message, .. } => Error::InvalidInput(message),
@@ -171,9 +182,11 @@ pub(crate) fn execute_error(e: EngineError) -> Error {
             ),
             _ => Error::Internal(anyhow::anyhow!("query port: {detail}")),
         },
-        EngineError::AuthFailed(_) | EngineError::Db(_) | EngineError::Cancelled => {
-            Error::Internal(anyhow::anyhow!("query port: {detail}"))
-        }
+        // `Impersonation`: the connection's setup, for the same reason.
+        EngineError::AuthFailed(_)
+        | EngineError::Impersonation(_)
+        | EngineError::Db(_)
+        | EngineError::Cancelled => Error::Internal(anyhow::anyhow!("query port: {detail}")),
     }
 }
 
@@ -220,7 +233,7 @@ pub(crate) fn viz_execute_error(e: EngineError) -> Error {
 /// denial stays `Forbidden`; a timeout or unreachable engine stays typed.
 pub(crate) fn stream_page_error(e: EngineError) -> Error {
     match e {
-        EngineError::EngineCode { code, message } if code == TRINO_PERMISSION_DENIED => {
+        EngineError::EngineCode { code, message } if is_policy_denial(&code) => {
             policy_denial(&message)
         }
         EngineError::EngineCode { code, message } => {
@@ -636,6 +649,56 @@ mod tests {
         ] {
             assert!(matches!(e, Error::Forbidden), "{verb}: {e:?}");
             assert!(!e.to_string().contains("ssn"), "{verb}: {e}");
+        }
+    }
+
+    /// #1365: StarRocks answers a refused table with a number, native grants 5203 and Ranger
+    /// 5204. Every verb, a page of a stream included, answers `Forbidden` without the words.
+    #[test]
+    fn a_starrocks_access_denied_code_is_forbidden_without_the_message() {
+        for code in ["5203", "5204"] {
+            let denied = || EngineError::EngineCode {
+                code: code.into(),
+                message: "Access denied; you need (at least one of) the SELECT privilege(s) on \
+                          TABLE salaries for this operation."
+                    .into(),
+            };
+            for (verb, e) in [
+                ("describe", describe_error(denied())),
+                ("execute", execute_error(denied())),
+                ("viz", viz_execute_error(denied())),
+                ("stream", super::stream_page_error(denied())),
+            ] {
+                assert!(matches!(e, Error::Forbidden), "{code} {verb}: {e:?}");
+            }
+        }
+        for code in ["5502", "5205", "1064", "1045"] {
+            let e = execute_error(EngineError::EngineCode {
+                code: code.into(),
+                message: "Access denied".into(),
+            });
+            assert!(matches!(e, Error::InvalidInput(_)), "{code}: {e:?}");
+        }
+    }
+
+    /// The trap of #1365: a login that may not impersonate is the operator's fault to fix, on
+    /// every verb, and the engine's words stay out of the error.
+    #[test]
+    fn a_failed_identity_switch_is_never_a_policy_denial() {
+        let fault = || EngineError::Impersonation("ERROR 5203: IMPERSONATE on USER ann".into());
+        for e in [
+            describe_error(fault()),
+            execute_error(fault()),
+            viz_execute_error(fault()),
+        ] {
+            match e {
+                Error::Internal(d) => {
+                    let d = format!("{d:#}");
+                    assert!(d.contains("could not switch to the signed-in user"), "{d}");
+                    assert!(!d.contains("ann"), "{d}");
+                }
+                other => panic!("expected Internal, got {other:?}"),
+            }
         }
     }
 
