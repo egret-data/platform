@@ -37,6 +37,8 @@ export interface PivotCells {
   stateOf: (id: string) => PivotState | null;
   pivotAt: (r: number, c: number) => PivotPlace | undefined;
   phase: PivotPhase;
+  /** A call is on its way this moment, also before React has drawn it: the cells of a pivot may be of before. */
+  running: () => boolean;
   /** The call is long enough, or was announced by the server, for the screen to say so. */
   calculating: boolean;
   /** Why the last call did not go through. */
@@ -162,6 +164,7 @@ export function usePivotCells(options: UsePivotCellsOptions): PivotCells {
   const run = useCallback((ids: readonly string[] = []) => start(ids, true), [start]);
   const stateOf = useCallback((id: string) => source.pivotList().find(p => p.id === id)?.view.state ?? null, [source]);
   const pivotAt = useCallback((r: number, c: number) => source.pivotAt(r, c), [source]);
+  const running = useCallback(() => job.current !== null, []);
   const { phase: shown, loud, problem } = state;
-  return useMemo(() => ({ run, stateOf, pivotAt, phase: shown, calculating: shown === "running" && loud, problem, onReply }), [run, stateOf, pivotAt, shown, loud, problem, onReply]);
+  return useMemo(() => ({ run, stateOf, pivotAt, running, phase: shown, calculating: shown === "running" && loud, problem, onReply }), [run, stateOf, pivotAt, running, shown, loud, problem, onReply]);
 }

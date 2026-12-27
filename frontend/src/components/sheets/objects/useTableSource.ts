@@ -11,6 +11,8 @@ export interface TableSource {
   ready: boolean;
   /** The viewer's columns: of the open session, else what the sheet's own open said of this table. */
   meta: readonly SheetColumnMeta[] | null;
+  /** When its data was read, as the server says of the open session. */
+  asOf: string | null;
   /** The open failed, after the quiet retries. */
   error: unknown;
   retry: () => void;
@@ -20,13 +22,15 @@ interface Opened {
   source: ServerWindowSource;
   ready: boolean;
   meta: readonly SheetColumnMeta[] | null;
+  asOf: string | null;
   error: unknown;
 }
 
 /** Everything of the table that changes which rows the server reads. A new name, label, format, place or size does not. */
-function sessionKey(table: TableObject, header: ObjectHeader | null): string {
-  // A refresh pins the table to newer data; an unpinned table's time is only when it was described.
-  return JSON.stringify([table.id, table.source, sortFilterKey(tableTab(table)), header?.pinned === true ? header.data_as_of : null]);
+function sessionKey(table: TableObject, header: ObjectHeader | null, again: number): string {
+  // A refresh pins the table to newer data, which its header says. An unpinned table's time is only when it was described: it is read
+  // again when the person asks (`again`).
+  return JSON.stringify([table.id, table.source, sortFilterKey(tableTab(table)), header?.pinned === true ? header.data_as_of : again]);
 }
 
 /**
@@ -34,10 +38,10 @@ function sessionKey(table: TableObject, header: ObjectHeader | null): string {
  * two tables on one source scroll and sort apart. Opened when the table is mounted, which is when it comes near the view, and
  * let go when it is unmounted.
  */
-export function useTableSource({ ws, workbookId, table, header, enabled }: { ws: string; workbookId: string; table: TableObject; header: ObjectHeader | null; enabled: boolean }): TableSource {
+export function useTableSource({ ws, workbookId, table, header, enabled, again = 0 }: { ws: string; workbookId: string; table: TableObject; header: ObjectHeader | null; enabled: boolean; again?: number }): TableSource {
   const [attempt, setAttempt] = useState(0);
   const [opened, setOpened] = useState<Opened | null>(null);
-  const key = sessionKey(table, header);
+  const key = sessionKey(table, header, again);
   const { id } = table;
   useEffect(() => {
     if (!enabled) return;
@@ -49,17 +53,17 @@ export function useTableSource({ ws, workbookId, table, header, enabled }: { ws:
       retryMovedOn: true,
       // An expired session is opened again by the source itself: the columns and their masks may have changed since.
       onOpen: reply => {
-        if (live) setOpened(before => (before?.source === source && before.ready ? { ...before, meta: reply.columns } : before));
+        if (live) setOpened(before => (before?.source === source && before.ready ? { ...before, meta: reply.columns, asOf: reply.data_as_of ?? null } : before));
       },
     });
     // The columns of the session before stay on screen until this one names its own.
-    setOpened(before => ({ source, ready: false, meta: before?.meta ?? null, error: null }));
+    setOpened(before => ({ source, ready: false, meta: before?.meta ?? null, asOf: before?.asOf ?? null, error: null }));
     source.open().then(
       reply => {
-        if (live) setOpened({ source, ready: true, meta: reply.columns, error: null });
+        if (live) setOpened({ source, ready: true, meta: reply.columns, asOf: reply.data_as_of ?? null, error: null });
       },
       (error: unknown) => {
-        if (live) setOpened(before => ({ source, ready: false, meta: before?.meta ?? null, error }));
+        if (live) setOpened(before => ({ source, ready: false, meta: before?.meta ?? null, asOf: null, error }));
       },
     );
     return () => {
@@ -70,7 +74,7 @@ export function useTableSource({ ws, workbookId, table, header, enabled }: { ws:
   const retry = useCallback(() => setAttempt(n => n + 1), []);
   const described = header !== null && header.columns.length > 0 ? header.columns : null;
   return useMemo(
-    () => (enabled && opened !== null ? { ...opened, meta: opened.meta ?? described, retry } : { source: null, ready: false, meta: described, error: null, retry }),
+    () => (enabled && opened !== null ? { ...opened, meta: opened.meta ?? described, retry } : { source: null, ready: false, meta: described, asOf: null, error: null, retry }),
     [enabled, opened, described, retry],
   );
 }

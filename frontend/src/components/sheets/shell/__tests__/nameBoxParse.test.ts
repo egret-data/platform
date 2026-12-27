@@ -72,3 +72,18 @@ describe("formatAddress", () => {
     expect(formatAddress(2, 2, 2, 2)).toBe("C3");
   });
 });
+
+describe("parseNameBox with connected tables", () => {
+  const tables = [{ id: "o1", name: "Orders", tab: "s1" }, { id: "o2", name: "Q1", tab: "s2" }, { id: "t1", name: "Plan", tab: "s3" }];
+  const parse = (text: string) => parseNameBox(text, ["Budget", "Plan"], { rows: 100, cols: 26 }, tables);
+  it("finds a table in any case; a cell comes first, and a table before a tab of the same name", () => {
+    for (const text of ["Orders", "orders", " ORDERS "]) expect(parse(text)).toEqual({ ok: true, jump: { kind: "table", tab: "s1", id: "o1" } });
+    expect(parse("q1")).toEqual({ ok: true, jump: { kind: "cell", r: 0, c: 16 } });
+    expect(parse("plan")).toEqual({ ok: true, jump: { kind: "table", tab: "s3", id: "t1" } });
+    expect(parse("budget")).toEqual({ ok: true, jump: { kind: "tab", tab: "Budget" } });
+  });
+  it("names tables in what it says only where there are some", () => {
+    expect(parse("nothing")).toEqual({ ok: false, error: 'There is no cell, table or tab named "nothing".' });
+    expect(parseNameBox("nothing", [], { rows: 100, cols: 26 })).toEqual({ ok: false, error: 'There is no cell or tab named "nothing".' });
+  });
+});

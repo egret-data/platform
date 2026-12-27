@@ -56,6 +56,12 @@ describe("headerOps: resizing", () => {
     expect(autofitWidths(source, [0, 1], measure)).toEqual({ "0": 22 * 7 + 16, "1": 4 * 7 + 16 });
   });
 
+  it("autofit measures each text in its cell's own font", () => {
+    const base = snap();
+    const source = new SheetCellSource({ ...base, styles: [...base.styles, { id: 7, num_fmt: null, b: true, i: false, u: false, h: null, size: 20 }], cells: [{ r: 0, c: 0, i: "12345", v: { t: "n", v: "12345" }, f: "12,345", s: 7 }, { r: 1, c: 0, i: "1234567", v: { t: "n", v: "1234567" }, f: null, s: 0 }] }, { tab: "T" });
+    expect(autofitWidths(source, [0], (text, style) => text.length * (style.b ? 20 : 7))).toEqual({ "0": 6 * 20 + 16 });
+  });
+
   it("an empty column fits to the default width and a huge text is capped", () => {
     const source = new SheetCellSource(snap({ cells: [{ r: 0, c: 0, i: "x", v: { t: "s", v: "x".repeat(900) }, f: null, s: 0 }] }), { tab: "T" });
     expect(autofitWidths(source, [0, 5], () => 5000)).toEqual({ "0": 600, "5": 120 });

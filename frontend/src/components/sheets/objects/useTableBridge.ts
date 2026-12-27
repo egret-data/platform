@@ -37,6 +37,8 @@ export interface TableBridgeOptions {
   sheet: () => { rows: number; cols: number };
   /** Selects this cell of the sheet and scrolls to it. */
   select: (row: number, col: number) => void;
+  /** Brings all of a table into view, as far as it fits. */
+  reveal: (range: CellRange) => void;
   focusHost: () => void;
   say: (text: string | null) => void;
   /** The editor whose text is not committed yet, in the cell or in the formula bar. */
@@ -46,7 +48,7 @@ export interface TableBridgeOptions {
 const NEW_VIEW = (t: TableObjectDoc): TableView => ({ firstRow: 0, lastRow: t.size.rows - 1, rows: null, cols: t.size.cols });
 
 /** The one path of the keyboard, the clipboard and a formula's references through a sheet's cells and the tables over them. */
-export function useTableBridge(options: TableBridgeOptions): { bridge: TableBridge; footprints: readonly CellRange[]; covered: () => readonly Covered[]; enterAt: (at: CellPos) => boolean; enterTable: (id: string, cell?: { row: number; col: number }) => boolean } {
+export function useTableBridge(options: TableBridgeOptions): { bridge: TableBridge; footprints: readonly CellRange[]; covered: () => readonly Covered[]; enterAt: (at: CellPos) => boolean; enterTable: (id: string, cell?: { row: number; col: number }) => boolean; focusTable: (id: string) => boolean } {
   const now = useRef(options);
   useLayoutEffect(() => {
     now.current = options;
@@ -93,11 +95,19 @@ export function useTableBridge(options: TableBridgeOptions): { bridge: TableBrid
   const enterTable = useCallback(
     (id: string, cell = { row: 0, col: 0 }): boolean => {
       const hit = placedNow.current.find(p => p.table.id === id);
-      if (hit !== undefined) enter(id, hit.range, cell);
-      return hit !== undefined;
+      if (hit === undefined) return false;
+      enter(id, hit.range, cell);
+      // Last: going in may have asked for its first cell alone.
+      now.current.reveal(hit.range);
+      return true;
     },
     [enter],
   );
+  const focusTable = useCallback((id: string): boolean => {
+    const handle = handles.current.get(id);
+    handle?.focus();
+    return handle !== undefined;
+  }, []);
   const leave = useCallback(
     (to: CellPos) => {
       now.current.say(null);
@@ -168,5 +178,5 @@ export function useTableBridge(options: TableBridgeOptions): { bridge: TableBrid
   const bridge = useMemo<TableBridge>(() => ({ register, leave, hold, sheet: () => now.current.sheet(), say: text => now.current.say(text) }), [register, leave, hold]);
   const footprints = useMemo(() => placed.map(p => p.range), [placed]);
   const covered = useCallback(() => placedNow.current.map(p => ({ name: p.table.name, range: p.range })), []);
-  return { bridge, footprints, covered, enterAt, enterTable };
+  return { bridge, footprints, covered, enterAt, enterTable, focusTable };
 }

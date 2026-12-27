@@ -116,14 +116,24 @@ describe("document undo keeps objects", () => {
     expect(anchorOf(r.result.current.value.doc, "o1")).toBe(7);
   });
 
-  it("a document the sheet's own undo stack kept is brought up to date before it is applied", () => {
+  it("a step the sheet's own undo stack kept never brings an old object back, also for a sheet that is gone now", () => {
     const r = mount(doc2());
-    const kept = r.result.current.value.doc;
+    const kept = r.result.current.value;
+    const without = { ...kept, doc: removeTab(kept.doc, "a") };
     answer(r, 4, [table("o1", 7)]);
-    expect(anchorOf(r.result.current.followDoc(kept), "o1")).toBe(7);
-    // also for a sheet that is gone now: undo of its delete
+    expect(anchorOf(r.result.current.replay(kept, kept).doc, "o1")).toBe(7);
     act(() => r.result.current.edit(c => ({ ...c, doc: removeTab(c.doc, "a") })));
-    expect(anchorOf(r.result.current.followDoc(kept), "o1")).toBe(7);
+    expect(anchorOf(r.result.current.replay(without, kept).doc, "o1")).toBe(7);
+  });
+
+  it("a reply does not bring back what an unsaved change took out, and undo of that change still does", () => {
+    const r = mount(doc2());
+    act(() => r.result.current.edit(c => ({ ...c, doc: { ...c.doc, tabs: c.doc.tabs!.map(t => (t.key === "a" ? { ...t, objects: [] } : t)) } })));
+    answer(r, 4, [table("o1", 7), table("o2", 9)]);
+    expect(findObject(r.result.current.value.doc, "o1")).toBeNull();
+    expect(anchorOf(r.result.current.value.doc, "o2")).toBe(9);
+    act(() => r.result.current.undo());
+    expect(anchorOf(r.result.current.value.doc, "o1")).toBe(7);
   });
 });
 

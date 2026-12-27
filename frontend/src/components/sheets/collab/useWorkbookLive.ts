@@ -13,8 +13,8 @@ export interface UseWorkbookLiveOptions {
   enabled?: boolean;
   /** What the screen shows now (the workbook revision of the last read, and the active tab's kind). */
   getShown: () => Pick<Shown, "rev" | "layout_rev" | "doc_rev" | "tabKind">;
-  /** Re-read the visible cells of the open sheet tab. */
-  onCells: () => Promise<RefreshResult>;
+  /** Re-read the visible cells of the open sheet tab; `rev` is the revision they are of then, or older. */
+  onCells: (rev: number) => Promise<RefreshResult>;
   /** Load the workbook again and open the active tab again. */
   onReopen: () => Promise<RefreshResult>;
   /** The server answered 401: the person is signed out. The screen takes the app's signed-out path (the `me` query). */
@@ -63,7 +63,7 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
       run: async (kind: RefreshKind) => {
         const target = { ...asked };
         const o = optionsRef.current;
-        const result = await (kind === "reopen" ? o.onReopen() : o.onCells());
+        const result = await (kind === "reopen" ? o.onReopen() : o.onCells(target.rev));
         if (gone) return;
         if (result === "busy") {
           setTimeout(() => {

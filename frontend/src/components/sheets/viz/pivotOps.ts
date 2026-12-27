@@ -188,6 +188,17 @@ export function removeFilterFrom(viz: SheetViz, column: string): SheetViz {
   return { ...write(viz, pivotConfigOf(viz), unitsOf(viz)), filters: (viz.filters ?? []).filter((x) => x.column !== column) };
 }
 
+/** The pivot with each value's column headed by what it measures ("Sum of Revenue"): the server writes the heading into a cell. */
+export function withValueTitles(viz: SheetViz, titleOf: (metric: string) => string): SheetViz {
+  const params = paramsOf(viz);
+  const metrics = pivotConfigOf(viz).metrics;
+  const before = (params.settings.column_settings ?? {}) as Record<string, object>;
+  // The settings of a value that was taken out go with it; a column that is not a value keeps its own.
+  const kept = Object.fromEntries(Object.entries(before).filter(([name]) => !name.includes(":")));
+  const titled = Object.fromEntries(metrics.map((m) => [m, { ...before[m], column_title: titleOf(m) }]));
+  return { ...viz, params: { ...params, settings: { ...params.settings, column_settings: { ...kept, ...titled } } } as unknown as SheetViz["params"] };
+}
+
 /**
  * A presentation edit that never changes the query: totals, collapsed groups, sort, widths, show-as. The spec is
  * rebuilt from the same fields, so it comes out identical (the descriptor keeps presentation out of it).

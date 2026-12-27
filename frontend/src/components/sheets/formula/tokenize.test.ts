@@ -55,6 +55,11 @@ describe("tokenize: references", () => {
     expect(refs("=[@[Unit price]]")[0]).toMatchObject({ text: "[@[Unit price]]", ref: { column: "Unit price", thisRow: true } });
   });
 
+  it("a table name with accents, written without quotes", () => {
+    expect(refs("=SUM(Đơn_hàng[Tiền])")[0]).toMatchObject({ text: "Đơn_hàng[Tiền]", start: 5, ref: { kind: "structured", tab: "Đơn_hàng", column: "Tiền" } });
+    expect(refs("=A1đ")).toEqual([]);
+  });
+
   it("a function name that looks like a cell is still a function", () => {
     expect(spans("=LOG10(A1)")[1]).toEqual(["function", "LOG10", 1, 6]);
   });

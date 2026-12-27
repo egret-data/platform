@@ -38,6 +38,7 @@ import type { SheetGridApi } from "./gridApi";
 import type { MergeMode } from "../grid/sheet/types";
 import { BORDER_PRESETS, DEFAULT_SIDE } from "./format/BorderPicker";
 import type { PanelKind } from "./panels";
+import { tableOptionsAction, type TableOptions } from "../objects/optionsAction";
 
 export type MenuName = "File" | "Edit" | "View" | "Insert" | "Format" | "Data" | "Help";
 export const MENU_ORDER: readonly MenuName[] = ["File", "Edit", "View", "Insert", "Format", "Data", "Help"];
@@ -77,10 +78,18 @@ export interface ShellContext {
   /** Why no tab can be added right now (the tab limit), or null. */
   tabLimitWhy: string | null;
   insertPivot: () => void;
+  /** Pivots stand on sheets here: why their editor cannot be opened, or null. Left out in a workbook where they are tabs. */
+  pivotEditorWhy?: string | null;
   insertChart: () => void;
   insertSheet: () => void;
   insertDataTab: () => void;
-  /** The active tab is a data tab whose grid is open. */
+  /** Data > Table options… (G3 F11); null in a workbook without tables on its sheets. */
+  tableOptions?: TableOptions | null;
+  /** Data > Show as a table in the sheet: on a sheet one table fills; null elsewhere. */
+  unfill?: (() => void) | null;
+  /** Insert > table when the workbook takes tables on sheets: its label, what it says under it, and why it is off. Without it the item adds a data tab. */
+  insertTable?: { label: string; note: string | null; why: string | null } | null;
+  /** The active tab is a data tab whose grid is open, or a sheet with a connected table. */
   canRefresh: boolean;
   refresh: () => void;
   /** The server has refresh settings for this workbook; without them the menu item is left out. */
@@ -128,6 +137,10 @@ export interface ShellAction {
   label: string;
   /** Run by its keymap chord (keymap.ts, same id). Every action with a chord shows it in the menu either way. */
   bind?: boolean;
+  /** The label when it depends on the workbook; `label` otherwise. */
+  labelFor?: (ctx: ShellContext) => string;
+  /** Said under the label while the action is on. */
+  note?: (ctx: ShellContext) => string | null;
   /** Off for a viewer. */
   write?: boolean;
   enabled: (ctx: ShellContext) => boolean;
@@ -158,7 +171,18 @@ export function isHidden(action: ShellAction, ctx: ShellContext): boolean {
 /** Why a format control outside the action table (the colour pickers) is off, or null. */
 export function formatAvailability(ctx: ShellContext): string | null {
   if (!ctx.writable) return ctx.writeOffWhy ?? READ_ONLY_WHY;
-  return onSheet(ctx) ? null : sheetWhy(ctx);
+  return canFormat(ctx) ? null : formatWhy(ctx);
+}
+
+/** The same for borders, which a pivot has none of. */
+export function bordersAvailability(ctx: ShellContext): string | null {
+  return ctx.writable && onPivot(ctx) ? NO_BORDERS_WHY : formatAvailability(ctx);
+}
+
+/** What a format control changes beyond the selection: a part of a pivot. Said in its tooltip. */
+export function formatTitle(ctx: ShellContext, title: string): string {
+  const hint = ctx.sheetGrid?.pivot?.part?.hint;
+  return hint == null ? title : `${title}. ${hint}`;
 }
 
 /** The reason an action is off, or null when it can run. */
@@ -169,9 +193,18 @@ export function availability(action: ShellAction, ctx: ShellContext): string | n
 }
 
 const always = () => true;
+/** A table on a sheet needs no new tab; a data tab does. */
+const tableWhy = (ctx: ShellContext) => (ctx.insertTable == null ? ctx.tabLimitWhy : ctx.insertTable.why);
 /** Cells of a sheet are what is selected: not a table over them, whose hidden cells an action would change unseen. */
 const onSheet = (ctx: ShellContext) => ctx.sheetGrid !== null && ctx.sheetGrid.object == null;
 const sheetWhy = (ctx: ShellContext) => (ctx.sheetGrid?.object == null ? NEEDS_SHEET_WHY : `"${ctx.sheetGrid.object.name}" is selected. Select cells of the sheet first.`);
+
+const NO_MERGE_WHY = "Cells of a pivot cannot be merged";
+const NO_BORDERS_WHY = "Cells of a pivot cannot have borders";
+/** The selection is inside a pivot: its cells are its own, and a look is given to a part of it. */
+const onPivot = (ctx: ShellContext) => onSheet(ctx) && ctx.sheetGrid?.pivot?.part != null;
+const canFormat = (ctx: ShellContext) => onSheet(ctx) && ctx.sheetGrid?.pivot?.part?.why == null;
+const formatWhy = (ctx: ShellContext) => (onSheet(ctx) ? (ctx.sheetGrid?.pivot?.part?.why ?? "") : sheetWhy(ctx));
 
 /** One number format: its menu label and the code it sends (`null` is Automatic). */
 export const NUMBER_FORMATS: { id: string; label: string; code: string | null; hint: string }[] = [
@@ -219,8 +252,9 @@ function formatAction(id: string, label: string, patch: (ctx: ShellContext) => P
     menu: "Format",
     label,
     write: true,
-    enabled: onSheet,
-    why: sheetWhy,
+    enabled: canFormat,
+    why: formatWhy,
+    note: ctx => ctx.sheetGrid?.pivot?.part?.hint ?? null,
     run: ctx => ctx.sheetGrid?.format(patch(ctx)),
     ...extra,
   };
@@ -247,8 +281,8 @@ function mergeAction(id: string, label: string, mode: MergeMode): ShellAction {
     label,
     sub: "Merge cells",
     write: true,
-    enabled: ctx => onSheet(ctx) && ctx.sheetGrid?.selection.single === false,
-    why: ctx => (!onSheet(ctx) ? sheetWhy(ctx) : "Select two or more cells to merge"),
+    enabled: ctx => onSheet(ctx) && !onPivot(ctx) && ctx.sheetGrid?.selection.single === false,
+    why: ctx => (!onSheet(ctx) ? sheetWhy(ctx) : onPivot(ctx) ? NO_MERGE_WHY : "Select two or more cells to merge"),
     run: ctx => (ctx.sheetGrid?.selection.hiddenValues(mode) === true ? ctx.confirmMerge(mode) : ctx.sheetGrid?.merge(mode)),
     toolbar,
   };
@@ -313,15 +347,25 @@ export function buildActions(): ShellAction[] {
       id: "view.editor",
       menu: "View",
       label: "Pivot or chart editor",
-      enabled: ctx => ctx.tab === "pivot" || ctx.tab === "chart",
-      why: () => "Open a pivot table or chart tab to use this",
-      run: ctx => (ctx.tab === "pivot" || ctx.tab === "chart") && ctx.togglePanel(ctx.tab),
+      enabled: ctx => ctx.tab === "pivot" || ctx.tab === "chart" || (ctx.pivotEditorWhy === null && ctx.sheetGrid?.pivot != null),
+      why: ctx => ctx.pivotEditorWhy ?? (ctx.pivotEditorWhy === null ? "Select a cell of a pivot table to use this" : "Open a pivot table or chart tab to use this"),
+      run: ctx => ctx.togglePanel(ctx.tab === "chart" ? "chart" : "pivot"),
       checked: ctx => ctx.panel === "pivot" || ctx.panel === "chart",
     },
     ...ZOOM_LEVELS.map(z => ({ id: `view.zoom.${z}`, menu: "View" as const, label: `${z}%`, sub: "Zoom", separatorBefore: z === ZOOM_LEVELS[0], enabled: always, run: (ctx: ShellContext) => ctx.setZoom(z), checked: (ctx: ShellContext) => ctx.zoom === z, toolbar: { icon: ZoomIn, group: "zoom" as const, overflow: "Zoom" as const } })),
     { id: "view.connections", menu: "View", label: "Data connections panel", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
     // Insert
-    { id: "insert.table", menu: "Insert", label: "Data table…", write: true, enabled: ctx => ctx.tabLimitWhy === null, why: ctx => ctx.tabLimitWhy ?? "", run: ctx => ctx.insertDataTab() },
+    {
+      id: "insert.table",
+      menu: "Insert",
+      label: "Data table…",
+      labelFor: ctx => ctx.insertTable?.label ?? "Data table…",
+      note: ctx => ctx.insertTable?.note ?? null,
+      write: true,
+      enabled: ctx => tableWhy(ctx) === null,
+      why: ctx => tableWhy(ctx) ?? "",
+      run: ctx => ctx.insertDataTab(),
+    },
     {
       id: "insert.pivot",
       menu: "Insert",
@@ -406,6 +450,9 @@ export function buildActions(): ShellAction[] {
     ...BORDER_PRESETS.map(p =>
       formatAction(`format.borders.${p.id}`, p.label, () => ({}), {
         sub: "Borders",
+        enabled: ctx => onSheet(ctx) && !onPivot(ctx),
+        why: ctx => (onPivot(ctx) ? NO_BORDERS_WHY : sheetWhy(ctx)),
+        note: () => null,
         run: ctx => ctx.sheetGrid?.borders(p.id, p.id === "none" ? undefined : DEFAULT_SIDE),
       }),
     ),
@@ -416,8 +463,8 @@ export function buildActions(): ShellAction[] {
         label: key === "color" ? "Text colour" : "Fill colour",
         colorKey: key,
         write: true,
-        enabled: onSheet,
-        why: sheetWhy,
+        enabled: canFormat,
+        why: formatWhy,
         run: () => undefined,
       }),
     ),
@@ -432,7 +479,7 @@ export function buildActions(): ShellAction[] {
       runSticky: ctx => ctx.sheetGrid?.armPaint(true),
       toolbar: { icon: PaintRoller, group: "history", pressed: ctx => ctx.sheetGrid !== null && ctx.sheetGrid.paint !== "off" },
     },
-    { id: "format.clear", menu: "Format", label: "Clear formatting", bind: true, write: true, enabled: onSheet, why: sheetWhy, run: ctx => ctx.sheetGrid?.clear("formats"), separatorBefore: true },
+    { id: "format.clear", menu: "Format", label: "Clear formatting", bind: true, write: true, enabled: canFormat, why: formatWhy, note: ctx => ctx.sheetGrid?.pivot?.part?.hint ?? null, run: ctx => ctx.sheetGrid?.clear("formats"), separatorBefore: true },
     // Data
     {
       id: "data.refresh",
@@ -446,6 +493,8 @@ export function buildActions(): ShellAction[] {
     // A viewer may open it too: the dialog is read-only for them.
     { id: "data.refresh-settings", menu: "Data", label: "Refresh settings…", enabled: always, hidden: ctx => !ctx.hasRefreshSettings, run: ctx => ctx.openRefreshSettings() },
     { id: "data.columns", menu: "Data", label: "Columns…", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
+    { id: "data.unfill", menu: "Data", label: "Show as a table in the sheet", write: true, hidden: ctx => ctx.unfill == null, enabled: always, run: ctx => ctx.unfill?.() },
+    tableOptionsAction,
     ...extractActions(),
     moveTableAction,
     // Help

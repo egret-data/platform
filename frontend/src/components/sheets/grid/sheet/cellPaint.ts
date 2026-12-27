@@ -82,6 +82,8 @@ export interface PaintGrid {
   display(row: number, col: number): string;
   /** The cell holds text: numbers, dates and errors never run into their neighbours. */
   isText(row: number, col: number): boolean;
+  /** The cell holds a number, a date or a time: a part of it would read as another value. */
+  isNumber(row: number, col: number): boolean;
   width(col: number): number;
   height(row: number): number;
   mergeAt(row: number, col: number): CellRange | undefined;
@@ -293,6 +295,15 @@ export function wrapLines(text: string, avail: number, measure: (text: string) =
   return lines;
 }
 
+/** What stands for a number its cell has no room for, as in Excel and Google Sheets. */
+const TOO_NARROW = "###";
+
+/**
+ * Whether a number of `width` would lose a digit in a cell of `room` pixels: it may run into the padding on one side, which also
+ * takes in what is rounded at a zoom.
+ */
+const isCut = (width: number, room: number, zoom: number) => width > room - PAD * zoom - 1;
+
 /** How a cell's text is laid out when Glide's own one-line paint is not enough. */
 export interface TextPlan {
   lines: string[];
@@ -315,6 +326,7 @@ export function textPlan(grid: PaintGrid, row: number, col: number, measure: Mea
   const v = style.v ?? null; // unset is bottom, as in Excel and Google Sheets (Glide's own paint would centre it)
   const avail = grid.width(col) - 2 * PAD * (grid.zoom ?? 1);
   const width = (t: string) => measure(t, style);
+  if (grid.isNumber(row, col) && isCut(width(text), grid.width(col), grid.zoom ?? 1)) return { lines: [TOO_NARROW], from: col, to: col, align, v: v ?? "bottom" };
   if (wrap === "wrap") return { lines: wrapLines(text, avail, width), from: col, to: col, align, v: v ?? "bottom" };
   const one = text.replace(/\n/g, " ");
   let from = col;
@@ -475,7 +487,8 @@ function paintMerge(ctx: PaintCtx, grid: PaintGrid, merge: CellRange, first: Pai
   const isText = grid.isText(merge.r0, merge.c0);
   const align = style.h ?? (isText ? "left" : "right");
   const avail = area.width - 2 * PAD * (grid.zoom ?? 1);
-  const lines = style.wrap === "wrap" ? wrapLines(text, avail, t => measure(t, style)) : [text.replace(/\n/g, " ")];
+  const cut = grid.isNumber(merge.r0, merge.c0) && isCut(measure(text, style), area.width, grid.zoom ?? 1);
+  const lines = cut ? [TOO_NARROW] : style.wrap === "wrap" ? wrapLines(text, avail, t => measure(t, style)) : [text.replace(/\n/g, " ")];
   paintLines(ctx, lines, area, style, align, style.v ?? "bottom", opts, { x: Math.max(clip.x, area.x + 1), y: Math.max(clip.y, area.y + 1), width: Math.min(clip.width, area.width), height: Math.min(clip.height, area.height) });
 }
 
@@ -500,6 +513,7 @@ export function gridOf(source: {
     style: (r, c) => source.style(r, c),
     display: (r, c) => source.display(r, c),
     isText: (r, c) => source.peek(r, c)?.t === "s",
+    isNumber: (r, c) => ["n", "d", "ts"].includes(source.peek(r, c)?.t ?? ""),
     width: c => zoomedSize(source.size("col", c), zoom),
     height: r => zoomedSize(source.size("row", r), zoom),
     mergeAt: (r, c) => source.mergeAt(r, c),
@@ -562,4 +576,10 @@ export function canvasMeasure(opts: {
     cache.set(key, width);
     return width;
   };
+}
+
+/** The width at 100 % that holds a text of a style at each of `zooms`: glyph widths are rounded, so some zooms need a little more. */
+export function measureToFit(zooms: readonly number[], opts: Omit<Parameters<typeof canvasMeasure>[0], "zoom">): Measure {
+  const measures = zooms.map(zoom => ({ zoom, of: canvasMeasure({ ...opts, zoom }) }));
+  return (text, style) => Math.max(...measures.map(m => m.of(text, style) / m.zoom));
 }

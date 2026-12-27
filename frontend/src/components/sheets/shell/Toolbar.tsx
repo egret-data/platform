@@ -5,7 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { actionKeys } from "./ActionItem";
 import { BorderPicker } from "./format/BorderPicker";
 import { ColorPicker } from "./format/ColorPicker";
-import { availability, formatAvailability, type ShellAction, type ShellContext, type ToolbarSpec } from "./menuModel";
+import { availability, bordersAvailability, formatAvailability, formatTitle, type ShellAction, type ShellContext, type ToolbarSpec } from "./menuModel";
 import { ActionDropdown, FontBox, SizeBox, TOOLBAR_BUTTON } from "./ToolbarFont";
 
 type Group = ToolbarSpec["group"];
@@ -189,7 +189,7 @@ function ActionButton({ action: a, ctx }: { action: ShellAction; ctx: ShellConte
       aria-label={name}
       aria-disabled={why !== null ? true : undefined}
       aria-pressed={spec.pressed === undefined ? undefined : spec.pressed(ctx)}
-      title={why ?? (keys === undefined ? name : `${name} (${keys.text})`)}
+      title={why ?? (a.menu === "Format" && a.id !== "format.paint" ? formatTitle(ctx, keys === undefined ? name : `${name} (${keys.text})`) : keys === undefined ? name : `${name} (${keys.text})`)}
       className={TOOLBAR_BUTTON}
       onClick={event => {
         if (why !== null) return;
@@ -205,7 +205,7 @@ function ActionButton({ action: a, ctx }: { action: ShellAction; ctx: ShellConte
 }
 
 function BordersButton({ ctx }: { ctx: ShellContext }) {
-  const why = formatAvailability(ctx);
+  const why = bordersAvailability(ctx);
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -229,7 +229,7 @@ function ColorButton({ label, icon: Icon, ctx, pick, value, empty }: { label: st
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button type="button" data-toolbar-item aria-label={label} aria-disabled={why !== null ? true : undefined} title={why ?? label} className={cn(TOOLBAR_BUTTON, "flex-col gap-0.5")} onClick={event => why !== null && event.preventDefault()}>
+        <button type="button" data-toolbar-item aria-label={label} aria-disabled={why !== null ? true : undefined} title={why ?? formatTitle(ctx, label)} className={cn(TOOLBAR_BUTTON, "flex-col gap-0.5")} onClick={event => why !== null && event.preventDefault()}>
           <Icon aria-hidden className="h-3.5 w-3.5" />
           <span aria-hidden data-testid="colour-bar" className="h-[3px] w-4 rounded-sm ring-1 ring-inset ring-foreground/25" style={{ backgroundColor: value ?? empty }} />
         </button>

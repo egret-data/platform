@@ -74,7 +74,8 @@ describe("ObjectLayer: placing", () => {
     // the pane starts right of the row numbers and under the header, and cuts what slides past them
     const pane = node("o1")!.parentElement!;
     expect([pane.style.left, pane.style.top]).toEqual(["46px", "24px"]);
-    expect(pane.className).toContain("overflow-hidden");
+    // Cut, and never scrolled: a hidden pane moves when something in it takes the focus.
+    expect(pane.className).toContain("overflow-clip");
   });
 
   it("scrolling moves the box once per frame and never renders", () => {

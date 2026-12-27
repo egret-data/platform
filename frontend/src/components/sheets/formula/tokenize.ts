@@ -30,7 +30,7 @@ const COL = String.raw`\$?[A-Za-z]{1,3}`;
 const ROW = String.raw`\$?\d+`;
 const A1_RE = new RegExp(`^(?:${CELL}(?::${CELL})?|${COL}:${COL}|${ROW}:${ROW})`);
 const NUMBER_RE = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/;
-const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_.]*/;
+const IDENT_RE = /^[\p{L}_][\p{L}\p{N}_.]*/u;
 const OPS = ["<>", "<=", ">=", "=", "<", ">", "+", "-", "*", "/", "^", "&", "%", ":"];
 
 function a1Kind(text: string): RefKind {
@@ -174,7 +174,7 @@ export function tokenize(formula: string): Token[] {
       continue;
     }
 
-    if (ch === "$" || /[A-Za-z_]/.test(ch)) {
+    if (ch === "$" || /[\p{L}_]/u.test(ch)) {
       const id = IDENT_RE.exec(rest);
       const after = id === null ? "" : formula[i + id[0].length];
       if (id !== null && after === "(") {
@@ -199,7 +199,7 @@ export function tokenize(formula: string): Token[] {
       if (a1 !== null) {
         const endCh = formula[i + a1[0].length];
         // `A1B` or `A1.5` is a name, not a ref followed by something.
-        if (endCh === undefined || !/[A-Za-z0-9_.]/.test(endCh)) {
+        if (endCh === undefined || !/[\p{L}\p{N}_.]/u.test(endCh)) {
           push("ref", i, i + a1[0].length, { ref: { kind: a1Kind(a1[0]), sheet: null, tab: null, column: null, thisRow: false } });
           continue;
         }

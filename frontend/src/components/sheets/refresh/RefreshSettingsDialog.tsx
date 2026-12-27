@@ -2,9 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import { ApiError } from "@/api/client";
-import type { Cadence, RefreshMode, RefreshPolicy, RefreshState, Weekday } from "@/api/generated/model";
-import { getSheetsGetRefreshQueryKey, useSheetsGetRefresh, useSheetsPutRefresh, useSheetsRunRefresh, type sheetsGetRefreshResponse } from "@/api/generated/sheets/sheets";
+import type { Cadence, RefreshMode, RefreshPolicy, Weekday } from "@/api/generated/model";
+import { getSheetsGetRefreshQueryKey, useSheetsGetRefresh, useSheetsPutRefresh } from "@/api/generated/sheets/sheets";
 import { TimezoneSelect } from "@/components/schedule/SchedulePicker";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -16,17 +15,9 @@ import { Switch } from "@/components/ui/switch";
 import { errorText } from "@/lib/errorText";
 import { formatUtc } from "../chrome/StatusBar";
 import { formFromPolicy, isDirty, losesWrite, refusedField, updateFromForm, type RefreshField, type RefreshForm } from "./refreshForm";
-
-const MODES: { mode: RefreshMode; label: string; hint: string }[] = [
-  { mode: "on_open", label: "Every time a tab opens", hint: "Each tab reads the latest data when it opens." },
-  { mode: "manual", label: "Manually", hint: "Everyone sees the same data until an editor refreshes it." },
-  { mode: "scheduled", label: "On a schedule", hint: "Everyone sees the same data, refreshed as the owner at the times you set." },
-];
-
-const STATE_TEXT: Record<RefreshState, string> = { ok: "Succeeded", failed: "Failed", running: "Running", skipped: "Skipped" };
-
-export const REFRESH_RUNNING_TEXT = "A refresh is already running. Try again when it has finished.";
-export const OWNER_ONLY_TEXT = "Only the owner of this workbook can change its schedule.";
+import { LastRun } from "./LastRun";
+import { MODES, OWNER_ONLY_TEXT, runRefusedText, runResultText } from "./refreshText";
+import { useRunRefresh } from "./useRunRefresh";
 
 const two = (n: number) => String(n).padStart(2, "0");
 const numbers = (count: number) =>
@@ -49,8 +40,6 @@ export interface RefreshSettingsDialogProps {
   canWrite: boolean;
   /** Names for the tabs a failed run lists by key. */
   tabs: readonly { key: string; name: string }[];
-  /** The open tab is a sheet tab: its formulas take the new data when it is opened again, and the dialog says so. */
-  onSheetTab: boolean;
   /** The refresh point moved: open what is on screen again. Called even when the dialog was closed during the run. */
   onRefreshed: () => void;
   /** Puts the focus back on the workbook: the grid, or the menu bar where there is none. True when it did. */
@@ -116,7 +105,7 @@ function Field({ id, label, error, children }: { id: string; label: string; erro
   );
 }
 
-function SettingsForm({ ws, id, policy, loadError, canWrite, tabs, onSheetTab, onRefreshed, onClose }: Omit<RefreshSettingsDialogProps, "open" | "onOpenChange" | "onCloseFocus"> & { policy: RefreshPolicy; loadError: unknown; onClose: () => void }) {
+function SettingsForm({ ws, id, policy, loadError, canWrite, tabs, onRefreshed, onClose }: Omit<RefreshSettingsDialogProps, "open" | "onOpenChange" | "onCloseFocus"> & { policy: RefreshPolicy; loadError: unknown; onClose: () => void }) {
   const queryClient = useQueryClient();
   const queryKey = getSheetsGetRefreshQueryKey(ws, id);
   // Null follows the server's values; the first change makes a draft.
@@ -132,20 +121,9 @@ function SettingsForm({ ws, id, policy, loadError, canWrite, tabs, onSheetTab, o
       },
     },
   });
-  const run = useSheetsRunRefresh<unknown>({
-    mutation: {
-      onSuccess: reply => {
-        if (reply.status !== 200) return;
-        const status = reply.data;
-        queryClient.setQueryData<sheetsGetRefreshResponse>(queryKey, old => (old?.status === 200 ? { ...old, data: { ...old.data, status } } : old));
-        // A failed run answers 200 and leaves the point where it was: nothing new to open.
-        if (status.state === "ok") {
-          setNotice(onSheetTab ? "Data refreshed. Formulas on this sheet tab use it when you open the tab again." : "Data refreshed.");
-          onRefreshed();
-        }
-      },
-      onSettled: () => void queryClient.invalidateQueries({ queryKey }),
-    },
+  const run = useRunRefresh(ws, id, () => {
+    setNotice("Data refreshed.");
+    onRefreshed();
   });
 
   const form = draft ?? formFromPolicy(policy);
@@ -180,7 +158,8 @@ function SettingsForm({ ws, id, policy, loadError, canWrite, tabs, onSheetTab, o
   const saveError = save.isError ? errorText(save.error, "The settings were not saved. Try again.").replace(/^invalid input: /, "") : null;
   const field = refusedField(save.error);
   const errorAt = (at: RefreshField) => (field === at ? saveError : null);
-  const runError = !run.isError ? null : run.error instanceof ApiError && run.error.status === 409 ? REFRESH_RUNNING_TEXT : errorText(run.error, "The data was not refreshed. Try again.");
+  const runError = run.isError ? runRefusedText(run.error) : null;
+  const runResult = run.data?.status === 200 ? runResultText(run.data.data.state) : null;
   const { schedule } = form;
   const { status } = policy;
 
@@ -279,18 +258,7 @@ function SettingsForm({ ws, id, policy, loadError, canWrite, tabs, onSheetTab, o
             <>
               <dt className="text-muted-foreground">Last run</dt>
               <dd>
-                {STATE_TEXT[status.state]}, {formatUtc(status.at)}
-                {status.state === "failed" && (
-                  <ul className="mt-1 list-disc pl-4 text-destructive">
-                    {status.tabs.map(t => (
-                      <li key={t.key}>
-                        {tabs.find(tab => tab.key === t.key)?.name ?? t.key}
-                        {/* The server leaves the reason out for a viewer. */}
-                        {t.message === "" ? " could not be refreshed" : `: ${t.message}`}
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <LastRun status={status} tabs={tabs} />
               </dd>
             </>
           )}
@@ -307,9 +275,9 @@ function SettingsForm({ ws, id, policy, loadError, canWrite, tabs, onSheetTab, o
           {runError}
         </p>
       )}
-      {run.data?.status === 200 && run.data.data.state !== "ok" && (
+      {runResult !== null && (
         <p role="alert" className="text-sm text-destructive">
-          {run.data.data.state === "failed" ? "The refresh failed. The workbook keeps the data it had." : "Nothing was refreshed: this workbook now reads the latest data each time a tab opens."}
+          {runResult}
         </p>
       )}
       {loadError !== null && (

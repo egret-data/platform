@@ -33,6 +33,18 @@ export function useSheetsMaxTabs(ws: string): number {
   return typeof max === "number" && Number.isInteger(max) && max >= 1 ? max : DEFAULT_MAX_TABS;
 }
 
+/** Rows one sheet may have when the workspace's settings cannot be read (the server's own limit). */
+export const DEFAULT_MAX_ROWS = 100_000;
+
+/** The workspace's `max_sheet_rows`; `DEFAULT_MAX_ROWS` while loading or when the settings cannot be read. */
+export function useSheetsMaxRows(ws: string): number {
+  const query = useSheetsGetSettings(ws, {
+    query: { retry: false, staleTime: 5 * 60_000, select: (r) => (r.status === 200 ? r.data.max_sheet_rows : null) },
+  });
+  const max = query.data;
+  return typeof max === "number" && Number.isInteger(max) && max >= 1 ? max : DEFAULT_MAX_ROWS;
+}
+
 /** Largest import file in MB when the workspace's settings cannot be read (the server's default). */
 export const DEFAULT_IMPORT_MAX_MB = 100;
 

@@ -91,6 +91,7 @@ describe("overlay text colour on a fill", () => {
       style: () => ({ ...PLAIN, ...style }),
       display: (r, c) => (r === 0 && c === 0 ? "banner" : ""),
       isText: () => true,
+      isNumber: () => false,
       width: () => 80,
       height: () => 21,
       mergeAt: (r, c) => (r <= 1 && c <= 1 ? merge : undefined),

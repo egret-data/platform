@@ -6,10 +6,10 @@ import { sheetsListWorkbookDashboards } from "@/api/generated/sheets/sheets";
 import { dashboardWarnings } from "./linking";
 
 /**
- * "Revenue chart is on 2 dashboards" for the chart tabs in `going` (spec §8). Only dashboards the viewer may read are
+ * "Revenue chart is on 2 dashboards" for the charts in `going` (spec §8). Only dashboards the viewer may read are
  * listed. A lookup that fails says nothing: the delete is still asked for, without this line.
  */
-export function DashboardWarnings({ workbookId, going }: { workbookId: string; going: readonly SheetTab[] }) {
+export function DashboardWarnings({ workbookId, going }: { workbookId: string; going: readonly Pick<SheetTab, "key" | "name" | "kind">[] }) {
   const ws = useParams().workspace ?? "";
   const hasChart = going.some(t => t.kind === "chart");
   const lookup = useQuery({

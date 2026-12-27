@@ -11,7 +11,8 @@ import type { ApplyOpsResponse, CellOp, SheetSnapshot } from "./types";
 const apiFetch = vi.fn();
 vi.mock("@/api/client", async importOriginal => ({ ...(await importOriginal<typeof import("@/api/client")>()), apiFetch: (...args: unknown[]) => apiFetch(...args) }));
 
-import { LayoutMoved, useSheetOps } from "./useSheetOps";
+import { useSheetOps } from "./useSheetOps";
+import { LayoutMoved } from "./sheetOpsErrors";
 
 const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, merges: [], truncated: false });
 const set = (r: number, c: number, input: string): CellOp => ({ op: "set", r, c, input });

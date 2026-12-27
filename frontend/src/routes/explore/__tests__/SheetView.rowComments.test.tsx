@@ -387,6 +387,21 @@ describe("a table inside a sheet", () => {
     await waitFor(() => expect(document.querySelector(`[data-thread-id='${t.id}']`)).toBeInTheDocument());
   });
 
+  it("a ?comment= link whose threads come before the first rows shows the row once those are read", async () => {
+    const s = withTable(new RowCommentsServer());
+    s.db.keys.o1 = ["order_id"];
+    const t = s.db.add("o1", ["order_id"], ["1004"], "linked");
+    const held: (() => void)[] = [];
+    s.delay = (_m, path) => (path.endsWith("/tabs/o1/window") ? new Promise<void>(resolve => { held.push(resolve); }) : null);
+    open(s, `/explore/${WS}/sheets/${WORKBOOK}?comment=${t.id}`);
+    await waitFor(() => expect(held.length).toBeGreaterThan(0));
+    await waitFor(() => expect(s.requests.some(r => r.path.includes("comments"))).toBe(true));
+    await act(async () => void (await new Promise(r => setTimeout(r, 300))));
+    s.delay = null;
+    await act(async () => held.forEach(go => go()));
+    await waitFor(() => expect(grid().gridSelection?.current?.cell).toEqual([0, 4]));
+  });
+
   it("on a sheet with a pivot too, a ?comment= link selects the table and its row, not the pivot or the cell", async () => {
     const s = withTable(new RowCommentsServer());
     const [tab] = s.workbook.doc.tabs!;
@@ -419,6 +434,9 @@ describe("a table inside a sheet", () => {
     await userEvent.keyboard("{Escape}");
     fireEvent.keyDown(document.querySelector("[data-name='table-object']")!, { key: "F10", shiftKey: true });
     expect(await screen.findByRole("menuitem", { name: "Comment on this row" })).toBeInTheDocument();
+    // The column of that cell has a menu of its own, which without comments these keys open.
+    await userEvent.click(screen.getByRole("menuitem", { name: "Column order_id…" }));
+    expect(await screen.findByRole("menu", { name: "Column order_id" })).toBeInTheDocument();
   });
 });
 

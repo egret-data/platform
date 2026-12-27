@@ -82,8 +82,8 @@ export function pivotCellKeys(
   return cell;
 }
 
-/** "Revenue chart is on 2 dashboards" for each chart tab in `going` that dashboards show (`GET /{id}/dashboards`). */
-export function dashboardWarnings(items: readonly WorkbookDashboard[], going: readonly SheetTab[]): string[] {
+/** "Revenue chart is on 2 dashboards" for each chart in `going` (a tab, or by its id an object on a sheet) that dashboards show (`GET /{id}/dashboards`). */
+export function dashboardWarnings(items: readonly WorkbookDashboard[], going: readonly Pick<SheetTab, "key" | "name" | "kind">[]): string[] {
   const out: string[] = [];
   for (const tab of going) {
     if (tab.kind !== "chart") continue;

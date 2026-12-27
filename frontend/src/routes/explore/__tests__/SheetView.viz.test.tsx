@@ -118,7 +118,7 @@ describe("workbook screen: the server moves the workbook to schema 2", () => {
     });
     const u = user();
     const { container } = renderScreen();
-    const panel = () => container.querySelector('[data-name="viz-editor-host"]');
+    const panel = () => container.querySelector('[data-name="side-panel"]');
     await waitFor(() => expect(panel()).not.toBeNull());
     const before = panel();
     await u.type(screen.getByRole("textbox", { name: "Workbook name" }), "!");
@@ -127,6 +127,7 @@ describe("workbook screen: the server moves the workbook to schema 2", () => {
     await waitFor(() => expect(active()).toHaveAttribute("data-tab-key", "s2"));
     expect(active()).toHaveAccessibleName("Revenue by region");
     expect(panel()).toBe(before);
+    expect(within(panel() as HTMLElement).getByRole("group", { name: "Values" })).toBeInTheDocument();
     expect((screen.getByRole("textbox", { name: "Workbook name" }) as HTMLInputElement).value).toMatch(/!$/);
     expect(server.puts).toHaveLength(1);
   });

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { NameBox } from "../NameBox";
@@ -70,5 +70,51 @@ describe("NameBox", () => {
     await u.click(screen.getByRole("button", { name: "Go to tab" }));
     await u.click(await screen.findByRole("menuitem", { name: "Plan" }));
     expect(onJump).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tab: "Plan" });
+  });
+});
+
+describe("NameBox with connected tables", () => {
+  const tables = [{ id: "o1", name: "Orders", tab: "s1" }, { id: "o2", name: "Q1", tab: "s1" }];
+  const show = () => {
+    const onJump = vi.fn();
+    const onDone = vi.fn();
+    render(<NameBox address="Orders" tabNames={["Plan"]} tables={tables} limits={{ rows: 100, cols: 26 }} onJump={onJump} onDone={onDone} />);
+    return { onJump, onDone, u: userEvent.setup() };
+  };
+  it("lists tables and sheets apart; a table no address can name is reached from here", async () => {
+    const { u, onJump } = show();
+    await u.click(screen.getByRole("button", { name: "Go to table or tab" }));
+    const group = (name: string) => within(screen.getByRole("group", { name })).getAllByRole("menuitem").map(i => i.textContent);
+    expect(group("Tables")).toEqual(["Orders", "Q1"]);
+    expect(group("Sheets")).toEqual(["Plan"]);
+    await u.click(screen.getByRole("menuitem", { name: "Q1" }));
+    expect(onJump).toHaveBeenCalledExactlyOnceWith({ kind: "table", tab: "s1", id: "o2" });
+  });
+  it("the table picked in the list keeps the focus; after a sheet the button has it again", async () => {
+    const target = document.createElement("button");
+    document.body.append(target);
+    const { u, onJump } = show();
+    onJump.mockImplementation((jump: { kind: string }) => {
+      if (jump.kind === "table") target.focus();
+    });
+    const button = screen.getByRole("button", { name: "Go to table or tab" });
+    await u.click(button);
+    await u.click(screen.getByRole("menuitem", { name: "Q1" }));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(button).not.toHaveFocus();
+    await u.click(button);
+    await u.click(screen.getByRole("menuitem", { name: "Plan" }));
+    await waitFor(() => expect(button).toHaveFocus());
+    target.remove();
+  });
+  it("tells a jump from Escape: only a jump gives the keys to the sheet's cells", async () => {
+    const { u, onDone } = show();
+    const box = screen.getByRole("textbox", { name: "Name box" });
+    await u.click(box);
+    await u.keyboard("{Escape}");
+    expect(onDone).toHaveBeenLastCalledWith(false);
+    await u.click(box);
+    await u.keyboard("{Control>}a{/Control}orders{Enter}");
+    expect(onDone).toHaveBeenLastCalledWith(true);
   });
 });
