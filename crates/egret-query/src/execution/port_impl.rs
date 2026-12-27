@@ -112,9 +112,8 @@ fn describe_error(e: EngineError) -> Error {
 
 /// Map an engine failure raised by **`execute`** onto the core error.
 ///
-/// Identical to [`describe_error`] except for the two groups whose cause is not
-/// the author's SQL, which are the two the Data API's serving surface could
-/// never distinguish:
+/// Identical to [`describe_error`] except for the groups whose cause is not the
+/// author's SQL and that a consumer answers differently:
 ///
 /// * **`Timeout`** — the statement outran the budget its caller passed in
 ///   `Limits`. Reported as a typed [`ExecFailureKind::Timeout`] rather than as
@@ -125,7 +124,10 @@ fn describe_error(e: EngineError) -> Error {
 ///   that tag: it is produced by the connectors themselves, from a failed
 ///   socket, TLS handshake or HTTP send to the coordinator.
 ///
-/// Both stay `Error::Internal` on the wire, so **no existing consumer changes
+/// * **`Impersonation`** — the login may not switch to the person, or the engine
+///   does not know them. A typed [`ExecFailureKind::IdentityRefused`].
+///
+/// All stay `Error::Internal` on the wire, so **no existing consumer changes
 /// shape**: still a 500, still redacted to `"internal error"`, still logged with
 /// the full detail. The type is recovered only by a consumer that asks for it
 /// (`ExecFailure::kind_of`). See `egret_query_api::failure` for why the widening
@@ -182,11 +184,16 @@ pub(crate) fn execute_error(e: EngineError) -> Error {
             ),
             _ => Error::Internal(anyhow::anyhow!("query port: {detail}")),
         },
-        // `Impersonation`: the connection's setup, for the same reason.
-        EngineError::AuthFailed(_)
-        | EngineError::Impersonation(_)
-        | EngineError::Db(_)
-        | EngineError::Cancelled => Error::Internal(anyhow::anyhow!("query port: {detail}")),
+        // The connection's setup: still a redacted `Internal`, but typed, so a caller with
+        // nobody waiting (a workflow) ends instead of trying again for ever.
+        EngineError::Impersonation(_) => egret_query_api::ExecFailure::new(
+            egret_query_api::ExecFailureKind::IdentityRefused,
+            detail,
+        )
+        .into_error(),
+        EngineError::AuthFailed(_) | EngineError::Db(_) | EngineError::Cancelled => {
+            Error::Internal(anyhow::anyhow!("query port: {detail}"))
+        }
     }
 }
 
@@ -700,6 +707,23 @@ mod tests {
                 other => panic!("expected Internal, got {other:?}"),
             }
         }
+    }
+
+    /// QA on #1365: untyped, a workflow took it for egret's own outage and waited for ever.
+    #[test]
+    fn a_failed_identity_switch_of_an_execution_is_typed() {
+        for map in [execute_error, viz_execute_error] {
+            let e = map(EngineError::Impersonation(
+                "ERROR 1064: cannot find user".into(),
+            ));
+            assert_eq!(
+                ExecFailure::kind_of(&e),
+                Some(ExecFailureKind::IdentityRefused)
+            );
+        }
+        // egret's own faults stay untyped: a workflow waits for those.
+        let e = execute_error(EngineError::AuthFailed("401".into()));
+        assert_eq!(ExecFailure::kind_of(&e), None);
     }
 
     /// The engine's denial text names the refused columns. It may reach the

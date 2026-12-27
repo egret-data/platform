@@ -329,7 +329,25 @@ fn input(f: &Live, spec: serde_json::Value, cx: serde_json::Value) -> TaskInput 
     }
 }
 
-/// The three tests that tick take turns (W9a Task 11): a claim is global, so
+/// Start `flow` on `source`, published by its creator: an `egret.sql` flow runs as that person, so
+/// nothing else of it starts.
+async fn start(f: &Live, flow: Uuid, source: &str, inputs: serde_json::Value) -> Uuid {
+    sqlx::query(
+        "INSERT INTO workflow.flow_versions (flow_id, version, snapshot, created_by) \
+         VALUES ($1, 1, jsonb_build_object('source', $2::text), $3)",
+    )
+    .bind(flow)
+    .bind(source)
+    .bind(f.owner.0)
+    .execute(&f.db.pool)
+    .await
+    .expect("publish the flow");
+    worker::start_execution(&f.db.pool, f.ws, Some(flow), source, inputs)
+        .await
+        .expect("start the execution")
+}
+
+/// The tests that tick take turns (W9a Task 11): a claim is global, so
 /// one test's `tick` with a registry whose `egret.sql` has no store claimed
 /// the STORE test's run and failed it with "needs internal storage" -- seen
 /// once in the W9a Task 11 gate, 0 of 3 alone.
@@ -657,15 +675,7 @@ async fn the_output_reaches_postgres_through_the_real_worker() {
         db = f.database_id
     );
 
-    let ex = worker::start_execution(
-        &f.db.pool,
-        f.ws,
-        Some(f.flow_id),
-        &source,
-        serde_json::json!({ "r": "EU" }),
-    )
-    .await
-    .expect("start the execution");
+    let ex = start(&f, f.flow_id, &source, serde_json::json!({ "r": "EU" })).await;
 
     let mut reg = Handlers::new();
     reg.add(Arc::new(Sql::new(f.port.clone())));
@@ -732,6 +742,164 @@ async fn an_execution_with_no_flow_has_no_owner_and_the_task_fails() {
     );
 }
 
+/// A connection that signs in as `login` and switches to the flow's owner.
+async fn register_impersonating(f: &Live, login: &str) -> Uuid {
+    let id = f.database_id;
+    sqlx::query_scalar(
+        "INSERT INTO query.databases (workspace_id, name, engine, host, port, options, delegated, created_by) \
+         SELECT workspace_id, 'imp-' || gen_random_uuid(), engine, host, port, \
+                jsonb_build_object('user', $2::text, 'impersonate', true), true, created_by \
+           FROM query.databases WHERE id = $1 RETURNING id",
+    )
+    .bind(id)
+    .bind(login)
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("insert an impersonating connection")
+}
+
+/// QA on #1365: a flow whose owner the connection cannot switch to stayed `RUNNING` for ever, so
+/// nobody was told. It ends `FAILED` like any other task: the author's `retry:` runs, then
+/// `errors:`, then whoever listens for the failure. Both causes, as the engine answers them: a
+/// user StarRocks does not know (1064) and a login that may not impersonate (5203).
+#[tokio::test]
+async fn a_flow_whose_owner_the_connection_cannot_switch_to_fails_and_says_so() {
+    let _turn = TICKING.lock().await;
+    let f = fixture!();
+    let owner = egret_auth::users::UserRepo::new(f.db.clone())
+        .ensure_username(f.owner)
+        .await
+        .unwrap();
+    let login = format!("wf_svc_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let root = |sql: String| {
+        let (port, ws, db, who) = (f.port.clone(), f.ws, f.database_id, f.owner);
+        async move {
+            let limits = Limits {
+                max_rows: 10,
+                timeout: std::time::Duration::from_secs(30),
+            };
+            port.execute_as(ws, db, who, &sql, limits)
+                .await
+                .expect(&sql)
+        }
+    };
+    root(format!("CREATE USER `{login}`")).await;
+
+    let mut ended = Vec::new();
+    for cause in ["the user does not exist", "the login may not impersonate"] {
+        if cause == "the login may not impersonate" {
+            root(format!("CREATE USER `{owner}`")).await;
+        }
+        let database = register_impersonating(&f, &login).await;
+        let (state, attempts, message, handled, heard) = run_failing_flow(&f, database).await;
+        ended.push((cause, state, attempts, message, handled, heard));
+    }
+    root(format!("DROP USER `{owner}`")).await;
+    root(format!("DROP USER `{login}`")).await;
+
+    for (cause, state, attempts, message, handled, heard) in ended {
+        assert_eq!(state, "FAILED", "{cause}: {message:?}");
+        assert_eq!(attempts, 2, "{cause}: `retry:` ran");
+        assert_eq!(
+            handled.as_deref(),
+            Some("SUCCESS"),
+            "{cause}: `errors:` ran"
+        );
+        // Once for each attempt: the execution is `FAILED` before it is `RETRYING`.
+        assert_eq!(heard, 2, "{cause}: the failure listener started");
+        let message = message.expect(cause);
+        assert!(message.contains("could not switch"), "{cause}: {message}");
+        assert!(message.contains("administrator"), "{cause}: {message}");
+        for word in ["ERROR", "5203", "1064", "IMPERSONATE", &owner, &login] {
+            assert!(!message.contains(word), "{cause}: {word} in {message}");
+        }
+    }
+}
+
+/// Start a flow of one `egret.sql` on `database` with a `retry:`, an `errors:` task and another
+/// flow that listens for its failure. Answers the execution's state after at most 20 s, the
+/// attempts and message of the task, the state of the `errors:` task and how often the listener
+/// started.
+async fn run_failing_flow(
+    f: &Live,
+    database: Uuid,
+) -> (String, i64, Option<String>, Option<String>, i64) {
+    let id = format!("imp-{}", Uuid::new_v4().simple());
+    let source = format!(
+        "id: {id}\nnamespace: egret.test\ntasks:\n  - id: q\n    type: {TYPE_ID}\n    \
+         database: {database}\n    sql: \"SELECT 1\"\n    retry:\n      type: constant\n      \
+         maxAttempts: 2\n      interval: PT1S\n\
+         errors:\n  - id: tell\n    type: io.kestra.plugin.core.log.Log\n    message: failed\n"
+    );
+    let listener = format!(
+        "id: on-{id}\nnamespace: egret.test\ntriggers:\n  - id: on_failure\n    \
+         type: io.kestra.plugin.core.trigger.Flow\n    states: [FAILED]\n    \
+         when: \"{{{{ flow.id == '{id}' }}}}\"\n\
+         tasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: alert\n"
+    );
+    let flow: Uuid = sqlx::query_scalar(
+        "INSERT INTO workflow.flows (workspace_id, namespace, flow_id, source, plan, created_by) \
+         VALUES ($1, 'egret.test', $2, '', '{}'::jsonb, $3) RETURNING id",
+    )
+    .bind(f.ws)
+    .bind(&id)
+    .bind(f.owner.0)
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("insert flow");
+    let listener = common::seed_flow(&f.db, f.ws, f.owner, &listener, "draft").await;
+    let ex = start(f, flow, &source, serde_json::json!({})).await;
+
+    let mut reg = Handlers::with_core_tasks(None);
+    reg.add(Arc::new(Sql::new(f.port.clone())));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let state = loop {
+        // A worker failure is the defect: the tick reports it and leaves the run where it was.
+        if let Err(e) = worker::tick(&f.db.pool, 8, &reg).await {
+            eprintln!("tick: {e:#}");
+        }
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM workflow.executions WHERE id = $1")
+                .bind(ex)
+                .fetch_one(&f.db.pool)
+                .await
+                .unwrap();
+        let over = !matches!(state.as_str(), "CREATED" | "RUNNING" | "RETRYING");
+        if over || std::time::Instant::now() > deadline {
+            break state;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    egret_workflow::flow_trigger::process_events(&f.db.pool)
+        .await
+        .expect("a pass over the finished executions");
+    let of = |task: &'static str| {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT state, message FROM workflow.task_runs WHERE execution_id = $1 AND task_id = $2",
+        )
+        .bind(ex)
+        .bind(task)
+        .fetch_optional(&f.db.pool)
+    };
+    let attempts: i64 = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_array_length(attempts), 0)::bigint FROM workflow.task_runs \
+          WHERE execution_id = $1 AND task_id = 'q'",
+    )
+    .bind(ex)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let heard: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM workflow.executions WHERE flow_id = $1")
+            .bind(listener)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    let message = of("q").await.unwrap().and_then(|r| r.1);
+    let handled = of("tell").await.unwrap().map(|r| r.0);
+    (state, attempts, message, handled, heard)
+}
+
 /// The `Fetch` spellings are the ones an author writes. A rename here is a
 /// silent behaviour change for every published flow, so it is pinned at the
 /// wire, not at the enum.
@@ -785,15 +953,7 @@ async fn store_of_50_000_rows_is_indexed_and_read_returns_its_first_line() {
          format: \"{{{{ read(outputs.q.uri) | split('\\\\n') | first }}}}\"\n",
         db = f.database_id
     );
-    let ex = worker::start_execution(
-        &f.db.pool,
-        f.ws,
-        Some(f.flow_id),
-        &source,
-        serde_json::json!({}),
-    )
-    .await
-    .expect("start the execution");
+    let ex = start(&f, f.flow_id, &source, serde_json::json!({})).await;
 
     let mut reg = Handlers::with_core_tasks(egret_workflow::storage::current());
     reg.add(Arc::new(

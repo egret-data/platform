@@ -45,7 +45,11 @@ type Call = (Uuid, Uuid, UserId, String, Vec<Param>);
 #[derive(Default)]
 struct Stub {
     calls: Mutex<Vec<Call>>,
+    /// What it answers instead of the row.
+    fails: Option<Fails>,
 }
+
+type Fails = fn() -> egret_core::Error;
 
 #[async_trait::async_trait]
 impl QueryExecPort for Stub {
@@ -84,6 +88,9 @@ impl QueryExecPort for Stub {
             sql.to_string(),
             params.to_vec(),
         ));
+        if let Some(fails) = self.fails {
+            return Err(fails());
+        }
         Ok(TabularResult {
             columns: vec![ColumnMeta {
                 name: "n".into(),
@@ -572,4 +579,127 @@ async fn a_subflow_child_with_egret_sql_needs_the_same_creator() {
     );
     let (_, state, message) = &outcome[1];
     assert_eq!(state, "SUCCESS", "{message:?}");
+}
+
+/// A statement the engine will not run ends the task: `retry:` runs, then `errors:`, then the
+/// flow that listens for the failure. So for an owner the connection cannot switch to, which
+/// stayed `RUNNING` without a word (QA on #1365), and, as before, for an engine that is down.
+/// Only egret's own outage leaves the run where it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_statement_the_engine_will_not_run_ends_the_flow_and_egrets_outage_does_not() {
+    use egret_query_api::{ExecFailure, ExecFailureKind, IDENTITY_REFUSED};
+    served_none();
+    let _serial = SERIAL.lock().await;
+    let Some(db) = common::db().await else { return };
+    let cases: [(Fails, Option<&str>); 3] = [
+        (
+            || ExecFailure::new(ExecFailureKind::IdentityRefused, "engine words").into_error(),
+            Some(IDENTITY_REFUSED),
+        ),
+        (
+            || {
+                ExecFailure::new(ExecFailureKind::EngineUnavailable, "sr.internal:9030")
+                    .into_error()
+            },
+            Some("the engine could not be reached"),
+        ),
+        (
+            || egret_core::Error::Internal(anyhow::anyhow!("the metastore is down")),
+            None,
+        ),
+    ];
+    for (fails, sentence) in cases {
+        let (ws, user) = common::seed_workspace(&db).await;
+        let database = register_database(&db, ws, user).await;
+        let ns = fresh_ns();
+        let source = format!(
+            "id: q\nnamespace: {ns}\ntasks:\n  - id: q\n    type: egret.sql\n    \
+             database: \"{database}\"\n    sql: \"SELECT 1\"\n    retry:\n      type: constant\n      \
+             maxAttempts: 2\n      interval: PT1S\n\
+             errors:\n  - id: tell\n    type: io.kestra.plugin.core.log.Log\n    message: failed\n"
+        );
+        let listener = format!(
+            "id: alert\nnamespace: {ns}\ntriggers:\n  - id: on_failure\n    \
+             type: io.kestra.plugin.core.trigger.Flow\n    states: [FAILED]\n    \
+             when: \"{{{{ flow.id == 'q' }}}}\"\n\
+             tasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: alert\n"
+        );
+        let flow = common::seed_flow(&db, ws, user, &source, "draft").await;
+        let listener = common::seed_flow(&db, ws, user, &listener, "draft").await;
+        sqlx::query(
+            "INSERT INTO workflow.flow_versions (flow_id, version, snapshot, created_by) \
+             VALUES ($1, 1, jsonb_build_object('source', $2::text), $3)",
+        )
+        .bind(flow)
+        .bind(&source)
+        .bind(user.0)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let ex =
+            egret_workflow::worker::start_execution(&db.pool, ws, Some(flow), &source, json!({}))
+                .await
+                .unwrap();
+
+        let stub = Arc::new(Stub {
+            fails: Some(fails),
+            ..Stub::default()
+        });
+        let mut reg = egret_workflow::worker::Handlers::with_core_tasks(None);
+        reg.add(Arc::new(egret_workflow::worker::handlers::sql::Sql::new(
+            stub.clone(),
+        )));
+        let wait = std::time::Duration::from_secs(if sentence.is_some() { 20 } else { 3 });
+        let deadline = std::time::Instant::now() + wait;
+        let mut worker_failures = 0;
+        let state = loop {
+            let ticked = egret_workflow::worker::tick(&db.pool, 8, &reg).await;
+            worker_failures += i32::from(ticked.is_err());
+            let state: String =
+                sqlx::query_scalar("SELECT state FROM workflow.executions WHERE id = $1")
+                    .bind(ex)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap();
+            if state == "FAILED" || std::time::Instant::now() > deadline {
+                break state;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        };
+        egret_workflow::flow_trigger::process_events(&db.pool)
+            .await
+            .unwrap();
+        let runs: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT task_id, state, message FROM workflow.task_runs \
+              WHERE execution_id = $1 ORDER BY task_id",
+        )
+        .bind(ex)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let heard: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM workflow.executions WHERE flow_id = $1")
+                .bind(listener)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let asked = stub.calls.lock().unwrap().len();
+        match sentence {
+            Some(sentence) => {
+                assert_eq!(state, "FAILED", "{sentence}: {runs:?}");
+                assert_eq!(asked, 2, "{sentence}: `retry:` ran");
+                let message = format!("egret.sql: {sentence}");
+                assert_eq!(runs[0], ("q".into(), "FAILED".into(), Some(message)));
+                assert_eq!(runs[1].1, "SUCCESS", "{sentence}: `errors:` ran");
+                // Once for each attempt: the execution is `FAILED` before it is `RETRYING`.
+                assert_eq!(heard, 2, "{sentence}: the failure listener started");
+                assert_eq!(worker_failures, 0, "{sentence}");
+            }
+            None => {
+                assert_eq!(state, "RUNNING", "{runs:?}");
+                assert_eq!((asked, worker_failures, heard), (1, 1, 0));
+                assert_eq!(runs[0].2, None);
+            }
+        }
+    }
 }

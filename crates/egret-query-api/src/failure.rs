@@ -60,8 +60,8 @@ use std::fmt;
 ///
 /// Kept small on purpose: a kind exists here only when some consumer answers
 /// differently because of it. `EngineUnavailable` becomes a 502 and `Timeout` a
-/// 504 on the Data API's serving surface; nothing else is distinguishable, so
-/// nothing else is named.
+/// 504 on the Data API's serving surface; `IdentityRefused` ends a workflow task
+/// instead of being taken for egret's own outage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecFailureKind {
     /// The engine could not be reached, or the transport to it failed: a refused
@@ -91,7 +91,19 @@ pub enum ExecFailureKind {
     /// viz_too_heavy`): its viewer did not write the SQL, and the words name
     /// operators and sizes they cannot act on.
     ResourceExhausted,
+    /// The connection's login could not switch to the person the statement runs
+    /// as (StarRocks `EXECUTE AS`): the engine does not know them, or the login
+    /// may not impersonate them. It stays so until an administrator changes the
+    /// setup, so waiting does not help. What a person may be told is
+    /// [`IDENTITY_REFUSED`].
+    IdentityRefused,
 }
+
+/// The sentence for [`ExecFailureKind::IdentityRefused`]. It holds none of the
+/// engine's words, so any caller may show it.
+pub const IDENTITY_REFUSED: &str = "the connection could not switch to the signed-in user. \
+    An administrator must check that the user exists in the engine and that the connection's \
+    login may impersonate them";
 
 /// A typed cause, carried inside `egret_core::Error::Internal`'s `anyhow::Error`.
 ///
@@ -148,6 +160,7 @@ impl fmt::Display for ExecFailure {
         match self.kind {
             ExecFailureKind::EngineUnavailable => write!(f, "engine unavailable: {}", self.detail),
             ExecFailureKind::Timeout => write!(f, "query timed out: {}", self.detail),
+            ExecFailureKind::IdentityRefused => write!(f, "{}", self.detail),
             ExecFailureKind::ResourceExhausted => {
                 write!(f, "engine resource limit: {}", self.detail)
             }
@@ -169,6 +182,7 @@ mod tests {
             ExecFailureKind::EngineUnavailable,
             ExecFailureKind::Timeout,
             ExecFailureKind::ResourceExhausted,
+            ExecFailureKind::IdentityRefused,
         ] {
             let e = ExecFailure::new(kind, "trino.internal:8443: connection refused").into_error();
             assert!(

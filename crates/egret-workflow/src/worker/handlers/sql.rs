@@ -303,8 +303,8 @@ impl Sql {
     /// Three answers, and the split is the port's own (`egret-query-api`'s
     /// `failure` module exists to make it possible without matching on text):
     ///
-    /// * **The engine said so** — [`ExecFailureKind`], i.e. unreachable or out
-    ///   of time. A **failed task**, so the author's own `retry:` can act. The
+    /// * **The engine said so** — [`ExecFailureKind`], i.e. unreachable, out
+    ///   of time, or not willing to run as the flow's owner. A **failed task**, so the author's own `retry:` can act. The
     ///   `detail` is deliberately dropped: it may name a coordinator's
     ///   `host:port`, and this message is stored on the run and shown to the
     ///   author, which is exactly why `egret_core` redacts an `Internal` at the
@@ -329,6 +329,10 @@ impl Sql {
                     "{TYPE_ID}: the statement outran its {}s budget",
                     budget.as_secs()
                 ),
+                // Until an administrator changes the setup. The sentence is egret's own.
+                ExecFailureKind::IdentityRefused => {
+                    format!("{TYPE_ID}: {}", egret_query_api::IDENTITY_REFUSED)
+                }
                 // Only `execute_viz_as` reports it, which this handler never calls;
                 // named so the match stays exhaustive and the author still reads why.
                 ExecFailureKind::ResourceExhausted => {
