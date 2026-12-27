@@ -159,7 +159,7 @@ describe("import preview (S4 F4)", () => {
       date_order: "mdy",
       decimal_sep: ",",
       tab_name: "khách hàng",
-    });
+    }, { headers: {} });
     expect(onImported).not.toHaveBeenCalled();
     answer(reply(RESULT));
     await waitFor(() => expect(onImported).toHaveBeenCalledWith(TAB, [], "khách hàng.csv"));
@@ -188,8 +188,7 @@ describe("import preview (S4 F4)", () => {
           { index: 1, type: "number", name: "B" },
           { index: 2, type: "date", name: "C" },
         ],
-      }),
-    );
+      }), { headers: {} });
   });
 
   it("the tab name defaults to a name no tab uses yet", async () => {
@@ -348,8 +347,7 @@ describe("import preview: QA findings (S4 F4)", () => {
           // Column 2 is another column now: its edit does not carry over.
           { index: 2, type: "text", name: "Vùng" },
         ],
-      }),
-    );
+      }), { headers: {} });
   });
 
   it("an edited type stays off a column that changed name under the same index", async () => {

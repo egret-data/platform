@@ -1342,7 +1342,7 @@ function Workbench({
     appendImported(tab);
   };
   const importMaxMb = useSheetsImportMaxMb(ws);
-  const importer = useImport(ws, id, { maxMb: importMaxMb, onImported });
+  const importer = useImport(ws, id, { maxMb: importMaxMb, onImported, gate: lease.gate });
   const importInput = useRef<HTMLInputElement>(null);
   const canImport = writable && importer.state.phase === "idle" && tabsNow.length < maxTabs;
   useEffect(() => {
