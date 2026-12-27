@@ -790,12 +790,9 @@ async fn a_refused_reader_and_a_login_without_impersonate_are_told_apart() {
         r.expect("the reader with a grant reads");
     }
     let ann = all(&*as_user("e1365_svc", "e1365_ann"), "t").await;
-    for r in &ann[..3] {
+    for r in &ann {
         assert_eq!(code(r), "5203");
     }
-    // Measured on 4.2.0: PREPARE checks no grant, so a parameterised describe names the columns
-    // of a refused table (never a row; running it is refused). Red here means that changed.
-    assert!(ann[3].is_ok(), "{:?}", ann[3]);
     for r in all(&*as_user("e1365_svc", "e1365_bob"), "gone").await {
         assert_eq!(code(&r), "5502");
     }
@@ -811,4 +808,75 @@ async fn a_refused_reader_and_a_login_without_impersonate_are_told_apart() {
     ] {
         admin.query_drop(sql).await.expect(sql);
     }
+}
+
+/// A table the person has no grant on, and a login that may read another one only.
+async fn refused_table(h: &str, p: i32, tag: &str) -> (String, String) {
+    use mysql_async::prelude::Queryable;
+    let mut root = probe_conn(h, p).await;
+    let db = format!("egret_refused_{tag}_{}", std::process::id());
+    for sql in [
+        format!("CREATE DATABASE IF NOT EXISTS {db}"),
+        format!(
+            "CREATE TABLE IF NOT EXISTS {db}.t (id INT, secret_col VARCHAR(20), d DATE) \
+             PROPERTIES('replication_num'='1')"
+        ),
+        format!("DROP USER IF EXISTS {db}"),
+        format!("CREATE USER {db}"),
+    ] {
+        root.query_drop(sql).await.unwrap();
+    }
+    (db.clone(), db)
+}
+
+fn spec_as(host: &str, port: i32, user: &str) -> ConnSpec {
+    let mut s = spec(host, port);
+    s.options.user = Some(user.into());
+    s
+}
+
+/// The prepare step alone checks no grant, so the columns of a refused table came back.
+#[tokio::test]
+async fn starrocks_describe_with_params_refuses_a_table_without_a_grant() {
+    use mysql_async::prelude::Queryable;
+    let Some((h, p)) = parse() else {
+        eprintln!("skip");
+        return;
+    };
+    let (db, user) = refused_table(&h, p, "describe").await;
+    let limit = Duration::from_secs(30);
+    let mut leaked = Vec::new();
+    for sql in [
+        format!("SELECT id, secret_col FROM {db}.t WHERE id = ?"),
+        format!("SELECT secret_col FROM {db}.t WHERE d >= CAST(? AS DATE)"),
+        format!("SELECT secret_col FROM {db}.t WHERE secret_col = ?"),
+        format!("SELECT secret_col FROM {db}.t WHERE d > date_add(d, INTERVAL ? DAY)"),
+        format!("SELECT secret_col, round(id, ?) AS r FROM {db}.t"),
+        format!("SELECT json_query(parse_json(secret_col), ?) AS j FROM {db}.t"),
+        format!("SELECT percentile_approx(id, CAST(? AS DOUBLE)) AS p FROM {db}.t"),
+        format!("SELECT g.*, t.secret_col FROM {db}.t t, TABLE(generate_series(1, ?)) g"),
+        format!("SELECT substring_index(secret_col, ',', ?) AS p FROM {db}.t"),
+        format!("SELECT secret_col FROM {db}.t WHERE id IN (?)"),
+    ] {
+        let owner = build_connector(&spec(&h, p))
+            .describe_with_params(&sql, 1, limit)
+            .await;
+        let person = build_connector(&spec_as(&h, p, &user))
+            .describe_with_params(&sql, 1, limit)
+            .await;
+        println!("{sql}\n  owner {owner:?}\n  person {person:?}");
+        assert!(owner.is_ok(), "{sql}: {owner:?}");
+        if person.is_ok() {
+            leaked.push(sql);
+        }
+    }
+    let mut root = probe_conn(&h, p).await;
+    root.query_drop(format!("DROP USER {user}")).await.unwrap();
+    root.query_drop(format!("DROP DATABASE {db} FORCE"))
+        .await
+        .unwrap();
+    assert!(
+        leaked.is_empty(),
+        "columns shown without a grant: {leaked:#?}"
+    );
 }

@@ -442,7 +442,8 @@ impl Connector for StarRocksConnector {
     /// `Statement::columns()` — measured to return the full, correct output
     /// schema for a query containing `?`. `execute_with_params` already
     /// drives this same protocol for execution; this is its describe-only
-    /// counterpart, never executing the statement.
+    /// counterpart. It is run once with stand-in values and `LIMIT 0`, only so the engine checks
+    /// the grants ([`check_grants`]).
     async fn describe_with_params(
         &self,
         sql: &str,
@@ -475,6 +476,9 @@ impl Connector for StarRocksConnector {
                     ty: coltype_name(c.column_type()).to_string(),
                 })
                 .collect();
+            // Preparing checks no grant, so the names above may be of a table this person may not
+            // read. Running it does (it returns no row: `LIMIT 0`).
+            check_grants(&mut conn, &stmt, param_count).await?;
             let _ = conn.close(stmt).await;
             let _ = conn.disconnect().await;
             Ok::<Vec<ColumnMeta>, EngineError>(columns)
@@ -482,6 +486,29 @@ impl Connector for StarRocksConnector {
         tokio::time::timeout(timeout, fut)
             .await
             .map_err(|_| EngineError::Timeout)?
+    }
+}
+
+/// Runs a prepared `LIMIT 0` statement so the engine checks the grants of everything it reads.
+///
+/// NULL stands in for every value. A few places refuse NULL for itself (the arguments of a table
+/// function), so a failure that is no refusal of access is tried once more with a number. When
+/// that fails too the grants are unknown, and the statement is refused.
+async fn check_grants(
+    conn: &mut mysql_async::Conn,
+    stmt: &mysql_async::Statement,
+    param_count: usize,
+) -> Result<(), EngineError> {
+    let mut run = async |value: mysql_async::Value| {
+        conn.exec_drop(stmt, vec![value; param_count])
+            .await
+            .map_err(statement_error)
+    };
+    match run(mysql_async::Value::NULL).await {
+        Err(EngineError::EngineCode { code, .. }) if !matches!(&*code, "5203" | "5204") => {
+            run(mysql_async::Value::from("1")).await
+        }
+        other => other,
     }
 }
 
