@@ -13,6 +13,7 @@ import type { SheetGridApi } from "../../shell/gridApi";
 import { availability } from "../../shell/menuModel";
 import { alternatingAction } from "../condActions";
 import { besideArea, rulesInReply } from "../useSheetFormats";
+import { announceSignOut, noteSignedIn } from "../../collab/signOutSync";
 import { withRules, type FakeRules } from "./fakeRules";
 
 /** The rules' colours in the real sheet and its tables, and the panel over them: what the canvas is given for each cell. */
@@ -235,6 +236,19 @@ describe("the panel over the sheet", () => {
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await userEvent.click(await screen.findByRole("button", { name: "Discard" }));
     expect(leaves()).toBe(false);
+  });
+
+  it("signing out forgets the rule being written: the next person at this browser does not read it", async () => {
+    fake = withRules(server);
+    await mount();
+    await userEvent.click(await screen.findByRole("button", { name: "Add rule" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Value" }), "50000");
+    act(() => announceSignOut());
+    expect(screen.queryByRole("textbox", { name: "Value" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Add rule" }));
+    expect(screen.getByRole("textbox", { name: "Value" })).toHaveValue("");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    noteSignedIn();
   });
 
   it("a skipped rule says why and has no colour", async () => {

@@ -1116,7 +1116,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           onColumnResize={(_c, width, index) => {
             const what = columnDrag.move(index, width);
             if (what === "drag") setResizing(r => ({ ...r, [String(index)]: clampSize("col", width / zoom) }));
-            else if (what === "fit") send([resizeOp("col", autofitWidths(source, [index], toFit))]);
+            else if (what === "fit") send([resizeOp("col", autofitWidths(source, [index], toFit, paintGrid.style))]);
           }}
           onColumnResizeEnd={(_c, width, index) => {
             setResizing({});

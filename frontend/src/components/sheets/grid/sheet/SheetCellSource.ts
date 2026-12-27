@@ -244,15 +244,15 @@ export class SheetCellSource implements CellSource {
     return this.mergeIndex.list;
   }
 
-  /** The displayed text of every loaded, non-empty cell of one column, with its look (autofit). */
-  loadedTexts(col: number): { text: string; style: CellStyle }[] {
-    const out: { text: string; style: CellStyle }[] = [];
+  /** The displayed text of every loaded, non-empty cell of one column, with its row (autofit). */
+  loadedTexts(col: number): { row: number; text: string }[] {
+    const out: { row: number; text: string }[] = [];
     for (const cell of this.shownCells()) {
       if (cell.c !== col) continue;
       const text = this.display(cell.r, col);
       if (text === "") continue;
       // The open or close mark of a group is drawn before its label.
-      out.push({ text: this.toggleAt(cell.r, col) === undefined ? text : `▸ ${text}`, style: this.style(cell.r, col) });
+      out.push({ row: cell.r, text: this.toggleAt(cell.r, col) === undefined ? text : `▸ ${text}` });
     }
     return out;
   }
