@@ -11,7 +11,7 @@ import type { ApplyOpsResponse, CellOp, SheetSnapshot } from "./types";
 const apiFetch = vi.fn();
 vi.mock("@/api/client", async importOriginal => ({ ...(await importOriginal<typeof import("@/api/client")>()), apiFetch: (...args: unknown[]) => apiFetch(...args) }));
 
-import { useSheetOps } from "./useSheetOps";
+import { LayoutMoved, useSheetOps } from "./useSheetOps";
 
 const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, merges: [], truncated: false });
 const set = (r: number, c: number, input: string): CellOp => ({ op: "set", r, c, input });
@@ -77,7 +77,109 @@ describe("useSheetOps: object ops", () => {
     await waitFor(() => expect(calls).toHaveLength(1));
     await act(async () => calls[0]!.reject(new ApiError(409, "That would overlap the table \"Items\" (A1:F17).", "object_overlap")));
     expect(onObjects).not.toHaveBeenCalled();
-    expect(hook.result.current.problem?.unsent).toEqual([[insert]]);
+    expect(hook.result.current).toMatchObject({ problem: null, refusal: 'That would overlap the table "Items" (A1:F17).' });
+  });
+
+  describe("refused for where it is (409 object_overlap)", () => {
+    const overlap = () => new ApiError(409, 'That would overlap the table "Orders" (B3:D9). Move the table or pick another place.', "object_overlap", { details: { index: 0, object: "Orders", reason: "x" } });
+    const sent = (i: number) => (JSON.parse(String(calls[i]!.init.body)) as { ops: CellOp[] }).ops;
+
+    it("it is no version conflict: the reason is said, the text is listed, and what was typed after it is saved", async () => {
+      const { hook, source } = setup();
+      act(() => {
+        void hook.result.current.submit([set(5, 2, "x")]);
+        void hook.result.current.submit([set(19, 0, "later")]);
+      });
+      await waitFor(() => expect(calls).toHaveLength(1));
+      await act(async () => calls[0]!.reject(overlap()));
+      await waitFor(() => expect(calls).toHaveLength(2));
+      expect(sent(1)).toEqual([set(19, 0, "later")]);
+      expect((calls[1]!.init.headers as Record<string, string>)["If-Match"]).toBe("5");
+      expect([source.input(5, 2), source.input(19, 0)]).toEqual(["", "later"]);
+      await act(async () => calls[1]!.resolve(reply({ rev: 6, changed: [{ r: 19, c: 0, i: "later", v: { t: "s", v: "later" }, f: "later", s: 0 }] })));
+      const { problem, refusal, kept, pending } = hook.result.current;
+      expect([problem, pending]).toEqual([null, 0]);
+      expect(refusal).toMatch(/^That would overlap the table "Orders"/);
+      expect(kept?.rows).toMatchObject([{ cell: "C6", text: "x" }]);
+      expect(hook.result.current.settled()).toBe(true);
+      // A new edit is a new matter.
+      act(() => void hook.result.current.submit([set(20, 0, "y")]));
+      expect(hook.result.current.refusal).toBeNull();
+    });
+
+    it("rows through a table: said in the server's words, nothing is listed, later edits go", async () => {
+      const { hook } = setup();
+      act(() => void hook.result.current.submit([{ op: "insert_rows", at: 4, count: 1 }]));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      await act(async () => calls[0]!.reject(new ApiError(409, 'That would split the table "Orders" (B3:D9). Move the table or pick another place.', "object_overlap")));
+      expect(hook.result.current).toMatchObject({ problem: null, kept: null, refusal: expect.stringMatching(/^That would split/) });
+      act(() => void hook.result.current.submit([{ op: "delete_cols", at: 1, count: 1 }]));
+      await waitFor(() => expect(calls).toHaveLength(2));
+      act(() => hook.result.current.dismissRefusal!());
+      expect(hook.result.current.refusal).toBeNull();
+    });
+
+    it("Undo pressed right after it takes back nothing older; one pressed later does", async () => {
+      const { hook } = setup();
+      act(() => void hook.result.current.submit([set(0, 0, "a")]));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [set(0, 0, "")] })));
+      act(() => {
+        void hook.result.current.submit([set(5, 2, "x")]);
+        void hook.result.current.undo();
+      });
+      await waitFor(() => expect(calls).toHaveLength(2));
+      await act(async () => calls[1]!.reject(overlap()));
+      expect(calls).toHaveLength(2);
+      act(() => void hook.result.current.undo());
+      await waitFor(() => expect(calls).toHaveLength(3));
+      expect(sent(2)).toEqual([set(0, 0, "")]);
+    });
+
+    it("an undo that has no room now stays to be undone once there is", async () => {
+      const { hook } = setup();
+      act(() => void hook.result.current.submit([{ op: "clear", range: { r0: 5, c0: 2, r1: 5, c1: 2 }, what: "contents" }]));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [set(5, 2, "old")] })));
+      act(() => void hook.result.current.undo());
+      await waitFor(() => expect(calls).toHaveLength(2));
+      await act(async () => calls[1]!.reject(overlap()));
+      expect(hook.result.current).toMatchObject({ problem: null, canUndo: true, canRedo: false });
+    });
+
+    it("a big batch: the parts before the refused one are made and undone as one step, only the rest is listed", async () => {
+      const { hook } = setup();
+      act(() => void hook.result.current.submit(Array.from({ length: 501 }, (_, i) => set(i % 90, 1, `v${i}`))));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [set(0, 1, "")] })));
+      await waitFor(() => expect(calls).toHaveLength(2));
+      await act(async () => calls[1]!.reject(overlap()));
+      expect(hook.result.current).toMatchObject({ problem: null, canUndo: true });
+      expect(hook.result.current.kept?.rows).toHaveLength(1);
+    });
+
+    it("objects switched off on the server is no version conflict either", async () => {
+      const { hook } = setup();
+      act(() => void hook.result.current.submit([insert]));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      await act(async () => calls[0]!.reject(new ApiError(409, "Objects are not enabled on this server yet", "doc_schema")));
+      expect(hook.result.current.problem?.kind).toBe("error");
+    });
+  });
+
+  it("a move asked for before rows moved is not sent: it names cells that are others now", async () => {
+    let layout = 1;
+    const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+    let landed!: () => void;
+    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "sess", rev: 5, source, layoutRev: () => layout, onReload: () => new Promise<void>(r => (landed = r)) }));
+    act(() => void hook.result.current.reopen());
+    await waitFor(() => expect(landed).toBeDefined());
+    const refusedMove = vi.fn();
+    act(() => void hook.result.current.change([{ op: "object_move", id: "o1", anchor: { r: 9, c: 0 } }]).catch(refusedMove));
+    layout = 9;
+    await act(async () => landed());
+    await waitFor(() => expect(refusedMove).toHaveBeenCalledWith(expect.any(LayoutMoved)));
+    expect(calls).toHaveLength(0);
   });
 
   it("someone else is editing: the op is not sent, nothing is stored, and the lease's own sentence is shown", async () => {

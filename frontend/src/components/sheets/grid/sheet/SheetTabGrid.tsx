@@ -20,7 +20,7 @@ import type { SheetGridApi } from "../../shell/gridApi";
 import { dataEdge } from "./dataEdge";
 import { browserKey, isMacPlatform, match, type GridKeyLike } from "../../shell/keymap";
 import { overlayOpen } from "../../shell/overlay";
-import type { TableObject as TableObjectDoc } from "../../doc/objects";
+import { footprintOf, type TableObject as TableObjectDoc } from "../../doc/objects";
 import { clampHostRange, stopBefore } from "../../objects/tableNav";
 import { contains, intersects } from "../../objects/pivot/pivotPlaces";
 import { useTableBridge, type TableBridge } from "../../objects/useTableBridge";
@@ -35,6 +35,7 @@ import type { SelectionStats, SheetCellSource } from "./SheetCellSource";
 import type { CellOp, CellRange } from "./types";
 import type { HostGeometry } from "../../objects/HostObjects";
 import type { SheetOps } from "./useSheetOps";
+import { underTable } from "../../objects/tableGuard";
 import { editsPivot, PIVOT_READ_ONLY } from "../../objects/pivot/pivotGuard";
 import { PivotStatus } from "../../objects/pivot/PivotBadge";
 import type { PivotCells } from "../../objects/pivot/usePivotCells";
@@ -388,7 +389,15 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
 
   // Something typed, pasted, filled or cleared would change a pivot's cells: it is not sent, and the reason is said each time.
   const [refused, setRefused] = useState<{ n: number; text: string } | null>(null);
-  const say = useCallback((text: string | null) => setRefused(before => (text === null ? null : { n: (before?.n ?? 0) + 1, text })), []);
+  /** Said in the event that is still running: a selection the same event moves (a fill takes in its new cells) does not end it. */
+  const justSaid = useRef(false);
+  const say = useCallback((text: string | null) => {
+    if (text !== null) {
+      justSaid.current = true;
+      window.setTimeout(() => (justSaid.current = false));
+    }
+    setRefused(before => (text === null ? null : { n: (before?.n ?? 0) + 1, text }));
+  }, []);
   const refusePivot = useCallback(() => say(PIVOT_READ_ONLY), [say]);
   const send = useCallback(
     (list: CellOp[]): boolean => {
@@ -396,12 +405,22 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         refusePivot();
         return false;
       }
+      const why = underTable(list, tables, tab);
+      if (why !== null) {
+        say(why);
+        return false;
+      }
       say(null);
       void ops.submit(list);
       return true;
     },
-    [ops, refusePivot, say, source, tab],
+    [ops, refusePivot, say, source, tab, tables],
   );
+  /** The table that lies over the active cell: one chosen in the name box can be under it. */
+  const hiding = tables.find(t => {
+    const at = footprintOf(t);
+    return at !== null && contains(at, activeRow, activeCol);
+  });
   // A draft names its cell by address. When a re-open moved rows or columns under it, that address is another cell: it is listed.
   const layoutEpoch = useCallback(() => ops.layoutEpoch?.() ?? 0, [ops]);
   const draftEpoch = useRef(0);
@@ -426,7 +445,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   }, [onRange, r0, c0, r1, c1]);
   useEffect(() => () => onRange?.(null), [onRange]);
   // The reason is about the cell it was said on.
-  useEffect(() => say(null), [say, r0, c0, r1, c1]);
+  useEffect(() => {
+    if (!justSaid.current) say(null);
+  }, [say, r0, c0, r1, c1]);
   // The status bar's figures follow the selection and the cells as they load or change.
   useEffect(() => {
     if (onStats === undefined) return;
@@ -720,6 +741,12 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       refusePivot();
       return;
     }
+    // Nothing is typed where nobody can see it, only to be refused at the end.
+    const why = underTable([{ op: "set", r: hitRow, c: hitCol, input: "x" }], tables, tab);
+    if (why !== null) {
+      say(why);
+      return;
+    }
     // The first edit asks for control, once: the answer is shared with every write that waits for it. Typing goes on meanwhile.
     void gate?.ensure();
     bufferRef.current = value;
@@ -733,7 +760,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     const known = bounds !== undefined && frame !== undefined && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && bounds.width > 0;
     setAnchorBounds(known ? { x: bounds.x - frame.left, y: bounds.y - frame.top, width: bounds.width, height: bounds.height } : null);
     setEditing({ row, col, value, mode: kind });
-  }, [canWrite, gate, layoutEpoch, refusePivot, source]);
+  }, [canWrite, gate, layoutEpoch, refusePivot, say, source, tab, tables]);
 
   /** Opens or closes the group of a pivot's label. Its place is one of the picture on screen, so only one goes at a time. */
   const toggleGroup = useCallback(
@@ -883,7 +910,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           rows={source.rowCount()}
           cols={source.colCount()}
           input={source.input(activeRow, activeCol)}
-          readOnly={source.pivotAt(activeRow, activeCol) === undefined ? undefined : PIVOT_READ_ONLY}
+          readOnly={source.pivotAt(activeRow, activeCol) !== undefined ? PIVOT_READ_ONLY : hiding === undefined ? undefined : `Under the table "${hiding.name}"`}
           tab={tab}
           functions={functions}
           check={check}
@@ -1080,6 +1107,17 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           <span>{clip.notice.text}</span>
           <button type="button" className="shrink-0 text-xs text-muted-foreground hover:text-foreground" onClick={() => {
               clip.dismissNotice();
+              gridRef.current?.focus();
+            }}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {ops.refusal != null && (
+        <div data-name="sheet-refusal" role="alert" className="absolute bottom-2 left-1/2 z-30 flex max-w-[640px] -translate-x-1/2 items-start gap-3 rounded-md border border-destructive/40 bg-popover px-3 py-2 text-sm text-destructive shadow-md">
+          <span>{ops.refusal}</span>
+          <button type="button" className="shrink-0 text-xs text-muted-foreground hover:text-foreground" onClick={() => {
+              ops.dismissRefusal?.();
               gridRef.current?.focus();
             }}>
             Dismiss

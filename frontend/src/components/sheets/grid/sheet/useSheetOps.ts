@@ -155,7 +155,17 @@ export interface SheetOps {
   /** Puts a document change (a tab added, renamed, moved…) on the same undo stack as the cell batches. */
   recordDocStep: (before: unknown, after: unknown) => void;
   dismissProblem: () => void;
+  /** Why the last edit was refused for where it is (a table or pivot in the way). Nothing of it was made, and later edits are saved. */
+  refusal?: string | null;
+  dismissRefusal?: () => void;
 }
+
+/** The server refused the edit for where it is: the workbook is not newer than ours, and the next edit may well be fine. */
+const isOverlap = (error: unknown): boolean => error instanceof ApiError && error.status === 409 && error.code === "object_overlap";
+/** Refused for what the server is set to, not for its version. */
+const isSetting = (error: unknown) => error instanceof ApiError && error.status === 409 && error.code === "doc_schema";
+/** Text a person typed or pasted: worth keeping when it is refused. */
+const holdsText = (op: CellOp) => op.op === "set" || op.op === "set_all" || op.op === "set_range";
 
 /** A chunk failed after earlier chunks of the same batch were applied: carries their replies. */
 class ChunkFailure {
@@ -286,6 +296,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const carry = useRef<{ kind: "undo" | "redo"; ops: CellOp[]; inverse: CellOp[] | null } | null>(null);
   const [pending, setPending] = useState(0);
   const [problem, setProblem] = useState<SheetOpsProblem | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [kept, setKeptState] = useState<Unsent | null>(() => {
     const { user, workbookId } = options;
     if (user == null || isSignedOut()) return null;
@@ -524,7 +535,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     // `edit_locked` and `edit_lost` are about control, not the version: the document is not stale, nothing to reload.
     const lease = leaseCode(error);
     if (lease !== null && error instanceof ApiError) optionsRef.current.gate?.refused(lease, error.body);
-    const conflict = error instanceof ApiError && error.status === 409 && lease === null;
+    const conflict = error instanceof ApiError && error.status === 409 && lease === null && !isOverlap(error) && !isSetting(error);
     if (conflict) {
       // The write that beat ours moved the workbook on, and its document may be newer than ours: nothing sends its revision before a Reload has read both.
       const current = (error.body as { details?: { current_version?: unknown } } | undefined)?.details?.current_version;
@@ -694,6 +705,24 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     } else cutStep(batch.kind, rest);
   }, [carriedOps, cutStep]);
 
+  /** One batch was refused for where it is: it leaves the queue with its reason, its text is listed, and what was made after it goes on. */
+  const turnedAway = useCallback(
+    (batch: Batch, error: ApiError) => {
+      const { source } = optionsRef.current;
+      queue.current.shift();
+      // Undo pressed right after it was about this very edit, which was never made.
+      if (batch.kind === "edit" && queue.current[0]?.kind === "undo") queue.current.shift();
+      source.clearPending();
+      source.setPending(queue.current.flatMap(b => (b.kind === "edit" ? b.ops.flatMap(cellsOf) : [])));
+      const typed = batch.kind === "edit" ? batch.ops.filter(holdsText) : [];
+      if (typed.length > 0) list([typed], baseRef.current, false);
+      keep(waiting(), baseRef.current);
+      setRefusal(/[.!?]$/.test(error.message) ? error.message : `${error.message}.`);
+      setPending(queue.current.length);
+    },
+    [keep, list, waiting],
+  );
+
   const pump = useCallback(async (): Promise<void> => {
     if (busy.current) return;
     busy.current = true;
@@ -737,6 +766,11 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
             landedAlready(batch, chunked ? ops.slice(error.replies.length * MAX_OPS_PER_REQUEST) : ops);
             continue;
           }
+          if (isOverlap(cause)) {
+            // Parts of it that went before are made: then only the rest is refused.
+            turnedAway(queue.current[0]!, cause as ApiError);
+            continue;
+          }
           fail(cause);
           return;
         }
@@ -775,7 +809,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         for (const resolve of waiters) resolve();
       }
     }
-  }, [crossOver, fail, keep, keepApplied, landedAlready, post, reopen, waiting]);
+  }, [crossOver, fail, keep, keepApplied, landedAlready, post, reopen, turnedAway, waiting]);
 
   // A refused paste (`paste_blocked`, an admin's rule) applied nothing and is not waiting to be sent: it has its own notice and
   // must not keep the sheet "unsent", or Done editing, a hand-over and the idle release would fail with nothing to say why.
@@ -794,6 +828,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const submit = useCallback(
     async (ops: CellOp[]) => {
       if (ops.length === 0) return;
+      setRefusal(null);
       const shown = problemRef.current;
       if (shown !== null) {
         // Typing goes on while the banner is up: the value joins the unsent list (and the kept copy) instead of being dropped.
@@ -857,6 +892,8 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     problemRef.current = null;
     setProblem(null);
   }, []);
+
+  const dismissRefusal = useCallback(() => setRefusal(null), []);
 
   const discardKept = useCallback(() => {
     // Only this tab's ops: what other tabs of the workbook kept stays for them.
@@ -986,5 +1023,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     settled,
     recordDocStep,
     dismissProblem,
+    refusal,
+    dismissRefusal,
   };
 }

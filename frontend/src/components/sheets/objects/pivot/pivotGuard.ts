@@ -6,7 +6,7 @@ import { intersects, within, type PivotPlace } from "./pivotPlaces";
 export const PIVOT_READ_ONLY = "Pivot table (read-only)";
 
 /** The cells an op would write on its sheet, or take away from it. */
-function writes(op: CellOp, tab: string): CellRange[] {
+export function writes(op: CellOp, tab: string): CellRange[] {
   switch (op.op) {
     case "set":
       return [{ r0: op.r, c0: op.c, r1: op.r, c1: op.c }];

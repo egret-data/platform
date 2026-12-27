@@ -312,6 +312,82 @@ describe("the table's cells are not written", () => {
     if (kind === "paste") await waitFor(() => expect(ops()).toMatchObject([{ op: "set_range", r: 9, c: 1 }]));
   });
 
+  describe("an edit of the sheet that would reach under the table", () => {
+    const WHY = 'That would overlap the table "Orders" (B3:D9). Move the table or pick another place.';
+    const named = async (address: string) => {
+      await userEvent.type(screen.getByRole("textbox", { name: "Name box" }), `{Control>}a{/Control}${address}{Enter}`);
+      await settle();
+    };
+    const clip = (kind: "copy" | "cut" | "paste", data: Record<string, string>) =>
+      act(() => void document.activeElement!.dispatchEvent(Object.assign(new Event(kind, { bubbles: true, cancelable: true }), { clipboardData: { getData: (t: string) => data[t] ?? "", setData: (t: string, v: string) => (data[t] = v) } })));
+    /** The next edit, clear of the table, is saved: nothing stands in its way. */
+    const goesOn = async () => {
+      await named("A20");
+      await press("Delete");
+      await waitFor(() => expect(ops()).toEqual([{ op: "clear", range: { r0: 19, c0: 0, r1: 19, c1: 0 }, what: "contents" }]));
+      expect(screen.queryByText(/changed by someone else/)).toBeNull();
+    };
+
+    it("a value typed on a cell under it: no editor opens, the bar names the table, and it says why", async () => {
+      await mount([0, 0]);
+      await named("C6");
+      expect(document.querySelector("[data-name='sheet-formula-bar']")).toHaveTextContent('Under the table "Orders"');
+      await press("x");
+      expect(notice()).toBe(WHY);
+      expect(screen.queryByRole("textbox", { name: "Formula" })).toBeNull();
+      await goesOn();
+    });
+
+    it("a paste beside it that runs into it; one with a gap over it goes", async () => {
+      await mount([4, 0]);
+      clip("paste", { "text/plain": "a\tb\tc" });
+      await settle();
+      expect(notice()).toBe(WHY);
+      expect(ops()).toEqual([]);
+      clip("paste", { "text/plain": "a\t\t\t\te" });
+      await waitFor(() => expect(ops()).toMatchObject([{ op: "set_range", r: 4, c: 0 }]));
+    });
+
+    it("cut and paste onto it: the cut stays to be pasted elsewhere", async () => {
+      await mount([0, 0]);
+      const data: Record<string, string> = {};
+      clip("cut", data);
+      await named("C6");
+      clip("paste", data);
+      await settle();
+      expect(notice()).toBe(WHY);
+      expect(ops()).toEqual([]);
+      await named("F1");
+      clip("paste", data);
+      await waitFor(() => expect(ops()).toMatchObject([{ op: "move", dst: { r: 0, c: 5 } }]));
+    });
+
+    it("a fill dragged into it: said although the grid takes in the new cells, and nothing is filled", async () => {
+      await mount([1, 1]);
+      const at = (y: number, height: number) => ({ x: 1, y, width: 1, height });
+      act(() => {
+        const g = h.grids.get("sheet") as unknown as { onFillPattern: (e: object) => void } & Grid;
+        g.onFillPattern({ patternSource: at(1, 1), fillDestination: at(1, 5), preventDefault: () => {} });
+        g.onGridSelectionChange({ ...g.gridSelection, current: { ...g.gridSelection.current, range: at(0, 2) } });
+      });
+      await settle();
+      expect(notice()).toBe(WHY);
+      expect(ops()).toEqual([]);
+    });
+
+    it("Bold and Delete on a cell nobody can see are not sent; over more than the table they are", async () => {
+      await mount([0, 0]);
+      await named("C6");
+      act(() => api!.format({ b: true }));
+      expect(notice()).toBe(WHY);
+      await press("Delete");
+      expect(ops()).toEqual([]);
+      await named("A1:F12");
+      act(() => api!.format({ b: true }));
+      await waitFor(() => expect(ops()).toMatchObject([{ op: "format", range: { r0: 0, c0: 0, r1: 11, c1: 5 } }]));
+    });
+  });
+
   it("a word being composed is left to the input method", async () => {
     await mount([1, 1]);
     await press("ArrowDown");
@@ -435,6 +511,17 @@ describe("copy", () => {
     } finally {
       Reflect.deleteProperty(document, "execCommand");
     }
+  });
+
+  it("a table that is not selected answers no Ctrl+C, wherever its own selection stands", async () => {
+    await mount([1, 1]);
+    await press("ArrowDown");
+    await select("table", 0, 0, 2, 2);
+    await press("Escape");
+    // The focus alone comes back to the table; the sheet's cells are still what is selected.
+    act(() => document.querySelector<HTMLElement>("[data-object-id='o1'] canvas")!.focus());
+    expect(api!.object).toBeNull();
+    expect(copy()).toEqual({});
   });
 
   it("in the table, over the limit: nothing is read or copied, and it says so", async () => {
