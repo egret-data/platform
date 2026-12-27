@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
-import type { CellRange, ExtractLink, ExtractMode } from "@/api/generated/model";
+import type { CellRange, LinkedBlock, ExtractMode } from "@/api/generated/model";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { TableObject } from "../doc/objects";
 import { formatAddress } from "../shell/nameBoxParse";
 import { applyErrorText, isAboutTarget, previewErrorText } from "./extractErrors";
-import { AUDIENCE_TEXT, blockedText, EXPLODE_TEXT, HISTORY_TEXT, maskedText, nothingText, parseTarget, reportText, rowsText, suggestTarget, tooLargeText, unknownText, UPDATE_COLUMNS_TEXT, UPDATE_TEXT, usedByText, type ExtractAsk } from "./extractModel";
+import { AUDIENCE_TEXT, blankText, blockedText, EXPLODE_TEXT, HISTORY_TEXT, maskedText, nothingText, parseTarget, reportText, rowsText, suggestTarget, tooLargeText, unknownText, UPDATE_COLUMNS_TEXT, UPDATE_TEXT, usedByText, type ExtractAsk } from "./extractModel";
 import { useExtract, type RunExtract } from "./useExtract";
 
 export interface ExtractDialogProps {
@@ -25,7 +25,7 @@ export interface ExtractDialogProps {
   /** The table to start with: the selected one. */
   tableId: string | null;
   /** The block to update. */
-  link: ExtractLink | null;
+  link: LinkedBlock | null;
   /** The selected cells, where an extract goes unless they are in the way of the table. */
   active: CellRange | null;
   run: RunExtract;
@@ -91,6 +91,8 @@ export function ExtractDialog({ ws, workbookId, tab, mode, tables, tableId, link
   const nameOf = (id: string) => (table?.columns ?? []).find(c => c.id === id)?.label ?? columns.find(c => c.id === id)?.title ?? id;
   const masked = (preview?.masked ?? []).map(nameOf);
   const unknown = (preview?.unknown ?? []).map(nameOf);
+  // A masked one is named above, with the reason.
+  const blank = (preview?.blank ?? []).filter(id => !preview!.masked.includes(id)).map(nameOf);
 
   const blocked = preview?.blocked_by == null ? null : blockedText(preview.blocked_by);
   const tooLarge = preview !== null && preview.cells > preview.max_cells ? tooLargeText(preview) : null;
@@ -193,6 +195,7 @@ export function ExtractDialog({ ws, workbookId, tab, mode, tables, tableId, link
               {preview !== null ? rowsText(preview) : previewError !== null || ask === null ? "No numbers yet." : "Reading the table…"}
             </p>
             {masked.length > 0 && <p className="break-words">{maskedText(masked)}</p>}
+            {blank.length > 0 && <p className="break-words">{blankText(blank)}</p>}
             {mode === "explode" && masked.length > 0 && (
               <Tick checked={mine.masked} onChange={on => setTicks({ ...mine, masked: on })}>
                 Remove the table although these columns are left out

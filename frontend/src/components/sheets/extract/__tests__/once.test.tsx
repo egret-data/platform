@@ -58,7 +58,7 @@ describe("useSheetOps.once: an extract op", () => {
     act(() => void hook.result.current.undo());
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(bodyOf(1)).toEqual(undoOps);
-    const again: CellOp[] = [set("copied"), { op: "extract_relink", link: link(), seal: "sig" }];
+    const again: CellOp[] = [set("copied"), { op: "extract_relink", seal: "sig" }];
     await answer(1, reply({}, { rev: 7, inverse: again }));
     expect(onExtracts).toHaveBeenLastCalledWith([]);
     // Redo writes the cells the server recorded; it never reads the table again.

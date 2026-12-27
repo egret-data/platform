@@ -37,7 +37,7 @@ export const failedView = (state: "blocked" | "too_many_cells" | "error" | "empt
 
 export function header(pivot: PivotView = view(), anchor = { r: 1, c: 1 }, id = "p1", name = "Pivot 1"): ObjectHeader {
   const size = pivot.state === "ok" ? pivot.extent! : { rows: 1, cols: 1 };
-  return { id, type: "pivot", name, anchor, footprint: { r0: anchor.r, c0: anchor.c, r1: anchor.r + size.rows - 1, c1: anchor.c + size.cols - 1 }, columns: [], data_as_of: null, pinned: false, pivot };
+  return { id, type: "pivot", name, anchor, footprint: { r0: anchor.r, c0: anchor.c, r1: anchor.r + size.rows - 1, c1: anchor.c + size.cols - 1 }, columns: [], data_as_of: null, pinned: false, px: null, fill_sheet: false, viz_type: null, pivot };
 }
 
 export const applied = (rev: number, more: Partial<ApplyOpsResponse> = {}): ApplyOpsResponse => ({ rev, version: rev, changed: [], styles: [], inverse: [], rows: 100, cols: 26, reload: false, ...more });

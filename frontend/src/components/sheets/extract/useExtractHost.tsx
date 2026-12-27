@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { CellRange, ExtractLink, ExtractMode, SheetObject, SheetSnapshot } from "@/api/generated/model";
+import type { CellRange, LinkedBlock, ExtractMode, SheetObject, SheetSnapshot } from "@/api/generated/model";
 import { PHONE_VIEWPORT_PX, useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
 import type { TableObject } from "../doc/objects";
 import type { SheetOps } from "../grid/sheet/useSheetOps";
@@ -20,13 +20,13 @@ export interface ExtractApi {
 }
 
 export interface ExtractLinks {
-  get: () => readonly ExtractLink[];
-  set: (links: readonly ExtractLink[]) => void;
+  get: () => readonly LinkedBlock[];
+  set: (links: readonly LinkedBlock[]) => void;
 }
 
 /** The linked blocks of the open sheet: what its open said, then what each reply to a write says. */
 export function useExtractLinks(snapshot: SheetSnapshot): ExtractLinks {
-  const now = useRef<readonly ExtractLink[]>(snapshot.extracts ?? []);
+  const now = useRef<readonly LinkedBlock[]>(snapshot.extracts ?? []);
   useEffect(() => {
     now.current = snapshot.extracts ?? [];
   }, [snapshot]);
@@ -36,7 +36,7 @@ export function useExtractLinks(snapshot: SheetSnapshot): ExtractLinks {
 interface Asked {
   mode: ExtractMode;
   tableId: string | null;
-  link: ExtractLink | null;
+  link: LinkedBlock | null;
   active: CellRange | null;
 }
 

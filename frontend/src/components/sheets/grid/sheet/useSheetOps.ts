@@ -15,7 +15,7 @@ import { canReapply, describeOps, MERGE_TEXT, UNMERGE_TEXT, type OpRow } from ".
 import { isSignedOut, onSignOut } from "../../collab/signOutSync";
 import { aboutOf, clearUnsent, clearUnsentExcept, entriesOf, loadUnsent, onLeftBehind, saveUnsent, splitByTab, unsentOf, updateLeftBehind, type Unsent, type UnsentEntry } from "../../collab/unsentStore";
 import type { ApplyOpsResponse, CellOp, ExtractOp } from "./types";
-import type { ExtractLink } from "@/api/generated/model";
+import type { LinkedBlock } from "@/api/generated/model";
 import { EarlierChange, isUnanswered } from "../../extract/extractErrors";
 
 /** `POST …/cells` takes at most 500 ops. */
@@ -57,7 +57,7 @@ export interface UseSheetOpsOptions {
   /** After a reply is in the source: what it says of the pivots (`headers`, `pivots_pending`) for the sheet to calculate them. */
   onReply?: (reply: ApplyOpsResponse) => void;
   /** The blocks of this sheet that are linked to a table, after every reply. */
-  onExtracts?: (links: readonly ExtractLink[]) => void;
+  onExtracts?: (links: readonly LinkedBlock[]) => void;
   /** A request lost a version conflict (with the revision the server reports, when it does): the document must not take that revision, only a Reload may. */
   onConflict?: (currentVersion?: number) => void;
   /** Re-reads the workbook, document and token together, for Reload after a conflict; runs before the tab is re-opened. */

@@ -282,6 +282,14 @@ describe("Update extract", () => {
     expect(run.mock.calls[0]![0]).toMatchObject({ op: "extract_update", id: "x1", review: "rv1" });
   });
 
+  it("columns that will stand empty are named; a masked one is named once, with its reason", async () => {
+    answers = [preview({ masked: ["salary"], blank: ["salary", "order_id"] })];
+    setup({ mode: "update", link: link() });
+    expect(await screen.findByText("Empty after this update: order_id.")).toBeInTheDocument();
+    expect(screen.getByText("Left out because they are masked for you: Salary.")).toBeInTheDocument();
+    await ready("Update");
+  });
+
   it("a table that is gone: nothing is opened, and the server says so", async () => {
     answers = [refuse(409, "extract_source_gone", "The table this block came from is no longer in the workbook.")];
     setup({ mode: "update", link: link({ object: "gone" }) });

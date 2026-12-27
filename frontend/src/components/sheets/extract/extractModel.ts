@@ -1,5 +1,5 @@
 /** Pure parts of Extract, Update extract and Explode (G6 T7): what the dialog asks, says and sends. */
-import type { CellRange, ExtractBlock, ExtractLink, ExtractMode, ExtractPreview, ExtractReport } from "@/api/generated/model";
+import type { CellRange, ExtractBlock, LinkedBlock, ExtractMode, ExtractPreview, ExtractReport } from "@/api/generated/model";
 import { footprintOf, type TableObject } from "../doc/objects";
 import type { ExtractOp } from "../grid/sheet/types";
 import { formatAddress, parseNameBox } from "../shell/nameBoxParse";
@@ -19,7 +19,7 @@ export interface ExtractAsk {
   object: string;
   at: CellAt | null;
   header: boolean;
-  link: ExtractLink | null;
+  link: LinkedBlock | null;
 }
 
 const count = (n: number) => n.toLocaleString("en-US");
@@ -30,7 +30,8 @@ export const rangeText = (r: CellRange) => formatAddress(r.r0, r.c0, r.r1, r.c1)
 export const AUDIENCE_TEXT = "Everyone who can open this workbook will see these values, even if they cannot open the table.";
 export const HISTORY_TEXT = "Undo removes the cells, but the version history keeps the values.";
 export const UPDATE_TEXT = "Changes you made inside this block will be replaced.";
-export const UPDATE_COLUMNS_TEXT = "The block keeps its own columns: a column the table no longer has leaves the block, and a new column does not join it.";
+export const UPDATE_COLUMNS_TEXT = "The block keeps its own columns and their places: one that is masked for you, or that the table no longer has, becomes empty, and a new column does not join it.";
+export const blankText = (names: readonly string[]) => `Empty after this update: ${names.join(", ")}.`;
 export const EXPLODE_TEXT = "The table is removed and will no longer refresh.";
 export const rowsText = (p: Pick<ExtractPreview, "rows" | "columns">) => `${plural(p.rows, "row", "rows")} and ${plural(p.columns, "column", "columns")}. Rows you cannot see are not included.`;
 export const maskedText = (names: readonly string[]) => `Left out because they are masked for you: ${names.join(", ")}.`;
@@ -79,7 +80,7 @@ export function suggestTarget(table: TableObject, active: CellRange | null): Cel
 }
 
 /** The link whose block holds this cell. */
-export function linkAt(links: readonly ExtractLink[], active: CellRange | null): ExtractLink | null {
+export function linkAt(links: readonly LinkedBlock[], active: CellRange | null): LinkedBlock | null {
   if (active === null) return null;
   return links.find(({ range: b }) => active.r0 >= b.r0 && active.r0 <= b.r1 && active.c0 >= b.c0 && active.c0 <= b.c1) ?? null;
 }
