@@ -513,6 +513,7 @@ function Workbench({
   const giveFocusToGrid = useCallback(() => gridHandle.current?.focus(), []);
   const sidePanel = useSidePanel();
   const historyOpen = sidePanel.panel?.kind === "history";
+  const [condHost, setCondHost] = useState<HTMLElement | null>(null);
   const columnsOpen = sidePanel.panel?.kind === "columns";
   const vizPanelOpen = sidePanel.panel?.kind === "pivot" || sidePanel.panel?.kind === "chart";
   const togglePanel = (kind: PanelKind) => (sidePanel.panel?.kind === kind ? sidePanel.close() : sidePanel.open({ kind, tabKey: kind === "pivot" || kind === "chart" ? (sheetGridRef.current?.pivot?.id ?? activeKey) : undefined }));
@@ -1820,6 +1821,7 @@ function Workbench({
               jumpRequest={pendingJump !== null && pendingJump.key === activeKey ? pendingJump : null}
               commentMarks={tabMarks}
               onAddComment={canAddComment ? openCommentBox : undefined}
+              condHost={condHost}
             />
           ) : forbidden !== null ? (
             <div className="p-4">
@@ -2052,6 +2054,7 @@ function Workbench({
               refresh={hasRefreshSettings ? <RefreshSection ws={ws} id={id} canWrite={writable} tabs={[...tableNames, ...tabsNow]} onRefreshed={onRefreshed} onReadAgain={sheetTab ? refreshSheet : retry} onSettings={() => setRefreshSettingsOpen(true)} /> : null}
             />
           )}
+          {sidePanel.panel?.kind === "cond" && (sheetTab ? <div ref={setCondHost} data-name="cond-host" /> : <p className="p-3 text-sm text-muted-foreground">Open a sheet to see its rules.</p>)}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>
         {canShare && (
