@@ -216,7 +216,7 @@ pub(crate) async fn delete_comment(
     put,
     path = "/api/v1/ws/{ws}/sheets/{id}/comments/{thread}/resolved",
     summary = "Resolve or reopen a thread",
-    description = "Who may: S5 spec §7.3.",
+    description = "The author of the thread, anyone who may edit the workbook, and the person who created the workbook can resolve or reopen a thread.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
