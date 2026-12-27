@@ -23,9 +23,11 @@ describe("footprintOf (the cases of tests/g2_doc_validate.rs)", () => {
   });
   it("a pivot is one cell until it has an extent, a chart covers no cell", () => {
     expect(footprintOf(pivot("o2", 3, 4))).toEqual(rect(3, 4, 3, 4));
-    expect(footprintOf(pivot("o2", 3, 4, { extent: null }))).toEqual(rect(3, 4, 3, 4));
-    expect(footprintOf(pivot("o2", 3, 4, { extent: { rows: 5, cols: 3 } }))).toEqual(rect(3, 4, 7, 6));
-    expect(footprintOf(pivot("o2", 3, 4, { extent: { rows: 0, cols: 0 } }))).toEqual(rect(3, 4, 3, 4));
+    expect(footprintOf(pivot("o2", 3, 4), null)).toEqual(rect(3, 4, 3, 4));
+    expect(footprintOf(pivot("o2", 3, 4), { rows: 5, cols: 3 })).toEqual(rect(3, 4, 7, 6));
+    expect(footprintOf(pivot("o2", 3, 4), { rows: 0, cols: 0 })).toEqual(rect(3, 4, 3, 4));
+    // a size left in an old document is somebody else's
+    expect(footprintOf(pivot("o2", 3, 4, { extent: { rows: 5, cols: 3 } }))).toEqual(rect(3, 4, 3, 4));
     expect(footprintOf(chart("o3", 3, 4))).toBeNull();
   });
 });

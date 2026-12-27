@@ -73,7 +73,7 @@ describe("SheetTables", () => {
   });
 
   it("each table gets what the sheet's open said of it: a refused one is not opened and says so, the other is read", async () => {
-    const said = (id: string, over: Partial<ObjectHeader> = {}): ObjectHeader => ({ id, type: "table", name: id, anchor: { r: 3, c: 1 }, footprint: null, columns: [], data_as_of: null, pinned: false, ...over });
+    const said = (id: string, over: Partial<ObjectHeader> = {}): ObjectHeader => ({ id, type: "table", name: id, anchor: { r: 3, c: 1 }, footprint: null, columns: [], data_as_of: null, pinned: false, px: null, fill_sheet: false, viz_type: null, ...over });
     show([table("ok", 3), table("refused", 9)], [said("ok"), said("refused", { error: "source_forbidden" })]);
     await settle();
     expect(within(node("refused")!).getByRole("alert")).toHaveTextContent("You do not have access to");

@@ -2,7 +2,7 @@
  * Tables, pivots and charts anchored on sheets (document schema 2). Pure functions over the document; every change of an object
  * is a cell op, so nothing here edits one: `withObjects` only takes over what the server answered.
  */
-import type { CellRange, SheetObject, SheetTab, TabObjects, WorkbookDoc } from "@/api/generated/model";
+import type { CellRange, PivotExtent, SheetObject, SheetTab, TabObjects, WorkbookDoc } from "@/api/generated/model";
 import { defaultTabName, takenIds, takenNames } from "./docOps";
 
 export type TableObject = Extract<SheetObject, { type: "table" }>;
@@ -51,11 +51,14 @@ export function uniqueTableName(doc: WorkbookDoc, base: string): string {
   return defaultTabName(base, takenNames(doc));
 }
 
-/** The cells an object covers: a table's caption, header and data rows, a pivot's result (one cell until it ran); null for a chart. */
-export function footprintOf(o: SheetObject): CellRange | null {
+/**
+ * The cells an object covers: a table's caption, header and data rows; a pivot's output, whose size (`extent`) is each viewer's own
+ * and never in the document (one cell without it); null for a chart.
+ */
+export function footprintOf(o: SheetObject, extent?: PivotExtent | null): CellRange | null {
   if (o.type === "chart") return null;
   const { r, c } = o.anchor;
-  if (o.type === "pivot") return { r0: r, c0: c, r1: r + Math.max(1, o.extent?.rows ?? 1) - 1, c1: c + Math.max(1, o.extent?.cols ?? 1) - 1 };
+  if (o.type === "pivot") return { r0: r, c0: c, r1: r + Math.max(1, extent?.rows ?? 1) - 1, c1: c + Math.max(1, extent?.cols ?? 1) - 1 };
   if (o.fill_sheet === true) return { r0: 0, c0: 0, r1: SHEET_LIMITS.rows - 1, c1: SHEET_LIMITS.cols - 1 };
   return { r0: r, c0: c, r1: r + o.size.rows + 1, c1: c + Math.max(1, o.size.cols) - 1 };
 }
@@ -121,7 +124,7 @@ export function toSchema2(doc: WorkbookDoc, move: SchemaMove): WorkbookDoc {
 /** The object a schema-1 data, pivot or chart tab becomes; its place and size are the server's when it has one. */
 function objectOf(tab: SheetTab, name: string, known: SheetObject | null): SheetObject {
   const id = tab.key;
-  if (tab.kind === "pivot") return { type: "pivot", id, name, anchor: known?.anchor ?? { r: 0, c: 0 }, viz: tab.viz!, ...(known?.type === "pivot" && known.extent != null ? { extent: known.extent } : {}) };
+  if (tab.kind === "pivot") return { type: "pivot", id, name, anchor: known?.anchor ?? { r: 0, c: 0 }, viz: tab.viz! };
   if (tab.kind === "chart") return { type: "chart", id, name, anchor: known?.anchor ?? { r: 1, c: 1 }, px: known?.type === "chart" ? known.px : { w: 640, h: 360 }, viz: tab.viz! };
   const { columns, order, sort, filters, calculated, frozen } = tab;
   const own = Object.fromEntries(Object.entries({ columns, order, sort, filters, calculated, frozen }).filter(([, v]) => v !== undefined));
