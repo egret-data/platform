@@ -484,3 +484,38 @@ fn random_edits_are_undone_and_done_again() {
         }
     }
 }
+
+/// Conditional formatting, alternating colours, a chart and the way back of another chart, all
+/// moved by the same lines and put back by one undo.
+#[test]
+fn rules_charts_and_homes_follow_the_same_lines_in_one_undo() {
+    let mut w = World::with(&[chart("a")], &[own("c")]);
+    let rule = json!({ "id": "r",
+        "target": { "kind": "cells", "ranges": [{ "r0": 2, "c0": 1, "r1": 9, "c1": 1 }] },
+        "when": { "kind": "formula", "formula": "=B3>5" }, "style": { "fill": "#fde2e1" } });
+    let band = json!({ "id": "b", "range": { "r0": 0, "c0": 0, "r1": 19, "c1": 3 },
+        "first": "#ffffff", "second": "#f3f4f6" });
+    w.run(json!([{ "op": "cond_insert", "rule": rule, "at": 0 },
+                 { "op": "band_set", "band": band }]));
+    let ops = json!([
+        // Inside the rule and the chart.
+        lines("insert_rows", 4, 2),
+        // Before all of them.
+        lines("insert_rows", 0, 1),
+        lines("delete_rows", 5, 1),
+        lines("delete_cols", 0, 1),
+        heights(&[(4, 50)]),
+    ]);
+    let done = w.there_and_back(ops, Pivots::none());
+    assert_eq!(place(&w, "a"), [2, 0, 480, 300 + 42 - 21 + 29]);
+    let home = &w.object("c")["home"]["anchor"];
+    assert_eq!(home, &json!({ "r": 2, "c": 0 }));
+    let rule = serde_json::to_value(&w.g1.cond_formats).unwrap();
+    let want = json!([{ "r0": 3, "c0": 0, "r1": 11, "c1": 0 }]);
+    assert_eq!(rule[0]["target"]["ranges"], want);
+    assert_eq!(rule[0]["when"]["formula"], "=A4>5");
+    let band = serde_json::to_value(&w.g1.banding).unwrap();
+    let want = json!({ "r0": 1, "c0": 0, "r1": 21, "c1": 2 });
+    assert_eq!(band[0]["range"], want);
+    assert_eq!(done.object_tabs.iter().collect::<Vec<_>>(), ["s1", "s2"]);
+}

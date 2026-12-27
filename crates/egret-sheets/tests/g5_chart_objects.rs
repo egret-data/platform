@@ -282,6 +282,20 @@ async fn the_place_it_has_saves_nothing() {
     assert_eq!(b.rev().await, rev + 1);
 }
 
+/// It saves nothing, and still needs the edit lease like every other write.
+#[tokio::test]
+async fn the_place_it_has_is_refused_while_someone_else_is_editing() {
+    use egret_core::ids::{UserId, WorkspaceId};
+    use egret_sheets::collab::lease::{self, StartOutcome};
+    let b = Book::new().await;
+    let same = json!([{ "op": "object_order", "id": "c1", "index": 0 }]);
+    let (ws, editor) = (WorkspaceId(b.f.ws), UserId(b.f.editor));
+    let started = lease::start(&b.f.db, ws, b.id, editor, Uuid::new_v4()).await;
+    assert!(matches!(started, Ok(StartOutcome::Granted { .. })));
+    let v = b.refused("s1", same, StatusCode::CONFLICT).await;
+    assert_eq!(v["code"], "edit_locked", "{v}");
+}
+
 #[tokio::test]
 async fn an_update_answers_with_the_stored_size() {
     let b = Book::new().await;
