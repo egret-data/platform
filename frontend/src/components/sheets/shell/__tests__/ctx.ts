@@ -22,6 +22,7 @@ export function makeGrid(over: Partial<SheetGridApi> = {}): SheetGridApi {
     paint: "off",
     armPaint: vi.fn(),
     disarmPaint: vi.fn(),
+    alternating: { open: vi.fn(), narrow: false },
     ...over,
   };
 }

@@ -289,9 +289,9 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   const tables = useMemo(() => objects.filter((o): o is TableObjectDoc => o.type === "table" && o.fill_sheet !== true), [objects]);
   const narrow = useIsNarrowViewport(PHONE_VIEWPORT_PX);
   const { change, refusal, drop, dismiss } = useObjectChange(ops.change, gate);
-  const moveTable = useMoveTable({ tables, selectedId, canWrite, narrow, change, onApi });
+  const formats = useSheetFormats({ ws, workbookId, tab, source, opened, rev: currentRev() ?? 0, tables, selectedId, change: ops.change, reopen, gate, canWrite, narrow, host: condHost, onApi });
+  const moveTable = useMoveTable({ tables, selectedId, canWrite, narrow, change, onApi: formats.onApi });
   const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onMove: moveTable.open, onFill: onFillTable, onOptions: onTableOptions, onPivot: onPivotTable, onDelete: onDeleteTable, onApi: moveTable.onApi, onRange });
-  const formats = useSheetFormats({ ws, workbookId, tab, source, opened, rev: currentRev() ?? 0, tables, selectedId, change: ops.change, reopen, gate, canWrite, narrow, host: condHost });
   useEffect(() => {
     formatReply.current = formats.onReply;
   }, [formats.onReply]);
@@ -311,6 +311,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
       {extract.dialog}
       {moveTable.dialog}
       {formats.panel}
+      {formats.dialog}
     </>
   );
 }

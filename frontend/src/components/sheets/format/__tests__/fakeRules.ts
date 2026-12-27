@@ -1,9 +1,12 @@
-import type { CellOp, CellRange, CondRule, CondSkip, CondStyle, FormatViewRequest, SheetObject } from "@/api/generated/model";
+import type { Banding, CellOp, CellRange, CondRule, CondSkip, CondStyle, FormatViewRequest, SheetObject } from "@/api/generated/model";
 import type { FakeSheetsServer, Reply } from "../../grid/__tests__/fakeSheetsServer";
+import { rangesText } from "../condText";
 
 /** The rule routes of the contract (plan G7b, B2) over the fake server: the ops with their inverses, the refusals with their field, and the colours. */
 export interface FakeRules {
   rules: CondRule[];
+  /** The alternating colours of the sheet. */
+  bands: Banding[];
   tables: Map<string, CondRule[]>;
   /** Bodies of the format views asked for. */
   views: FormatViewRequest[];
@@ -39,6 +42,7 @@ const styled = (cells: Map<string, CondStyle>) => {
 export function withRules(server: FakeSheetsServer, start: Partial<FakeRules> = {}): FakeRules {
   const fake: FakeRules = {
     rules: [],
+    bands: [],
     tables: new Map(),
     views: [],
     ops: [],
@@ -60,6 +64,12 @@ export function withRules(server: FakeSheetsServer, start: Partial<FakeRules> = 
   };
   /** One op and its inverse. */
   const apply = (op: CellOp): CellOp => {
+    if (op.op === "band_set" || op.op === "band_delete") {
+      const id = op.op === "band_set" ? op.band.id : op.id;
+      const old = fake.bands.find(b => b.id === id);
+      fake.bands = [...fake.bands.filter(b => b.id !== id), ...(op.op === "band_set" ? [op.band] : [])];
+      return old === undefined ? { op: "band_delete", id } : { op: "band_set", band: old };
+    }
     if (op.op !== "cond_insert" && op.op !== "cond_update" && op.op !== "cond_delete" && op.op !== "cond_move") throw new Error(`not a rule op: ${op.op}`);
     const list = listOf(op.object);
     const own = op.object == null ? {} : { object: op.object };
@@ -99,10 +109,15 @@ export function withRules(server: FakeSheetsServer, start: Partial<FakeRules> = 
     }
     if (method === "POST" && path.endsWith("/cells")) {
       const { ops } = body as { ops: CellOp[] };
-      if (ops.some(op => op.op.startsWith("cond_"))) {
+      if (ops.some(op => op.op.startsWith("cond_") || op.op.startsWith("band_"))) {
         for (const [i, op] of ops.entries()) {
           const no = fake.refuse?.(op) ?? null;
           if (no !== null) return { status: 400, body: { error: `ops[${i}].rule.${no.field}: ${no.reason}`, code: "invalid_input", details: { field: `ops[${i}].rule.${no.field}`, reason: no.reason } } };
+        }
+        const clash = ops.flatMap(op => (op.op === "band_set" ? fake.bands.filter(b => b.id !== op.band.id && b.range.r0 <= op.band.range.r1 && b.range.r1 >= op.band.range.r0 && b.range.c0 <= op.band.range.c1 && b.range.c1 >= op.band.range.c0) : []))[0];
+        if (clash !== undefined) {
+          const reason = `Cells in ${rangesText([clash.range])} already have alternating colours. Change those or pick other cells.`;
+          return { status: 409, body: { error: reason, code: "object_overlap", details: { index: 0, reason } } };
         }
         const inverse = ops.map(apply).reverse();
         fake.ops.push(...ops);
@@ -119,7 +134,8 @@ export function withRules(server: FakeSheetsServer, start: Partial<FakeRules> = 
             rows: snapshot().rows,
             cols: snapshot().cols,
             reload: false,
-            ...(ops.some(op => "object" in op && op.object != null) ? {} : { cond_formats: [{ tab, rules: [...fake.rules] }] }),
+            ...(ops.some(op => op.op.startsWith("band_")) ? { banding: [{ tab, bands: [...fake.bands] }] } : {}),
+            ...(ops.some(op => ("object" in op && op.object != null) || op.op.startsWith("band_")) ? {} : { cond_formats: [{ tab, rules: [...fake.rules] }] }),
             // As the server does: only the tables whose source was checked say their rules.
             ...(named.size === 0 ? {} : { objects: [{ tab, objects: objects().map((o): SheetObject => (o.type === "table" && named.has(o.id) && (fake.tables.get(o.id) ?? []).length > 0 ? { ...o, cond_formats: [...fake.tables.get(o.id)!] } : o)) }] }),
           },
@@ -149,7 +165,7 @@ export function withRules(server: FakeSheetsServer, start: Partial<FakeRules> = 
         viz_type: null,
         ...(fake.forbidden.has(o.id) ? { error: "source_forbidden" } : { cond_formats: [...(fake.tables.get(o.id) ?? [])] }),
       }));
-      return { ...reply, body: { ...said, warnings: [], sheet: { ...snapshot(), cond_formats: [...fake.rules] }, objects: described } };
+      return { ...reply, body: { ...said, warnings: [], sheet: { ...snapshot(), cond_formats: [...fake.rules], banding: [...((server.sheetSnapshot as { banding?: Banding[] } | undefined)?.banding ?? []), ...fake.bands] }, objects: described } };
     }
     if (path.endsWith("/window") && tab !== undefined && objects().some(o => o.id === tab)) {
       const { rows, offset } = said as { rows: unknown[][]; offset: number };

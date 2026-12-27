@@ -11,6 +11,7 @@ import type { SheetCellSource } from "../grid/sheet/SheetCellSource";
 import { isSessionExpired } from "../grid/sheet/sheetOpsErrors";
 import type { ApplyOpsResponse } from "../grid/sheet/types";
 import type { SheetOps } from "../grid/sheet/useSheetOps";
+import type { SheetGridApi } from "../shell/gridApi";
 import type { TableTold } from "../objects/TableObject";
 import { READ_ONLY_WHY } from "../shell/menuModel";
 import { bandFill } from "./banding";
@@ -19,6 +20,7 @@ import { useCondDraft } from "./condDrafts";
 import type { Place } from "./condModel";
 import { useFormatView } from "./useFormatView";
 
+const BandingDialog = lazy(() => import("./BandingDialog").then(m => ({ default: m.BandingDialog })));
 const CondPanel = lazy(() => import("./CondPanel").then(m => ({ default: m.CondPanel })));
 
 /** Merged areas whose first cell is asked for by itself; more than fit a screen that way are left without a rule's colour. */
@@ -43,6 +45,7 @@ export interface SheetFormatsOptions {
   narrow: boolean;
   /** The element of the side panel, while it shows the rules. */
   host: HTMLElement | null;
+  onApi?: (api: SheetGridApi | null) => void;
 }
 
 /** The cells on screen that `area` leaves out: frozen columns it has scrolled past, and the first cell of a merged area it cuts. */
@@ -71,12 +74,15 @@ export function rulesInReply(reply: Pick<ApplyOpsResponse, "objects" | "inverse"
 }
 
 /** Conditional formats and alternating colours of one open sheet: the colours for its grid, the rules of its tables, and the panel that edits them. */
-export function useSheetFormats({ ws, workbookId, tab, source, opened, rev, tables, selectedId, change, reopen, gate, canWrite, narrow, host }: SheetFormatsOptions): {
+export function useSheetFormats({ ws, workbookId, tab, source, opened, rev, tables, selectedId, change, reopen, gate, canWrite, narrow, host, onApi }: SheetFormatsOptions): {
   grid: { layers: FormatLayers | null; onArea: (area: CellRange) => void };
   onRange: (range: CellRange | null) => void;
   onReply: (reply: ApplyOpsResponse) => void;
   rulesOf: (id: string) => readonly CondRule[] | undefined;
   onTold: (id: string, told: TableTold) => void;
+  /** Adds the dialog of the alternating colours to the grid's API on its way to the menu bar. */
+  onApi: (api: SheetGridApi | null) => void;
+  dialog: ReactNode;
   panel: ReactNode;
 } {
   const now = useSyncExternalStore(useCallback(notify => source.subscribe(notify), [source]), () => source.formats);
@@ -137,6 +143,16 @@ export function useSheetFormats({ ws, workbookId, tab, source, opened, rev, tabl
   const onRange = useCallback((next: CellRange | null) => {
     range.current = next;
   }, []);
+  const gridApi = useRef<SheetGridApi | null>(null);
+  const [banding, setBanding] = useState<{ selected: CellRange | null } | null>(null);
+  const alternating = useMemo(() => ({ narrow, open: () => setBanding({ selected: range.current }) }), [narrow]);
+  const passApi = useCallback(
+    (next: SheetGridApi | null) => {
+      gridApi.current = next;
+      onApi?.(next === null ? null : { ...next, alternating });
+    },
+    [alternating, onApi],
+  );
   const { open: draft, set: setDraft, anyDirty } = useCondDraft(workbookId, tab);
   useUnsavedChangesWarning(anyDirty);
 
@@ -183,5 +199,11 @@ export function useSheetFormats({ ws, workbookId, tab, source, opened, rev, tabl
       host,
     );
   }
-  return { grid, onRange, onReply, rulesOf, onTold, panel };
+  const dialog =
+    banding === null || !canWrite ? null : (
+      <Suspense fallback={null}>
+        <BandingDialog bands={bands} selected={banding.selected} sheet={{ rows, cols }} change={change} control={() => gate?.refusal() ?? null} onClose={() => setBanding(null)} focusGrid={() => gridApi.current?.focus()} />
+      </Suspense>
+    );
+  return { grid, onRange, onReply, rulesOf, onTold, onApi: passApi, dialog, panel };
 }

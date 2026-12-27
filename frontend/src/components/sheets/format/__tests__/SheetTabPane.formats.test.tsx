@@ -8,6 +8,10 @@ import { COLUMNS, FakeSheetsServer, WORKBOOK, WS } from "../../grid/__tests__/fa
 import { SheetTabPane, type SheetTabPaneProps } from "../../grid/sheet/SheetTabPane";
 import type { SheetCellSource } from "../../grid/sheet/SheetCellSource";
 import type { SheetOps } from "../../grid/sheet/useSheetOps";
+import { makeCtx, makeGrid } from "../../shell/__tests__/ctx";
+import type { SheetGridApi } from "../../shell/gridApi";
+import { availability } from "../../shell/menuModel";
+import { alternatingAction } from "../condActions";
 import { besideArea, rulesInReply } from "../useSheetFormats";
 import { withRules, type FakeRules } from "./fakeRules";
 
@@ -245,6 +249,70 @@ describe("the panel over the sheet", () => {
     await mount([], { canWrite: false });
     expect(await screen.findByText("You can view this workbook but not edit it")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Add rule" })).toBeNull();
+  });
+});
+
+describe("alternating colours over the sheet", () => {
+  const BAND = { id: "band_1", range: { r0: 0, c0: 0, r1: 3, c1: 1 }, first: "#ffffff", second: "#aabbcc" };
+  const withApi = async (objects: SheetObject[] = [], more: Partial<SheetTabPaneProps> = {}) => {
+    const api: { now: SheetGridApi | null } = { now: null };
+    await mount(objects, { condHost: null, onApi: next => { api.now = next; }, ...more });
+    await waitFor(() => expect(api.now?.alternating).toBeDefined());
+    return api;
+  };
+
+  it("the selected cells get colours, one Undo takes them away, Redo brings them back; the sheet has the focus again", async () => {
+    fake = withRules(server);
+    const api = await withApi();
+    act(() => api.now!.alternating!.open());
+    const range = await screen.findByRole("textbox", { name: "Cells" });
+    expect(range).toHaveValue("B2");
+    await userEvent.type(range, ":C5");
+    await userEvent.click(screen.getByRole("button", { name: "Green" }));
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect([1, 2, 3, 4, 5].map(r => fill(r, 1))).toEqual(["#63d297", "#ffffff", "#e7f9ef", "#ffffff", undefined]);
+    expect(document.activeElement).not.toBe(document.body);
+    await act(async () => ops!.undo());
+    await waitFor(() => expect(fill(1, 1)).toBeUndefined());
+    await act(async () => ops!.redo());
+    await waitFor(() => expect(fill(1, 1)).toBe("#63d297"));
+    // Alternating colours need nothing calculated.
+    expect(fake.views).toEqual([]);
+  });
+
+  it("opens on the colours under the cursor and removes them; cells of others are refused beside the range", async () => {
+    fake = withRules(server, { bands: [BAND, { ...BAND, id: "band_2", range: { r0: 10, c0: 0, r1: 12, c1: 0 } }] });
+    const api = await withApi();
+    expect(fill(1, 1)).toBe("#aabbcc");
+    act(() => api.now!.alternating!.open());
+    const range = await screen.findByRole("textbox", { name: "Cells" });
+    expect(range).toHaveValue("A1:B4");
+    await userEvent.type(range, "0");
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(range).toHaveAccessibleDescription("Cells in A11:A13 already have alternating colours. Change those or pick other cells."));
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(fill(1, 1)).toBeUndefined());
+    expect(fake.bands.map(b => b.id)).toEqual(["band_2"]);
+  });
+
+  it("a reader has no dialog", async () => {
+    fake = withRules(server, { bands: [BAND] });
+    const api = await withApi([], { canWrite: false });
+    act(() => api.now!.alternating!.open());
+    await pause();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fill(1, 1)).toBe("#aabbcc");
+  });
+
+  it("the menu item is off on a table, on a small screen and for a reader, and says why", () => {
+    const grid = (more: Partial<SheetGridApi> = {}) => makeCtx({ sheetGrid: { ...makeGrid(), alternating: { open: () => undefined, narrow: false }, ...more } });
+    expect(availability(alternatingAction, grid())).toBeNull();
+    expect(availability(alternatingAction, grid({ object: { type: "table", id: "o1", name: "Orders" } }))).toBe('"Orders" is a table: alternating colours are for cells. Select cells of the sheet first.');
+    expect(availability(alternatingAction, grid({ object: { type: "chart", id: "c1", name: "Sales" } }))).toBe('"Sales" is selected. Select cells of the sheet first.');
+    expect(availability(alternatingAction, grid({ alternating: { open: () => undefined, narrow: true } }))).toBe("Open this workbook on a wider screen to do this");
+    expect(availability(alternatingAction, makeCtx({ sheetGrid: null }))).toBe("Open a sheet to use this");
+    expect(availability(alternatingAction, { ...grid(), writable: false })).toBe("You can view this workbook but not edit it");
   });
 });
 

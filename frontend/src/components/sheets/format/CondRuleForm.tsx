@@ -1,14 +1,13 @@
-import { Ban, Bold, Italic, Strikethrough, Underline } from "lucide-react";
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Bold, Italic, Strikethrough, Underline } from "lucide-react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ColorPicker } from "../shell/format/ColorPicker";
+import { ColorButton } from "./ColorButton";
 import { isDirty, type OpenDraft } from "./condDrafts";
 import { newMid, type Field, type Place, type PointDraft, type Refusal, type RuleDraft, type When } from "./condModel";
 import { NUMBER_OPS, POINTS, TEXT_OPS } from "./condText";
@@ -31,7 +30,6 @@ export interface CondRuleFormProps {
   onCancel: () => void;
 }
 
-const capital = (s: string) => `${s[0]!.toUpperCase()}${s.slice(1)}`;
 const STYLES = [
   ["b", "Bold", Bold],
   ["i", "Italic", Italic],
@@ -244,33 +242,5 @@ export function CondRuleForm({ title, gone, open, onChange, place, columns, refu
         </AlertDialogContent>
       </AlertDialog>
     </form>
-  );
-}
-
-function ColorButton({ label, text, value, onPick }: { label: string; text?: string; value: string | null; onPick: (color: string | null) => void }): ReactNode {
-  const [open, setOpen] = useState(false);
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button type="button" size="sm" variant="outline" className="h-7 gap-1 px-2" aria-label={`${capital(label)}: ${value ?? "none"}`}>
-          {text}
-          {value === null ? (
-            <Ban aria-hidden className="h-4 w-4 text-muted-foreground" />
-          ) : (
-            <span aria-hidden className="inline-block h-4 w-4 rounded-sm border" style={{ backgroundColor: value }} />
-          )}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-auto p-3">
-        <ColorPicker
-          label={label}
-          value={value}
-          onPick={color => {
-            onPick(color);
-            setOpen(false);
-          }}
-        />
-      </PopoverContent>
-    </Popover>
   );
 }
