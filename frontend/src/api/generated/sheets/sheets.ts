@@ -2605,7 +2605,7 @@ export const getSheetsResolveCommentThreadUrl = (ws: string,
 }
 
 /**
- * Who may: S5 spec §7.3.
+ * The author of the thread, anyone who may edit the workbook, and the person who created the workbook can resolve or reopen a thread.
  * @summary Resolve or reopen a thread
  */
 export const sheetsResolveCommentThread = async (ws: string,
@@ -6020,7 +6020,7 @@ export const getSheetsOpenStreamUrl = (ws: string,
 }
 
 /**
- * Server-sent events (S5 spec §9.3): `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.
+ * Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.
  * @summary Live changes of a workbook
  */
 export const sheetsOpenStream = async (ws: string,

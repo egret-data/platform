@@ -24472,7 +24472,7 @@
           "sheets"
         ],
         "summary": "Resolve or reopen a thread",
-        "description": "Who may: S5 spec §7.3.",
+        "description": "The author of the thread, anyone who may edit the workbook, and the person who created the workbook can resolve or reopen a thread.",
         "operationId": "resolve_comment_thread",
         "parameters": [
           {
@@ -27690,7 +27690,7 @@
           "sheets"
         ],
         "summary": "Live changes of a workbook",
-        "description": "Server-sent events (S5 spec §9.3): `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
+        "description": "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
         "operationId": "open_stream",
         "parameters": [
           {
@@ -29771,7 +29771,7 @@
             }
           },
           "409": {
-            "description": "With `at`: the pivot is pending, blocked, failed or without a result (`pivot_unavailable`); the message is the pivot's own, `details.pivot` its `id`, `state` and `code`",
+            "description": "With `at`: `version_conflict` (`details.current_version`), the workbook is no longer at `rev`: read the cells again; or the pivot is pending, blocked, failed or without a result (`pivot_unavailable`); the message is the pivot's own, `details.pivot` its `id`, `state` and `code`",
             "content": {
               "application/json": {
                 "schema": {
@@ -129604,6 +129604,14 @@
                 "description": "Relative to the pivot's anchor."
               }
             ]
+          },
+          "rev": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "With `at`: the workbook rev of the cells on the screen. Another one is 409\n`version_conflict`, because the place may hold another group by now. Without it the place is\nlooked up in the pivot as it is now."
           }
         }
       },

@@ -22,4 +22,11 @@ export interface VizDrillRequest {
      */
   cell?: VizDrillRequestCell;
   at?: null | Anchor;
+  /**
+     * With `at`: the workbook rev of the cells on the screen. Another one is 409
+     * `version_conflict`, because the place may hold another group by now. Without it the place is
+     * looked up in the pivot as it is now.
+     * @nullable
+     */
+  rev?: number | null;
 }
