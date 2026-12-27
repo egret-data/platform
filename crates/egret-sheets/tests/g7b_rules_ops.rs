@@ -492,6 +492,39 @@ fn a_rules_formula_follows_a_cut() {
 
 // ── refusals ─────────────────────────────────────────────────────────────────
 
+/// A sheet can be deleted after a rule names it. The rule never matches then, and whatever takes it
+/// away can still be undone.
+#[test]
+fn a_rule_naming_a_deleted_sheet_can_be_taken_away_and_put_back() {
+    let on = [at(0, 0, 9, 0)];
+    let stale = |f: &str| {
+        let mut b = Book::new();
+        let rule = serde_json::from_value(formula_on("f", &on, f)).unwrap();
+        b.a.cond_formats.push(rule);
+        b
+    };
+    let new = json!([insert(formula_on("x", &on, "=Gone!A1>1"), 0)]);
+    let (field, reason) = field_of(Book::new().fails(new));
+    assert_eq!(field, "ops[0].rule.when.formula");
+    assert_eq!(reason, "This formula refers to a sheet that does not exist");
+    let fixed = formula_on("f", &on, "=A1>1");
+    for take in [
+        json!([{ "op": "cond_delete", "id": "f" }]),
+        json!([{ "op": "cond_update", "rule": fixed }]),
+        json!([{ "op": "delete_rows", "at": 0, "count": 10 }]),
+        json!([{ "op": "delete_cols", "at": 0, "count": 1 }]),
+    ] {
+        let mut b = stale("=AND(A1>1,'Gone away'!B2>1,s2!A1>Old!C:C)");
+        let done = b.ok(take.clone());
+        b.run(&done.inverse).expect("the undo applies");
+        assert_eq!(
+            formula(&b.a.cond_formats[0]),
+            "=AND(A1>1,#REF!>1,s2!A1>#REF!)",
+            "{take}"
+        );
+    }
+}
+
 fn field_of(e: OpFailure) -> (String, String) {
     match e {
         OpFailure::Input { field, reason } => (field, reason),

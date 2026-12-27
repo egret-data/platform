@@ -4,6 +4,8 @@
 //! One validator for every way a rule comes in: a `cond_*` op, a table object in an op or a
 //! document, and an imported file.
 
+use std::collections::BTreeSet;
+
 use crate::dto::{CellRange, SheetObject};
 use crate::sheet::cond::{
     cmp_decimal, Banding, CondRule, CondStyle, CondTarget, CondWhen, NumOp, PointKind, ScalePoint,
@@ -11,8 +13,9 @@ use crate::sheet::cond::{
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
 use crate::sheet::cost;
 use crate::sheet::merges;
+use crate::sheet::model::same_name;
 use crate::sheet::shift::{self, Axis, Edit};
-use crate::sheet::whitelist::{self, HIDDEN_SHEET};
+use crate::sheet::whitelist::{self, Verdict, HIDDEN_SHEET};
 
 /// Rules one sheet, and one table, may have.
 pub const MAX_RULES: usize = 100;
@@ -248,6 +251,38 @@ pub(super) fn reads_table(formula: &str) -> bool {
     })
 }
 
+/// The sheets `formula` names that are not in `sheets`, as written.
+fn missing_sheets(formula: &str, sheets: &[String]) -> BTreeSet<String> {
+    let named = shift::refs(formula)
+        .into_iter()
+        .filter_map(|(name, _)| name);
+    named
+        .filter(|n| !sheets.iter().any(|s| same_name(s, n)))
+        .collect()
+}
+
+/// `rule` for an undo step: a reference to a sheet deleted since the rule was saved is `#REF!`,
+/// which never matches either. As it is, [`check_rule`] would refuse the undo.
+pub(super) fn to_put_back(mut rule: CondRule, sheets: &[String]) -> CondRule {
+    if let CondWhen::Formula { formula } = &mut rule.when {
+        for tab in missing_sheets(formula, sheets) {
+            for (axis, count) in [(Axis::Rows, MAX_ROWS), (Axis::Cols, MAX_COLS)] {
+                let gone = Edit::Delete {
+                    tab: &tab,
+                    axis,
+                    at: 0,
+                    count,
+                };
+                let new = whitelist::parse_guarded(|| shift::rewrite(formula, "", &gone));
+                if let Ok(Some(new)) = new {
+                    *formula = new;
+                }
+            }
+        }
+    }
+    rule
+}
+
 /// A rule's formula, written for `anchor` of the sheet: the functions sheet tabs have, no table
 /// and no hidden sheet.
 fn check_formula(
@@ -279,6 +314,10 @@ fn check_formula(
     };
     let (verdict, calls) = whitelist::check_costed(formula, &ctx);
     if let Some((_, sentence)) = verdict.substitute() {
+        return Err(sentence);
+    }
+    if !missing_sheets(formula, sheets).is_empty() {
+        let (_, sentence) = Verdict::HiddenRef.substitute().expect("a refusal");
         return Err(sentence);
     }
     // Whatever the cells hold and however few are asked for, it would never run. A rule that is
@@ -339,7 +378,7 @@ pub fn check_object(object: &SheetObject) -> Result<(), Issue> {
         return Ok(());
     };
     check_counts(cond_formats, &Place::Table).map_err(|r| ("cond_formats".to_string(), r))?;
-    let mut ids = std::collections::BTreeSet::new();
+    let mut ids = BTreeSet::new();
     for (i, rule) in cond_formats.iter().enumerate() {
         check_rule(rule, &Place::Table)
             .map_err(|(field, reason)| (format!("cond_formats[{i}].{field}"), reason))?;

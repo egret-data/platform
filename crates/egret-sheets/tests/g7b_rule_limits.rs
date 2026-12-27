@@ -313,7 +313,9 @@ fn formulas() {
         "=TODAY()>A1",
         "=A1=\"[x]\"",
         "=#REF!>1",
-        "=Gone!A1>1",
+        "=rates!A1>1",
+        "='Rates'!A1>1",
+        "=A1=\"Gone!A1\"",
     ] {
         ok(formula(f));
     }
@@ -344,6 +346,9 @@ fn formulas() {
         "='__x'!A1:B2=1",
         "=__X!$A$1",
         "=SUM(__cf!A:A)>1",
+        "=Gone!A1>1",
+        "=A1>SUM('Not here'!A:A)",
+        "=AND(Rates!A1>1,Gone!$A$1:$B$2>1)",
     ] {
         let says = "This formula refers to a sheet that does not exist";
         assert_eq!(bad(formula(f), "when.formula"), says, "{f}");

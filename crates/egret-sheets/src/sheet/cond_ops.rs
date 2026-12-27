@@ -149,6 +149,10 @@ fn edit_rules(
     };
     let past = |n: usize| invalid(index, format!("That is past the last place of {n} rules"));
     let tab = tab.clone();
+    let put_back = |rule: CondRule| match place {
+        Place::Sheet { sheets, .. } => cond_rules::to_put_back(rule, sheets),
+        Place::Table => rule,
+    };
     match op {
         CellOp::CondInsert {
             object, rule, at, ..
@@ -178,7 +182,7 @@ fn edit_rules(
             Ok(CellOp::CondUpdate {
                 tab,
                 object: object.clone(),
-                rule: old,
+                rule: put_back(old),
             })
         }
         CellOp::CondDelete { object, id, .. } => {
@@ -186,7 +190,7 @@ fn edit_rules(
             Ok(CellOp::CondInsert {
                 tab,
                 object: object.clone(),
-                rule: rules.remove(at),
+                rule: put_back(rules.remove(at)),
                 at: at as u32,
             })
         }
@@ -324,6 +328,7 @@ fn follow(
     back: Option<&Moved<'_>>,
 ) -> Vec<CellOp> {
     let mut restore = Vec::new();
+    let names: Vec<String> = grids.keys().map(|k| name_of(env, k).to_string()).collect();
     for (key, grid) in grids.iter_mut() {
         let here = name_of(env, key);
         if !grid.cond_formats.is_empty() {
@@ -333,7 +338,7 @@ fn follow(
                 Some(back) => cond_rules::follow_all(&grid.cond_formats, here, back),
                 None => grid.cond_formats.clone(),
             };
-            restore_rules(key, &old, &undone, &mut restore);
+            restore_rules(key, &old, &undone, &names, &mut restore);
         }
         if !grid.banding.is_empty() {
             let bands = cond_rules::follow_bands(&grid.banding, here, moved);
@@ -350,20 +355,27 @@ fn follow(
 
 /// Ops that turn `now` into `old`. `now` is `old` with some rules changed or gone, in order, so
 /// walking `old` puts each missing rule back in its own place.
-fn restore_rules(key: &str, old: &[CondRule], now: &[CondRule], out: &mut Vec<CellOp>) {
+fn restore_rules(
+    key: &str,
+    old: &[CondRule],
+    now: &[CondRule],
+    sheets: &[String],
+    out: &mut Vec<CellOp>,
+) {
     let tab = || Some(key.to_string());
+    let put_back = |rule: &CondRule| cond_rules::to_put_back(rule.clone(), sheets);
     for (at, rule) in old.iter().enumerate() {
         match now.iter().find(|r| r.id == rule.id) {
             Some(r) if r == rule => {}
             Some(_) => out.push(CellOp::CondUpdate {
                 tab: tab(),
                 object: None,
-                rule: rule.clone(),
+                rule: put_back(rule),
             }),
             None => out.push(CellOp::CondInsert {
                 tab: tab(),
                 object: None,
-                rule: rule.clone(),
+                rule: put_back(rule),
                 at: at as u32,
             }),
         }
