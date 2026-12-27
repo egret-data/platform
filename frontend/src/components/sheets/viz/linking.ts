@@ -19,6 +19,8 @@ export interface SourceSession {
   data?: OpenTabResponse;
   /** The open failed (403 `source_forbidden`, 503 …); the raw error for `sourceForbiddenObject` / `sheetsProblem`. */
   error: unknown;
+  /** When it was opened; changes with each open, also when nothing in the answer did. */
+  openedAt: number;
   /** Re-opens the tab: a new session replaces this one for every subscriber. */
   refresh(): Promise<void>;
 }
@@ -43,7 +45,7 @@ export function useSourceSession(workbookId: string, tabKey: string | null): Sou
     () => (tabKey === null ? Promise.resolve() : refreshSource(queryClient, ws, workbookId, tabKey)),
     [queryClient, ws, workbookId, tabKey],
   );
-  return { data: query.data, error: query.error ?? undefined, refresh };
+  return { data: query.data, error: query.error ?? undefined, openedAt: query.dataUpdatedAt, refresh };
 }
 
 /** Refresh of a data tab: opens it again; the new session replaces the old one for every pivot and chart on it. */
