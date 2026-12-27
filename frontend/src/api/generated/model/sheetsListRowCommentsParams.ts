@@ -8,11 +8,15 @@
 
 export type SheetsListRowCommentsParams = {
 /**
- * The connected table.
+ * The connected table: its data tab key or object id.
  */
 object: string;
 /**
- * The open tab's session; rows come in its window order when known.
+ * The open table's session; empty for a table that opened without one. It gives `row`.
  */
 session: string;
+/**
+ * `next` of the previous page.
+ */
+cursor?: string;
 };

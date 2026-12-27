@@ -15,6 +15,8 @@ use crate::dto::{Cell, CellRange, CellStyle, SheetCell, SheetFrozen, SheetSnapsh
 use crate::sheet::content::{Grid, GridCell, StyleAttrs};
 use crate::sheet::cost;
 use crate::sheet::lift::{self, LiftEnv, LiftState};
+use crate::sheet::overlay::SheetOverlays;
+use crate::sheet::unknown::UnknownCells;
 use crate::sheet::whitelist::{self, HIDDEN_SHEET};
 
 /// Cells a snapshot carries before it is `truncated` (spec §7.1).
@@ -30,40 +32,48 @@ pub struct ModelTab {
 }
 
 /// Computed value and formatted text of one cell.
-type Computed = (Cell, Option<String>);
+pub(super) type Computed = (Cell, Option<String>);
 
 pub struct SheetModel {
     pub(super) model: Model<'static>,
     pub(super) tabs: Vec<ModelTab>,
     /// IronCalc sheet names in model order, the hidden sheet last. A tab's stored name when
     /// IronCalc and the tab-name rules accept it, else an internal name (see [`internal_name`]).
-    names: Vec<String>,
+    pub(super) names: Vec<String>,
     /// Sentences for cells whose formula the whitelist replaced, by (sheet, row, col).
-    notes: HashMap<(u32, u32, u32), String>,
+    pub(super) notes: HashMap<(u32, u32, u32), String>,
     /// Last computed value of every grid cell, to report what an edit changed.
     values: HashMap<(u32, u32, u32), Computed>,
+    /// Pivot output shown on each sheet (G4), by model sheet index. Never part of a grid.
+    pub(super) overlays: BTreeMap<u32, SheetOverlays>,
+    /// Cells a pivot without a result may fill, and the formulas held because of them (G4).
+    pub(super) unknown: UnknownCells,
+    /// Cells [`Self::set_overlays`] changed that no [`Self::sync`] has reported yet.
+    pub(super) unreported: BTreeSet<(u32, u32, u32)>,
     /// Data-tab lift state (spec §6.4); empty when the workbook has no data tab.
     pub(super) lift: LiftState,
     /// Real formulas of cells that panicked IronCalc and are set aside as `#NUM!` in the
     /// IronCalc model only (the grid keeps the user's input). Retried on every evaluation.
-    quarantined: BTreeMap<(u32, u32, u32), String>,
+    pub(super) quarantined: BTreeMap<(u32, u32, u32), String>,
     /// Full IronCalc evaluations run so far (tests pin the quarantine's cost with it).
     evaluations: usize,
     /// The evaluation count at which the running quarantine's budget is spent.
     quarantine_end: usize,
     /// Weighted calls of every formula fed to IronCalc, with the input fed (G6 T2).
-    costs: HashMap<(u32, u32, u32), Costed>,
+    pub(super) costs: HashMap<(u32, u32, u32), Costed>,
     /// Formulas the cost guard set aside as `#NUM!` in the IronCalc model only: the input to
     /// feed back once the workbook fits, and the note the cell had before.
-    too_costly: BTreeMap<(u32, u32, u32), (String, Option<String>)>,
+    pub(super) too_costly: BTreeMap<(u32, u32, u32), (String, Option<String>)>,
     /// Cells written since the last evaluation that did not panic: where the quarantine looks
     /// first.
     dirty: BTreeSet<(u32, u32, u32)>,
+    /// Something was put into IronCalc that no evaluation has seen yet.
+    pub(super) stale: bool,
 }
 
 /// A fed formula's weighted calls ([`cost::Call`]) and the input IronCalc holds for it.
 #[derive(Debug, Clone)]
-struct Costed {
+pub(super) struct Costed {
     calls: Vec<cost::Call>,
     fed: String,
 }
@@ -125,6 +135,18 @@ fn typed_number(input: &str) -> Option<f64> {
     input.trim().parse::<f64>().ok()
 }
 
+/// A computed value as an input that gives the same value; `pivot`: it is a pivot's, where text
+/// that looks like an error or a function is text.
+pub(super) fn as_input(v: Option<&Cell>, pivot: bool) -> String {
+    match v {
+        Some(Cell::N { v } | Cell::D { v } | Cell::Ts { v } | Cell::E { v, .. }) => v.clone(),
+        Some(Cell::B { v }) => if *v { "TRUE" } else { "FALSE" }.to_string(),
+        Some(Cell::S { v }) if pivot && v.starts_with(['@', '#']) => format!("'{v}"),
+        Some(Cell::S { v }) => value_text(v),
+        Some(Cell::Null) | None => String::new(),
+    }
+}
+
 /// Text as an input that keeps it text.
 fn value_text(v: &str) -> String {
     let looks_typed = v.starts_with(['=', '\'', '+', '-'])
@@ -155,7 +177,7 @@ pub fn fold_tab_name(name: &str) -> String {
     canonical_tab_name(name).to_lowercase()
 }
 
-fn same_name(a: &str, b: &str) -> bool {
+pub(super) fn same_name(a: &str, b: &str) -> bool {
     fold_tab_name(a) == fold_tab_name(b)
 }
 
@@ -218,6 +240,17 @@ impl SheetModel {
         tabs: Vec<(String, String, Grid)>,
         env: Option<LiftEnv>,
     ) -> Result<Self, String> {
+        let mut me = Self::assemble(tabs, env)?;
+        me.settle()?;
+        Ok(me)
+    }
+
+    /// [`Self::build_with`] before the first evaluation: pivots placed now are there when the
+    /// formulas (and the queries they lift) first read them. [`Self::settle`] must follow.
+    pub fn assemble(
+        tabs: Vec<(String, String, Grid)>,
+        env: Option<LiftEnv>,
+    ) -> Result<Self, String> {
         let mut model = Model::new_empty("egret", "en", "UTC", "en").map_err(ic)?;
         let mut out = Vec::with_capacity(tabs.len());
         let mut names: Vec<String> = Vec::with_capacity(tabs.len() + 1);
@@ -256,6 +289,9 @@ impl SheetModel {
             names,
             notes: HashMap::new(),
             values: HashMap::new(),
+            overlays: BTreeMap::new(),
+            unknown: UnknownCells::default(),
+            unreported: BTreeSet::new(),
             lift: LiftState::new(env),
             quarantined: BTreeMap::new(),
             evaluations: 0,
@@ -263,6 +299,7 @@ impl SheetModel {
             costs: HashMap::new(),
             too_costly: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            stale: true,
         };
         for t in 0..me.tabs.len() {
             let sheet = me.tabs[t].sheet;
@@ -276,12 +313,6 @@ impl SheetModel {
                 me.write_cell(sheet, r, c, Some(&cell))?;
             }
         }
-        me.evaluate_lifted()?;
-        let keys = me.all_cell_keys();
-        for k in keys {
-            let v = me.compute(k.0, k.1, k.2);
-            me.values.insert(k, v);
-        }
         Ok(me)
     }
 
@@ -289,6 +320,22 @@ impl SheetModel {
     #[doc(hidden)]
     pub fn evaluations(&self) -> usize {
         self.evaluations
+    }
+
+    /// Evaluates when something changed since the last evaluation; the next [`Self::sync`]
+    /// reports what moved, except after the first one, when there was nothing before.
+    pub fn settle(&mut self) -> Result<(), String> {
+        if !self.stale {
+            return Ok(());
+        }
+        let first = self.evaluations == 0;
+        self.evaluate_lifted()?;
+        self.stale = false;
+        let moved = self.recompute();
+        if !first {
+            self.unreported.extend(moved);
+        }
+        Ok(())
     }
 
     pub fn tabs(&self) -> &[ModelTab] {
@@ -321,14 +368,47 @@ impl SheetModel {
                 n += 256 + cell.input.len() * 2;
             }
         }
-        n
+        n + self.overlay_bytes()
+    }
+
+    /// Reads every cell's value again; the cells whose value or text is not what it was, the ones
+    /// that are gone included.
+    pub(super) fn recompute(&mut self) -> BTreeSet<(u32, u32, u32)> {
+        let mut changed = BTreeSet::new();
+        let mut fresh: HashMap<(u32, u32, u32), Computed> = HashMap::new();
+        for k in self.all_cell_keys() {
+            let v = self.compute(k.0, k.1, k.2);
+            if self.values.get(&k) != Some(&v) {
+                changed.insert(k);
+            }
+            fresh.insert(k, v);
+        }
+        changed.extend(self.values.keys().filter(|k| !fresh.contains_key(k)));
+        self.values = fresh;
+        changed
+    }
+
+    /// The cells of a sheet that show something, by row: the grid's, and in place of those under
+    /// an overlay the overlay's.
+    fn shown(
+        &self,
+        tab: &ModelTab,
+        range: std::ops::RangeInclusive<(u32, u32)>,
+    ) -> BTreeSet<(u32, u32)> {
+        let grid = tab.grid.cells.range(range.clone()).map(|(k, _)| *k);
+        let Some(o) = self.overlays.get(&tab.sheet) else {
+            return grid.collect();
+        };
+        let mut out: BTreeSet<_> = grid.filter(|(r, c)| !o.covers(*r, *c)).collect();
+        out.extend(o.cells().range(range).map(|(k, _)| *k));
+        out
     }
 
     fn all_cell_keys(&self) -> Vec<(u32, u32, u32)> {
         let mut out = Vec::new();
         for t in &self.tabs {
-            for (r, c) in t.grid.cells.keys() {
-                out.push((t.sheet, *r, *c));
+            for (r, c) in self.shown(t, (0, 0)..=(u32::MAX, u32::MAX)) {
+                out.push((t.sheet, r, c));
             }
         }
         out
@@ -348,6 +428,7 @@ impl SheetModel {
         self.quarantined.remove(&(sheet, r, c));
         self.costs.remove(&(sheet, r, c));
         self.too_costly.remove(&(sheet, r, c));
+        self.unknown.forget(&(sheet, r, c));
         self.dirty.insert((sheet, r, c));
         self.model
             .set_cell_style(sheet, row, col, &Style::default())
@@ -466,11 +547,14 @@ impl SheetModel {
     /// Sum every fed formula's worst case over the workbook ([`cost::check_workbook_with`])
     /// and hold the refused ones as `#NUM!` in the IronCalc model, before anything runs.
     /// Formulas refused earlier that now fit get their input back. A single-cell argument is
-    /// read from the grid when it holds a typed number.
+    /// read from the pivot that covers it, else from the grid when it holds a typed number.
     fn guard_cost(&mut self) {
         let refused: BTreeMap<(u32, u32, u32), String> = {
             let tabs = &self.tabs;
             let resolve = |s: u32, r: u32, c: u32| -> Option<f64> {
+                if let Some(n) = self.overlay_number((s, r, c)) {
+                    return n;
+                }
                 let tab = tabs.get(s as usize)?;
                 match tab.grid.cells.get(&(r, c)) {
                     None => Some(0.0),
@@ -532,7 +616,8 @@ impl SheetModel {
                     .ok()
                     .flatten();
                 if let Some(f) = formula {
-                    if me.too_costly.contains_key(&(sheet, r, c)) {
+                    let k = (sheet, r, c);
+                    if me.too_costly.contains_key(&k) || me.unknown.holds(&k) {
                         continue;
                     }
                     out.push(((sheet, r, c), f));
@@ -634,7 +719,7 @@ impl SheetModel {
     }
 
     /// Set one cell's input in the IronCalc model only (never the grid).
-    fn set_model_input(&mut self, (s, r, c): (u32, u32, u32), input: &str) {
+    pub(super) fn set_model_input(&mut self, (s, r, c): (u32, u32, u32), input: &str) {
         let _ = self
             .model
             .set_user_input(s, r as i32 + 1, c as i32 + 1, input.to_string());
@@ -655,6 +740,10 @@ impl SheetModel {
     }
 
     fn compute(&self, sheet: u32, r: u32, c: u32) -> Computed {
+        // Pivot output shows its own text: IronCalc has it as a double.
+        if let Some(v) = self.overlay_cell((sheet, r, c)) {
+            return v;
+        }
         let (row, col) = (r as i32 + 1, c as i32 + 1);
         let value = self
             .model
@@ -701,6 +790,19 @@ impl SheetModel {
         r: u32,
         c: u32,
     ) -> SheetCell {
+        if let Some((v, f)) = self.overlay_cell((tab.sheet, r, c)) {
+            // What the grid holds under it (a style) is not shown.
+            let look = self.overlay_look((tab.sheet, r, c));
+            return SheetCell {
+                tab: None,
+                r,
+                c,
+                i: None,
+                v,
+                f,
+                s: look.and_then(|l| ids.get(l).copied()).unwrap_or(0),
+            };
+        }
         let cell = tab.grid.cells.get(&(r, c));
         let (v, f) = match cell {
             Some(_) => self
@@ -735,20 +837,21 @@ impl SheetModel {
     /// The tab as the viewer sees it: the first `max_cells` cells by row.
     pub fn snapshot(&self, key: &str, max_cells: usize) -> Option<SheetSnapshot> {
         let tab = self.tab(key)?;
-        let table = tab.grid.style_table();
+        let table = self.styles_shown(tab);
         let ids = Self::style_ids(&table);
         let content = tab.grid.to_content();
-        let cells: Vec<SheetCell> = tab
-            .grid
-            .cells
-            .keys()
+        let shown = self.shown(tab, (0, 0)..=(u32::MAX, u32::MAX));
+        let cells: Vec<SheetCell> = shown
+            .iter()
             .take(max_cells)
             .map(|(r, c)| self.sheet_cell(tab, &ids, *r, *c))
             .collect();
+        // A pivot can reach past the stored grid; that much of it is this viewer's own.
+        let end = self.overlays.get(&tab.sheet).map_or((0, 0), |o| o.end());
         Some(SheetSnapshot {
-            rows: content.rows,
-            cols: content.cols,
-            truncated: tab.grid.cells.len() > max_cells,
+            rows: content.rows.max(end.0),
+            cols: content.cols.max(end.1),
+            truncated: shown.len() > max_cells,
             cells,
             styles: Self::api_styles(&table),
             col_widths: content.col_widths,
@@ -758,20 +861,20 @@ impl SheetModel {
                 columns: content.frozen.columns,
             },
             merges: tab.grid.merges.clone(),
+            extracts: tab.grid.extracts.iter().map(Into::into).collect(),
         })
     }
 
     /// Cells of `range` that hold an input or a style.
     pub fn read(&self, key: &str, range: CellRange) -> Option<Vec<SheetCell>> {
         let tab = self.tab(key)?;
-        let table = tab.grid.style_table();
+        let table = self.styles_shown(tab);
         let ids = Self::style_ids(&table);
         Some(
-            tab.grid
-                .cells
-                .range((range.r0, 0)..=(range.r1, u32::MAX))
-                .filter(|((_, c), _)| *c >= range.c0 && *c <= range.c1)
-                .map(|((r, c), _)| self.sheet_cell(tab, &ids, *r, *c))
+            self.shown(tab, (range.r0, 0)..=(range.r1, u32::MAX))
+                .into_iter()
+                .filter(|(_, c)| *c >= range.c0 && *c <= range.c1)
+                .map(|(r, c)| self.sheet_cell(tab, &ids, r, c))
                 .collect(),
         )
     }
@@ -849,27 +952,28 @@ impl SheetModel {
     }
 
     /// Computed values of the formula cells of `range`, as inputs that paste the same value
-    /// (`copy` with `mode: values`): text that would parse as something else gets a `'`.
+    /// (`copy` with `mode: values`): text that would parse as something else gets a `'`. Cells of
+    /// a pivot are values too: they have no input to copy.
     pub fn value_inputs(&self, key: &str, range: CellRange) -> BTreeMap<(u32, u32), String> {
         let Some(tab) = self.tab(key) else {
             return BTreeMap::new();
         };
-        tab.grid
-            .cells
-            .range((range.r0, 0)..=(range.r1, u32::MAX))
-            .filter(|((_, c), cell)| {
-                *c >= range.c0 && *c <= range.c1 && cell.input.starts_with('=')
-            })
-            .map(|((r, c), _)| {
-                let v = match self.values.get(&(tab.sheet, *r, *c)).map(|x| &x.0) {
-                    Some(Cell::N { v } | Cell::D { v } | Cell::Ts { v } | Cell::E { v, .. }) => {
-                        v.clone()
-                    }
-                    Some(Cell::B { v }) => if *v { "TRUE" } else { "FALSE" }.to_string(),
-                    Some(Cell::S { v }) => value_text(v),
-                    Some(Cell::Null) | None => String::new(),
+        self.shown(tab, (range.r0, 0)..=(range.r1, u32::MAX))
+            .into_iter()
+            .filter(|(_, c)| *c >= range.c0 && *c <= range.c1)
+            .filter_map(|k| {
+                let pivot = self.overlay_cell((tab.sheet, k.0, k.1)).is_some();
+                let formula = || {
+                    tab.grid
+                        .cells
+                        .get(&k)
+                        .is_some_and(|x| x.input.starts_with('='))
                 };
-                ((*r, *c), v)
+                (pivot || formula()).then_some((k, pivot))
+            })
+            .map(|((r, c), pivot)| {
+                let v = as_input(self.values.get(&(tab.sheet, r, c)).map(|x| &x.0), pivot);
+                ((r, c), v)
             })
             .collect()
     }
@@ -888,12 +992,17 @@ impl SheetModel {
             };
             let sheet = self.tabs[t].sheet;
             for (r, c) in cells {
+                // Under a pivot the pivot stays, until the next `set_overlays` finds the cell.
+                if self.overlay_cell((sheet, *r, *c)).is_some() {
+                    continue;
+                }
                 let cell = self.tabs[t].grid.cells.get(&(*r, *c)).cloned();
                 self.write_cell(sheet, *r, *c, cell.as_ref())?;
             }
         }
         self.evaluate_lifted()?;
-        let mut changed_keys: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
+        self.stale = false;
+        let mut changed_keys = std::mem::take(&mut self.unreported);
         for (key, cells) in touched {
             if let Some(t) = self.tab(key) {
                 for (r, c) in cells {
@@ -901,15 +1010,7 @@ impl SheetModel {
                 }
             }
         }
-        let mut fresh: HashMap<(u32, u32, u32), Computed> = HashMap::new();
-        for k in self.all_cell_keys() {
-            let v = self.compute(k.0, k.1, k.2);
-            if self.values.get(&k) != Some(&v) {
-                changed_keys.insert(k);
-            }
-            fresh.insert(k, v);
-        }
-        self.values = fresh;
+        changed_keys.extend(self.recompute());
         let mut out = Vec::with_capacity(changed_keys.len());
         let mut styles: BTreeMap<u32, CellStyle> = BTreeMap::new();
         for t in &self.tabs {
@@ -918,7 +1019,7 @@ impl SheetModel {
             if mine.is_empty() {
                 continue;
             }
-            let table = t.grid.style_table();
+            let table = self.styles_shown(t);
             let ids = Self::style_ids(&table);
             for s in Self::api_styles(&table) {
                 styles.insert(s.id, s);

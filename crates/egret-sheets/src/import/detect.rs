@@ -537,7 +537,7 @@ pub fn text_input(s: &str) -> String {
 }
 
 /// Excel 1900-system serial of a date-time (with the fake 1900-02-29 counted, as Excel does).
-fn serial(dt: &NaiveDateTime, with_time: bool) -> Option<f64> {
+pub(crate) fn serial(dt: &NaiveDateTime, with_time: bool) -> Option<f64> {
     let d = dt.date();
     let march = NaiveDate::from_ymd_opt(1900, 3, 1)?;
     let base = if d < march {

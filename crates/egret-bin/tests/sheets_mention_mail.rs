@@ -10,7 +10,7 @@ use std::time::Duration;
 use egret_automation::deliver::email::{EmailError, EmailMessage};
 use egret_automation::deliver::smtp_config::{SmtpConfig, SmtpConfigRepo};
 use egret_bin::dbt_notify::{RealTransport, StepTransport};
-use egret_bin::sheets_mention_mail::{message, MentionMailer, Round, SEND_LIMIT};
+use egret_bin::sheets_mention_mail::{message, MentionMailer, Round, ROW_LIMIT, SEND_LIMIT};
 use egret_core::authz::{Decision, Pdp, Resource, Subject};
 use egret_core::ids::{UserId, WorkspaceId};
 use egret_metastore::Db;
@@ -279,6 +279,7 @@ async fn world_named(name: &str, smtp: bool) -> World {
         transport: Arc::new(fake.clone()),
         base_url: "https://egret.example".into(),
         send_limit: SEND_LIMIT,
+        row_limit: ROW_LIMIT,
     });
     World {
         db,
@@ -419,6 +420,241 @@ async fn the_mail_goes_to_the_mentioned_person_and_holds_no_comment_text() {
         "no @[id] mark in the mail"
     );
     assert_eq!(w.state(c).await, ("sent".into(), 1));
+}
+
+// ── on a row of a connected table (B8) ───────────────────────────────────────────────────────
+
+/// Answers every row lookup with `rows` matches for the person who asks; `None` fails.
+struct Rows {
+    seen: Mutex<Vec<(Uuid, Option<u64>)>>,
+    asked: Mutex<Vec<Uuid>>,
+    /// Lookups never answer.
+    silent: Mutex<bool>,
+}
+
+#[async_trait::async_trait]
+impl egret_query_api::QueryExecPort for Rows {
+    async fn describe_as(
+        &self,
+        _ws: Uuid,
+        _database: Uuid,
+        _who: UserId,
+        _sql: &str,
+    ) -> egret_core::Result<Vec<egret_core::ColumnMeta>> {
+        Ok(vec![egret_core::ColumnMeta {
+            name: "id".into(),
+            ty: "bigint".into(),
+        }])
+    }
+
+    async fn execute_as(
+        &self,
+        _ws: Uuid,
+        _database: Uuid,
+        _who: UserId,
+        _sql: &str,
+        _limits: egret_query_api::Limits,
+    ) -> egret_core::Result<egret_core::TabularResult> {
+        Err(egret_core::Error::NotFound("history".into()))
+    }
+
+    async fn execute_as_with_params(
+        &self,
+        _ws: Uuid,
+        _database: Uuid,
+        who: UserId,
+        _sql: &str,
+        _params: &[egret_query_api::Param],
+        _limits: egret_query_api::Limits,
+    ) -> egret_core::Result<egret_core::TabularResult> {
+        self.asked.lock().unwrap().push(who.0);
+        if *self.silent.lock().unwrap() {
+            std::future::pending::<()>().await;
+        }
+        let seen = self.seen.lock().unwrap();
+        match seen.iter().find(|(p, _)| *p == who.0).map(|(_, n)| *n) {
+            Some(Some(n)) if n > 0 => Ok(egret_core::TabularResult {
+                rows: vec![vec![serde_json::json!(0), serde_json::json!(n)]],
+                row_count: 1,
+                ..Default::default()
+            }),
+            Some(None) => Err(egret_core::Error::Internal(anyhow::anyhow!("no {CANARY}"))),
+            _ => Ok(egret_core::TabularResult::default()),
+        }
+    }
+}
+
+/// `w` with a connected table, a mailer whose engine is the returned one, and `n` threads on its
+/// row 7.
+async fn with_rows(w: &World, n: usize) -> (MentionMailer, Arc<Rows>, Vec<Uuid>) {
+    let database: Uuid = sqlx::query_scalar(
+        "INSERT INTO query.databases (workspace_id, name, engine, host, port) \
+         VALUES ($1, 'db', 'trino', 'localhost', 8080) RETURNING id",
+    )
+    .bind(w.ws)
+    .fetch_one(&w.db.pool)
+    .await
+    .unwrap();
+    let source = serde_json::json!({ "type": "table", "database_id": database,
+        "catalog": "iceberg", "schema": "sales", "table": "orders" });
+    let tab = serde_json::json!({ "key": "t1", "name": "T", "kind": "data", "source": source,
+        "columns": [], "order": [], "frozen": { "columns": 0 }, "sort": [], "filters": [] });
+    sqlx::query(
+        "UPDATE sheets.workbook_versions SET doc = jsonb_insert(doc, '{tabs,0}', $2) \
+          WHERE workbook_id = $1",
+    )
+    .bind(w.wb)
+    .bind(tab)
+    .execute(&w.db.pool)
+    .await
+    .unwrap();
+    let source: egret_sheets::dto::TabSource = serde_json::from_value(source).unwrap();
+    let key = serde_json::json!({ "columns": ["id"], "values": ["7"], "types": ["int"],
+        "column": null, "source": egret_sheets::collab::places::source_ref(&source) });
+    let mut threads = Vec::new();
+    for _ in 0..n {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO sheets.comment_threads (id, workbook_id, kind, tab, row_key, created_by) \
+             VALUES (gen_random_uuid(), $1, 'table_row', 't1', $2, $3) RETURNING id",
+        )
+        .bind(w.wb)
+        .bind(&key)
+        .bind(w.author)
+        .fetch_one(&w.db.pool)
+        .await
+        .unwrap();
+        threads.push(id);
+    }
+    let engine = Arc::new(Rows {
+        seen: Mutex::default(),
+        asked: Mutex::default(),
+        silent: Mutex::default(),
+    });
+    let mailer = MentionMailer {
+        st: SheetsApiState {
+            exec: engine.clone(),
+            ..w.mailer.st.clone()
+        },
+        smtp: w.mailer.smtp.clone(),
+        transport: w.mailer.transport.clone(),
+        base_url: w.mailer.base_url.clone(),
+        send_limit: SEND_LIMIT,
+        row_limit: ROW_LIMIT,
+    };
+    (mailer, engine, threads)
+}
+
+#[tokio::test]
+async fn a_row_mention_is_mailed_only_to_a_person_who_sees_the_row() {
+    let w = world().await;
+    let (mailer, engine, threads) = with_rows(&w, 2).await;
+    // The author sees the row, the mentioned person does not.
+    *engine.seen.lock().unwrap() = vec![(w.author, Some(1)), (w.reader, Some(0))];
+    let hidden = w.mention_in(threads[0], w.reader, 61).await;
+    mailer.run_once().await;
+    assert_eq!(w.state(hidden).await.0, "skipped");
+    assert_eq!(w.fake.attempts(), 0);
+    assert_eq!(
+        *engine.asked.lock().unwrap(),
+        vec![w.reader],
+        "asked as them"
+    );
+    *engine.seen.lock().unwrap() = vec![(w.reader, Some(1))];
+    let shown = w.mention_in(threads[1], w.reader, 61).await;
+    mailer.run_once().await;
+    assert_eq!(w.state(shown).await.0, "sent");
+    let sent = w.fake.sent();
+    assert_eq!(sent.len(), 1, "the skipped one stays skipped");
+    assert!(!format!("{sent:?}").contains(CANARY));
+}
+
+#[tokio::test]
+async fn a_row_that_cannot_be_asked_about_sends_nothing_and_ends_as_failed() {
+    let w = world().await;
+    let (mailer, engine, threads) = with_rows(&w, 1).await;
+    *engine.seen.lock().unwrap() = vec![(w.reader, None)];
+    let c = w.mention_in(threads[0], w.reader, 61).await;
+    for (state, tries) in [("due", 1), ("due", 2), ("failed", 3)] {
+        mailer.run_once().await;
+        assert_eq!(w.state(c).await, (state.into(), tries));
+        w.age(c, 600).await;
+    }
+    assert_eq!(w.fake.attempts(), 0);
+}
+
+/// The mail server's silence holds back a workspace's row mentions like its others: no try is
+/// counted for the ones that wait, and no engine is asked about them.
+#[tokio::test]
+async fn row_mentions_wait_too_while_the_mail_server_is_silent() {
+    let w = world().await;
+    let (mailer, engine, threads) = with_rows(&w, 2).await;
+    *engine.seen.lock().unwrap() = vec![(w.reader, Some(1))];
+    *w.fake.times_out.lock().unwrap() = true;
+    let first = w.mention_in(threads[0], w.reader, 3600).await;
+    let waiting = w.mention_in(threads[1], w.reader, 1800).await;
+    mailer.run_once().await;
+    assert_eq!(w.fake.attempts(), 1, "one try per round");
+    assert_eq!(w.state(first).await, ("due".into(), 1));
+    assert_eq!(w.state(waiting).await, ("due".into(), 0));
+    assert_eq!(engine.asked.lock().unwrap().len(), 1);
+}
+
+/// A table that cannot be asked says nothing about the mail server: the other mails still leave.
+#[tokio::test]
+async fn a_row_that_cannot_be_asked_about_does_not_hold_back_the_other_mails() {
+    let w = world().await;
+    let (mailer, engine, threads) = with_rows(&w, 1).await;
+    *engine.seen.lock().unwrap() = vec![(w.reader, None)];
+    let row = w.mention_in(threads[0], w.reader, 3600).await;
+    let cell = w.mention(120).await;
+    mailer.run_once().await;
+    assert_eq!(w.state(row).await, ("due".into(), 1));
+    assert_eq!(w.state(cell).await, ("sent".into(), 1));
+}
+
+/// An engine that says nothing costs a round one limit, not one per mention, and holds back only
+/// the row mentions of its own workspace: one on a plain cell asks no engine.
+#[tokio::test]
+async fn a_silent_engine_costs_one_limit_and_the_other_workspaces_get_their_mail() {
+    let w = world().await;
+    let (mailer, engine, threads) = with_rows(&w, 8).await;
+    let mailer = MentionMailer {
+        row_limit: Duration::from_millis(300),
+        ..mailer
+    };
+    *engine.silent.lock().unwrap() = true;
+    let mut rows = Vec::new();
+    for t in &threads {
+        rows.push(w.mention_in(*t, w.reader, 3600).await);
+    }
+    let cell = w.mention(120).await;
+    let other = world().await;
+    let theirs = other.mention(120).await;
+    let round = round_ends(&mailer).await;
+    assert_eq!((round.sent, round.retry), (2, 1), "{round:?}");
+    assert_eq!(w.state(cell).await, ("sent".into(), 1), "a plain cell");
+    assert_eq!(engine.asked.lock().unwrap().len(), 1, "one try per round");
+    let mut states = Vec::new();
+    for c in &rows {
+        states.push(w.state(*c).await);
+    }
+    states.sort();
+    let mut want = vec![("due".to_string(), 0); 7];
+    want.push(("due".into(), 1));
+    assert_eq!(states, want, "no try is counted for the ones that wait");
+    assert_eq!(other.state(theirs).await, ("sent".into(), 1));
+    // The engine answers again: the next round mails them.
+    *engine.silent.lock().unwrap() = false;
+    *engine.seen.lock().unwrap() = vec![(w.reader, Some(1))];
+    let round = round_ends(&mailer).await;
+    assert_eq!(round.sent, 8, "{round:?}");
+}
+
+/// A lookup that ends by its own limit comes back as an ordinary error, so the row check must
+/// stop first.
+#[test]
+fn a_row_check_ends_before_the_lookups_own_limit() {
+    assert!(ROW_LIMIT < egret_sheets::collab::row_threads::LOOKUP_TIMEOUT);
 }
 
 // ── skipped ──────────────────────────────────────────────────────────────────────────────────
@@ -972,6 +1208,7 @@ async fn two_senders_send_each_mail_once() {
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
             send_limit: SEND_LIMIT,
+            row_limit: ROW_LIMIT,
         })
     };
     let (a, b) = (make(&w), make(&w));
@@ -1010,6 +1247,7 @@ async fn a_sender_does_not_wait_for_a_row_another_sender_is_sending() {
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
             send_limit: SEND_LIMIT,
+            row_limit: ROW_LIMIT,
         })
     };
     let (a, b) = (make(&w), make(&w));
@@ -1046,6 +1284,7 @@ async fn two_senders_on_one_person_and_thread_send_one_mail() {
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
             send_limit: SEND_LIMIT,
+            row_limit: ROW_LIMIT,
         })
     };
     let (a, b) = (make(&w), make(&w));
@@ -1176,6 +1415,7 @@ fn real_sender(w: &World, limit: Duration) -> MentionMailer {
         transport: Arc::new(RealTransport),
         base_url: "https://egret.example".into(),
         send_limit: limit,
+        row_limit: ROW_LIMIT,
     }
 }
 

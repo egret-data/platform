@@ -237,6 +237,7 @@ describe("workbook screen: live view fixes (S5 F1 review)", () => {
     client.setQueryData(["sheetsVizSource", WS, WORKBOOK, "p1"], { session: "s" });
     client.setQueryData(["sheetsRunViz", WS, WORKBOOK, "p1", "s", null], { rows: [] });
     client.setQueryData(["sheetsWorkbookDashboards", WS, WORKBOOK], { items: [] });
+    client.setQueryData([`/api/ws/${WS}/objects/sheet/${WORKBOOK}/grants`], { data: [] });
     client.setQueryData(["sheetsVizSource", WS, "other-wb", "p1"], { session: "keep" });
     expect(client.getQueryCache().findAll().length).toBeGreaterThan(4);
     const fetched: string[] = [];

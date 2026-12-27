@@ -26,6 +26,7 @@ use crate::dto::*;
 use crate::index::{BoundaryIndex, BuildOutcome, CacheStatus, IndexScope, BOUNDARY_STEP};
 use crate::resolved::TabQueryError;
 use crate::session::{SessionClaims, SessionError, SessionSigner};
+use crate::sheet::large_body::NoPlace;
 use crate::source::{self, ResolvedSource, SourceError};
 use crate::tab::ViewerExec;
 use crate::window::{self, FIRST_SCREEN_ROWS};
@@ -173,6 +174,10 @@ pub enum SheetsHttpError {
     VersionConflict { current_rev: i64, applied: bool },
     /// 413: the request body is over the sheets body limit.
     PayloadTooLarge,
+    /// 429 `too_many_large_edits`: no place for another body over the normal limit (G6).
+    TooManyLargeEdits(NoPlace),
+    /// 408 `body_timeout`: a body over the normal limit did not arrive in time (G6).
+    BodyTimeout,
     /// 409: permanent delete of a workbook that is not in the trash.
     NotTrashed,
     /// 403 `source_forbidden`: the viewer may not read the tab's source.
@@ -231,6 +236,10 @@ pub enum SheetsHttpError {
         message: String,
         fields: Vec<String>,
     },
+    /// 409 `pivot_unavailable`: a chart's range holds a pivot that has no result for the viewer;
+    /// 403 `source_forbidden` when that is because they may not read its source. The message is
+    /// the pivot's own, `details` its `id`, `state` and `code`.
+    PivotUnavailable(Box<crate::pivot_engine::PivotGap>),
     /// 400 `unsupported_engine`: pivots and charts build Trino SQL.
     VizUnsupportedEngine,
     /// 429 `too_many_runs`: the viewer already has the maximum of viz runs going.
@@ -295,11 +304,18 @@ pub enum SheetsHttpError {
     RowKeyNotUnique,
     /// 409 `row_key_missing`: the table has no row key yet.
     RowKeyMissing,
+    /// G6: an extract or its preview was refused.
+    Extract(crate::routes_extract::ExtractRefused),
 }
 
 /// `export_forbidden` (S4 spec §6.3).
 pub const EXPORT_FORBIDDEN_MESSAGE: &str = "You can open this workbook but not download its data. \
 Ask a workspace admin for export rights.";
+/// `unsupported_engine` of a pivot or chart.
+pub(crate) const VIZ_ENGINE_MESSAGE: &str = "Pivots and charts need a Trino connection.";
+/// `viz_timeout`.
+pub(crate) const VIZ_TIMEOUT_MESSAGE: &str =
+    "This pivot took more than 60 seconds. Add a filter or remove a field.";
 /// `too_many_exports` (S4 spec §6.3).
 pub const TOO_MANY_EXPORTS_MESSAGE: &str =
     "You already have 2 downloads in progress. Wait for one to finish.";
@@ -334,6 +350,7 @@ pub(crate) fn domain(e: SheetsHttpError) -> ApiError<SheetsHttpError> {
 impl IntoResponse for SheetsHttpError {
     fn into_response(self) -> Response {
         match self {
+            Self::Extract(e) => e.into_response(),
             Self::NotImplemented => (
                 StatusCode::NOT_IMPLEMENTED,
                 Json(ErrorBody {
@@ -385,6 +402,26 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
+            Self::TooManyLargeEdits(why) => s5_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_large_edits",
+                match why {
+                    NoPlace::Yours => {
+                        "Your last large change is still being saved. Try again when it is done."
+                    }
+                    NoPlace::Server => {
+                        "The server is saving other large changes. Try again in a moment."
+                    }
+                }
+                .into(),
+                None,
+            ),
+            Self::BodyTimeout => s5_error(
+                StatusCode::REQUEST_TIMEOUT,
+                "body_timeout",
+                "This change took too long to arrive. Check your connection and try again.".into(),
+                None,
+            ),
             Self::NotTrashed => (
                 StatusCode::CONFLICT,
                 Json(ErrorBody {
@@ -443,10 +480,28 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
+            Self::PivotUnavailable(gap) => {
+                let (status, code) = match gap.forbidden() {
+                    true => (StatusCode::FORBIDDEN, "source_forbidden"),
+                    false => (StatusCode::CONFLICT, "pivot_unavailable"),
+                };
+                let details = serde_json::json!({
+                    "pivot": { "id": gap.id, "state": gap.state, "code": gap.code }
+                });
+                (
+                    status,
+                    Json(ErrorBody {
+                        error: gap.message,
+                        code: Some(code.into()),
+                        details: Some(details),
+                    }),
+                )
+                    .into_response()
+            }
             Self::VizUnsupportedEngine => (
                 StatusCode::BAD_REQUEST,
                 Json(ErrorBody {
-                    error: "Pivots and charts need a Trino connection.".into(),
+                    error: VIZ_ENGINE_MESSAGE.into(),
                     code: Some("unsupported_engine".into()),
                     details: None,
                 }),
@@ -464,8 +519,7 @@ impl IntoResponse for SheetsHttpError {
             Self::VizTimeout => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(ErrorBody {
-                    error: "This pivot took more than 60 seconds. Add a filter or remove a field."
-                        .into(),
+                    error: VIZ_TIMEOUT_MESSAGE.into(),
                     code: Some("viz_timeout".into()),
                     details: None,
                 }),
@@ -835,7 +889,7 @@ pub const PASTE_BLOCKED_MESSAGE: &str = "Your admin does not allow pasting data-
 sheet tabs; use SUMIFS or XLOOKUP instead";
 
 /// `213400` → `213,400` for messages.
-fn thousands(n: u64) -> String {
+pub(crate) fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, ch) in digits.chars().enumerate() {
@@ -1316,7 +1370,7 @@ pub(crate) async fn get_workbook(
     responses(
         (status = 200, description = "Saved as a new version", body = Workbook,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
-        (status = 400, description = "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`. A new sheet tab copying stored content that uses a row past `sheets.max_sheet_rows` is refused as `tabs[i].content`", body = ErrorBody),
+        (status = 400, description = "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`. A new sheet tab copying stored content that uses a row past `sheets.max_sheet_rows` is refused as `tabs[i].content`. A chart with `fill_sheet`: `A chart that fills its sheet must be alone on it`, `A chart that fills its sheet needs an empty sheet` (no typed cells), as `tabs[i].objects[j].fill_sheet`; `home` without it as `….home`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
@@ -2446,8 +2500,8 @@ pub(crate) struct TabContext {
     pub(crate) calc: calc::CalcPlan,
     pub(crate) plan: tab::TabPlan,
     exec: ViewerExec,
-    index_key: crate::index::BoundaryIndexKey,
-    cache_key: String,
+    pub(crate) index_key: crate::index::BoundaryIndexKey,
+    pub(crate) cache_key: String,
 }
 
 pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(
@@ -2627,7 +2681,7 @@ fn building(progress: f32) -> Response {
 
 /// Map a count/summary/edge failure. `IndexRequired` cannot happen here (the
 /// routes ensure the index first) and is a server fault if it ever does.
-fn tab_error(e: TabQueryError, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+pub(crate) fn tab_error(e: TabQueryError, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
     match e {
         TabQueryError::Invalid(v) => v.into(),
         TabQueryError::Engine(e) => scrubbed_engine_error(e, src),
@@ -3200,6 +3254,7 @@ async fn open_data(
         refresh_mode: at.mode,
         point_at,
         objects: Vec::new(),
+        pivots_pending: false,
     })
 }
 
@@ -3232,9 +3287,14 @@ pub(crate) async fn table_columns_checked(
             _ => E::SourceError,
         })?;
     let at = &reads.at;
+    let viewer = ctx.principal.user_id.0;
+    let kept = &st.sheets.viz.pivots.described;
     let chosen = match reads.primary(st, ctx, &src).await {
         Ok(p) => p,
-        Err(refresh::point::ReadFail::Forbidden) => return Err(E::SourceForbidden),
+        Err(refresh::point::ReadFail::Forbidden) => {
+            kept.forget(viewer, &src);
+            return Err(E::SourceForbidden);
+        }
         // Neither the point nor the latest can be read.
         Err(_) if at.held(&src).is_some() => return Err(E::SourceError),
         // A current snapshot that cannot be read leaves the header live.
@@ -3248,7 +3308,23 @@ pub(crate) async fn table_columns_checked(
     };
     let columns = match chosen.columns {
         Some(c) => c,
-        None => describe(st, ctx, &src, &pins).await.map_err(map_err)?,
+        None => {
+            use crate::describe_cache::DescribeKey;
+            let key = DescribeKey::new(viewer, &src, &pins);
+            let known = key.as_ref().filter(|_| reads.in_session());
+            match known.and_then(|k| kept.get(k)) {
+                Some(c) => c,
+                None => {
+                    let asked = describe(st, ctx, &src, &pins).await;
+                    match (&asked, key) {
+                        (Ok(c), Some(k)) => kept.put(k, c.clone()),
+                        (Ok(_), None) => {}
+                        (Err(_), _) => kept.forget(viewer, &src),
+                    }
+                    asked.map_err(map_err)?
+                }
+            }
+        }
     };
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;

@@ -3,17 +3,22 @@
 
 pub mod borders;
 pub mod cache;
+pub mod charts;
 pub mod cond;
 pub mod content;
 pub mod cost;
 pub mod gate;
+pub mod large_body;
 pub mod lift;
 pub mod merges;
 pub mod model;
 pub mod objects;
 pub mod ops;
+pub mod overlay;
+pub mod pivot_ops;
 pub mod series;
 pub mod shift;
+pub mod unknown;
 pub mod whitelist;
 
 use std::sync::Arc;
@@ -55,6 +60,8 @@ pub struct SheetService {
     pub cache: Arc<cache::ModelCache>,
     pub gate: Arc<gate::EvalGate>,
     pub limits: SheetLimits,
+    /// Writes with a body over the normal limit (G6).
+    pub large_bodies: large_body::LargeBodies,
     /// File imports: where uploads are kept and for how long (S4 spec §5).
     pub imports: crate::import::store::ImportService,
     /// Export jobs: where files are kept, for how long, and the jobs running here (S4 §6.2).
@@ -85,6 +92,7 @@ impl SheetService {
             cache: Arc::new(cache::ModelCache::new(bytes)),
             gate: Arc::default(),
             limits: SheetLimits::default(),
+            large_bodies: Default::default(),
             imports: Default::default(),
             exports: Default::default(),
             viz: Default::default(),

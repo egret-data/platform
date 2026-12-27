@@ -811,13 +811,15 @@ pub fn upgrade(doc: WorkbookDoc) -> WorkbookDoc {
                 name: name.clone(),
                 anchor: origin,
                 viz: tab.viz.expect("a pivot tab has a viz"),
-                extent: None,
+                styles: Vec::new(),
             },
             _ => SheetObject::Chart {
                 id,
                 name: name.clone(),
                 anchor: Anchor { r: 1, c: 1 },
                 px: ChartPx { w: 640, h: 360 },
+                fill_sheet: false,
+                home: None,
                 viz: tab.viz.expect("a chart tab has a viz"),
             },
         };

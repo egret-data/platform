@@ -90,6 +90,10 @@ const ROUTES: &[(&str, &str)] = &[
         "POST",
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/cells/read",
     ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/extract/preview",
+    ),
     // S3 (B1 stubs until B3/B6/B8).
     (
         "POST",
@@ -98,6 +102,11 @@ const ROUTES: &[(&str, &str)] = &[
     (
         "POST",
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/viz/drill",
+    ),
+    // G4 (T3 stub until T5).
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/pivots/run",
     ),
     (
         "GET",
@@ -238,6 +247,10 @@ const ROUTES: &[(&str, &str)] = &[
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/mention-candidates?q=a",
     ),
     (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/mention-candidates",
+    ),
+    (
         "GET",
         "/v1/ws/ws1/sheets/mentions",
     ),
@@ -251,9 +264,9 @@ const ROUTES: &[(&str, &str)] = &[
 async fn every_sheets_route_without_a_session_returns_401() {
     assert_eq!(
         ROUTES.len(),
-        60,
+        63,
         "precondition: 18 S1 operations + 4 S2 operations + 3 S3 operations + 12 S4 operations \
-         + 23 S5 operations"
+         + 24 S5 operations + 1 G4 operation + 1 G6 operation"
     );
     let app = sheets_app(SheetsApiState::default());
     let mut problems = Vec::new();

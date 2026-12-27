@@ -31,6 +31,12 @@ pub const IMPORT: &str = "sheet.import";
 /// A tab or a selection was exported (S4 spec §7.4): `detail` carries `tab`, `kind`, `format`,
 /// `scope`, `rows`, `columns`, `truncated`, `bytes` and `job`, never a value or the file name.
 pub const EXPORT: &str = "sheet.export";
+/// A table's rows were copied into cells, or replaced it (G6): `detail` carries `tab`, `object`,
+/// `rows`, `columns`, `cells`, the counts `skipped` and `unknown` and `linked`; never a value, a
+/// column or a filter.
+pub const EXTRACT: &str = "sheet.extract";
+pub const EXTRACT_UPDATE: &str = "sheet.extract_update";
+pub const EXPLODE: &str = "sheet.explode";
 /// A workspace admin changed the sheets limits (`resource_type` `workspace`).
 pub const SETTINGS_UPDATE: &str = "sheet.settings_update";
 /// A tab got the edit lease (S5 spec §11.3): `detail` carries `via` (`free`, `expired`,
@@ -47,6 +53,9 @@ pub const COMMENT_UPDATE: &str = "sheet.comment_update";
 pub const COMMENT_DELETE: &str = "sheet.comment_delete";
 pub const COMMENT_RESOLVE: &str = "sheet.comment_resolve";
 pub const COMMENT_REOPEN: &str = "sheet.comment_reopen";
+/// The row key of a connected table was chosen (S5 B8): `detail` holds `object` and the count of
+/// `columns`, never a column name or a value.
+pub const ROW_KEY: &str = "sheet.row_key";
 
 /// Emit one sheets mutation event. `extra` may add keys (never overriding `version`).
 pub fn emit(

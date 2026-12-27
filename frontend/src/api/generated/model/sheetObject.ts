@@ -7,10 +7,11 @@
  */
 import type { Anchor } from './anchor';
 import type { CalcColumn } from './calcColumn';
+import type { ChartHome } from './chartHome';
 import type { ChartPx } from './chartPx';
 import type { FilterSpec } from './filterSpec';
 import type { FrozenConfig } from './frozenConfig';
-import type { PivotExtent } from './pivotExtent';
+import type { PivotPartStyle } from './pivotPartStyle';
 import type { SheetViz } from './sheetViz';
 import type { SortSpec } from './sortSpec';
 import type { TabColumn } from './tabColumn';
@@ -45,7 +46,11 @@ export type SheetObject = {
   name: string;
   anchor: Anchor;
   viz: SheetViz;
-  extent?: null | PivotExtent;
+  /**
+     * Looks per part of the output, which survive a pivot that grows or shrinks (G4).
+     * How large the output is belongs to each viewer: `ObjectHeader.pivot.extent`.
+     */
+  styles?: PivotPartStyle[];
   type: 'pivot';
 } | {
   id: string;
@@ -53,5 +58,11 @@ export type SheetObject = {
   anchor: Anchor;
   px: ChartPx;
   viz: SheetViz;
+  /**
+     * The chart fills the whole sheet and is alone on it, on an otherwise empty sheet (G5).
+     * Set and taken back by saving the document; omitted when false.
+     */
+  fill_sheet?: boolean;
+  home?: null | ChartHome;
   type: 'chart';
 };

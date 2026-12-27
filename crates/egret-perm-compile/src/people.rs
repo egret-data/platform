@@ -838,6 +838,7 @@ pub async fn read_user_via(
         .collect();
     let ws_ids: Vec<Uuid> = direct
         .iter()
+        .chain(through.iter())
         .filter_map(HeldRow::workspace)
         .collect::<BTreeSet<_>>()
         .into_iter()

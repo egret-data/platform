@@ -37,12 +37,13 @@ use egret_query_api::{Engine, Limits};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::dto::RangeSource;
 use crate::dto::ValidationError;
+use crate::dto::{PivotState, RangeSource};
 use crate::dto::{
     SheetTab, TabKind, VizColumn, VizRunRequest, VizRunResponse, VizWarning, VizWarningCode,
     WorkbookDoc,
 };
+use crate::pivot_engine::{PivotGap, Wait, Want};
 use crate::routes_cells::{check_session, with_model};
 use crate::routes_workbook::{
     calc_lookups, calc_plan, data_source, describe, domain, find_tab, lookup_sources,
@@ -83,7 +84,7 @@ tokio::task_local! {
 
 /// The engine time a run in this task may take: [`VizService::timeout`], cut to what is left
 /// of the task's [`DEADLINE`].
-fn engine_timeout(vs: &VizService) -> Duration {
+pub(crate) fn engine_timeout(vs: &VizService) -> Duration {
     DEADLINE
         .try_with(|d| d.saturating_duration_since(tokio::time::Instant::now()))
         .map_or(vs.timeout, |left| left.min(vs.timeout))
@@ -103,6 +104,11 @@ pub struct VizService {
     freed: Arc<tokio::sync::Notify>,
     /// Runs waiting for a slot right now.
     waiting: Arc<std::sync::atomic::AtomicUsize>,
+    /// What is remembered of the pivots shown in sheets (G4); no value is in it.
+    pub pivots: Arc<crate::pivot_engine::PivotMemory>,
+    /// How long `pivots/run` and an export take for the pivots of a sheet, slot waits included;
+    /// a tile's time by default, and for the same reason.
+    pub pivot_budget: Duration,
 }
 
 impl Default for VizService {
@@ -170,7 +176,17 @@ impl VizService {
             running: Arc::default(),
             freed: Arc::default(),
             waiting: Arc::default(),
+            pivots: Arc::default(),
+            pivot_budget: TILE_BUDGET,
         }
+    }
+
+    /// Empty caches that read the time from `now`, for tests that move it by hand.
+    pub fn with_clock(mut self, now: crate::viz::cache::Clock) -> Self {
+        self.cache = Arc::new(VizCache::default().with_clock(now.clone()));
+        self.index = Arc::new(RunIndex::default().with_clock(now.clone()));
+        self.pivots = Arc::new(crate::pivot_engine::PivotMemory::with_clock(now));
+        self
     }
 
     pub fn with_timeout(mut self, t: Duration) -> Self {
@@ -297,7 +313,7 @@ pub(crate) fn effective_viz(
     Err(VizError::RangeSource)
 }
 
-fn to_internal(v: &crate::dto::SheetViz) -> SheetsResult<SheetViz> {
+pub(crate) fn to_internal(v: &crate::dto::SheetViz) -> SheetsResult<SheetViz> {
     serde_json::to_value(v)
         .and_then(serde_json::from_value)
         .map_err(|e| ValidationError::new("viz", format!("the viz cannot be read: {e}")).into())
@@ -513,11 +529,7 @@ pub(crate) async fn run_loaded(
             at_open = true;
         }
     }
-    // `sheets.viz_max_rows` (spec §7.4): every caller of the run passes it.
-    let max_rows = i64::from(settings.viz_max_rows);
-    let request = request_key(RequestInput {
-        st,
-        ctx,
+    let on = RunOn {
         doc: &doc,
         current: &wb.doc,
         viz: &viz,
@@ -525,192 +537,365 @@ pub(crate) async fn run_loaded(
         src: &src,
         pins: &pins,
         session_as_of: session.map(|_| as_of),
-        max_rows,
+        pinned: session.is_some() || at_open,
+        max_rows: i64::from(settings.viz_max_rows),
         max_calc_columns,
-    })
-    .await;
-    if let Some((rk, resolved)) = &request {
-        if let Some(entry) = vs.index.get(rk) {
-            // The probe's mask flags, the source's and each lookup table's, re-read now: a mask
-            // that changed is not served.
-            if flags_unchanged(st, ctx, &src, resolved, &entry).await {
-                if let Some(hit) = vs.cache.get(&entry.key) {
-                    return Ok(response(&hit, data_as_of));
-                }
+    };
+    let request = on.request(st, ctx).await;
+    let (answer, _) = match on.recall(st, ctx, request.as_ref()).await {
+        Some(hit) => hit,
+        None => on.run(st, ctx, request).await?,
+    };
+    Ok(response(&answer, data_as_of))
+}
+
+/// An answer and when the engine gave it.
+pub(crate) type Answer = (Arc<CachedViz>, std::time::Instant);
+
+/// The pivot `viz` of a sheet, run as the viewer on `pins`: what the sheet's own formulas read,
+/// chosen by the caller, who has checked the sheet's session (`session_as_of` is its open time)
+/// and read access to the workbook. The source right, the masks, the slot and the caches are
+/// those of [`run_loaded`].
+///
+/// `None`: not in the viewer's cache and `cache_only`, or no run slot was had by the task's
+/// [`DEADLINE`]. `started` is set once the run holds its slot.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_with_pins(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &crate::dto::Workbook,
+    viz: &SheetViz,
+    pins: &BTreeMap<String, i64>,
+    session_as_of: Option<chrono::DateTime<chrono::Utc>>,
+    settings: &SheetsSettings,
+    cache_only: bool,
+    started: &std::sync::OnceLock<tokio::time::Instant>,
+) -> SheetsResult<Option<(Answer, source::ResolvedSource)>> {
+    let (source_tab, _) =
+        effective_viz(&wb.doc, viz).map_err(|e| viz_http(e, &Labels::new("pivot", "", &[])))?;
+    let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(&source_tab)?)
+        .await
+        .map_err(source_error)?;
+    if src.engine != Engine::Trino {
+        return Err(domain(SheetsHttpError::VizUnsupportedEngine));
+    }
+    let on = RunOn {
+        doc: &wb.doc,
+        current: &wb.doc,
+        viz,
+        source_tab: &source_tab,
+        src: &src,
+        pins,
+        session_as_of,
+        pinned: session_as_of.is_some() || !pins.is_empty(),
+        max_rows: i64::from(settings.viz_max_rows),
+        max_calc_columns: settings.max_calc_columns,
+    };
+    let request = on.request(st, ctx).await;
+    if let Some(hit) = on.recall(st, ctx, request.as_ref()).await {
+        return Ok(Some((hit, src)));
+    }
+    if cache_only {
+        return Ok(None);
+    }
+    let Some(_slot) = st.sheets.viz.slot(ctx.principal.user_id.0).await else {
+        return Ok(None);
+    };
+    let _ = started.set(tokio::time::Instant::now());
+    let answer = on.run(st, ctx, request).await?;
+    Ok(Some((answer, src)))
+}
+
+/// One run whose source resolved for the viewer and whose snapshots are chosen.
+struct RunOn<'a> {
+    /// The document the source tab is read from, and the one with the current vizs.
+    doc: &'a WorkbookDoc,
+    current: &'a WorkbookDoc,
+    viz: &'a SheetViz,
+    source_tab: &'a SheetTab,
+    src: &'a source::ResolvedSource,
+    pins: &'a BTreeMap<String, i64>,
+    session_as_of: Option<chrono::DateTime<chrono::Utc>>,
+    /// Lookup tables are read at `pins` too, not live.
+    pinned: bool,
+    /// `sheets.viz_max_rows` (spec §7.4): every caller of the run passes it.
+    max_rows: i64,
+    max_calc_columns: usize,
+}
+
+/// A re-run's key and the lookup tables as they resolve for the viewer now ([`RunOn::request`]).
+type Request = (VizKey, Vec<(String, source::ResolvedSource)>);
+
+impl RunOn<'_> {
+    fn noun(&self) -> &'static str {
+        if self.viz.viz_type == PIVOT_TYPE {
+            "pivot"
+        } else {
+            "chart"
+        }
+    }
+
+    /// The viewer's cached answer of this very run, when it is still theirs to see.
+    async fn recall(
+        &self,
+        st: &SheetsApiState,
+        ctx: &WorkspaceContext,
+        request: Option<&Request>,
+    ) -> Option<Answer> {
+        let (rk, resolved) = request?;
+        let vs = &st.sheets.viz;
+        let entry = vs.index.get(rk)?;
+        // The probe's mask flags, the source's and each lookup table's, re-read now: a mask
+        // that changed is not served.
+        if !flags_unchanged(st, ctx, self.src, resolved, &entry).await {
+            return None;
+        }
+        vs.cache.get_at(&entry.key)
+    }
+
+    /// Asks the engine as the viewer. The caller holds one of their run slots.
+    async fn run(
+        &self,
+        st: &SheetsApiState,
+        ctx: &WorkspaceContext,
+        request: Option<Request>,
+    ) -> SheetsResult<Answer> {
+        let vs = &st.sheets.viz;
+        let viewer = ctx.principal.user_id.0;
+        let noun = self.noun();
+        let Self {
+            doc,
+            current,
+            viz,
+            source_tab,
+            src,
+            pins,
+            max_rows,
+            ..
+        } = *self;
+        let request_key = request.map(|(rk, _)| rk);
+
+        let engine_columns = describe(st, ctx, src, pins).await?;
+        let names: Vec<String> = engine_columns.iter().map(|c| c.name.clone()).collect();
+        let masked = crate::mask::flags(&st.db.pool, ctx, src, &names).await;
+        let lookup_pins = if self.pinned {
+            LookupPins::Session(pins)
+        } else {
+            LookupPins::Current
+        };
+        let lookups = calc_lookups(st, ctx, doc, source_tab, true, lookup_pins).await;
+        let calc = calc_plan(
+            source_tab,
+            src,
+            pins,
+            &engine_columns,
+            &lookups,
+            calc::now_for(self.session_as_of, chrono::Utc::now()),
+            self.max_calc_columns,
+        );
+        let columns = calc.open_columns(source_tab, &masked, &lookups);
+        let lookup_flags: Vec<LookupFlags> = lookups
+            .iter()
+            .map(|l| LookupFlags {
+                name: l.name.clone(),
+                tab_key: l.tab_key.clone(),
+                columns: l.columns.iter().map(|c| c.name.clone()).collect(),
+                masked: l.masked.clone(),
+            })
+            .collect();
+        let labels = Labels::new(noun, &source_tab.name, &columns).with_titles(
+            source_tab.columns.iter().filter_map(|c| {
+                c.label
+                    .clone()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| (c.id.clone(), l))
+            }),
+        );
+        let (_, eff) = effective_viz(&doc_with_current_viz(doc, current), viz)
+            .map_err(|e| viz_http(e, &labels))?;
+        let vp = plan(&VizInput {
+            calc: &calc,
+            columns: &columns,
+            viz: &eff,
+            max_rows,
+        })
+        .map_err(|e| viz_http(e, &labels))?;
+
+        let key = VizKey {
+            viewer,
+            workspace: ctx.workspace_id.0,
+            database: src.database_id,
+            pins: hex::encode(Sha256::digest(format!("{pins:?}").as_bytes())),
+            // The viewer's mask flags (the source's, and each lookup table's through the
+            // calculated columns that read it) feed the `masked` warning and `masked_fields`, not
+            // the SQL: they are part of the answer, so of its key.
+            fingerprint: format!(
+                "{}|masked:{masked:?}|lookups:{:?}",
+                vp.fingerprint,
+                lookup_flags
+                    .iter()
+                    .map(|l| (&l.name, &l.masked))
+                    .collect::<Vec<_>>()
+            ),
+        };
+        let index = |key: &VizKey| {
+            if let Some(rk) = request_key.clone() {
+                vs.index.put(
+                    rk,
+                    RunEntry {
+                        key: key.clone(),
+                        columns: names.clone(),
+                        masked: masked.clone(),
+                        lookups: lookup_flags.clone(),
+                    },
+                );
+            }
+        };
+        if let Some(hit) = vs.cache.get_at(&key) {
+            index(&key);
+            return Ok(hit);
+        }
+
+        // The engine stops the query at `Limits::timeout` too; dropping the future frees the client.
+        let timeout = engine_timeout(vs);
+        let ran = tokio::time::timeout(
+            timeout,
+            st.exec.execute_viz_as(
+                ctx.workspace_id.0,
+                src.database_id,
+                ctx.principal.user_id,
+                &vp.sql,
+                &vp.params,
+                Limits {
+                    max_rows: vp.row_limit as usize,
+                    timeout,
+                },
+            ),
+        )
+        .await
+        .map_err(|_| domain(SheetsHttpError::VizTimeout))?
+        .map_err(|e: Error| viz_engine_error(e, src, noun))?;
+
+        let result_columns: Vec<VizColumn> = ran
+            .columns
+            .iter()
+            .map(|c| VizColumn {
+                name: c.name.clone(),
+                ty: c.ty.clone(),
+            })
+            .collect();
+        let mut rows = ran.rows;
+        // Spec §4.3 step 6. `row_limit` is `max_rows + 1` capped at Explore's ceiling, so a result
+        // of exactly the ceiling cannot be told from a cut one: it counts as cut.
+        let truncated = ran.truncated || rows.len() as i64 >= vp.row_limit;
+        rows.truncate(max_rows as usize);
+        zero_negative_zeros(&mut rows);
+
+        let mut warnings: Vec<VizWarning> = Vec::new();
+        let detail = detail_rows(&result_columns, &rows);
+        for (field, alias) in &vp.error_probes {
+            let Some(at) = result_columns.iter().position(|c| &c.name == alias) else {
+                continue;
+            };
+            let count: u64 = detail.iter().map(|r| r.get(at).map_or(0, count_of)).sum();
+            if count > 0 {
+                let label = labels.label(field);
+                let message = if count == 1 {
+                    format!("1 row of {label} has an error and is left out")
+                } else {
+                    format!("{count} rows of {label} have errors and are left out")
+                };
+                warnings.push(VizWarning {
+                    code: VizWarningCode::CalcErrors,
+                    message,
+                    field: Some(field.clone()),
+                    count: Some(count),
+                });
             }
         }
-    }
-    let request_key = request.map(|(rk, _)| rk);
-
-    let engine_columns = describe(st, ctx, &src, &pins).await?;
-    let names: Vec<String> = engine_columns.iter().map(|c| c.name.clone()).collect();
-    let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
-    let lookup_pins = if session.is_some() || at_open {
-        LookupPins::Session(&pins)
-    } else {
-        LookupPins::Current
-    };
-    let lookups = calc_lookups(st, ctx, &doc, &source_tab, true, lookup_pins).await;
-    let calc = calc_plan(
-        &source_tab,
-        &src,
-        &pins,
-        &engine_columns,
-        &lookups,
-        calc::now_for(session.map(|_| as_of), as_of),
-        max_calc_columns,
-    );
-    let columns = calc.open_columns(&source_tab, &masked, &lookups);
-    let lookup_flags: Vec<LookupFlags> = lookups
-        .iter()
-        .map(|l| LookupFlags {
-            name: l.name.clone(),
-            tab_key: l.tab_key.clone(),
-            columns: l.columns.iter().map(|c| c.name.clone()).collect(),
-            masked: l.masked.clone(),
-        })
-        .collect();
-    let labels = Labels::new(noun, &source_tab.name, &columns).with_titles(
-        source_tab.columns.iter().filter_map(|c| {
-            c.label
-                .clone()
-                .filter(|l| !l.trim().is_empty())
-                .map(|l| (c.id.clone(), l))
-        }),
-    );
-    let (_, eff) = effective_viz(&doc_with_current_viz(&doc, &wb.doc), &viz)
-        .map_err(|e| viz_http(e, &labels))?;
-    let vp = plan(&VizInput {
-        calc: &calc,
-        columns: &columns,
-        viz: &eff,
-        max_rows,
-    })
-    .map_err(|e| viz_http(e, &labels))?;
-
-    let key = VizKey {
-        viewer,
-        workspace: ctx.workspace_id.0,
-        database: src.database_id,
-        pins: hex::encode(Sha256::digest(format!("{pins:?}").as_bytes())),
-        // The viewer's mask flags (the source's, and each lookup table's through the
-        // calculated columns that read it) feed the `masked` warning and `masked_fields`, not
-        // the SQL: they are part of the answer, so of its key.
-        fingerprint: format!(
-            "{}|masked:{masked:?}|lookups:{:?}",
-            vp.fingerprint,
-            lookup_flags
-                .iter()
-                .map(|l| (&l.name, &l.masked))
-                .collect::<Vec<_>>()
-        ),
-    };
-    let index = |key: &VizKey| {
-        if let Some(rk) = request_key.clone() {
-            vs.index.put(
-                rk,
-                RunEntry {
-                    key: key.clone(),
-                    columns: names.clone(),
-                    masked: masked.clone(),
-                    lookups: lookup_flags.clone(),
-                },
-            );
-        }
-    };
-    if let Some(hit) = vs.cache.get(&key) {
-        index(&key);
-        return Ok(response(&hit, data_as_of));
-    }
-
-    // The engine stops the query at `Limits::timeout` too; dropping the future frees the client.
-    let timeout = engine_timeout(vs);
-    let ran = tokio::time::timeout(
-        timeout,
-        st.exec.execute_viz_as(
-            ctx.workspace_id.0,
-            src.database_id,
-            ctx.principal.user_id,
-            &vp.sql,
-            &vp.params,
-            Limits {
-                max_rows: vp.row_limit as usize,
-                timeout,
-            },
-        ),
-    )
-    .await
-    .map_err(|_| domain(SheetsHttpError::VizTimeout))?
-    .map_err(|e: Error| viz_engine_error(e, &src, noun))?;
-
-    let result_columns: Vec<VizColumn> = ran
-        .columns
-        .iter()
-        .map(|c| VizColumn {
-            name: c.name.clone(),
-            ty: c.ty.clone(),
-        })
-        .collect();
-    let mut rows = ran.rows;
-    // Spec §4.3 step 6. `row_limit` is `max_rows + 1` capped at Explore's ceiling, so a result
-    // of exactly the ceiling cannot be told from a cut one: it counts as cut.
-    let truncated = ran.truncated || rows.len() as i64 >= vp.row_limit;
-    rows.truncate(max_rows as usize);
-    zero_negative_zeros(&mut rows);
-
-    let mut warnings: Vec<VizWarning> = Vec::new();
-    let detail = detail_rows(&result_columns, &rows);
-    for (field, alias) in &vp.error_probes {
-        let Some(at) = result_columns.iter().position(|c| &c.name == alias) else {
-            continue;
-        };
-        let count: u64 = detail.iter().map(|r| r.get(at).map_or(0, count_of)).sum();
-        if count > 0 {
-            let label = labels.label(field);
-            let message = if count == 1 {
-                format!("1 row of {label} has an error and is left out")
-            } else {
-                format!("{count} rows of {label} have errors and are left out")
-            };
+        let masked_fields = masked_used(used_fields(&eff), &columns);
+        if !masked_fields.is_empty() {
             warnings.push(VizWarning {
-                code: VizWarningCode::CalcErrors,
-                message,
-                field: Some(field.clone()),
-                count: Some(count),
+                code: VizWarningCode::Masked,
+                message: "Some values are masked for you".into(),
+                field: None,
+                count: None,
             });
         }
+        if truncated {
+            warnings.push(VizWarning {
+                code: VizWarningCode::TooManyRows,
+                message: format!(
+                    "This {noun} has more than {} rows. Add a filter or remove a field.",
+                    thousands(max_rows)
+                ),
+                field: None,
+                count: None,
+            });
+        }
+        let answer = CachedViz {
+            columns: result_columns,
+            rows,
+            truncated,
+            warnings,
+            masked_fields,
+        };
+        let out = vs.cache.put(key.clone(), answer);
+        index(&key);
+        Ok(out)
     }
-    let masked_fields = masked_used(used_fields(&eff), &columns);
-    if !masked_fields.is_empty() {
-        warnings.push(VizWarning {
-            code: VizWarningCode::Masked,
-            message: "Some values are masked for you".into(),
-            field: None,
-            count: None,
+
+    /// The key of a re-run in [`RunIndex`]: everything its answer depends on that is known without
+    /// the engine (see the module doc), and the lookup tables as they resolve for the viewer now
+    /// (by tab key), whose mask flags a hit re-reads. `None` when that is not everything: formulas
+    /// without a session (the clock, the lookups' live snapshots), or a viz that does not resolve.
+    async fn request(&self, st: &SheetsApiState, ctx: &WorkspaceContext) -> Option<Request> {
+        let i = self;
+        let calculated = !i.source_tab.calculated.is_empty();
+        if calculated && i.session_as_of.is_none() {
+            return None;
+        }
+        let (_, mut eff) = effective_viz(&doc_with_current_viz(i.doc, i.current), i.viz).ok()?;
+        // Which groups are closed changes the picture, never the answer.
+        if let Some(s) = eff.params.settings.as_object_mut() {
+            use crate::sheet::pivot_ops::{COLLAPSED, COLLAPSED_LABELS};
+            s.retain(|k, _| k != COLLAPSED && k != COLLAPSED_LABELS);
+        }
+        // Each lookup as it resolves for the viewer now: a lookup they lost changes the answer.
+        let resolved: Vec<(String, source::ResolvedSource)> = if calculated {
+            lookup_sources(st, ctx, i.doc, i.source_tab)
+                .await
+                .into_iter()
+                .map(|(tab, src)| (tab.key.clone(), src))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let lookups: Vec<String> = resolved
+            .iter()
+            .map(|(key, src)| format!("{key}|{}|{}", src.database_id, src.from_clause(i.pins)))
+            .collect();
+        let input = serde_json::json!({
+            "source_tab": i.source_tab,
+            "viz": serde_json::to_value(&eff).ok()?,
+            "from": i.src.from_clause(i.pins),
+            "lookups": lookups,
+            "now": if calculated { i.session_as_of.map(|t| t.timestamp_micros()) } else { None },
+            "max_rows": i.max_rows,
+            "max_calc_columns": i.max_calc_columns,
         });
-    }
-    if truncated {
-        warnings.push(VizWarning {
-            code: VizWarningCode::TooManyRows,
-            message: format!(
-                "This {noun} has more than {} rows. Add a filter or remove a field.",
-                thousands(max_rows)
+        let key = VizKey {
+            viewer: ctx.principal.user_id.0,
+            workspace: ctx.workspace_id.0,
+            database: i.src.database_id,
+            pins: hex::encode(Sha256::digest(format!("{:?}", i.pins).as_bytes())),
+            fingerprint: format!(
+                "request:{}",
+                hex::encode(Sha256::digest(input.to_string().as_bytes()))
             ),
-            field: None,
-            count: None,
-        });
+        };
+        Some((key, resolved))
     }
-    let answer = CachedViz {
-        columns: result_columns,
-        rows,
-        truncated,
-        warnings,
-        masked_fields,
-    };
-    let out = response(&answer, data_as_of);
-    vs.cache.put(key.clone(), answer);
-    index(&key);
-    Ok(out)
 }
 
 /// An engine failure of a viz run: a resource refusal is `422 viz_too_heavy` with its fixed
@@ -728,21 +913,6 @@ fn viz_engine_error(
         return domain(SheetsHttpError::VizTooHeavy(noun));
     }
     scrubbed_engine_error(e, src)
-}
-
-/// What [`request_key`] reads.
-struct RequestInput<'a> {
-    st: &'a SheetsApiState,
-    ctx: &'a WorkspaceContext,
-    doc: &'a WorkbookDoc,
-    current: &'a WorkbookDoc,
-    viz: &'a SheetViz,
-    source_tab: &'a SheetTab,
-    src: &'a source::ResolvedSource,
-    pins: &'a BTreeMap<String, i64>,
-    session_as_of: Option<chrono::DateTime<chrono::Utc>>,
-    max_rows: i64,
-    max_calc_columns: usize,
 }
 
 /// Whether the mask flags a [`RunEntry`] was stored with still hold for the viewer: the source's
@@ -768,54 +938,6 @@ async fn flags_unchanged(
         }
     }
     true
-}
-
-/// The key of a re-run in [`RunIndex`]: everything its answer depends on that is known without
-/// the engine (see the module doc), and the lookup tables as they resolve for the viewer now
-/// (by tab key), whose mask flags a hit re-reads. `None` when that is not everything: formulas
-/// without a session (the clock, the lookups' live snapshots), or a viz that does not resolve.
-async fn request_key(
-    i: RequestInput<'_>,
-) -> Option<(VizKey, Vec<(String, source::ResolvedSource)>)> {
-    let calculated = !i.source_tab.calculated.is_empty();
-    if calculated && i.session_as_of.is_none() {
-        return None;
-    }
-    let (_, eff) = effective_viz(&doc_with_current_viz(i.doc, i.current), i.viz).ok()?;
-    // Each lookup as it resolves for the viewer now: a lookup they lost changes the answer.
-    let resolved: Vec<(String, source::ResolvedSource)> = if calculated {
-        lookup_sources(i.st, i.ctx, i.doc, i.source_tab)
-            .await
-            .into_iter()
-            .map(|(tab, src)| (tab.key.clone(), src))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let lookups: Vec<String> = resolved
-        .iter()
-        .map(|(key, src)| format!("{key}|{}|{}", src.database_id, src.from_clause(i.pins)))
-        .collect();
-    let input = serde_json::json!({
-        "source_tab": i.source_tab,
-        "viz": serde_json::to_value(&eff).ok()?,
-        "from": i.src.from_clause(i.pins),
-        "lookups": lookups,
-        "now": if calculated { i.session_as_of.map(|t| t.timestamp_micros()) } else { None },
-        "max_rows": i.max_rows,
-        "max_calc_columns": i.max_calc_columns,
-    });
-    let key = VizKey {
-        viewer: i.ctx.principal.user_id.0,
-        workspace: i.ctx.workspace_id.0,
-        database: i.src.database_id,
-        pins: hex::encode(Sha256::digest(format!("{:?}", i.pins).as_bytes())),
-        fingerprint: format!(
-            "request:{}",
-            hex::encode(Sha256::digest(input.to_string().as_bytes()))
-        ),
-    };
-    Some((key, resolved))
 }
 
 /// A chart on a sheet-tab range (spec §6.4, S3-11): the viewer's own model, under the S2 sheet
@@ -847,6 +969,11 @@ async fn run_range(
     let session = (!session.is_empty()).then_some(session);
     let (pins, issued_at) = check_session(st, ctx, wb, &src.tab, session)?;
     let viewer = ctx.principal.user_id.0;
+    let pins = crate::lift_engine::read_pins(st, ctx, wb, pins).await?;
+    // Before the slot: the pivots under the range take slots of their own, and a chart that held
+    // one while it waited for them could wait for itself.
+    let want = Want::new(&src.tab, Wait::UpTo(engine_timeout(&st.sheets.viz)));
+    let pivots = crate::pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
     let _slot = st
         .sheets
         .viz
@@ -854,13 +981,23 @@ async fn run_range(
         .await
         .ok_or_else(|| domain(SheetsHttpError::TooManyRuns))?;
     // The same key as the S2 cell routes: per workbook revision, viewer and session.
-    let pins = crate::lift_engine::read_pins(st, ctx, wb, pins).await?;
     let key = CacheKey::new(wb.id, wb.rev, viewer, session, &pins);
     let read = src.clone();
-    let (model, table) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
-        let t = range_table(&m, &read);
-        Ok((m, t))
-    })
+    let of_pivots = pivots.clone();
+    let (model, table, gap) = with_model(
+        st,
+        ctx,
+        wb,
+        &key,
+        &pins,
+        issued_at,
+        pivots,
+        move |m, placed| {
+            let t = range_table(&m, &read);
+            let gap = of_pivots.gap(&m, &placed, &read.tab, &read.range);
+            Ok((m, t, gap))
+        },
+    )
     .await?;
     st.sheets.cache.put(key, model);
     let table = table.ok_or_else(|| {
@@ -868,7 +1005,17 @@ async fn run_range(
             "range chart: sheet tab is not in the model"
         )))
     })?;
-    let answer = aggregate(&table, viz, DEFAULT_MAX_ROWS).map_err(|e| viz_http(e, &labels))?;
+    // A pivot without a result leaves its cells blank: the chart would miss a field or draw what is
+    // left, and the user would be told to remove the field from a good chart.
+    let unavailable = |g: PivotGap| domain(SheetsHttpError::PivotUnavailable(Box::new(g)));
+    let empty = match gap {
+        Some(g) if g.state != PivotState::Empty => return Err(unavailable(g)),
+        gap => gap,
+    };
+    let answer = aggregate(&table, viz, DEFAULT_MAX_ROWS).map_err(|e| match (&e, empty) {
+        (VizError::FieldMissing(_), Some(g)) => unavailable(g),
+        _ => viz_http(e, &labels),
+    })?;
     Ok(VizRunResponse {
         columns: answer.columns,
         rows: answer.rows,

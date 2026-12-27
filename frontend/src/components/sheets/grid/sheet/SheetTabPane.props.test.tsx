@@ -33,7 +33,7 @@ describe("SheetTabPane hands the screen's settings to the grid", () => {
 
   it("the sheet's tables, with what the open said of each; none when the open says nothing", async () => {
     const table: SheetObject = { type: "table", id: "o1", name: "Orders", anchor: { r: 2, c: 1 }, size: { rows: 4, cols: 2 }, source: { type: "sql", database_id: "db1", sql: "SELECT 1" } };
-    const header: ObjectHeader = { id: "o1", type: "table", name: "Orders", anchor: { r: 2, c: 1 }, footprint: null, columns: [], data_as_of: null, pinned: false, error: "source_forbidden" };
+    const header: ObjectHeader = { id: "o1", type: "table", name: "Orders", anchor: { r: 2, c: 1 }, footprint: null, columns: [], data_as_of: null, pinned: false, px: null, fill_sheet: false, viz_type: null, error: "source_forbidden" };
     const pane = (tab: string) => <SheetTabPane ws="ws" workbookId="wb1" tab={tab} mode="light" canWrite functions={[]} currentRev={() => 3} onRev={() => {}} objects={[table]} />;
     const layer = () => (seen.props?.objectLayer?.({} as never) as ReactElement<{ objects: SheetObject[]; headers: ObjectHeader[] }> | undefined)?.props;
     said.objects = [header];

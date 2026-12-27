@@ -9,10 +9,17 @@
 //! The list and the unread count hold only workbooks the caller can still read now; a trashed or
 //! unreadable workbook leaves both. Neither holds any comment text.
 //!
+//! On a row of a connected table (B8) the people offered are those who see that row, and the list,
+//! the count and the mail leave out a mention whose row the person does not see now. A mark of
+//! somebody else who can read the workbook is still saved, without a word: refusing it would tell
+//! the author what others see (§7.4).
+//!
 //! Mail is B7b (`egret-bin/src/sheets_mention_mail.rs`): it reads `comment_mentions` rows in state
 //! `due` through [`due_mails`], settles each with [`mark_mail`], and calls [`prune_mentions`].
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::Instant;
 
 use chrono::{DateTime, TimeZone, Utc};
 use egret_core::authz::{AuthTarget, ObjectRef, Resource, Subject};
@@ -20,14 +27,16 @@ use egret_core::http::ApiError;
 use egret_core::ids::WorkspaceId;
 use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::for_user;
+use futures_util::StreamExt;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::collab::comments::{names, person, target, viewer};
+use crate::collab::comments::{names, person, target, viewer, RateWindow};
 use crate::collab::dto::{
-    Mention, MentionCandidate, MentionCandidates, MentionCandidatesQuery, MentionPage,
-    MentionWorkbook, MentionsQuery,
+    CommentAnchor, Mention, MentionCandidate, MentionCandidates, MentionCandidatesRequest,
+    MentionPage, MentionWorkbook, MentionsQuery,
 };
+use crate::collab::row_threads;
 use crate::dto::ValidationError;
 use crate::routes_workbook::{domain, SheetsApiState, SheetsHttpError, SheetsResult, PERM_READ};
 use crate::store;
@@ -40,6 +49,10 @@ const CANDIDATES: usize = 10;
 /// tens of thousands of policies.
 const SCAN_BATCH: i64 = 100;
 const SCAN_MAX: i64 = 1_000;
+/// People whose view of a row is asked for one list, and how many at once: one engine statement
+/// each. In a larger workspace the person types more of the name.
+const ROW_ASK_MAX: usize = 40;
+const ROW_ASK_AT_ONCE: usize = 8;
 /// What of `q` is used.
 const MAX_QUERY_CHARS: usize = 64;
 /// Mentions per page, and rows looked at while filling a page.
@@ -221,6 +234,17 @@ pub(crate) async fn sync(
 // Candidates
 // ---------------------------------------------------------------------------------------------
 
+/// Lists of suggestions for rows of connected tables a person asked for in the last minute, in
+/// all workbooks, on this replica: at most as many as comments they may write to one workbook.
+static ROW_SUGGESTIONS: Mutex<Option<RateWindow>> = Mutex::new(None);
+
+fn row_suggestions_ok(user: Uuid) -> bool {
+    let mut guard = ROW_SUGGESTIONS.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .get_or_insert_with(RateWindow::default)
+        .hit((user, Uuid::nil()), Instant::now())
+}
+
 #[derive(sqlx::FromRow)]
 struct MemberRow {
     id: Uuid,
@@ -233,13 +257,42 @@ pub(crate) async fn candidates(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     id: Uuid,
-    q: MentionCandidatesQuery,
+    q: MentionCandidatesRequest,
 ) -> SheetsResult<MentionCandidates> {
     let wb = target(st, ctx, id).await?;
     let v = viewer(st, ctx, &wb).await?;
     if !v.comment {
         return Err(domain(SheetsHttpError::CommentForbidden));
     }
+    // On a row of a connected table only people who see that row are offered (B8). That asks the
+    // engine once per person, under their names.
+    let on_row = q.thread.is_some() || matches!(q.anchor, Some(CommentAnchor::TableRow { .. }));
+    if on_row && !row_suggestions_ok(v.user) {
+        return Err(Error::TooManyRequests.into());
+    }
+    let row = match (&q.thread, &q.anchor) {
+        (Some(_), Some(_)) => {
+            return Err(invalid("thread", "give a thread or an anchor, not both"))
+        }
+        (Some(thread), None) => {
+            row_threads::require_visible(st, ctx, &wb, *thread)
+                .await?
+                .row
+        }
+        (
+            None,
+            Some(CommentAnchor::TableRow {
+                object,
+                session,
+                key,
+                column,
+            }),
+        ) => {
+            Some(row_threads::settle(st, ctx, &wb, object, session, key, column.as_deref()).await?)
+        }
+        _ => None,
+    };
+    let mut asked = 0;
     let needle: String =
         q.q.as_deref()
             .unwrap_or("")
@@ -315,15 +368,37 @@ pub(crate) async fn candidates(
             .filter(|(_, d)| d.allow)
             .map(|(r, _)| r.id)
             .collect();
-        for row in batch {
-            if found.len() == CANDIDATES {
-                break;
-            }
-            if row.id == me || readers.contains(&row.id) {
-                found.push(row);
+        let readers: Vec<MemberRow> = batch
+            .into_iter()
+            .filter(|m| m.id == me || readers.contains(&m.id))
+            .collect();
+        match &row {
+            None => found.extend(readers),
+            Some((table, anchor)) => {
+                // Asked as each person, a few at a time and in the list's order, up to a bound: a
+                // key press must not become a query per member.
+                let workspace = ctx.workspace_id.0;
+                let mut sees = futures_util::stream::iter(readers)
+                    .take(ROW_ASK_MAX - asked)
+                    .map(|m| async move {
+                        let ok = m.id == me
+                            || row_threads::person_sees(st, workspace, m.id, table, anchor).await;
+                        (m, ok)
+                    })
+                    .buffered(ROW_ASK_AT_ONCE);
+                while let Some((m, ok)) = sees.next().await {
+                    asked += 1;
+                    if ok {
+                        found.push(m);
+                    }
+                    if found.len() == CANDIDATES {
+                        break;
+                    }
+                }
             }
         }
-        if last {
+        found.truncate(CANDIDATES);
+        if last || asked >= ROW_ASK_MAX {
             break;
         }
         offset += SCAN_BATCH;
@@ -403,6 +478,8 @@ pub(crate) async fn list(
     let me = ctx.principal.user_id.0;
     let after = q.cursor.as_deref().map(parse_cursor).transpose()?;
     let unread_only = q.unread.unwrap_or(false);
+    // A mention on a table's row the caller does not see now is in neither the list nor the count.
+    let rows_seen = row_threads::visible_mentions(st, ctx).await?;
     let mut readable = Readable {
         st,
         ctx,
@@ -426,6 +503,7 @@ pub(crate) async fn list(
                 AND w.workspace_id = $2 AND w.deleted_at IS NULL \
               WHERE m.user_id = $1 \
                 AND (NOT $3 OR m.read_at IS NULL) \
+                AND (t.kind <> 'table_row' OR t.id = ANY($7)) \
                 AND ($4::timestamptz IS NULL OR m.created_at < $4 \
                      OR (m.created_at = $4 AND m.comment_id < $5)) \
               ORDER BY m.created_at DESC, m.comment_id DESC LIMIT $6",
@@ -436,6 +514,7 @@ pub(crate) async fn list(
         .bind(after.map(|a| a.0))
         .bind(after.map(|a| a.1).unwrap_or_else(Uuid::nil))
         .bind(PAGE as i64 + 1)
+        .bind(&rows_seen)
         .fetch_all(&st.db.pool)
         .await
         .map_err(db)?;
@@ -487,10 +566,12 @@ pub(crate) async fn list(
            JOIN sheets.workbooks w ON w.id = t.workbook_id \
             AND w.workspace_id = $2 AND w.deleted_at IS NULL \
           WHERE m.user_id = $1 AND m.read_at IS NULL \
+            AND (t.kind <> 'table_row' OR t.id = ANY($3)) \
           GROUP BY t.workbook_id, w.folder_id",
     )
     .bind(me)
     .bind(ctx.workspace_id.0)
+    .bind(&rows_seen)
     .fetch_all(&mut *conn)
     .await
     .map_err(db)?;
@@ -517,6 +598,13 @@ pub(crate) async fn mark_read(
     if comments.len() > MAX_READ {
         return Err(invalid("comments", "name at most 1,000 comments"));
     }
+    // "All" is what the list shows: a mention on a table's row the caller does not see now stays
+    // unread for when they see it.
+    let rows_seen = if comments.is_empty() {
+        row_threads::visible_mentions(st, ctx).await?
+    } else {
+        Vec::new()
+    };
     sqlx::query(
         "UPDATE sheets.comment_mentions m SET read_at = now() \
            FROM sheets.comments c \
@@ -524,11 +612,13 @@ pub(crate) async fn mark_read(
            JOIN sheets.workbooks w ON w.id = t.workbook_id \
           WHERE c.id = m.comment_id AND w.workspace_id = $2 \
             AND m.user_id = $1 AND m.read_at IS NULL \
-            AND (cardinality($3::uuid[]) = 0 OR m.comment_id = ANY($3))",
+            AND (m.comment_id = ANY($3) OR (cardinality($3::uuid[]) = 0 \
+                  AND (t.kind <> 'table_row' OR t.id = ANY($4))))",
     )
     .bind(ctx.principal.user_id.0)
     .bind(ctx.workspace_id.0)
     .bind(&comments)
+    .bind(&rows_seen)
     .execute(&st.db.pool)
     .await
     .map_err(db)?;
@@ -589,13 +679,14 @@ pub struct DueMail {
 
 /// Up to `limit` mentions whose mail is `due` and whose hold ended, oldest first, strictly after
 /// `after` (`(created_at, comment, user)` of the last one looked at, so a mention left for later
-/// is not met again in the same round), leaving out the workspaces in `without`. The rows are
-/// locked `FOR UPDATE SKIP LOCKED` in `conn`'s transaction: two senders never take the same one,
+/// is not met again in the same round), leaving out the workspaces in `without`, and the mentions
+/// on rows of connected tables of those in `without_rows`. The rows are locked `FOR UPDATE SKIP LOCKED` in `conn`'s transaction: two senders never take the same one,
 /// and a lock holder that dies releases it.
 pub async fn due_mails(
     conn: &mut PgConnection,
     after: Option<(DateTime<Utc>, Uuid, Uuid)>,
     without: &[Uuid],
+    without_rows: &[Uuid],
     limit: i64,
 ) -> Result<Vec<DueMail>, sqlx::Error> {
     let (at, comment, user) = match after {
@@ -620,6 +711,7 @@ pub async fn due_mails(
                 + m.mail_tries::float8 * $5::float8 * interval '1 second' <= clock_timestamp() \
             AND ($1::timestamptz IS NULL OR (m.created_at, m.comment_id, m.user_id) > ($1, $2, $3)) \
             AND w.workspace_id <> ALL($7) \
+            AND (t.kind <> 'table_row' OR w.workspace_id <> ALL($8)) \
           ORDER BY m.created_at, m.comment_id, m.user_id \
           LIMIT $6 \
             FOR UPDATE OF m SKIP LOCKED",
@@ -631,6 +723,7 @@ pub async fn due_mails(
     .bind(MAIL_BACKOFF_SECS as f64)
     .bind(limit)
     .bind(without)
+    .bind(without_rows)
     .fetch_all(&mut *conn)
     .await
 }

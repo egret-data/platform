@@ -8,7 +8,8 @@
 import type { CommentThread } from './commentThread';
 
 /**
- * A page of threads; `open_count` leaves out `table_row` threads.
+ * A page of threads. `open_count` leaves out `table_row` threads; on `…/comments/rows` it counts
+ * the open threads of that table whose row the receiver sees.
  */
 export interface CommentPage {
   threads: CommentThread[];
@@ -16,4 +17,9 @@ export interface CommentPage {
   next: string | null;
   /** @minimum 0 */
   open_count: number;
+  /**
+     * Only on `…/comments/rows`: the rows could not be looked up now, so `threads` is empty
+     * whether or not there are any. Omitted when false.
+     */
+  unavailable?: boolean;
 }

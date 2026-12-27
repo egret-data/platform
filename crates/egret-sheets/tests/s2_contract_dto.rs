@@ -38,6 +38,7 @@ fn every_op_literal() -> Vec<Value> {
         json!({ "op": "unmerge", "range": { "r0": 1, "c0": 1, "r1": 3, "c1": 3 } }),
         json!({ "op": "object_insert", "object": { "type": "chart", "id": "o3", "name": "Chart 1", "anchor": { "r": 1, "c": 7 }, "px": { "w": 640, "h": 360 }, "viz": { "source": { "tab": "t1" }, "viz_type": "bar", "params": {}, "filters": [] } } }),
         json!({ "op": "object_move", "id": "o3", "anchor": { "r": 4, "c": 4 }, "to_tab": null }),
+        json!({ "op": "object_order", "id": "o3", "index": 0 }),
         json!({ "op": "object_resize", "id": "o3", "size": null, "px": { "w": 480, "h": 300 } }),
         json!({ "op": "object_update", "object": { "type": "chart", "id": "o3", "name": "Chart 1", "anchor": { "r": 1, "c": 7 }, "px": { "w": 640, "h": 360 }, "viz": { "source": { "tab": "t1" }, "viz_type": "bar", "params": {}, "filters": [] } } }),
         json!({ "op": "object_delete", "id": "o3" }),
@@ -45,6 +46,18 @@ fn every_op_literal() -> Vec<Value> {
         json!({ "op": "comment_attach", "tab": "t3", "items": [
             { "thread": "6d1f0c3e-2b7a-4c55-9a1e-0f3b8c2d4e5f", "r": 4, "c": 2 },
             { "thread": "7e2a1d4f-3c8b-4d66-8b2f-1a4c9d3e5f60", "r": 7, "c": null } ] }),
+        // G4 T3.
+        json!({ "op": "pivot_toggle", "tab": "t3", "id": "o2", "at": { "r": 2, "c": 0 } }),
+        // G6 (plan 2026-12-25-r5-sheets-g6-extract-functions-plan.md).
+        json!({ "op": "extract", "object": "o1", "source_session": "v1.a.b", "review": "r1",
+                "at": { "r": 0, "c": 5 }, "header": true, "link": false, "skip_columns": ["a"],
+                "accept_unknown": ["b"] }),
+        json!({ "op": "extract_update", "id": "x1", "source_session": null, "review": "r1",
+                "skip_columns": [], "accept_unknown": [] }),
+        json!({ "op": "extract_unlink", "id": "x1" }),
+        json!({ "op": "extract_relink", "seal": "s" }),
+        json!({ "op": "explode", "object": "o1", "source_session": null, "review": "r1",
+                "header": false, "skip_columns": [], "accept_unknown": [] }),
     ]
 }
 
@@ -120,12 +133,12 @@ fn style_patch_tells_absent_from_null() {
 fn an_unknown_op_is_invalid_input_naming_its_index() {
     let err = ApplyOpsRequest::parse(json!({
         "session": null,
-        "ops": [{ "op": "explode", "r": 0, "c": 0 }]
+        "ops": [{ "op": "swap", "r": 0, "c": 0 }]
     }))
     .expect_err("an unknown op is refused");
     assert_eq!(err.code(), "invalid_input");
     assert_eq!(err.field, "ops[0].op");
-    assert!(err.message.contains("explode"), "{}", err.message);
+    assert!(err.message.contains("swap"), "{}", err.message);
 
     let err = ApplyOpsRequest::parse(json!({
         "ops": [{ "op": "set", "r": 0, "c": 0, "input": "1" }, { "r": 0 }]

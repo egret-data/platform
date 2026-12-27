@@ -71,6 +71,7 @@ struct Inner {
 pub struct VizCache {
     cap: usize,
     ttl: Duration,
+    now: Clock,
     inner: Mutex<Inner>,
 }
 
@@ -85,6 +86,7 @@ impl VizCache {
         Self {
             cap: cap_bytes,
             ttl: TTL,
+            now: Arc::new(Instant::now),
             inner: Mutex::default(),
         }
     }
@@ -94,11 +96,26 @@ impl VizCache {
         self
     }
 
+    pub fn with_clock(mut self, now: Clock) -> Self {
+        self.now = now;
+        self
+    }
+
     pub fn get(&self, key: &VizKey) -> Option<Arc<CachedViz>> {
+        self.get_at(key).map(|(v, _)| v)
+    }
+
+    /// The answer and when the engine gave it: whatever keeps the answer on must count its age
+    /// from then, not from this read.
+    pub fn get_at(&self, key: &VizKey) -> Option<(Arc<CachedViz>, Instant)> {
+        let now = (self.now)();
         let mut g = self.inner.lock().unwrap();
         g.tick += 1;
         let tick = g.tick;
-        let fresh = g.map.get(key).map(|e| e.at.elapsed() < self.ttl)?;
+        let fresh = g
+            .map
+            .get(key)
+            .map(|e| now.saturating_duration_since(e.at) < self.ttl)?;
         if !fresh {
             let e = g.map.remove(key)?;
             g.bytes -= e.bytes;
@@ -106,14 +123,16 @@ impl VizCache {
         }
         let e = g.map.get_mut(key)?;
         e.used = tick;
-        Some(e.value.clone())
+        Some((e.value.clone(), e.at))
     }
 
-    /// Store an answer. One bigger than the whole cap is not kept.
-    pub fn put(&self, key: VizKey, value: CachedViz) {
+    /// Store an answer the engine gave just now; returns it with that time. One bigger than the
+    /// whole cap is not kept.
+    pub fn put(&self, key: VizKey, value: CachedViz) -> (Arc<CachedViz>, Instant) {
         let bytes = value.weight();
+        let (value, at) = (Arc::new(value), (self.now)());
         if bytes > self.cap {
-            return;
+            return (value, at);
         }
         let mut g = self.inner.lock().unwrap();
         g.tick += 1;
@@ -138,12 +157,13 @@ impl VizCache {
         g.map.insert(
             key,
             Entry {
-                value: Arc::new(value),
+                value: value.clone(),
                 bytes,
                 used: tick,
-                at: Instant::now(),
+                at,
             },
         );
+        (value, at)
     }
 
     pub fn len(&self) -> usize {
@@ -192,8 +212,9 @@ pub struct RunIndex {
     inner: Mutex<RunIndexInner>,
 }
 
-/// Where [`RunIndex`] reads the time; tests swap in a clock they move by hand.
-type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+/// Where the caches of pivot and chart results read the time; tests swap in a clock they move by
+/// hand.
+pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 #[derive(Default)]
 struct RunIndexInner {
@@ -263,8 +284,7 @@ impl RunIndex {
         self
     }
 
-    #[cfg(test)]
-    fn with_clock(mut self, now: Clock) -> Self {
+    pub fn with_clock(mut self, now: Clock) -> Self {
         self.now = now;
         self
     }

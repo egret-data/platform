@@ -19,7 +19,7 @@ use egret_perm::{
 use uuid::Uuid;
 
 use crate::members::{expand_enumerated_principals, MissingUsername};
-use crate::people::{read_user_via, NotOnEngines, UserPrincipal};
+use crate::people::{read_user_via, NotOnEngines, UserPrincipal, Via};
 
 async fn test_db() -> Option<Db> {
     let dsn = egret_test_db::url().await?;
@@ -161,7 +161,15 @@ async fn stands_for_on_engines_is_the_compilers_expansion() {
     holds(p, "user", uf, rw, Some(ws), "allow", false).await;
     holds(p, "user", ua, rw, Some(ws), "allow", true).await;
     holds(p, "group", g1, rw, Some(ws), "allow", false).await;
-    let _ = g2;
+    // A workspace nobody holds directly: only through a group.
+    let held: Uuid =
+        sqlx::query_scalar("INSERT INTO workspaces (slug, name) VALUES ($1, $1) RETURNING id")
+            .bind(format!("agree-group-{t}"))
+            .fetch_one(p)
+            .await
+            .expect("workspace");
+    holds(p, "group", g1, rw, Some(held), "allow", false).await;
+    holds(p, "group", g2, rw, Some(held), "allow", true).await;
 
     let users = [ua, ub, uc, ud, ue, uf];
     let no_username: BTreeSet<Uuid> = [ub, uf].into_iter().collect();
@@ -184,7 +192,25 @@ async fn stands_for_on_engines_is_the_compilers_expansion() {
         (PrincipalKind::Role, format!("r1_{t}")),
         (PrincipalKind::Role, format!("rw_{t}")),
         (PrincipalKind::WorkspaceMembers, ws.to_string()),
+        (PrincipalKind::WorkspaceMembers, held.to_string()),
     ];
+    // The membership rows say the same: applied for `ua`, and expired only where the grant is.
+    let through_group = |u: Uuid| {
+        let person = read.iter().find(|p| p.id == u).unwrap();
+        let mut rows = person.workspaces.iter();
+        let row = rows.find(|m| matches!(&m.via, Via::GroupWorkspace { id, .. } if *id == held));
+        let row = row.unwrap_or_else(|| panic!("{u} holds it through a group"));
+        (row.expired, row.on_engines, row.not_on_engines)
+    };
+    assert_eq!(through_group(ua), (false, true, None));
+    assert_eq!(
+        through_group(ub),
+        (false, false, Some(NotOnEngines::NoUsername))
+    );
+    assert_eq!(
+        through_group(uc),
+        (true, false, Some(NotOnEngines::Expired))
+    );
     for (kind, r) in targets {
         let said: BTreeSet<String> = read
             .iter()
@@ -223,6 +249,11 @@ async fn stands_for_on_engines_is_the_compilers_expansion() {
         let minted_names: BTreeSet<String> = minted.iter().map(|(_, n)| n.clone()).collect();
         let named: BTreeSet<String> = emitted.difference(&minted_names).cloned().collect();
         assert_eq!(said, named, "{kind:?} {r}: standsFor vs the expansion");
+        if r == held.to_string() {
+            // The engines' side of it: the policy names the group's members.
+            let ua = BTreeSet::from([format!("ua_{t}")]);
+            assert_eq!(named, ua, "a workspace held through a group only");
+        }
         // Exactly the people with no username the compile minted are the
         // difference, and standsFor lists each of them, as `no_username`.
         for (u, name) in &minted {

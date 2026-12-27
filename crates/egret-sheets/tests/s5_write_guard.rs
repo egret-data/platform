@@ -594,6 +594,11 @@ fn every_sheets_write_route_is_guarded_or_listed_with_a_reason() {
             "/{id}",
             "permanent delete of a trashed workbook; trash ended the lease",
         ),
+        (
+            "post",
+            "/{id}/tabs/{tab}/extract/preview",
+            "a read; the extract itself is a cells op",
+        ),
         ("post", "/{id}/comments", "comments are not edits (§6)"),
         (
             "post",
@@ -668,6 +673,7 @@ fn every_sheets_write_route_is_guarded_or_listed_with_a_reason() {
             "/{id}/tables/{object}/row-key",
             "row keys for comments (B5)",
         ),
+        ("post", "/{id}/mention-candidates", "reads only"),
         ("post", "/{id}/tabs/{tab}/cells/read", "reads only"),
         ("post", "/{id}/tabs/{tab}/count", "reads only"),
         ("post", "/{id}/tabs/{tab}/edge", "reads only"),
@@ -678,6 +684,7 @@ fn every_sheets_write_route_is_guarded_or_listed_with_a_reason() {
             "/{id}/tabs/{tab}/refresh",
             "the caller's own data snapshot",
         ),
+        ("post", "/{id}/tabs/{tab}/pivots/run", "reads only"),
         ("post", "/{id}/tabs/{tab}/summary", "reads only"),
         ("post", "/{id}/tabs/{tab}/viz/drill", "reads only"),
         ("post", "/{id}/tabs/{tab}/viz/run", "reads only"),

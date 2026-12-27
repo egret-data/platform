@@ -19,6 +19,8 @@ egret-bi.workspace = true
 egret-analytics-api.workspace = true
 hmac = "0.12"
 sha2.workspace = true
+# G6: the undo step of an extract link holds column names its reader may not see.
+aes-gcm.workspace = true
 base64.workspace = true
 chrono-tz.workspace = true
 # S4 import (spec §5.1): the upload arrives as `multipart/form-data`, streamed part by part.

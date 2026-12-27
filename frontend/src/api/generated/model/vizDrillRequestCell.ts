@@ -6,4 +6,9 @@
  * OpenAPI spec version: 0.1.0
  */
 
-export type VizDrillRequestCell = { [key: string]: unknown };
+/**
+ * Row and column keys of the cell (a total leaves out the rolled-up fields); `null` is the
+ * blank key.
+ * @nullable
+ */
+export type VizDrillRequestCell = { [key: string]: unknown } | null;

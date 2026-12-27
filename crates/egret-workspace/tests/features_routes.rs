@@ -759,6 +759,7 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             "dbt:run:read".to_string(),
             "query:run".to_string(),
             // Sheets (0303): an editor reads and writes, but manages no shares.
+            "sheet:export".to_string(),
             "sheet:read".to_string(),
             "sheet:write".to_string(),
             "workflow:manage".to_string(),
@@ -904,6 +905,7 @@ fn page_permissions_list_every_key_the_ui_gates_on() {
         "sheet:read",
         "sheet:write",
         "sheet:manage",
+        "sheet:export",
         "dashboard:read",
         "dashboard:manage",
     ] {

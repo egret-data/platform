@@ -128,23 +128,39 @@ pub fn rewrite(input: &str, here: &str, edit: &Edit<'_>) -> Option<String> {
     rewrite_seen(input, here, edit, &mut |_| {})
 }
 
+/// `input` as a formula with its `=`, when IronCalc reads it as one: `+A1` and `-A1` are formulas
+/// too.
+pub fn as_formula(input: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let signed = input.len() > 1 && input.starts_with(['+', '-']);
+    match input.starts_with('=') {
+        true => Some(input.into()),
+        false => signed.then(|| format!("={input}").into()),
+    }
+}
+
 /// The cells formula `input` points at: the tab as written (`None` on the formula's own tab) and
-/// the zero-based range. Data-tab references (`Orders[Revenue]`) are not cells.
+/// the zero-based range. Data-tab references (`Orders[Revenue]`) are not cells. A formula IronCalc's
+/// lexer panics on (`=Inputs!INDIRECT("A1")`) is shown as refused and points at nothing.
 pub fn refs(input: &str) -> Vec<(Option<String>, CellRange)> {
     let mut out = Vec::new();
-    rewrite_seen(input, "", &Edit::Offset { dr: 0, dc: 0 }, &mut |r| {
-        let row = |p: &Pt| (p.row - 1).clamp(0, MAX_R - 1) as u32;
-        let col = |p: &Pt| (p.col - 1).clamp(0, MAX_C - 1) as u32;
-        let (mut r0, mut r1) = (row(&r.a).min(row(&r.b)), row(&r.a).max(row(&r.b)));
-        let (mut c0, mut c1) = (col(&r.a).min(col(&r.b)), col(&r.a).max(col(&r.b)));
-        if !uses_rows(r.form) {
-            (r0, r1) = (0, MAX_ROWS - 1);
-        }
-        if !uses_cols(r.form) {
-            (c0, c1) = (0, MAX_COLS - 1);
-        }
-        out.push((r.sheet.clone(), CellRange { r0, c0, r1, c1 }));
+    let read = crate::sheet::whitelist::parse_guarded(|| {
+        rewrite_seen(input, "", &Edit::Offset { dr: 0, dc: 0 }, &mut |r| {
+            let row = |p: &Pt| (p.row - 1).clamp(0, MAX_R - 1) as u32;
+            let col = |p: &Pt| (p.col - 1).clamp(0, MAX_C - 1) as u32;
+            let (mut r0, mut r1) = (row(&r.a).min(row(&r.b)), row(&r.a).max(row(&r.b)));
+            let (mut c0, mut c1) = (col(&r.a).min(col(&r.b)), col(&r.a).max(col(&r.b)));
+            if !uses_rows(r.form) {
+                (r0, r1) = (0, MAX_ROWS - 1);
+            }
+            if !uses_cols(r.form) {
+                (c0, c1) = (0, MAX_COLS - 1);
+            }
+            out.push((r.sheet.clone(), CellRange { r0, c0, r1, c1 }));
+        })
     });
+    if read.is_err() {
+        out.clear();
+    }
     out
 }
 
@@ -651,9 +667,49 @@ fn bracket_end(chars: &[char], p: usize) -> usize {
     chars.len()
 }
 
+/// How many cells `areas` cover together.
+pub fn covered(areas: &[CellRange]) -> u64 {
+    let mut rows: Vec<u64> = areas
+        .iter()
+        .flat_map(|a| [u64::from(a.r0), u64::from(a.r1) + 1])
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    let mut by_column: Vec<&CellRange> = areas.iter().collect();
+    by_column.sort_unstable_by_key(|a| a.c0);
+    rows.windows(2)
+        .map(|w| {
+            // Between two edges every row has the same areas.
+            let (mut wide, mut done) = (0u64, 0u64);
+            for a in &by_column {
+                if u64::from(a.r0) <= w[0] && u64::from(a.r1) + 1 >= w[1] {
+                    let (from, to) = (u64::from(a.c0).max(done), u64::from(a.c1) + 1);
+                    if to > from {
+                        wide += to - from;
+                        done = to;
+                    }
+                }
+            }
+            wide * (w[1] - w[0])
+        })
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covered_counts_a_cell_once() {
+        let a = |r0, c0, r1, c1| CellRange { r0, c0, r1, c1 };
+        assert_eq!(covered(&[]), 0);
+        assert_eq!(covered(&[a(0, 0, 9, 9)]), 100);
+        assert_eq!(covered(&[a(0, 0, 9, 9), a(2, 2, 3, 3), a(0, 0, 9, 9)]), 100);
+        // Overlapping corners, a gap, and one far away.
+        assert_eq!(covered(&[a(0, 0, 1, 1), a(1, 1, 2, 2)]), 7);
+        assert_eq!(covered(&[a(0, 0, 0, 0), a(0, 5, 0, 6), a(50, 0, 50, 0)]), 4);
+        assert_eq!(covered(&[a(0, 0, u32::MAX, 0)]), 1 << 32);
+    }
 
     fn off(f: &str, dr: i64, dc: i64) -> String {
         rewrite(f, "S", &Edit::Offset { dr, dc }).unwrap_or_else(|| f.to_string())

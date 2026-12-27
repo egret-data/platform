@@ -48,4 +48,10 @@ export interface OpenTabResponse {
   point_at: string | null;
   /** The objects of a sheet tab (G2); absent when there are none or on other tabs. */
   objects?: ObjectHeader[];
+  /**
+     * A pivot this sheet shows, or one on another sheet its formulas read, is not calculated yet
+     * for this viewer (G4): call `pivots/run` with `pivots: []`. Until then those formulas are
+     * `#N/A`. Absent when false.
+     */
+  pivots_pending?: boolean;
 }

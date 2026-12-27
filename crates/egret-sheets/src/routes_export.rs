@@ -29,6 +29,7 @@ use crate::export::job::{self, InsertError, JobRow};
 use crate::export::run::{run_job, AuditInfo, ExportPlan, JobInput, RowMap};
 use crate::export::styled::{has_formats, StyledSheet};
 use crate::export::{safe_file_name, ExportColumn, XLSX_MAX_DATA_ROWS};
+use crate::pivot_engine::{self, Wait, Want};
 use crate::routes_cells::{check_session, with_model};
 use crate::routes_workbook::{
     domain, find_tab, readable_workbook, session_error, tab_context, SheetsApiState,
@@ -554,20 +555,8 @@ async fn data_plan(
             format: all[i].3.clone(),
         })
         .collect();
-    let select = tc
-        .calc
-        .columns
-        .iter()
-        .map(|c| seek::quote_ident(&c.name))
-        .collect::<Vec<_>>()
-        .join(", ");
     let resolved = &tc.plan.resolved;
-    let mut sql = format!(
-        "SELECT {select} FROM {}{} ORDER BY {}",
-        resolved.source_sql,
-        resolved.where_clause(),
-        seek::order_by_clause(&resolved.keys)
-    );
+    let mut sql = rows_sql(&tc.calc, resolved);
     if let Some(r) = selection {
         sql.push_str(&format!(
             "\nOFFSET {}\nLIMIT {}",
@@ -592,6 +581,26 @@ async fn data_plan(
             map,
         },
     ))
+}
+
+/// Every row of the tab in the window's order, with every engine column (calc triples included)
+/// as [`crate::calc::CalcPlan::row_cells`] reads them.
+pub(crate) fn rows_sql(
+    calc: &crate::calc::CalcPlan,
+    resolved: &crate::resolved::ResolvedTab,
+) -> String {
+    let select = calc
+        .columns
+        .iter()
+        .map(|c| seek::quote_ident(&c.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT {select} FROM {}{} ORDER BY {}",
+        resolved.source_sql,
+        resolved.where_clause(),
+        seek::order_by_clause(&resolved.keys)
+    )
 }
 
 /// Indices into `ids` of the visible columns: first in `tab.order`, then the rest in order,
@@ -664,15 +673,18 @@ async fn sheet_plan(
         &pins,
     );
     let tab_key = tab.key.clone();
+    let want = Want::new(&tab.key, Wait::Full);
+    let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
     let gone = || Error::Internal(anyhow::anyhow!("export tab is not in the model"));
     if req.format == ExportFormat::Xlsx {
-        let (model, sheet) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
-            let sheet = m
-                .tab(&tab_key)
-                .map(|t| StyledSheet::new(&t.grid, |r, c| m.value(t, r, c), selection, cap));
-            Ok((m, sheet))
-        })
-        .await?;
+        let (model, sheet) =
+            with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
+                let sheet = m.tab(&tab_key).map(|t| {
+                    StyledSheet::new(&m.grid_shown(t), |r, c| m.value(t, r, c), selection, cap)
+                });
+                Ok((m, sheet))
+            })
+            .await?;
         st.sheets.cache.put(key, model);
         let sheet = sheet.ok_or_else(gone)?;
         let c0 = selection.map_or(0, |r| r.c0);
@@ -681,10 +693,10 @@ async fn sheet_plan(
             ExportPlan::Styled(Arc::new(sheet)),
         ));
     }
-    let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, move |m| {
+    let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
         let cells = m
             .tab(&tab_key)
-            .map(|t| has_formats(&t.grid, range))
+            .map(|t| has_formats(&m.grid_shown(t), range))
             .zip(m.read(&tab_key, range));
         Ok((m, cells))
     })

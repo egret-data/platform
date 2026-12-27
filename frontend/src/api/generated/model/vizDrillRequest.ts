@@ -5,13 +5,20 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { Anchor } from './anchor';
 import type { VizDrillRequestCell } from './vizDrillRequestCell';
 
 /**
- * `POST …/tabs/{tab}/viz/drill`: the row and column keys of the double-clicked cell (a
- * total leaves out the rolled-up fields); `null` is the blank key.
+ * `POST …/tabs/{tab}/viz/drill`: the double-clicked cell, by its keys (`cell`) or by its place
+ * in the pivot's output (`at`, G4). Exactly one of them; both or neither is 400 on `at`.
  */
 export interface VizDrillRequest {
   session: string;
-  cell: VizDrillRequestCell;
+  /**
+     * Row and column keys of the cell (a total leaves out the rolled-up fields); `null` is the
+     * blank key.
+     * @nullable
+     */
+  cell?: VizDrillRequestCell;
+  at?: null | Anchor;
 }

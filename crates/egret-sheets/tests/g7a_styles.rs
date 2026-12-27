@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use axum::http::StatusCode;
 use egret_sheets::sheet::borders::expand_borders;
 use egret_sheets::sheet::content::{hash, Grid, MAX_COLS, MAX_ROWS};
-use egret_sheets::sheet::ops::{apply, cells_touched, validate_patch, Applied, OpFailure};
+use egret_sheets::sheet::ops::{
+    apply, cells_covered, cells_touched, validate_patch, Applied, OpFailure,
+};
 use egret_sheets::{
     BorderPreset, BorderSide, BorderStyle, BordersPatch, CellOp, CellRange, StylePatch,
 };
@@ -941,4 +943,29 @@ fn openapi_says_size_is_an_integer_from_6_to_72_on_patch_and_style() {
             "{name}: {size}"
         );
     }
+}
+
+/// A clear, a reset, styles and values over one block count the block once; the same cells
+/// written over and over count by the work.
+#[test]
+fn cells_several_ops_write_count_once_up_to_five_passes() {
+    let clear = |r1: u32| {
+        serde_json::from_value::<CellOp>(serde_json::json!({
+            "op": "clear", "range": { "r0": 0, "c0": 0, "r1": r1, "c1": 9 }, "what": "all" }))
+        .unwrap()
+    };
+    let inputs = vec![vec!["x"; 10]; 10];
+    let set: CellOp = serde_json::from_value(
+        serde_json::json!({ "op": "set_range", "r": 0, "c": 0, "inputs": inputs }),
+    )
+    .unwrap();
+    assert_eq!(cells_covered(&[clear(9), set.clone()]), 100);
+    assert_eq!(cells_covered(&[clear(9), set.clone(), clear(19)]), 200);
+    let mut other = clear(9);
+    if let CellOp::Clear { tab, .. } = &mut other {
+        *tab = Some("s2".into());
+    }
+    assert_eq!(cells_covered(&[clear(9), other]), 200, "two sheets");
+    assert_eq!(cells_covered(&vec![set.clone(); 5]), 100);
+    assert_eq!(cells_covered(&vec![set; 500]), 10_000);
 }
