@@ -1,13 +1,12 @@
 //! G5: a chart on a sheet of its own ("own sheet", plan 2026-12-25-r5-sheets-g5-floating-charts
 //! C3). It is the same chart object with `fill_sheet`, moved there and back by one document save;
-//! it covers the whole sheet, so nothing else can be put on that sheet.
-//!
-//! The object ops of G5 are frozen in the contract and not built yet: [`refuse`] answers for them
-//! before any op is applied. It goes away with the ops that replace it.
+//! it covers the whole sheet, so nothing else can be put on that sheet. And the stacking order:
+//! the place of an object in its sheet's `objects` (C2).
 
-use crate::dto::{CellOp, SheetObject, WorkbookDoc};
+use crate::dto::{Anchor, CellRange, SheetObject};
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
-use crate::sheet::{objects, ops};
+use crate::sheet::objects;
+use crate::sheet::ops::OpFailure;
 
 /// The sentences of a document that puts a filling chart where it cannot be.
 pub const MUST_BE_ALONE: &str = "A chart that fills its sheet must be alone on it";
@@ -25,81 +24,72 @@ pub fn fills(obj: &SheetObject) -> bool {
     )
 }
 
-/// Why an op request is refused before its ops are applied.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refused {
-    /// 501 `not_implemented`: part of the contract, built by a later task.
-    NotBuilt,
-    /// 409 `object_overlap`: a chart would land on another chart's own sheet.
-    Overlap {
-        index: usize,
-        object: String,
-        reason: String,
-    },
+/// Refuse op `index` when `object` and a chart that fills its sheet would share one (409
+/// `object_overlap`, naming the other). A floating chart has no footprint, so the overlap rule of
+/// the ops does not see it. `others`: the objects of the sheet without `object`.
+pub fn check_alone<'a>(
+    index: usize,
+    object: &SheetObject,
+    others: impl IntoIterator<Item = &'a SheetObject>,
+) -> Result<(), OpFailure> {
+    let mut others = others.into_iter();
+    let other = match fills(object) {
+        true => others.next(),
+        false => others.find(|o| fills(o)),
+    };
+    let Some(other) = other else { return Ok(()) };
+    let at = objects::footprint(other, (MAX_ROWS, MAX_COLS)).unwrap_or_else(|| {
+        let Anchor { r, c } = objects::anchor_of(other);
+        CellRange {
+            r0: r,
+            c0: c,
+            r1: r,
+            c1: c,
+        }
+    });
+    Err(OpFailure::ObjectOverlap {
+        index,
+        object: Some(other.name().to_string()),
+        reason: objects::overlap_message(other, &at),
+    })
 }
 
-/// Refuse what G5 has frozen but not built: `object_order`, `index` of `object_move`, and every
-/// object op that brings, changes or takes away a filling chart (the undo of each needs one of
-/// the first two or an insert that checks the sheet). A floating chart has no footprint, so the
-/// overlap rule of the ops does not see it land on a filling chart: that is answered here.
-pub fn refuse(doc: &WorkbookDoc, path_tab: &str, list: &[CellOp]) -> Result<(), Refused> {
-    let filling = |id: &str| {
-        doc.tabs
-            .iter()
-            .flat_map(|t| &t.objects)
-            .any(|o| fills(o) && o.id() == id)
-    };
-    let is_chart = |id: &str| {
-        doc.tabs
-            .iter()
-            .flat_map(|t| &t.objects)
-            .any(|o| matches!(o, SheetObject::Chart { .. }) && o.id() == id)
-    };
-    for (index, op) in list.iter().enumerate() {
-        let lands = match op {
-            CellOp::ObjectOrder { .. } | CellOp::ObjectMove { index: Some(_), .. } => {
-                return Err(Refused::NotBuilt)
-            }
-            CellOp::ObjectMove { id, .. }
-            | CellOp::ObjectResize { id, .. }
-            | CellOp::ObjectDelete { id, .. }
-                if filling(id) =>
-            {
-                return Err(Refused::NotBuilt)
-            }
-            CellOp::ObjectInsert { object, .. } | CellOp::ObjectUpdate { object, .. }
-                if filling(object.id())
-                    || matches!(
-                        object,
-                        SheetObject::Chart {
-                            fill_sheet: true,
-                            ..
-                        } | SheetObject::Chart { home: Some(_), .. }
-                    ) =>
-            {
-                return Err(Refused::NotBuilt)
-            }
-            CellOp::ObjectInsert {
-                object: SheetObject::Chart { .. },
-                ..
-            } => Some(ops::op_tab(op, path_tab)),
-            CellOp::ObjectMove { id, to_tab, .. } if is_chart(id) => {
-                Some(to_tab.as_deref().unwrap_or(ops::op_tab(op, path_tab)))
-            }
-            _ => None,
-        };
-        let there = lands
-            .and_then(|key| doc.tabs.iter().find(|t| t.key == key))
-            .and_then(|t| t.objects.iter().find(|o| fills(o)));
-        if let Some(chart) = there {
-            let at = objects::footprint(chart, (MAX_ROWS, MAX_COLS))
-                .expect("a filling chart covers its sheet");
-            return Err(Refused::Overlap {
-                index,
-                object: chart.name().to_string(),
-                reason: objects::overlap_message(chart, &at),
-            });
-        }
+/// `new` with the size and the own sheet of the chart it replaces: `object_update` changes what a
+/// chart shows, not where it is or how large.
+pub fn keep_place(new: &SheetObject, stored: &SheetObject) -> SheetObject {
+    let mut out = new.clone();
+    if let (
+        SheetObject::Chart {
+            px,
+            fill_sheet,
+            home,
+            ..
+        },
+        SheetObject::Chart {
+            px: old_px,
+            fill_sheet: old_fill,
+            home: old_home,
+            ..
+        },
+    ) = (&mut out, stored)
+    {
+        *px = *old_px;
+        *fill_sheet = *old_fill;
+        home.clone_from(old_home);
     }
-    Ok(())
+    out
+}
+
+/// Put the object `id` of `list` at `index`, the end when past it (G5: the stacking order, the
+/// last is on top). Returns where it was, `None` when it is not there.
+pub fn restack(list: &mut Vec<SheetObject>, id: &str, index: u32) -> Option<usize> {
+    let from = list.iter().position(|o| o.id() == id)?;
+    let object = list.remove(from);
+    list.insert(place(list, Some(index)), object);
+    Some(from)
+}
+
+/// Where in `list` an object asked to go to `index` is inserted: at most, or without one, the end.
+pub fn place(list: &[SheetObject], index: Option<u32>) -> usize {
+    index.map_or(list.len(), |i| list.len().min(i as usize))
 }

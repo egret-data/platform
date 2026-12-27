@@ -24,7 +24,7 @@ use crate::sheet::objects;
 use crate::sheet::pivot_ops::{self, Pivots};
 use crate::sheet::series;
 use crate::sheet::shift::{self, Axis, Edit};
-use crate::sheet::{borders, merges};
+use crate::sheet::{borders, charts, merges};
 use crate::sheet::{cond_ops, cond_rules};
 
 /// Why op `index` could not apply.
@@ -987,8 +987,8 @@ pub(crate) fn filled_message(range: &CellRange) -> String {
 }
 
 /// Refuse `object` when its footprint passes the sheet's edge (`MAX_ROWS` × `MAX_COLS`) or the
-/// workspace's `max_rows`: C7, one rule for insert, move, resize and update. A `fill_sheet`
-/// table covers the sheet by definition. Anchors near `u32::MAX` are refused, never wrapped.
+/// workspace's `max_rows`: C7, one rule for insert, move, resize and update. What fills its sheet
+/// covers it by definition. Anchors near `u32::MAX` are refused, never wrapped.
 pub fn check_bounds(index: usize, object: &SheetObject, max_rows: u32) -> Result<(), OpFailure> {
     check_bounds_from(index, object, None, max_rows)
 }
@@ -1002,14 +1002,7 @@ fn check_bounds_from(
     before: Option<&SheetObject>,
     max_rows: u32,
 ) -> Result<(), OpFailure> {
-    let fill = matches!(
-        object,
-        SheetObject::Table {
-            fill_sheet: true,
-            ..
-        }
-    );
-    if fill {
+    if objects::fills_sheet(object) {
         return Ok(());
     }
     let Some(fp) = objects::footprint(object, (MAX_ROWS, MAX_COLS)) else {
@@ -1024,15 +1017,7 @@ fn check_bounds_from(
     }
     if fp.r1 >= max_rows {
         let stays = before
-            .filter(|b| {
-                !matches!(
-                    b,
-                    SheetObject::Table {
-                        fill_sheet: true,
-                        ..
-                    }
-                )
-            })
+            .filter(|b| !objects::fills_sheet(b))
             .and_then(|b| objects::footprint(b, (MAX_ROWS, MAX_COLS)))
             .is_some_and(|old| old.r1 >= max_rows && fp.r1 <= old.r1);
         if !stays {
@@ -1075,6 +1060,8 @@ fn check_place(
     pivots: &Pivots,
     blocked: bool,
 ) -> Result<(), OpFailure> {
+    let others = list.iter().filter(|o| Some(o.id()) != skip_id);
+    charts::check_alone(index, object, others)?;
     // A pivot that had no room comes back as it was: only its anchor must be free, and another
     // pivot may cover even that.
     let blocked = blocked && matches!(object, SheetObject::Pivot { .. });
@@ -1266,6 +1253,7 @@ fn object_op(
             anchor,
             to_tab,
             blocked,
+            index: place,
             ..
         } => {
             let target = to_tab.clone().unwrap_or_else(|| host.clone());
@@ -1311,11 +1299,20 @@ fn object_op(
                 env.pivots,
                 *blocked,
             )?;
+            let list = object_host(index, objects, &host)?;
+            // The undo names the old place when the object left it.
+            let mut left = None;
             if target == host {
-                object_host(index, objects, &host)?[pos] = moved;
+                list[pos] = moved;
+                if let Some(place) = place {
+                    charts::restack(list, id, *place);
+                    left = (list[pos].id() != id).then_some(pos as u32);
+                }
             } else {
-                object_host(index, objects, &host)?.remove(pos);
-                object_host(index, objects, &target)?.push(moved);
+                list.remove(pos);
+                left = Some(pos as u32);
+                let list = object_host(index, objects, &target)?;
+                list.insert(charts::place(list, *place), moved);
                 mark(applied, &target);
             }
             mark(applied, &host);
@@ -1325,7 +1322,7 @@ fn object_op(
                 anchor: old,
                 to_tab: (target != host).then_some(host),
                 blocked: may_be_blocked(env, &before),
-                index: None,
+                index: left,
             }]
         }
         CellOp::ObjectResize { id, size, px, .. } => {
@@ -1396,6 +1393,7 @@ fn object_op(
             if object_anchor(&previous) != object_anchor(object) {
                 return Err(invalid(index, "Use object_move to change an anchor"));
             }
+            let object = &charts::keep_place(object, &previous);
             let snapshot = list.clone();
             check_bounds_from(index, object, Some(&previous), env.max_rows)?;
             check_place(
@@ -1462,9 +1460,20 @@ fn object_op(
                 key: Some(key),
             }]
         }
-        // G5 contract: `charts::refuse` answers 501 before ops apply.
-        CellOp::ObjectOrder { .. } => {
-            return Err(invalid(index, "Objects cannot be restacked yet"))
+        CellOp::ObjectOrder { id, index: to, .. } => {
+            let list = object_host(index, objects, &host)?;
+            let Some(from) = charts::restack(list, id, *to) else {
+                return Err(invalid(index, format!("No object `{id}` on this sheet")));
+            };
+            if list[from].id() == id {
+                return Ok(Vec::new());
+            }
+            mark(applied, &host);
+            vec![CellOp::ObjectOrder {
+                tab: Some(host),
+                id: id.clone(),
+                index: from as u32,
+            }]
         }
         _ => unreachable!("only object ops reach here"),
     };

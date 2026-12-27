@@ -1901,8 +1901,7 @@ pub enum CellOp {
     /// Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it
     /// is now. `index` is its new place in the target sheet's `objects` (G5; clamped to the end),
     /// left out: the end of another sheet, or the place it has. The inverse is `object_move` back,
-    /// with the old `index` after a move to another sheet. `index` is 501 `not_implemented` for
-    /// now.
+    /// with the old `index` after a move to another sheet.
     ObjectMove {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
@@ -1917,8 +1916,7 @@ pub enum CellOp {
         index: Option<u32>,
     },
     /// Put an object at `index` of its sheet's `objects`, the stacking order (G5): 0 is the
-    /// bottom, past the end is the top. The inverse is `object_order` to the old index. 501
-    /// `not_implemented` for now.
+    /// bottom, past the end is the top. The inverse is `object_order` to the old index.
     ObjectOrder {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,

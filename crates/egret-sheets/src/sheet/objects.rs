@@ -180,7 +180,7 @@ fn with_axis_line(axis: Axis, a: &Anchor, v: u32) -> Anchor {
     }
 }
 
-fn anchor_of(o: &SheetObject) -> Anchor {
+pub(super) fn anchor_of(o: &SheetObject) -> Anchor {
     match o {
         SheetObject::Table { anchor, .. }
         | SheetObject::Pivot { anchor, .. }

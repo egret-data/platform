@@ -1,5 +1,5 @@
-//! G5 T1 — a chart on a sheet of its own, and what the frozen ops answer until they are built
-//! (plan 2026-12-25-r5-sheets-g5-floating-charts-plan.md). DB-gated on `egret_test`.
+//! G5 T1 — the stacking order and a chart on a sheet of its own, through the routes (plan
+//! 2026-12-25-r5-sheets-g5-floating-charts-plan.md). DB-gated on `egret_test`.
 
 mod g3_common;
 
@@ -219,34 +219,156 @@ async fn nothing_can_be_put_on_a_charts_own_sheet() {
     .await;
 }
 
+fn ids(doc: &Value, tab: usize) -> Vec<String> {
+    let list = doc["tabs"][tab]["objects"].as_array();
+    list.into_iter()
+        .flatten()
+        .map(|o| o["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
 #[tokio::test]
-async fn what_is_frozen_but_not_built_answers_501_and_stores_nothing() {
+async fn the_order_of_charts_is_stored_and_undone() {
     let b = Book::new().await;
-    let at = json!({ "r": 1, "c": 1 });
-    let mut homed = chart("c2", "Other");
-    homed["home"] = json!({ "tab": "s1", "anchor": at });
-    for op in [
-        json!({ "op": "object_order", "id": "c1", "index": 0 }),
-        json!({ "op": "object_move", "id": "c1", "anchor": at, "index": 0 }),
-        json!({ "op": "object_move", "id": "c1", "anchor": at, "to_tab": "s2", "index": 9 }),
-        json!({ "op": "object_insert", "tab": "s2", "object": own("c2", "Other") }),
-        json!({ "op": "object_insert", "tab": "s2", "object": homed }),
-        json!({ "op": "object_update", "object": own("c1", "Revenue") }),
-    ] {
-        let list = json!([set(7, 7, "x"), op]);
-        let v = b.refused("s1", list, StatusCode::NOT_IMPLEMENTED).await;
-        assert!(v.to_string().contains("not_implemented"), "{op}: {v}");
-    }
+    let insert = |id: &str| json!({ "op": "object_insert", "object": chart(id, id) });
+    b.ops_ok("s1", json!([insert("c2"), insert("c3")])).await;
+    let start = b.doc().await;
+    let order = |index: u32| json!([{ "op": "object_order", "id": "c1", "index": index }]);
+    drain_audit(&b.f).await;
+    let (s, v) = b.ops("s1", order(9)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(ids(&b.doc().await, 0), ["c2", "c3", "c1"]);
+    // The answer has the whole list, and the audit counts the change without naming anything.
+    assert_eq!(v["objects"][0]["tab"], "s1", "{v}");
+    assert_eq!(v["objects"][0]["objects"][2]["id"], "c1", "{v}");
+    let seen = drain_audit(&b.f).await;
+    let detail = sheet_mutation(&seen, "sheet.update", b.id).expect("an audit event");
+    assert_eq!(detail["objects_changed"], 1, "{detail}");
+    let (s, v) = b.ops("s1", v["inverse"].clone()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(b.doc().await, start);
+    // The same with a move to another sheet, whose undo puts it back between the others.
+    let away = json!([{ "op": "object_move", "id": "c2", "anchor": { "r": 0, "c": 0 },
+                        "to_tab": "s2", "index": 0 }]);
+    let (s, v) = b.ops("s1", away).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(ids(&b.doc().await, 0), ["c1", "c3"]);
+    let (s, v) = b.ops("s1", v["inverse"].clone()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(b.doc().await, start);
+    let unknown = json!([{ "op": "object_order", "id": "zz", "index": 0 }]);
+    let v = b.refused("s1", unknown, StatusCode::BAD_REQUEST).await;
+    assert_eq!(v["code"], "invalid_op", "{v}");
+}
+
+#[tokio::test]
+async fn the_place_it_has_saves_nothing() {
+    let b = Book::new().await;
+    drain_audit(&b.f).await;
+    let same = json!([{ "op": "object_order", "id": "c1", "index": 7 }]);
+    let (rev, versions) = (b.rev().await, version_rows(&b.f, b.id).await);
+    // Another author: any save would be a version of its own.
+    let (s, v) = post_ops_on(&b.f, &b.f.editor_tok, b.id, "s1", rev, same.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rev"], rev, "{v}");
+    assert_eq!(v["inverse"], json!([]), "{v}");
+    assert_eq!(b.rev().await, rev);
+    assert_eq!(version_rows(&b.f, b.id).await, versions);
+    assert!(sheet_mutation(&drain_audit(&b.f).await, "sheet.update", b.id).is_none());
+    // A stale write is still told, and a request that also does something is saved.
+    let (s, v) = post_ops_on(&b.f, &b.f.owner_tok, b.id, "s1", rev - 1, same.clone()).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    b.ops_ok("s1", json!([same[0], set(8, 8, "x")])).await;
+    assert_eq!(b.rev().await, rev + 1);
+}
+
+#[tokio::test]
+async fn an_update_answers_with_the_stored_size() {
+    let b = Book::new().await;
+    let mut sent = chart("c1", "Renamed");
+    sent["px"] = json!({ "w": 9, "h": 9 });
+    let (s, v) = b
+        .ops("s1", json!([{ "op": "object_update", "object": sent }]))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["objects"][0]["objects"], json!([chart("c1", "Renamed")]));
+    assert_eq!(
+        b.doc().await["tabs"][0]["objects"],
+        json!([chart("c1", "Renamed")])
+    );
+}
+
+#[tokio::test]
+async fn a_filling_chart_is_deleted_and_comes_back() {
+    let b = Book::new().await;
     b.move_out().await;
-    for op in [
-        json!({ "op": "object_move", "id": "c1", "anchor": at, "to_tab": "s1" }),
-        json!({ "op": "object_resize", "id": "c1", "px": { "w": 200, "h": 200 } }),
-        json!({ "op": "object_update", "object": chart("c1", "Revenue") }),
-        json!({ "op": "object_delete", "id": "c1" }),
-    ] {
-        b.refused("s2", json!([op]), StatusCode::NOT_IMPLEMENTED)
-            .await;
-    }
+    let start = b.doc().await;
+    let (s, v) = b
+        .ops("s2", json!([{ "op": "object_delete", "id": "c1" }]))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(ids(&b.doc().await, 1).is_empty());
+    // Undo needs the sheet empty again.
+    b.ops_ok("s2", json!([set(3, 3, "typed")])).await;
+    b.refused("s2", v["inverse"].clone(), StatusCode::CONFLICT)
+        .await;
+    b.ops_ok("s2", json!([set(3, 3, "")])).await;
+    b.ops_ok("s2", v["inverse"].clone()).await;
+    let (now, then) = (b.doc().await, start);
+    assert_eq!(now["tabs"][1]["objects"], then["tabs"][1]["objects"]);
+}
+
+#[tokio::test]
+async fn deleting_a_filling_charts_sheet_or_its_home_is_one_save() {
+    let b = Book::new().await;
+    b.move_out().await;
+    let start = b.doc().await;
+    // Its home goes: the chart keeps its sheet and the name of the home.
+    let mut homeless = start.clone();
+    homeless["tabs"].as_array_mut().unwrap().remove(0);
+    homeless["active_tab"] = json!("s2");
+    let mut there = homeless["tabs"][0]["objects"][0].clone();
+    there["viz"]["source"]["range"]["tab"] = json!("s2");
+    homeless["tabs"][0]["objects"][0] = there;
+    let (s, v) = b.put(homeless).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let now = b.doc().await;
+    assert_eq!(now["tabs"][0]["objects"][0]["home"]["tab"], "s1", "{now}");
+    b.ops_ok("s2", json!([{ "op": "object_delete", "id": "c1" }]))
+        .await;
+    // Its own sheet goes, and the chart with it.
+    let b = Book::new().await;
+    b.move_out().await;
+    let mut gone = b.doc().await;
+    gone["tabs"].as_array_mut().unwrap().remove(1);
+    let (s, v) = b.put(gone.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(b.doc().await, gone);
+}
+
+#[tokio::test]
+async fn a_copied_sheet_gives_its_chart_a_new_id() {
+    let b = Book::new().await;
+    let copy = |id: &str, doc: &Value| {
+        let mut doc = doc.clone();
+        let mut tab = doc["tabs"][0].clone();
+        tab["key"] = json!("s3");
+        tab["name"] = json!("Copy");
+        tab["objects"][0]["id"] = json!(id);
+        doc["tabs"].as_array_mut().unwrap().push(tab);
+        doc
+    };
+    let start = b.doc().await;
+    let (s, v) = b.put(copy("c1", &start)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v.to_string().contains("duplicate id"), "{v}");
+    let (s, v) = b.put(copy("c9", &start)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let now = b.doc().await;
+    assert_eq!(
+        (ids(&now, 0), ids(&now, 2)),
+        (vec!["c1".into()], vec!["c9".into()])
+    );
 }
 
 #[tokio::test]

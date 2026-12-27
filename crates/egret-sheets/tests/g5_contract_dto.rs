@@ -212,10 +212,9 @@ fn the_openapi_fragment_has_the_contract() {
         );
     }
     let post = &api["paths"]["/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells"]["post"]["responses"];
-    let later = post["501"]["description"].as_str().unwrap();
-    for word in ["not_implemented", "object_order", "index"] {
-        assert!(later.contains(word), "{word}: {later}");
-    }
+    assert!(post.get("501").is_none(), "every op is built: {post}");
+    let ops = schemas["CellOp"].to_string();
+    assert!(!ops.contains("not_implemented"), "{ops}");
     let put = api["paths"]["/api/v1/ws/{ws}/sheets/{id}"]["put"]["responses"]["400"].to_string();
     for sentence in [
         egret_sheets::sheet::charts::MUST_BE_ALONE,
