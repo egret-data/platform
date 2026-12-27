@@ -126,6 +126,8 @@ fn describe_error(e: EngineError) -> Error {
 ///
 /// * **`Impersonation`** — the login may not switch to the person, or the engine
 ///   does not know them. A typed [`ExecFailureKind::IdentityRefused`].
+/// * **`AuthFailed`** — the engine refused egret's sign-in. A typed
+///   [`ExecFailureKind::SignInRefused`].
 ///
 /// All stay `Error::Internal` on the wire, so **no existing consumer changes
 /// shape**: still a 500, still redacted to `"internal error"`, still logged with
@@ -175,9 +177,6 @@ pub(crate) fn execute_error(e: EngineError) -> Error {
         // has already dropped the connector future — so the connector is never
         // around to observe it and report `Cancelled`. (That path surfaces as
         // `Timeout` instead, mapped above.)
-        // `AuthFailed`: egret's credential to the engine was refused. An operator
-        // problem, not the author's SQL and not a policy denial; the engine's
-        // reason is in `detail`, which `Internal` logs and redacts on the wire.
         EngineError::Storage(e) => match e {
             egret_storage::StorageError::BucketNotFound(bucket) => Error::DependencyUnavailable(
                 format!("object store bucket '{bucket}' does not exist"),
@@ -191,7 +190,15 @@ pub(crate) fn execute_error(e: EngineError) -> Error {
             detail,
         )
         .into_error(),
-        EngineError::AuthFailed(_) | EngineError::Db(_) | EngineError::Cancelled => {
+        // egret's sign-in to the engine was refused. An operator problem, not the author's
+        // SQL and not a policy denial, and typed for the same reason. The connector has
+        // logged the engine's own reason; `detail` does not hold it.
+        EngineError::AuthFailed(_) => egret_query_api::ExecFailure::new(
+            egret_query_api::ExecFailureKind::SignInRefused,
+            detail,
+        )
+        .into_error(),
+        EngineError::Db(_) | EngineError::Cancelled => {
             Error::Internal(anyhow::anyhow!("query port: {detail}"))
         }
     }
@@ -722,8 +729,22 @@ mod tests {
             );
         }
         // egret's own faults stay untyped: a workflow waits for those.
-        let e = execute_error(EngineError::AuthFailed("401".into()));
+        let e = execute_error(EngineError::Cancelled);
         assert_eq!(ExecFailure::kind_of(&e), None);
+    }
+
+    /// The engine refused egret's sign-in: typed for the same reason, and only the log reads
+    /// the engine's own.
+    #[test]
+    fn a_refused_sign_in_of_an_execution_is_typed() {
+        for map in [execute_error, viz_execute_error, super::stream_page_error] {
+            let e = map(EngineError::AuthFailed("Unknown signing key ID".into()));
+            assert_eq!(
+                ExecFailure::kind_of(&e),
+                Some(ExecFailureKind::SignInRefused)
+            );
+            assert!(!format!("{e:#}").contains("signing key"), "{e:#}");
+        }
     }
 
     /// The engine's denial text names the refused columns. It may reach the

@@ -60,8 +60,8 @@ use std::fmt;
 ///
 /// Kept small on purpose: a kind exists here only when some consumer answers
 /// differently because of it. `EngineUnavailable` becomes a 502 and `Timeout` a
-/// 504 on the Data API's serving surface; `IdentityRefused` ends a workflow task
-/// instead of being taken for egret's own outage.
+/// 504 on the Data API's serving surface; `IdentityRefused` and `SignInRefused` end a
+/// workflow task instead of being taken for egret's own outage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecFailureKind {
     /// The engine could not be reached, or the transport to it failed: a refused
@@ -97,6 +97,12 @@ pub enum ExecFailureKind {
     /// setup, so waiting does not help. What a person may be told is
     /// [`IDENTITY_REFUSED`].
     IdentityRefused,
+    /// The engine refused the sign-in egret presented: Trino answered 401 to the
+    /// connection's password or to the person's token. The engine gives no reason
+    /// a program can read, so one that passes (its keys were not loaded yet) looks
+    /// like one that stays; the caller's own bounded retry covers it. What a person
+    /// may be told is [`SIGN_IN_REFUSED`].
+    SignInRefused,
 }
 
 /// The sentence for [`ExecFailureKind::IdentityRefused`]. It holds none of the
@@ -104,6 +110,10 @@ pub enum ExecFailureKind {
 pub const IDENTITY_REFUSED: &str = "the connection could not switch to the signed-in user. \
     An administrator must check that the user exists in the engine and that the connection's \
     login may impersonate them";
+
+/// The sentence for [`ExecFailureKind::SignInRefused`], in egret's own words.
+pub const SIGN_IN_REFUSED: &str = "the engine refused the connection's own sign-in. An \
+    administrator must check the connection's credentials and how the engine verifies them";
 
 /// A typed cause, carried inside `egret_core::Error::Internal`'s `anyhow::Error`.
 ///
@@ -160,7 +170,9 @@ impl fmt::Display for ExecFailure {
         match self.kind {
             ExecFailureKind::EngineUnavailable => write!(f, "engine unavailable: {}", self.detail),
             ExecFailureKind::Timeout => write!(f, "query timed out: {}", self.detail),
-            ExecFailureKind::IdentityRefused => write!(f, "{}", self.detail),
+            ExecFailureKind::IdentityRefused | ExecFailureKind::SignInRefused => {
+                write!(f, "{}", self.detail)
+            }
             ExecFailureKind::ResourceExhausted => {
                 write!(f, "engine resource limit: {}", self.detail)
             }
@@ -183,6 +195,7 @@ mod tests {
             ExecFailureKind::Timeout,
             ExecFailureKind::ResourceExhausted,
             ExecFailureKind::IdentityRefused,
+            ExecFailureKind::SignInRefused,
         ] {
             let e = ExecFailure::new(kind, "trino.internal:8443: connection refused").into_error();
             assert!(

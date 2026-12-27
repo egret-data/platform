@@ -816,6 +816,83 @@ async fn a_flow_whose_owner_the_connection_cannot_switch_to_fails_and_says_so() 
     }
 }
 
+/// The engine refuses the connection's sign-in (Trino's 401): the task fails like any other. A
+/// refusal that has passed by the next attempt is what the flow's `retry:` is for, and an engine
+/// that is not there is told apart from both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_sign_in_fails_the_flow_and_one_that_passed_is_retried() {
+    use axum::http::StatusCode;
+    let _turn = TICKING.lock().await;
+    let f = fixture!();
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ok = serde_json::json!({ "id": "q1", "columns": [{ "name": "a", "type": "integer" }],
+                                 "data": [[1]], "stats": { "state": "FINISHED" } });
+    let refusing = |StatusAfter(times): StatusAfter| {
+        let (asked, ok) = (asked.clone(), ok.clone());
+        axum::routing::post(move || {
+            let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let answer = match n < times {
+                true => (
+                    StatusCode::UNAUTHORIZED,
+                    "Unknown signing key ID".to_string(),
+                ),
+                false => (StatusCode::OK, ok.to_string()),
+            };
+            async move { answer }
+        })
+    };
+    for (times, end) in [(usize::MAX, "FAILED"), (1, "SUCCESS")] {
+        asked.store(0, std::sync::atomic::Ordering::SeqCst);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = i32::from(l.local_addr().unwrap().port());
+        let app = axum::Router::new().route("/v1/statement", refusing(StatusAfter(times)));
+        let server = tokio::spawn(async move { axum::serve(l, app).await });
+        let database = register_trino(&f, port).await;
+        let (state, attempts, message, handled, heard) = run_failing_flow(&f, database).await;
+        server.abort();
+        assert_eq!(state, end, "{message:?}");
+        assert_eq!(attempts, 2, "`retry:` ran");
+        if end == "SUCCESS" {
+            assert_eq!(handled, None, "nothing failed in the end");
+            continue;
+        }
+        assert_eq!(handled.as_deref(), Some("SUCCESS"), "`errors:` ran");
+        assert_eq!(
+            heard, 2,
+            "the failure listener started, once for each attempt"
+        );
+        let sentence = format!("{TYPE_ID}: {}", egret_query_api::SIGN_IN_REFUSED);
+        assert_eq!(
+            message.as_deref(),
+            Some(&*sentence),
+            "none of the engine's words"
+        );
+    }
+    // Nothing listens there any more.
+    let gone = register_trino(&f, 1).await;
+    let (state, _, message, ..) = run_failing_flow(&f, gone).await;
+    assert_eq!(state, "FAILED");
+    let message = message.unwrap();
+    assert!(message.contains("could not be reached"), "{message}");
+}
+
+/// How many requests are refused before one is answered.
+struct StatusAfter(usize);
+
+async fn register_trino(f: &Live, port: i32) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO query.databases (workspace_id, name, engine, host, port, options, delegated, created_by) \
+         VALUES ($1, 'trino-' || gen_random_uuid(), 'trino', '127.0.0.1', $2, \
+                 jsonb_build_object('user', 'egret', 'http_scheme', 'http'), false, $3) RETURNING id",
+    )
+    .bind(f.ws)
+    .bind(port)
+    .bind(f.owner.0)
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("insert a Trino connection")
+}
+
 /// Start a flow of one `egret.sql` on `database` with a `retry:`, an `errors:` task and another
 /// flow that listens for its failure. Answers the execution's state after at most 20 s, the
 /// attempts and message of the task, the state of the `errors:` task and how often the listener

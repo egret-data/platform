@@ -587,14 +587,18 @@ async fn a_subflow_child_with_egret_sql_needs_the_same_creator() {
 /// Only egret's own outage leaves the run where it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_statement_the_engine_will_not_run_ends_the_flow_and_egrets_outage_does_not() {
-    use egret_query_api::{ExecFailure, ExecFailureKind, IDENTITY_REFUSED};
+    use egret_query_api::{ExecFailure, ExecFailureKind, IDENTITY_REFUSED, SIGN_IN_REFUSED};
     served_none();
     let _serial = SERIAL.lock().await;
     let Some(db) = common::db().await else { return };
-    let cases: [(Fails, Option<&str>); 3] = [
+    let cases: [(Fails, Option<&str>); 4] = [
         (
             || ExecFailure::new(ExecFailureKind::IdentityRefused, "engine words").into_error(),
             Some(IDENTITY_REFUSED),
+        ),
+        (
+            || ExecFailure::new(ExecFailureKind::SignInRefused, "engine words").into_error(),
+            Some(SIGN_IN_REFUSED),
         ),
         (
             || {
