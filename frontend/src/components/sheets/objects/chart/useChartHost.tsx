@@ -18,6 +18,12 @@ export interface ChartScreen {
   /** Opens the editor of a chart (T7) and puts one on a sheet of its own (T8); absent: not offered. */
   onEdit?: (id: string) => void;
   onOwnSheet?: (id: string) => void;
+  /** A chart with what its editor changed and the document does not hold yet. */
+  shown?: (chart: ChartObjectDoc) => ChartObjectDoc;
+  /** The chart whose editor is open. */
+  editing?: string | null;
+  /** Selects this chart once it is on the sheet: it was just inserted. */
+  select?: { id: string; seq: number } | null;
 }
 
 /** The host of a sheet's charts, and the dialog that adds one to a dashboard. */

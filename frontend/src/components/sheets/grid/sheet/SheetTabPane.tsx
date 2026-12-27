@@ -22,6 +22,7 @@ import { PHONE_VIEWPORT_PX, useIsNarrowViewport } from "@/lib/useIsNarrowViewpor
 import { usePivotCells, type PivotCells } from "../../objects/pivot/usePivotCells";
 import { useChartHost, type ChartScreen } from "../../objects/chart/useChartHost";
 import { usePivotHost, type PivotDrill, type PivotHostOptions } from "../../objects/pivot/usePivotHost";
+import { RangeCharts } from "../../objects/chart/RangeCharts";
 import { useExtractHost, useExtractLinks } from "../../extract/useExtractHost";
 import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
 
@@ -286,15 +287,25 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   const narrow = useIsNarrowViewport(PHONE_VIEWPORT_PX);
   const { change, refusal, drop, dismiss } = useObjectChange(ops.change, gate);
   const chartHost = useChartHost({ screen: charts, ws, workbookId, objects, drop });
+  // Selected as it arrives, for whoever put it there; later it is the person's to select.
+  const arrived = useRef(0);
+  const wanted = charts?.select ?? null;
+  const here = wanted !== null && objects.some(o => o.id === wanted.id);
+  useEffect(() => {
+    if (wanted === null || !here || arrived.current === wanted.seq) return;
+    arrived.current = wanted.seq;
+    setSelectedId(wanted.id);
+  }, [here, wanted]);
   const moveTable = useMoveTable({ tables, selectedId, canWrite, narrow, change, onApi });
   const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onMove: moveTable.open, onFill: onFillTable, onOptions: onTableOptions, onPivot: onPivotTable, onDelete: onDeleteTable, onApi: moveTable.onApi, onRange });
   const pivotHost = usePivotHost({ ws, workbookId, source, objects, headers: opened.headers, selectedId, session: sessionNow, reopen, drill, calculating: pivots.running, onChange: onChangePivot, onApi: extract.onApi, onRange: extract.onRange });
   return (
     <>
-      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={pivotHost.onRange} onStats={onStats} onApi={pivotHost.onApi} onPivotOpen={pivotHost.open} canToggle={!viewOnly} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} namedTables={namedTables} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} onUndo={onUndo} onRedo={onRedo} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables charts={chartHost.host} host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} enter={enterTable} onEntered={onTableEntered} onChange={onChangeTable} live={liveTables} onGoToRow={onGoToRow} again={readAgain} />} />
+      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={pivotHost.onRange} onStats={onStats} onApi={pivotHost.onApi} onPivotOpen={pivotHost.open} canToggle={!viewOnly} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} namedTables={namedTables} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} onUndo={onUndo} onRedo={onRedo} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables charts={chartHost.host} shownChart={charts?.shown} editedChart={charts?.editing} host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} enter={enterTable} onEntered={onTableEntered} onChange={onChangeTable} live={liveTables} onGoToRow={onGoToRow} again={readAgain} />} />
       {extract.dialog}
       {moveTable.dialog}
       {chartHost.dialog}
+      {charts !== undefined && <RangeCharts ws={ws} workbookId={workbookId} tab={tab} source={source} doc={charts.doc} settled={settled} idle={idle} />}
     </>
   );
 }

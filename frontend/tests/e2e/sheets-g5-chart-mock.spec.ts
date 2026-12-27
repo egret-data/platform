@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FakeSheetsServer, WORKBOOK, WS, type Reply } from "../../src/components/sheets/grid/__tests__/fakeSheetsServer";
 import type { SheetObject } from "../../src/api/generated/model";
+import { FakeObjectsServer } from "../../src/components/sheets/grid/__tests__/fakeObjectsServer";
 import { SOURCE, mock, ops } from "./sheetsG3Mock";
 
 /**
@@ -24,7 +25,7 @@ async function open(page: Page, { objects, frozen = 0, zoom = 100, theme = "ligh
     localStorage.setItem("egret.sheets.zoom", String(z));
   }, [theme, zoom] as const);
   await page.emulateMedia({ colorScheme: theme });
-  const server = new FakeSheetsServer();
+  const server: FakeSheetsServer = new FakeObjectsServer();
   server.sheetSnapshot = { rows: 200, cols: 40, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: { "2": 90 }, row_heights: { "3": 40 }, frozen: { rows: 0, columns: frozen }, truncated: false, merges: [] };
   server.workbook = { ...server.workbook, doc: { schema: 2, active_tab: "s1", tabs: [{ key: "s1", name: "Plan", kind: "sheet", objects }] } };
   await mock(page, server, path => {
@@ -132,4 +133,45 @@ test.describe("Sheets G5: charts on a sheet", () => {
     await expect.poll(() => ops(server).length).toBe(2);
     expect(ops(server)[1]).toEqual({ op: "object_resize", id: "c1", px: { w: 513, h: 267 } });
   });
+
+  for (const theme of ["light", "dark"] as const)
+    test(`${theme}: Insert > Chart beside the table it reads, then its editor (T7)`, async ({ page }) => {
+      const server = await open(page, { objects: [table], theme });
+      const nameBox = page.getByRole("textbox", { name: "Name box" });
+      await expect(box(page, "o1").locator("canvas").first()).toBeVisible({ timeout: 60_000 });
+      await nameBox.fill("Orders");
+      await nameBox.press("Enter");
+      await expect(page.locator('[data-object-id="o1"] :focus')).toHaveCount(1);
+      await page.getByRole("menuitem", { name: "Insert", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Chart", exact: true }).click();
+      await expect.poll(() => ops(server).length).toBe(1);
+      expect(ops(server)[0]).toMatchObject({ op: "object_insert", object: { type: "chart", name: "Chart 1", anchor: { r: 1, c: 3 }, px: { w: 480, h: 300 }, viz: { source: { tab: "o1" } } } });
+      const made = page.locator('[data-object-type="chart"]');
+      const pane = page.getByRole("complementary", { name: "Chart" });
+      await expect(pane.getByRole("textbox", { name: "Title" })).toHaveValue("Chart 1");
+      await expect(pane.getByRole("combobox", { name: "Chart source" })).toHaveText("Orders");
+      await expect(made).toBeInViewport({ ratio: 0.9 });
+      // It scrolls no further than the chart needs: most of the table it reads stays beside it.
+      await expect.poll(() => scroller(page).evaluate(e => e.scrollLeft)).toBeLessThan(120);
+      await page.waitForTimeout(600);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/g5-insert-${theme}.png` });
+      await pane.getByRole("textbox", { name: "Title" }).fill("Revenue by region");
+      await expect.poll(() => ops(server).filter(o => o.op === "object_update").length).toBe(1);
+      await expect(made).toContainText("Revenue by region");
+      await pane.getByRole("button", { name: "Chart type: Bar" }).click();
+      await page.getByRole("option", { name: /^Line/ }).click();
+      await expect(pane.getByRole("button", { name: "Chart type: Line" })).toBeVisible();
+      await expect.poll(() => ops(server).filter(o => o.op === "object_update").length).toBe(2);
+      await page.waitForTimeout(600);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/g5-editor-${theme}.png` });
+      // A cell closes it; the chart is then only selected with a click, and a double click opens it again.
+      await nameBox.fill("A20");
+      await nameBox.press("Enter");
+      await expect(pane).toHaveCount(0);
+      await made.locator('[data-name="chart-bar"]').click({ position: { x: 60, y: 12 } });
+      await expect(pane).toHaveCount(0);
+      await made.locator('[data-name="chart-bar"]').dblclick({ position: { x: 60, y: 12 } });
+      await expect(pane).toBeVisible();
+      expect(await page.evaluate(() => getSelection()?.toString() ?? "")).toBe("");
+    });
 });

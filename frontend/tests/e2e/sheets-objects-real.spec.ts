@@ -118,6 +118,8 @@ test.describe("Sheets objects (real server)", () => {
   test("a pivot: its groups and totals are cells of the sheet, read-only, beside its table", async ({ page }) => {
     needs("pivots");
     await open(page, [table(), pivot]);
+    // Its editor opens beside the sheet with the first press on it: wide enough, its column stays in view.
+    await page.setViewportSize({ width: 1800, height: 900 });
     const seen: string[] = [];
     await expect
       .poll(async () => {
@@ -211,6 +213,45 @@ test.describe("Sheets objects (real server)", () => {
     await expect.poll(place, { timeout: 20_000 }).toEqual({ r: 14, c: 5 });
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(place, { timeout: 20_000 }).toEqual({ r: 12, c: 4 });
+  });
+
+  test("a chart is made from cells, edited in the side panel and drawn again when a cell in its range changes", async ({ page }) => {
+    needs("chart-editor");
+    const id = await open(page, [table(), pivot]);
+    const at = async (address: string) => {
+      const nameBox = page.getByRole("textbox", { name: "Name box" });
+      await nameBox.fill(address);
+      await nameBox.press("Enter");
+    };
+    for (const [address, text] of [["A20", "Month"], ["B20", "Total"], ["A21", "Jan"], ["B21", "10"], ["A22", "Feb"], ["B22", "20"]] as const) {
+      await at(address);
+      await page.keyboard.type(text);
+      await page.keyboard.press("Enter");
+    }
+    await expect.poll(async () => Number((await cells(id))(21, 1)), { timeout: 20_000 }).toBe(20);
+    await at("A20:B22");
+    await page.getByRole("menuitem", { name: "Insert", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Chart", exact: true }).click();
+    const pane = page.getByRole("complementary", { name: "Chart" });
+    await expect(pane.getByRole("textbox", { name: "Title" })).toHaveValue("Chart 1", { timeout: 20_000 });
+    const stored = async () => (await admin.workbook(id)).doc.tabs[0].objects.find((o: Json) => o.type === "chart");
+    expect(await stored()).toMatchObject({ anchor: { r: 19, c: 2 }, px: { w: 480, h: 300 }, viz: { source: { range: { tab: "s1", range: { r0: 19, c0: 0, r1: 21, c1: 1 }, headers: true } } } });
+    await pane.getByRole("combobox").filter({ hasText: "Pick a dimension…" }).click();
+    await page.getByRole("option", { name: "Month" }).click();
+    await pane.getByRole("button", { name: "add y-axis" }).click();
+    await page.getByText("Sum of Total", { exact: true }).first().click();
+    await page.keyboard.press("Escape");
+    const sums = async () => (await stored()).viz.params.spec;
+    await expect.poll(sums, { timeout: 20_000 }).toMatchObject({ dimensions: ["Month"], metrics: ["sum:Total"] });
+    const answers: unknown[][][] = [];
+    page.on("response", r => { if (r.url().endsWith("/viz/run") && r.ok()) void r.json().then(b => answers.push(b.rows)).catch(() => {}); });
+    await expect(page.locator('[data-object-type="chart"]').getByRole("img", { name: /chart of/i }).first()).toBeVisible({ timeout: 30_000 });
+    await shot(page, "chart-editor");
+    await at("B22");
+    await page.keyboard.type("45");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => JSON.stringify(answers), { timeout: 20_000 }).toMatch(/"?Feb"?,"?45/);
+    expect(answers).toHaveLength(1);
   });
 
   test("extract to cells, undo and redo, then explode", async ({ page }) => {

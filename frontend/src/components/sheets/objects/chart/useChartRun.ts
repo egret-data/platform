@@ -9,7 +9,7 @@ import type { ChartViewStatus } from "../../viz/ChartView";
 import { sourceSessionKey, useSourceSession } from "../../viz/linking";
 import type { RunQueue } from "../../viz/runQueue";
 import { useSheetViz } from "../../viz/useSheetViz";
-import { chartEditorFields, isSheetChartType, missingFieldText, rangeColumns } from "../../viz/vizTabs";
+import { chartEditorFields, hasNoFields, isSheetChartType, missingFieldText, rangeColumns } from "../../viz/vizTabs";
 import type { ChartObjectDoc } from "./chartOps";
 
 export const STOPPED_TEXT = "The calculation was stopped.";
@@ -23,9 +23,15 @@ export interface ChartRun {
   answer: VizRunResponse | undefined;
   running: boolean;
   metrics: ReturnType<typeof chartEditorFields>["metrics"];
+  /** The fields the source does not have any more, by column id. */
+  missing: readonly string[];
+  /** It names no field yet, so nothing is run. */
+  blank: boolean;
   retry: () => void;
   cancel: () => void;
 }
+
+const NONE: readonly string[] = [];
 
 /** Takes the rows of a chart out of the browser: its answers under every session and draft. */
 export function forgetRows(client: QueryClient, ws: string, workbookId: string, chartId: string): void {
@@ -41,7 +47,7 @@ export function forgetRows(client: QueryClient, ws: string, workbookId: string, 
  * session its source shares with every other chart on it. The answer is kept for a minute after the chart is let go, so scrolling
  * back asks for nothing; when access is refused the rows go at once.
  */
-export function useChartRun({ workbookId, chart, tabs, queue, visible, savedRev }: { workbookId: string; chart: ChartObjectDoc; tabs: readonly SheetTab[]; queue: RunQueue | null; visible: boolean; savedRev: number | null }): ChartRun {
+export function useChartRun({ workbookId, chart, tabs, queue, visible, editing = false, savedRev }: { workbookId: string; chart: ChartObjectDoc; tabs: readonly SheetTab[]; queue: RunQueue | null; visible: boolean; /** Its editor is open: it goes before every other chart. */ editing?: boolean; savedRev: number | null }): ChartRun {
   const ws = useParams().workspace ?? "";
   const client = useQueryClient();
   const { viz } = chart;
@@ -52,21 +58,22 @@ export function useChartRun({ workbookId, chart, tabs, queue, visible, savedRev 
     const timer = window.setTimeout(() => setSettled(true), NEAR_AFTER_MS);
     return () => window.clearTimeout(timer);
   }, []);
-  const wanted = source.ok && supported && (visible || settled);
+  const blank = source.ok && supported && hasNoFields(viz.params);
+  const wanted = source.ok && supported && !blank && (visible || settled);
   const open = useSourceSession(workbookId, wanted ? source.openKey : null);
   // A session that could not be opened again is not one to read with.
   // A source that cannot be pinned to a moment (not Iceberg) has none: "" asks the server to read it as an open of it would.
   const session = open.error === undefined && open.data !== undefined ? (open.data.session ?? "") : null;
-  const run = useSheetViz({ workbookId, tabKey: chart.id, session, draft: viz, enabled: wanted && queue !== null, savedRev, noun: "chart", queue: queue ?? undefined, priority: visible ? "visible" : "near" });
-  const { error, data } = run;
+  const run = useSheetViz({ workbookId, tabKey: chart.id, session, draft: viz, enabled: wanted && queue !== null, savedRev, noun: "chart", queue: queue ?? undefined, priority: editing ? "editor" : visible ? "visible" : "near" });
+  const { error: failure, data } = run;
 
-  const refused = (open.error !== undefined && sourceForbiddenObject(open.error) !== null) || error?.code === "source_forbidden";
+  const refused = (open.error !== undefined && sourceForbiddenObject(open.error) !== null) || failure?.code === "source_forbidden";
   useEffect(() => {
     if (refused) forgetRows(client, ws, workbookId, chart.id);
   }, [refused, client, ws, workbookId, chart.id]);
 
   // The session expired: its source is opened again, once until an answer comes. The other charts on it may have done so already.
-  const expired = error?.status === 410 ? session : null;
+  const expired = failure?.status === 410 ? session : null;
   const [renewed, setRenewed] = useState(false);
   const { refresh } = open;
   const openKey = source.ok ? source.openKey : "";
@@ -76,7 +83,7 @@ export function useChartRun({ workbookId, chart, tabs, queue, visible, savedRev 
     const now = client.getQueryState<OpenTabResponse>(sourceSessionKey(ws, workbookId, openKey));
     if (now?.fetchStatus !== "fetching" && now?.data?.session === expired) void refresh();
   }, [expired, renewed, refresh, client, ws, workbookId, openKey]);
-  const answered = data !== undefined && error === undefined && !run.running;
+  const answered = data !== undefined && failure === undefined && !run.running;
   if (renewed && answered) setRenewed(false);
 
   // Without a session a source that was opened again looks the same as before: its charts are told.
@@ -110,16 +117,17 @@ export function useChartRun({ workbookId, chart, tabs, queue, visible, savedRev 
 
   let status: ChartViewStatus = { kind: "ok" };
   if (refused) status = { kind: "no_access" };
-  else if ((!source.ok && source.gone) || error?.code === "viz_source_missing") status = { kind: "source_deleted" };
+  else if ((!source.ok && source.gone) || failure?.code === "viz_source_missing") status = { kind: "source_deleted" };
   else if (!source.ok) status = { kind: "error", message: source.message };
   else if (!supported) status = { kind: "error", message: TYPE_TEXT };
   else if (open.error !== undefined) status = { kind: "error", message: sheetErrorText(open.error, "The source could not be opened. Try again.") };
-  else if (error?.code === "too_many_runs") status = { kind: "busy" };
-  else if (error?.code === "viz_field_missing" && error.fields.length > 0) status = { kind: "error", message: missingFieldText(error.fields, open.data?.columns ?? [], source.sourceName) };
-  else if (error !== undefined && (expired === null || (renewed && !run.running))) status = { kind: "error", message: error.message };
+  else if (failure?.code === "too_many_runs") status = { kind: "busy" };
+  else if (failure?.code === "viz_field_missing" && failure.fields.length > 0) status = { kind: "error", message: missingFieldText(failure.fields, open.data?.columns ?? [], source.sourceName) };
+  else if (failure !== undefined && (expired === null || (renewed && !run.running))) status = { kind: "error", message: failure.message };
   else if (run.waiting) status = { kind: "waiting" };
   else if (stopped === asked && !run.running && data === undefined) status = { kind: "error", message: STOPPED_TEXT };
   // Also while the source opens, or a place in the queue is waited for: "no data" would be a guess.
-  const running = run.running || (status.kind === "ok" && data === undefined);
-  return { status, answer: data, running, metrics: fields.metrics, retry, cancel };
+  const running = !blank && (run.running || (status.kind === "ok" && data === undefined));
+  const missing = failure?.code === "viz_field_missing" ? failure.fields : NONE;
+  return { status, answer: data, running, metrics: fields.metrics, missing, blank, retry, cancel };
 }

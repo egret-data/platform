@@ -57,6 +57,8 @@ export interface JumpRequest {
   object?: string;
   /** Bring all of this into view, not only its first cell. */
   reveal?: CellRange;
+  /** Scroll no further than that takes: what the person looks at stays in view as far as it can. */
+  near?: boolean;
 }
 
 export interface SheetTabGridProps {
@@ -673,7 +675,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   useEffect(() => {
     if (jumpRequest === null || lastJump.current === jumpRequest.seq) return;
     lastJump.current = jumpRequest.seq;
-    const { r0, c0, r1, c1, object: shows, reveal: whole } = jumpRequest;
+    const { r0, c0, r1, c1, object: shows, reveal: whole, near = false } = jumpRequest;
     jumpTo({ kind: "range", r0, c0, r1, c1 });
     if (shows === undefined) onCells?.();
     // A link's jump comes before the grid is laid out, a few frames after it is mounted: until then it does not scroll.
@@ -682,9 +684,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       if (drawn()) gridRef.current?.scrollTo(c0, r0);
       else if (frames > 0) requestAnimationFrame(() => scroll(frames - 1));
     };
-    if (whole !== undefined) reveal(whole);
+    if (whole !== undefined) bringIn(whole, near ? "near" : "whole");
     else if (!drawn()) scroll(120);
-  }, [jumpRequest, jumpTo, onCells, reveal]);
+  }, [bringIn, jumpRequest, jumpTo, onCells]);
   const clip = useSheetClipboard({ ws, workbookId, tab, canWrite, source, frameRef, editing: editing !== null, range: () => rangeNow.current, send, onPasted: selectRange, covered });
   const fill = useFillHandle({ canWrite, source, frameRef, range: () => rangeNow.current, send, onFilled: selectRange });
 

@@ -7,6 +7,7 @@ import { pivotFieldsOf } from "../viz/PivotEditor";
 import type { Box } from "./geometry";
 import { hostCanvas } from "./hostCanvas";
 import { ChartObject, type ChartHost } from "./chart/ChartObject";
+import type { ChartObjectDoc } from "./chart/chartOps";
 import { HostObjects, type HostGeometry } from "./HostObjects";
 import { PivotBadge } from "./pivot/PivotBadge";
 import type { PivotPlace } from "./pivot/pivotPlaces";
@@ -50,6 +51,9 @@ export interface SheetTablesProps {
   onGoToRow?: () => void;
   /** What the sheet's charts need of the screen (G5); without it none is drawn. */
   charts?: ChartHost;
+  /** A chart with the changes of its editor, and which one that is. */
+  shownChart?: (chart: ChartObjectDoc) => ChartObjectDoc;
+  editedChart?: string | null;
 }
 
 const NO_PLACES: readonly PivotPlace[] = [];
@@ -59,7 +63,7 @@ const NOTHING = () => undefined;
  * The connected tables of a sheet, over its cells, and what its pivots say of themselves: their values are cells of the sheet.
  * Its charts float over both. A table that fills its sheet is drawn as a data tab (`FillTablePane`); a chart that does (G5 T8) is not drawn here.
  */
-export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, onDrop, refusal = null, onDismiss, tableMenu, enter = null, onEntered = NOTHING, onChange, live, again, onGoToRow, charts }: SheetTablesProps) {
+export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, onDrop, refusal = null, onDismiss, tableMenu, enter = null, onEntered = NOTHING, onChange, live, again, onGoToRow, charts, shownChart, editedChart = null }: SheetTablesProps) {
   const placeOf = useMemo(() => new Map(places.map(p => [p.id, p] as const)), [places]);
   const withCharts = charts !== undefined;
   const shown = useMemo(() => objects.filter(o => (o.type === "table" && o.fill_sheet !== true) || (o.type === "pivot" && placeOf.has(o.id)) || (o.type === "chart" && o.fill_sheet !== true && withCharts)), [objects, placeOf, withCharts]);
@@ -87,7 +91,7 @@ export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mo
       onDrop={onDrop}
       renderObject={(o, box, s) =>
         o.type === "chart" ? (
-          <ChartObject chart={o} objects={objects} width={box.w} height={box.h} selected={s.selected} visible={s.visible} canWrite={canWrite} host={charts!} />
+          <ChartObject chart={shownChart?.(o) ?? o} editing={editedChart === o.id} objects={objects} width={box.w} height={box.h} selected={s.selected} visible={s.visible} canWrite={canWrite} host={charts!} />
         ) : o.type === "pivot" ? (
           <PivotBadge ws={ws} place={placeOf.get(o.id)!} phase={pivots?.phase ?? "idle"} fields={"tab" in o.viz.source ? fieldsOf(o.viz.source.tab) : []} onRun={run} rowHeight={host.rowHeight(o.anchor.r)} />
         ) : (

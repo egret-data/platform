@@ -28,7 +28,7 @@ vi.mock("@/components/chart/ChartRenderer", () => ({
 const source = { type: "table" as const, database_id: "db1", catalog: "iceberg", schema: "sales", table: "orders" };
 const DATA = { key: "t1", name: "Orders data", kind: "data" as const, source };
 const DATA2 = { ...DATA, key: "t2", name: "Items data" };
-const chart = (id: string, more: Partial<ChartObjectDoc> = {}): ChartObjectDoc => ({ type: "chart", id, name: `Chart ${id}`, anchor: { r: 1, c: 1 }, px: { w: 360, h: 200 }, viz: { source: { tab: "t1" }, viz_type: "bar", params: { version: 2, settings: {}, spec: {} }, filters: [] } as never, ...more });
+const chart = (id: string, more: Partial<ChartObjectDoc> = {}): ChartObjectDoc => ({ type: "chart", id, name: `Chart ${id}`, anchor: { r: 1, c: 1 }, px: { w: 360, h: 200 }, viz: { source: { tab: "t1" }, viz_type: "bar", params: { version: 2, settings: {}, spec: { dimensions: ["region"] } }, filters: [] } as never, ...more });
 const A = chart("a");
 const B = chart("b", { anchor: { r: 4, c: 3 } });
 

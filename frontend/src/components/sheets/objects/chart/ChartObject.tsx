@@ -38,16 +38,21 @@ export interface ChartObjectProps {
   /** On screen; false for one that is mounted just off it. */
   visible: boolean;
   canWrite: boolean;
+  /** Its editor is open. */
+  editing?: boolean;
   host: ChartHost;
 }
+
+export const BLANK_TEXT = "Pick fields in the editor to draw this chart.";
+export const BLANK_READER_TEXT = "This chart has no fields yet.";
 
 /** The name bar over the drawing. */
 export const CHART_BAR = 24;
 
 /** A chart that floats over the cells: its name, its menu and its drawing, or the sentence that stands in for it. It never holds a cell. */
-export const ChartObject = memo(function ChartObject({ chart, objects, width, height, selected, visible, canWrite, host }: ChartObjectProps) {
+export const ChartObject = memo(function ChartObject({ chart, objects, width, height, selected, visible, canWrite, editing = false, host }: ChartObjectProps) {
   const root = useRef<HTMLDivElement | null>(null);
-  const run = useChartRun({ workbookId: host.workbookId, chart, tabs: host.tabs, queue: host.queue, visible, savedRev: host.savedRev });
+  const run = useChartRun({ workbookId: host.workbookId, chart, tabs: host.tabs, queue: host.queue, visible, editing, savedRev: host.savedRev });
   const warnings = run.status.kind === "ok" ? (run.answer?.warnings ?? []).map(w => w.message) : [];
   const parts = chartMenuParts(host, canWrite);
   const hasMenu = parts.edit || parts.change || parts.ownSheet || parts.save;
@@ -77,11 +82,14 @@ export const ChartObject = memo(function ChartObject({ chart, objects, width, he
       data-selected={selected}
       onKeyDown={onKeyDown}
       onFocus={onFocus}
+      onDoubleClick={event => {
+        if (parts.edit && !(event.target instanceof Element && event.target.closest("button, a, input") !== null)) host.onEdit!(chart.id);
+      }}
       onPointerDown={event => {
         if (!(event.target instanceof Element && event.target.closest("button, a, input") !== null)) root.current?.focus({ preventScroll: true });
       }}
     >
-      <div data-name="chart-bar" className="flex shrink-0 items-center gap-1 border-b px-2" style={{ height: CHART_BAR }}>
+      <div data-name="chart-bar" className="flex shrink-0 items-center gap-1 border-b px-2 select-none" style={{ height: CHART_BAR }}>
         <span className="min-w-0 flex-1 truncate text-xs font-medium" title={chart.name}>
           {chart.name}
         </span>
@@ -93,7 +101,11 @@ export const ChartObject = memo(function ChartObject({ chart, objects, width, he
         {hasMenu && <ChartMenu chart={chart} objects={objects} host={host} canWrite={canWrite} />}
       </div>
       <div className="min-h-0 flex-1 [&>[data-testid=chart-view]]:rounded-none [&>[data-testid=chart-view]]:border-0">
-        <ChartView viz={chart.viz} answer={run.answer} status={run.status} running={run.running} metrics={run.metrics} width={Math.max(0, width - 2)} height={Math.max(0, height - CHART_BAR - 2)} onRetry={run.retry} onCancel={run.cancel} />
+        {run.blank ? (
+          <p className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">{canWrite ? BLANK_TEXT : BLANK_READER_TEXT}</p>
+        ) : (
+          <ChartView viz={chart.viz} answer={run.answer} status={run.status} running={run.running} metrics={run.metrics} width={Math.max(0, width - 2)} height={Math.max(0, height - CHART_BAR - 2)} onRetry={run.retry} onCancel={run.cancel} />
+        )}
       </div>
     </div>
   );
