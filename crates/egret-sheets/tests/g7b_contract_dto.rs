@@ -181,7 +181,8 @@ fn rules_are_additive_where_older_clients_read() {
 
     let mut header = json!({ "id": "t1", "type": "table", "name": "Orders",
         "anchor": { "r": 0, "c": 0 }, "footprint": null, "columns": [], "data_as_of": null,
-        "pinned": false });
+        "pinned": false, "px": null, "fill_sheet": false,
+        "viz_type": null, "pivot": null });
     round_trips::<ObjectHeader>(header.clone());
     header["cond_formats"] = json!([rule]);
     round_trips::<ObjectHeader>(header);
@@ -260,18 +261,20 @@ fn the_document_tags_rules_and_names_the_route() {
     assert!(doc["paths"][route]["post"].is_object());
 }
 
-/// The stub answers 501 to a reader; a stranger learns nothing.
+/// A reader gets an answer; a stranger learns nothing.
 #[tokio::test]
-async fn format_view_is_a_stub_behind_the_read_check() {
+async fn format_view_is_behind_the_read_check() {
     let f = fixture().await;
     let (id, _) = one_sheet_workbook(&f).await;
     let uri = format!("/v1/ws/{}/sheets/{id}/tabs/s1/cells/format-view", f.slug);
     let body = json!({ "range": { "r0": 0, "c0": 0, "r1": 9, "c1": 9 } });
     let owner = Some(f.owner_tok.as_str());
     let (s, _, v) = send(&f.app, "POST", &uri, owner, &[], Some(body.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let none = json!([]);
     assert_eq!(
-        (s, &v["code"]),
-        (StatusCode::NOT_IMPLEMENTED, &json!("not_implemented"))
+        (&v["cells"], &v["styles"], &v["skipped"]),
+        (&none, &none, &none)
     );
     let missing = uri.replace(&id.to_string(), "00000000-0000-0000-0000-0000000000ff");
     let (s, _, _) = send(&f.app, "POST", &missing, owner, &[], Some(body.clone())).await;

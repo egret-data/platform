@@ -140,6 +140,10 @@ impl SheetOverlays {
         })
     }
 
+    pub(super) fn shown(&self) -> &[Overlay] {
+        &self.list
+    }
+
     /// The row and column after the last covered cell.
     pub(super) fn end(&self) -> (u32, u32) {
         self.list.iter().fold((0, 0), |(r, c), o| {

@@ -399,8 +399,12 @@ pub enum SheetObject {
         // Boxed: the patches are large and most tables have none.
         #[serde(default, skip_serializing_if = "styles_absent")]
         styles: Option<Box<TableStyles>>,
-        /// Conditional formatting of this table's columns, first rule first (G7b); absent when
-        /// there is none.
+        /// Conditional formatting of this table's columns, first rule first (G7b).
+        ///
+        /// A rule names columns, so a workbook or version the server sends never has them: read
+        /// `ObjectHeader.cond_formats`. The answer to an edit has them for a table whose rules
+        /// that edit changed. Sent without them, a table that is stored keeps its rules;
+        /// `cond_delete` removes one.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[schema(max_items = 100)]
         cond_formats: Vec<CondRule>,
@@ -617,7 +621,7 @@ pub struct ObjectHeader {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ObjectHeaderError>,
     /// A table's conditional formatting rules, first rule first (G7b); absent when there are
-    /// none, and with `error: source_forbidden`, because a rule names columns.
+    /// none, and with any `error`, because a rule names columns. The only place they are sent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cond_formats: Vec<CondRule>,
     /// This viewer's output of a pivot (G4); null for other objects. `footprint` is its range,
@@ -2016,6 +2020,33 @@ pub enum CellOp {
         tab: Option<String>,
         id: String,
     },
+    /// G6: put a link back as it was; an `inverse` has it for whatever removed or changed one.
+    /// Only the person who got that `inverse` can send it, unchanged, to the same sheet; anything
+    /// else is `invalid_op`. It gives no right to the table: an update checks everything again as
+    /// its caller. When the table is no longer in the workbook, or the cells of the block are not
+    /// what they were, the op does nothing.
+    ExtractRelink {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        /// The step as the server sealed it; it says nothing to a client.
+        seal: String,
+        /// What `seal` holds, on the server alone.
+        #[serde(skip)]
+        step: Option<Box<Relink>>,
+    },
+    /// G6: replace table `object`, on the path's sheet, with its rows as cells from the table's
+    /// top-left cell. Checks as `extract`. The inverse clears the cells and puts the table back.
+    Explode {
+        object: String,
+        #[schema(required = true)]
+        source_session: Option<String>,
+        review: String,
+        header: bool,
+        #[schema(max_items = 500)]
+        skip_columns: Vec<String>,
+        #[schema(max_items = 500)]
+        accept_unknown: Vec<String>,
+    },
     /// Add a conditional formatting rule at place `at` (0 is first, the number of rules is last)
     /// (G7b). `object` is a table on the tab; absent means the sheet's own cells. The inverse is
     /// `cond_delete`.
@@ -2068,33 +2099,6 @@ pub enum CellOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
         id: String,
-    },
-    /// G6: put a link back as it was; an `inverse` has it for whatever removed or changed one.
-    /// Only the person who got that `inverse` can send it, unchanged, to the same sheet; anything
-    /// else is `invalid_op`. It gives no right to the table: an update checks everything again as
-    /// its caller. When the table is no longer in the workbook, or the cells of the block are not
-    /// what they were, the op does nothing.
-    ExtractRelink {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        tab: Option<String>,
-        /// The step as the server sealed it; it says nothing to a client.
-        seal: String,
-        /// What `seal` holds, on the server alone.
-        #[serde(skip)]
-        step: Option<Box<Relink>>,
-    },
-    /// G6: replace table `object`, on the path's sheet, with its rows as cells from the table's
-    /// top-left cell. Checks as `extract`. The inverse clears the cells and puts the table back.
-    Explode {
-        object: String,
-        #[schema(required = true)]
-        source_session: Option<String>,
-        review: String,
-        header: bool,
-        #[schema(max_items = 500)]
-        skip_columns: Vec<String>,
-        #[schema(max_items = 500)]
-        accept_unknown: Vec<String>,
     },
 }
 
@@ -2847,6 +2851,8 @@ pub enum ExportWarningCode {
     NotANumber,
     /// Merged areas left out of an XLSX file.
     MergesNotExported,
+    /// Conditional formatting rules and alternating colours are not in the file (G7b).
+    RulesNotExported,
     /// A CSV file of a formatted sheet tab holds values only.
     FormatsNotInCsv,
 }

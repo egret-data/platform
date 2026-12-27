@@ -5,6 +5,7 @@ pub mod borders;
 pub mod cache;
 pub mod charts;
 pub mod cond;
+pub mod cond_cells;
 pub mod cond_eval;
 pub mod cond_ops;
 pub mod cond_rules;
@@ -69,6 +70,8 @@ pub struct SheetService {
     pub imports: crate::import::store::ImportService,
     /// Export jobs: where files are kept, for how long, and the jobs running here (S4 §6.2).
     pub exports: crate::export::job::ExportService,
+    /// The ends of colour scales on tables (G7b).
+    pub scales: Arc<crate::cond_view::ScaleMemo>,
     /// Pivot and chart runs: result cache, per-viewer run limit, engine timeout (S3).
     pub viz: crate::viz::run::VizService,
     /// Keeps a workbook's hidden refresh flow in step with its schedule (S4 spec §4.2).
@@ -98,6 +101,7 @@ impl SheetService {
             large_bodies: Default::default(),
             imports: Default::default(),
             exports: Default::default(),
+            scales: Default::default(),
             viz: Default::default(),
             refresh_flow: None,
             notifier: None,

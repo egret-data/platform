@@ -64,7 +64,11 @@ fn place(area: &CellRange, r: u32, c: u32) -> usize {
     (r - area.r0) as usize * (area.c1 - area.c0 + 1) as usize + (c - area.c0) as usize
 }
 
-fn cells_of(area: &CellRange, ranges: &[CellRange], size: usize) -> Vec<(u32, u32, usize)> {
+pub(super) fn cells_of(
+    area: &CellRange,
+    ranges: &[CellRange],
+    size: usize,
+) -> Vec<(u32, u32, usize)> {
     let mut seen = vec![false; size];
     let mut out = Vec::new();
     for range in ranges {

@@ -54,6 +54,8 @@ pub struct StyledSheet {
     pub truncated: bool,
     /// Merges past the limit, or cut by the edge of the selection or by the row cap.
     pub merges_left_out: u64,
+    /// Conditional formatting rules and alternating colours that touch the file's cells.
+    pub rules_left_out: u64,
 }
 
 impl StyledSheet {
@@ -65,6 +67,14 @@ impl StyledSheet {
         selection: Option<CellRange>,
         max_rows: u64,
     ) -> Self {
+        // Without a selection also those past the last filled cell.
+        let everything = CellRange {
+            r0: 0,
+            c0: 0,
+            r1: u32::MAX,
+            c1: u32::MAX,
+        };
+        let rules_left_out = rules_on(grid, &selection.unwrap_or(everything));
         let range = match selection {
             Some(r) => r,
             None => {
@@ -75,7 +85,10 @@ impl StyledSheet {
                     .map(|(&k, _)| k)
                     .chain(grid.merges.iter().map(|m| (m.r1, m.c1)));
                 let Some((r1, c1)) = corners.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))) else {
-                    return Self::default();
+                    return Self {
+                        rules_left_out,
+                        ..Self::default()
+                    };
                 };
                 CellRange {
                     r0: 0,
@@ -95,6 +108,8 @@ impl StyledSheet {
             truncated: height > rows,
             ..Self::default()
         };
+
+        out.rules_left_out = rules_left_out;
 
         let mut index: HashMap<&StyleAttrs, usize> = HashMap::new();
         for (&(r, c), cell) in grid.cells.range((range.r0, 0)..=(last, u32::MAX)) {
@@ -248,6 +263,7 @@ pub fn write_styled_sheet(
         .map_err(xlsx_err)?;
     let mut counts = Counts {
         merges: sheet.merges_left_out,
+        rules: sheet.rules_left_out,
         ..Counts::default()
     };
     let ws = wb.add_worksheet_with_constant_memory().map_err(xlsx_err)?;
@@ -354,6 +370,23 @@ pub fn has_formats(grid: &Grid, range: CellRange) -> bool {
             .cells
             .range((range.r0, 0)..=(range.r1, u32::MAX))
             .any(|(&(_, c), cell)| c >= range.c0 && c <= range.c1 && !cell.style.is_default())
+}
+
+/// The conditional formatting rules and alternating colours of `grid` that touch `range`.
+pub fn rules_on(grid: &Grid, range: &CellRange) -> u64 {
+    use crate::sheet::cond::CondTarget;
+    let on = |r: &CellRange| crate::sheet::merges::intersects(r, range);
+    let rules = grid.cond_formats.iter().filter(|r| match &r.target {
+        CondTarget::Cells { ranges } => ranges.iter().any(on),
+        CondTarget::Columns { .. } => false,
+    });
+    (rules.count() + grid.banding.iter().filter(|b| on(&b.range)).count()) as u64
+}
+
+/// The notice of a file whose table or tab has `n` rules or alternating colours.
+pub fn rules_not_exported(n: u64) -> Option<ExportWarning> {
+    let code = super::ExportWarningCode::RulesNotExported;
+    (n > 0).then_some(ExportWarning { code, count: n })
 }
 
 /// The notice of a CSV file made from a formatted tab.

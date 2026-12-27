@@ -1407,7 +1407,24 @@ fn object_op(
                 env.pivots,
                 may_be_blocked(env, &previous),
             )?;
-            object_host(index, objects, &host)?[pos] = object.clone();
+            // A client is not told a table's rules with the document, so one without rules leaves
+            // them as they are, and so does its inverse (G7b).
+            let mut object = object.clone();
+            let mut previous = previous;
+            if let (
+                SheetObject::Table {
+                    cond_formats: new, ..
+                },
+                SheetObject::Table {
+                    cond_formats: old, ..
+                },
+            ) = (&mut object, &mut previous)
+            {
+                if new.is_empty() || new == old {
+                    *new = std::mem::take(old);
+                }
+            }
+            object_host(index, objects, &host)?[pos] = object;
             mark(applied, &host);
             vec![CellOp::ObjectUpdate {
                 tab: Some(host),

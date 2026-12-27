@@ -751,6 +751,43 @@ fn unique_tab_name(base: &str, taken: &mut Vec<String>) -> String {
     candidate
 }
 
+/// Takes the tables' conditional formatting rules out of a document on its way to a client (G7b).
+///
+/// A rule names columns and holds typed values, and a reader of the workbook may be refused the
+/// table's source. So no document that is sent has them, whoever asks: an [`ObjectHeader`] does,
+/// for those who can read the source.
+///
+/// [`ObjectHeader`]: crate::dto::ObjectHeader
+pub(crate) fn without_table_rules(doc: &mut WorkbookDoc) {
+    for o in doc.tabs.iter_mut().flat_map(|t| &mut t.objects) {
+        drop_table_rules(o);
+    }
+}
+
+/// [`without_table_rules`] of one object.
+pub(crate) fn drop_table_rules(object: &mut crate::dto::SheetObject) {
+    if let crate::dto::SheetObject::Table { cond_formats, .. } = object {
+        cond_formats.clear();
+    }
+}
+
+/// A table that comes in without rules keeps those `stored` has for its id: the sender was never
+/// told of them ([`without_table_rules`]). `cond_delete` removes one.
+pub(crate) fn keep_table_rules(doc: &mut WorkbookDoc, stored: &WorkbookDoc) {
+    use crate::dto::SheetObject::Table;
+    for o in doc.tabs.iter_mut().flat_map(|t| &mut t.objects) {
+        let Table {
+            id, cond_formats, ..
+        } = o
+        else {
+            continue;
+        };
+        if cond_formats.is_empty() {
+            *cond_formats = crate::cond_view::rules_of(stored, id).to_vec();
+        }
+    }
+}
+
 /// Upgrade a schema-1 document to schema 2 (G2 T3): every data, pivot and chart tab becomes a
 /// sheet tab (a new host key) holding one object whose id is the old tab key. Pure and
 /// deterministic: the same input gives the same bytes, and a schema-2 document is returned

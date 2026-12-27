@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::job::{self, JobRow, PROGRESS_EVERY, TIMEOUT_MESSAGE};
-use super::styled::{formats_not_in_csv, write_styled_sheet, StyledSheet};
+use super::styled::{formats_not_in_csv, rules_not_exported, write_styled_sheet, StyledSheet};
 use super::{
     csv_writer, xlsx_writer, ExportColumn, ExportWarning, TableWriter, WriteError, Written,
 };
@@ -39,6 +39,8 @@ pub enum ExportPlan {
         params: Vec<Param>,
         database_id: Uuid,
         map: RowMap,
+        /// Conditional formatting rules of the table, which no file has.
+        rules: u64,
     },
     /// A sheet tab: the viewer's evaluated values of the range. Only the filled cells are kept
     /// (`(row, col, value)` relative to the range, sorted by row then column); the rows,
@@ -50,6 +52,8 @@ pub enum ExportPlan {
         width: usize,
         /// The range has formats, which a CSV cannot hold.
         formatted: bool,
+        /// Rules and alternating colours on the range, which no file has.
+        rules: u64,
     },
     /// A sheet tab as XLSX, formats and addresses kept (G7b B7). The row cap is already applied.
     Styled(Arc<StyledSheet>),
@@ -237,6 +241,7 @@ async fn produce(
             params,
             database_id,
             map,
+            ..
         } => {
             let start = st
                 .exec
@@ -454,6 +459,9 @@ async fn run_marked(
     } = input.plan
     {
         file.warnings.push(formats_not_in_csv());
+    }
+    if let ExportPlan::Sheet { rules, .. } | ExportPlan::Data { rules, .. } = input.plan {
+        file.warnings.extend(rules_not_exported(rules));
     }
     if cancel.is_cancelled() {
         return Err(Stop::Cancelled);

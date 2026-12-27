@@ -871,12 +871,6 @@ fn on_columns(id: &str, columns: Value) -> Value {
             "when": { "kind": "number", "op": "gt", "a": "5" }, "style": { "b": true } })
 }
 
-fn on_table(op: Value) -> Value {
-    let mut op = op;
-    op["object"] = json!("t1");
-    op
-}
-
 /// A sheet with the table `t1`; its source is refused by the default engine port, which is what a
 /// failed describe looks like.
 async fn with_table(f: &Fixture) -> (uuid::Uuid, i64) {
@@ -890,60 +884,6 @@ async fn with_table(f: &Fixture) -> (uuid::Uuid, i64) {
     (id, current_rev(f, id).await)
 }
 
-#[tokio::test]
-async fn a_tables_rules_live_in_the_table_and_undo_exactly() {
-    let f = fixture(2).await;
-    let (id, rev) = with_table(&f).await;
-    let start = get_workbook(&f, id).await["doc"].clone();
-    drain_audit(&f).await;
-    let list = json!([
-        on_table(insert(on_columns("a", json!(["amount"])), 0)),
-        on_table(insert(on_columns("b", json!(["region", "amount"])), 1)),
-        on_table(json!({ "op": "cond_move", "id": "b", "to": 0 })),
-    ]);
-    let (s, b) = post_ops(&f, &f.owner_tok, id, rev, list).await;
-    assert_eq!(s, StatusCode::OK, "{b}");
-    assert!(
-        b.get("cond_formats").is_none(),
-        "the sheet's own list did not change"
-    );
-    let rules = &b["objects"][0]["objects"][0]["cond_formats"];
-    assert_eq!(
-        (&rules[0]["id"], &rules[1]["id"]),
-        (&json!("b"), &json!("a"))
-    );
-    let detail = sheet_mutation(&drain_audit(&f).await, "sheet.update", id).expect("audited");
-    assert_eq!(detail["cond_rules"], 3);
-    assert!(!detail.to_string().contains("amount"), "{detail}");
-
-    let rev = b["rev"].as_i64().unwrap();
-    let (s, undone) = post_ops(&f, &f.owner_tok, id, rev, b["inverse"].clone()).await;
-    assert_eq!(s, StatusCode::OK, "{undone}");
-    assert_eq!(get_workbook(&f, id).await["doc"], start);
-}
-
-#[tokio::test]
-async fn rules_on_a_removed_table_go_with_it() {
-    let f = fixture(2).await;
-    let (id, rev) = with_table(&f).await;
-    let list = json!([on_table(insert(on_columns("a", json!(["amount"])), 0))]);
-    let (s, b) = post_ops(&f, &f.owner_tok, id, rev, list).await;
-    assert_eq!(s, StatusCode::OK, "{b}");
-    let with = get_workbook(&f, id).await["doc"].clone();
-    assert_eq!(with["tabs"][0]["objects"][0]["cond_formats"][0]["id"], "a");
-    let rev = b["rev"].as_i64().unwrap();
-    let gone = json!([{ "op": "object_delete", "id": "t1" }]);
-    let (s, b) = post_ops(&f, &f.owner_tok, id, rev, gone).await;
-    assert_eq!(s, StatusCode::OK, "{b}");
-    assert!(!get_workbook(&f, id).await["doc"]
-        .to_string()
-        .contains("amount"));
-    let rev = b["rev"].as_i64().unwrap();
-    let (s, b) = post_ops(&f, &f.owner_tok, id, rev, b["inverse"].clone()).await;
-    assert_eq!(s, StatusCode::OK, "{b}");
-    assert_eq!(get_workbook(&f, id).await["doc"], with);
-}
-
 /// The other two ways a table's rules come in go through the same checks.
 #[tokio::test]
 async fn a_table_written_as_a_whole_has_its_rules_checked() {
@@ -953,7 +893,6 @@ async fn a_table_written_as_a_whole_has_its_rules_checked() {
     let mut wrong = on_columns("a", json!(["amount"]));
     wrong["when"] = json!({ "kind": "formula", "formula": "=A1>1" });
     doc["tabs"][0]["objects"][0]["cond_formats"] = json!([on_columns("z", json!(["x"])), wrong]);
-    let object = doc["tabs"][0]["objects"][0].clone();
     let (s, _, b) = put_workbook(
         &f,
         &f.owner_tok,
@@ -973,9 +912,6 @@ async fn a_table_written_as_a_whole_has_its_rules_checked() {
     );
     let says = "Use a calculated column, then colour that column";
     assert!(b["error"].as_str().unwrap().ends_with(says), "{b}");
-    let list = json!([{ "op": "object_update", "object": object }]);
-    let (s, b) = post_ops(&f, &f.owner_tok, id, rev, list).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
     // Two rules with one id.
     let twice = json!([on_columns("z", json!(["x"])), on_columns("z", json!(["y"]))]);
     doc["tabs"][0]["objects"][0]["cond_formats"] = twice;

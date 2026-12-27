@@ -494,14 +494,19 @@ async fn a_viewer_refused_the_source_gets_no_rule_in_the_header() {
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let wb: Uuid = v["id"].as_str().unwrap().parse().unwrap();
 
-    // Someone who may read the source, and one whose engine is down: the rules, as the author.
-    for down in [None, Some(f.viewer)] {
+    // Someone who may read the source gets the rules, as the author; while the engine is down
+    // nobody can tell who may, so nobody gets them.
+    for down in [Some(f.viewer), None] {
         *gate.down.lock().unwrap() = down;
         let (s, v) = f.open(wb, "s1", &f.viewer_tok).await;
         assert_eq!(s, StatusCode::OK, "{v}");
-        assert_eq!(v["objects"][0]["cond_formats"], json!([r]), "{v}");
+        let want = if down.is_some() {
+            Value::Null
+        } else {
+            json!([r])
+        };
+        assert_eq!(v["objects"][0]["cond_formats"], want, "{v}");
     }
-    *gate.down.lock().unwrap() = None;
     *gate.refused.lock().unwrap() = Some(f.viewer);
     let (s, v) = f.open(wb, "s1", &f.viewer_tok).await;
     assert_eq!(s, StatusCode::OK, "{v}");

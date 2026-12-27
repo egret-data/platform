@@ -52,7 +52,7 @@ use crate::sheet::ops::{self, OpFailure};
 use crate::sheet::RELOAD_OVER;
 use crate::store::{self, NewContent, UpdateOutcome};
 
-const DATA_TAB: &str = "This is a data tab; edit its cells in the source";
+pub(crate) const DATA_TAB: &str = "This is a data tab; edit its cells in the source";
 
 fn internal(msg: impl std::fmt::Display) -> ApiError<SheetsHttpError> {
     Error::Internal(anyhow::anyhow!("sheet tab: {msg}")).into()
@@ -478,9 +478,9 @@ pub(crate) async fn object_headers(
             fill_sheet,
             viz_type,
             // A rule names columns: a viewer refused the source gets none.
+            // One whose source could not be read now may be refused it too.
             cond_formats: match (obj, error) {
-                (_, Some(crate::dto::ObjectHeaderError::SourceForbidden)) => Vec::new(),
-                (SheetObject::Table { cond_formats, .. }, _) => cond_formats.clone(),
+                (SheetObject::Table { cond_formats, .. }, None) => cond_formats.clone(),
                 _ => Vec::new(),
             },
             error,
@@ -494,12 +494,40 @@ pub(crate) async fn object_headers(
 /// caller who can read it (403 `source_forbidden`, nothing stored), and `auto_cols` sets the
 /// table's width to the columns the caller sees, at most 500. The permission is checked before
 /// the engine is asked anything (`routes_workbook::probe_source`).
+///
+/// G7b: a table's rules name its columns, so only who can read the source may change them. The
+/// answer has the tables of the request this was checked for.
 async fn precheck_sources(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     before: &crate::dto::WorkbookDoc,
     ops: &mut [CellOp],
-) -> SheetsResult<()> {
+) -> SheetsResult<BTreeSet<String>> {
+    let mut ruled = BTreeSet::new();
+    for op in ops.iter() {
+        let id = match op {
+            CellOp::CondInsert { object, .. }
+            | CellOp::CondUpdate { object, .. }
+            | CellOp::CondDelete { object, .. }
+            | CellOp::CondMove { object, .. } => object.as_deref(),
+            CellOp::ObjectUpdate {
+                object:
+                    SheetObject::Table {
+                        id, cond_formats, ..
+                    },
+                ..
+            } if !cond_formats.is_empty() => Some(id.as_str()),
+            _ => None,
+        };
+        let Some(id) = id.filter(|id| !ruled.contains(*id)) else {
+            continue;
+        };
+        // One this request adds is checked as a new table, below.
+        if let Some(source) = table_source(before, id) {
+            reads_source(st, ctx, source).await?;
+            ruled.insert(id.to_string());
+        }
+    }
     let mut known: Vec<crate::dto::TabSource> =
         crate::source::sources_of(before).cloned().collect();
     for (index, op) in ops.iter_mut().enumerate() {
@@ -547,7 +575,65 @@ async fn precheck_sources(
             size.cols = shown.min(500) as u32;
         }
     }
+    Ok(ruled)
+}
+
+/// An object as the answer to an edit has it: a table's rules only for one of `ruled`.
+fn told(object: &SheetObject, ruled: &BTreeSet<String>) -> SheetObject {
+    let mut object = object.clone();
+    if !ruled.contains(object.id()) {
+        crate::doc::drop_table_rules(&mut object);
+    }
+    object
+}
+
+/// The source of table `id` of `doc`.
+fn table_source<'a>(
+    doc: &'a crate::dto::WorkbookDoc,
+    id: &str,
+) -> Option<&'a crate::dto::TabSource> {
+    let mut objects = doc.tabs.iter().flat_map(|t| &t.objects);
+    objects.find_map(|o| match o {
+        SheetObject::Table {
+            id: own, source, ..
+        } if own == id => Some(source),
+        _ => None,
+    })
+}
+
+/// An error unless the engine describes `source` to the caller now.
+async fn reads_source(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    source: &crate::dto::TabSource,
+) -> SheetsResult<()> {
+    use crate::routes_workbook::{describe, source_error};
+    let src = crate::source::resolve(&st.db, &*st.pdp, ctx, source).await;
+    let src = src.map_err(source_error)?;
+    describe(st, ctx, &src, &BTreeMap::new()).await?;
     Ok(())
+}
+
+/// Takes the rules of the tables an inverse puts back out of it for a caller who is not known to
+/// read their source (G7b). The caller could not send that inverse anyway: a table over a source
+/// they may not read is refused.
+async fn hide_rules_put_back(st: &SheetsApiState, ctx: &WorkspaceContext, inverse: &mut [CellOp]) {
+    for op in inverse {
+        let CellOp::ObjectInsert { object, .. } = op else {
+            continue;
+        };
+        let SheetObject::Table {
+            source,
+            cond_formats,
+            ..
+        } = object
+        else {
+            continue;
+        };
+        if !cond_formats.is_empty() && reads_source(st, ctx, source).await.is_err() {
+            cond_formats.clear();
+        }
+    }
 }
 
 /// The body of a cells write whose caller may write. Up to the limit of every sheets route it is
@@ -714,7 +800,7 @@ pub(crate) async fn apply_ops(
             },
         })
     })?;
-    precheck_sources(&st, &ctx, &wb.doc, &mut req.ops).await?;
+    let ruled = precheck_sources(&st, &ctx, &wb.doc, &mut req.ops).await?;
     let paste_allowed = ws_settings.paste_allowed();
     if !paste_allowed {
         if let Some(index) = ops::first_data_paste(&req.ops) {
@@ -1028,6 +1114,7 @@ pub(crate) async fn apply_ops(
     .await?;
     let mut inverse = inverse;
     inverse.extend(attach);
+    hide_rules_put_back(&st, &ctx, &mut inverse).await;
     links::seal(&mut inverse, &st.signer, wb.id, viewer);
     let saved = match saved {
         UpdateOutcome::Updated(w) => w,
@@ -1158,7 +1245,7 @@ pub(crate) async fn apply_ops(
                 };
                 list.map(|list| TabObjects {
                     tab: k.clone(),
-                    objects: list.clone(),
+                    objects: list.iter().map(|o| told(o, &ruled)).collect(),
                 })
             })
             .collect(),

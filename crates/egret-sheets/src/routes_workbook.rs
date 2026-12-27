@@ -30,7 +30,7 @@ use crate::sheet::large_body::NoPlace;
 use crate::source::{self, ResolvedSource, SourceError};
 use crate::tab::ViewerExec;
 use crate::window::{self, FIRST_SCREEN_ROWS};
-use crate::{audit, calc, doc, refresh, settings, store};
+use crate::{audit, calc, cond_view, doc, refresh, settings, store};
 use crate::{count, edge, seek, summary, tab};
 use egret_query_api::{Engine, Limits, QueryExecPort};
 use std::collections::BTreeMap;
@@ -911,6 +911,12 @@ pub(crate) struct ListQuery {
     trash: bool,
 }
 
+/// A workbook as a client gets it.
+fn sent(mut wb: Workbook) -> Workbook {
+    doc::without_table_rules(&mut wb.doc);
+    wb
+}
+
 pub(crate) fn etag(version: i64) -> HeaderValue {
     HeaderValue::from_str(&format!("\"{version}\"")).expect("digits and quotes are a valid header")
 }
@@ -1311,7 +1317,7 @@ pub(crate) async fn create_workbook(
         wb.version,
         Value::Null,
     );
-    Ok((StatusCode::CREATED, Json(wb)))
+    Ok((StatusCode::CREATED, Json(sent(wb))))
 }
 
 #[utoipa::path(
@@ -1351,7 +1357,7 @@ pub(crate) async fn get_workbook(
             .take()
             .map(crate::refresh::policy::without_reasons);
     }
-    Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
+    Ok(([(ETAG, etag(wb.rev))], Json(sent(wb))).into_response())
 }
 
 #[utoipa::path(
@@ -1404,6 +1410,7 @@ pub(crate) async fn update_workbook(
     let mut doc = parse_doc(&raw, &relaxed)?;
     at_schema(&st, &mut doc);
     check_schema_kept(&st, Some(&stored.doc), &doc)?;
+    doc::keep_table_rules(&mut doc, &stored.doc);
     doc::check_calc_columns(&doc, Some(&stored.doc), limits.max_calc_columns)?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
     // A6: a table over a source new to the document needs a caller who can read it.
@@ -1432,7 +1439,7 @@ pub(crate) async fn update_workbook(
                 wb.version,
                 Value::Null,
             );
-            Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
+            Ok(([(ETAG, etag(wb.rev))], Json(sent(wb))).into_response())
         }
         store::UpdateOutcome::NotFound => Err(Error::NotFound("sheet".into()).into()),
         store::UpdateOutcome::VersionConflict {
@@ -1528,7 +1535,7 @@ pub(crate) async fn duplicate_workbook(
         copy.version,
         json!({ "from": source.id }),
     );
-    Ok((StatusCode::CREATED, Json(copy)))
+    Ok((StatusCode::CREATED, Json(sent(copy))))
 }
 
 #[utoipa::path(
@@ -1848,6 +1855,7 @@ pub(crate) async fn get_version(
         .await?
         .ok_or_else(|| Error::NotFound("version".into()))?;
     at_schema(&st, &mut doc);
+    doc::without_table_rules(&mut doc);
     Ok(Json(VersionDetail { version: v, doc }))
 }
 
@@ -1921,7 +1929,7 @@ pub(crate) async fn restore_version(
                 wb.version,
                 json!({ "restored_from": v }),
             );
-            Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
+            Ok(([(ETAG, etag(wb.rev))], Json(sent(wb))).into_response())
         }
         store::RestoreOutcome::WorkbookNotFound => Err(Error::NotFound("sheet".into()).into()),
         store::RestoreOutcome::VersionNotFound => Err(Error::NotFound("version".into()).into()),
@@ -2058,6 +2066,8 @@ pub(crate) async fn read_window(
         Some(c) => c,
         None => describe(&st, &ctx, &src, &pins).await?,
     };
+    // The rules as they are now, not as they were when the session was opened.
+    let rules = cond_view::rules_of(&wb.doc, &tab_key);
     if req.offset >= FIRST_SCREEN_ROWS
         || !tab.sort.is_empty()
         || !tab.filters.is_empty()
@@ -2070,7 +2080,7 @@ pub(crate) async fn read_window(
         } else {
             LookupPins::Current
         };
-        let lookups = calc_lookups(&st, &ctx, &doc, tab, false, lookup_pins).await;
+        let lookups = calc_lookups(&st, &ctx, &doc, tab, !rules.is_empty(), lookup_pins).await;
         let plan = calc_plan(
             tab,
             &src,
@@ -2080,12 +2090,31 @@ pub(crate) async fn read_window(
             calc::now_for(req.session.as_ref().map(|_| as_of), as_of),
             limits.max_calc_columns,
         );
+        let window = cond_view::Window {
+            tab,
+            src: &src,
+            columns: &columns,
+            calc: &plan,
+            lookups: &lookups,
+            session: req.session.as_deref(),
+        };
+        let colours = cond_view::begin(&st, &ctx, rules, window).await;
         return deep_window(
-            &st, &ctx, wb.id, tab, &src, &pins, &columns, &plan, &req, data_as_of,
+            &st, &ctx, wb.id, tab, &src, &pins, &columns, &plan, &req, data_as_of, colours,
         )
         .await;
     }
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+    let bare = calc::CalcPlan::bare(&src.from_clause(&pins), &columns);
+    let window = cond_view::Window {
+        tab,
+        src: &src,
+        columns: &columns,
+        calc: &bare,
+        lookups: &[],
+        session: req.session.as_deref(),
+    };
+    let colours = cond_view::begin(&st, &ctx, rules, window).await;
     let sql = window::first_window_sql(
         src.engine,
         &src.from_clause(&pins),
@@ -2117,7 +2146,8 @@ pub(crate) async fn read_window(
         .iter()
         .take(req.limit as usize)
         .map(|r| window::row_cells(tag_columns, r))
-        .collect();
+        .collect::<Vec<_>>();
+    let cond = colours_of(colours, &rows).await;
     Ok(Json(WindowResponse {
         offset: req.offset,
         rows,
@@ -2125,9 +2155,20 @@ pub(crate) async fn read_window(
         total_exact: false,
         session: req.session,
         data_as_of,
-        cond: None,
+        cond,
     })
     .into_response())
+}
+
+/// What the table's rules set on the rows of the answer; `None` without a rule.
+async fn colours_of(
+    view: Option<cond_view::TableView>,
+    rows: &[Vec<crate::dto::Cell>],
+) -> Option<crate::cond_dto::WindowCond> {
+    match view {
+        Some(v) => Some(v.finish(rows).await),
+        None => None,
+    }
 }
 
 /// A sorted, filtered or deep window: `200 WindowResponse`, or `202
@@ -2144,6 +2185,7 @@ async fn deep_window(
     plan: &calc::CalcPlan,
     req: &WindowRequest,
     data_as_of: chrono::DateTime<chrono::Utc>,
+    colours: Option<cond_view::TableView>,
 ) -> SheetsResult<Response> {
     use crate::deep::{WindowCall, WindowOutcome};
     if src.engine != egret_query_api::Engine::Trino {
@@ -2208,7 +2250,8 @@ async fn deep_window(
                         window::row_cells(tag_columns, r)
                     }
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            let cond = colours_of(colours, &rows).await;
             Ok(Json(WindowResponse {
                 offset: req.offset,
                 rows,
@@ -2216,7 +2259,7 @@ async fn deep_window(
                 total_exact: total.is_some(),
                 session: req.session.clone(),
                 data_as_of,
-                cond: None,
+                cond,
             })
             .into_response())
         }

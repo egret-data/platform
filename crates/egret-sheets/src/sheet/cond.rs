@@ -147,7 +147,7 @@ pub enum PointKind {
 }
 
 /// The properties a rule sets; an absent one is left as it is. Colours are `#rrggbb`, lower case.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 pub struct CondStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub b: Option<bool>,

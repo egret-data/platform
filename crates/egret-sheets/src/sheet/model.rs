@@ -12,6 +12,7 @@ use ironcalc_base::types::{CellType, SheetState, Style};
 use ironcalc_base::Model;
 
 use crate::dto::{Cell, CellRange, CellStyle, SheetCell, SheetFrozen, SheetSnapshot};
+use crate::sheet::cond_cells::CondMemo;
 use crate::sheet::content::{Grid, GridCell, StyleAttrs};
 use crate::sheet::cost;
 use crate::sheet::lift::{self, LiftEnv, LiftState};
@@ -67,6 +68,8 @@ pub struct SheetModel {
     /// Cells written since the last evaluation that did not panic: where the quarantine looks
     /// first.
     dirty: BTreeSet<(u32, u32, u32)>,
+    /// What the colours of this viewer were worked out from (G7b).
+    pub(super) cond: CondMemo,
     /// Something was put into IronCalc that no evaluation has seen yet.
     pub(super) stale: bool,
 }
@@ -299,6 +302,7 @@ impl SheetModel {
             costs: HashMap::new(),
             too_costly: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            cond: CondMemo::default(),
             stale: true,
         };
         for t in 0..me.tabs.len() {
@@ -969,6 +973,17 @@ impl SheetModel {
             }
         }
         found
+    }
+
+    /// The computed value of a cell, the output of a pivot included.
+    pub(super) fn value_at(&self, k: (u32, u32, u32)) -> Option<&Cell> {
+        self.values.get(&k).map(|(v, _)| v)
+    }
+
+    /// The computed values of a sheet, in no order.
+    pub(super) fn values_on(&self, sheet: u32) -> impl Iterator<Item = ((u32, u32), &Cell)> {
+        let on = self.values.iter().filter(move |(k, _)| k.0 == sheet);
+        on.map(|(k, (v, _))| ((k.1, k.2), v))
     }
 
     /// The computed value of a cell of `tab`, without its formatted text.

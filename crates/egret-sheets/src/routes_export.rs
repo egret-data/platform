@@ -27,7 +27,7 @@ use crate::dto::{
 };
 use crate::export::job::{self, InsertError, JobRow};
 use crate::export::run::{run_job, AuditInfo, ExportPlan, JobInput, RowMap};
-use crate::export::styled::{has_formats, StyledSheet};
+use crate::export::styled::{has_formats, rules_on, StyledSheet};
 use crate::export::{safe_file_name, ExportColumn, XLSX_MAX_DATA_ROWS};
 use crate::pivot_engine::{self, Wait, Want};
 use crate::routes_cells::{check_session, with_model};
@@ -505,6 +505,7 @@ async fn data_plan(
     if let Some(token) = req.session.as_deref() {
         check_tab_session(st, ctx, wb, &tab.key, token)?;
     }
+    let rules = crate::cond_view::rules_of(&wb.doc, &tab.key).len() as u64;
     let tc = tab_context(
         st,
         ctx,
@@ -579,6 +580,7 @@ async fn data_plan(
             params: resolved.filters.params.clone(),
             database_id: tc.src.database_id,
             map,
+            rules,
         },
     ))
 }
@@ -696,13 +698,18 @@ async fn sheet_plan(
     let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
         let cells = m
             .tab(&tab_key)
-            .map(|t| has_formats(&m.grid_shown(t), range))
+            .map(|t| {
+                (
+                    has_formats(&m.grid_shown(t), range),
+                    rules_on(&t.grid, &range),
+                )
+            })
             .zip(m.read(&tab_key, range));
         Ok((m, cells))
     })
     .await?;
     st.sheets.cache.put(key, model);
-    let (formatted, cells) = cells.ok_or_else(gone)?;
+    let ((formatted, rules), cells) = cells.ok_or_else(gone)?;
     let (r0, c0, r1, c1) = match selection {
         Some(r) => (r.r0, r.c0, r.r1, r.c1),
         None => {
@@ -721,6 +728,7 @@ async fn sheet_plan(
                         n_rows: 0,
                         width: 0,
                         formatted,
+                        rules,
                     },
                 ));
             }
@@ -741,6 +749,7 @@ async fn sheet_plan(
             n_rows: u64::from(r1 - r0) + 1,
             width,
             formatted,
+            rules,
         },
     ))
 }

@@ -19,6 +19,7 @@ pub mod calc;
 pub mod cancel;
 pub mod collab;
 pub mod cond_dto;
+pub mod cond_view;
 pub mod count;
 pub mod deep;
 pub mod describe_cache;
