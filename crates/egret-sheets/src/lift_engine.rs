@@ -117,15 +117,25 @@ pub fn inline(sql: &str, params: &[SqlParam]) -> Result<String, InlineMismatch> 
     Ok(out)
 }
 
-/// Why a lift query could not be built.
+/// Why no lift query over a tab can be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiftSqlError {
-    /// The compiler did not give one value and one error column per expression.
+    /// The compiler gave neither a value nor an error for an expression.
     Columns,
     /// The placeholders of the compiled SQL do not match its parameters: the source SQL holds a
     /// `?` outside a string, name or comment, or quoting the Trino scanner does not know (a
     /// backtick name, a backslash-escaped quote).
     Quoting,
+}
+
+/// One query of lifted expressions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiftSql {
+    /// `None` when no expression is left for the engine.
+    pub sql: Option<String>,
+    /// Per expression: the type of its value (two result columns, value and error, in this order
+    /// of the ones that have a type), or why it cannot run on a table, as the wire form of an error.
+    pub exprs: Vec<Result<SqlType, String>>,
 }
 
 /// Why formulas cannot read `tab`: the sentence its dependent cells show.
@@ -164,12 +174,9 @@ pub fn engine_refusal(engine: Engine, tab: &str) -> Option<String> {
     }
 }
 
-/// The SQL of one lift query (without the outer select), and the expression columns.
-pub fn lift_sql(
-    tab: &EngineTab,
-    exprs: &[String],
-    now: &str,
-) -> Result<(String, Vec<SqlType>), LiftSqlError> {
+/// The query for `exprs`. One that cannot run on a table answers its own error and is left out: the
+/// others belong to other cells, which must not fail with it.
+pub fn lift_sql(tab: &EngineTab, exprs: &[String], now: &str) -> Result<LiftSql, LiftSqlError> {
     let defs: Vec<CalcColumnDef> = exprs
         .iter()
         .enumerate()
@@ -201,22 +208,28 @@ pub fn lift_sql(
         Dialect::Trino,
     );
     let mut select = Vec::new();
-    for c in &t.columns {
-        select.push(format!("\"{}\"", c.v_alias));
-        select.push(format!("\"{}\"", c.e_alias));
+    let mut out = Vec::with_capacity(defs.len());
+    for d in &defs {
+        out.push(if let Some(c) = t.columns.iter().find(|c| c.id == d.id) {
+            select.push(format!("\"{}\"", c.v_alias));
+            select.push(format!("\"{}\"", c.e_alias));
+            Ok(c.ty)
+        } else if let Some(b) = t.broken.iter().find(|b| b.id == d.id) {
+            Err(b.error.encoded())
+        } else {
+            return Err(LiftSqlError::Columns);
+        });
     }
-    if select.len() != exprs.len() * 2 {
-        return Err(LiftSqlError::Columns);
-    }
-    let tys = t.columns.iter().map(|c| c.ty).collect();
-    let sql = inline(&t.sql, &t.params).map_err(|_| LiftSqlError::Quoting)?;
-    Ok((
-        format!(
+    let sql = if select.is_empty() {
+        None
+    } else {
+        let sql = inline(&t.sql, &t.params).map_err(|_| LiftSqlError::Quoting)?;
+        Some(format!(
             "SELECT {} FROM ({sql}) LIMIT {LIFT_MAX_ROWS}",
             select.join(", ")
-        ),
-        tys,
-    ))
+        ))
+    };
+    Ok(LiftSql { sql, exprs: out })
 }
 
 const EXCEL_EPOCH_DAYS: i64 = 25_569; // 1970-01-01 as an Excel serial
@@ -279,8 +292,12 @@ impl Lifter for EngineLifter {
             .iter()
             .find(|t| t.name == q.tab)
             .ok_or_else(|| LiftFail::Failed(format!("unknown data tab {}", q.tab)))?;
-        let (sql, tys) = lift_sql(tab, &q.exprs, &self.now)
+        let lift = lift_sql(tab, &q.exprs, &self.now)
             .map_err(|why| LiftFail::Unreadable(unreadable_sentence(tab, why)))?;
+        let Some(sql) = lift.sql else {
+            let refused = lift.exprs.into_iter().filter_map(Result::err);
+            return Ok(refused.map(LiftValue::Err).collect());
+        };
         let res = self.handle.block_on(self.exec.execute_as(
             self.ws,
             tab.database_id,
@@ -301,12 +318,17 @@ impl Lifter for EngineLifter {
             return Err(LiftFail::Failed("the lift query returned no row".into()));
         };
         let mut out = Vec::with_capacity(q.exprs.len());
-        for (i, ty) in tys.iter().enumerate() {
-            let v = row.get(2 * i).unwrap_or(&Value::Null);
-            let e = row.get(2 * i + 1).unwrap_or(&Value::Null);
-            out.push(match e {
-                Value::String(s) if !s.is_empty() => LiftValue::Err(s.clone()),
-                _ => to_value(v, *ty),
+        let mut cells = row.chunks(2);
+        for expr in lift.exprs {
+            out.push(match expr {
+                Err(refused) => LiftValue::Err(refused),
+                Ok(ty) => {
+                    let pair = cells.next().unwrap_or_default();
+                    match pair.get(1) {
+                        Some(Value::String(e)) if !e.is_empty() => LiftValue::Err(e.clone()),
+                        _ => to_value(pair.first().unwrap_or(&Value::Null), ty),
+                    }
+                }
             });
         }
         Ok(out)
@@ -775,8 +797,10 @@ mod tests {
             let q = name.replace('"', "\"\"");
             // The text argument holds a double and a single quote.
             let expr = format!("COUNTIF(Sales[{name}],\"a\"\"b'c\")");
-            let (sql, _) = lift_sql(&tab, &[expr], "2026-12-22 10:00:00")
-                .unwrap_or_else(|e| panic!("{name}: the lift did not compile: {e:?}"));
+            let sql = lift_sql(&tab, &[expr], "2026-12-22 10:00:00")
+                .unwrap_or_else(|e| panic!("{name}: the lift did not compile: {e:?}"))
+                .sql
+                .expect("a query");
             assert!(sql.contains(&format!("\"{q}\"")), "{name}: {sql}");
             assert!(sql.contains("'a\"b''c'"), "{name}: {sql}");
             assert!(!syntax(&sql).contains('?'), "{name}: {sql}");
@@ -883,6 +907,44 @@ mod tests {
             }
             assert!(exec.0.lock().unwrap().is_empty(), "{src}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_formula_that_cannot_be_lifted_leaves_the_others_of_its_table_alone() {
+        let ask = |exprs: &[&str]| {
+            let exec = Arc::new(Capture(Mutex::new(Vec::new())));
+            let lifter = lifter_over(tab_with(&["a"]), exec.clone());
+            let q = LiftQuery {
+                tab: "Sales".into(),
+                exprs: exprs.iter().map(|e| e.to_string()).collect(),
+            };
+            async move {
+                let got = tokio::task::spawn_blocking(move || lifter.run(&q))
+                    .await
+                    .unwrap();
+                let sent = exec.0.lock().unwrap().len();
+                (got, sent)
+            }
+        };
+        let refused = |v: &LiftValue| match v {
+            LiftValue::Err(e) => assert!(e.contains("INDEX works only as"), "{e}"),
+            other => panic!("not refused: {other:?}"),
+        };
+        // `Capture` answers 1 for the one expression that reaches the engine.
+        for (exprs, bad) in [
+            (["INDEX(Sales[a],3)", "COUNTA(Sales[a])"], 0),
+            (["COUNTA(Sales[a])", "INDEX(Sales[a],3)"], 1),
+        ] {
+            let (got, sent) = ask(&exprs).await;
+            let got = got.unwrap_or_else(|e| panic!("{exprs:?}: {e:?}"));
+            assert_eq!((got.len(), sent), (2, 1), "{exprs:?}");
+            refused(&got[bad]);
+            assert_eq!(got[1 - bad], LiftValue::Num(1.0), "{exprs:?}");
+        }
+        // Nothing is left to ask: no query.
+        let (got, sent) = ask(&["INDEX(Sales[a],3)"]).await;
+        refused(&got.expect("one answer")[0]);
+        assert_eq!(sent, 0);
     }
 
     #[test]
