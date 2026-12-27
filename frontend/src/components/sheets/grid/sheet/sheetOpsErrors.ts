@@ -81,7 +81,7 @@ export function objectRefusal(error: unknown, { control = null, sql = false, fal
   if (error instanceof NotSent) return say(NOT_SENT_TEXT);
   if (!(error instanceof ApiError)) return say(CONNECTION_LOST_TEXT, { unsure: true });
   const lease = leaseCode(error);
-  if (lease !== null) return say(control ?? error.message);
+  if (lease !== null) return say(control ?? errorText(error, fallback));
   const forbidden = sourceForbiddenObject(error);
   if (forbidden !== null) return say(errorText(error, fallback), { forbidden });
   if (error.status === 403 && sql) return say(INSERT_SQL_FORBIDDEN_TEXT);
