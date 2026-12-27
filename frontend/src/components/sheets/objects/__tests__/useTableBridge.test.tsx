@@ -45,7 +45,7 @@ const EMPTY = { rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null,
 
 let server: FakeSheetsServer;
 let api: SheetGridApi | null = null;
-let show: (objects: SheetObject[]) => void;
+let show: (objects: SheetObject[], tab?: string) => void;
 beforeEach(() => {
   h.grids.clear();
   api = null;
@@ -93,13 +93,13 @@ const inTable = (id = "o1") => box(id).contains(document.activeElement);
 async function mount(at: [number, number], objects: SheetObject[] = [ORDERS], more: Partial<SheetTabPaneProps> = {}) {
   server.workbook = { ...server.workbook, doc: { schema: 2, active_tab: "s1", tabs: [{ key: "s1", name: "Plan", kind: "sheet", objects }] } };
   server.sheetSnapshot ??= EMPTY;
-  const element = (now: SheetObject[]) => (
+  const element = (now: SheetObject[], tab = "s1") => (
     <MemoryRouter>
-      <SheetTabPane ws={WS} workbookId={WORKBOOK} tab="s1" mode="light" canWrite functions={FUNCTIONS} user="u1" initialCell={{ row: at[0], col: at[1] }} objects={now} currentRev={() => server.rev} onRev={() => {}} onApi={a => { api = a; }} {...more} />
+      <SheetTabPane key={tab} ws={WS} workbookId={WORKBOOK} tab={tab} mode="light" canWrite functions={FUNCTIONS} user="u1" initialCell={{ row: at[0], col: at[1] }} objects={now} currentRev={() => server.rev} onRev={() => {}} onApi={a => { api = a; }} {...more} />
     </MemoryRouter>
   );
   const view = render(element(objects));
-  show = now => view.rerender(element(now));
+  show = (now, tab) => view.rerender(element(now, tab));
   await waitFor(() => expect(sheetCanvas()).not.toBeNull());
   for (const o of objects) await waitFor(() => expect(box(o.id).querySelector("[data-name='table-row-count']")?.textContent).toMatch(/rows/));
   await waitFor(() => expect(h.grids.has("table")).toBe(true));
@@ -364,6 +364,21 @@ describe("the table's cells are not written", () => {
       expect(ops()).toEqual([]);
       clip("paste", { "text/plain": "a\t\t\t\te" });
       await waitFor(() => expect(ops()).toMatchObject([{ op: "set_range", r: 4, c: 0 }]));
+    });
+
+    it("a paste on another sheet, at an address the table has on this one, goes", async () => {
+      await mount([0, 0]);
+      const doc = server.workbook.doc as unknown as { tabs: object[] };
+      doc.tabs.push({ key: "s2", name: "Notes", kind: "sheet" });
+      h.grids.delete("sheet");
+      show([], "s2");
+      await waitFor(() => expect(h.grids.has("sheet")).toBe(true));
+      act(() => sheetCanvas().focus());
+      await named("C6");
+      clip("paste", { "text/plain": "a" });
+      await waitFor(() => expect(ops()).toMatchObject([{ op: "set_range", r: 5, c: 2 }]));
+      expect(notice()).toBe("");
+      expect(server.sheetOps.at(-1)!.tab).toBe("s2");
     });
 
     it("cut and paste onto it: the cut stays to be pasted elsewhere", async () => {
