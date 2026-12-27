@@ -220,6 +220,24 @@ describe("the keys walk through the sheet and the table", () => {
     expect([inTable(), cellOf("table")]).toEqual([true, "1,1"]);
   });
 
+  it("the menu of a row number beside a table that begins in column A stays open, and the keys stay in the sheet", async () => {
+    await mount([0, 5], [{ ...ORDERS, anchor: { r: 2, c: 0 } } as SheetObject]);
+    const g = h.grids.get("sheet") as unknown as Grid & { onCellContextMenu: (at: [number, number], e: object) => void };
+    act(() => {
+      g.onCellContextMenu([-1, 4], { preventDefault: () => {}, bounds: { x: 0, y: 100, width: 40, height: 20 } });
+      // What the grid does next by itself.
+      g.onGridSelectionChange({ ...g.gridSelection, current: { cell: [0, 4], range: { x: 0, y: 4, width: 1, height: 1 }, rangeStack: [] } } as never);
+    });
+    await settle();
+    expect(screen.getByRole("menuitem", { name: "Insert 1 row above" })).toBeInTheDocument();
+    expect([inTable(), cellOf("sheet"), api!.object ?? null]).toEqual([false, "0,5", null]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Insert 1 row above" }));
+    await waitFor(() => expect(ops()).toEqual([{ op: "insert_rows", at: 4, count: 1 }]));
+    // The next step of the cursor is one again.
+    act(() => g.onGridSelectionChange({ ...g.gridSelection, current: { cell: [5, 1], range: { x: 5, y: 1, width: 1, height: 1 }, rangeStack: [] } } as never));
+    expect(cellOf("sheet")).toBe("1,5");
+  });
+
   it("a reader walks the same way", async () => {
     await mount([1, 1], [ORDERS], { canWrite: false });
     await press("ArrowDown");

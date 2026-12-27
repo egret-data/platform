@@ -169,17 +169,26 @@ describe("useSheetOps: object ops", () => {
 
   it("a move asked for before rows moved is not sent: it names cells that are others now", async () => {
     let layout = 1;
+    let rev = 5;
     const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
     let landed!: () => void;
-    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "sess", rev: 5, source, layoutRev: () => layout, onReload: () => new Promise<void>(r => (landed = r)) }));
-    act(() => void hook.result.current.reopen());
-    await waitFor(() => expect(landed).toBeDefined());
+    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "sess", rev: 5, source, layoutRev: () => layout, currentRev: () => rev, onRev: r => { rev = r; }, onReload: () => new Promise<void>(r => (landed = r)) }));
     const refusedMove = vi.fn();
-    act(() => void hook.result.current.change([{ op: "object_move", id: "o1", anchor: { r: 9, c: 0 } }]).catch(refusedMove));
-    layout = 9;
+    act(() => {
+      void hook.result.current.submit([set(0, 0, "a")]);
+      void hook.result.current.submit([set(1, 0, "b")]);
+      // It waits for both edits, and the sheet is opened again under them.
+      void hook.result.current.change([{ op: "object_move", id: "o1", anchor: { r: 9, c: 0 } }]).catch(refusedMove);
+    });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    act(() => void hook.result.current.reopen());
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    await waitFor(() => expect(landed).toBeDefined());
+    // Somebody put a row in: the workbook is read again before the sheet is.
+    layout = rev = 9;
     await act(async () => landed());
     await waitFor(() => expect(refusedMove).toHaveBeenCalledWith(expect.any(LayoutMoved)));
-    expect(calls).toHaveLength(0);
+    expect(calls).toHaveLength(1);
   });
 
   it("someone else is editing: the op is not sent, nothing is stored, and the lease's own sentence is shown", async () => {

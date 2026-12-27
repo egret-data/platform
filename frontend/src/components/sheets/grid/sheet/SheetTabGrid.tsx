@@ -661,8 +661,15 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
    * caret still waits for a reference, the editor stays, with the focus: nothing typed next is lost. Such a formula takes the address
    * of the pressed cells.
    */
+  /** The row's menu was just asked for: the grid then moves its selection to the row's first cell, which may lie under a table. */
+  const rowMenu = useRef(false);
   const onGridSelection = useCallback(
     (asked: GridSelection, named = false) => {
+      if (rowMenu.current) {
+        // The row numbers select nothing.
+        rowMenu.current = false;
+        return;
+      }
       const next = named ? asked : stopAtTables(asked, selection, footprints, source);
       if (editing !== null) {
         const box = frameRef.current?.querySelector<HTMLTextAreaElement>("[data-name='cell-editor'] textarea") ?? null;
@@ -1008,6 +1015,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           }}
           onCellContextMenu={([col, row], event) => {
             event.preventDefault();
+            if (col < 0) {
+              rowMenu.current = true;
+              window.setTimeout(() => (rowMenu.current = false));
+            }
             const target = contextTarget([col, row]);
             openMenu(target.axis, target.index, event.bounds.x, event.bounds.y + event.bounds.height, col < 0 ? { kind: "row", r: row } : { kind: "cell", r: row, c: col });
           }}
