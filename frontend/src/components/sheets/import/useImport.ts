@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ImportCommit, ImportPreview, ImportResult, SheetTab, SheetsGetImportParams } from "@/api/generated/model";
 import { sheetsCommitImport, sheetsDeleteImport, sheetsGetImport, sheetsUploadImport } from "@/api/generated/sheets/sheets";
 import { errorText } from "@/lib/errorText";
+import { lateNotices } from "./importNotices";
 
 /** Where one import is (S4 F4): nothing open, the file going up, its preview, or an upload the server refused. */
 export type ImportState =
@@ -25,8 +26,8 @@ export interface ImportFlow {
 export interface ImportOptions {
   /** The workspace's `import_max_mb`: a larger file is refused before it goes up. */
   maxMb: number;
-  /** Gets the tab the server stored, even when the dialog was closed while Import was running. */
-  onImported: (tab: SheetTab) => void;
+  /** Gets the tab the server stored, even when the dialog was closed while Import was running, and what the preview had not said (`lateNotices`). */
+  onImported: (tab: SheetTab, late: string[], fileName: string) => void;
 }
 
 /** The extensions and types the file picker accepts (the server reads XLSX, CSV and TSV). */
@@ -143,7 +144,7 @@ export function useImport(ws: string, workbookId: string, { maxMb, onImported }:
         if (!alive.current) return null;
         const result = reply.data as ImportResult;
         // The server stored the tab: it goes into the workbook even if the dialog was closed meanwhile.
-        handOver.current(result.tab);
+        handOver.current(result.tab, lateNotices(open.preview, result, body.keep_formats ?? true), open.fileName);
         if (run.current === mine) setState({ phase: "idle" });
         return result;
       } catch (error) {

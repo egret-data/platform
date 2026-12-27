@@ -3,8 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import type { ImportColumn, ImportPreview, ImportResult, SheetTab } from "@/api/generated/model";
-import { importNotices, keptText } from "../importNotices";
+import { importNotices, keptText, lateNotices } from "../importNotices";
 import { ImportPreviewDialog } from "../ImportPreviewDialog";
+import { ImportToast } from "../ImportToast";
 import { useImport } from "../useImport";
 
 const api = vi.hoisted(() => ({
@@ -68,7 +69,7 @@ const XLSX: ImportPreview = {
 const TAB: SheetTab = { key: "t-imp", name: "khách hàng", kind: "sheet", content: "c-imp" };
 const RESULT: ImportResult = { tab: TAB, rows: 2, cols: 3, cells: 6, warnings: [] };
 
-let onImported: ReturnType<typeof vi.fn<(tab: SheetTab) => void>>;
+let onImported: ReturnType<typeof vi.fn<(tab: SheetTab, late: string[], fileName: string) => void>>;
 
 function Host() {
   const flow = useImport("acme", "wb1", { maxMb: 1, onImported });
@@ -161,7 +162,7 @@ describe("import preview (S4 F4)", () => {
     });
     expect(onImported).not.toHaveBeenCalled();
     answer(reply(RESULT));
-    await waitFor(() => expect(onImported).toHaveBeenCalledWith(TAB));
+    await waitFor(() => expect(onImported).toHaveBeenCalledWith(TAB, [], "khách hàng.csv"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(api.sheetsDeleteImport).not.toHaveBeenCalled();
   });
@@ -288,7 +289,7 @@ describe("import preview: QA findings (S4 F4)", () => {
     await u.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     answer(reply(RESULT));
-    await waitFor(() => expect(onImported).toHaveBeenCalledWith(TAB));
+    await waitFor(() => expect(onImported).toHaveBeenCalledWith(TAB, [], "khách hàng.csv"));
     expect(onImported).toHaveBeenCalledTimes(1);
     // The upload is being stored: deleting it now would race the commit.
     expect(api.sheetsDeleteImport).not.toHaveBeenCalled();
@@ -439,6 +440,41 @@ describe("import preview: QA findings (S4 F4)", () => {
       expect(list([w("too_many_cells", "Too many.", 9)])).toEqual([]);
       expect(keptText({ styled_cells: 1, merges: 0, rules: 2 })).toBe("1 formatted cell, 2 conditional formatting rules.");
       expect(keptText({ styled_cells: 0, merges: 0, rules: 0 })).toBeNull();
+    });
+  });
+
+  describe("what only the import's final answer says", () => {
+    const rules = (n: number, kinds: string) => ({ code: "rules_dropped" as const, message: `${n} conditional formatting rules were left out: ${kinds}.`, column: null, count: n });
+    const merged = { code: "merged_cells" as const, message: "Merged cells were split; each keeps its value in the top-left cell.", column: null, count: 2 };
+    const before: ImportPreview = { ...XLSX, formats: { styled_cells: 9, merges: 2, rules: 3 }, warnings: [rules(2, "data bars")] };
+
+    it("is what the preview did not say: a new notice, and one whose count went up", () => {
+      expect(lateNotices(before, { warnings: [rules(2, "data bars")] }, true)).toEqual([]);
+      expect(lateNotices(before, { warnings: [rules(3, "custom formulas, data bars")] }, true)).toEqual(["3 conditional formatting rules were left out: custom formulas, data bars."]);
+      expect(lateNotices({ ...before, warnings: [] }, { warnings: [rules(2, "number rules")] }, true)).toEqual(["2 conditional formatting rules were left out: number rules."]);
+    });
+
+    it("an import of values only repeats nothing the preview said for it", () => {
+      expect(lateNotices(before, { warnings: [merged] }, false)).toEqual([]);
+      expect(lateNotices(before, { warnings: [{ ...merged, count: 3 }] }, false)).toEqual(["3 merged areas are split; each keeps its value in the top-left cell."]);
+    });
+
+    it("goes with the tab, by the choice the import was made with", async () => {
+      api.sheetsCommitImport.mockResolvedValue(reply({ ...RESULT, warnings: [merged, rules(3, "custom formulas")] }));
+      const { u } = await openPreview(before, "sales.xlsx");
+      await u.click(screen.getByRole("switch", { name: "Keep formatting" }));
+      await u.click(screen.getByRole("button", { name: "Import" }));
+      await waitFor(() => expect(onImported).toHaveBeenCalledWith(TAB, ["3 conditional formatting rules were left out: custom formulas."], "sales.xlsx"));
+    });
+
+    it("stays on screen until it is dismissed, each file by itself", async () => {
+      const u = userEvent.setup();
+      const dismiss = vi.fn();
+      render(<ImportToast items={[{ key: 1, fileName: "a.xlsx", notices: ["One.", "Two."] }, { key: 2, fileName: "b.xlsx", notices: ["Three."] }]} onDismiss={dismiss} />);
+      const box = within(screen.getByRole("region", { name: "Imports" }));
+      expect(box.getAllByRole("status").map(s => s.textContent)).toEqual(["Imported a.xlsx. More changed than the preview said:One.Two.", "Imported b.xlsx. More changed than the preview said:Three."]);
+      await u.click(box.getByRole("button", { name: "Dismiss b.xlsx" }));
+      expect(dismiss).toHaveBeenCalledWith(2);
     });
   });
 });

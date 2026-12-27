@@ -1,4 +1,4 @@
-import type { ImportFormats, ImportPreview, ImportWarning } from "@/api/generated/model";
+import type { ImportFormats, ImportPreview, ImportResult, ImportWarning } from "@/api/generated/model";
 
 /** Notices about formats: without them nothing of this is imported, so nothing of it can be lost. */
 const FORMAT_CODES: ReadonlySet<string> = new Set(["formats_changed", "formats_dropped", "merges_dropped", "rules_dropped", "styles_unreadable"]);
@@ -21,6 +21,12 @@ export function importNotices({ warnings, formats }: Pick<ImportPreview, "warnin
   const split = (formats?.merges ?? 0) + listed.reduce((n, w) => n + (w.code === "merges_dropped" ? (w.count ?? 0) : 0), 0);
   const values = listed.filter(w => !FORMAT_CODES.has(w.code));
   return [...values.map(textOf), ...(split > 0 && !values.some(w => w.code === "merged_cells") ? [splitText(split)] : [])];
+}
+
+/** What the import's final answer says and its preview did not: columns taken out or moved can cost more rules, which only the import counts. */
+export function lateNotices(preview: Pick<ImportPreview, "warnings" | "formats">, result: Pick<ImportResult, "warnings">, keepFormats: boolean): string[] {
+  const said = new Set(importNotices(preview, keepFormats));
+  return importNotices({ warnings: result.warnings }, true).filter(text => !said.has(text));
 }
 
 /** What is kept, or null when the file has no formats that can be read. */

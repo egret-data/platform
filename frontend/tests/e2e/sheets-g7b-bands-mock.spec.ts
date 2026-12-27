@@ -172,6 +172,28 @@ test.describe("Sheets G7b alternating colours and Excel notices", () => {
       await shot(page, box, `g7b-f4-import-values-390-${theme}`);
       await box.getByRole("button", { name: "Import", exact: true }).click();
       await expect.poll(() => server.importCommits.at(-1)).toMatchObject({ keep_formats: false });
+      await expect(page.getByRole("region", { name: "Imports" })).toHaveCount(0);
+    });
+
+  for (const theme of ["light", "dark"] as const)
+    test(`${theme}: what only the import's final answer says stays on screen until it is dismissed`, async ({ page }) => {
+      const { server } = await start(page, {}, theme, files);
+      const late = "4 conditional formatting rules were left out: custom formulas, data bars, icon sets.";
+      server.importWarnings = [STYLED.warnings[0]!, { code: "rules_dropped", message: late, column: null, count: 4 }];
+      await page.getByRole("menuitem", { name: "File" }).click();
+      const chooser = page.waitForEvent("filechooser");
+      await page.getByRole("menuitem", { name: "Import file…" }).click();
+      await (await chooser).setFiles({ name: "sales.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from("x") });
+      await page.getByRole("dialog", { name: "Import sales.xlsx" }).getByRole("button", { name: "Import", exact: true }).click();
+      const said = page.getByRole("region", { name: "Imports" });
+      await expect(said.getByRole("status").locator("p")).toHaveText(["Imported sales.xlsx. More changed than the preview said:", late]);
+      expect(await axe(page, '[aria-label="Imports"]')).toEqual([]);
+      await shot(page, said, `g7b-f4-late-${theme}`);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await inside(page, said);
+      await shot(page, said, `g7b-f4-late-390-${theme}`);
+      await said.getByRole("button", { name: "Dismiss sales.xlsx" }).press("Enter");
+      await expect(said).toHaveCount(0);
     });
 
   for (const theme of ["light", "dark"] as const)

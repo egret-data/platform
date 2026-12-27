@@ -46,6 +46,7 @@ import { TabStrip } from "@/components/sheets/TabStrip";
 import { ExportToast } from "@/components/sheets/export/ExportToast";
 import { useExportJobs } from "@/components/sheets/export/useExportJob";
 import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDialog";
+import { ImportToast, type ImportedFile } from "@/components/sheets/import/ImportToast";
 import { IMPORT_ACCEPT, useImport } from "@/components/sheets/import/useImport";
 import { isSaved } from "@/components/sheets/import/pendingImport";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
@@ -1334,8 +1335,10 @@ function Workbench({
       ),
     [edit],
   );
-  const onImported = (tab: SheetTab) => {
+  const [importedFiles, setImportedFiles] = useState<readonly ImportedFile[]>([]);
+  const onImported = (tab: SheetTab, late: string[], fileName: string) => {
     pendingImport.current = { tab, key: tab.key, retried: false };
+    if (late.length > 0) setImportedFiles(all => [...all, { key: (all.at(-1)?.key ?? 0) + 1, fileName, notices: late }]);
     appendImported(tab);
   };
   const importMaxMb = useSheetsImportMaxMb(ws);
@@ -2099,7 +2102,10 @@ function Workbench({
         onOpenChange={setGoToOpen}
         onCloseFocus={() => (statusTable === null ? giveFocusToGrid() : void sheetGrid?.focusTable?.(statusTable))}
       />
-      <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
+      <div className="fixed bottom-4 right-4 z-50 flex w-80 flex-col gap-2">
+        <ImportToast items={importedFiles} onDismiss={key => setImportedFiles(all => all.filter(f => f.key !== key))} />
+        <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
+      </div>
       <input
         ref={importInput}
         type="file"
