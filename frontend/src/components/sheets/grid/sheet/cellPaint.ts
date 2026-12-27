@@ -317,7 +317,7 @@ function rounded(whole: string, frac: string, places: number): string {
 
 /**
  * What a number shows in `room` pixels: all of it, or, when it has no format, as many decimals as fit (rounded), as in Excel and
- * Google Sheets; null when not even its whole part fits. A format says how many decimals there are, so those stay.
+ * Google Sheets; null when not even its whole part fits, or only zeros of it do. A format says how many decimals there are, so those stay.
  */
 function fitNumber(text: string, format: string | null, room: number, zoom: number, measure: (text: string) => number): string | null {
   if (!isCut(measure(text), room, zoom)) return text;
@@ -336,7 +336,10 @@ function fitNumber(text: string, format: string | null, room: number, zoom: numb
   let places = Math.max(0, Math.min(frac.length - 1, Math.floor(left / Math.max(1, measure("0")))));
   while (places < frac.length - 1 && fits(places + 1)) places += 1;
   while (places > 0 && !fits(places)) places -= 1;
-  return places > 0 || !isCut(measure(at(0)), room, zoom) ? at(places) : null;
+  const shown = at(places);
+  // A number that is not 0 must not read as one.
+  if (!/[1-9]/.test(shown) && /[1-9]/.test(whole + frac)) return null;
+  return places > 0 || !isCut(measure(shown), room, zoom) ? shown : null;
 }
 
 /** How a cell's text is laid out when Glide's own one-line paint is not enough. */

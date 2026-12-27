@@ -229,7 +229,7 @@ describe("text plan", () => {
       ["1.99999999999", 80, "2"],
       ["99999999.99", 80, "100000000"],
       ["12345678.5", 74, "12345679"],
-      ["-0.00000000004", 80, "0"],
+      ["-0.0000000000612345", 110, "-0.0000000001"],
       // More digits than a double holds stay exact.
       ["12345678901234567890.123456789", 180, "12345678901234567890.12"],
       ["1.23456789012E+20", 80, "1.235E+20"],
@@ -240,6 +240,12 @@ describe("text plan", () => {
       expect(shown("1234567890.5")).toEqual(["1234567891"]);
       expect(shown("9999999999.5")).toEqual(["###"]);
       expect(shown("1.5E+20", null, 40)).toEqual(["###"]);
+    });
+
+    it("one that is not 0 never reads 0: it is ### when no digit of it fits", () => {
+      for (const text of ["0.0000000001234", "-0.00000000004", "0.4000000000001"]) expect(shown(text, null, text.startsWith("0.4") ? 25 : 80)).toEqual(["###"]);
+      expect(shown("0.6000000000001", null, 25)).toEqual(["1"]);
+      for (const zero of ["0.00000000000000", "-0.00000000000000"]) expect(shown(zero)).toEqual(["0"]);
     });
 
     it("one that fits keeps every digit, and the look of the cell changes nothing", () => {
