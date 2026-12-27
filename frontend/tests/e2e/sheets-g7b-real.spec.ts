@@ -252,7 +252,8 @@ test.describe("Sheets G7b rules (real server)", () => {
     const table = { type: "table", id: "o1", name: "Orders", anchor: { r: 1, c: 0 }, size: { rows: 8, cols: 4 }, source: { type: "table", database_id: db, catalog: "memory", schema: "default", table: "fe2_orders" } };
     const pivot = { type: "pivot", id: "p1", name: "Pivot 1", anchor: { r: 1, c: 5 }, viz: { source: { tab: "o1" }, viz_type: "pivot_table", filters: [], params: { version: 2, settings: { "pivot.rows": ["region"], "pivot.cols": [], "pivot.metrics": ["sum:amount"] }, spec: { metrics: ["sum:amount"], dimensions: ["region"], columns: [], orderby: [], rollup_groups: [["region"], []], temporal_units: {}, filters: [], row_limit: 10000 } } } };
     // This screen hears of no change by itself.
-    await page.route("**/stream", route => route.abort());
+    await page.route(/\/stream(\?|$)/, route => route.abort());
+    await page.route(/\/edit(\?|$)/, route => (route.request().method() === "GET" ? route.abort() : route.continue()));
     const id = await open(page, [table, pivot]);
     const says = (text: RegExp) => expect(page.locator('[data-name="active-cell-live"]')).toContainText(text, { timeout: 30_000 });
     await expect(async () => {
@@ -269,12 +270,13 @@ test.describe("Sheets G7b rules (real server)", () => {
     await shot(page, "drill-409");
     await expect(page.getByRole("tab")).toHaveCount(1);
     await expect(async () => {
+      // The pivot's side panel may cover the value by now.
       await click(page, 2, 5);
-      await click(page, 2, 6);
+      await page.keyboard.press("ArrowRight");
       await says(/\d{4}/);
       await page.keyboard.press("Enter");
       await expect(page.getByRole("tab")).toHaveCount(2, { timeout: 5_000 });
     }).toPass({ timeout: 60_000 });
-    await expect(page.locator('[data-name="table-row-count"]').first()).toHaveText("20 rows", { timeout: 60_000 });
+    await expect(page.getByText("20 rows", { exact: true })).toBeVisible({ timeout: 60_000 });
   });
 });
