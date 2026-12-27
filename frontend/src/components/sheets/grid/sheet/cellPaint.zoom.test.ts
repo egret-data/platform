@@ -105,6 +105,8 @@ describe("sheet paint at a zoom", () => {
     };
     // As wide as autofit makes the column: the digits and 8 px on each side.
     for (const digits of [3, 7, 10, 13]) expect(wide(digits * 7 + 16, "1".repeat(digits))).toBe("1".repeat(digits));
+    // Without a format it drops the same decimals at every zoom.
+    expect(wide(120, "411522.630333333")).toBe("411522.6303333");
     for (const type of ["n", "d", "ts"]) expect(wide(60, "2026-12-27", type)).toBe("###");
     for (const type of ["s", "b", "e"]) expect(wide(60, "2026-12-27", type)).toBe("2026-12-27");
   });

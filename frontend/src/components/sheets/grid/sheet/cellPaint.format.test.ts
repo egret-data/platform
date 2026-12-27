@@ -214,6 +214,69 @@ describe("text plan", () => {
     expect(textPlan({ ...grid({ "0:1": { text: "12345678901", num: true } }), width: () => 90 }, 0, 1, measure)!.lines).toEqual(["12345678901"]);
   });
 
+  describe("a number without a format drops the decimals its column has no room for", () => {
+    // 80 px: 64 px between the paddings, so 9 characters of 7 px.
+    const shown = (text: string, num_fmt: string | null = null, width = 80, style: Partial<CellStyle> = {}) =>
+      textPlan({ ...grid({ "0:1": { text, num: true, style: { ...style, num_fmt } } }), width: () => width }, 0, 1, measure)!.lines;
+
+    it.each([
+      ["411522.630333333", 80, "411522.63"],
+      ["411522.630333333", 120, "411522.6303333"],
+      ["3141592.653589793", 80, "3141592.7"],
+      ["-411522.630333333", 80, "-411522.6"],
+      ["0.333333333333", 80, "0.3333333"],
+      // Rounded, not cut; the zeros rounding leaves are dropped, and a carry may take a digit more.
+      ["1.99999999999", 80, "2"],
+      ["99999999.99", 80, "100000000"],
+      ["12345678.5", 74, "12345679"],
+      ["-0.00000000004", 80, "0"],
+      // More digits than a double holds stay exact.
+      ["12345678901234567890.123456789", 180, "12345678901234567890.12"],
+      ["1.23456789012E+20", 80, "1.235E+20"],
+    ])("%s at %d px is %s", (text, width, want) => expect(shown(text, null, width)).toEqual([want]));
+
+    it("it is ### only when the whole part does not fit", () => {
+      expect(shown("12345678901.5")).toEqual(["###"]);
+      expect(shown("1234567890.5")).toEqual(["1234567891"]);
+      expect(shown("9999999999.5")).toEqual(["###"]);
+      expect(shown("1.5E+20", null, 40)).toEqual(["###"]);
+    });
+
+    it("one that fits keeps every digit, and the look of the cell changes nothing", () => {
+      expect(shown("1.50000000")).toEqual(["1.50000000"]);
+      for (const style of [{ wrap: "wrap" }, { wrap: "clip" }, { h: "left" }, { h: "center" }] as Partial<CellStyle>[]) expect(shown("411522.630333333", null, 80, style)).toEqual(["411522.63"]);
+      expect(shown("411522.630333333", "General")).toEqual(["411522.63"]);
+    });
+
+    it("a format keeps its decimals: ###, also one the server reads from what was typed", () => {
+      expect(shown("411522.630333", "0.000000")).toEqual(["###"]);
+      for (const text of ["$411522.630333", "411,522.630333", "41.152263033%", "2026-12-27 10:00"]) expect(shown(text)).toEqual(["###"]);
+    });
+
+    it("the number of a pivot's group keeps the mark before it", () => {
+      expect(shown("▾ 411522.630333333", null, 90)).toEqual(["▾ 411522.6"]);
+    });
+
+    it("in a proportional font it keeps as many decimals as fit", () => {
+      const width = (t: string) => [...t].reduce((w, c) => w + (c === "1" || c === "." ? 3 : 8), 0);
+      const plan = textPlan(grid({ "0:0": { text: "1.111111111111111111111111", num: true } }), 0, 0, width)!;
+      // 64 px hold 21 of these.
+      expect(plan.lines).toEqual([`1.${"1".repeat(19)}`]);
+    });
+
+    it("in a font whose 0 is its narrowest digit it still stays between the paddings", () => {
+      const width = (t: string) => [...t].reduce((w, c) => w + (c === "0" || c === "." ? 3 : 8), 0);
+      // 64 px hold "1." and 6 digits of 8 px.
+      expect(textPlan(grid({ "0:0": { text: "1.88888888888888", num: true } }), 0, 0, width)!.lines).toEqual(["1.888889"]);
+    });
+
+    it("in a merged area too, by the width of all its columns", () => {
+      const { ctx, log } = recorder();
+      paintOverlay(ctx, grid({ "0:0": { text: "411522.630333333333333333", num: true } }, [{ r0: 0, c0: 0, r1: 0, c1: 1 }]), [rectOf(0, 0), rectOf(0, 1)], measure);
+      expect(log.filter(l => l.startsWith("text:")).map(l => l.slice(5, l.indexOf("@")))).toEqual(["411522.6303333333333"]);
+    });
+  });
+
   it("text, and an error, are never ###", () => {
     const long = "1".repeat(30);
     expect(textPlan(grid({ "0:0": { text: long }, "0:1": { text: "x" } }), 0, 0, measure)!.lines).toEqual([long]);
