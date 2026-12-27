@@ -1959,7 +1959,14 @@ impl<'s> SheetReader<'s> {
                 }
             }
         };
-        let formula = matches!(when, RawWhen::Formula { .. });
+        // A number or text rule our export wrote as a formula counts as what it is.
+        let formula = match &when {
+            RawWhen::Formula { formula } => {
+                let (r0, c0, ..) = ranges[0];
+                crate::export::rules::unguarded(formula, &a1(r0, c0)).is_none()
+            }
+            _ => false,
+        };
         if self.rules.len() >= MAX_RULES || (formula && self.formula_rules >= MAX_FORMULA_RULES) {
             return self.drop_rule(RuleKind::OverLimit);
         }
