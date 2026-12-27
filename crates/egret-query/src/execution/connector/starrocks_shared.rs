@@ -136,19 +136,12 @@ fn refused_statement(statement: &[Token]) -> Option<&'static str> {
 }
 
 /// One item of a `SET` list, the first one with its `SET`. Only what is set decides, not the
-/// value: the words before the first `=`. A name after a single `@` is the person's own variable,
-/// whatever it is called; `@@` is the server's. The name has to follow at once: the engine skips
-/// characters it does not know, so anything between could hide a second `@`.
+/// value: the words before the first `=`. The engine skips characters it does not know, so only
+/// words count, and nothing between them.
 fn refused_setting(item: &[Token]) -> Option<&'static str> {
-    let item = match item {
-        [Token::Word(set), rest @ ..] if set == "SET" => rest,
-        item => item,
-    };
-    if let [Token::Symbol('@'), Token::Word(_) | Token::Text, ..] = item {
-        return None;
-    }
     let name = item.split(|t| *t == Token::Symbol('=')).next()?;
     let words = words(name);
+    let words = words.strip_prefix(&["SET"]).unwrap_or(&words);
     match *words {
         ["PASSWORD", ..] => Some("SET PASSWORD"),
         ["PROPERTY", ..] => Some("SET PROPERTY"),
@@ -212,7 +205,7 @@ mod tests {
             ("SET @@/**/global.a = 1", "SET GLOBAL"),
             ("SET @ @global.a = 1", "SET GLOBAL"),
             ("SET @#@global.a = 1", "SET GLOBAL"),
-            ("SET @password = 1, @\\@global.a = 1", "SET GLOBAL"),
+            ("SET @b = 1, @\\@global.a = 1", "SET GLOBAL"),
             ("SET @a = ';', GLOBAL b = 1", "SET GLOBAL"),
             ("SET @a = '--', GLOBAL b = 1", "SET GLOBAL"),
             ("SET @a = '/*', GLOBAL b = 1, @c = '*/'", "SET GLOBAL"),
@@ -230,6 +223,20 @@ mod tests {
             ("\u{10000}SHOW PROCESSLIST", "SHOW PROCESSLIST"),
             ("SET \u{1f600}GLOBAL a = 1", "SET GLOBAL"),
             ("SET @\u{1f600}@global.a = 1", "SET GLOBAL"),
+            ("\\SET PASSWORD FOR 'x' = 'y'", "SET PASSWORD"),
+            ("\u{1}SET PASSWORD = 'x'", "SET PASSWORD"),
+            ("\u{1f600}SET PASSWORD = 'x'", "SET PASSWORD"),
+            ("SET \\ PASSWORD = 'x'", "SET PASSWORD"),
+            ("\\SET PROPERTY FOR 'x' 'a' = 'b'", "SET PROPERTY"),
+            ("\u{1}SET PROPERTY FOR 'x' 'a' = 'b'", "SET PROPERTY"),
+            ("\u{1f600}SET PROPERTY FOR 'x' 'a' = 'b'", "SET PROPERTY"),
+            ("\\SET DEFAULT ROLE ALL TO x", "SET DEFAULT ROLE"),
+            ("\u{1}SET DEFAULT ROLE ALL TO x", "SET DEFAULT ROLE"),
+            ("\u{1f600}SET DEFAULT \\ ROLE ALL TO x", "SET DEFAULT ROLE"),
+            // Also a person's own variable of such a name: an exception for it needs the exact
+            // place of every character the engine skips.
+            ("SET @password = 1", "SET PASSWORD"),
+            ("SET @a = 1, @global = 2", "SET GLOBAL"),
         ] {
             assert_eq!(refused(sql), Some(Refusal::Statement(name)), "{sql}");
         }
@@ -264,8 +271,6 @@ mod tests {
             "UPDATE t /* c */ SET scope = 'global', password = 1",
             "SET query_timeout = 300, @a = 'PASSWORD'",
             "SET @a = 'GLOBAL'",
-            "SET @password = 1",
-            "SET @a = 1, @global = 2, @`property` = 3",
             "SET query_timeout = @@GLOBAL.query_timeout",
             "SET SESSION query_timeout = 300",
             "SET ROLE ALL",
