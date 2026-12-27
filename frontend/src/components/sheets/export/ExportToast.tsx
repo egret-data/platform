@@ -64,8 +64,8 @@ export function ExportToast({ entries, onCancel, onDismiss }: { entries: readonl
               </p>
               {job?.state === "done" && job.truncated && <p className="text-xs text-warning">{truncatedText(job.rows_written)}</p>}
               {job?.state === "done" &&
-                (job.warnings ?? []).map(w => (
-                  <p key={w.message} className="break-words text-xs text-warning">
+                (job.warnings ?? []).map((w, i) => (
+                  <p key={i} className="break-words text-xs text-warning">
                     {w.message}
                   </p>
                 ))}

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import type { ImportColumn, ImportPreview, ImportResult, SheetTab } from "@/api/generated/model";
+import { importNotices, keptText } from "../importNotices";
 import { ImportPreviewDialog } from "../ImportPreviewDialog";
 import { useImport } from "../useImport";
 
@@ -379,5 +380,65 @@ describe("import preview: QA findings (S4 F4)", () => {
     await u.click(screen.getByRole("button", { name: "Cancel" }));
     await u.upload(screen.getByLabelText("Pick a file"), new File(["a\tb"], "TAB.TSV"));
     await waitFor(() => expect(api.sheetsUploadImport).toHaveBeenCalledTimes(2));
+  });
+
+  describe("the formats of an Excel file (G7b F4)", () => {
+    const w = (code: string, message: string, count: number | null = null) => ({ code, message, column: null, count }) as ImportPreview["warnings"][number];
+    const STYLED: ImportPreview = {
+      ...XLSX,
+      formats: { styled_cells: 1234, merges: 2, rules: 1 },
+      warnings: [
+        w("formulas_as_values", "Formulas are imported as their last values."),
+        w("formats_changed", "The formats of 12 cells were changed to the closest Egret format.", 12),
+        w("merges_dropped", "1 merged area was left out.", 1),
+        w("rules_dropped", "3 conditional formatting rules were left out: data bars, icon sets.", 3),
+      ],
+    };
+    const lines = () => within(screen.getByRole("list", { name: "What the import changes" })).getAllByRole("listitem").map(l => l.textContent);
+    const body = () => api.sheetsCommitImport.mock.calls[0]![3];
+
+    it("are kept unless one says no: what is kept and what is lost, a line each, before the import", async () => {
+      api.sheetsCommitImport.mockResolvedValue(reply(RESULT, 201));
+      const { u } = await openPreview(STYLED, "sales.xlsx");
+      expect(screen.getByRole("switch", { name: "Keep formatting" })).toBeChecked();
+      expect(screen.getByText("1,234 formatted cells, 2 merged areas, 1 conditional formatting rule.")).toBeVisible();
+      expect(lines()).toEqual(STYLED.warnings.map(x => x.message));
+      await u.click(screen.getByRole("button", { name: "Import" }));
+      expect(body()).toMatchObject({ keep_formats: true });
+    });
+
+    it("switched off: the list is about the values only, and says the merged areas are split", async () => {
+      api.sheetsCommitImport.mockResolvedValue(reply(RESULT, 201));
+      const { u } = await openPreview(STYLED, "sales.xlsx");
+      await u.click(screen.getByRole("switch", { name: "Keep formatting" }));
+      expect(lines()).toEqual(["Formulas are imported as their last values.", "3 merged areas are split; each keeps its value in the top-left cell."]);
+      expect(screen.queryByText(/1,234 formatted cells/)).toBeNull();
+      await u.click(screen.getByRole("switch", { name: "Keep formatting" }));
+      expect(lines()).toHaveLength(4);
+      await u.click(screen.getByRole("switch", { name: "Keep formatting" }));
+      await u.click(screen.getByRole("button", { name: "Import" }));
+      expect(body()).toMatchObject({ keep_formats: false });
+    });
+
+    it("a CSV file has none: no switch, and nothing is sent about it", async () => {
+      api.sheetsCommitImport.mockResolvedValue(reply(RESULT, 201));
+      const { u } = await openPreview();
+      expect(screen.queryByRole("switch", { name: "Keep formatting" })).toBeNull();
+      await u.click(screen.getByRole("button", { name: "Import" }));
+      expect(body()).not.toHaveProperty("keep_formats");
+    });
+
+    it("one of a thing is said as one; a code this screen does not know shows the server's sentence", () => {
+      const list = (warnings: ImportPreview["warnings"], keep = true, merges = 0) => importNotices({ warnings, formats: { styled_cells: 0, merges, rules: 0 } }, keep);
+      expect(list([w("merged_cells", "Merged cells were split.", 1)])).toEqual(["1 merged area is split; it keeps its value in the top-left cell."]);
+      expect(list([w("fake_leap_day", "x", 1), w("fake_leap_day", "x", 2)])).toEqual(["1 cell holds 1900-02-29, a day that does not exist, and shows #VALUE!.", "2 cells hold 1900-02-29, a day that does not exist, and show #VALUE!."]);
+      expect(list([w("from_the_future", "Something new.", 7)])).toEqual(["Something new."]);
+      expect(list([w("from_the_future", "Something new.", 7)], false, 1)).toEqual(["Something new.", "1 merged area is split; it keeps its value in the top-left cell."]);
+      // The server says it itself for an import without formats: once is enough.
+      expect(list([w("merged_cells", "x", 2)], false, 2)).toHaveLength(1);
+      expect(list([w("too_many_cells", "Too many.", 9)])).toEqual([]);
+      expect(keptText({ styled_cells: 1, merges: 0, rules: 2 })).toBe("1 formatted cell, 2 conditional formatting rules.");
+      expect(keptText({ styled_cells: 0, merges: 0, rules: 0 })).toBeNull();
+    });
   });
 });
