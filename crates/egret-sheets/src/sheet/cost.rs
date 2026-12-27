@@ -427,6 +427,53 @@ fn range_cells(node: &Node, row: i32, col: i32) -> u64 {
     total
 }
 
+/// Functions IronCalc runs over the used rows only when a range is a whole column. The others walk
+/// all 1,048,576 rows (measured 2026-12-27, release build, 20,000 filled rows: `COUNTIF(A:A,…)`
+/// 0.4 ms a call, `AVERAGE(A:A)` 82 ms, `VLOOKUP(…,A:B,…)` 246 ms).
+const CLIPS_COLUMNS: [&str; 9] = [
+    "SUM",
+    "COUNTIF",
+    "COUNTIFS",
+    "SUMIF",
+    "SUMIFS",
+    "AVERAGEIF",
+    "AVERAGEIFS",
+    "MINIFS",
+    "MAXIFS",
+];
+
+/// Range cells one evaluation of `node` visits, for a sheet whose used area is at most `used`
+/// (rows, columns). [`is_weighted`] functions have their own count; theirs is included here too.
+pub(crate) fn range_reads(node: &Node, row: i32, col: i32, used: (u64, u64)) -> u64 {
+    const ALL_ROWS: u64 = 1_048_576;
+    const ALL_COLS: u64 = 16_384;
+    let mut total = 0u64;
+    let mut stack = vec![(node, false)];
+    let mut inner = Vec::new();
+    while let Some((n, clips)) = stack.pop() {
+        if let Some((mut r, mut c)) = range_shape(n, row, col) {
+            if clips && r >= ALL_ROWS {
+                r = used.0;
+            }
+            if clips && c >= ALL_COLS {
+                c = used.1;
+            }
+            total = total.saturating_add(r.saturating_mul(c));
+            continue;
+        }
+        let clips = match n {
+            Node::FunctionKind { kind, .. } => {
+                let lang = ironcalc_base::language::get_default_language();
+                CLIPS_COLUMNS.contains(&bare_upper(&kind.to_localized_name(lang)).as_str())
+            }
+            _ => false,
+        };
+        children(n, &mut inner);
+        stack.extend(inner.drain(..).map(|n| (n, clips)));
+    }
+    total
+}
+
 /// Rows and columns of a range node, or `None` when `n` is not a range.
 fn range_shape(n: &Node, row: i32, col: i32) -> Option<(u64, u64)> {
     match n {

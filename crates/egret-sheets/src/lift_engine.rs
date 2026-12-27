@@ -519,6 +519,7 @@ pub(crate) async fn prepare(
     let mut tabs = Vec::new();
     let mut engine = Vec::new();
     let mut unsettled = false;
+    let mut masked_calcs = BTreeMap::new();
     for t in crate::doc::data_sources(&wb.doc).iter() {
         let Some(src) = &t.source else { continue };
         let resolved: ResolvedSource = match source::resolve(&st.db, &*st.pdp, ctx, src).await {
@@ -580,6 +581,15 @@ pub(crate) async fn prepare(
         };
         let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
         let flags = crate::mask::flags(&st.db.pool, ctx, &resolved, &names).await;
+        let calcs: BTreeSet<String> = crate::calc::masked_flags(t, &columns, &flags, &[])
+            .into_iter()
+            .zip(&t.calculated)
+            .filter(|(f, _)| *f == Some(true))
+            .map(|(_, c)| c.name.trim().to_lowercase())
+            .collect();
+        if !calcs.is_empty() {
+            masked_calcs.insert(t.name.to_lowercase(), calcs);
+        }
         let masked: BTreeSet<String> = names
             .iter()
             .zip(flags)
@@ -620,6 +630,7 @@ pub(crate) async fn prepare(
         max_queries: crate::sheet::lift::MAX_LIFT_QUERIES,
         deadline: Some(deadline),
         unsettled,
+        masked_calcs,
     }))
 }
 

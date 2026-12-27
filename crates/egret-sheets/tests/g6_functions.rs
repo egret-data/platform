@@ -42,6 +42,7 @@ fn env(lifter: Arc<Fake>, tabs: &[&str]) -> LiftEnv {
         max_queries: MAX_LIFT_QUERIES,
         deadline: None,
         unsettled: false,
+        masked_calcs: Default::default(),
     }
 }
 
