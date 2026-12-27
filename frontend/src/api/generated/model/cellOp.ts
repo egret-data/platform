@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { Anchor } from './anchor';
+import type { Banding } from './banding';
 import type { BorderPreset } from './borderPreset';
 import type { BorderSide } from './borderSide';
 import type { CellAddr } from './cellAddr';
@@ -14,6 +15,7 @@ import type { CellSource } from './cellSource';
 import type { ChartPx } from './chartPx';
 import type { ClearWhat } from './clearWhat';
 import type { CommentAttachItem } from './commentAttachItem';
+import type { CondRule } from './condRule';
 import type { CopyMode } from './copyMode';
 import type { MergeMode } from './mergeMode';
 import type { SheetObject } from './sheetObject';
@@ -283,4 +285,46 @@ export type CellOp = {
   /** @maxItems 500 */
   accept_unknown: string[];
   op: 'explode';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  /** @nullable */
+  object?: string | null;
+  rule: CondRule;
+  /** @minimum 0 */
+  at: number;
+  op: 'cond_insert';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  /** @nullable */
+  object?: string | null;
+  rule: CondRule;
+  op: 'cond_update';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  /** @nullable */
+  object?: string | null;
+  id: string;
+  op: 'cond_delete';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  /** @nullable */
+  object?: string | null;
+  id: string;
+  /** @minimum 0 */
+  to: number;
+  op: 'cond_move';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  band: Banding;
+  op: 'band_set';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  id: string;
+  op: 'band_delete';
 };

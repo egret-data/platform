@@ -47,6 +47,8 @@ import type {
   ExportRequest,
   ExtractPreview,
   ExtractPreviewRequest,
+  FormatViewRequest,
+  FormatViewResponse,
   FormulaCheckRequest,
   FormulaCheckResponse,
   FunctionList,
@@ -6485,7 +6487,7 @@ export const getSheetsApplyOpsUrl = (ws: string,
 }
 
 /**
- * Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.
+ * Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. An `object_update` that renames a table rewrites `Name[Col]` in every sheet and calculated formula in the same save and answers `reload: true` when it rewrote anything. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`. The `cond_*` ops edit conditional formatting rules and the `band_*` ops alternating colours; inserting, deleting and moving cells carries both along, and `cond_formats` and `banding` then hold the full new lists.
  * @summary Apply edit ops to a sheet tab
  */
 export const sheetsApplyOps = async (ws: string,
@@ -6549,6 +6551,126 @@ export const useSheetsApplyOps = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getSheetsApplyOpsMutationOptions(options), queryClient);
+    }
+    export type sheetsFormatViewResponse200 = {
+  data: FormatViewResponse
+  status: 200
+}
+
+export type sheetsFormatViewResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsFormatViewResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsFormatViewResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsFormatViewResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsFormatViewResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type sheetsFormatViewResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsFormatViewResponseSuccess = (sheetsFormatViewResponse200) & {
+  headers: Headers;
+};
+export type sheetsFormatViewResponseError = (sheetsFormatViewResponse400 | sheetsFormatViewResponse401 | sheetsFormatViewResponse403 | sheetsFormatViewResponse404 | sheetsFormatViewResponse410 | sheetsFormatViewResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsFormatViewResponse = (sheetsFormatViewResponseSuccess | sheetsFormatViewResponseError)
+
+export const getSheetsFormatViewUrl = (ws: string,
+    id: string,
+    tab: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tabs/${encodeURIComponent(tab)}/cells/format-view`
+}
+
+/**
+ * What the conditional formatting rules set on the cells of the range, worked out from the caller's own values, so two people may see different colours. Ask only when the sheet has rules, and again after an edit. A rule that cannot run for the caller is in `skipped` and colours nothing; the values are never affected.
+ * @summary Colours of a sheet tab's rules for the visible cells
+ */
+export const sheetsFormatView = async (ws: string,
+    id: string,
+    tab: string,
+    formatViewRequest: FormatViewRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsFormatViewResponse> => {
+
+  return customInstance<sheetsFormatViewResponse>(getSheetsFormatViewUrl(ws,id,tab),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(formatViewRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsFormatViewMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsFormatView>>, TError,{ws: string;id: string;tab: string;data: FormatViewRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsFormatView>>, TError,{ws: string;id: string;tab: string;data: FormatViewRequest}, TContext> => {
+
+const mutationKey = ['sheetsFormatView'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsFormatView>>, {ws: string;id: string;tab: string;data: FormatViewRequest}> = (props) => {
+          const {ws,id,tab,data} = props ?? {};
+
+          return  sheetsFormatView(ws,id,tab,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsFormatViewMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsFormatView>>>
+    export type SheetsFormatViewMutationBody = FormatViewRequest
+    export type SheetsFormatViewMutationError = ErrorBody
+
+    /**
+ * @summary Colours of a sheet tab's rules for the visible cells
+ */
+export const useSheetsFormatView = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsFormatView>>, TError,{ws: string;id: string;tab: string;data: FormatViewRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsFormatView>>,
+        TError,
+        {ws: string;id: string;tab: string;data: FormatViewRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsFormatViewMutationOptions(options), queryClient);
     }
     export type sheetsReadCellsResponse200 = {
   data: ReadCellsResponse

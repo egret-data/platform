@@ -13,5 +13,6 @@ export const ExportWarningCode = {
   text_truncated: 'text_truncated',
   not_a_number: 'not_a_number',
   merges_not_exported: 'merges_not_exported',
+  rules_not_exported: 'rules_not_exported',
   formats_not_in_csv: 'formats_not_in_csv',
 } as const;

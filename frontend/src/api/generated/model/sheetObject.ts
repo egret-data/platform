@@ -42,8 +42,12 @@ export type SheetObject = {
   frozen?: FrozenConfig;
   styles?: null | TableStyles;
   /**
-     * Conditional formatting of this table's columns, first rule first (G7b); absent when
-     * there is none.
+     * Conditional formatting of this table's columns, first rule first (G7b).
+     *
+     * A rule names columns, so a workbook or version the server sends never has them: read
+     * `ObjectHeader.cond_formats`. The answer to an edit has them for a table whose rules
+     * that edit changed. Sent without them, a table that is stored keeps its rules;
+     * `cond_delete` removes one.
      * @maxItems 100
      */
   cond_formats?: CondRule[];
