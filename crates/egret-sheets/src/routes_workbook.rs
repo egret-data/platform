@@ -182,6 +182,9 @@ pub enum SheetsHttpError {
     NotTrashed,
     /// 403 `source_forbidden`: the viewer may not read the tab's source.
     SourceForbidden { object: String },
+    /// 400 `source_missing`: the engine could not read a source a table was to be made of; the
+    /// message says which, without the engine's words.
+    SourceMissing { message: String },
     /// 400 `invalid_session`: malformed, tampered or for another workbook/tab.
     InvalidSession,
     /// 403 `session_forbidden`: the session was issued to another viewer.
@@ -437,6 +440,15 @@ impl IntoResponse for SheetsHttpError {
                     error: format!("you do not have read access to {object}"),
                     code: Some("source_forbidden".into()),
                     details: Some(serde_json::json!({ "object": object })),
+                }),
+            )
+                .into_response(),
+            Self::SourceMissing { message } => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: message,
+                    code: Some("source_missing".into()),
+                    details: None,
                 }),
             )
                 .into_response(),
@@ -2823,6 +2835,19 @@ pub(crate) async fn describe(
     src: &ResolvedSource,
     pins: &BTreeMap<String, i64>,
 ) -> SheetsResult<Vec<egret_core::ColumnMeta>> {
+    describe_unscrubbed(st, ctx, src, pins)
+        .await
+        .map_err(|e| scrubbed_engine_error(e, src))
+}
+
+/// [`describe`] with the engine's own error: for a caller that has to tell a missing table from
+/// an engine that is down. Its text never goes to a client.
+async fn describe_unscrubbed(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+    pins: &BTreeMap<String, i64>,
+) -> Result<Vec<egret_core::ColumnMeta>, Error> {
     st.exec
         .describe_as(
             ctx.workspace_id.0,
@@ -2831,7 +2856,19 @@ pub(crate) async fn describe(
             &src.describe_sql(pins),
         )
         .await
-        .map_err(|e| scrubbed_engine_error(e, src))
+}
+
+/// What a person is told about a source the engine answered it cannot read.
+fn source_missing(spec: &TabSource, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+    let message = match spec {
+        TabSource::Table { .. } => format!(
+            "{} could not be read: it does not exist, or it is not a table. Check its name.",
+            src.object
+        ),
+        _ => "The query of this table could not be read. Check its SQL and the tables it names."
+            .to_string(),
+    };
+    domain(SheetsHttpError::SourceMissing { message })
 }
 
 /// G3 A6: the caller must be able to read a source before a document stores it. The order is the
@@ -2856,14 +2893,13 @@ pub(crate) async fn probe_source(
         Err(e) if strict => return Err(source_error(e)),
         Err(_) => return Ok(None),
     };
-    match describe(st, ctx, &src, &BTreeMap::new()).await {
+    match describe_unscrubbed(st, ctx, &src, &BTreeMap::new()).await {
         Ok(cols) => Ok(Some(cols)),
-        Err(e)
-            if strict || matches!(e, ApiError::Domain(SheetsHttpError::SourceForbidden { .. })) =>
-        {
-            Err(e)
-        }
-        Err(_) => Ok(None),
+        Err(e @ Error::Forbidden) => Err(scrubbed_engine_error(e, &src)),
+        Err(_) if !strict => Ok(None),
+        // The statement is egret's own, so the engine refusing it means the source.
+        Err(Error::InvalidInput(_) | Error::NotFound(_)) => Err(source_missing(spec, &src)),
+        Err(e) => Err(scrubbed_engine_error(e, &src)),
     }
 }
 
