@@ -1,33 +1,42 @@
 import { ChevronDown } from "lucide-react";
-import { useId, useState, type KeyboardEvent } from "react";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { parseNameBox, type Jump, type NameBoxLimits } from "./nameBoxParse";
+import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { parseNameBox, type Jump, type NameBoxLimits, type NamedTable } from "./nameBoxParse";
 
 export interface NameBoxProps {
-  /** The active cell (`B5`) or range (`A1:D20`), shown while the box is not being typed in. */
+  /** The active cell (`B5`), range (`A1:D20`) or the name of the table the cursor is in, shown while the box is not being typed in. */
   address: string;
   tabNames: string[];
+  /** The workbook's connected tables; without any the box is about cells and tabs only. */
+  tables?: readonly NamedTable[];
   limits: NameBoxLimits;
   onJump: (jump: Jump) => void;
-  /** Enter that jumped, or Esc: the grid takes focus back. */
-  onDone: () => void;
+  /** Enter that jumps (`jumps`), or Esc: the grid takes focus back. */
+  onDone: (jumps: boolean) => void;
 }
 
-/** The box left of the formula bar: shows where the cursor is, and jumps to a typed address or tab. */
-export function NameBox({ address, tabNames, limits, onJump, onDone }: NameBoxProps) {
+const NO_TABLES: readonly NamedTable[] = [];
+
+/** The box left of the formula bar: shows where the cursor is, and jumps to a typed address, table or tab. */
+export function NameBox({ address, tabNames, tables = NO_TABLES, limits, onJump, onDone }: NameBoxProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const errorId = useId();
+  const went = useRef(false);
+  const jumpTo = (jump: Jump) => {
+    went.current = jump.kind === "table";
+    onJump(jump);
+  };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
       setDraft(null);
       setError(null);
-      onDone();
+      onDone(false);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      const result = parseNameBox(draft ?? address, tabNames, limits);
+      const result = parseNameBox(draft ?? address, tabNames, limits, tables);
       if (!result.ok) {
         setError(result.error);
         return;
@@ -35,7 +44,7 @@ export function NameBox({ address, tabNames, limits, onJump, onDone }: NameBoxPr
       setDraft(null);
       setError(null);
       // Focus first: the grid reselects its first cell when it takes focus, which would undo the jump.
-      onDone();
+      onDone(true);
       onJump(result.jump);
     }
   };
@@ -49,6 +58,7 @@ export function NameBox({ address, tabNames, limits, onJump, onDone }: NameBoxPr
         aria-describedby={error !== null ? errorId : undefined}
         spellCheck={false}
         autoComplete="off"
+        title={address}
         value={draft ?? address}
         onFocus={event => event.currentTarget.select()}
         onChange={event => {
@@ -63,15 +73,36 @@ export function NameBox({ address, tabNames, limits, onJump, onDone }: NameBoxPr
         className="h-7 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm font-medium aria-invalid:border-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
       <DropdownMenu>
-        <DropdownMenuTrigger aria-label="Go to tab" className="h-7 w-5 shrink-0 rounded text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <DropdownMenuTrigger aria-label={tables.length > 0 ? "Go to table or tab" : "Go to tab"} className="h-7 w-5 shrink-0 rounded text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <ChevronDown aria-hidden className="mx-auto h-3 w-3" />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
-          {tabNames.map(name => (
-            <DropdownMenuItem key={name} onSelect={() => onJump({ kind: "tab", tab: name })}>
-              {name}
-            </DropdownMenuItem>
-          ))}
+        <DropdownMenuContent
+          align="start"
+          className="max-h-[60vh] overflow-y-auto"
+          onCloseAutoFocus={event => {
+            // The table that was picked has the focus; the menu must not take it back to its button.
+            if (went.current) event.preventDefault();
+            went.current = false;
+          }}
+        >
+          {tables.length > 0 && (
+            <DropdownMenuGroup aria-labelledby={`${errorId}-tables`}>
+              <DropdownMenuLabel id={`${errorId}-tables`}>Tables</DropdownMenuLabel>
+              {tables.map(table => (
+                <DropdownMenuItem key={table.id} onSelect={() => jumpTo({ kind: "table", tab: table.tab, id: table.id })}>
+                  {table.name}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          )}
+          <DropdownMenuGroup aria-labelledby={tables.length > 0 ? `${errorId}-tabs` : undefined}>
+            {tables.length > 0 && <DropdownMenuLabel id={`${errorId}-tabs`}>Sheets</DropdownMenuLabel>}
+            {tabNames.map(name => (
+              <DropdownMenuItem key={name} onSelect={() => jumpTo({ kind: "tab", tab: name })}>
+                {name}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
       {error !== null && (

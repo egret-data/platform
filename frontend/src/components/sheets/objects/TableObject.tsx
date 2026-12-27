@@ -66,6 +66,8 @@ export interface TableObjectProps {
   onHeaderMenu?: (columnId: string, at: Rectangle) => void;
   /** The columns this viewer has, and why the rows cannot be read, each time either changes. Must be stable. */
   onRead?: (read: TableRead) => void;
+  /** Ctrl+G: asks for a row to go to. */
+  onGoToRow?: () => void;
   /** Counts up when the person asks to read an unpinned table again (Refresh now). */
   again?: number;
   gridlines?: boolean;
@@ -100,7 +102,7 @@ const OPEN_FAILED = "This table could not be read from its source.";
  * Its columns are as wide as the sheet's under it, so the sheet's letters line up; the ones past its last sheet column are
  * reached by scrolling sideways inside. Cells are read-only.
  */
-export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, bridge, onSelection, onSelect, onHeaderMenu, onRead, again: readAgain = 0, gridlines = true, zoom = 1, movable, chips, menu }: TableObjectProps) {
+export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, bridge, onSelection, onSelect, onHeaderMenu, onRead, onGoToRow, again: readAgain = 0, gridlines = true, zoom = 1, movable, chips, menu }: TableObjectProps) {
   // The server could not describe the table for this viewer. Someone without access is not asked again; after another failure
   // Retry asks; a save that got in between is simply read again.
   // What it said holds for the source the table had then: one changed since is asked itself.
@@ -373,6 +375,10 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
       openColumn();
     }
     const key = event.key.toLowerCase();
+    if (inGrid && onGoToRow !== undefined && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && key === "g") {
+      event.preventDefault();
+      onGoToRow();
+    }
     if (!((event.ctrlKey || event.metaKey) && (key === "z" || key === "y"))) event.stopPropagation();
   };
 

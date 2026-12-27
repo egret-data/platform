@@ -46,6 +46,7 @@ export interface SheetTablesProps {
   onChange?: TableWithMenusProps["onChange"];
   live?: TableWithMenusProps["live"];
   again?: number;
+  onGoToRow?: () => void;
 }
 
 const NO_PLACES: readonly PivotPlace[] = [];
@@ -55,7 +56,7 @@ const NOTHING = () => undefined;
  * The connected tables of a sheet, over its cells, and what its pivots say of themselves: their values are cells of the sheet.
  * Charts (G5) are not drawn here yet; a table that fills its sheet is drawn as a data tab (`FillTablePane`).
  */
-export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, onDrop, refusal = null, onDismiss, tableMenu, enter = null, onEntered = NOTHING, onChange, live, again }: SheetTablesProps) {
+export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, onDrop, refusal = null, onDismiss, tableMenu, enter = null, onEntered = NOTHING, onChange, live, again, onGoToRow }: SheetTablesProps) {
   const placeOf = useMemo(() => new Map(places.map(p => [p.id, p] as const)), [places]);
   const shown = useMemo(() => objects.filter(o => (o.type === "table" && o.fill_sheet !== true) || (o.type === "pivot" && placeOf.has(o.id))), [objects, placeOf]);
   const extents = useMemo(() => new Map(places.map((p): [string, PivotExtent] => [p.id, { rows: p.range.r1 - p.range.r0 + 1, cols: p.range.c1 - p.range.c0 + 1 }])), [places]);
@@ -84,7 +85,7 @@ export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mo
         o.type === "pivot" ? (
           <PivotBadge ws={ws} place={placeOf.get(o.id)!} phase={pivots?.phase ?? "idle"} fields={"tab" in o.viz.source ? fieldsOf(o.viz.source.tab) : []} onRun={run} rowHeight={host.rowHeight(o.anchor.r)} />
         ) : (
-          <Placed movable={onDrop !== undefined} bridge={bridge} table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} onSelect={onSelect} mode={mode} canWrite={canWrite} gridlines={gridlines} menu={tableMenu?.(o as TableObjectDoc)} enter={enter} onEntered={onEntered} onChange={onChange} live={live} again={again} />
+          <Placed movable={onDrop !== undefined} bridge={bridge} table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} onSelect={onSelect} mode={mode} canWrite={canWrite} gridlines={gridlines} menu={tableMenu?.(o as TableObjectDoc)} enter={enter} onEntered={onEntered} onChange={onChange} live={live} again={again} onGoToRow={onGoToRow} />
         )
       }
     />
@@ -107,7 +108,7 @@ export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mo
   );
 }
 
-function Placed({ table, box, host, active, onSelect, enter, onEntered, ...rest }: { table: TableObjectDoc; box: Box; host: HostGeometry; active: boolean } & Pick<SheetTablesProps, "ws" | "workbookId" | "mode" | "bridge" | "canWrite" | "gridlines" | "onSelect" | "onChange" | "live" | "again"> & Required<Pick<SheetTablesProps, "enter" | "onEntered">> & { header: ObjectHeader | null; movable: boolean; menu?: ReactNode }) {
+function Placed({ table, box, host, active, onSelect, enter, onEntered, ...rest }: { table: TableObjectDoc; box: Box; host: HostGeometry; active: boolean } & Pick<SheetTablesProps, "ws" | "workbookId" | "mode" | "bridge" | "canWrite" | "gridlines" | "onSelect" | "onChange" | "live" | "again" | "onGoToRow"> & Required<Pick<SheetTablesProps, "enter" | "onEntered">> & { header: ObjectHeader | null; movable: boolean; menu?: ReactNode }) {
   const { r, c } = table.anchor;
   const handle = useRef<TableHandle | null>(null);
   useEnterTable({ id: table.id, handle, request: enter, onSelect, onEntered });

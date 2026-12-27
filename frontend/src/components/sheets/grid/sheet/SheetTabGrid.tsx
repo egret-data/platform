@@ -25,7 +25,7 @@ import { clampHostRange, stopBefore } from "../../objects/tableNav";
 import { contains, intersects } from "../../objects/pivot/pivotPlaces";
 import { useTableBridge, type TableBridge } from "../../objects/useTableBridge";
 import { WorkbookFormulaBar } from "../../shell/WorkbookFormulaBar";
-import { formatAddress, type Jump } from "../../shell/nameBoxParse";
+import { formatAddress, type Jump, type NamedTable } from "../../shell/nameBoxParse";
 import { autofitWidths, clampSize, resizeOp } from "./headerOps";
 import { useFillHandle } from "./fillWiring";
 import { refRegions } from "./refBorders";
@@ -83,6 +83,8 @@ export interface SheetTabGridProps {
   /** Every tab's name, for the name box's list and `Sheet2!C3`. */
   tabNames?: string[];
   /** The name box asked for another tab (a tab name or `Other!C3`): the workbook switches there. */
+  /** The workbook's connected tables, for the name box. */
+  namedTables?: readonly NamedTable[];
   onJumpTab?: (jump: Jump) => void;
   /** A jump that arrived with this tab (the name box on another tab asked for `Here!C3`); `seq` makes each one new. */
   jumpRequest?: JumpRequest | null;
@@ -166,7 +168,7 @@ function stopAtTables(next: GridSelection, before: GridSelection, footprints: re
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], namedTables, onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo }: SheetTabGridProps) {
   // The screen knows every undo stack; without it (a grid on its own) this sheet's is all there is.
   const undo = onUndo ?? (() => void ops.undo());
   const redo = onRedo ?? (() => void ops.redo());
@@ -613,7 +615,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   // The name box: a cell or range on this tab selects it and scrolls to its top-left; another tab is the workbook's call.
   const jumpTo = useCallback(
     (j: Jump) => {
-      if (j.kind === "tab" || (j.tab !== undefined && j.tab !== tab)) {
+      // A table of this sheet is entered, scrolled to first when it is far away.
+      if (j.kind === "table" && enterTable(j.id)) return;
+      if (j.kind === "table" || j.kind === "tab" || (j.tab !== undefined && j.tab !== tab)) {
         onJumpTab?.(j);
         return;
       }
@@ -622,7 +626,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       // As a press on it: a draft still open, in the cell or in the formula bar, is saved first.
       chooseCells.current({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [r.c0, r.r0], range: { x: r.c0, y: r.r0, width: r.c1 - r.c0 + 1, height: r.r1 - r.r0 + 1 }, rangeStack: [] } });
     },
-    [onJumpTab, tab],
+    [enterTable, onJumpTab, tab],
   );
   const lastJump = useRef<number | null>(null);
   useEffect(() => {
@@ -928,11 +932,15 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         <WorkbookFormulaBar
           mode="cell"
           nameBox={{
-            address: shownAddress,
+            address: object?.type === "table" ? object.name : shownAddress,
             tabNames,
+            tables: namedTables,
             limits: { rows: source.rowCount(), cols: source.colCount() },
             onJump: jumpTo,
-            onDone: () => gridRef.current?.focus(),
+            // Esc in the box goes back to where the person was: into the table, when one is selected.
+            onDone: jumps => {
+              if (jumps || object?.type !== "table" || !focusTable(object.id)) gridRef.current?.focus();
+            },
           }}
           row={activeRow}
           col={activeCol}

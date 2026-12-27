@@ -93,6 +93,7 @@ import { editTable, fillTable, tableObjects, tableTab, unfilled, type TableObjec
 import { LiveTables } from "@/components/sheets/objects/liveTables";
 import { optionsTable } from "@/components/sheets/objects/optionsAction";
 import { TablePane } from "@/components/sheets/objects/TablePanel";
+import { TableStatus } from "@/components/sheets/objects/TableStatus";
 import { RefreshSection } from "@/components/sheets/refresh/RefreshSection";
 import { StepStores } from "@/components/sheets/doc/stepStore";
 import { redoFrom, undoFrom } from "@/components/sheets/doc/docHistory";
@@ -845,6 +846,7 @@ function Workbench({
   const sheetSelection = useMemo(() => selectionFromGrid(gridSelection, visibleIds), [gridSelection, visibleIds]);
   const summarize = useMemo(() => source.summary.bind(source), [source]);
   const [goToOpen, setGoToOpen] = useState(false);
+  const openGoToRow = useCallback(() => setGoToOpen(true), []);
   const [jump, setJump] = useState<{ row: number; col: number; seq: number } | null>(null);
   const [edgeFailure, setEdgeFailure] = useState<{ source: ServerWindowSource; error: unknown } | null>(null);
   const edgeError = edgeFailure?.source === source ? edgeFailure.error : null;
@@ -863,8 +865,29 @@ function Workbench({
   const goToRow = useCallback((row: number) => landOn(activeCol, row), [activeCol, landOn]);
   // The name box (G1 T4). A jump to another tab switches there first; a cell on that tab is applied once it is open.
   const [pendingJump, setPendingJump] = useState<(JumpRequest & { key: string }) | null>(null);
+  /** The tab whose grid takes the focus once it is there. */
+  const focusGridFor = useRef<string | null>(null);
+  const [enterTable, setEnterTable] = useState<EnterRequest | null>(null);
+  const onTableEntered = useCallback(() => setEnterTable(null), []);
+  /** To a table, wherever it is: its sheet opens, scrolls to it and gives it the keys. One that fills its sheet is that sheet. */
+  const jumpToTable = useCallback(
+    (key: string) => {
+      const found = findObject(value.doc, key);
+      if (found?.object.type !== "table") return;
+      const { host, object } = found;
+      if (object.fill_sheet === true) focusGridFor.current = host.key;
+      else {
+        const { r, c } = object.anchor;
+        setPendingJump(p => ({ key: host.key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: key }));
+        setEnterTable(e => ({ id: key, seq: (e?.seq ?? 0) + 1 }));
+      }
+      edit(x => ({ ...x, doc: { ...x.doc, active_tab: host.key } }));
+    },
+    [edit, value.doc],
+  );
   const jumpToTab = useCallback(
     (j: Jump) => {
+      if (j.kind === "table") return jumpToTable(j.id);
       const name = (j.tab ?? "").toLowerCase();
       const target = (value.doc.tabs ?? []).find(t => t.name.toLowerCase() === name);
       if (target === undefined) return;
@@ -874,7 +897,7 @@ function Workbench({
       }
       edit(c => ({ ...c, doc: { ...c.doc, active_tab: target.key } }));
     },
-    [edit, value.doc.tabs],
+    [edit, jumpToTable, value.doc.tabs],
   );
   useEffect(() => {
     // A cell asked for on a data tab from another tab: land on it once that tab's rows are there.
@@ -884,12 +907,13 @@ function Workbench({
   }, [pendingJump, activeKey, tab, sheetTab, vizTab, rowCount, landOn]);
   const jumpOnData = useCallback(
     (j: Jump) => {
-      if (j.kind === "tab" || (j.tab !== undefined && j.tab.toLowerCase() !== (hostTab?.name ?? "").toLowerCase())) return jumpToTab(j);
+      if (j.kind === "table" && j.id === dataKey) return giveFocusToGrid();
+      if (j.kind === "table" || j.kind === "tab" || (j.tab !== undefined && j.tab.toLowerCase() !== (hostTab?.name ?? "").toLowerCase())) return jumpToTab(j);
       // On a data tab a range lands on its top-left cell: the grid has no programmatic range selection.
       if (j.kind === "cell") landOn(j.c, j.r);
       else landOn(j.c0, j.r0);
     },
-    [jumpToTab, landOn, hostTab?.name],
+    [dataKey, giveFocusToGrid, jumpToTab, landOn, hostTab?.name],
   );
   const lastEdge = useRef<{ col: number; row: number; dir: EdgeDir } | null>(null);
   const onEdgeKey = useCallback(
@@ -1051,7 +1075,6 @@ function Workbench({
 
   // Alt+Down/Up and Ctrl+Shift+PgDn/PgUp in a grid switch tabs, as they do on the strip; a cell or formula editor keeps
   // its keys. Focus moves to the new tab's grid so the next press works too.
-  const focusGridFor = useRef<string | null>(null);
   const onGridAreaKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || isTextEntry(event.target)) return;
     const step = tabStep(event.nativeEvent);
@@ -1137,6 +1160,9 @@ function Workbench({
   const openTableOptions = (key: string) => sidePanel.open({ kind: "table", tabKey: key });
   const optionsOf = optionsTable(selectedTable, sheetTables);
   const tableNames = tableObjects(value.doc).map(({ table }) => ({ key: table.id, name: table.name }));
+  const namedTables = tableObjects(value.doc).map(({ host, table }) => ({ id: table.id, name: table.name, tab: host.key }));
+  /** The table over the sheet's cells that has the selection: the status bar and Go to row are about it. */
+  const statusTable = sheetTab ? selectedTable : null;
   const renameTable = async (table: TableObjectDoc, name: string): Promise<string | null> => {
     // Its own name is free to it, and so is that of the sheet it fills: both get the new one.
     const others = [...tabsNow.filter(t => filled?.id !== table.id || t.key !== activeKey), ...tableNames.filter(t => t.key !== table.id)];
@@ -1235,8 +1261,6 @@ function Workbench({
   const filledBy = filled;
   const tableChoice = onSheets ? insertTableChoice(filledBy, tabLimitWhy) : null;
   const maxRows = useSheetsMaxRows(ws);
-  const [enterTable, setEnterTable] = useState<EnterRequest | null>(null);
-  const onTableEntered = useCallback(() => setEnterTable(null), []);
   /** The sheet the dialog added for its table, until the table is on it: it goes again when the person gives up. */
   const sheetAdded = useRef<{ key: string; before: string } | null>(null);
   const tableIn = useRef(false);
@@ -1330,7 +1354,7 @@ function Workbench({
     tableOptions: onSheets ? { why: optionsOf.why, open: () => optionsOf.id !== null && openTableOptions(optionsOf.id) } : null,
     hasRefreshSettings,
     openRefreshSettings: () => setRefreshSettingsOpen(true),
-    canGoToRow: tab !== undefined && !sheetTab && !vizTab && meta !== null,
+    canGoToRow: statusTable !== null || (tab !== undefined && !sheetTab && !vizTab && meta !== null),
     goToRow: () => setGoToOpen(true),
     newWorkbook: () => navigate(`/explore/${ws}/sheets?new=1`),
     openList: () => navigate(`/explore/${ws}/sheets`),
@@ -1519,6 +1543,7 @@ function Workbench({
             nameBox={{
               address: formatAddress(selectedRow, activeCol),
               tabNames: tabsNow.map(t => t.name),
+              tables: namedTables,
               limits: { rows: Math.max(1, rowCount ?? 1), cols: Math.max(1, visible.length) },
               onJump: jumpOnData,
               onDone: giveFocusToGrid,
@@ -1659,10 +1684,12 @@ function Workbench({
               onRedo={redoAny}
               onTableOptions={openTableOptions}
               liveTables={liveTables}
+              onGoToRow={openGoToRow}
               readAgain={readAgain}
               steps={steps}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
+              namedTables={namedTables}
               onJumpTab={jumpToTab}
               jumpRequest={pendingJump !== null && pendingJump.key === activeKey ? pendingJump : null}
               commentMarks={tabMarks}
@@ -1890,7 +1917,9 @@ function Workbench({
           maxTabs={maxTabs}
           onDownload={canExport ? (key, format) => startExport(key, format, "tab") : undefined}
         />
-        {sheetTab ? (
+        {statusTable !== null ? (
+          <TableStatus live={liveTables} id={statusTable} onGoToRow={openGoToRow} />
+        ) : sheetTab ? (
           <StatusBar kind="sheet" stats={sheetStats} />
         ) : vizTab ? (
           <StatusBar kind="viz" asOf={dataTabsOf(value.doc, activeKey)[0] === undefined ? null : (asOfByTab[dataTabsOf(value.doc, activeKey)[0]!] ?? null)} />
@@ -1900,7 +1929,13 @@ function Workbench({
       </div>
       {/* On a narrow screen the side panel is a bottom sheet pinned over the page: this room lets the tab bar scroll clear of it. */}
       {sidePanel.panel !== null && <div aria-hidden data-name="sheet-room" className="hidden h-[45vh] shrink-0 max-[769px]:block" />}
-      <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
+      <GoToRowDialog
+        open={goToOpen}
+        total={statusTable === null ? rowCount : (liveTables.get(statusTable)?.source?.rowCount() ?? null)}
+        onGo={row => (statusTable === null ? goToRow(row) : void sheetGrid?.enterTable?.(statusTable, { row, col: liveTables.get(statusTable)?.selection?.current?.cell[0] ?? 0 }))}
+        onOpenChange={setGoToOpen}
+        onCloseFocus={() => (statusTable === null ? giveFocusToGrid() : void sheetGrid?.focusTable?.(statusTable))}
+      />
       <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
       <input
         ref={importInput}
