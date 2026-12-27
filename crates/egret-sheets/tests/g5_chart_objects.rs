@@ -415,3 +415,83 @@ async fn open_sends_a_charts_size_type_and_whether_it_fills_its_sheet() {
         }
     }
 }
+
+/// "Move back" after edits of the home sheet: the stored `home` moved with them, also in the copy of
+/// the workbook, and each has its own from then on.
+#[tokio::test]
+async fn a_home_follows_the_lines_of_its_sheet_here_and_in_a_copy() {
+    let b = Book::new().await;
+    b.move_out().await;
+    let home = |doc: &Value| {
+        let at = &doc["tabs"][1]["objects"][0]["home"]["anchor"];
+        (at["r"].as_u64().unwrap(), at["c"].as_u64().unwrap())
+    };
+    let start = b.doc().await;
+    let ops = json!([
+        { "op": "insert_rows", "at": 2, "count": 3 },
+        { "op": "delete_cols", "at": 4, "count": 3 },
+    ]);
+    let (s, v) = b.ops("s1", ops).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let moved = b.doc().await;
+    assert_eq!(home(&moved), (8, 4));
+    // The answer holds the chart's own sheet, though the edit was on another.
+    assert_eq!(v["objects"][0]["tab"], "s2", "{v}");
+    assert_eq!(v["objects"][0]["objects"], moved["tabs"][1]["objects"]);
+
+    let path = format!("/v1/ws/{}/sheets/{}/duplicate", b.f.slug, b.id);
+    let body = json!({ "name": "Copy" });
+    let tok = Some(b.f.owner_tok.as_str());
+    let (s, _, copy) = send(&b.f.app, "POST", &path, tok, &[], Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{copy}");
+    let copy = Uuid::parse_str(copy["id"].as_str().unwrap()).unwrap();
+    let copied = get_workbook(&b.f, copy).await["doc"].clone();
+    assert_eq!(home(&copied), (8, 4));
+    let rev = current_rev(&b.f, copy).await;
+    let one = json!([{ "op": "insert_rows", "at": 0, "count": 1 }]);
+    let (s, w) = post_ops_on(&b.f, &b.f.owner_tok, copy, "s1", rev, one).await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert_eq!(home(&get_workbook(&b.f, copy).await["doc"]), (9, 4));
+    assert_eq!(b.doc().await, moved, "the original stays");
+    let rev = current_rev(&b.f, copy).await;
+    let undo = w["inverse"].clone();
+    let (s, w) = post_ops_on(&b.f, &b.f.owner_tok, copy, "s1", rev, undo).await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert_eq!(home(&get_workbook(&b.f, copy).await["doc"]), (8, 4));
+
+    let (s, v) = b.ops("s1", v["inverse"].clone()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(home(&b.doc().await), (5, 5), "undo");
+    assert_eq!(b.doc().await["tabs"][1], start["tabs"][1]);
+    let (s, v) = b.ops("s1", v["inverse"].clone()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(home(&b.doc().await), (8, 4), "redo");
+}
+
+/// The home sheet is deleted: edits of the other sheets go on and leave the name of the home.
+#[tokio::test]
+async fn a_home_on_a_deleted_sheet_stays_as_it_is() {
+    let b = Book::new().await;
+    b.move_out().await;
+    let mut doc = b.doc().await;
+    let mut third = doc["tabs"][0].clone();
+    third["key"] = json!("s3");
+    third["name"] = json!("Sheet 3");
+    third["objects"] = json!([]);
+    let tabs = doc["tabs"].as_array_mut().unwrap();
+    tabs.push(third);
+    tabs.remove(0);
+    tabs[0]["objects"][0]["viz"]["source"]["range"]["tab"] = json!("s3");
+    doc["active_tab"] = json!("s2");
+    let (s, v) = b.put(doc).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let before = b.doc().await["tabs"][0]["objects"].clone();
+    assert_eq!(before[0]["home"]["tab"], "s1");
+    let ops = json!([{ "op": "delete_rows", "at": 4, "count": 3 },
+                     { "op": "insert_cols", "at": 0, "count": 2 }]);
+    let (s, v) = b.ops("s3", ops).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(b.doc().await["tabs"][0]["objects"], before);
+    b.ops_ok("s3", v["inverse"].clone()).await;
+    assert_eq!(b.doc().await["tabs"][0]["objects"], before);
+}

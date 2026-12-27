@@ -6,10 +6,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::dto::{Anchor, CellOp, CellRange, ChartPx, SheetObject};
+use crate::dto::{Anchor, CellOp, CellRange, ChartHome, ChartPx, SheetObject};
 use crate::sheet::content::{Grid, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS, MAX_ROWS};
 use crate::sheet::objects;
-use crate::sheet::ops::OpFailure;
+use crate::sheet::ops::{ObjectMap, OpFailure};
 use crate::sheet::shift::Axis;
 
 /// The least width and height of a chart, and the most of both, in px.
@@ -19,6 +19,7 @@ pub const MAX_PX: u32 = 4000;
 /// The sentences of a document that puts a filling chart where it cannot be.
 pub const MUST_BE_ALONE: &str = "A chart that fills its sheet must be alone on it";
 pub const NEEDS_EMPTY_SHEET: &str = "A chart that fills its sheet needs an empty sheet";
+pub const NO_HOME: &str = "Only a chart that fills its sheet and has a `home` takes a new one";
 pub const HOME_WITHOUT_FILL: &str = "Only a chart that fills its sheet has a `home`";
 
 /// Whether `obj` is a chart that fills its sheet.
@@ -226,6 +227,7 @@ pub fn resize_with_lines(
                 to_tab: None,
                 blocked: false,
                 index: None,
+                home: None,
             });
         }
         // `None`: neither the edit nor its undo reaches the chart's size.
@@ -262,4 +264,76 @@ pub fn resize_with_lines(
         });
     }
     undo
+}
+
+/// Give `chart` the way back `home`; returns the one it had. The error is the reason of a 400.
+pub fn set_home(chart: &mut SheetObject, home: &ChartHome) -> Result<ChartHome, String> {
+    let SheetObject::Chart {
+        fill_sheet: true,
+        home: Some(old),
+        ..
+    } = chart
+    else {
+        return Err(NO_HOME.into());
+    };
+    objects::check_home("object", true, home).map_err(|e| format!("{}: {}", e.field, e.message))?;
+    Ok(std::mem::replace(old, home.clone()))
+}
+
+/// What [`shift_homes`] did.
+#[derive(Default)]
+pub struct Homes {
+    /// The sheet of each chart whose home moved, once per chart.
+    pub moved: Vec<String>,
+    /// The ops for the homes that undoing the edit would leave elsewhere.
+    pub undo: Vec<CellOp>,
+}
+
+/// Move the ways back that name sheet `key` for inserting (`insert`) or deleting `count` lines
+/// there: "Move back" then finds the cells the chart came from. The charts are on other sheets.
+pub fn shift_homes(
+    key: &str,
+    all: &mut ObjectMap,
+    axis: Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+) -> Homes {
+    let mut out = Homes::default();
+    for (tab, obj) in all
+        .iter_mut()
+        .flat_map(|(tab, list)| list.iter_mut().map(move |o| (tab, o)))
+    {
+        let SheetObject::Chart {
+            id,
+            anchor,
+            home: Some(home),
+            ..
+        } = obj
+        else {
+            continue;
+        };
+        if home.tab != key {
+            continue;
+        }
+        let line = objects::axis_line(axis, &home.anchor);
+        let to = objects::floating_line(axis, line, at, count, insert);
+        // Its line was deleted, or it stopped at the edge of the sheet.
+        if objects::floating_line(axis, to, at, count, !insert) != line {
+            out.undo.push(CellOp::ObjectMove {
+                tab: Some(tab.clone()),
+                id: id.clone(),
+                anchor: *anchor,
+                to_tab: None,
+                blocked: false,
+                index: None,
+                home: Some(home.clone()),
+            });
+        }
+        if to != line {
+            home.anchor = objects::with_axis_line(axis, &home.anchor, to);
+            out.moved.push(tab.clone());
+        }
+    }
+    out
 }

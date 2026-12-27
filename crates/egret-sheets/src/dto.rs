@@ -467,7 +467,8 @@ pub enum PivotPart {
 }
 
 /// The place a chart had before it got a sheet of its own (G5). `tab` may name a sheet that was
-/// deleted since.
+/// deleted since. `anchor` follows the rows and columns inserted or deleted on that sheet, like the
+/// corner of a floating chart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ChartHome {
     pub tab: String,
@@ -1902,6 +1903,9 @@ pub enum CellOp {
     /// is now. `index` is its new place in the target sheet's `objects` (G5; clamped to the end),
     /// left out: the end of another sheet, or the place it has. The inverse is `object_move` back,
     /// with the old `index` after a move to another sheet.
+    /// `home` is the new way back of a chart that fills its sheet and has one; anything else is 400
+    /// `invalid_op`. The inverse of inserted or deleted rows and columns holds it when undoing them
+    /// alone would not bring the old `home` back.
     ObjectMove {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
@@ -1914,6 +1918,8 @@ pub enum CellOp {
         blocked: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        home: Option<ChartHome>,
     },
     /// Put an object at `index` of its sheet's `objects`, the stacking order (G5): 0 is the
     /// bottom, past the end is the top. The inverse is `object_order` to the old index.

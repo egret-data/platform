@@ -166,14 +166,14 @@ pub struct Conflict {
     pub message: String,
 }
 
-fn axis_line(axis: Axis, a: &Anchor) -> u32 {
+pub(super) fn axis_line(axis: Axis, a: &Anchor) -> u32 {
     match axis {
         Axis::Rows => a.r,
         Axis::Cols => a.c,
     }
 }
 
-fn with_axis_line(axis: Axis, a: &Anchor, v: u32) -> Anchor {
+pub(super) fn with_axis_line(axis: Axis, a: &Anchor, v: u32) -> Anchor {
     match axis {
         Axis::Rows => Anchor { r: v, c: a.c },
         Axis::Cols => Anchor { r: a.r, c: v },
@@ -193,6 +193,21 @@ fn set_anchor_of(o: &mut SheetObject, to: Anchor) {
         SheetObject::Table { anchor, .. }
         | SheetObject::Pivot { anchor, .. }
         | SheetObject::Chart { anchor, .. } => *anchor = to,
+    }
+}
+
+/// Where `line`, the corner of a floating chart, is after inserting (`insert`) or deleting `count`
+/// lines at `at`: it moves with the lines before it, and takes the next line when its own is
+/// deleted. It never leaves the sheet.
+pub(super) fn floating_line(axis: Axis, line: u32, at: u32, count: u32, insert: bool) -> u32 {
+    let last = match axis {
+        Axis::Rows => MAX_ROWS - 1,
+        Axis::Cols => MAX_COLS - 1,
+    };
+    match insert {
+        _ if line < at => line,
+        true => line.saturating_add(count).min(last),
+        false => (line - count.min(line - at)).min(last),
     }
 }
 
@@ -285,14 +300,8 @@ pub fn shift_anchors_in(
                 }
                 (end <= f0).then(|| line - count)
             }
-        } else if insert {
-            (at <= line).then(|| (line + count).min(max - 1))
-        } else if end <= line {
-            Some(line - count)
-        } else if at <= line {
-            Some(at.min(max - 1))
         } else {
-            None
+            Some(floating_line(axis, line, at, count, insert))
         };
         if let Some(v) = moved.filter(|v| *v != line) {
             changes.push(AnchorChange {
@@ -502,7 +511,11 @@ pub fn validate_objects(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Valida
 }
 
 /// `home` of the chart at `at`: only with `fill_sheet`. The sheet it names may be gone.
-fn check_home(at: &str, fill_sheet: bool, home: &ChartHome) -> Result<(), ValidationError> {
+pub(super) fn check_home(
+    at: &str,
+    fill_sheet: bool,
+    home: &ChartHome,
+) -> Result<(), ValidationError> {
     if !fill_sheet {
         return Err(ValidationError::new(
             format!("{at}.home"),

@@ -1258,6 +1258,7 @@ fn object_op(
             to_tab,
             blocked,
             index: place,
+            home,
             ..
         } => {
             let target = to_tab.clone().unwrap_or_else(|| host.clone());
@@ -1275,6 +1276,12 @@ fn object_op(
             let before = moved.clone();
             let old = object_anchor(&moved);
             set_anchor(&mut moved, *anchor);
+            let old_home = match home {
+                Some(home) => Some(
+                    charts::set_home(&mut moved, home).map_err(|reason| invalid(index, reason))?,
+                ),
+                None => None,
+            };
             check_bounds_from(index, &moved, Some(&before), env.max_rows)?;
             if target != host
                 && object_host(index, objects, &target)?.len() >= objects::MAX_OBJECTS_PER_SHEET
@@ -1327,6 +1334,7 @@ fn object_op(
                 to_tab: (target != host).then_some(host),
                 blocked: may_be_blocked(env, &before),
                 index: left,
+                home: old_home,
             }]
         }
         CellOp::ObjectResize { id, size, px, .. } => {
@@ -1999,7 +2007,8 @@ fn count_charts(key: &str, undo: &[CellOp], counted: &BTreeSet<String>, applied:
 }
 
 /// Move the anchors of `key`'s objects and size its charts for an insert or delete of lines, and
-/// return the ops that put each back (a chart needs them; the rest they only confirm).
+/// return the ops that put each back (a chart needs them; the rest they only confirm). The charts
+/// that came from this sheet keep their way back to it.
 #[allow(clippy::too_many_arguments)]
 fn shift_objects(
     index: usize,
@@ -2034,6 +2043,9 @@ fn shift_objects(
     }
     let moved = changes.iter().map(|ch| ch.id.clone()).collect();
     count_charts(key, &sized, &moved, applied);
+    let homes = charts::shift_homes(key, objects, axis, at, count, insert);
+    applied.objects_changed += homes.moved.len();
+    applied.object_tabs.extend(homes.moved);
     Ok(changes
         .into_iter()
         .rev()
@@ -2044,8 +2056,10 @@ fn shift_objects(
             to_tab: None,
             blocked: false,
             index: None,
+            home: None,
         })
         .chain(sized)
+        .chain(homes.undo)
         .collect())
 }
 
