@@ -9,9 +9,10 @@ import { mergeDoc } from "../collab/mergeDoc";
 import { describeConflicts } from "../collab/mergeNotice";
 import { appliedOf, leaseCode } from "../collab/leaseErrors";
 
-import { canRedo, canUndo, commit, createHistory, redo as redoHistory, undo as undoHistory } from "./docHistory";
+import { canRedo, canUndo, commit, createHistory, redo as redoHistory, undo as undoHistory, type Tops } from "./docHistory";
+import { replayDoc } from "./replayDoc";
 import { sortFilterKey, tabByKey } from "./docOps";
-import { toSchema2, withObjects, type SchemaMove } from "./objects";
+import { toSchema2, setObjects, withObjects, withObjectsOver, type SchemaMove } from "./objects";
 
 /** Quiet time after the last change before the workbook is saved. */
 export const AUTOSAVE_DEBOUNCE_MS = 1500;
@@ -71,8 +72,12 @@ export interface WorkbookEditor {
    * save that waits its turn and every undo step, so no later save or undo sends the old list. An older `rev` is ignored.
    */
   adoptObjects: (rev: number, changed: readonly TabObjects[]) => void;
-  /** A document kept outside this editor (the sheet's undo stack) brought up to date: schema 2 after the move, and the objects as they are now. */
-  followDoc: (doc: WorkbookDoc) => WorkbookDoc;
+  /** The document as it stands this moment, also before React has drawn the last change. */
+  docNow: () => WorkbookDoc;
+  /** An undo or redo step kept outside this editor (a sheet's own undo stack), from `from` to `to`, made on the document as it is now. */
+  replay: (from: EditorDoc, to: EditorDoc) => EditorDoc;
+  /** The newest step Undo would take back and the first Redo would bring back, for a screen that has other undo stacks too. */
+  tops: () => Tops;
   /**
    * A cell-ops request lost a version conflict: someone else wrote the workbook. The document save must not take their
    * revision (that would overwrite their document with ours), so the workbook goes to the conflict state and Reload re-reads
@@ -210,7 +215,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     savedRef.current = patch(savedRef.current);
     if (sendingRef.current !== null) sendingRef.current = patch(sendingRef.current);
     setSaved(patch);
-    setHistory(h => ({ past: h.past.map(patch), present: patch(h.present), future: h.future.map(patch) }));
+    setHistory(h => ({ ...h, past: h.past.map(patch), present: patch(h.present), future: h.future.map(patch) }));
   }, []);
 
   const adopt = useCallback((next: Workbook) => {
@@ -408,6 +413,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     [history, schedule],
   );
 
+  const docNow = useCallback(() => presentRef.current.doc, []);
   const shownRevs = useCallback(() => revsRef.current, []);
   const currentRev = useCallback((): number | null => {
     const n = Number.parseInt((etagRef.current ?? "").replace(/[^0-9]/g, ""), 10);
@@ -426,20 +432,29 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       const fresh = changed.filter(c => rev >= (objectsRef.current.get(c.tab)?.rev ?? objectsFloor.current));
       if (fresh.length === 0) return;
       for (const c of fresh) objectsRef.current.set(c.tab, { rev, objects: c.objects });
-      patchEvery(doc => withObjects(doc, fresh));
+      // Not over what was removed, brought back or renamed here and is not saved, or is one undo away.
+      const held = savedRef.current.doc;
+      patchEvery(doc => (doc === held ? withObjects(doc, fresh) : withObjectsOver(doc, held, fresh)));
     },
     [patchEvery],
   );
-  const followDoc = useCallback((doc: WorkbookDoc): WorkbookDoc => {
-    const now = presentRef.current.doc;
-    const next = now.schema === 2 && schemaMove.current !== null ? toSchema2(doc, schemaMove.current) : doc;
-    const objects = (next.tabs ?? []).flatMap((tab): TabObjects[] => {
-      const live = now.tabs?.find(t => t.key === tab.key);
-      const held = live === undefined ? objectsRef.current.get(tab.key)?.objects : (live.objects ?? []);
-      return held === undefined ? [] : [{ tab: tab.key, objects: held }];
+  const replay = useCallback((from: EditorDoc, to: EditorDoc): EditorDoc => {
+    const now = presentRef.current;
+    const move = now.doc.schema === 2 ? schemaMove.current : null;
+    const follow = (doc: WorkbookDoc) => (move === null ? doc : toSchema2(doc, move));
+    const target = follow(to.doc);
+    // A sheet that is gone now comes back with the objects it had last, not those of when the step was kept.
+    const tabs = (target.tabs ?? []).map(tab => {
+      const last = now.doc.tabs?.some(t => t.key === tab.key) === true ? undefined : objectsRef.current.get(tab.key)?.objects;
+      return last === undefined ? tab : setObjects(tab, last);
     });
-    return withObjects(next, objects);
+    return { name: from.name === to.name ? now.name : to.name, doc: replayDoc(now.doc, follow(from.doc), { ...target, tabs }) };
   }, []);
+  const historyRef = useRef(history);
+  useEffect(() => {
+    historyRef.current = history;
+  });
+  const tops = useCallback((): Tops => ({ undo: historyRef.current.pastAt.at(-1), redo: historyRef.current.futureAt[0] }), []);
   const noteConflict = useCallback(
     (currentVersion?: number) => {
       if (!writableRef.current) return;
@@ -576,7 +591,9 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       shownRevs,
       adoptRev,
       adoptObjects,
-      followDoc,
+      docNow,
+      replay,
+      tops,
       noteConflict,
       refreshRev,
       exclusive,
@@ -587,6 +604,6 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       mergeNotice,
       dismissMergeNotice,
     }),
-    [adoptObjects, adoptRev, followDoc, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
+    [adoptObjects, adoptRev, docNow, replay, tops, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
   );
 }

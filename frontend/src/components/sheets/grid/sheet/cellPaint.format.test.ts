@@ -20,6 +20,7 @@ function grid(specs: Record<string, Spec> = {}, merges: CellRange[] = []): Paint
     style: (r, c) => ({ ...PLAIN, ...at(r, c)?.style }),
     display: (r, c) => at(r, c)?.text ?? "",
     isText: (r, c) => at(r, c)?.text !== undefined && at(r, c)?.num !== true,
+    isNumber: (r, c) => at(r, c)?.num === true,
     width: () => 80,
     height: () => 21,
     mergeAt: (r, c) => merges.find(m => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1),
@@ -201,6 +202,34 @@ describe("text plan", () => {
     const wrapped = textPlan(grid({ "0:0": { text: "aaaaa bbbbb ccccc", style: { wrap: "wrap" } } }), 0, 0, measure);
     expect(wrapped?.lines).toEqual(["aaaaa", "bbbbb", "ccccc"]);
     expect(wrapped).toMatchObject({ from: 0, to: 0 });
+  });
+
+  it("a number its column cuts is ###, however it wraps or stands; one that only runs into its padding is itself", () => {
+    // Cells are 80 px: 71 px are free of the padding on the side the digits end at, so 10 digits of 7 px fit and 11 do not.
+    const lines = (text: string, style: Partial<CellStyle> = {}) => textPlan(grid({ "0:1": { text, num: true, style } }), 0, 1, measure)!;
+    expect(lines("1234567890").lines).toEqual(["1234567890"]);
+    for (const style of [{}, { wrap: "wrap" }, { wrap: "clip" }, { h: "left" }, { h: "center" }] as Partial<CellStyle>[]) expect(lines("12345678901", style).lines).toEqual(["###"]);
+    // It keeps its side, and takes no room of its empty neighbours.
+    expect(lines("12345678901")).toMatchObject({ from: 1, to: 1, align: "right" });
+    expect(textPlan({ ...grid({ "0:1": { text: "12345678901", num: true } }), width: () => 90 }, 0, 1, measure)!.lines).toEqual(["12345678901"]);
+  });
+
+  it("text, and an error, are never ###", () => {
+    const long = "1".repeat(30);
+    expect(textPlan(grid({ "0:0": { text: long }, "0:1": { text: "x" } }), 0, 0, measure)!.lines).toEqual([long]);
+    const g = grid({ "0:0": { text: "#CIRCULAR-REF!", num: true } });
+    expect(textPlan({ ...g, isNumber: () => false }, 0, 0, measure)!.lines).toEqual(["#CIRCULAR-REF!"]);
+  });
+
+  it("a merged area has the width of its columns: a number is ### only when all of it is too narrow", () => {
+    const merge = { r0: 0, c0: 0, r1: 0, c1: 1 };
+    const texts = (text: string) => {
+      const { ctx, log } = recorder();
+      paintOverlay(ctx, grid({ "0:0": { text, num: true } }, [merge]), [rectOf(0, 0), rectOf(0, 1)], measure);
+      return log.filter(l => l.startsWith("text:")).map(l => l.slice(5, l.indexOf("@")));
+    };
+    expect(texts("1".repeat(20))).toEqual(["1".repeat(20)]);
+    expect(texts("1".repeat(25))).toEqual(["###"]);
   });
 
   it("right-aligned text runs into empty left neighbours", () => {

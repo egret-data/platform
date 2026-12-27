@@ -8,7 +8,7 @@ const stop = (event: SyntheticEvent) => event.stopPropagation();
  * The menu of a row of a connected table, at the cell it was opened on. React hands its events on to the grid it was opened from,
  * which would take the focus on a press in the menu, and so close it: they end here.
  */
-export function RowMenu({ at, row, keyboard, onComment, onClose }: { at: { x: number; y: number }; row: number; /** Opened by a key: the item has the focus, so Enter takes it. */ keyboard: boolean; onComment: () => void; onClose: (chosen: boolean) => void }) {
+export function RowMenu({ at, row, keyboard, onComment, column, onClose }: { at: { x: number; y: number }; row: number; /** Opened by a key: the item has the focus, so Enter takes it. */ keyboard: boolean; onComment: () => void; /** The menu of the column the cell is in, where the grid has one. */ column?: { title: string; open: () => void } | null; onClose: (chosen: boolean) => void }) {
   const [open, setOpen] = useState(true);
   // The menu also reports its closing after a choice: that one is not a dismissal.
   const chosen = useRef(false);
@@ -43,6 +43,18 @@ export function RowMenu({ at, row, keyboard, onComment, onClose }: { at: { x: nu
         >
           Comment on this row
         </DropdownMenuItem>
+        {column != null && (
+          <DropdownMenuItem
+            onSelect={() => {
+              chosen.current = true;
+              setOpen(false);
+              onClose(true);
+              column.open();
+            }}
+          >
+            Column {column.title}…
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>,
     document.body,

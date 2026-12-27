@@ -47,8 +47,8 @@ interface TabStripProps {
   onSelect: (key: string) => void;
   onRename: (key: string, name: string) => void;
   onDelete: (key: string) => void;
-  /** Names of the pivots and charts that read tab `key` and go with it (S3 §5); the dialog asks "Also delete …?". */
-  dependents?: (key: string) => readonly string[];
+  /** The pivots and charts that read tab `key` and go with it (S3 §5), each a `tab` or an object on a sheet; the dialog asks "Also delete …?". */
+  dependents?: (key: string) => readonly { name: string; kind: string; tab?: boolean }[];
   /** More the delete dialog says about tab `key` (the dashboards its charts are on). */
   deleteExtra?: (key: string) => React.ReactNode;
   onDuplicate: (key: string) => void;
@@ -61,6 +61,13 @@ interface TabStripProps {
   maxTabs?: number;
   /** Downloads tab `key` (S4 export); given only to a holder of `sheet:export`, who gets the tab menu even as a viewer. */
   onDownload?: (key: string, format: ExportFormat) => void;
+}
+
+/** The button that deletes: pivots and charts of a schema-2 workbook are not tabs but stand on sheets, which stay. */
+function deleteText(going: readonly { kind: string; tab?: boolean }[]): string {
+  if (going.length === 0) return "Delete tab";
+  if (going.every(g => g.tab === true)) return `Delete ${going.length + 1} tabs`;
+  return going.length === 1 ? `Delete tab and ${going[0]!.kind}` : `Delete tab and ${going.length} more`;
 }
 
 /** A menu item whose name is `label` and whose description, when it is off, says why. */
@@ -399,7 +406,7 @@ export function TabStrip({
             <AlertDialogDescription asChild>
               <div className="space-y-2">
                 <p>The tab leaves this workbook. Undo brings it back until you leave the screen.</p>
-                {going.length > 0 && <p className="font-medium text-foreground">{alsoDeleteText(going)}</p>}
+                {going.length > 0 && <p className="font-medium text-foreground">{alsoDeleteText(going.map(g => g.name))}</p>}
                 {deleting !== null && deleteExtra?.(deleting)}
               </div>
             </AlertDialogDescription>
@@ -412,7 +419,7 @@ export function TabStrip({
                 setDeleting(null);
               }}
             >
-              {going.length > 0 ? `Delete ${going.length + 1} tabs` : "Delete tab"}
+              {deleteText(going)}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

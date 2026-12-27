@@ -72,7 +72,7 @@ describe("a table is selected over the sheet's cells", () => {
     await mount();
     expect(grid!.object ?? null).toBeNull();
     await pressTable();
-    expect(grid!.object).toEqual({ type: "table", name: "Orders" });
+    expect(grid!.object).toEqual({ type: "table", id: "o1", name: "Orders" });
     act(() => {
       grid!.format({ b: true });
       grid!.clear("all");

@@ -192,15 +192,15 @@ export function tabKind(tab: { kind?: string }): TabKindName {
  * Why `name` cannot be a tab's name, in plain words, or `null` when it can. `selfKey` is the tab being renamed: it
  * may keep its own name in another case.
  */
-export function validateTabName(name: string, tabs: readonly { key: string; name: string }[], selfKey: string | null): string | null {
+export function validateTabName(name: string, tabs: readonly { key: string; name: string }[], selfKey: string | null, noun: "tab" | "table" = "tab"): string | null {
   const trimmed = name.trim();
-  if (trimmed === "") return "Type a name for the tab.";
-  if (letters(trimmed) > MAX_TAB_NAME) return `A tab name can be at most ${MAX_TAB_NAME} characters.`;
-  if (FORBIDDEN_TAB_CHARS.test(trimmed)) return "A tab name can't contain any of these characters: [ ] : * ? / \\";
-  if (trimmed.startsWith("__")) return "A tab name can't start with two underscores (__).";
-  if (trimmed.startsWith("'") || trimmed.endsWith("'")) return "A tab name can't start or end with an apostrophe (').";
+  if (trimmed === "") return `Type a name for the ${noun}.`;
+  if (letters(trimmed) > MAX_TAB_NAME) return `A ${noun} name can be at most ${MAX_TAB_NAME} characters.`;
+  if (FORBIDDEN_TAB_CHARS.test(trimmed)) return `A ${noun} name can't contain any of these characters: [ ] : * ? / \\`;
+  if (trimmed.startsWith("__")) return `A ${noun} name can't start with two underscores (__).`;
+  if (trimmed.startsWith("'") || trimmed.endsWith("'")) return `A ${noun} name can't start or end with an apostrophe (').`;
   const other = tabs.find(t => t.key !== selfKey && sameName(t.name, trimmed));
-  if (other !== undefined) return `Another tab is already called “${other.name}”. Choose a different name.`;
+  if (other !== undefined) return `Another tab${noun === "table" ? " or table" : ""} is already called “${other.name}”. Choose a different name.`;
   return null;
 }
 
@@ -271,6 +271,23 @@ export function duplicateTab(doc: WorkbookDoc, key: string, content?: string | n
   const copy: SheetTab = { ...structuredClone(tabs[at]!), key: newTabKey(doc), name: uniqueTabName(tabs[at]!.name, tabs) };
   // The copy takes `content` (the source tab's latest ref, read after its cell ops) when given; the source tab is not touched.
   if (content !== undefined && content !== null) copy.content = content;
+  if (copy.objects !== undefined) {
+    // Ids and table names are the workbook's, not the sheet's; the table that is its whole sheet keeps the sheet's name.
+    const ids = takenIds({ ...doc, tabs: [...tabs, { ...copy, objects: [] }] });
+    const names = [...takenNames(doc), copy];
+    const fresh = () => {
+      let n = 1;
+      while (ids.has(`o${n}`)) n++;
+      ids.add(`o${n}`);
+      return `o${n}`;
+    };
+    copy.objects = copy.objects.map(o => {
+      if (o.type !== "table") return { ...o, id: fresh() };
+      const name = o.fill_sheet === true ? copy.name : uniqueTabName(o.name, names);
+      names.push({ ...copy, name });
+      return { ...o, id: fresh(), name };
+    });
+  }
   return { ...doc, tabs: [...tabs.slice(0, at + 1), copy, ...tabs.slice(at + 1)], active_tab: copy.key };
 }
 
@@ -287,9 +304,9 @@ export function moveTab(doc: WorkbookDoc, key: string, toIndex: number): Workboo
 
 // ---- Pivot and chart tabs (S3 §5, §9) ----
 
-/** The tab a viz reads: a data tab, a pivot tab, or the sheet tab of a range. */
-function vizSourceKey(tab: SheetTab): string | null {
-  const source = tab.viz?.source;
+/** What a viz reads: a data tab or a table (by its id), a pivot, or the sheet of a range. */
+function vizSourceKey(viz: SheetTab["viz"]): string | null {
+  const source = viz?.source;
   if (source === undefined) return null;
   if ("tab" in source) return source.tab;
   if ("pivot" in source) return source.pivot;
@@ -326,43 +343,96 @@ export function sessionTabsOf(doc: WorkbookDoc, key: string): string[] {
   return source !== undefined && "range" in source ? [source.range.tab] : dataTabsOf(doc, key);
 }
 
-/** Every pivot and chart that reads the tab `key`, directly or through a pivot, in tab order (deleting the tab deletes them). */
-export function dependentsOf(doc: WorkbookDoc, key: string): SheetTab[] {
-  const tabs = doc.tabs ?? [];
-  const gone = new Set([key]);
-  // A chart on a pivot reads the pivot's tab, which may come later in the strip than the chart: repeat until no more join.
+/** A tab or an object of the workbook, as the delete dialog names it. */
+export interface Named {
+  key: string;
+  name: string;
+  kind: TabKindName;
+  /** It is a tab, not an object on a sheet. */
+  tab: boolean;
+}
+
+/** The pivots and charts of the workbook: tabs of their own (schema 1), or objects on a sheet (schema 2). */
+function vizNodes(doc: WorkbookDoc): (Named & { host: string | null; reads: string | null })[] {
+  return (doc.tabs ?? []).flatMap(tab => [
+    ...(tab.kind === "pivot" || tab.kind === "chart" ? [{ key: tab.key, name: tab.name, kind: tab.kind, tab: true, host: null, reads: vizSourceKey(tab.viz) }] : []),
+    ...(tab.objects ?? []).flatMap(o => (o.type === "table" ? [] : [{ key: o.id, name: o.name, kind: o.type, tab: false, host: tab.key, reads: vizSourceKey(o.viz) }])),
+  ]);
+}
+
+/**
+ * Every pivot and chart that reads the tab `key` or a table on it, directly or through a pivot, in tab order: deleting the tab deletes
+ * them. What stands on that very sheet goes with it anyway and is not named.
+ */
+export function dependentsOf(doc: WorkbookDoc, key: string): Named[] {
+  return readersOf(doc, [key, ...(tabByKey(doc, key)?.objects ?? []).map(o => o.id)], key).map(({ host: _host, ...node }) => node);
+}
+
+/** Every pivot and chart that reads the table or pivot `id`, directly or through a pivot, with the sheet it stands on. */
+export function objectReaders(doc: WorkbookDoc, id: string): (Named & { host: string | null })[] {
+  return readersOf(doc, [id], null);
+}
+
+function readersOf(doc: WorkbookDoc, keys: readonly string[], leaving: string | null): (Named & { host: string | null })[] {
+  const gone = new Set(keys);
+  const others = vizNodes(doc).filter(n => !gone.has(n.key) && (leaving === null || n.host !== leaving));
+  // A chart on a pivot may come before the pivot: repeat until no more join.
   for (let grew = true; grew; ) {
     grew = false;
-    for (const tab of tabs) {
-      const source = vizSourceKey(tab);
-      if (!gone.has(tab.key) && source !== null && gone.has(source)) {
-        gone.add(tab.key);
+    for (const node of others) {
+      if (!gone.has(node.key) && node.reads !== null && gone.has(node.reads)) {
+        gone.add(node.key);
         grew = true;
       }
     }
   }
-  gone.delete(key);
-  return tabs.filter(t => gone.has(t.key));
+  return others.filter(n => gone.has(n.key)).map(({ reads: _reads, ...node }) => node);
+}
+
+/** All that goes when the tab `key` is deleted: the tab, the pivots and charts on it, and those that read it. */
+export function leavingWith(doc: WorkbookDoc, key: string): Named[] {
+  const tab = tabByKey(doc, key);
+  if (tab === undefined) return [];
+  return [{ key, name: tab.name, kind: tabKind(tab), tab: true }, ...vizNodes(doc).filter(n => n.host === key).map(({ host: _host, reads: _reads, ...node }) => node), ...dependentsOf(doc, key)];
 }
 
 /**
- * The tab and its dependents removed in one document change (one undo step); the active tab moves to the nearest
- * survivor when it went. The same document when the tab is unknown or the change would leave no tab.
+ * The tab and what reads it removed in one document change (one undo step); the active tab moves to the nearest survivor when it
+ * went. A sheet that loses an object stays. The same document when the tab is unknown or the change would leave no tab.
  */
 export function removeTabWithDependents(doc: WorkbookDoc, key: string): WorkbookDoc {
   const tabs = doc.tabs ?? [];
   const at = tabs.findIndex(t => t.key === key);
   if (at < 0) return doc;
   const gone = new Set([key, ...dependentsOf(doc, key).map(t => t.key)]);
-  const rest = tabs.filter(t => !gone.has(t.key));
+  const rest = tabs
+    .filter(t => !gone.has(t.key))
+    .map(t => (t.objects?.some(o => gone.has(o.id)) === true ? { ...t, objects: t.objects.filter(o => !gone.has(o.id)) } : t));
   if (rest.length === 0) return doc;
   const keepActive = doc.active_tab !== undefined && !gone.has(doc.active_tab);
   const nearest = tabs.slice(at).find(t => !gone.has(t.key)) ?? rest.at(-1)!;
   return { ...doc, tabs: rest, active_tab: keepActive ? doc.active_tab : nearest.key };
 }
 
-/** The data tab a drill-through returned (the server leaves its key to us), appended under a free key and name and made active. */
+/** The tab under a new name, and with it the table that fills it: formulas name the table (`Orders[Amount]`), as they named the data tab. */
+export function renameTab(doc: WorkbookDoc, key: string, name: string): WorkbookDoc {
+  return patchTab(doc, key, tab => ({ ...tab, name, ...(tab.objects === undefined ? {} : { objects: tab.objects.map(o => (o.type === "table" && o.fill_sheet === true ? { ...o, name } : o)) }) }));
+}
+
+/**
+ * What a drill-through returned (the server leaves its key and ids to us), appended under a free key and name and made active: a data
+ * tab, or at schema 2 a sheet that one table fills.
+ */
 export function addDrillTab(doc: WorkbookDoc, tab: SheetTab): WorkbookDoc {
   const tabs = doc.tabs ?? [];
+  const filling = tab.objects?.find(o => o.type === "table");
+  if (doc.schema === 2 && filling !== undefined) {
+    const key = newTabKey(doc);
+    const used = takenIds(doc).add(key);
+    let n = 1;
+    while (used.has(`o${n}`)) n++;
+    const name = uniqueTabName(tab.name, takenNames(doc));
+    return addTab(doc, { key, name, kind: "sheet", objects: [{ ...filling, id: `o${n}`, name, anchor: { r: 0, c: 0 }, fill_sheet: true }] });
+  }
   return addTab(doc, { ...tab, key: newTabKey(doc), name: uniqueTabName(tab.name, tabs), kind: "data" });
 }

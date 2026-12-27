@@ -41,12 +41,14 @@ export interface TableCaptionProps {
   theme: Theme;
   /** Dragging it moves the table. */
   movable?: boolean;
+  /** The filters, beside the name: the end of the line is off the screen when the table is wider. */
+  chips?: ReactNode;
   /** The table's own menu, at the end of the line. */
   menu?: ReactNode;
 }
 
 /** The first line of a connected table: its name, where it reads from and how many rows there are. */
-export function TableCaption({ name, from, source, failed, height, theme, movable = false, menu }: TableCaptionProps) {
+export function TableCaption({ name, from, source, failed, height, theme, movable = false, chips, menu }: TableCaptionProps) {
   const label = sourceLabel(from);
   const count = useRowCountText(source);
   return (
@@ -57,6 +59,7 @@ export function TableCaption({ name, from, source, failed, height, theme, movabl
       style={{ height, fontFamily: theme.fontFamily, font: `${theme.baseFontStyle} ${theme.fontFamily}`, lineHeight: `${height}px`, padding: `0 ${theme.cellHorizontalPadding}px`, background: theme.bgHeader, color: theme.textHeader }}
     >
       <span className="min-w-0 truncate font-semibold">{name}</span>
+      {chips}
       <span className="min-w-0 flex-1 truncate" style={{ color: theme.textMedium }}>
         {label}
       </span>

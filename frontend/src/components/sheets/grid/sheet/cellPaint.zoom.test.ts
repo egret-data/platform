@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canvasMeasure, cellTheme, gridOf, paintOverlay, type PaintCtx, type PaintGrid } from "./cellPaint";
+import { canvasMeasure, cellTheme, gridOf, paintOverlay, textPlan, type PaintCtx, type PaintGrid } from "./cellPaint";
 import type { CellRange, CellStyle } from "./types";
 
 const PLAIN: CellStyle = { id: 0, num_fmt: null, b: false, i: false, u: false, h: null };
@@ -19,6 +19,7 @@ function grid(specs: Record<string, Spec> = {}, merges: CellRange[] = []): Paint
     style: (r, c) => ({ ...PLAIN, ...at(r, c)?.style }),
     display: (r, c) => at(r, c)?.text ?? "",
     isText: (r, c) => at(r, c)?.text !== undefined && at(r, c)?.num !== true,
+    isNumber: (r, c) => at(r, c)?.num === true,
     width: () => 80,
     height: () => 21,
     mergeAt: (r, c) => merges.find(m => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1),
@@ -95,6 +96,17 @@ describe("sheet paint at a zoom", () => {
     const m = canvasMeasure({ baseFontPx: 13, zoom: 2, fontFamily: "x", fallback: t => t.length * 7, ctx: undefined, fonts: new EventTarget() });
     // Without a canvas the measure scales the fallback by the font: twice the size, twice the width.
     expect(m("ab", PLAIN)).toBe(28);
+  });
+
+  it.each([0.5, 0.75, 1, 1.5, 2])("at %s a number that fits its column unzoomed is itself, also where the width is rounded, and one that does not is ###", z => {
+    const wide = (px: number, text: string, t = "n") => {
+      const source = { rowCount: () => 1, colCount: () => 1, style: () => PLAIN, display: () => text, peek: () => ({ t }), size: (axis: "row" | "col") => (axis === "row" ? 21 : px), mergeAt: () => undefined };
+      return textPlan(gridOf(source, z), 0, 0, s => s.length * 7 * z)!.lines[0];
+    };
+    // As wide as autofit makes the column: the digits and 8 px on each side.
+    for (const digits of [3, 7, 10, 13]) expect(wide(digits * 7 + 16, "1".repeat(digits))).toBe("1".repeat(digits));
+    for (const type of ["n", "d", "ts"]) expect(wide(60, "2026-12-27", type)).toBe("###");
+    for (const type of ["s", "b", "e"]) expect(wide(60, "2026-12-27", type)).toBe("2026-12-27");
   });
 
   it("gridOf hands the painter sizes times the zoom", () => {

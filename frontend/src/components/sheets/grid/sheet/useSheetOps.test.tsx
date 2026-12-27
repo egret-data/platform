@@ -375,7 +375,7 @@ describe("useSheetOps: one stack for doc and cell steps", () => {
     expect(hook.result.current.canUndo).toBe(true);
 
     await act(async () => void hook.result.current.undo());
-    expect(onDocStep).toHaveBeenCalledWith("undo", { kind: "doc", before: { doc: "before" }, after: { doc: "after" } });
+    expect(onDocStep).toHaveBeenCalledWith("undo", expect.objectContaining({ kind: "doc", before: { doc: "before" }, after: { doc: "after" } }));
     expect(calls).toHaveLength(1); // the doc step needs no request
 
     act(() => void hook.result.current.undo());

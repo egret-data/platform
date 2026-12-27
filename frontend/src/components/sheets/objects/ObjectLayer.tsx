@@ -149,8 +149,10 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
   // The host's scroll bars stay usable: the panes end before them.
   const bars = scroller === null ? { right: 0, bottom: 0 } : { right: Math.max(0, scroller.offsetWidth - scroller.clientWidth), bottom: Math.max(0, scroller.offsetHeight - scroller.clientHeight) };
 
+  // `overflow-clip`, not hidden: what takes the focus in an object that reaches past the edge would scroll a hidden pane, and the
+  // object with it off its cells.
   return (
-    <div ref={root} data-name="object-layer" className="pointer-events-none absolute inset-0 z-[5] overflow-hidden" onBlur={ask}>
+    <div ref={root} data-name="object-layer" className="pointer-events-none absolute inset-0 z-[5] overflow-clip" onBlur={ask}>
       {scroller !== null &&
         placed.map(({ object, box, pinned }) => {
           const visible = shown.get(object.id);
@@ -158,7 +160,7 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
           const all = CAPTURE[object.type] === "all";
           const ask = all && onPress !== undefined ? (event: SyntheticEvent) => void onPress(event, object.id) : undefined;
           return (
-            <div key={object.id} className="absolute overflow-hidden" style={{ left: marker + (pinned ? 0 : frozenWidth), top: header, ...bars }}>
+            <div key={object.id} className="absolute overflow-clip" style={{ left: marker + (pinned ? 0 : frozenWidth), top: header, ...bars }}>
               <div
                 ref={node => {
                   if (node === null) nodes.current.delete(object.id);

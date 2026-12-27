@@ -10,8 +10,10 @@ export interface SheetGridApi {
   /** The active cell's style, for the toggles' `aria-pressed`. */
   style: CellStyle;
   canWrite: boolean;
+  /** The active cell; of a merged area its top-left one. */
+  activeCell?: () => { r: number; c: number };
   /** The object selected over the cells (a table), or null: while one is, nothing here acts on the cells hidden under it. */
-  object?: { type: string; name: string } | null;
+  object?: { type: string; id: string; name: string } | null;
   format: (patch: CellStylePatch) => void;
   clear: (what: "formats" | "all" | "contents") => void;
   /** Cut or copy the selection through the grid's own clipboard handlers. */
@@ -19,6 +21,8 @@ export interface SheetGridApi {
   focus: () => void;
   /** Selects a data cell of a table on this sheet (its first one unless said) and gives the table the focus; false when it is not here. */
   enterTable?: (id: string, cell?: { row: number; col: number }) => boolean;
+  /** The focus goes back to this table, on the cell it was on; false when it is not on screen here. */
+  focusTable?: (id: string) => boolean;
   /** One `borders` op for the selection: a preset drawn with `side`, or `none` (no side) to remove. */
   borders: (preset: BorderPreset, side?: BorderSide) => void;
   merge: (mode: MergeMode) => void;
@@ -33,6 +37,11 @@ export interface SheetGridApi {
   commitEditor: () => void;
   /** A cell editor is open (its text is not sent yet). */
   editorOpen: () => boolean;
+  /**
+   * The pivot the selection is in. `part`: the format calls then change that part of the pivot, `hint` says which, and `why` why they
+   * cannot; null when the pivot got smaller and no longer covers the selection.
+   */
+  pivot?: { id: string; part: { hint: string | null; why: string | null } | null } | null;
   /** Move or resize a table of this sheet (G3 F8); absent like `extract`. */
   moveTable?: MoveTableApi;
   /** Extract, Update extract and Explode on this sheet (G6); absent where the grid is mounted without a workbook around it. */

@@ -25,6 +25,8 @@ export interface RowCommentGridOptions {
   /** Selects the cell a menu was opened on. */
   select: (row: number, col: number) => void;
   focus: () => void;
+  /** The menu of the selected cell's column, offered in the row's menu too: both are opened from a cell. */
+  columnMenu?: { title: string; open: () => void } | null;
 }
 
 export interface RowCommentGrid {
@@ -42,7 +44,7 @@ const OFF: RowCommentGrid = { drawCell: undefined, onCellContextMenu: undefined,
  * All a grid over a connected table needs for comments on its rows: it tells the screen of the table, marks the rows that have an
  * open thread, and opens the row's menu. Where there are no comments (another screen, an older server) it does nothing.
  */
-export function useRowCommentGrid({ object, name, source, columns, meta, row, active, markAt, zoom = 1, show, select, focus }: RowCommentGridOptions): RowCommentGrid {
+export function useRowCommentGrid({ object, name, source, columns, meta, row, active, markAt, zoom = 1, show, select, focus, columnMenu }: RowCommentGridOptions): RowCommentGrid {
   const store = useRowStore();
   const calls = useRef({ show, select, focus });
   useEffect(() => {
@@ -106,6 +108,7 @@ export function useRowCommentGrid({ object, name, source, columns, meta, row, ac
             row={menu.row}
             keyboard={menu.keyboard}
             onComment={comment}
+            column={columnMenu}
             onClose={chosen => {
               setMenu(null);
               if (!chosen) focus();

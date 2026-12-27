@@ -5,8 +5,8 @@ import { ArrowLeft, MessageSquare, Share2, Sheet } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-import { isSheetsNotEnabled, sourceForbiddenObject, useHasRefreshSettings, useSheetsImportMaxMb, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabWarning, Workbook } from "@/api/generated/model";
+import { isSheetsNotEnabled, sourceForbiddenObject, useHasRefreshSettings, useSheetsImportMaxMb, useSheetsMaxRows, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
+import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabSource, TabWarning, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { MenuBar } from "@/components/sheets/shell/MenuBar";
@@ -20,7 +20,7 @@ import { runCommentShortcut, runShortcut } from "@/components/sheets/shell/short
 import { focusMenuBar, stepRegion } from "@/components/sheets/shell/regions";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
 import { RefreshSettingsDialog } from "@/components/sheets/refresh/RefreshSettingsDialog";
-import { insertChoices } from "@/components/sheets/chrome/InsertMenu";
+import { insertChoices, type InsertChoices } from "@/components/sheets/chrome/InsertMenu";
 import { selectionFromGrid } from "@/components/sheets/chrome/selection";
 import { isUnsupportedEngine, StatusBar } from "@/components/sheets/chrome/StatusBar";
 import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
@@ -31,7 +31,7 @@ import { addCalcColumn, calcNameError, canAddCalc, deleteCalcColumn, renameCalcC
 import { useFormulaTools } from "@/components/sheets/calc/formulaTools";
 import { WorkbookFormulaBar } from "@/components/sheets/shell/WorkbookFormulaBar";
 import { formatAddress, type Jump } from "@/components/sheets/shell/nameBoxParse";
-import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
+import { OpenSourceDialog, type PickWords } from "@/components/sheets/dialogs/OpenSourceDialog";
 import type { SelectionStats } from "@/components/sheets/grid/sheet/SheetCellSource";
 import type { JumpRequest } from "@/components/sheets/grid/sheet/SheetTabGrid";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
@@ -67,11 +67,15 @@ import {
   newSheetTab,
   newTabKey,
   patchTab,
+  defaultTabName,
   removeFilter,
   removeTabWithDependents,
   dataTabsOf,
   sessionTabsOf,
   dependentsOf,
+  objectReaders,
+  leavingWith,
+  renameTab as renamedTab,
   addDrillTab,
   setColumnProp,
   setFrozen,
@@ -79,9 +83,38 @@ import {
   sortFilterKey,
   tabByKey,
   tabKind,
+  takenIds,
+  takenNames,
+  removeTab,
   uniqueTabName,
+  validateTabName,
   viewColumns,
 } from "@/components/sheets/doc/docOps";
+import { editTable, fillTable, findObject, footprintOf, tableObjects, tableTab, unfilled, type TableObject as TableObjectDoc } from "@/components/sheets/doc/objects";
+import { LiveTables } from "@/components/sheets/objects/liveTables";
+import { optionsTable } from "@/components/sheets/objects/optionsAction";
+import { TablePane } from "@/components/sheets/objects/TablePanel";
+import { TableStatus } from "@/components/sheets/objects/TableStatus";
+import { RefreshSection } from "@/components/sheets/refresh/RefreshSection";
+import { StepStores } from "@/components/sheets/doc/stepStore";
+import { redoFrom, undoFrom } from "@/components/sheets/doc/docHistory";
+import { useInsertTable } from "@/components/sheets/objects/useInsertTable";
+import type { InsertPlace } from "@/components/sheets/objects/insertTable";
+import { FillTablePane } from "@/components/sheets/objects/FillTablePane";
+import { useTableEdits, type ChangeTable } from "@/components/sheets/objects/useTableEdits";
+import { DeleteObjectDialog } from "@/components/sheets/objects/DeleteObjectDialog";
+import { askObjects } from "@/components/sheets/objects/objectEdit";
+import { InsertPivotDialog, type PivotPlaceChoice } from "@/components/sheets/objects/pivot/InsertPivotDialog";
+import { PivotObjectPane } from "@/components/sheets/objects/pivot/PivotObjectPane";
+import type { PivotObject } from "@/components/sheets/objects/pivot/pivotParts";
+import type { PivotDrill } from "@/components/sheets/objects/pivot/usePivotHost";
+import { usePivotEdits } from "@/components/sheets/objects/pivot/usePivotEdits";
+import { useInsertPivot } from "@/components/sheets/objects/pivot/useInsertPivot";
+import { NARROW_WHY } from "@/components/sheets/extract/extractActions";
+import { useViewOnly } from "@/components/sheets/shell/useViewOnly";
+import { withPivotSheet } from "@/components/sheets/objects/pivot/insertPivot";
+import { insertTableChoice } from "@/components/sheets/objects/insertChoice";
+import type { EnterRequest } from "@/components/sheets/objects/useEnterTable";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
@@ -90,7 +123,6 @@ import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
 import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
 import { commentMarks, NO_MARKS } from "@/components/sheets/collab/comments/commentMarkers";
-import { findObject } from "@/components/sheets/doc/objects";
 import { hostCanvas } from "@/components/sheets/objects/hostCanvas";
 import type { CommentTarget } from "@/components/sheets/collab/comments/CommentsPanel";
 import { RowSessions } from "@/components/sheets/collab/comments/RowSessions";
@@ -129,8 +161,16 @@ const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
   locked: "Someone else is editing, so this change was not saved.",
 };
 
+/** The source dialog when it adds a table to a sheet; `filledBy` is the table the open sheet is full of. */
+function tableWords(filledBy: { name: string } | null): PickWords {
+  const where = filledBy === null ? "The table goes in at the selected cell." : `“${filledBy.name}” fills this sheet, so the table goes on a new sheet.`;
+  return { title: "Insert a connected table", description: `Choose the data the table shows. ${where} It stays read-only and follows its source.`, noun: "table", nameLabel: "Table name", submit: "Insert", submitting: "Inserting…" };
+}
+
 const GRIDLINES_KEY = "egret.sheets.gridlines";
 const DOCS_URL = "https://egret-data.github.io/docs/platform/explore/sheets";
+
+const CHART_LATER: InsertChoices["chart"] = { why: "Charts cannot be added to this workbook yet.", source: null };
 
 const NO_SELECTION: GridSelection = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
 
@@ -328,13 +368,14 @@ function Workbench({
       void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) });
     },
   });
-  const { value, saved, edit: editRaw, followDoc } = editor;
+  const { value, saved, edit: editRaw, replay } = editor;
   const layoutRevNow = useCallback(() => editor.shownRevs().layout_rev, [editor]);
   // `sheetOps`, the open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
   // open goes on it too (spec §9). A change that only moves `active_tab`, or one coalesced into the previous (typing a name), stays in
   // the document's own history.
   const [sheetUndo, setSheetUndo] = useState({ canUndo: false, canRedo: false });
   const applyingDocStep = useRef(false);
+  const dataOpen = useRef(false);
   const onOps = useCallback((ops: SheetOps | null) => {
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
@@ -368,12 +409,15 @@ function Workbench({
   const reloadAllRef = useRef(() => {});
   const editorStatusRef = useRef<SaveStatus>("saved");
   const liveShown = useRef({ rev: 0, layout_rev: 0, doc_rev: 0, tabKind: "data" as "sheet" | "data" | "other" });
-  const onCellsLive = useCallback(async (): Promise<"done" | "busy"> => {
+  /** The revision of another person's change that the cells on screen have; the editor's own moves with this person's writes and re-opens only. */
+  const heardRev = useRef({ id, rev: 0 });
+  const onCellsLive = useCallback(async (rev: number): Promise<"done" | "busy"> => {
     const source = sheetSource.current;
     if (source === null) return "busy";
     const ops = sheetOps.current;
     if (ops !== null && (ops.pending > 0 || ops.problem !== null)) return "busy";
     const newStyle = await source.refreshVisible();
+    heardRev.current = { id, rev };
     // A look the open session has not got can only come with a re-open.
     if (newStyle) {
       // The re-open would drop a cell the reader is typing in: wait for the commit, then it opens.
@@ -381,7 +425,7 @@ function Workbench({
       reloadAllRef.current();
     }
     return "done";
-  }, []);
+  }, [id]);
   const onReopenLive = useCallback(async (): Promise<"done" | "busy"> => {
     const ops = sheetOps.current;
     const own = editorStatusRef.current;
@@ -393,9 +437,10 @@ function Workbench({
   }, []);
   const onDocStep = useCallback<NonNullable<UseSheetOpsOptions["onDocStep"]>>(
     (direction, step) => {
-      const kept = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
-      // Object ops moved on since this step was kept: it never brings an old table, pivot or chart back over them.
-      const target = { ...kept, doc: followDoc(kept.doc) };
+      type Kept = ReturnType<Parameters<typeof editRaw>[0]>;
+      const [from, to] = (direction === "undo" ? [step.after, step.before] : [step.before, step.after]) as [Kept, Kept];
+      // Made on the document as it is: this step may be from an earlier visit of the sheet, and object ops moved on since.
+      const target = replay(from, to);
       const apply = (doc: typeof target) => {
         applyingDocStep.current = true;
         try {
@@ -408,7 +453,8 @@ function Workbench({
       // A sheet tab this step brings back carries the content ref the document held when the step was recorded; cell ops since then
       // moved the server's, so take the server's before putting the tab back (the old ref is still stored, and would bring old content).
       const present = valueRef.current.doc.tabs ?? [];
-      const back = (target.doc.tabs ?? []).filter(t => tabKind(t) === "sheet" && !present.some(p => p.key === t.key));
+      // (A sheet one table fills has no cells to lose.)
+      const back = (target.doc.tabs ?? []).filter(t => tabKind(t) === "sheet" && fillTable(t) === null && !present.some(p => p.key === t.key));
       if (back.length === 0) {
         apply(target);
         return;
@@ -431,7 +477,7 @@ function Workbench({
         }
       })();
     },
-    [editRaw, followDoc, id, ws],
+    [editRaw, replay, id, ws],
   );
   const edit = useCallback<typeof editRaw>(
     (change, options) => {
@@ -440,7 +486,8 @@ function Workbench({
         // A change that goes on the sheet tab's stack is not also a step of the document's own history.
         replace: (before, after) => {
           const ops = sheetOps.current;
-          if (ops === null || applyingDocStep.current || options?.coalesce !== undefined || before.doc.active_tab !== after.doc.active_tab) return false;
+          // On a data tab (a sheet one table fills) they stay in the document's own, as they do at schema 1, and can be undone from any tab.
+          if (ops === null || dataOpen.current || applyingDocStep.current || options?.coalesce !== undefined || before.doc.active_tab !== after.doc.active_tab) return false;
           ops.recordDocStep(before, after);
           return true;
         },
@@ -448,7 +495,10 @@ function Workbench({
     },
     [editRaw],
   );
-  useUnsavedChangesWarning(editor.status === "dirty" || editor.status === "saving" || editor.status === "offline" || editor.status === "conflict" || editor.status === "too_large");
+  // What the editor of a pivot on a sheet changed, until it is sent.
+  const pivotEdits = usePivotEdits({ docNow: editor.docNow, ops: () => sheetOps.current, gate: leaseGate.gate });
+  const { flush: flushPivot, pending: pivotPending } = pivotEdits;
+  useUnsavedChangesWarning(pivotEdits.waiting || editor.status === "dirty" || editor.status === "saving" || editor.status === "offline" || editor.status === "conflict" || editor.status === "too_large");
 
   const gridHandle = useRef<SheetGridHandle | null>(null);
   // When the menu or a dialog closes, focus goes back to the grid at once. A pick that changes the session (sort, filter) also
@@ -465,7 +515,7 @@ function Workbench({
   const historyOpen = sidePanel.panel?.kind === "history";
   const columnsOpen = sidePanel.panel?.kind === "columns";
   const vizPanelOpen = sidePanel.panel?.kind === "pivot" || sidePanel.panel?.kind === "chart";
-  const togglePanel = (kind: PanelKind) => (sidePanel.panel?.kind === kind ? sidePanel.close() : sidePanel.open({ kind, tabKey: kind === "pivot" || kind === "chart" ? activeKey : undefined }));
+  const togglePanel = (kind: PanelKind) => (sidePanel.panel?.kind === kind ? sidePanel.close() : sidePanel.open({ kind, tabKey: kind === "pivot" || kind === "chart" ? (sheetGridRef.current?.pivot?.id ?? activeKey) : undefined }));
   // Where a pivot or chart tab's editor is drawn: the body of the side panel while it shows this tab's editor.
   const [editorHost, setEditorHost] = useState<HTMLElement | null>(null);
   const [optionsId, setOptionsId] = useState<string | null>(null);
@@ -487,9 +537,30 @@ function Workbench({
   const docTabs = value.doc.tabs ?? [];
   // Another editor deleted the open tab (a re-open brought the new list): the reader moves to the next one and is told.
   const { activeKey, notice: movedNotice } = useActiveTab(docTabs, docActive);
-  const tab = tabByKey(value.doc, activeKey);
-  const copyOrigin = useMemo(() => ({ ws, workbook: id, tab: activeKey, kind: "data" as const }), [ws, id, activeKey]);
-  const savedTab = tabByKey(saved.doc, activeKey);
+  const hostTab = tabByKey(value.doc, activeKey);
+  // A sheet one table fills (schema 2; every data tab becomes one) is drawn and used as a data tab: `tab` is that table, shaped as
+  // one, and `dataKey` is what its rows are read by. What changes it is an op on the sheet instead of a save of the document.
+  const tableEdits = useTableEdits({ docNow: editor.docNow, ops: () => sheetOps.current, gate: leaseGate.gate });
+  const filled = fillTable(hostTab);
+  const shownFill = filled === null ? null : tableEdits.shown(filled);
+  const tab = useMemo(() => (shownFill === null ? hostTab : tableTab(shownFill)), [hostTab, shownFill]);
+  const dataKey = filled?.id ?? activeKey;
+  useEffect(() => {
+    dataOpen.current = filled !== null;
+  });
+  // One undo stack per sheet while the workbook is open, whatever draws it; coming back to a sheet finds its steps again.
+  const [stores] = useState(() => new StepStores());
+  const steps = stores.of(activeKey);
+  useEffect(() => {
+    stores.enter(activeKey, layoutRevNow());
+    return () => stores.leave(activeKey, layoutRevNow());
+  }, [activeKey, layoutRevNow, stores]);
+  // Leaving the sheet does not wait for the person to rest.
+  useEffect(() => () => void flushPivot(), [activeKey, flushPivot]);
+  const copyOrigin = useMemo(() => ({ ws, workbook: id, tab: dataKey, kind: "data" as const }), [ws, id, dataKey]);
+  const savedHost = tabByKey(saved.doc, activeKey);
+  const savedFill = fillTable(savedHost);
+  const savedTab = useMemo(() => (filled === null ? savedHost : savedFill === null ? undefined : tableTab(savedFill)), [filled, savedHost, savedFill]);
   // A sheet tab has no source to open a session on: SheetTabPane opens it and mounts its cell grid (spec §9).
   const sheetTab = tab !== undefined && tabKind(tab) === "sheet";
   // A pivot or chart tab draws a viz/run result; it has no rows of its own to open (spec §5, §6).
@@ -532,10 +603,11 @@ function Workbench({
   });
   const flushAll = useCallback(async (): Promise<boolean> => {
     sheetGridRef.current?.commitEditor();
+    await flushPivot();
     await sheetOps.current?.idle();
     const saved = await editorRef.current.flushNow();
     return saved && (sheetOps.current?.settled() ?? true);
-  }, []);
+  }, [flushPivot]);
   const syncTo = useCallback(async (rev: number): Promise<void> => {
     const known = editorRef.current.currentRev();
     if (known !== null && rev <= known) return;
@@ -549,7 +621,7 @@ function Workbench({
     if (sheetOps.current?.layoutMoved() === true) void sheetOps.current.reopen();
     else if (source !== null && (await source.refreshVisible())) void sheetOps.current?.reopen();
   }, []);
-  const isQuiet = useCallback(() => sheetGridRef.current?.editorOpen() !== true && (sheetOps.current?.settled() ?? true) && editorStatusRef.current === "saved", []);
+  const isQuiet = useCallback(() => sheetGridRef.current?.editorOpen() !== true && (sheetOps.current?.settled() ?? true) && !pivotPending() && editorStatusRef.current === "saved", [pivotPending]);
   const lease = useEditLease({ ws, id, clientId, live: live.state, flushAll, syncTo, isQuiet });
   const bindGate = leaseGate.bind;
   useEffect(() => {
@@ -591,7 +663,8 @@ function Workbench({
   }, [followPanel, vizKind, activeKey, panelOnSheet]);
   // `viz/run` and drill look the tab up in the saved document: a tab added a moment ago must be saved before it runs.
   const vizPersisted = tab === undefined || (savedTab !== undefined && tabKind(savedTab) === tabKind(tab));
-  const [newDataTabOpen, setNewDataTabOpen] = useState(false);
+  /** What the source dialog adds: a data tab (schema 1), a table on the sheet, or a sheet one table fills (schema 2's data tab). */
+  const [picking, setPicking] = useState<"tab" | "table" | "fill" | null>(null);
   // The sheet tab's selected range feeds Insert > Chart (a range source); it clears when the tab closes.
   // The same tab's count, sum and average for the status bar.
   const [sheetStats, setSheetStats] = useState<SelectionStats | null>(null);
@@ -602,13 +675,29 @@ function Workbench({
   );
   // "Data as of" per data tab, kept when a pivot or chart reads through that tab.
   const [asOfByTab, setAsOfByTab] = useState<Record<string, string>>({});
-  // The mixed stack first; the document's own history for what never went on it.
-  const undoAny = () => (sheetOps.current?.canUndo === true ? void sheetOps.current.undo() : editor.undo());
-  const redoAny = () => (sheetOps.current?.canRedo === true ? void sheetOps.current.redo() : editor.redo());
+  // The steps of the open sheet and the document's own history are one line to the person: the newest goes first.
+  const undoNow = useRef<() => void>(() => undefined);
+  const undoAny = () => {
+    // A change that was not sent yet is the newest: it goes out first, so that it can be redone.
+    if (pivotPending()) {
+      void flushPivot().then(done => done && undoNow.current());
+      return;
+    }
+    if (undoFrom(sheetOps.current?.canUndo === true ? steps.tops : {}, editor.tops()) === "own") void sheetOps.current?.undo();
+    else editor.undo();
+  };
+  useEffect(() => {
+    undoNow.current = undoAny;
+  });
+  const redoAny = () => {
+    const next = redoFrom(sheetOps.current === null ? {} : steps.tops, editor.tops());
+    if (next === "own") void sheetOps.current?.redo();
+    else if (next === "doc") editor.redo();
+  };
   // A copy of a sheet tab takes the content the server holds now: cell ops move it and their replies do not say where to.
   const duplicate = async (key: string) => {
     const source = tabByKey(value.doc, key);
-    if (source === undefined || tabKind(source) !== "sheet") {
+    if (source === undefined || tabKind(source) !== "sheet" || fillTable(source) !== null) {
       edit(c => ({ ...c, doc: duplicateTab(c.doc, key) }));
       return;
     }
@@ -655,7 +744,7 @@ function Workbench({
     const made: ServerWindowSource = new ServerWindowSource({
       ws,
       workbookId: id,
-      tab: activeKey,
+      tab: dataKey,
       onOpen: opened => {
         if (sourceNow.current === made) onNotices({ tab: activeKey, warnings: opened.warnings });
         // An expired session is opened again by the source itself: the columns, their masks and the time may have changed since.
@@ -664,22 +753,24 @@ function Workbench({
     });
     return made;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ws, id, activeKey, sessionKey, retries]);
+  }, [ws, id, dataKey, sessionKey, retries]);
   // Set before the effect below opens it: layout effects run first.
   useLayoutEffect(() => {
     sourceNow.current = source;
   }, [source]);
+  const notSaved = filled !== null && savedTab === undefined;
   useEffect(() => {
-    if (sheetTab || vizTab) return;
+    // A filled sheet that is not saved yet (a copy just made) has no table to read on the server.
+    if (sheetTab || vizTab || notSaved) return;
     let live = true;
     source
       .open()
       .then((opened: OpenTabResponse) => {
         if (!live) return;
         setOpen({ source, meta: opened.columns, asOf: opened.data_as_of, error: null });
-        if (opened.data_as_of != null) setAsOfByTab(m => (m[activeKey] === opened.data_as_of ? m : { ...m, [activeKey]: opened.data_as_of as string }));
+        if (opened.data_as_of != null) setAsOfByTab(m => (m[dataKey] === opened.data_as_of ? m : { ...m, [dataKey]: opened.data_as_of as string }));
         // The pivots and charts on this data tab read through the session its grid just opened (spec S3-7).
-        seedSource(queryClient, ws, id, activeKey, opened);
+        seedSource(queryClient, ws, id, dataKey, opened);
       })
       .catch((error: unknown) => {
         if (live) setOpen({ source, meta: null, asOf: null, error });
@@ -687,7 +778,7 @@ function Workbench({
     return () => {
       live = false;
     };
-  }, [source, sheetTab, vizTab, queryClient, ws, id, activeKey]);
+  }, [source, sheetTab, vizTab, notSaved, queryClient, ws, id, dataKey]);
   const loadError = failedLoad?.source === source ? failedLoad.error : null;
   const setLoadError = useCallback((error: unknown) => setFailedLoad({ source, error }), [source]);
   const current = open?.source === source ? open : null;
@@ -783,6 +874,7 @@ function Workbench({
   const sheetSelection = useMemo(() => selectionFromGrid(gridSelection, visibleIds), [gridSelection, visibleIds]);
   const summarize = useMemo(() => source.summary.bind(source), [source]);
   const [goToOpen, setGoToOpen] = useState(false);
+  const openGoToRow = useCallback(() => setGoToOpen(true), []);
   const [jump, setJump] = useState<{ row: number; col: number; seq: number } | null>(null);
   const [edgeFailure, setEdgeFailure] = useState<{ source: ServerWindowSource; error: unknown } | null>(null);
   const edgeError = edgeFailure?.source === source ? edgeFailure.error : null;
@@ -801,8 +893,29 @@ function Workbench({
   const goToRow = useCallback((row: number) => landOn(activeCol, row), [activeCol, landOn]);
   // The name box (G1 T4). A jump to another tab switches there first; a cell on that tab is applied once it is open.
   const [pendingJump, setPendingJump] = useState<(JumpRequest & { key: string }) | null>(null);
+  /** The tab whose grid takes the focus once it is there. */
+  const focusGridFor = useRef<string | null>(null);
+  const [enterTable, setEnterTable] = useState<EnterRequest | null>(null);
+  const onTableEntered = useCallback(() => setEnterTable(null), []);
+  /** To a table, wherever it is: its sheet opens, scrolls to it and gives it the keys. One that fills its sheet is that sheet. */
+  const jumpToTable = useCallback(
+    (key: string) => {
+      const found = findObject(value.doc, key);
+      if (found?.object.type !== "table") return;
+      const { host, object } = found;
+      if (object.fill_sheet === true) focusGridFor.current = host.key;
+      else {
+        const { r, c } = object.anchor;
+        setPendingJump(p => ({ key: host.key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: key, reveal: footprintOf(object) ?? undefined }));
+        setEnterTable(e => ({ id: key, seq: (e?.seq ?? 0) + 1 }));
+      }
+      edit(x => ({ ...x, doc: { ...x.doc, active_tab: host.key } }));
+    },
+    [edit, value.doc],
+  );
   const jumpToTab = useCallback(
     (j: Jump) => {
+      if (j.kind === "table") return jumpToTable(j.id);
       const name = (j.tab ?? "").toLowerCase();
       const target = (value.doc.tabs ?? []).find(t => t.name.toLowerCase() === name);
       if (target === undefined) return;
@@ -812,7 +925,7 @@ function Workbench({
       }
       edit(c => ({ ...c, doc: { ...c.doc, active_tab: target.key } }));
     },
-    [edit, value.doc.tabs],
+    [edit, jumpToTable, value.doc.tabs],
   );
   useEffect(() => {
     // A cell asked for on a data tab from another tab: land on it once that tab's rows are there.
@@ -822,12 +935,13 @@ function Workbench({
   }, [pendingJump, activeKey, tab, sheetTab, vizTab, rowCount, landOn]);
   const jumpOnData = useCallback(
     (j: Jump) => {
-      if (j.kind === "tab" || (j.tab !== undefined && j.tab.toLowerCase() !== (tab?.name ?? "").toLowerCase())) return jumpToTab(j);
+      if (j.kind === "table" && j.id === dataKey) return giveFocusToGrid();
+      if (j.kind === "table" || j.kind === "tab" || (j.tab !== undefined && j.tab.toLowerCase() !== (hostTab?.name ?? "").toLowerCase())) return jumpToTab(j);
       // On a data tab a range lands on its top-left cell: the grid has no programmatic range selection.
       if (j.kind === "cell") landOn(j.c, j.r);
       else landOn(j.c0, j.r0);
     },
-    [jumpToTab, landOn, tab?.name],
+    [dataKey, giveFocusToGrid, jumpToTab, landOn, hostTab?.name],
   );
   const lastEdge = useRef<{ col: number; row: number; dir: EdgeDir } | null>(null);
   const onEdgeKey = useCallback(
@@ -852,10 +966,24 @@ function Workbench({
   );
   const titles = useMemo(() => new Map(columns.map(c => [c.id, columnTitle(c)])), [columns]);
 
+  const { change: changeTable } = tableEdits;
+  /** A table's change, with a refusal said above the grid. */
+  const askTable = useCallback(
+    async (key: string, fn: ChangeTable): Promise<boolean> => {
+      setTabNotice(null);
+      const refusal = await changeTable(key, fn);
+      if (refusal !== null) setTabNotice(refusal.text);
+      return refusal === null;
+    },
+    [changeTable],
+  );
+  const fillId = filled?.id ?? null;
   const change = useCallback(
-    (fn: (t: NonNullable<typeof tab>) => NonNullable<typeof tab>, now = false) =>
-      edit(c => ({ ...c, doc: patchTab(c.doc, activeKey, fn) }), { now }),
-    [activeKey, edit],
+    (fn: (t: NonNullable<typeof tab>) => NonNullable<typeof tab>, now = false) => {
+      if (fillId !== null) void askTable(fillId, table => editTable(table, fn));
+      else edit(c => ({ ...c, doc: patchTab(c.doc, activeKey, fn) }), { now });
+    },
+    [activeKey, askTable, edit, fillId],
   );
 
   // A sort pick remembers the sort before it and the menu it came from, so a refusal can undo it and say why there.
@@ -975,7 +1103,6 @@ function Workbench({
 
   // Alt+Down/Up and Ctrl+Shift+PgDn/PgUp in a grid switch tabs, as they do on the strip; a cell or formula editor keeps
   // its keys. Focus moves to the new tab's grid so the next press works too.
-  const focusGridFor = useRef<string | null>(null);
   const onGridAreaKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || isTextEntry(event.target)) return;
     const step = tabStep(event.nativeEvent);
@@ -1035,11 +1162,147 @@ function Workbench({
   const onRefreshed = () => {
     const doc = valueRef.current.doc;
     dropIdleSources(queryClient, ws, id);
-    retry();
+    if (sheetTab) refreshSheet();
+    else retry();
     void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
   };
   const tabsNow = value.doc.tabs ?? [];
-  const choices = insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
+  // Tables on the open sheet (G3 F11): what each has read, the one that is selected, and the side pane about one of them.
+  const [liveTables] = useState(() => new LiveTables());
+  const [readAgain, setReadAgain] = useState(0);
+  /**
+   * Opens the sheet again, for its formulas, then its tables. A table held at a refresh point follows that point, which the sheet's open
+   * tells it; one that is not (the workbook has none, or its source cannot be held at one) is read again. In this order each opens once.
+   */
+  const refreshSheet = () => void sheetOps.current?.reopen().then(() => setReadAgain(n => n + 1));
+  const sheetTables = sheetTab ? (tab?.objects ?? []).filter((o): o is TableObjectDoc => o.type === "table") : [];
+  const selectedTable = filled?.id ?? (sheetTab && sheetGrid?.object?.type === "table" ? sheetGrid.object.id : null);
+  const paneId = sidePanel.panel?.kind === "table" ? (sidePanel.panel.tabKey ?? null) : null;
+  const paneTable = shownFill !== null && shownFill.id === paneId ? shownFill : (sheetTables.find(t => t.id === paneId) ?? null);
+  const { drop: dropPanel } = sidePanel;
+  useEffect(() => {
+    if (paneId === null) return;
+    if (selectedTable !== null && selectedTable !== paneId) followPanel({ kind: "table", tabKey: selectedTable });
+    else if (paneTable === null) dropPanel();
+  }, [dropPanel, followPanel, paneId, paneTable, selectedTable]);
+  const openTableOptions = (key: string) => sidePanel.open({ kind: "table", tabKey: key });
+  const optionsOf = optionsTable(selectedTable, sheetTables);
+  const tableNames = tableObjects(value.doc).map(({ table }) => ({ key: table.id, name: table.name }));
+  const namedTables = tableObjects(value.doc).map(({ host, table }) => ({ id: table.id, name: table.name, tab: host.key }));
+  /** The table over the sheet's cells that has the selection: the status bar and Go to row are about it. */
+  const statusTable = sheetTab ? selectedTable : null;
+  // The table that fills a sheet is renamed with it, in the one change: at schema 1 the two were one thing.
+  const renameTab = (key: string, name: string) => edit(c => ({ ...c, doc: renamedTab(c.doc, key, name) }));
+  const renameTable = async (table: TableObjectDoc, name: string): Promise<string | null> => {
+    // Its own name is free to it, and so is that of the sheet it fills: both get the new one.
+    const others = [...tabsNow.filter(t => filled?.id !== table.id || t.key !== activeKey), ...tableNames.filter(t => t.key !== table.id)];
+    const why = validateTabName(name, others, null, "table");
+    if (why !== null) return why;
+    if (filled?.id === table.id) {
+      renameTab(activeKey, name);
+      return null;
+    }
+    return (await changeTable(table.id, t => ({ ...t, name })))?.text ?? null;
+  };
+  // Pivots on sheets (G4 T10). The editor comes and goes with the selection; closed by the person, it stays closed until another pivot is
+  // selected, and another panel that is open is left alone.
+  const viewOnly = useViewOnly();
+  const pivotsShut = viewOnly || !writable;
+  const pivotId = sheetGrid?.pivot?.id ?? null;
+  const pivotSeen = useRef<string | null>(null);
+  /** A pivot that was just inserted opens its editor over any other panel. */
+  const pivotMade = useRef<string | null>(null);
+  const panelKind = sidePanel.panel?.kind ?? null;
+  useEffect(() => {
+    if (pivotSeen.current === pivotId) return;
+    pivotSeen.current = pivotId;
+    if (pivotId === null) followPanel(null);
+    else if (!pivotsShut && (panelKind === null || panelKind === "pivot" || pivotMade.current === pivotId)) followPanel({ kind: "pivot", tabKey: pivotId });
+    if (pivotId !== null) pivotMade.current = null;
+  }, [followPanel, panelKind, pivotId, pivotsShut]);
+  useEffect(() => {
+    if (sheetTab && pivotsShut) followPanel(null);
+  }, [followPanel, pivotsShut, sheetTab]);
+  const panelPivot = (panelKind === "pivot" && sheetTab ? tab?.objects?.find((o): o is PivotObject => o.type === "pivot" && o.id === panelKey) : undefined) ?? null;
+  const tableOf = (key: string) => tableObjects(value.doc).find(t => t.table.id === key)?.table ?? null;
+  const { change: changePivotNow, problem: pivotProblem } = pivotEdits;
+  const changePivot = useCallback(
+    async (key: string, fn: (pivot: PivotObject) => PivotObject) => {
+      setTabNotice(null);
+      const no = await changePivotNow(key, fn);
+      if (no !== null) setTabNotice(no.text);
+    },
+    [changePivotNow],
+  );
+  const [pivotAsked, setPivotAsked] = useState<{ source: string; cell: { r: number; c: number } } | null>(null);
+  const [deleteAsked, setDeleteAsked] = useState<{ kind: "table" | "pivot"; id: string; name: string } | null>(null);
+  const askPivot = (from?: string) => {
+    const first = from ?? selectedTable ?? sheetTables[0]?.id ?? tableNames[0]?.key;
+    if (first !== undefined) setPivotAsked({ source: first, cell: sheetGridRef.current?.activeCell?.() ?? { r: 0, c: 0 } });
+  };
+  const insertPivot = useInsertPivot({ docNow: editor.docNow, ops: () => sheetOps.current, gate: leaseGate.gate });
+  const placePivot = async (from: string, place: PivotPlaceChoice): Promise<string | null> => {
+    if (place === "sheet") {
+      const made = withPivotSheet(editor.docNow(), from);
+      pivotMade.current = made.pivot.id;
+      focusGridFor.current = made.key;
+      edit(c => ({ ...c, doc: withPivotSheet(c.doc, from).doc }), { now: true });
+      return null;
+    }
+    const reply = await insertPivot(activeKey, pivotAsked!.cell, from);
+    if ("refusal" in reply) return reply.refusal;
+    pivotMade.current = reply.id;
+    return null;
+  };
+  const deleteObject = async ({ id: key, kind }: { id: string; kind: "table" | "pivot" }) => {
+    setTabNotice(null);
+    await flushPivot();
+    // Who reads it goes first: at no moment is there a pivot without its table.
+    const no = await askObjects(
+      { ops: sheetOps.current, gate: leaseGate.gate },
+      () => {
+        const doc = editor.docNow();
+        const own = findObject(doc, key);
+        if (own === null) return [];
+        return [...objectReaders(doc, key), { key, host: own.host.key }].map(o => ({ op: "object_delete" as const, tab: o.host, id: o.key }));
+      },
+      { fallback: `The ${kind} was not deleted.` },
+    );
+    if (no !== null) setTabNotice(no.text);
+  };
+  const changeSource = async (key: string, next: TabSource) => {
+    const refusal = await changeTable(key, t => ({ ...t, source: next }), { sql: next.type === "sql" });
+    // A table over its cells sees its new source by itself; the grid of a filled sheet opens for the same table, so it is told.
+    if (refusal === null && filled?.id === key) retry();
+    return refusal;
+  };
+  // A sheet one table fills is a data tab to the person, in the strip too.
+  const stripTabs = tabsNow.map(t => (fillTable(t) === null ? t : { ...t, kind: "data" as const }));
+  const tabLimitWhy = tabsNow.length >= maxTabs ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
+  const pivotPlaces = { sheet: tabLimitWhy, cell: filled === null ? null : `“${filled.name}” fills this sheet.` };
+  const noPivotWhy = viewOnly && canWrite ? NARROW_WHY : tableNames.length === 0 ? "Insert a connected table first: a pivot reads one." : pivotPlaces.cell !== null ? pivotPlaces.sheet : null;
+  const lockedWhy = writable && lease.blocked ? lease.gate.refusal() : null;
+  const drill: PivotDrill = {
+    rev: () => {
+      const own = editor.currentRev();
+      return own === null ? null : Math.max(own, heardRev.current.id === id ? heardRev.current.rev : 0);
+    },
+    // A change of this person that is not saved yet stays on screen: its save brings the revision.
+    onOld: () => editorStatusRef.current === "saved" && reloadAllRef.current(),
+    why: !writable ? "Opening the rows behind a value adds a sheet, and you can only view this workbook." : (lockedWhy ?? (tabLimitWhy === null ? null : `${tabLimitWhy} Delete one to open these rows.`)),
+    onDrilled: rows =>
+      edit(
+        c => {
+          const doc = addDrillTab(c.doc, rows);
+          focusGridFor.current = doc.active_tab ?? null;
+          return { ...c, doc };
+        },
+        // The server reads the rows of a saved sheet only.
+        { now: true },
+      ),
+  };
+  // Pivots and charts of a schema-2 workbook are objects on a sheet (G4, G5): the tabs made here would be refused by the server.
+  const choices = value.doc.schema === 2 ? { pivot: { why: noPivotWhy, sourceKey: null }, chart: CHART_LATER } : insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
   // Export (S4 F3): File > Export and the tab menu, for a holder of sheet:export. A data tab's export reads the session on screen.
   const canExport = can("sheet:export");
   const exportJobs = useExportJobs(ws, id);
@@ -1051,7 +1314,7 @@ function Workbench({
       : null;
   const startExport = (key: string, format: ExportFormat, scope: ExportScope) => {
     const onData = key === activeKey && tab !== undefined && !sheetTab && !vizTab;
-    exportJobs.start({ tab: key, format, scope, selection: scope === "selection" ? exportSelection : null, session: onData ? source.session() : null });
+    exportJobs.start({ tab: fillTable(tabByKey(value.doc, key))?.id ?? key, format, scope, selection: scope === "selection" ? exportSelection : null, session: onData ? source.session() : null });
   };
   // Import (S4 F4): File > Import file… or a file dropped on the grid area → preview → a new sheet tab, one undo step.
   // The imported tab until a save holds it: a version conflict on that save reloads the workbook and appends it once more.
@@ -1062,7 +1325,7 @@ function Workbench({
       edit(
         c => {
           const tabs = c.doc.tabs ?? [];
-          const key = tabs.some(t => t.key === tab.key) ? newTabKey(c.doc) : tab.key;
+          const key = takenIds(c.doc).has(tab.key) ? newTabKey(c.doc) : tab.key;
           if (pendingImport.current?.tab === tab) pendingImport.current.key = key;
           return { ...c, doc: addTab(c.doc, { ...tab, key, name: uniqueTabName(tab.name, tabs) }) };
         },
@@ -1106,7 +1369,6 @@ function Workbench({
       window.removeEventListener("drop", hold);
     };
   }, []);
-  const tabLimitWhy = tabsNow.length >= maxTabs ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
   const pickImportFile = (files: FileList | null | undefined) => {
     const file = files?.[0];
     if (file === undefined) return;
@@ -1114,16 +1376,79 @@ function Workbench({
     // A writer dropping a file at the tab limit is told why, in the words the disabled File → Import file… item uses.
     else if (writable && importer.state.phase === "idle" && tabLimitWhy !== null) setTabNotice(tabLimitWhy);
   };
+  // Insert > Connected table (G3 F7): a workbook of schema 2 takes tables on its sheets; one of schema 1 gets a data tab, as before.
+  const onSheets = value.doc.schema === 2;
+  const filledBy = filled;
+  const tableChoice = onSheets ? insertTableChoice(filledBy, tabLimitWhy) : null;
+  const maxRows = useSheetsMaxRows(ws);
+  /** The sheet the dialog added for its table, until the table is on it: it goes again when the person gives up. */
+  const sheetAdded = useRef<{ key: string; before: string } | null>(null);
+  const tableIn = useRef(false);
+  const insertTable = useInsertTable({
+    docNow: editor.docNow,
+    ops: () => sheetOps.current,
+    gate: leaseGate.gate,
+    flush: () => editorRef.current.flushNow(),
+    place: (name): InsertPlace => {
+      const doc = editor.docNow();
+      const added = sheetAdded.current?.key;
+      const again = added !== undefined && tabByKey(doc, added) !== undefined ? { host: added, at: { r: 0, c: 0 }, maxRows } : null;
+      if (picking === "fill") {
+        if (again !== null) return { ...again, fill: true };
+        const made = { ...newSheetTab(doc), name: defaultTabName(name, takenNames(doc)) };
+        sheetAdded.current = { key: made.key, before: activeKey };
+        edit(c => ({ ...c, doc: addTab(c.doc, made) }), { now: true });
+        return { host: made.key, at: { r: 0, c: 0 }, maxRows, fill: true };
+      }
+      const now = tabByKey(doc, doc.active_tab ?? "") ?? doc.tabs?.[0];
+      if (now !== undefined && fillTable(now) === null) return { host: now.key, at: sheetGridRef.current?.activeCell?.() ?? { r: 0, c: 0 }, maxRows };
+      const made = newSheetTab(doc);
+      sheetAdded.current = { key: made.key, before: activeKey };
+      edit(c => ({ ...c, doc: addTab(c.doc, made) }), { now: true });
+      return { host: made.key, at: { r: 0, c: 0 }, maxRows };
+    },
+    onInserted: (id, place) => {
+      sheetAdded.current = null;
+      tableIn.current = true;
+      if (place.fill === true) {
+        refocusClaim.current = true;
+        return;
+      }
+      // The place chosen may have scrolled away meanwhile.
+      setPendingJump(p => ({ key: place.host, seq: (p?.seq ?? 0) + 1, r0: place.at.r, c0: place.at.c, r1: place.at.r, c1: place.at.c, object: id }));
+      setEnterTable(e => ({ id, seq: (e?.seq ?? 0) + 1 }));
+    },
+  });
+  const closePicker = (open: boolean) => {
+    if (open) return;
+    setPicking(null);
+    const added = sheetAdded.current;
+    sheetAdded.current = null;
+    if (added === null || (tabByKey(editor.docNow(), added.key)?.objects?.length ?? 0) > 0) return;
+    edit(c => ({ ...c, doc: { ...removeTab(c.doc, added.key), active_tab: added.before } }));
+  };
+  /** One table between "the whole sheet" and "a table over its cells"; it keeps the focus. */
+  const setFill = (key: string, on: boolean) => {
+    const shownColumns = visible.length;
+    void askTable(key, t => (on ? { ...t, fill_sheet: true } : unfilled(t, shownColumns))).then(done => {
+      if (!done) return;
+      if (on) refocusClaim.current = true;
+      else setEnterTable(e => ({ id: key, seq: (e?.seq ?? 0) + 1 }));
+    });
+  };
+  const editorTops = editor.tops();
+  /** A change of a pivot that was refused after its editor was gone. */
+  const strayProblem = pivotProblem !== null && pivotProblem.id !== panelPivot?.id ? pivotProblem.text : null;
   const shell: ShellContext = {
     // The toolbars and menus are off while someone else has control; typing in the grid is not (it waits in the editor).
     writable: writable && !lease.blocked,
-    writeOffWhy: writable && lease.blocked ? lease.gate.refusal() : null,
+    writeOffWhy: lockedWhy,
     canCreate: canWrite,
     canTrash,
     trashing: trash.isPending,
     tab: tab === undefined ? null : tabKind(tab),
-    canUndo: editor.canUndo || sheetUndo.canUndo,
-    canRedo: editor.canRedo || sheetUndo.canRedo,
+    canUndo: pivotEdits.waiting || editor.canUndo || sheetUndo.canUndo,
+    canRedo: (editor.canRedo || sheetUndo.canRedo) && redoFrom(sheetUndo.canRedo || sheetUndo.canUndo ? steps.tops : {}, editorTops) !== null,
     undo: undoAny,
     redo: redoAny,
     sheetGrid: sheetTab ? sheetGrid : null,
@@ -1135,18 +1460,22 @@ function Workbench({
     setZoom,
     insert: choices,
     tabLimitWhy,
-    insertPivot: () => choices.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, choices.pivot.sourceKey!) })),
+    pivotEditorWhy: !onSheets || !sheetTab ? undefined : !pivotsShut ? null : viewOnly && canWrite ? NARROW_WHY : "You can view this workbook but not edit it",
+    insertPivot: () => (onSheets ? askPivot() : choices.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, choices.pivot.sourceKey!) }))),
     insertChart: () => choices.chart.source !== null && edit(c => ({ ...c, doc: insertChartTab(c.doc, choices.chart.source!) })),
     insertSheet: () => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) })),
-    insertDataTab: () => setNewDataTabOpen(true),
+    insertDataTab: () => setPicking(onSheets ? "table" : "tab"),
+    insertTable: tableChoice,
+    unfill: filled !== null && meta !== null ? () => setFill(filled.id, false) : null,
     // Refresh of the data tab: its grid opens a new session, and that open is handed to the pivots and charts reading
     // this tab (seedSource), so they re-run on it; no other tab is opened. Not refreshSource here: it would open the
     // tab a second time (a second audit row) and leave the grid and its pivots on different sessions (spec S3-7).
-    canRefresh: tab !== undefined && !sheetTab && !vizTab && current !== null,
-    refresh: retry,
+    canRefresh: sheetTab ? sheetTables.length > 0 : tab !== undefined && !vizTab && current !== null,
+    refresh: sheetTab ? refreshSheet : retry,
+    tableOptions: onSheets ? { why: optionsOf.why, open: () => optionsOf.id !== null && openTableOptions(optionsOf.id) } : null,
     hasRefreshSettings,
     openRefreshSettings: () => setRefreshSettingsOpen(true),
-    canGoToRow: tab !== undefined && !sheetTab && !vizTab && meta !== null,
+    canGoToRow: statusTable !== null || (tab !== undefined && !sheetTab && !vizTab && meta !== null),
     goToRow: () => setGoToOpen(true),
     newWorkbook: () => navigate(`/explore/${ws}/sheets?new=1`),
     openList: () => navigate(`/explore/${ws}/sheets`),
@@ -1335,12 +1664,13 @@ function Workbench({
             nameBox={{
               address: formatAddress(selectedRow, activeCol),
               tabNames: tabsNow.map(t => t.name),
+              tables: namedTables,
               limits: { rows: Math.max(1, rowCount ?? 1), cols: Math.max(1, visible.length) },
               onJump: jumpOnData,
               onDone: giveFocusToGrid,
             }}
             column={selectedColumn}
-            tab={activeKey}
+            tab={dataKey}
             functions={formulaTools.functions}
             check={formulaTools.check}
             canWrite={writable}
@@ -1360,9 +1690,9 @@ function Workbench({
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
-      {(tabNotice ?? movedNotice) !== null && (
+      {(tabNotice ?? movedNotice ?? strayProblem) !== null && (
         <p role="alert" className="mt-2 text-sm text-destructive" data-name="tab-notice">
-          {tabNotice ?? movedNotice}
+          {tabNotice ?? movedNotice ?? strayProblem}
         </p>
       )}
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area"
@@ -1379,7 +1709,31 @@ function Workbench({
           pickImportFile(event.dataTransfer.files);
         }}
       >
-        <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
+        <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col outline-none">
+          {filled !== null && (
+            <FillTablePane
+              key={activeKey}
+              ws={ws}
+              workbookId={id}
+              tab={activeKey}
+              currentRev={editor.currentRev}
+              onRev={editor.adoptRev}
+              onObjects={editor.adoptObjects}
+              onConflict={editor.noteConflict}
+              reloadWorkbook={editor.reload}
+              refreshRev={editor.refreshRev}
+              exclusive={editor.exclusive}
+              gate={leaseGate.gate}
+              user={me?.user_id ?? null}
+              layoutRev={layoutRevNow}
+              onDocStep={onDocStep}
+              onOps={onOps}
+              onReload={retry}
+              steps={steps}
+              tabNames={tabsNow.map(t => t.name)}
+              tabKeys={tabsNow.map(t => t.key)}
+            />
+          )}
           {!vizTab && <OpenNotices warnings={notices.warnings} dismissed={notices.dismissed} onDismiss={dismissNotices} />}
           {vizTab && tab.kind === "chart" ? (
             <ChartPane
@@ -1443,8 +1797,25 @@ function Workbench({
               objects={tab?.objects}
               workbookPivots={tabsNow.some(t => t.objects?.some(o => o.type === "pivot") === true)}
               canExport={canExport}
+              enterTable={enterTable}
+              onTableEntered={onTableEntered}
+              onFillTable={key => setFill(key, true)}
+              onChangeTable={askTable}
+              onUndo={undoAny}
+              onRedo={redoAny}
+              onTableOptions={openTableOptions}
+              drill={drill}
+              onChangePivot={(key, fn) => void changePivot(key, fn)}
+              onPivotTable={askPivot}
+              onDeleteTable={key => setDeleteAsked({ kind: "table", id: key, name: tableOf(key)?.name ?? "" })}
+              viewOnly={viewOnly}
+              liveTables={liveTables}
+              onGoToRow={openGoToRow}
+              readAgain={readAgain}
+              steps={steps}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
+              namedTables={namedTables}
               onJumpTab={jumpToTab}
               jumpRequest={pendingJump !== null && pendingJump.key === activeKey ? pendingJump : null}
               commentMarks={tabMarks}
@@ -1533,7 +1904,7 @@ function Workbench({
                   onGoToRowKey={() => setGoToOpen(true)}
                   jump={jump}
                   onCopy={onCopy}
-                  rowComments={{ object: activeKey, name: tab.name, source, columns, meta, onShow: goToRow }}
+                  rowComments={{ object: dataKey, name: tab.name, source, columns, meta, onShow: goToRow }}
                 />
               </div>
             </>
@@ -1561,7 +1932,7 @@ function Workbench({
         )}
         {addCalcAfter !== null && tab !== undefined && meta !== null && (
           <AddCalcColumn
-            tab={activeKey}
+            tab={dataKey}
             functions={formulaTools.functions}
             check={formulaTools.check}
             unavailable={formulaTools.unavailable}
@@ -1577,16 +1948,45 @@ function Workbench({
         {writable && (
           <OpenSourceDialog
             ws={ws}
-            open={newDataTabOpen}
-            onOpenChange={setNewDataTabOpen}
+            open={picking !== null}
+            onOpenChange={closePicker}
             onCreated={() => undefined}
-            tabs={value.doc.tabs ?? []}
-            onPicked={(picked, name) =>
+            tabs={picking === "table" || picking === "fill" ? takenNames(value.doc).map((t, i) => ({ key: String(i), name: t.name })) : (value.doc.tabs ?? [])}
+            words={picking === "table" ? tableWords(filledBy) : undefined}
+            onCloseAutoFocus={event => {
+              // The new table takes the focus; the menu the dialog was opened from must not.
+              if (tableIn.current) event.preventDefault();
+              tableIn.current = false;
+            }}
+            onPicked={(picked, name) => {
+              if (picking === "table" || picking === "fill") return insertTable(picked, name);
               edit(c => ({
                 ...c,
                 doc: addTab(c.doc, { key: newTabKey(c.doc), name: uniqueTabName(name, c.doc.tabs ?? []), kind: "data", source: picked }),
-              }))
-            }
+              }));
+            }}
+          />
+        )}
+        {pivotAsked !== null && (
+          <InsertPivotDialog
+            tables={tableNames}
+            source={pivotAsked.source}
+            cell={formatAddress(pivotAsked.cell.r, pivotAsked.cell.c)}
+            why={pivotPlaces}
+            onInsert={placePivot}
+            onClose={() => setPivotAsked(null)}
+            onCloseFocus={() => (sheetTab ? sheetGridRef.current?.focus() : giveFocusToGrid())}
+          />
+        )}
+        {deleteAsked !== null && (
+          <DeleteObjectDialog
+            workbookId={id}
+            kind={deleteAsked.kind}
+            name={deleteAsked.name}
+            readers={objectReaders(value.doc, deleteAsked.id)}
+            onDelete={() => void deleteObject(deleteAsked)}
+            onClose={() => setDeleteAsked(null)}
+            onCloseFocus={() => sheetGridRef.current?.focus()}
           />
         )}
         <CustomFormatDialog open={customOpen} initial={sheetGrid?.style.num_fmt ?? ""} onApply={code => sheetGrid?.format({ num_fmt: code })} onOpenChange={setCustomOpen} />
@@ -1598,13 +1998,12 @@ function Workbench({
           open={refreshSettingsOpen}
           onOpenChange={setRefreshSettingsOpen}
           canWrite={writable}
-          tabs={tabsNow}
-          onSheetTab={sheetTab}
+          tabs={[...tableNames, ...tabsNow]}
           onRefreshed={onRefreshed}
           onCloseFocus={() => {
             const grid = sheetTab ? sheetGrid : vizTab ? null : gridHandle.current;
             if (grid === null) return focusMenuBar();
-            grid.focus();
+            if (!sheetTab || selectedTable === null || sheetGrid?.focusTable?.(selectedTable) !== true) grid.focus();
             return true;
           }}
         />
@@ -1621,11 +2020,37 @@ function Workbench({
               onApplyCopy={editor.applyCopy}
             />
           )}
-          {vizPanelOpen && <div ref={setEditorHost} data-name="viz-editor-host" />}
+          {panelPivot !== null && (
+            <PivotObjectPane
+              key={panelPivot.id}
+              workbookId={id}
+              pivot={pivotEdits.shown(panelPivot)}
+              source={"tab" in panelPivot.viz.source ? tableOf(panelPivot.viz.source.tab) : null}
+              canWrite={!pivotsShut && !lease.blocked}
+              problem={pivotProblem?.id === panelPivot.id ? pivotProblem.text : null}
+              onChange={viz => pivotEdits.edit(panelPivot.id, viz)}
+              onDelete={() => setDeleteAsked({ kind: "pivot", id: panelPivot.id, name: panelPivot.name })}
+            />
+          )}
+          {vizPanelOpen && !sheetTab && <div ref={setEditorHost} data-name="viz-editor-host" />}
           {sidePanel.panel?.kind === "comments" && commentsShown && rowStore !== null && (
             <Suspense fallback={<p className="p-3 text-sm text-muted-foreground">Loading comments…</p>}>
               <CommentsPane store={rowStore} canWrite={writable} comments={comments} target={commentTarget} tabName={key => tabByKey(value.doc, key)?.name} onShow={showThread} focusKey={commentFocus} reveal={reveal} onShare={onShare} />
             </Suspense>
+          )}
+          {paneTable !== null && (
+            <TablePane
+              key={paneTable.id}
+              live={liveTables}
+              ws={ws}
+              table={paneTable}
+              meta={paneTable.id === filled?.id ? meta : undefined}
+              canWrite={writable && !lease.blocked}
+              onChange={fn => void askTable(paneTable.id, fn)}
+              onRename={name => renameTable(paneTable, name)}
+              onChangeSource={next => changeSource(paneTable.id, next)}
+              refresh={hasRefreshSettings ? <RefreshSection ws={ws} id={id} canWrite={writable} tabs={[...tableNames, ...tabsNow]} onRefreshed={onRefreshed} onReadAgain={sheetTab ? refreshSheet : retry} onSettings={() => setRefreshSettingsOpen(true)} /> : null}
+            />
           )}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>
@@ -1637,32 +2062,40 @@ function Workbench({
       </div>
       <div data-name="bottom-bar" className="flex min-w-0 items-center border-t">
         <TabStrip
-          tabs={value.doc.tabs ?? []}
+          tabs={stripTabs}
           activeKey={activeKey}
           writable={writable}
           onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
-          onRename={(key, name) => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }))}
+          onRename={renameTab}
           onDelete={deleteTabWithDependents}
-          dependents={key => dependentsOf(value.doc, key).map(t => t.name)}
-          deleteExtra={key => <DashboardWarnings workbookId={id} going={[tabByKey(value.doc, key), ...dependentsOf(value.doc, key)].filter((t): t is SheetTab => t !== undefined)} />}
+          dependents={key => dependentsOf(value.doc, key)}
+          deleteExtra={key => <DashboardWarnings workbookId={id} going={leavingWith(value.doc, key)} />}
           onDuplicate={key => void duplicate(key)}
           onMove={(key, toIndex) => edit(c => ({ ...c, doc: moveTab(c.doc, key, toIndex) }))}
           onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
-          onNewDataTab={() => setNewDataTabOpen(true)}
+          onNewDataTab={() => setPicking(onSheets ? "fill" : "tab")}
           maxTabs={maxTabs}
           onDownload={canExport ? (key, format) => startExport(key, format, "tab") : undefined}
         />
-        {sheetTab ? (
+        {statusTable !== null ? (
+          <TableStatus live={liveTables} id={statusTable} onGoToRow={openGoToRow} />
+        ) : sheetTab ? (
           <StatusBar kind="sheet" stats={sheetStats} />
         ) : vizTab ? (
           <StatusBar kind="viz" asOf={dataTabsOf(value.doc, activeKey)[0] === undefined ? null : (asOfByTab[dataTabsOf(value.doc, activeKey)[0]!] ?? null)} />
         ) : (
-          <StatusBar selection={sheetSelection} rowCount={rowCount} countUnavailable={countUnavailable} summarize={summarize} onGoToRow={() => setGoToOpen(true)} asOf={current?.asOf ?? asOfByTab[activeKey] ?? null} />
+          <StatusBar selection={sheetSelection} rowCount={rowCount} countUnavailable={countUnavailable} summarize={summarize} onGoToRow={() => setGoToOpen(true)} asOf={current?.asOf ?? asOfByTab[dataKey] ?? null} />
         )}
       </div>
       {/* On a narrow screen the side panel is a bottom sheet pinned over the page: this room lets the tab bar scroll clear of it. */}
       {sidePanel.panel !== null && <div aria-hidden data-name="sheet-room" className="hidden h-[45vh] shrink-0 max-[769px]:block" />}
-      <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} onCloseFocus={giveFocusToGrid} />
+      <GoToRowDialog
+        open={goToOpen}
+        total={statusTable === null ? rowCount : (liveTables.get(statusTable)?.source?.rowCount() ?? null)}
+        onGo={row => (statusTable === null ? goToRow(row) : void sheetGrid?.enterTable?.(statusTable, { row, col: liveTables.get(statusTable)?.selection?.current?.cell[0] ?? 0 }))}
+        onOpenChange={setGoToOpen}
+        onCloseFocus={() => (statusTable === null ? giveFocusToGrid() : void sheetGrid?.focusTable?.(statusTable))}
+      />
       <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
       <input
         ref={importInput}

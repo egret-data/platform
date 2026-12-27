@@ -218,18 +218,20 @@ export function ColumnsPanel({ columns, sort, actions, canWrite, openId, onOpenC
   );
 }
 
+/** What a filter's chip says: "Amount is greater than 5". */
+export function chipText(filter: FilterSpec, titles: ReadonlyMap<string, string>): string {
+  return `${titles.get(filter.column) ?? filter.column} ${chipOpLabel(filter.op)} ${(filter.values ?? []).join(", ")}`;
+}
+
 /** One chip per filter, each removable. */
 export function FilterChips({ filters, titles, onRemove, canWrite }: { filters: readonly FilterSpec[]; titles: ReadonlyMap<string, string>; onRemove: (column: string) => void; canWrite: boolean }) {
   if (filters.length === 0) return null;
   return (
     <ul className="flex flex-wrap items-center gap-1.5" aria-label="Filters">
       {filters.map(filter => {
-        const title = titles.get(filter.column) ?? filter.column;
         return (
           <li key={filter.column} className="inline-flex items-center gap-1 rounded-full border bg-muted px-2 py-0.5 text-xs">
-            <span>
-              {title} {chipOpLabel(filter.op)} {(filter.values ?? []).join(", ")}
-            </span>
+            <span>{chipText(filter, titles)}</span>
             {canWrite && (
               <button
                 type="button"

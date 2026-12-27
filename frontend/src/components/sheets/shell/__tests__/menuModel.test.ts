@@ -1,3 +1,4 @@
+import { optionsTable } from "../../objects/optionsAction";
 import { describe, expect, it, vi } from "vitest";
 import { availability, isHidden, stepDecimals, buildActions, MENU_ORDER, IMPORT_BUSY_WHY, READ_ONLY_WHY, SELECTION_WHY } from "../menuModel";
 import { makeCtx, makeGrid } from "./ctx";
@@ -67,7 +68,7 @@ describe("menuModel", () => {
     expect(labels("Edit")).toEqual(["Undo", "Redo", "Cut", "Copy", "Paste", "Delete values", "Go to row…"]);
     expect(labels("View")).toEqual(["Gridlines", "Pivot or chart editor", "50%", "75%", "90%", "100%", "125%", "150%", "200%", "Data connections panel"]);
     expect(labels("Insert")).toEqual(["Data table…", "Pivot table", "Chart", "Sheet"]);
-    expect(labels("Data")).toEqual(["Refresh", "Refresh settings…", "Columns…", "Extract to cells…", "Update extract…", "Explode table…", "Move or resize table…"]);
+    expect(labels("Data")).toEqual(["Refresh", "Refresh settings…", "Columns…", "Show as a table in the sheet", "Table options…", "Extract to cells…", "Update extract…", "Explode table…", "Move or resize table…"]);
     expect(labels("Help")).toEqual(["Keyboard shortcuts", "Egret Sheets docs"]);
     expect(labels("Format")).toEqual(
       expect.arrayContaining(["Number", "Currency", "Percent", "Plain text", "Bold", "Italic", "Underline", "Align left", "Align center", "Align right", "Clear formatting"]),
@@ -94,8 +95,27 @@ describe("menuModel", () => {
       expect(isHidden(byId(id), makeCtx({ canExport: false }))).toBe(true);
       expect(isHidden(byId(id), makeCtx({ canExport: true }))).toBe(false);
     }
+    // Only where one table fills the sheet is there something to show as a table.
+    expect(isHidden(byId("data.unfill"), makeCtx())).toBe(true);
+    expect(isHidden(byId("data.unfill"), makeCtx({ unfill: () => undefined }))).toBe(false);
+    // A workbook without tables on its sheets has no such pane.
+    expect(isHidden(byId("data.table-options"), makeCtx())).toBe(true);
     // Everything else is always shown.
-    for (const a of actions.filter(a => !EXPORTS.includes(a.id))) expect(isHidden(a, makeCtx({ canExport: false }))).toBe(false);
+    for (const a of actions.filter(a => !EXPORTS.includes(a.id) && !["data.unfill", "data.table-options"].includes(a.id))) expect(isHidden(a, makeCtx({ canExport: false }))).toBe(false);
+  });
+
+  it("Table options… is for a viewer too, and says why when no table is meant", () => {
+    const open = vi.fn();
+    const ctx = makeCtx({ writable: false, tableOptions: { why: null, open } });
+    expect(isHidden(byId("data.table-options"), ctx)).toBe(false);
+    expect(availability(byId("data.table-options"), ctx)).toBeNull();
+    byId("data.table-options").run(ctx);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(availability(byId("data.table-options"), makeCtx({ tableOptions: { why: "Select a table first", open } }))).toBe("Select a table first");
+    expect(optionsTable("o2", [{ id: "o1" }, { id: "o2" }])).toEqual({ id: "o2", why: null });
+    expect(optionsTable(null, [{ id: "o1" }])).toEqual({ id: "o1", why: null });
+    expect(optionsTable(null, [{ id: "o1" }, { id: "o2" }]).why).toBe("Select a table first");
+    expect(optionsTable(null, []).why).toBe("This sheet has no connected table");
   });
 
   it("a viewer with sheet:export may still export (export is not a write)", () => {
