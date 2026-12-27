@@ -73,6 +73,8 @@ async function workbook(page: Page, open: Mock["open"], theme: "light" | "dark" 
     if (path === `${WB_URL}/stream`) return json({ error: "busy", code: "rate_limited" }, 429);
     if (path === `${WB_URL}/edit/start`) {
       held = true;
+      // Late, as on a busy server: "You are editing" then comes above the grid while the person goes on.
+      await new Promise((done) => setTimeout(done, 300));
       return json({ lease_id: "lease-1", renew_every_ms: 15_000, state: state() });
     }
     if (path.startsWith(`${WB_URL}/edit`)) return json(state());
@@ -111,6 +113,9 @@ const click = async (page: Page, r: number, c: number, dx = 60, count = 1) => {
 };
 const box = (page: Page) => page.locator('[data-object-id="p1"]');
 const pill = (page: Page) => page.locator('[data-name="pivot-status"]');
+/** The first edit puts a line above the grid, and the grid moves down: what is measured before that is not where it was. */
+const editing = (page: Page) => expect(page.locator('[data-name="edit-bar"]')).toContainText("You are editing");
+const gridTop = async (page: Page) => (await page.locator('[data-name="sheet-tab-grid"] .dvn-scroller').first().boundingBox())!.y;
 const notice = (page: Page) => page.locator('[data-name="pivot-notice"]');
 const shot = async (page: Page, name: string) => {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/g4-t9-${name}.png` });
@@ -140,6 +145,7 @@ test.describe("Sheets G4 pivot cells (mock API)", () => {
       await page.keyboard.type("note");
       await page.keyboard.press("Enter");
       await expect(page.locator('[data-name="pivot-dim"]')).toBeVisible();
+      await editing(page);
       expect(await shown(page, 2, 3)).toBe("1,240");
       await says(page, 1, 6, "#N/A");
       await shot(page, `dimmed-${theme}`);
@@ -183,6 +189,7 @@ test.describe("Sheets G4 pivot cells (mock API)", () => {
   test("typing, Delete, a paste, the fill handle's key and a double-click leave the pivot alone and say why; the next cell takes them", async ({ page }) => {
     const m = await workbook(page, PLACED);
     await expect.poll(() => shown(page, 2, 3)).toBe("1,240");
+    const top = await gridTop(page);
     for (const act of [
       () => page.keyboard.type("x"),
       () => page.keyboard.press("Delete"),
@@ -201,6 +208,7 @@ test.describe("Sheets G4 pivot cells (mock API)", () => {
       await act();
       await expect(notice(page)).toHaveText("Pivot table (read-only)");
       await expect(page.locator('[data-name="cell-editor"]')).toHaveCount(0);
+      expect(await gridTop(page)).toBe(top);
     }
     await shot(page, "refused");
     expect(m.ops).toEqual([]);
@@ -215,6 +223,7 @@ test.describe("Sheets G4 pivot cells (mock API)", () => {
     await expect.poll(() => shown(page, 2, 3)).toBe("1,240");
     await click(page, 9, 1);
     await page.keyboard.type("=SUM(");
+    await editing(page);
     await click(page, 2, 3);
     const editor = page.locator('[data-name="cell-editor"] textarea');
     await expect(editor).toHaveValue("=SUM(D3");

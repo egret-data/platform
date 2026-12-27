@@ -5,7 +5,8 @@ import { FormulaEditor, type CommitMove, type FormulaEditorHandle } from "../for
 import type { FormulaCheckFn, FunctionDoc } from "../formula/types";
 import { NameBox, type NameBoxProps } from "./NameBox";
 
-const BAR = "flex min-h-9 items-start gap-2 border-b bg-background px-2 py-1 text-sm";
+// As high with a sentence in it as with the box: the grid below must not move when the cursor goes from one cell to the next.
+const BAR = "flex min-h-[43px] items-start gap-2 border-b bg-background px-2 py-1 text-sm";
 
 interface Shared {
   /** The name box on the left; absent where there is nothing to jump in. */
