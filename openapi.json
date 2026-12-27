@@ -131978,7 +131978,7 @@
           "doc_rev": {
             "type": "integer",
             "format": "int64",
-            "description": "S5 §5: the last `rev` made by a document PUT or a version restore (not cell ops)."
+            "description": "S5 §5: the last `rev` made by a document PUT or a version restore, or by cell ops that\nchanged conditional formatting rules or alternating colours: open the tab again."
           }
         }
       },
