@@ -20,6 +20,7 @@ import { useMoveTable } from "../../objects/useMoveTable";
 import { useObjectChange } from "../../objects/useObjectChange";
 import { PHONE_VIEWPORT_PX, useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
 import { usePivotCells, type PivotCells } from "../../objects/pivot/usePivotCells";
+import { usePivotHost, type PivotDrill, type PivotHostOptions } from "../../objects/pivot/usePivotHost";
 import { useExtractHost, useExtractLinks } from "../../extract/useExtractHost";
 import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
 
@@ -83,6 +84,13 @@ export interface SheetTabPaneProps {
   /** Opens the side pane of a table (G3 F11). */
   onTableOptions?: (id: string) => void;
   liveTables?: SheetTablesProps["live"];
+  /** Pivots (G4 T10): opening the rows behind a value, a change of one, and a table's menu items about them. */
+  drill?: PivotDrill;
+  onChangePivot?: PivotHostOptions["onChange"];
+  onPivotTable?: (id: string) => void;
+  onDeleteTable?: (id: string) => void;
+  /** Pivots are only read here (`useViewOnly`). */
+  viewOnly?: boolean;
   /** Ctrl+G in a table. */
   onGoToRow?: () => void;
   readAgain?: number;
@@ -206,7 +214,7 @@ function SheetTabSession(props: SheetTabPaneProps) {
   );
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, enterTable, onTableEntered, onFillTable, onChangeTable, onTableOptions, liveTables, onGoToRow, readAgain, steps, onUndo, onRedo, canExport = false, tabNames, tabKeys, namedTables, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, enterTable, onTableEntered, onFillTable, onChangeTable, onTableOptions, liveTables, drill, onChangePivot, onPivotTable, onDeleteTable, viewOnly = false, onGoToRow, readAgain, steps, onUndo, onRedo, canExport = false, tabNames, tabKeys, namedTables, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
   const session = useRef(opened.session);
   const reopenOps = useRef(onReopen);
   const source = useMemo(
@@ -228,6 +236,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
+  const sessionNow = useCallback(() => session.current, []);
   const tabNamesNow = useCallback(() => tabNames ?? [], [tabNames]);
   const tabKeysNow = useCallback(() => tabKeys ?? [], [tabKeys]);
   // The pivots and the ops know of each other: a reply to an edit may ask for a calculation, an expired session for a re-open.
@@ -274,10 +283,11 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   const narrow = useIsNarrowViewport(PHONE_VIEWPORT_PX);
   const { change, refusal, drop, dismiss } = useObjectChange(ops.change, gate);
   const moveTable = useMoveTable({ tables, selectedId, canWrite, narrow, change, onApi });
-  const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onMove: moveTable.open, onFill: onFillTable, onOptions: onTableOptions, onApi: moveTable.onApi, onRange });
+  const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onMove: moveTable.open, onFill: onFillTable, onOptions: onTableOptions, onPivot: onPivotTable, onDelete: onDeleteTable, onApi: moveTable.onApi, onRange });
+  const pivotHost = usePivotHost({ ws, workbookId, source, objects, headers: opened.headers, selectedId, session: sessionNow, reopen, drill, onChange: onChangePivot, onApi: extract.onApi, onRange: extract.onRange });
   return (
     <>
-      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={extract.onRange} onStats={onStats} onApi={extract.onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} namedTables={namedTables} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} onUndo={onUndo} onRedo={onRedo} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} enter={enterTable} onEntered={onTableEntered} onChange={onChangeTable} live={liveTables} onGoToRow={onGoToRow} again={readAgain} />} />
+      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={pivotHost.onRange} onStats={onStats} onApi={pivotHost.onApi} onPivotOpen={pivotHost.open} canToggle={!viewOnly} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} namedTables={namedTables} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} onUndo={onUndo} onRedo={onRedo} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} enter={enterTable} onEntered={onTableEntered} onChange={onChangeTable} live={liveTables} onGoToRow={onGoToRow} again={readAgain} />} />
       {extract.dialog}
       {moveTable.dialog}
     </>

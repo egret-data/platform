@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkbookDoc } from "@/api/generated/model";
 import type { LeaseGate } from "../collab/gate";
 import { findObject, type TableObject } from "../doc/objects";
-import { objectRefusal, type ObjectRefusal } from "../grid/sheet/sheetOpsErrors";
+import type { ObjectRefusal } from "../grid/sheet/sheetOpsErrors";
 import type { SheetOps } from "../grid/sheet/useSheetOps";
+import { askObjects, objectUpdate } from "./objectEdit";
 
 export interface TableEditsOptions {
   docNow: () => WorkbookDoc;
@@ -38,24 +39,10 @@ export function useTableEdits(options: TableEditsOptions): TableEdits {
   const [waiting, setWaiting] = useState<readonly { id: string; fn: ChangeTable }[]>([]);
   const change = useCallback(async (id: string, fn: ChangeTable, { sql = false }: { sql?: boolean } = {}): Promise<ObjectRefusal | null> => {
     const { gate, ops } = now.current;
-    const sender = ops();
-    if (sender === null) return { text: "The sheet is still opening, so nothing was changed. Try again in a moment.", forbidden: null, unsure: false, stale: false };
     const mine = { id, fn };
     setWaiting(list => [...list, mine]);
     try {
-      await sender.ask(
-        () => {
-          const at = tableNow(now.current.docNow(), id);
-          const next = at === null ? null : fn(at.table);
-          return at === null || next === null || next === at.table ? [] : [{ op: "object_update", tab: at.host, object: next }];
-        },
-        { addressed: false },
-      );
-      return null;
-    } catch (error) {
-      const refusal = objectRefusal(error, { control: gate.refusal(), sql, fallback: "The table was not changed." });
-      if (refusal.stale) sender.reload();
-      return refusal;
+      return await askObjects({ ops: ops(), gate }, () => objectUpdate(now.current.docNow(), "table", id, fn), { sql, fallback: "The table was not changed." });
     } finally {
       setWaiting(list => list.filter(x => x !== mine));
     }

@@ -88,6 +88,12 @@ export function vizFields(
   return { columns: outColumns, metrics: outMetrics };
 }
 
+/** What the values of `agg:id` are called: "Sum of Revenue" when the source's columns are known, else worded from the name. */
+export function metricTitle(name: string, columns: readonly SheetColumnMeta[], tab: SheetTab | undefined): string {
+  const known = tab === undefined ? undefined : vizFields(columns, tab).metrics.find((m) => m.metric_name === name);
+  return known?.verbose_name || derivedMetricTitle(name) || name;
+}
+
 /** "Sum of amount" for `sum:amount`, "Count of rows" for `count:*`; undefined for a name that is not `agg:id`. */
 function derivedMetricTitle(name: string): string | undefined {
   const at = name.indexOf(":");

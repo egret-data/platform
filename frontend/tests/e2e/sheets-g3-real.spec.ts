@@ -260,4 +260,60 @@ test.describe("Sheets G3: a connected table on a sheet (real server, schema 2)",
     await expect.poll(all, { timeout: 15_000 }).toEqual(["c1", "p1", "t1"]);
     await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   });
+
+  test("a pivot: inserted, given fields in the panel, a part made bold, its rows opened, and deleted with its table", async ({ page }) => {
+    const id = await open(page, [{ key: "s1", name: "Plan", kind: "sheet" }]);
+    await expect(await insert(page, "B3")).toBeHidden({ timeout: 30_000 });
+    await expect(box(page)).toContainText("15,000 rows", { timeout: 30_000 });
+    // The new table takes the focus: what is typed before that would go to it.
+    await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-object-id]")?.getAttribute("data-object-id") ?? null)).toBe("o1");
+    const cell = async (r: number, c: number) => (await page.locator(`[data-name="sheet-tab-grid"] > div canvas [role="row"][aria-rowindex="${r + 2}"] [role="gridcell"][aria-colindex="${c + 1}"]`).first().textContent()) ?? "";
+    const go = async (at: string) => {
+      const name = page.getByRole("textbox", { name: "Name box" });
+      await name.fill(at);
+      await name.press("Enter");
+    };
+    const ask = async () => {
+      await page.getByRole("menuitem", { name: "Insert", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Pivot table" }).click();
+      return page.getByRole("dialog", { name: "Insert a pivot table" });
+    };
+    await go("C5");
+    let form = await ask();
+    await form.getByRole("radio", { name: "Selected cell (C5)" }).click();
+    await form.getByRole("button", { name: "Insert" }).click();
+    await expect(form.getByRole("alert")).toContainText("overlap");
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await go("A1");
+    form = await ask();
+    await form.getByRole("button", { name: "Insert" }).click();
+    await expect(page.getByRole("tab", { name: /Pivot 1/ })).toHaveAttribute("aria-selected", "true");
+    const editor = page.getByRole("complementary", { name: "Pivot table" });
+    await editor.getByRole("button", { name: "Field menu for orderstatus" }).click({ timeout: 30_000 });
+    await page.getByRole("menuitem", { name: "Add to Rows" }).click();
+    await editor.getByRole("button", { name: "Add Count of rows" }).click();
+    // tpch.tiny: 7,304 orders are F, 7,333 O and 363 P.
+    await expect.poll(() => cell(1, 1), { timeout: 30_000 }).toMatch(/^7,?304$/);
+    expect(await cell(0, 1)).toBe("Count of rows");
+    await go("B2");
+    await expect(page.getByRole("button", { name: "Bold" })).toHaveAttribute("title", /Applies to all Count of rows values in this pivot/);
+    await page.getByRole("button", { name: "Bold" }).click();
+    const pivotNow = async () => (await objects(id)).find((o) => o.type === "pivot");
+    await expect.poll(async () => (await pivotNow())?.styles).toMatchObject([{ part: "values", metric: "count:*", style: { b: true } }]);
+    await expect.poll(() => cell(1, 1), { timeout: 30_000 }).toMatch(/^7,?304$/);
+    await shot(page, "pivot");
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("7,304 rows")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/orderstatus is F/)).toBeVisible();
+    await shot(page, "pivot-rows");
+    await page.getByRole("tab", { name: "Plan" }).click();
+    // The menu's button is at the far end of nine columns: a right click anywhere on the caption opens it too.
+    await box(page).locator('[data-name="table-caption"]').click({ button: "right", position: { x: 20, y: 8 } });
+    await page.getByRole("menuitem", { name: "Delete table…" }).click();
+    await expect(page.getByRole("alertdialog")).toContainText("Also delete Pivot 1?");
+    await page.getByRole("button", { name: "Delete table and pivot" }).click();
+    await expect.poll(async () => (await objects(id)).map((o) => o.type)).toEqual(["table"]);
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect.poll(async () => (await objects(id)).map((o) => o.type).sort()).toEqual(["pivot", "table", "table"]);
+  });
 });

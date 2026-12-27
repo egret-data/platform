@@ -365,8 +365,17 @@ function vizNodes(doc: WorkbookDoc): (Named & { host: string | null; reads: stri
  * them. What stands on that very sheet goes with it anyway and is not named.
  */
 export function dependentsOf(doc: WorkbookDoc, key: string): Named[] {
-  const gone = new Set([key, ...(tabByKey(doc, key)?.objects ?? []).map(o => o.id)]);
-  const others = vizNodes(doc).filter(n => n.key !== key && n.host !== key);
+  return readersOf(doc, [key, ...(tabByKey(doc, key)?.objects ?? []).map(o => o.id)], key).map(({ host: _host, ...node }) => node);
+}
+
+/** Every pivot and chart that reads the table or pivot `id`, directly or through a pivot, with the sheet it stands on. */
+export function objectReaders(doc: WorkbookDoc, id: string): (Named & { host: string | null })[] {
+  return readersOf(doc, [id], null);
+}
+
+function readersOf(doc: WorkbookDoc, keys: readonly string[], leaving: string | null): (Named & { host: string | null })[] {
+  const gone = new Set(keys);
+  const others = vizNodes(doc).filter(n => !gone.has(n.key) && (leaving === null || n.host !== leaving));
   // A chart on a pivot may come before the pivot: repeat until no more join.
   for (let grew = true; grew; ) {
     grew = false;
@@ -377,7 +386,7 @@ export function dependentsOf(doc: WorkbookDoc, key: string): Named[] {
       }
     }
   }
-  return others.filter(n => gone.has(n.key)).map(({ host: _host, reads: _reads, ...node }) => node);
+  return others.filter(n => gone.has(n.key)).map(({ reads: _reads, ...node }) => node);
 }
 
 /** All that goes when the tab `key` is deleted: the tab, the pivots and charts on it, and those that read it. */
@@ -410,8 +419,20 @@ export function renameTab(doc: WorkbookDoc, key: string, name: string): Workbook
   return patchTab(doc, key, tab => ({ ...tab, name, ...(tab.objects === undefined ? {} : { objects: tab.objects.map(o => (o.type === "table" && o.fill_sheet === true ? { ...o, name } : o)) }) }));
 }
 
-/** The data tab a drill-through returned (the server leaves its key to us), appended under a free key and name and made active. */
+/**
+ * What a drill-through returned (the server leaves its key and ids to us), appended under a free key and name and made active: a data
+ * tab, or at schema 2 a sheet that one table fills.
+ */
 export function addDrillTab(doc: WorkbookDoc, tab: SheetTab): WorkbookDoc {
   const tabs = doc.tabs ?? [];
+  const filling = tab.objects?.find(o => o.type === "table");
+  if (doc.schema === 2 && filling !== undefined) {
+    const key = newTabKey(doc);
+    const used = takenIds(doc).add(key);
+    let n = 1;
+    while (used.has(`o${n}`)) n++;
+    const name = uniqueTabName(tab.name, takenNames(doc));
+    return addTab(doc, { key, name, kind: "sheet", objects: [{ ...filling, id: `o${n}`, name, anchor: { r: 0, c: 0 }, fill_sheet: true }] });
+  }
   return addTab(doc, { ...tab, key: newTabKey(doc), name: uniqueTabName(tab.name, tabs), kind: "data" });
 }

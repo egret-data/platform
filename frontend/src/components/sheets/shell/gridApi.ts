@@ -37,6 +37,11 @@ export interface SheetGridApi {
   commitEditor: () => void;
   /** A cell editor is open (its text is not sent yet). */
   editorOpen: () => boolean;
+  /**
+   * The pivot the selection is in. `part`: the format calls then change that part of the pivot, `hint` says which, and `why` why they
+   * cannot; null when the pivot got smaller and no longer covers the selection.
+   */
+  pivot?: { id: string; part: { hint: string | null; why: string | null } | null } | null;
   /** Move or resize a table of this sheet (G3 F8); absent like `extract`. */
   moveTable?: MoveTableApi;
   /** Extract, Update extract and Explode on this sheet (G6); absent where the grid is mounted without a workbook around it. */

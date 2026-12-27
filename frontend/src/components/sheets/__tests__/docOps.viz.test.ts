@@ -141,3 +141,18 @@ describe("sessionTabsOf", () => {
     for (const key of ["t1", "p1", "c1", "c2", "gone"]) expect(sessionTabsOf(doc, key)).toEqual(dataTabsOf(doc, key));
   });
 });
+
+describe("what a drill returns, at schema 2", () => {
+  const rows = (over: Partial<SheetTab> = {}): SheetTab => ({ key: "", name: "Orders – done", kind: "sheet", objects: [{ type: "table", id: "t1", name: "Orders – done", anchor: { r: 3, c: 3 }, size: { rows: 15, cols: 2 }, source: { type: "table", database_id: "d", catalog: "c", schema: "s", table: "t" } }], ...over });
+  it("is a sheet one table fills, both under ids and one name nothing else has; twice makes two", () => {
+    const doc: WorkbookDoc = { schema: 2, active_tab: "s1", tabs: [{ key: "s1", name: "Plan", kind: "sheet" }] };
+    const once = addDrillTab(doc, rows());
+    const twice = addDrillTab(once, rows());
+    const [, a, b] = twice.tabs!;
+    expect([a!.name, b!.name]).toEqual(["Orders – done", "Orders – done (2)"]);
+    expect([a!.objects![0]!.name, b!.objects![0]!.name]).toEqual([a!.name, b!.name]);
+    expect(new Set(["s1", a!.key, a!.objects![0]!.id, b!.key, b!.objects![0]!.id]).size).toBe(5);
+    expect(a!.objects![0]).toMatchObject({ fill_sheet: true, anchor: { r: 0, c: 0 } });
+    expect(twice.active_tab).toBe(b!.key);
+  });
+});

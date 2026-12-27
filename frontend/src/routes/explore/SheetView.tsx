@@ -73,6 +73,7 @@ import {
   dataTabsOf,
   sessionTabsOf,
   dependentsOf,
+  objectReaders,
   leavingWith,
   renameTab as renamedTab,
   addDrillTab,
@@ -89,7 +90,7 @@ import {
   validateTabName,
   viewColumns,
 } from "@/components/sheets/doc/docOps";
-import { editTable, fillTable, footprintOf, tableObjects, tableTab, unfilled, type TableObject as TableObjectDoc } from "@/components/sheets/doc/objects";
+import { editTable, fillTable, findObject, footprintOf, tableObjects, tableTab, unfilled, type TableObject as TableObjectDoc } from "@/components/sheets/doc/objects";
 import { LiveTables } from "@/components/sheets/objects/liveTables";
 import { optionsTable } from "@/components/sheets/objects/optionsAction";
 import { TablePane } from "@/components/sheets/objects/TablePanel";
@@ -101,6 +102,17 @@ import { useInsertTable } from "@/components/sheets/objects/useInsertTable";
 import type { InsertPlace } from "@/components/sheets/objects/insertTable";
 import { FillTablePane } from "@/components/sheets/objects/FillTablePane";
 import { useTableEdits, type ChangeTable } from "@/components/sheets/objects/useTableEdits";
+import { DeleteObjectDialog } from "@/components/sheets/objects/DeleteObjectDialog";
+import { askObjects } from "@/components/sheets/objects/objectEdit";
+import { InsertPivotDialog, type PivotPlaceChoice } from "@/components/sheets/objects/pivot/InsertPivotDialog";
+import { PivotObjectPane } from "@/components/sheets/objects/pivot/PivotObjectPane";
+import type { PivotObject } from "@/components/sheets/objects/pivot/pivotParts";
+import type { PivotDrill } from "@/components/sheets/objects/pivot/usePivotHost";
+import { usePivotEdits } from "@/components/sheets/objects/pivot/usePivotEdits";
+import { useInsertPivot } from "@/components/sheets/objects/pivot/useInsertPivot";
+import { NARROW_WHY } from "@/components/sheets/extract/extractActions";
+import { useViewOnly } from "@/components/sheets/shell/useViewOnly";
+import { withPivotSheet } from "@/components/sheets/objects/pivot/insertPivot";
 import { insertTableChoice } from "@/components/sheets/objects/insertChoice";
 import type { EnterRequest } from "@/components/sheets/objects/useEnterTable";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
@@ -111,7 +123,6 @@ import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
 import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
 import { commentMarks, NO_MARKS } from "@/components/sheets/collab/comments/commentMarkers";
-import { findObject } from "@/components/sheets/doc/objects";
 import { hostCanvas } from "@/components/sheets/objects/hostCanvas";
 import type { CommentTarget } from "@/components/sheets/collab/comments/CommentsPanel";
 import { RowSessions } from "@/components/sheets/collab/comments/RowSessions";
@@ -159,8 +170,7 @@ function tableWords(filledBy: { name: string } | null): PickWords {
 const GRIDLINES_KEY = "egret.sheets.gridlines";
 const DOCS_URL = "https://egret-data.github.io/docs/platform/explore/sheets";
 
-const VIZ_LATER = "Pivot tables and charts cannot be added to this workbook yet.";
-const NO_VIZ_YET: InsertChoices = { pivot: { why: VIZ_LATER, sourceKey: null }, chart: { why: VIZ_LATER, source: null } };
+const CHART_LATER: InsertChoices["chart"] = { why: "Charts cannot be added to this workbook yet.", source: null };
 
 const NO_SELECTION: GridSelection = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
 
@@ -482,7 +492,10 @@ function Workbench({
     },
     [editRaw],
   );
-  useUnsavedChangesWarning(editor.status === "dirty" || editor.status === "saving" || editor.status === "offline" || editor.status === "conflict" || editor.status === "too_large");
+  // What the editor of a pivot on a sheet changed, until it is sent.
+  const pivotEdits = usePivotEdits({ docNow: editor.docNow, ops: () => sheetOps.current, gate: leaseGate.gate });
+  const { flush: flushPivot, pending: pivotPending } = pivotEdits;
+  useUnsavedChangesWarning(pivotEdits.waiting || editor.status === "dirty" || editor.status === "saving" || editor.status === "offline" || editor.status === "conflict" || editor.status === "too_large");
 
   const gridHandle = useRef<SheetGridHandle | null>(null);
   // When the menu or a dialog closes, focus goes back to the grid at once. A pick that changes the session (sort, filter) also
@@ -499,7 +512,7 @@ function Workbench({
   const historyOpen = sidePanel.panel?.kind === "history";
   const columnsOpen = sidePanel.panel?.kind === "columns";
   const vizPanelOpen = sidePanel.panel?.kind === "pivot" || sidePanel.panel?.kind === "chart";
-  const togglePanel = (kind: PanelKind) => (sidePanel.panel?.kind === kind ? sidePanel.close() : sidePanel.open({ kind, tabKey: kind === "pivot" || kind === "chart" ? activeKey : undefined }));
+  const togglePanel = (kind: PanelKind) => (sidePanel.panel?.kind === kind ? sidePanel.close() : sidePanel.open({ kind, tabKey: kind === "pivot" || kind === "chart" ? (sheetGridRef.current?.pivot?.id ?? activeKey) : undefined }));
   // Where a pivot or chart tab's editor is drawn: the body of the side panel while it shows this tab's editor.
   const [editorHost, setEditorHost] = useState<HTMLElement | null>(null);
   const [optionsId, setOptionsId] = useState<string | null>(null);
@@ -539,6 +552,8 @@ function Workbench({
     stores.enter(activeKey, layoutRevNow());
     return () => stores.leave(activeKey, layoutRevNow());
   }, [activeKey, layoutRevNow, stores]);
+  // Leaving the sheet does not wait for the person to rest.
+  useEffect(() => () => void flushPivot(), [activeKey, flushPivot]);
   const copyOrigin = useMemo(() => ({ ws, workbook: id, tab: dataKey, kind: "data" as const }), [ws, id, dataKey]);
   const savedHost = tabByKey(saved.doc, activeKey);
   const savedFill = fillTable(savedHost);
@@ -585,10 +600,11 @@ function Workbench({
   });
   const flushAll = useCallback(async (): Promise<boolean> => {
     sheetGridRef.current?.commitEditor();
+    await flushPivot();
     await sheetOps.current?.idle();
     const saved = await editorRef.current.flushNow();
     return saved && (sheetOps.current?.settled() ?? true);
-  }, []);
+  }, [flushPivot]);
   const syncTo = useCallback(async (rev: number): Promise<void> => {
     const known = editorRef.current.currentRev();
     if (known !== null && rev <= known) return;
@@ -602,7 +618,7 @@ function Workbench({
     if (sheetOps.current?.layoutMoved() === true) void sheetOps.current.reopen();
     else if (source !== null && (await source.refreshVisible())) void sheetOps.current?.reopen();
   }, []);
-  const isQuiet = useCallback(() => sheetGridRef.current?.editorOpen() !== true && (sheetOps.current?.settled() ?? true) && editorStatusRef.current === "saved", []);
+  const isQuiet = useCallback(() => sheetGridRef.current?.editorOpen() !== true && (sheetOps.current?.settled() ?? true) && !pivotPending() && editorStatusRef.current === "saved", [pivotPending]);
   const lease = useEditLease({ ws, id, clientId, live: live.state, flushAll, syncTo, isQuiet });
   const bindGate = leaseGate.bind;
   useEffect(() => {
@@ -657,10 +673,19 @@ function Workbench({
   // "Data as of" per data tab, kept when a pivot or chart reads through that tab.
   const [asOfByTab, setAsOfByTab] = useState<Record<string, string>>({});
   // The steps of the open sheet and the document's own history are one line to the person: the newest goes first.
+  const undoNow = useRef<() => void>(() => undefined);
   const undoAny = () => {
+    // A change that was not sent yet is the newest: it goes out first, so that it can be redone.
+    if (pivotPending()) {
+      void flushPivot().then(done => done && undoNow.current());
+      return;
+    }
     if (undoFrom(sheetOps.current?.canUndo === true ? steps.tops : {}, editor.tops()) === "own") void sheetOps.current?.undo();
     else editor.undo();
   };
+  useEffect(() => {
+    undoNow.current = undoAny;
+  });
   const redoAny = () => {
     const next = redoFrom(sheetOps.current === null ? {} : steps.tops, editor.tops());
     if (next === "own") void sheetOps.current?.redo();
@@ -1176,6 +1201,72 @@ function Workbench({
     }
     return (await changeTable(table.id, t => ({ ...t, name })))?.text ?? null;
   };
+  // Pivots on sheets (G4 T10). The editor comes and goes with the selection; closed by the person, it stays closed until another pivot is
+  // selected, and another panel that is open is left alone.
+  const viewOnly = useViewOnly();
+  const pivotsShut = viewOnly || !writable;
+  const pivotId = sheetGrid?.pivot?.id ?? null;
+  const pivotSeen = useRef<string | null>(null);
+  /** A pivot that was just inserted opens its editor over any other panel. */
+  const pivotMade = useRef<string | null>(null);
+  const panelKind = sidePanel.panel?.kind ?? null;
+  useEffect(() => {
+    if (pivotSeen.current === pivotId) return;
+    pivotSeen.current = pivotId;
+    if (pivotId === null) followPanel(null);
+    else if (!pivotsShut && (panelKind === null || panelKind === "pivot" || pivotMade.current === pivotId)) followPanel({ kind: "pivot", tabKey: pivotId });
+    if (pivotId !== null) pivotMade.current = null;
+  }, [followPanel, panelKind, pivotId, pivotsShut]);
+  useEffect(() => {
+    if (sheetTab && pivotsShut) followPanel(null);
+  }, [followPanel, pivotsShut, sheetTab]);
+  const panelPivot = (panelKind === "pivot" && sheetTab ? tab?.objects?.find((o): o is PivotObject => o.type === "pivot" && o.id === panelKey) : undefined) ?? null;
+  const tableOf = (key: string) => tableObjects(value.doc).find(t => t.table.id === key)?.table ?? null;
+  const { change: changePivotNow, problem: pivotProblem } = pivotEdits;
+  const changePivot = useCallback(
+    async (key: string, fn: (pivot: PivotObject) => PivotObject) => {
+      setTabNotice(null);
+      const no = await changePivotNow(key, fn);
+      if (no !== null) setTabNotice(no.text);
+    },
+    [changePivotNow],
+  );
+  const [pivotAsked, setPivotAsked] = useState<{ source: string; cell: { r: number; c: number } } | null>(null);
+  const [deleteAsked, setDeleteAsked] = useState<{ kind: "table" | "pivot"; id: string; name: string } | null>(null);
+  const askPivot = (from?: string) => {
+    const first = from ?? selectedTable ?? sheetTables[0]?.id ?? tableNames[0]?.key;
+    if (first !== undefined) setPivotAsked({ source: first, cell: sheetGridRef.current?.activeCell?.() ?? { r: 0, c: 0 } });
+  };
+  const insertPivot = useInsertPivot({ docNow: editor.docNow, ops: () => sheetOps.current, gate: leaseGate.gate });
+  const placePivot = async (from: string, place: PivotPlaceChoice): Promise<string | null> => {
+    if (place === "sheet") {
+      const made = withPivotSheet(editor.docNow(), from);
+      pivotMade.current = made.pivot.id;
+      focusGridFor.current = made.key;
+      edit(c => ({ ...c, doc: withPivotSheet(c.doc, from).doc }), { now: true });
+      return null;
+    }
+    const reply = await insertPivot(activeKey, pivotAsked!.cell, from);
+    if ("refusal" in reply) return reply.refusal;
+    pivotMade.current = reply.id;
+    return null;
+  };
+  const deleteObject = async ({ id: key, kind }: { id: string; kind: "table" | "pivot" }) => {
+    setTabNotice(null);
+    await flushPivot();
+    // Who reads it goes first: at no moment is there a pivot without its table.
+    const no = await askObjects(
+      { ops: sheetOps.current, gate: leaseGate.gate },
+      () => {
+        const doc = editor.docNow();
+        const own = findObject(doc, key);
+        if (own === null) return [];
+        return [...objectReaders(doc, key), { key, host: own.host.key }].map(o => ({ op: "object_delete" as const, tab: o.host, id: o.key }));
+      },
+      { fallback: `The ${kind} was not deleted.` },
+    );
+    if (no !== null) setTabNotice(no.text);
+  };
   const changeSource = async (key: string, next: TabSource) => {
     const refusal = await changeTable(key, t => ({ ...t, source: next }), { sql: next.type === "sql" });
     // A table over its cells sees its new source by itself; the grid of a filled sheet opens for the same table, so it is told.
@@ -1184,8 +1275,25 @@ function Workbench({
   };
   // A sheet one table fills is a data tab to the person, in the strip too.
   const stripTabs = tabsNow.map(t => (fillTable(t) === null ? t : { ...t, kind: "data" as const }));
+  const tabLimitWhy = tabsNow.length >= maxTabs ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
+  const pivotPlaces = { sheet: tabLimitWhy, cell: filled === null ? null : `“${filled.name}” fills this sheet.` };
+  const noPivotWhy = viewOnly && canWrite ? NARROW_WHY : tableNames.length === 0 ? "Insert a connected table first: a pivot reads one." : pivotPlaces.cell !== null ? pivotPlaces.sheet : null;
+  const lockedWhy = writable && lease.blocked ? lease.gate.refusal() : null;
+  const drill: PivotDrill = {
+    why: !writable ? "Opening the rows behind a value adds a sheet, and you can only view this workbook." : (lockedWhy ?? (tabLimitWhy === null ? null : `${tabLimitWhy} Delete one to open these rows.`)),
+    onDrilled: rows =>
+      edit(
+        c => {
+          const doc = addDrillTab(c.doc, rows);
+          focusGridFor.current = doc.active_tab ?? null;
+          return { ...c, doc };
+        },
+        // The server reads the rows of a saved sheet only.
+        { now: true },
+      ),
+  };
   // Pivots and charts of a schema-2 workbook are objects on a sheet (G4, G5): the tabs made here would be refused by the server.
-  const choices = value.doc.schema === 2 ? NO_VIZ_YET : insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
+  const choices = value.doc.schema === 2 ? { pivot: { why: noPivotWhy, sourceKey: null }, chart: CHART_LATER } : insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
   // Export (S4 F3): File > Export and the tab menu, for a holder of sheet:export. A data tab's export reads the session on screen.
   const canExport = can("sheet:export");
   const exportJobs = useExportJobs(ws, id);
@@ -1252,7 +1360,6 @@ function Workbench({
       window.removeEventListener("drop", hold);
     };
   }, []);
-  const tabLimitWhy = tabsNow.length >= maxTabs ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
   const pickImportFile = (files: FileList | null | undefined) => {
     const file = files?.[0];
     if (file === undefined) return;
@@ -1321,15 +1428,17 @@ function Workbench({
     });
   };
   const editorTops = editor.tops();
+  /** A change of a pivot that was refused after its editor was gone. */
+  const strayProblem = pivotProblem !== null && pivotProblem.id !== panelPivot?.id ? pivotProblem.text : null;
   const shell: ShellContext = {
     // The toolbars and menus are off while someone else has control; typing in the grid is not (it waits in the editor).
     writable: writable && !lease.blocked,
-    writeOffWhy: writable && lease.blocked ? lease.gate.refusal() : null,
+    writeOffWhy: lockedWhy,
     canCreate: canWrite,
     canTrash,
     trashing: trash.isPending,
     tab: tab === undefined ? null : tabKind(tab),
-    canUndo: editor.canUndo || sheetUndo.canUndo,
+    canUndo: pivotEdits.waiting || editor.canUndo || sheetUndo.canUndo,
     canRedo: (editor.canRedo || sheetUndo.canRedo) && redoFrom(sheetUndo.canRedo || sheetUndo.canUndo ? steps.tops : {}, editorTops) !== null,
     undo: undoAny,
     redo: redoAny,
@@ -1342,7 +1451,8 @@ function Workbench({
     setZoom,
     insert: choices,
     tabLimitWhy,
-    insertPivot: () => choices.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, choices.pivot.sourceKey!) })),
+    pivotEditorWhy: !onSheets || !sheetTab ? undefined : !pivotsShut ? null : viewOnly && canWrite ? NARROW_WHY : "You can view this workbook but not edit it",
+    insertPivot: () => (onSheets ? askPivot() : choices.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, choices.pivot.sourceKey!) }))),
     insertChart: () => choices.chart.source !== null && edit(c => ({ ...c, doc: insertChartTab(c.doc, choices.chart.source!) })),
     insertSheet: () => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) })),
     insertDataTab: () => setPicking(onSheets ? "table" : "tab"),
@@ -1571,9 +1681,9 @@ function Workbench({
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
-      {(tabNotice ?? movedNotice) !== null && (
+      {(tabNotice ?? movedNotice ?? strayProblem) !== null && (
         <p role="alert" className="mt-2 text-sm text-destructive" data-name="tab-notice">
-          {tabNotice ?? movedNotice}
+          {tabNotice ?? movedNotice ?? strayProblem}
         </p>
       )}
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area"
@@ -1685,6 +1795,11 @@ function Workbench({
               onUndo={undoAny}
               onRedo={redoAny}
               onTableOptions={openTableOptions}
+              drill={drill}
+              onChangePivot={(key, fn) => void changePivot(key, fn)}
+              onPivotTable={askPivot}
+              onDeleteTable={key => setDeleteAsked({ kind: "table", id: key, name: tableOf(key)?.name ?? "" })}
+              viewOnly={viewOnly}
               liveTables={liveTables}
               onGoToRow={openGoToRow}
               readAgain={readAgain}
@@ -1843,6 +1958,28 @@ function Workbench({
             }}
           />
         )}
+        {pivotAsked !== null && (
+          <InsertPivotDialog
+            tables={tableNames}
+            source={pivotAsked.source}
+            cell={formatAddress(pivotAsked.cell.r, pivotAsked.cell.c)}
+            why={pivotPlaces}
+            onInsert={placePivot}
+            onClose={() => setPivotAsked(null)}
+            onCloseFocus={() => (sheetTab ? sheetGridRef.current?.focus() : giveFocusToGrid())}
+          />
+        )}
+        {deleteAsked !== null && (
+          <DeleteObjectDialog
+            workbookId={id}
+            kind={deleteAsked.kind}
+            name={deleteAsked.name}
+            readers={objectReaders(value.doc, deleteAsked.id)}
+            onDelete={() => void deleteObject(deleteAsked)}
+            onClose={() => setDeleteAsked(null)}
+            onCloseFocus={() => sheetGridRef.current?.focus()}
+          />
+        )}
         <CustomFormatDialog open={customOpen} initial={sheetGrid?.style.num_fmt ?? ""} onApply={code => sheetGrid?.format({ num_fmt: code })} onOpenChange={setCustomOpen} />
         <MergeConfirmDialog open={pendingMerge !== null} onConfirm={() => pendingMerge !== null && sheetGrid?.merge(pendingMerge)} onOpenChange={open => !open && setPendingMerge(null)} />
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} comments={(comments.visible && comments.canComment) || rowComments?.canComment === true} />
@@ -1874,7 +2011,19 @@ function Workbench({
               onApplyCopy={editor.applyCopy}
             />
           )}
-          {vizPanelOpen && <div ref={setEditorHost} data-name="viz-editor-host" />}
+          {panelPivot !== null && (
+            <PivotObjectPane
+              key={panelPivot.id}
+              workbookId={id}
+              pivot={pivotEdits.shown(panelPivot)}
+              source={"tab" in panelPivot.viz.source ? tableOf(panelPivot.viz.source.tab) : null}
+              canWrite={!pivotsShut && !lease.blocked}
+              problem={pivotProblem?.id === panelPivot.id ? pivotProblem.text : null}
+              onChange={viz => pivotEdits.edit(panelPivot.id, viz)}
+              onDelete={() => setDeleteAsked({ kind: "pivot", id: panelPivot.id, name: panelPivot.name })}
+            />
+          )}
+          {vizPanelOpen && !sheetTab && <div ref={setEditorHost} data-name="viz-editor-host" />}
           {sidePanel.panel?.kind === "comments" && commentsShown && rowStore !== null && (
             <Suspense fallback={<p className="p-3 text-sm text-muted-foreground">Loading comments…</p>}>
               <CommentsPane store={rowStore} canWrite={writable} comments={comments} target={commentTarget} tabName={key => tabByKey(value.doc, key)?.name} onShow={showThread} focusKey={commentFocus} reveal={reveal} onShare={onShare} />

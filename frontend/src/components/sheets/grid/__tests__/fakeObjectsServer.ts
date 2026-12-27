@@ -1,4 +1,4 @@
-import type { ObjectHeader, SheetObject, WorkbookDoc } from "@/api/generated/model";
+import type { ObjectHeader, PivotView, SheetCell, SheetObject, SheetSnapshot, SheetTab, WorkbookDoc } from "@/api/generated/model";
 import type { CellOp } from "../sheet/types";
 import { footprintOf, tableTab, type TableObject } from "../../doc/objects";
 import { FakeSheetsServer, WB_URL, type Reply } from "./fakeSheetsServer";
@@ -6,6 +6,19 @@ import { FakeSheetsServer, WB_URL, type Reply } from "./fakeSheetsServer";
 export const SOURCE = { type: "table" as const, database_id: "db1", catalog: "iceberg", schema: "sales", table: "orders" };
 
 export const table = (over: Partial<TableObject> = {}): TableObject => ({ type: "table", id: "o1", name: "Orders", anchor: { r: 2, c: 1 }, size: { rows: 5, cols: 3 }, source: SOURCE, ...over });
+
+export type PivotObject = Extract<SheetObject, { type: "pivot" }>;
+
+/** A pivot of `sum(order_id)` by status, that reads table `o1`; `rows` and `metrics` empty: just inserted. */
+export const pivot = (over: Partial<PivotObject> = {}, rows = ["status"], metrics = ["sum:order_id"]): PivotObject => ({
+  type: "pivot",
+  id: "p1",
+  name: "Pivot 1",
+  anchor: { r: 10, c: 1 },
+  viz: { source: { tab: "o1" }, viz_type: "pivot_table", filters: [], params: { version: 2, spec: { dimensions: rows, metrics, filters: [] }, settings: { "pivot.rows": rows, "pivot.cols": [], "pivot.metrics": metrics } } } as unknown as PivotObject["viz"],
+  ...over,
+});
+const fieldsOf = (o: PivotObject) => (o.viz.params as { settings?: Record<string, string[]> }).settings ?? {};
 
 /** A schema-2 workbook with one sheet, "Plan", and these objects on it. */
 export const sheetDoc = (objects: SheetObject[] = []): WorkbookDoc => ({ schema: 2, active_tab: "s1", tabs: [{ key: "s1", name: "Plan", kind: "sheet", ...(objects.length > 0 ? { objects } : {}) }] });
@@ -27,6 +40,13 @@ export class FakeObjectsServer extends FakeSheetsServer {
   describes = false;
   /** The source keeps no snapshots, so no refresh point holds its tables. */
   unpinnable = false;
+  /** Bodies of the `pivots/run` calls. */
+  pivotRuns: { pivots: string[] }[] = [];
+  /** Each drill: the pivot, and what was asked. */
+  drills: { tab: string; body: { session: string; at?: object; cell?: object } }[] = [];
+  drillReply: Reply | null = null;
+  /** The pivots calculated, each as it was defined then. */
+  private readonly placed = new Map<string, string>();
   /** The write is made, then its answer is lost. */
   loseNextAnswer = false;
   private lastWrite: string | null = null;
@@ -39,6 +59,40 @@ export class FakeObjectsServer extends FakeSheetsServer {
 
   get objects(): SheetObject[] {
     return (this.workbook.doc.tabs ?? []).flatMap(t => t.objects ?? []);
+  }
+
+  /** The pivot as its viewer sees it: a header row, a row for "done" and one for "open", and the grand totals. */
+  private viewOf(o: PivotObject): PivotView {
+    const none = { message: null, code: null, extent: null, header_rows: 0, label_cols: 0, toggles: [], warnings: [], masked_fields: [], data_as_of: null };
+    const s = fieldsOf(o);
+    if ((s["pivot.rows"] ?? []).length === 0 || (s["pivot.metrics"] ?? []).length === 0) return { ...none, state: "empty" };
+    if (this.placed.get(o.id) !== JSON.stringify(o.viz)) return { ...none, state: "pending" };
+    return { ...none, state: "ok", extent: { rows: 4, cols: 1 + s["pivot.metrics"]!.length }, header_rows: 1, label_cols: 1, data_as_of: this.dataAsOf };
+  }
+
+  private headersOf(host: SheetTab): ObjectHeader[] {
+    const pinned = this.refreshPolicy.mode !== "on_open" && !this.unpinnable;
+    return (host.objects ?? []).map((o): ObjectHeader => ({ id: o.id, type: o.type, name: o.name, anchor: o.anchor, footprint: footprintOf(o), columns: o.type === "table" ? [...this.columns] : [], data_as_of: this.dataAsOf, pinned, px: null, fill_sheet: false, viz_type: null, ...(o.type === "pivot" ? { pivot: this.viewOf(o) } : {}) }));
+  }
+
+  private snapshotOf(host: SheetTab): SheetSnapshot {
+    const own = (this.sheetSnapshot as SheetSnapshot | null) ?? { rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false, merges: [] };
+    return { ...own, cells: [...own.cells, ...this.pivotCells(host)] };
+  }
+
+  private pivotCells(host: SheetTab): SheetCell[] {
+    return (host.objects ?? []).flatMap((o): SheetCell[] => {
+      if (o.type !== "pivot") return [];
+      const at = (r: number, c: number, v: SheetCell["v"], f: string | null = null): SheetCell => ({ r: o.anchor.r + r, c: o.anchor.c + c, i: null, v, f, s: 0 });
+      const state = this.viewOf(o).state;
+      if (state !== "ok") return state === "empty" ? [] : [at(0, 0, { t: "e", v: "#N/A" })];
+      const metrics = fieldsOf(o)["pivot.metrics"]!;
+      const titles = (o.viz.params as { settings: { column_settings?: Record<string, { column_title?: string }> } }).settings.column_settings;
+      return [["Status", null], ["done", 111], ["open", 222], ["Grand totals", 333]].flatMap(([label, n], r) => [
+        at(r, 0, { t: "s", v: String(label) }),
+        ...metrics.map((m, c) => (n === null ? at(r, c + 1, { t: "s", v: titles?.[m]?.column_title ?? m }) : at(r, c + 1, { t: "n", v: String(Number(n) + c) }))),
+      ]);
+    });
   }
 
   private apply(op: CellOp, host: string): Reply | CellOp {
@@ -116,18 +170,32 @@ export class FakeObjectsServer extends FakeSheetsServer {
       this.rev += 1;
       this.lastWrite = write;
       const changed = [...new Set(ops.map(op => op.tab ?? route[0]!))];
+      const open = this.workbook.doc.tabs!.find(t => t.key === route[0])!;
+      const pivots = (open.objects ?? []).filter((o): o is PivotObject => o.type === "pivot");
+      const waits = pivots.some(p => this.viewOf(p).state === "pending");
       return {
         status: 200,
         headers: { etag: `"${this.rev}"` },
-        body: { rev: this.rev, version: this.workbook.version, changed: [], styles: [], inverse, rows: 100, cols: 26, reload: false, objects: changed.map(tab => ({ tab, objects: this.workbook.doc.tabs!.find(t => t.key === tab)!.objects ?? [] })) },
+        body: { rev: this.rev, version: this.workbook.version, changed: [], styles: [], inverse, rows: 100, cols: 26, reload: false, objects: changed.map(tab => ({ tab, objects: this.workbook.doc.tabs!.find(t => t.key === tab)!.objects ?? [] })), ...(pivots.length > 0 ? { headers: this.headersOf(open), ...(waits ? { pivots_pending: true } : {}) } : {}) },
       };
     }
+    if (method === "POST" && route[1] === "pivots" && route[2] === "run") {
+      this.pivotRuns.push(body as { pivots: string[] });
+      const open = this.workbook.doc.tabs!.find(t => t.key === route[0])!;
+      for (const o of open.objects ?? []) if (o.type === "pivot") this.placed.set(o.id, JSON.stringify(o.viz));
+      return { status: 200, body: { sheet: this.snapshotOf(open), objects: this.headersOf(open) } };
+    }
+    if (method === "POST" && route[1] === "viz" && route[2] === "drill") {
+      this.drills.push({ tab: route[0]!, body: body as { session: string } });
+      const filled = table({ id: "t1", name: "Orders – done", anchor: { r: 0, c: 0 }, fill_sheet: true, filters: [{ column: "status", op: "eq", values: ["done"] }] });
+      return this.drillReply ?? { status: 200, body: { tab: { key: "", name: "Orders – done", kind: "sheet", objects: [filled] } } };
+    }
     const reply = super.handle(method, url, body, headers);
-    const host = method === "POST" && route[1] === "open" && this.describes ? this.workbook.doc.tabs?.find(t => t.key === route[0]) : undefined;
-    if (host !== undefined && reply.status === 200) {
-      const pinned = this.refreshPolicy.mode !== "on_open" && !this.unpinnable;
-      const objects = (host.objects ?? []).map((o): ObjectHeader => ({ id: o.id, type: o.type, name: o.name, anchor: o.anchor, footprint: footprintOf(o), columns: [...this.columns], data_as_of: this.dataAsOf, pinned, px: null, fill_sheet: false, viz_type: null }));
-      return { ...reply, body: { ...(reply.body as object), objects } };
+    const host = method === "POST" && route[1] === "open" ? this.workbook.doc.tabs?.find(t => t.key === route[0] && t.kind === "sheet") : undefined;
+    const pivots = host?.objects?.filter((o): o is PivotObject => o.type === "pivot") ?? [];
+    if (host !== undefined && reply.status === 200 && (this.describes || pivots.length > 0)) {
+      const waits = pivots.some(p => this.viewOf(p).state === "pending");
+      return { ...reply, body: { ...(reply.body as object), sheet: this.snapshotOf(host), objects: this.headersOf(host), ...(waits ? { pivots_pending: true } : {}) } };
     }
     // A table is read as the data tab it is shaped like: its own sort decides the order of its rows.
     const read = method === "POST" && route[1] === "open" ? this.objects.find(o => o.id === route[0]) : undefined;

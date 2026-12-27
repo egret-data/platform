@@ -186,7 +186,7 @@ test.describe("Sheets G4 pivot cells (mock API)", () => {
     });
   }
 
-  test("typing, Delete, a paste, the fill handle's key and a double-click leave the pivot alone and say why; the next cell takes them", async ({ page }) => {
+  test("typing, Delete, a paste and the fill handle's key leave the pivot alone and say why; the next cell takes them", async ({ page }) => {
     const m = await workbook(page, PLACED);
     await expect.poll(() => shown(page, 2, 3)).toBe("1,240");
     const top = await gridTop(page);
@@ -200,7 +200,6 @@ test.describe("Sheets G4 pivot cells (mock API)", () => {
         data.setData("text/plain", "pasted");
         document.activeElement!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
       }),
-      () => click(page, 2, 3, 60, 2),
     ]) {
       await click(page, 9, 1);
       await expect(notice(page)).toHaveText("");

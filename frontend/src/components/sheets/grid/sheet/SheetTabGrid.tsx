@@ -37,6 +37,7 @@ import type { HostGeometry } from "../../objects/HostObjects";
 import type { SheetOps } from "./useSheetOps";
 import { underTable } from "../../objects/tableGuard";
 import { editsPivot, PIVOT_READ_ONLY } from "../../objects/pivot/pivotGuard";
+import { OPENING_ROWS } from "../../objects/pivot/usePivotHost";
 import { PivotStatus } from "../../objects/pivot/PivotBadge";
 import type { PivotCells } from "../../objects/pivot/usePivotCells";
 
@@ -107,6 +108,13 @@ export interface SheetTabGridProps {
   onRedo?: () => void;
   /** The cells take the focus: they are what is selected now. */
   onCells?: () => void;
+  /**
+   * Enter or a double click on a cell of a pivot: false when nothing opens there, else what to say (the promise: once it is known, null
+   * for nothing). Asked of a reader too.
+   */
+  onPivotOpen?: (row: number, col: number) => string | Promise<string | null> | false;
+  /** The groups of a pivot open and close here; not where pivots are only read. */
+  canToggle?: boolean;
   /** What lies over the cells and scrolls with them (`HostObjects`): tables, pivots and charts. */
   objectLayer?: (host: HostGeometry, bridge: TableBridge) => ReactNode;
   /** The tables over the cells (not one that fills the sheet): the keys go into them, and a selection stops at them. */
@@ -170,7 +178,7 @@ function stopAtTables(next: GridSelection, before: GridSelection, footprints: re
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], namedTables, onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], namedTables, onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo, onPivotOpen, canToggle = true }: SheetTabGridProps) {
   // The screen knows every undo stack; without it (a grid on its own) this sheet's is all there is.
   const undo = onUndo ?? (() => void ops.undo());
   const redo = onRedo ?? (() => void ops.redo());
@@ -832,10 +840,24 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     (row: number, col: number): boolean => {
       const toggle = source.toggleAt(row, col);
       if (toggle === undefined) return false;
-      if (mayWrite() && ops.pending === 0 && source.pivotAt(row, col)?.view.state === "ok") sendNow.current([{ op: "pivot_toggle", id: toggle.id, at: toggle.at }]);
+      if (canToggle && mayWrite() && ops.pending === 0 && source.pivotAt(row, col)?.view.state === "ok") sendNow.current([{ op: "pivot_toggle", id: toggle.id, at: toggle.at }]);
       return true;
     },
-    [mayWrite, ops, source],
+    [canToggle, mayWrite, ops, source],
+  );
+  const openPivot = useCallback(
+    (row: number, col: number): boolean => {
+      if (source.toggleAt(row, col) !== undefined) return false;
+      const said = onPivotOpen?.(row, col) ?? false;
+      if (said === false) return false;
+      if (typeof said === "string") say(said);
+      else {
+        say(OPENING_ROWS);
+        void said.then(say);
+      }
+      return true;
+    },
+    [onPivotOpen, say, source],
   );
 
   const onKeyDown = useCallback(
@@ -914,6 +936,11 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         event.preventDefault();
         return;
       }
+      if (event.key === "Enter" && !mod && !event.altKey && !event.shiftKey && openPivot(activeCell.row, activeCell.col)) {
+        event.cancel();
+        event.preventDefault();
+        return;
+      }
       if (!canWrite || mod || event.altKey) return;
       if (source.pivotAt(activeCell.row, activeCell.col) !== undefined && (event.key.length === 1 || event.key === "Backspace" || id === "grid.edit-cell")) {
         event.cancel();
@@ -940,7 +967,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         startEditing(activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col), "edit");
       }
     },
-    [activeCell, applyIntent, canWrite, clip, editing, enterAt, fill, footprints, goTo, moveTo, ops, painter, refusePivot, selection, setSel, source, startEditing, toggleGroup],
+    [activeCell, applyIntent, canWrite, clip, editing, enterAt, fill, footprints, goTo, moveTo, openPivot, ops, painter, refusePivot, selection, setSel, source, startEditing, toggleGroup],
   );
 
   const openMenu = (axis: "row" | "col", index: number, x: number, y: number, comment?: NonNullable<MenuState>["comment"]) => setMenu({ ...headerMenuAt(selection, axis, index, x, y), comment });
@@ -1069,7 +1096,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           }}
           onCellActivated={([c, r]) => {
             // The second press of a quick pair on a group's mark is not one on its text.
-            if (!fill.isOverHandle() && source.toggleAt(r, c) === undefined) startEditing(r, c, source.input(r, c), "edit");
+            if (!fill.isOverHandle() && source.toggleAt(r, c) === undefined && !openPivot(r, c)) startEditing(r, c, source.input(r, c), "edit");
           }}
           onVisibleRegionChanged={range => ensureRegion(range.y, range.height)}
           drawCell={drawCell}
