@@ -14,6 +14,8 @@ regexes = [
   '''SR-JWT-SECRET-0123456789''',
   # Fake password canary in the control-plane audit tests (crates/egret-controlplane/tests/audit_mutations.rs).
   '''PW-LEAK-CANARY-123''',
+  # Placeholder group key in the pivot contract tests (crates/egret-sheets/tests/g4_contract_dto.rs).
+  '''^0123456789abcdef$''',
 ]
 paths = [
   '''third_party/mysql_async/''',

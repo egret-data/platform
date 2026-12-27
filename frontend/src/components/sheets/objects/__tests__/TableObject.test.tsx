@@ -34,7 +34,7 @@ const table = (over: Partial<TableObjectDoc> = {}): TableObjectDoc => ({
   source: { type: "table", database_id: "db1", catalog: "iceberg", schema: "sales", table: "orders" },
   ...over,
 });
-const header = (over: Partial<ObjectHeader> = {}): ObjectHeader => ({ id: "o1", type: "table", name: "Orders", anchor: { r: 2, c: 1 }, footprint: null, columns: [...COLUMNS], data_as_of: null, pinned: false, ...over });
+const header = (over: Partial<ObjectHeader> = {}): ObjectHeader => ({ id: "o1", type: "table", name: "Orders", anchor: { r: 2, c: 1 }, footprint: null, columns: [...COLUMNS], data_as_of: null, pinned: false, px: null, fill_sheet: false, viz_type: null, ...over });
 
 let server: FakeSheetsServer;
 let restore: () => void;

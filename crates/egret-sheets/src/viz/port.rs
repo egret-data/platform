@@ -21,7 +21,7 @@ use egret_core::{ColumnMeta, Error, WorkspaceContext};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::dto::{SheetTab, TabKind, VizRunRequest, VizSource, Workbook};
+use crate::dto::{PivotState, SheetTab, TabKind, VizRunRequest, VizSource, Workbook};
 use crate::routes_workbook::{object_ref_for, SheetsApiState, SheetsHttpError, PERM_READ};
 use crate::{audit, settings, store};
 
@@ -73,6 +73,12 @@ fn map_run_error(e: ApiError<SheetsHttpError>) -> SheetChartError {
         ApiError::Domain(SheetsHttpError::SourceForbidden { .. })
         | ApiError::Auth(Error::Forbidden) => SheetChartError::Forbidden,
         ApiError::Domain(SheetsHttpError::Viz { message, .. }) => SheetChartError::Invalid(message),
+        // The pivot's own reason, its source's right too: `Forbidden` says "this workbook", which
+        // the viewer of a range chart can read.
+        ApiError::Domain(SheetsHttpError::PivotUnavailable(gap)) => match gap.state {
+            PivotState::Pending => SheetChartError::Engine(gap.message),
+            _ => SheetChartError::Invalid(gap.message),
+        },
         ApiError::Domain(SheetsHttpError::VizUnsupportedEngine)
         | ApiError::Domain(SheetsHttpError::UnsupportedEngine) => {
             SheetChartError::Invalid("Pivots and charts need a Trino connection".into())

@@ -22755,7 +22755,7 @@
           "sheets"
         ],
         "summary": "Mark mentions read",
-        "description": "These comments' mentions of the caller, or all when `comments` is empty.",
+        "description": "These comments' mentions of the caller, or all when `comments` is empty. All leaves out mentions on rows of connected tables that the caller does not see now, or that could not be checked in time: they stay unread.",
         "operationId": "mark_mentions_read",
         "parameters": [
           {
@@ -23307,7 +23307,7 @@
             }
           },
           "400": {
-            "description": "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`. A new sheet tab copying stored content that uses a row past `sheets.max_sheet_rows` is refused as `tabs[i].content`",
+            "description": "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`. A new sheet tab copying stored content that uses a row past `sheets.max_sheet_rows` is refused as `tabs[i].content`. A chart with `fill_sheet`: `A chart that fills its sheet must be alone on it`, `A chart that fills its sheet needs an empty sheet` (no typed cells), as `tabs[i].objects[j].fill_sheet`; `home` without it as `….home`",
             "content": {
               "application/json": {
                 "schema": {
@@ -23695,7 +23695,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input`; `mention_no_access`: someone you mentioned cannot open this workbook",
+            "description": "`invalid_input`; `invalid_session`; `mention_no_access`: someone you mentioned cannot open this workbook",
             "content": {
               "application/json": {
                 "schema": {
@@ -23715,7 +23715,7 @@
             }
           },
           "403": {
-            "description": "`comment_forbidden`: you cannot comment in this workbook",
+            "description": "`comment_forbidden`: you cannot comment in this workbook; `source_forbidden`; `session_forbidden`",
             "content": {
               "application/json": {
                 "schema": {
@@ -23735,7 +23735,17 @@
             }
           },
           "409": {
-            "description": "`place_moved` (`details.layout_rev`): the sheet changed while you were writing; `comment_limit` (`details.limit`); `row_key_missing`: choose the row key of this table first",
+            "description": "`place_moved` (`details.layout_rev`): the sheet changed while you were writing; `comment_limit` (`details.limit`); `row_key_missing`: choose the row key of this table first; `row_key_not_unique`: several rows have this key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "`session_expired`: open the table again",
             "content": {
               "application/json": {
                 "schema": {
@@ -23793,7 +23803,7 @@
           "sheets"
         ],
         "summary": "Comment threads on rows of a connected table",
-        "description": "Threads of one connected table, each with `row` in this session's window order if known. Rows the caller cannot see are left out. Needs read.",
+        "description": "Threads of one connected table, open and resolved, newest activity first. A thread on a row the caller cannot see is left out and never counted: not in `open_count`, not by `next`. `unavailable`: the rows could not be looked up now; it says nothing of whether there are threads. `anchor.key` finds the row among loaded rows; `anchor.row` is its place in the session's window order, null for an unsorted and unfiltered table and when it is not known. Needs read.",
         "operationId": "list_row_comments",
         "parameters": [
           {
@@ -23818,7 +23828,7 @@
           {
             "name": "object",
             "in": "query",
-            "description": "The connected table.",
+            "description": "The connected table: its data tab key or object id.",
             "required": true,
             "schema": {
               "type": "string"
@@ -23827,8 +23837,17 @@
           {
             "name": "session",
             "in": "query",
-            "description": "The open tab's session; rows come in its window order when known.",
+            "description": "The open table's session; empty for a table that opened without one. It gives `row`.",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next` of the previous page.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -23846,7 +23865,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input`; `invalid_session`",
+            "description": "`invalid_input`; `invalid_session`; `unsupported_engine`",
             "content": {
               "application/json": {
                 "schema": {
@@ -23865,8 +23884,18 @@
               }
             }
           },
+          "403": {
+            "description": "`source_forbidden`; `session_forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "No such workbook, or you cannot read it",
+            "description": "No such workbook or table, or you cannot read it",
             "content": {
               "application/json": {
                 "schema": {
@@ -23885,8 +23914,8 @@
               }
             }
           },
-          "500": {
-            "description": "Internal error",
+          "410": {
+            "description": "`session_expired`: open the table again",
             "content": {
               "application/json": {
                 "schema": {
@@ -23895,8 +23924,8 @@
               }
             }
           },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -27042,6 +27071,157 @@
             "session_cookie_host": []
           }
         ]
+      },
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "People who can be mentioned on a row",
+        "description": "As the GET, for a comment on a row of a connected table: only people who see that row. Give the `anchor` of a new comment or the `thread` of a reply; without either, or on a sheet tab, the answer is the GET's. At most 40 people are asked about per call, in name order. Reads only; a body, because key values must not be in a URL. Needs `sheet:comment`.",
+        "operationId": "list_row_mention_candidates",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MentionCandidatesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Matching people",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MentionCandidates"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input`; `invalid_session`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`comment_forbidden`; `source_forbidden`; `session_forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`row_not_found`; `comment_gone`; no such workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`row_key_missing`; `row_key_not_unique`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "`session_expired`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many of these calls in a short time: 30 per minute and person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error, or the table could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
       }
     },
     "/api/v1/ws/{ws}/sheets/{id}/refresh": {
@@ -27631,7 +27811,7 @@
           "sheets"
         ],
         "summary": "Row key of a connected table",
-        "description": "`columns` empty: not chosen. Needs read.",
+        "description": "The columns that name one row, for comments on rows. `columns` empty: not chosen. Needs read.",
         "operationId": "get_row_key",
         "parameters": [
           {
@@ -27656,7 +27836,7 @@
           {
             "name": "object",
             "in": "path",
-            "description": "The connected table (`catalog.schema.table`)",
+            "description": "The connected table: its data tab key or object id",
             "required": true,
             "schema": {
               "type": "string"
@@ -27685,7 +27865,7 @@
             }
           },
           "404": {
-            "description": "No such workbook, or you cannot read it",
+            "description": "No such workbook or table, or you cannot read it",
             "content": {
               "application/json": {
                 "schema": {
@@ -27696,16 +27876,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27739,7 +27909,7 @@
           "sheets"
         ],
         "summary": "Choose the row key of a connected table",
-        "description": "Needs write.",
+        "description": "1 to 4 integer, text, date or uuid columns that name one row of the whole table. Comments made before keep the key they were made with. Needs write.",
         "operationId": "put_row_key",
         "parameters": [
           {
@@ -27764,7 +27934,7 @@
           {
             "name": "object",
             "in": "path",
-            "description": "The connected table (`catalog.schema.table`)",
+            "description": "The connected table: its data tab key or object id",
             "required": true,
             "schema": {
               "type": "string"
@@ -27793,7 +27963,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input`: unknown column",
+            "description": "`invalid_input`: 1 to 4 columns, unknown column, a type that cannot be a key, a column you see masked or for which Egret cannot tell; `unsupported_engine`",
             "content": {
               "application/json": {
                 "schema": {
@@ -27813,7 +27983,7 @@
             }
           },
           "403": {
-            "description": "No write access to this workbook",
+            "description": "No write access to this workbook; `source_forbidden`",
             "content": {
               "application/json": {
                 "schema": {
@@ -27823,7 +27993,7 @@
             }
           },
           "404": {
-            "description": "No such workbook, or you cannot read it",
+            "description": "No such workbook or table, or you cannot read it",
             "content": {
               "application/json": {
                 "schema": {
@@ -27844,16 +28014,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27988,7 +28148,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`",
+            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns; an extract with nothing to write); `extract_not_alone` (`extract`, `extract_update` or `explode` beside another op); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`",
             "content": {
               "application/json": {
                 "schema": {
@@ -28008,7 +28168,7 @@
             }
           },
           "403": {
-            "description": "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)",
+            "description": "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent; or an extract of a table the caller may not read); `extract_forbidden` (an extract op without `sheet:export`); `extract_blocked` (an extract op while `sheets.paste_from_data = block`); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`, or a `copy` of cells of a pivot, whose values are data too; nothing is written. Advisory for `set_range`: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28027,8 +28187,18 @@
               }
             }
           },
+          "408": {
+            "description": "`body_timeout`: a body over about 1 MB took more than 2 minutes to arrive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "409": {
-            "description": "`version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28048,7 +28218,7 @@
             }
           },
           "413": {
-            "description": "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)",
+            "description": "`extract_too_large` (`details {cells, limit}`, or `details {max_bytes}` when its texts are over 16 MB together); `sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large`: a body over about 1 MB that does not say its size (`Content-Length`), or any over 20 MB",
             "content": {
               "application/json": {
                 "schema": {
@@ -28059,6 +28229,26 @@
           },
           "428": {
             "description": "`precondition_required`: If-Match is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`too_many_large_edits`: a body over about 1 MB while the caller's last one is not finished, or while the server has 2 going. It is read only after the permission, the lease and the rev are checked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented`, nothing is stored: `object_order`, `index` of `object_move`, and object ops on a chart that fills its sheet (save the document instead)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28674,6 +28864,148 @@
         ]
       }
     },
+    "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/extract/preview": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Preview an extract",
+        "description": "What copying a table's rows into cells of this sheet would write, read as the caller with the checks of the write: size, target, masked columns, and what is in the way. Writes nothing and is not audited. The extract op sends `review` back.",
+        "operationId": "preview_extract",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "path",
+            "description": "Key of the sheet the cells go to",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What would be written; over the limit `cells` is more than `max_cells`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input`; `invalid_op` (not a sheet tab, the object is not a table of this sheet, or no such link on it); `invalid_session`; `unsupported_engine` (not a Trino connection)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No write access to the workbook; `extract_forbidden` (no `sheet:export`); `extract_blocked` (`sheets.paste_from_data = block`); `source_forbidden`; `session_forbidden` (the session belongs to another user)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook, tab or table",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`extract_source_gone`: the linked table is no longer in the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "`session_expired`: open the table again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/open": {
       "post": {
         "tags": [
@@ -28774,6 +29106,148 @@
           },
           "503": {
             "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`); a sheet tab took too long to calculate (`sheet_eval_timeout`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/pivots/run": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Compute the pivots of a sheet",
+        "description": "Runs the pivots the sheet needs on the engine as the viewer, so masks and row filters apply, places their output and recalculates the sheet. Each pivot's outcome is the `pivot` of its object header; one that fails never fails the call. Nothing evaluated is stored. A pivot over 50,000 cells, headers included, or with a cut result is not shown: `Too many cells; add a filter`. One that does not fit is `blocked` and overwrites nothing: `This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.`, `This pivot needs A1:F40, which overlaps the table \"Orders\" (D1:H17). Move one of them.` `This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to Rows.` or `This pivot needs 812 rows, but there is room for 2 from F99999 down. Move it up.`",
+        "operationId": "run_pivots",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "path",
+            "description": "Key of a sheet tab: the sheet, not the pivot, because placing one pivot recalculates the whole sheet and can make room for another",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PivotsRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The sheet and its object headers after the run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PivotsRunResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input` (`tab` is not a sheet, or an id in `pivots` is not a pivot on it) or `invalid_session`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook, or the session belongs to another user (`session_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The session expired (`session_expired`); open the tab again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29071,7 +29545,7 @@
           "sheets"
         ],
         "summary": "Drill through a pivot cell",
-        "description": "Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.",
+        "description": "The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.",
         "operationId": "drill_viz",
         "parameters": [
           {
@@ -29125,7 +29599,7 @@
             }
           },
           "400": {
-            "description": "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field)",
+            "description": "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field; both or neither of `cell` and `at`, on the field `at`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29185,7 +29659,7 @@
             }
           },
           "501": {
-            "description": "Not built yet (`not_implemented`)",
+            "description": "`at` is not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29297,7 +29771,7 @@
             }
           },
           "403": {
-            "description": "No read access to the workbook or its source (`source_forbidden`), or the session belongs to another user (`session_forbidden`)",
+            "description": "No read access to the workbook or its source, or to the source of a pivot in a chart's range (`source_forbidden`), or the session belongs to another user (`session_forbidden`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29308,6 +29782,16 @@
           },
           "404": {
             "description": "No such workbook or tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The range of a chart holds a pivot that is pending, blocked, failed or without a result (`pivot_unavailable`); the message is the pivot's own, `details.pivot` its `id`, `state` and `code`",
             "content": {
               "application/json": {
                 "schema": {
@@ -87053,6 +87537,35 @@
               "$ref": "#/components/schemas/TabObjects"
             },
             "description": "The full object list of every sheet whose objects changed (G2); absent when none did."
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObjectHeader"
+            },
+            "description": "The object headers of the path's sheet as `open` returns them, when that sheet shows or\nreads a pivot (G4): an edit can block one or make room for it. Absent otherwise."
+          },
+          "pivots_pending": {
+            "type": "boolean",
+            "description": "A pivot this sheet shows, or one on another sheet its formulas read, is not calculated yet\nfor this viewer (G4): call `pivots/run` with `pivots: []`. Until then those formulas are\n`#N/A`. Absent when false."
+          },
+          "extract": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExtractReport",
+                "description": "What an extract op wrote; absent for every other op (G6)."
+              }
+            ]
+          },
+          "extracts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedBlock"
+            },
+            "description": "Every extract link of the path's sheet after the ops; absent when it has none (G6)."
           }
         }
       },
@@ -89079,7 +89592,7 @@
           },
           {
             "type": "object",
-            "description": "Internal paste; refs shifted; a `dst` larger than `src` repeats it.",
+            "description": "Internal paste; refs shifted; a `dst` larger than `src` repeats it. Cells of a pivot in\n`src` paste their values in every mode but `formats`, which leaves them out; that is a data\npaste (`sheets.paste_from_data`, audited as `sheet.paste` with the pivot's id).",
             "required": [
               "src",
               "dst",
@@ -89556,6 +90069,10 @@
                 "type": "boolean",
                 "description": "Tables only (G3 C1): the server describes the source as the caller and sets\n`size.cols` to the number of columns it shows, at most 500, before it checks the\nfootprint. 403 `source_forbidden` when the caller cannot read the source."
               },
+              "blocked": {
+                "type": "boolean",
+                "description": "Pivots only (G4), as an `inverse` gives it: the pivot had no room there, and may be\nput back without it. It shows `#SPILL!`; only the cell at its anchor must be free."
+              },
               "op": {
                 "type": "string",
                 "enum": [
@@ -89566,7 +90083,7 @@
           },
           {
             "type": "object",
-            "description": "Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it\nis now. The inverse is `object_move` back.",
+            "description": "Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it\nis now. `index` is its new place in the target sheet's `objects` (G5; clamped to the end),\nleft out: the end of another sheet, or the place it has. The inverse is `object_move` back,\nwith the old `index` after a move to another sheet. `index` is 501 `not_implemented` for\nnow.",
             "required": [
               "id",
               "anchor",
@@ -89591,10 +90108,53 @@
                   "null"
                 ]
               },
+              "blocked": {
+                "type": "boolean",
+                "description": "As in `object_insert`."
+              },
+              "index": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
               "op": {
                 "type": "string",
                 "enum": [
                   "object_move"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Put an object at `index` of its sheet's `objects`, the stacking order (G5): 0 is the\nbottom, past the end is the top. The inverse is `object_order` to the old index. 501\n`not_implemented` for now.",
+            "required": [
+              "id",
+              "index",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "index": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "object_order"
                 ]
               }
             }
@@ -89646,7 +90206,7 @@
           },
           {
             "type": "object",
-            "description": "Replace an object's definition (table settings, viz); same id, type and anchor. The\ninverse is `object_update` with the previous definition.",
+            "description": "Replace an object's definition (table settings, viz); same id, type and anchor. A chart's\nsize, `fill_sheet` and `home` are not part of it: resize with `object_resize`, move to or\nfrom an own sheet by saving the document. The inverse is `object_update` with the previous definition.",
             "required": [
               "object",
               "op"
@@ -89719,6 +90279,260 @@
                 "type": "string",
                 "enum": [
                   "comment_attach"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Expand or collapse one group of a pivot (G4). Exactly one of `at` (the label's cell) and\n`key` (the group as an `inverse` names it); both or neither is 400 on `ops[i].at`. The\ninverse is `pivot_toggle` with the `key`.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "at": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Anchor",
+                    "description": "Relative to the pivot's anchor, as `PivotToggleCell` gives it."
+                  }
+                ]
+              },
+              "key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "pivot_toggle"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "G6: copy the rows of table `object` into cells of the path's sheet from `at`, as the\ncaller reads them. Everyone who can open the workbook then sees the values, so it needs\n`sheet:export` and `sheets.paste_from_data` not `block`. Must be the only op of its\nrequest. The inverse is a `clear`; it never asks the source again.",
+            "required": [
+              "object",
+              "source_session",
+              "review",
+              "at",
+              "header",
+              "link",
+              "skip_columns",
+              "accept_unknown",
+              "op"
+            ],
+            "properties": {
+              "object": {
+                "type": "string"
+              },
+              "source_session": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The table's session from `open`; null when it opened without one (`pinned: false`)."
+              },
+              "review": {
+                "type": "string",
+                "description": "`review` of the preview the person saw. Anything it covers that changed since (the\ntarget, the snapshot, the table's settings, its columns, their masks, the number of\nrows) answers\n409 `extract_review_changed` and writes nothing."
+              },
+              "at": {
+                "$ref": "#/components/schemas/CellAddr"
+              },
+              "header": {
+                "type": "boolean",
+                "description": "Write the column labels as the first row."
+              },
+              "link": {
+                "type": "boolean",
+                "description": "Keep an [`ExtractLink`], so the block can be updated."
+              },
+              "skip_columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Column ids to leave out. Must hold every masked column.",
+                "maxItems": 500
+              },
+              "accept_unknown": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Column ids the person accepted although Egret cannot tell whether they are masked.",
+                "maxItems": 500
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "extract"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "G6: run a linked extract again as the caller and replace its block. Checks as `extract`.\nEach column keeps its place: one that is skipped or that the table no longer shows is left\nempty, and comes back with a later update. A block without header whose table has no rows\nleft keeps one empty row.",
+            "required": [
+              "id",
+              "source_session",
+              "review",
+              "skip_columns",
+              "accept_unknown",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "The link's id."
+              },
+              "source_session": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "review": {
+                "type": "string"
+              },
+              "skip_columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500
+              },
+              "accept_unknown": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "extract_update"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "G6: forget a link; its cells stay. The inverse is `extract_relink`.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "extract_unlink"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "G6: put a link back as it was; an `inverse` has it for whatever removed or changed one.\nOnly the person who got that `inverse` can send it, unchanged, to the same sheet; anything\nelse is `invalid_op`. It gives no right to the table: an update checks everything again as\nits caller. When the table is no longer in the workbook, or the cells of the block are not\nwhat they were, the op does nothing.",
+            "required": [
+              "seal",
+              "op"
+            ],
+            "properties": {
+              "tab": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "seal": {
+                "type": "string",
+                "description": "The step as the server sealed it; it says nothing to a client."
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "extract_relink"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "G6: replace table `object`, on the path's sheet, with its rows as cells from the table's\ntop-left cell. Checks as `extract`. The inverse clears the cells and puts the table back.",
+            "required": [
+              "object",
+              "source_session",
+              "review",
+              "header",
+              "skip_columns",
+              "accept_unknown",
+              "op"
+            ],
+            "properties": {
+              "object": {
+                "type": "string"
+              },
+              "source_session": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "review": {
+                "type": "string"
+              },
+              "header": {
+                "type": "boolean"
+              },
+              "skip_columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500
+              },
+              "accept_unknown": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "explode"
                 ]
               }
             }
@@ -90121,6 +90935,22 @@
           },
           "bookmarked": {
             "type": "boolean"
+          }
+        }
+      },
+      "ChartHome": {
+        "type": "object",
+        "description": "The place a chart had before it got a sheet of its own (G5). `tab` may name a sheet that was\ndeleted since.",
+        "required": [
+          "tab",
+          "anchor"
+        ],
+        "properties": {
+          "tab": {
+            "type": "string"
+          },
+          "anchor": {
+            "$ref": "#/components/schemas/Anchor"
           }
         }
       },
@@ -90956,10 +91786,12 @@
             ],
             "properties": {
               "object": {
-                "type": "string"
+                "type": "string",
+                "description": "The connected table: its data tab key or object id."
               },
               "session": {
-                "type": "string"
+                "type": "string",
+                "description": "The open table's session; empty for a table that opened without one."
               },
               "key": {
                 "type": "array",
@@ -90968,7 +91800,8 @@
                     "string",
                     "null"
                   ]
-                }
+                },
+                "description": "One value per column of the table's row key, in its order."
               },
               "column": {
                 "type": [
@@ -91044,7 +91877,7 @@
       },
       "CommentPage": {
         "type": "object",
-        "description": "A page of threads; `open_count` leaves out `table_row` threads.",
+        "description": "A page of threads. `open_count` leaves out `table_row` threads; on `…/comments/rows` it counts\nthe open threads of that table whose row the receiver sees.",
         "required": [
           "threads",
           "next",
@@ -91067,6 +91900,10 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "unavailable": {
+            "type": "boolean",
+            "description": "Only on `…/comments/rows`: the rows could not be looked up now, so `threads` is empty\nwhether or not there are any. Omitted when false."
           }
         }
       },
@@ -110549,6 +111386,234 @@
           "formats_not_in_csv"
         ]
       },
+      "ExtractBlock": {
+        "type": "object",
+        "description": "The first thing in the way of an extract.",
+        "required": [
+          "kind",
+          "range",
+          "name"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ExtractBlockKind"
+          },
+          "range": {
+            "$ref": "#/components/schemas/CellRange"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The object's name; null for the other kinds."
+          }
+        }
+      },
+      "ExtractBlockKind": {
+        "type": "string",
+        "enum": [
+          "cells",
+          "merge",
+          "object",
+          "sheet_edge"
+        ]
+      },
+      "ExtractMode": {
+        "type": "string",
+        "enum": [
+          "extract",
+          "explode",
+          "update"
+        ]
+      },
+      "ExtractPreview": {
+        "type": "object",
+        "description": "What an extract would write, for the caller, now. Nothing is written or audited.",
+        "required": [
+          "review",
+          "rows",
+          "columns",
+          "cells",
+          "max_cells",
+          "range",
+          "masked",
+          "unknown",
+          "blank",
+          "blocked_by",
+          "used_by"
+        ],
+        "properties": {
+          "review": {
+            "type": "string",
+            "description": "Send it back in the op. It stands for the target (sheet, cell, header), the snapshot, the\ntable's settings, its columns, their masks and the number of rows, and grants nothing: the\nop checks every permission again."
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "columns": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Visible columns without the masked ones.",
+            "minimum": 0
+          },
+          "cells": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Including the header row.",
+            "minimum": 0
+          },
+          "max_cells": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "range": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellRange",
+                "description": "Null when nothing would be written."
+              }
+            ]
+          },
+          "masked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the columns masked for the caller, which must be skipped."
+          },
+          "unknown": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the columns Egret cannot tell about; each is skipped or accepted."
+          },
+          "blank": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`update` only: ids of the block's columns that stay empty, because they are masked for the\ncaller or the table no longer shows them. The others keep their places."
+          },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExtractBlock"
+              }
+            ]
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`explode` only, at most 20: the cells and objects that read the table."
+          }
+        }
+      },
+      "ExtractPreviewRequest": {
+        "type": "object",
+        "description": "`POST …/tabs/{tab}/extract/preview`.",
+        "required": [
+          "object",
+          "source_session",
+          "mode",
+          "at",
+          "header",
+          "extract_id"
+        ],
+        "properties": {
+          "object": {
+            "type": "string",
+            "description": "The table to read; ignored for `update`, which reads the link's."
+          },
+          "source_session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The table's session from `open`; null when it opened without one (`pinned: false`)."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ExtractMode"
+          },
+          "at": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellAddr",
+                "description": "Where an extract would go; ignored for `explode` and `update`."
+              }
+            ]
+          },
+          "header": {
+            "type": "boolean",
+            "description": "Ignored for `update`, which keeps the link's."
+          },
+          "extract_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The link to update; required for `update`, ignored otherwise."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExtractReport": {
+        "type": "object",
+        "description": "What an `extract`, `extract_update` or `explode` wrote.",
+        "required": [
+          "rows",
+          "columns",
+          "skipped",
+          "long_numbers",
+          "truncated"
+        ],
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "columns": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the columns left out, those of the updated link that the table no longer shows too."
+          },
+          "long_numbers": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Numbers of more than 15 digits, written as text so that no digit is lost.",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Texts that lost characters: cut at the length a cell holds, or without the NUL characters\nno cell can store.",
+            "minimum": 0
+          }
+        }
+      },
       "FeatureDto": {
         "type": "object",
         "description": "One module and whether this workspace has it switched on.",
@@ -113613,6 +114678,37 @@
           }
         }
       },
+      "LinkedBlock": {
+        "type": "object",
+        "description": "A linked block as everyone who opens the workbook sees it (G6). Its columns are left out: a\nreader may not know the table's.",
+        "required": [
+          "id",
+          "object",
+          "range",
+          "header",
+          "at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "description": "The table's id. The link stays when the table is gone; an update then answers 409\n`extract_source_gone`."
+          },
+          "range": {
+            "$ref": "#/components/schemas/CellRange"
+          },
+          "header": {
+            "type": "boolean"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the block was last written."
+          }
+        }
+      },
       "ListedState": {
         "type": "string",
         "enum": [
@@ -114320,6 +115416,37 @@
             }
           }
         }
+      },
+      "MentionCandidatesRequest": {
+        "type": "object",
+        "description": "`POST …/{id}/mention-candidates`: who can be mentioned on one row. Give the `anchor` of a new\ncomment or the `thread` of a reply. A body, because key values must not be in a URL.",
+        "properties": {
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the person typed after `@`."
+          },
+          "anchor": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CommentAnchor"
+              }
+            ]
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
       },
       "MentionPage": {
         "type": "object",
@@ -115814,7 +116941,10 @@
           "footprint",
           "columns",
           "data_as_of",
-          "pinned"
+          "pinned",
+          "px",
+          "fill_sheet",
+          "viz_type"
         ],
         "properties": {
           "id": {
@@ -115860,6 +116990,28 @@
             "type": "boolean",
             "description": "Whether the table's Iceberg tables are pinned to the session's snapshot ids."
           },
+          "px": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChartPx",
+                "description": "A chart's size (G5); `null` for other objects."
+              }
+            ]
+          },
+          "fill_sheet": {
+            "type": "boolean",
+            "description": "Whether a chart fills its sheet (G5); `false` for other objects, a filling table too."
+          },
+          "viz_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A chart's type, one of `egret_sheets::viz::CHART_TYPES` (G5); `null` for other objects."
+          },
           "error": {
             "oneOf": [
               {
@@ -115868,6 +117020,17 @@
               {
                 "$ref": "#/components/schemas/ObjectHeaderError",
                 "description": "Why `columns` is empty when the describe failed (G3 C8); omitted when it worked."
+              }
+            ]
+          },
+          "pivot": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PivotView",
+                "description": "This viewer's output of a pivot (G4); null for other objects. `footprint` is its range,\none cell unless `state` is `ok`."
               }
             ]
           }
@@ -116110,6 +117273,10 @@
               "$ref": "#/components/schemas/ObjectHeader"
             },
             "description": "The objects of a sheet tab (G2); absent when there are none or on other tabs."
+          },
+          "pivots_pending": {
+            "type": "boolean",
+            "description": "A pivot this sheet shows, or one on another sheet its formulas read, is not calculated yet\nfor this viewer (G4): call `pivots/run` with `pivots: []`. Until then those formulas are\n`#N/A`. Absent when false."
           }
         }
       },
@@ -116535,7 +117702,7 @@
       },
       "PivotExtent": {
         "type": "object",
-        "description": "Cells a pivot's output covers. Written by G4 only; absent until then.",
+        "description": "Cells a pivot's output covers for one viewer. Never stored: a size would tell a filtered\nviewer how many groups others see.",
         "required": [
           "rows",
           "cols"
@@ -116550,6 +117717,201 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "PivotPart": {
+        "type": "string",
+        "description": "Which part of a pivot's output a cell belongs to.",
+        "enum": [
+          "header",
+          "row_labels",
+          "values",
+          "subtotal",
+          "grand_total"
+        ]
+      },
+      "PivotPartStyle": {
+        "type": "object",
+        "description": "The look of one part of a pivot's output (G4).",
+        "required": [
+          "part",
+          "style"
+        ],
+        "properties": {
+          "part": {
+            "$ref": "#/components/schemas/PivotPart"
+          },
+          "metric": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value field the style is for, as the pivot's `metrics` spell it (`sum:amount`), applied\nafter the styles for all of them. The number format of the values also shows the field's\ntotals, unless their part has one. Null for all of them. Only with `part: values`; anything else is 400."
+          },
+          "style": {
+            "$ref": "#/components/schemas/StylePatch"
+          }
+        }
+      },
+      "PivotState": {
+        "type": "string",
+        "enum": [
+          "empty",
+          "pending",
+          "ok",
+          "blocked",
+          "too_many_cells",
+          "error"
+        ]
+      },
+      "PivotToggleCell": {
+        "type": "object",
+        "description": "A group label that expands or collapses, relative to the pivot's anchor.",
+        "required": [
+          "r",
+          "c",
+          "collapsed"
+        ],
+        "properties": {
+          "r": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "c": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "collapsed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PivotView": {
+        "type": "object",
+        "description": "What one viewer sees of a pivot (G4): computed with their own masks and row filters, and\nnever stored.",
+        "required": [
+          "state",
+          "header_rows",
+          "label_cols",
+          "toggles",
+          "warnings",
+          "masked_fields"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/PivotState"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sentence for `blocked`, `too_many_cells` and `error`; null otherwise. `blocked`:\n\"This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.\",\n\"This pivot needs A1:F40, which overlaps the table \"Orders\" (D1:H17). Move one of them.\"\nor \"This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to\nRows.\" `too_many_cells`: \"Too many cells; add a filter\"."
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The code of a failed run for `error`, such as `source_forbidden`; null otherwise."
+          },
+          "extent": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PivotExtent",
+                "description": "Rows and columns shown, or wanted when the pivot is blocked; null while `pending` or\n`empty`."
+              }
+            ]
+          },
+          "header_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rows of the output that are headers.",
+            "minimum": 0
+          },
+          "label_cols": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Columns of the output that are row labels.",
+            "minimum": 0
+          },
+          "toggles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PivotToggleCell"
+            },
+            "description": "Group labels that expand or collapse."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "masked_fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields whose values are masked for this viewer."
+          },
+          "data_as_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the data was read; null before a run."
+          }
+        }
+      },
+      "PivotsRunRequest": {
+        "type": "object",
+        "description": "`POST …/tabs/{tab}/pivots/run` (G4): compute the pivots a sheet needs, for this viewer.",
+        "required": [
+          "session"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "The sheet's session, from `open`."
+          },
+          "pivots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of pivots on the sheet; `[]` is every pending pivot the sheet needs, those on other\nsheets its formulas read included."
+          }
+        }
+      },
+      "PivotsRunResponse": {
+        "type": "object",
+        "description": "The sheet after the run. Each pivot's outcome is in its header; one that fails never fails\nthe call.",
+        "required": [
+          "sheet",
+          "objects"
+        ],
+        "properties": {
+          "sheet": {
+            "$ref": "#/components/schemas/SheetSnapshot",
+            "description": "The whole grid again (at most 50,000 cells, as `open`)."
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObjectHeader"
+            }
+          },
+          "pivots_pending": {
+            "type": "boolean",
+            "description": "As in `open`: true when the time was up before every pivot was calculated."
           }
         }
       },
@@ -122033,16 +123395,12 @@
               "viz": {
                 "$ref": "#/components/schemas/SheetViz"
               },
-              "extent": {
-                "oneOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "$ref": "#/components/schemas/PivotExtent",
-                    "description": "Output extent; written by G4 only."
-                  }
-                ]
+              "styles": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PivotPartStyle"
+                },
+                "description": "Looks per part of the output, which survive a pivot that grows or shrinks (G4).\nHow large the output is belongs to each viewer: `ObjectHeader.pivot.extent`."
               },
               "type": {
                 "type": "string",
@@ -122054,7 +123412,7 @@
           },
           {
             "type": "object",
-            "description": "A floating chart; never blocks cells.",
+            "description": "A floating chart; never blocks cells, unless it fills its sheet. The order of a sheet's\n`objects` is the stacking order of its charts, the last on top; charts lie above tables\nand pivots.",
             "required": [
               "id",
               "name",
@@ -122078,6 +123436,21 @@
               },
               "viz": {
                 "$ref": "#/components/schemas/SheetViz"
+              },
+              "fill_sheet": {
+                "type": "boolean",
+                "description": "The chart fills the whole sheet and is alone on it, on an otherwise empty sheet (G5).\nSet and taken back by saving the document; omitted when false."
+              },
+              "home": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChartHome",
+                    "description": "Where \"Move back\" puts a chart that fills its sheet; omitted when unset, and only\nallowed with `fill_sheet`."
+                  }
+                ]
               },
               "type": {
                 "type": "string",
@@ -122234,6 +123607,13 @@
               "$ref": "#/components/schemas/CellRange"
             },
             "description": "Merged areas, sorted by top-left cell; `[]` when none."
+          },
+          "extracts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedBlock"
+            },
+            "description": "Blocks extracted from a table with a link (G6); absent when the sheet has none."
           }
         }
       },
@@ -125087,6 +126467,28 @@
           }
         }
       },
+      "ThreadKey": {
+        "type": "object",
+        "description": "The key columns of a `table_row` thread as they were when it was made, and their values as\ntext, in the same order.",
+        "required": [
+          "columns",
+          "values"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "ThreadPlace": {
         "type": "object",
         "description": "Where a thread sits now; a detached place is the last one it had.",
@@ -125146,6 +126548,10 @@
                 "$ref": "#/components/schemas/PlaceDetached"
               }
             ]
+          },
+          "key": {
+            "$ref": "#/components/schemas/ThreadKey",
+            "description": "For a `table_row` thread: the row's key, to find it among the rows the receiver has\nloaded. Only a person who sees the row gets the thread, so these are values they see."
           }
         }
       },
@@ -127314,17 +128720,31 @@
       },
       "VizDrillRequest": {
         "type": "object",
-        "description": "`POST …/tabs/{tab}/viz/drill`: the row and column keys of the double-clicked cell (a\ntotal leaves out the rolled-up fields); `null` is the blank key.",
+        "description": "`POST …/tabs/{tab}/viz/drill`: the double-clicked cell, by its keys (`cell`) or by its place\nin the pivot's output (`at`, G4). Exactly one of them; both or neither is 400 on `at`.",
         "required": [
-          "session",
-          "cell"
+          "session"
         ],
         "properties": {
           "session": {
             "type": "string"
           },
           "cell": {
-            "type": "object"
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Row and column keys of the cell (a total leaves out the rolled-up fields); `null` is the\nblank key."
+          },
+          "at": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Anchor",
+                "description": "Relative to the pivot's anchor."
+              }
+            ]
           }
         }
       },

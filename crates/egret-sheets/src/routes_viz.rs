@@ -15,8 +15,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::dto::{
-    ColumnMeta, TabKind, ValidationError, VizDrillRequest, VizDrillResponse, VizRunRequest,
-    VizRunResponse, VizSource, WorkbookDashboard, WorkbookDashboards,
+    ColumnMeta, PivotsRunRequest, PivotsRunResponse, TabKind, ValidationError, VizDrillRequest,
+    VizDrillResponse, VizRunRequest, VizRunResponse, VizSource, WorkbookDashboard,
+    WorkbookDashboards,
 };
 use crate::routes_workbook::{
     calc_lookups, calc_plan, data_source, describe, domain, find_tab, parse_body, read_json,
@@ -50,8 +51,9 @@ const DASHBOARD_PROBES: usize = 8;
         (status = 200, description = "Result rows; warnings `too_many_rows`, `calc_errors`, `masked`", body = VizRunResponse),
         (status = 400, description = "`viz_field_missing` (with `fields`), `viz_aggregate_not_allowed`, `viz_source_missing`, `unsupported_engine` (not a Trino connection), `invalid_session` or `invalid_input`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "No read access to the workbook or its source (`source_forbidden`), or the session belongs to another user (`session_forbidden`)", body = ErrorBody),
+        (status = 403, description = "No read access to the workbook or its source, or to the source of a pivot in a chart's range (`source_forbidden`), or the session belongs to another user (`session_forbidden`)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 409, description = "The range of a chart holds a pivot that is pending, blocked, failed or without a result (`pivot_unavailable`); the message is the pivot's own, `details.pivot` its `id`, `state` and `code`", body = ErrorBody),
         (status = 410, description = "The session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 422, description = "The engine refused the run for a resource limit: memory, CPU, scanned bytes or time (`viz_too_heavy`); remove a count distinct or add a filter", body = ErrorBody),
         (status = 429, description = "Too many pivots are calculating at once for this viewer (`too_many_runs`)", body = ErrorBody),
@@ -77,7 +79,7 @@ pub(crate) async fn run_viz(
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/viz/drill",
     summary = "Drill through a pivot cell",
-    description = "Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.",
+    description = "The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -87,13 +89,13 @@ pub(crate) async fn run_viz(
     request_body = VizDrillRequest,
     responses(
         (status = 200, description = "The drill-through data tab, not saved. On a schema-2 document it is a `sheet` tab holding one filled table object instead of a `data` tab", body = VizDrillResponse),
-        (status = 400, description = "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field)", body = ErrorBody),
+        (status = 400, description = "`viz_field_missing`, `viz_source_missing`, `invalid_session` or `invalid_input` (a key that is not a row or column field; both or neither of `cell` and `at`, on the field `at`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to the workbook or its source (`source_forbidden`)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 410, description = "The session expired (`session_expired`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Not built yet (`not_implemented`)", body = ErrorBody),
+        (status = 501, description = "`at` is not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
@@ -108,6 +110,12 @@ pub(crate) async fn drill_viz(
         .map_err(|e| ValidationError::new("body", e.to_string()))?;
     // Read access first: a non-reader learns nothing about the doc or the session.
     let wb = readable_workbook(&st, &ctx, id).await?;
+    let cell = match (&req.cell, &req.at) {
+        (Some(cell), None) => cell,
+        // G4 T3 froze `at`; T7 implements it.
+        (None, Some(_)) => return Err(domain(SheetsHttpError::NotImplemented)),
+        _ => return Err(ValidationError::new("at", "give exactly one of cell and at").into()),
+    };
     let pivot = find_tab(&wb.doc, &tab_key)?;
     let pivot = &*pivot;
     let source_key = match pivot.viz.as_ref().map(|v| &v.source) {
@@ -169,7 +177,7 @@ pub(crate) async fn drill_viz(
         limits.max_calc_columns,
     );
     let columns = plan.open_columns(source_tab, &[], &lookups);
-    let tab = match drill_tab(&wb.doc, &tab_key, &req.cell, &columns, chrono_tz::UTC) {
+    let tab = match drill_tab(&wb.doc, &tab_key, cell, &columns, chrono_tz::UTC) {
         Ok(tab) => tab,
         Err(e) => return Err(drill_http(e, &columns, &source_tab.name)),
     };
@@ -180,7 +188,7 @@ pub(crate) async fn drill_viz(
         AUDIT_DRILL,
         wb.id,
         wb.version,
-        json!({ "tab": tab_key, "fields": req.cell.len() }),
+        json!({ "tab": tab_key, "fields": cell.len() }),
     );
     Ok(Json(VizDrillResponse { tab }).into_response())
 }
@@ -198,6 +206,50 @@ fn drill_http(
         DrillError::SourceMissing => viz_http(VizError::SourceMissing, &labels),
         other => ValidationError::new("cell", other.message(columns, source_name)).into(),
     }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/pivots/run",
+    summary = "Compute the pivots of a sheet",
+    description = "Runs the pivots the sheet needs on the engine as the viewer, so masks and row filters apply, places their output and recalculates the sheet. Each pivot's outcome is the `pivot` of its object header; one that fails never fails the call. Nothing evaluated is stored. A pivot over 50,000 cells, headers included, or with a cut result is not shown: `Too many cells; add a filter`. One that does not fit is `blocked` and overwrites nothing: `This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.`, `This pivot needs A1:F40, which overlaps the table \"Orders\" (D1:H17). Move one of them.` `This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to Rows.` or `This pivot needs 812 rows, but there is room for 2 from F99999 down. Move it up.`",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+        ("tab" = String, Path, description = "Key of a sheet tab: the sheet, not the pivot, because placing one pivot recalculates the whole sheet and can make room for another"),
+    ),
+    request_body = PivotsRunRequest,
+    responses(
+        (status = 200, description = "The sheet and its object headers after the run", body = PivotsRunResponse),
+        (status = 400, description = "`invalid_input` (`tab` is not a sheet, or an id in `pivots` is not a pivot on it) or `invalid_session`", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to the workbook, or the session belongs to another user (`session_forbidden`)", body = ErrorBody),
+        (status = 404, description = "No such workbook or tab", body = ErrorBody),
+        (status = 410, description = "The session expired (`session_expired`); open the tab again", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn run_pivots(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Json<PivotsRunResponse>> {
+    // Read access first: a non-reader learns nothing about the workbook.
+    let wb = readable_workbook(&st, &ctx, id).await?;
+    let req: PivotsRunRequest = parse_body(body)?;
+    // A run that met a workbook which moved on runs once more on the fresh row: what the engine
+    // answered is in the viewer's cache by then.
+    match crate::routes_cells::run_pivots_on(&st, &ctx, &wb, &tab_key, &req).await {
+        Err(e) if crate::routes_cells::moved_on(&e) => {
+            let wb = readable_workbook(&st, &ctx, id).await?;
+            crate::routes_cells::run_pivots_on(&st, &ctx, &wb, &tab_key, &req).await
+        }
+        done => done,
+    }
+    .map(Json)
 }
 
 #[utoipa::path(

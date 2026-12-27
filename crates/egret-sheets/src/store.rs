@@ -1,5 +1,7 @@
 //! Workbook store (spec §4–§5): workbooks, versions, retention, autosave coalescing.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use egret_core::ids::{UserId, WorkspaceId};
 use egret_core::{Error, Result};
@@ -11,7 +13,7 @@ use crate::collab::lease::{self, LeaseCheck, LeaseRow, WriteGuard};
 use crate::collab::places;
 use crate::doc;
 use crate::dto::{
-    TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary,
+    SheetTab, TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary,
 };
 use crate::sheet::content::{self, Grid, SheetContent};
 use crate::sheet::shift;
@@ -571,6 +573,62 @@ async fn rename_in_formulas(
     Ok(())
 }
 
+/// A new sheet tab that shares its content with another (a duplicated tab) has the values of a
+/// linked extract without the link (G6): one link belongs to one block. A tab that comes back
+/// after it was deleted keeps its own.
+async fn drop_copied_links(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &mut WorkbookDoc,
+    previous: &WorkbookDoc,
+) -> Result<()> {
+    let kept = |t: &SheetTab| {
+        let mut old = previous.tabs.iter();
+        old.any(|o| o.key == t.key && o.kind == TabKind::Sheet)
+    };
+    let hash_of = |t: &SheetTab| t.content.as_deref().and_then(content::parse_ref);
+    let sheets = |d: &WorkbookDoc, new: bool| -> Vec<[u8; 32]> {
+        let tabs = d.tabs.iter().filter(|t| t.kind == TabKind::Sheet);
+        tabs.filter(|t| kept(t) != new)
+            .filter_map(hash_of)
+            .collect()
+    };
+    let linked = |c: &SheetContent| !c.extracts.is_empty();
+    let mut copies = contents_by_hash(&mut *conn, workbook_id, &sheets(doc, true)).await?;
+    copies.retain(|(_, c)| linked(c));
+    if copies.is_empty() {
+        return Ok(());
+    }
+    let others = contents_by_hash(&mut *conn, workbook_id, &sheets(doc, false)).await?;
+    let mut taken: BTreeSet<String> = others
+        .into_iter()
+        .flat_map(|(_, c)| c.extracts)
+        .map(|l| l.id)
+        .collect();
+    let new: Vec<usize> = (0..doc.tabs.len())
+        .filter(|i| doc.tabs[*i].kind == TabKind::Sheet && !kept(&doc.tabs[*i]))
+        .collect();
+    for i in new {
+        let hash = hash_of(&doc.tabs[i]);
+        let Some((_, c)) = copies.iter().find(|(h, _)| Some(*h) == hash) else {
+            continue;
+        };
+        let mut c = c.clone();
+        let had = c.extracts.len();
+        c.extracts.retain(|l| taken.insert(l.id.clone()));
+        if c.extracts.len() == had {
+            continue;
+        }
+        let filled = Grid::from_content(&c)
+            .map_err(|e| Error::Internal(anyhow::anyhow!("stored sheet content: {e}")))?
+            .filled();
+        let c = NewContent::of(c, filled);
+        put_content(conn, workbook_id, &c).await?;
+        doc.tabs[i].content = Some(content::content_ref(&c.hash));
+    }
+    Ok(())
+}
+
 /// Every rename `doc` makes against `previous`: calculated-column formulas, then sheet formulas.
 /// True when the document or any stored sheet content changed because of it.
 async fn apply_renames(
@@ -757,8 +815,8 @@ async fn tab_rows_breach(
 /// The limits a PUT shares with the object ops (G3 B4), for each table or pivot that is new or
 /// whose sheet or footprint changed since `previous`: its last row stays within `max_rows` (one
 /// already past a lowered limit may only move up or shrink, on whichever sheet it lands), and it
-/// covers no filled cell of its sheet. Objects left where they were are not re-checked, so an
-/// older document keeps saving.
+/// covers no filled cell of its sheet. A chart that fills its sheet (G5) needs it empty too.
+/// Objects left where they were are not re-checked, so an older document keeps saving.
 async fn objects_breach(
     conn: &mut sqlx::PgConnection,
     workbook_id: Uuid,
@@ -766,8 +824,7 @@ async fn objects_breach(
     previous: &WorkbookDoc,
     max_rows: u32,
 ) -> Result<Option<UpdateOutcome>> {
-    use crate::dto::SheetObject;
-    use crate::sheet::objects::footprint;
+    use crate::sheet::objects::{fills_sheet, footprint};
     use crate::sheet::{content::MAX_COLS, content::MAX_ROWS};
     let limits = (MAX_ROWS, MAX_COLS);
     // Where the object stood: its host tab's key and its footprint.
@@ -780,9 +837,7 @@ async fn objects_breach(
     for (i, tab) in doc.tabs.iter().enumerate() {
         let mut grid: Option<Grid> = None;
         for (j, obj) in tab.objects.iter().enumerate() {
-            if matches!(obj, SheetObject::Chart { .. }) {
-                continue;
-            }
+            // A floating chart has none.
             let Some(fp) = footprint(obj, limits) else {
                 continue;
             };
@@ -791,14 +846,7 @@ async fn objects_breach(
                 continue;
             }
             let old = was_here.map(|(_, f)| f);
-            let fill = matches!(
-                obj,
-                SheetObject::Table {
-                    fill_sheet: true,
-                    ..
-                }
-            );
-            if !fill && fp.r1 >= max_rows {
+            if !fills_sheet(obj) && fp.r1 >= max_rows {
                 let stays = old.is_some_and(|o| o.r1 >= max_rows && fp.r1 <= o.r1);
                 if !stays {
                     return Ok(Some(UpdateOutcome::Invalid(ValidationError::new(
@@ -827,6 +875,12 @@ async fn objects_breach(
                 .as_ref()
                 .is_some_and(|g| crate::sheet::ops::filled_in(g, &fp))
             {
+                if crate::sheet::charts::fills(obj) {
+                    return Ok(Some(UpdateOutcome::Invalid(ValidationError::new(
+                        format!("tabs[{i}].objects[{j}].fill_sheet"),
+                        crate::sheet::charts::NEEDS_EMPTY_SHEET,
+                    ))));
+                }
                 return Ok(Some(UpdateOutcome::ObjectOverlap {
                     index: j,
                     message: crate::sheet::ops::filled_message(&fp),
@@ -1184,6 +1238,7 @@ async fn save_doc_flagged(
             let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
             settle_sheet_refs(&mut tx, id, &mut doc, previous.as_ref()).await?;
             if let Some(previous) = &previous {
+                drop_copied_links(&mut tx, id, &mut doc, previous).await?;
                 *rewrote = apply_renames(&mut tx, id, &mut doc, previous).await?;
             }
             let would = sheet_cells(&mut tx, id, &doc).await?;

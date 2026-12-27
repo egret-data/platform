@@ -4,6 +4,7 @@ import { pasteProblemText } from "../clipboard/pasteParse";
 import { cellName } from "../theme/sheetTheme";
 import { canRedoStep, canUndoStep, createSteps, popRedoStep, popUndoStep, pushStep, type Step, type StepHistory } from "../../doc/docHistory";
 import type { SheetCellSource } from "./SheetCellSource";
+import { readsTable, tabOf } from "./opTab";
 import { sheetOpsErrorText } from "./sheetOpsErrors";
 import { OPEN_GATE, type LeaseGate } from "../../collab/gate";
 import { TEXT } from "../../collab/leaseController";
@@ -176,7 +177,7 @@ const countOf = (op: CellOp): number => (op.op === "set_range" ? op.inputs.reduc
 
 /** The text each cell of an op holds now, in the order `describeOps` lists them: for an op that is not a set, its first target cell; "" where there is none. */
 function nowOf(op: CellOp, tab: string, source: SheetCellSource): string[] {
-  if ((op.tab ?? tab) !== tab) return op.op === "set_range" ? op.inputs.flatMap(row => row.map(() => "")) : [""];
+  if ((tabOf(op) ?? tab) !== tab) return op.op === "set_range" ? op.inputs.flatMap(row => row.map(() => "")) : [""];
   const first = (r: { r0: number; c0: number; r1: number; c1: number }) => [source.input(Math.min(r.r0, r.r1), Math.min(r.c0, r.c1))];
   switch (op.op) {
     case "set":
@@ -338,7 +339,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const typedEntries = useCallback((batches: readonly CellOp[][], inFlight: boolean): UnsentEntry[] => {
     const { tab } = optionsRef.current;
     // The first batch is the one in a request (or the one whose request just failed without an answer): the server may have it.
-    return batches.flatMap((ops, b) => ops.map((op): UnsentEntry => ({ op: op.tab == null ? { ...op, tab } : op, sent: inFlight && b === 0, by: writer.current })));
+    return batches.flatMap((ops, b) => ops.map((op): UnsentEntry => ({ op: tabOf(op) == null && !readsTable(op) ? ({ ...op, tab } as CellOp) : op, sent: inFlight && b === 0, by: writer.current })));
   }, []);
 
   /**
@@ -350,7 +351,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     const { user, workbookId, tab, tabNames, tabKeys } = optionsRef.current;
     const stored = user == null ? null : loadUnsent(user, workbookId);
     const others = stored === null ? null : splitByTab(stored, tab).rest;
-    const listed = entriesOf(keptRef.current).filter(e => (e.op.tab ?? tab) === tab);
+    const listed = entriesOf(keptRef.current).filter(e => (tabOf(e.op) ?? tab) === tab);
     const typed = typedEntries(batches, inFlight);
     const bases = [...(others === null ? [] : [others.baseRev]), ...(listed.length === 0 ? [] : [keptRef.current!.baseRev]), ...(typed.length === 0 ? [] : [baseRev])];
     const about = { baseRev: Math.min(...bases), tabNames: tabNames?.(), ...(tabKeys === undefined ? {} : { tabKeys: tabKeys() }) };

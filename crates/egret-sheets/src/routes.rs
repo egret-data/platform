@@ -20,6 +20,7 @@ use crate::collab::routes_stream::*;
 use crate::dto::*;
 use crate::routes_cells::*;
 use crate::routes_export::*;
+use crate::routes_extract::*;
 use crate::routes_formula::*;
 use crate::routes_import::*;
 use crate::routes_refresh::*;
@@ -31,6 +32,12 @@ pub use crate::routes_workbook::{SheetsApiState, SheetsHttpError};
 
 /// Request body cap for sheets routes: the 1 MiB document cap plus room for the envelope.
 pub const SHEETS_BODY_LIMIT_BYTES: usize = crate::doc::MAX_DOC_BYTES + 64 * 1024;
+
+/// The largest body `POST …/tabs/{tab}/cells` reads (G6), and only when it says its size and the
+/// caller has passed the checks of the write; others get [`SHEETS_BODY_LIMIT_BYTES`]. The redo of an extract, and the undo
+/// of its update, send back up to [`crate::extract::MAX_BYTES`] of inputs, with 4 MiB for the
+/// JSON around them.
+pub const CELLS_BODY_LIMIT_BYTES: usize = crate::extract::MAX_BYTES + 4 * 1024 * 1024;
 
 /// Request body cap for `POST …/{id}/imports` only (S4 spec §5.3): the largest
 /// `import_max_mb` (100 MiB) plus 1 MiB for the multipart envelope. Every other sheets
@@ -125,6 +132,10 @@ pub(crate) fn sheets_router() -> Router<SheetsApiState> {
             post(drill_viz),
         )
         .route(
+            "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/pivots/run",
+            post(run_pivots),
+        )
+        .route(
             "/v1/ws/{workspace}/sheets/{id}/dashboards",
             get(list_workbook_dashboards),
         )
@@ -140,6 +151,10 @@ pub(crate) fn sheets_router() -> Router<SheetsApiState> {
         .route(
             "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/export",
             post(start_export),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/extract/preview",
+            post(preview_extract),
         )
         .route(
             "/v1/ws/{workspace}/sheets/{id}/exports/{job}",
@@ -228,7 +243,7 @@ pub(crate) fn sheets_router() -> Router<SheetsApiState> {
         )
         .route(
             "/v1/ws/{workspace}/sheets/{id}/mention-candidates",
-            get(list_mention_candidates),
+            get(list_mention_candidates).post(list_row_mention_candidates),
         )
         // `mentions` is a fixed segment next to `{id}` and `comments/rows` next to `{thread}`,
         // as `settings` is: matchit prefers a fixed segment whatever the order.
@@ -293,6 +308,7 @@ where
         read_cells,
         run_viz,
         drill_viz,
+        run_pivots,
         list_workbook_dashboards,
         get_refresh,
         put_refresh,
@@ -302,6 +318,7 @@ where
         get_export,
         download_export,
         cancel_export,
+        preview_extract,
         upload_import,
         get_import,
         commit_import,
@@ -327,6 +344,7 @@ where
         get_row_key,
         put_row_key,
         list_mention_candidates,
+        list_row_mention_candidates,
         list_mentions,
         mark_mentions_read,
     ),
@@ -417,7 +435,15 @@ where
         Anchor,
         TableSize,
         ChartPx,
+        ChartHome,
         PivotExtent,
+        PivotPart,
+        PivotPartStyle,
+        PivotView,
+        PivotState,
+        PivotToggleCell,
+        PivotsRunRequest,
+        PivotsRunResponse,
         VizSource,
         RangeSource,
         VizRunRequest,
@@ -449,6 +475,13 @@ where
         ExportState,
         ExportJobError,
         ExportJob,
+        LinkedBlock,
+        ExtractReport,
+        ExtractMode,
+        ExtractPreviewRequest,
+        ExtractBlockKind,
+        ExtractBlock,
+        ExtractPreview,
         ImportColumnType,
         ImportColumn,
         ImportFormat,

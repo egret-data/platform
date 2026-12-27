@@ -818,10 +818,17 @@ fn cell_op_is_one_of_by_op_with_every_spec_variant() {
         "unmerge",
         "object_insert",
         "object_move",
+        "object_order",
         "object_resize",
         "object_update",
         "object_delete",
         "comment_attach",
+        "pivot_toggle",
+        "extract",
+        "extract_update",
+        "extract_unlink",
+        "extract_relink",
+        "explode",
     ];
     expected.sort();
     assert_eq!(tags, expected);
@@ -976,7 +983,7 @@ fn s3_schemas_carry_exactly_the_spec_fields() {
                 "warnings",
             ],
         ),
-        ("VizDrillRequest", &["cell", "session"]),
+        ("VizDrillRequest", &["at", "cell", "session"]),
         ("VizDrillResponse", &["tab"]),
         ("WorkbookDashboards", &["items"]),
         ("WorkbookDashboard", &["dashboard_id", "name", "tab_keys"]),
@@ -1025,6 +1032,7 @@ fn viz_run_declares_its_error_responses() {
         ("400", "viz_source_missing"),
         ("400", "unsupported_engine"),
         ("403", "source_forbidden"),
+        ("409", "pivot_unavailable"),
         ("422", "viz_too_heavy"),
         ("429", "too_many_runs"),
         ("503", "viz_timeout"),
@@ -1696,6 +1704,7 @@ const S5_CONTRACT: &[(&str, &str, &[&str], &[&str])] = &[
             "mention_no_access",
             "row_not_found",
             "row_key_missing",
+            "row_key_not_unique",
         ],
     ),
     (
@@ -1737,8 +1746,8 @@ const S5_CONTRACT: &[(&str, &str, &[&str], &[&str])] = &[
     (
         "get",
         "/api/v1/ws/{ws}/sheets/{id}/comments/rows",
-        &["CommentPage"],
-        &["row_key_missing"],
+        &["CommentPage", "ThreadKey"],
+        &["row_key_missing", "session_forbidden"],
     ),
     (
         "get",
@@ -1759,6 +1768,16 @@ const S5_CONTRACT: &[(&str, &str, &[&str], &[&str])] = &[
         &["comment_forbidden"],
     ),
     (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/mention-candidates",
+        &[
+            "MentionCandidatesRequest",
+            "CommentAnchor",
+            "MentionCandidates",
+        ],
+        &["comment_forbidden", "row_not_found", "comment_gone"],
+    ),
+    (
         "get",
         "/api/v1/ws/{ws}/sheets/mentions",
         &["MentionPage", "Mention"],
@@ -1776,8 +1795,8 @@ const S5_CONTRACT: &[(&str, &str, &[&str], &[&str])] = &[
 fn s5_routes_are_documented_with_schemas_codes_and_501() {
     assert_eq!(
         S5_CONTRACT.len(),
-        23,
-        "precondition: §9.1 has 23 operations"
+        24,
+        "precondition: §9.1 has 23 operations, and B8 added the candidates of a row"
     );
     let doc = doc();
     let paths = doc["paths"].as_object().expect("paths object");
@@ -1842,7 +1861,7 @@ fn s5_stream_is_an_event_stream_and_query_params_are_declared() {
         (
             "get",
             format!("{BASE}/{{id}}/comments/rows"),
-            &["object", "session"][..],
+            &["object", "session", "cursor"][..],
         ),
         (
             "get",

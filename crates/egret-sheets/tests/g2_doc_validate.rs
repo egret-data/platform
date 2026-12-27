@@ -544,10 +544,10 @@ fn footprints_follow_the_plan() {
         footprint(&obj(chart("o3", 3, 4, json!({ "tab": "o1" }))), LIMITS),
         None
     );
-    // A pivot with an extent covers it (G4 writes the extent).
+    // An extent a client sends is not the pivot's size (G4): that differs per viewer.
     let mut p = pivot("o2", 3, 4, json!({ "tab": "o1" }));
     p["extent"] = json!({ "rows": 5, "cols": 3 });
-    assert_eq!(footprint(&obj(p), LIMITS), Some(rect(3, 4, 7, 6)));
+    assert_eq!(footprint(&obj(p), LIMITS), Some(rect(3, 4, 3, 4)));
 }
 
 #[test]

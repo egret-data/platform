@@ -49,12 +49,38 @@ pub(crate) fn agreed(profiles: &[ExplainProfile]) -> Option<bool> {
     answers.all(|a| a == Some(first)).then_some(first)
 }
 
-/// One flag per entry of `columns`, in order, for `user` (the engine username)
-/// reading `catalog_id`.`schema`.`table`. The profiles' inputs (served
-/// artifact, catalog map, plugin version, OPA snapshot) are read once for the
-/// whole table and shared by every column; what is left per column is the
-/// tag resolution and the in-memory evaluation. Still a metastore walk, so a
-/// caller asks once per open, never per window.
+/// Whether a column is masked for a user, with the two reasons for "unknown" kept apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnMask {
+    Masked,
+    Clear,
+    /// Profiles serve the catalog and give no single answer (see the module doc).
+    Undecided,
+    /// No profile serves the catalog: Egret does not manage its masks.
+    NoProfile,
+}
+
+impl ColumnMask {
+    /// The flag of [`column_masks_for_user`].
+    pub fn known(self) -> Option<bool> {
+        match self {
+            Self::Masked => Some(true),
+            Self::Clear => Some(false),
+            Self::Undecided | Self::NoProfile => None,
+        }
+    }
+
+    fn of(profiles: &[ExplainProfile]) -> Self {
+        match agreed(profiles) {
+            Some(true) => Self::Masked,
+            Some(false) => Self::Clear,
+            None if profiles.is_empty() => Self::NoProfile,
+            None => Self::Undecided,
+        }
+    }
+}
+
+/// [`ColumnMask::known`] of [`column_mask_answers`].
 pub async fn column_masks_for_user(
     conn: &mut sqlx::PgConnection,
     user: &str,
@@ -63,6 +89,24 @@ pub async fn column_masks_for_user(
     table: &str,
     columns: &[String],
 ) -> Result<Vec<Option<bool>>, PermHttpError> {
+    let answers = column_mask_answers(conn, user, catalog_id, schema, table, columns).await?;
+    Ok(answers.into_iter().map(ColumnMask::known).collect())
+}
+
+/// One answer per entry of `columns`, in order, for `user` (the engine username)
+/// reading `catalog_id`.`schema`.`table`. The profiles' inputs (served
+/// artifact, catalog map, plugin version, OPA snapshot) are read once for the
+/// whole table and shared by every column; what is left per column is the
+/// tag resolution and the in-memory evaluation. Still a metastore walk, so a
+/// caller asks once per open, never per window.
+pub async fn column_mask_answers(
+    conn: &mut sqlx::PgConnection,
+    user: &str,
+    catalog_id: Uuid,
+    schema: &str,
+    table: &str,
+    columns: &[String],
+) -> Result<Vec<ColumnMask>, PermHttpError> {
     let users = [user.to_string()];
     let mut memo = ExplainMemo::default();
     let mut out = Vec::with_capacity(columns.len());
@@ -75,14 +119,18 @@ pub async fn column_masks_for_user(
         };
         let answer =
             explain_users_memo(&mut *conn, &users, Action::Read, &target, None, &mut memo).await?;
-        out.push(answer.first().and_then(|r| agreed(&r.profiles)));
+        out.push(
+            answer
+                .first()
+                .map_or(ColumnMask::Undecided, |r| ColumnMask::of(&r.profiles)),
+        );
     }
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{agreed, profile_masks};
+    use super::{agreed, profile_masks, ColumnMask};
     use crate::explain_wire::{
         ExplainOpa, WireEngineType, WireMaskDecision, WireMaskResult, WireMechanism,
     };
@@ -164,6 +212,11 @@ mod tests {
         let on = masked(Some("MASK_HASH"));
         let off = ranger(WireMaskDecision::NoMask);
         assert_eq!(agreed(&[on.clone(), off.clone()]), None);
+        assert_eq!(
+            ColumnMask::of(&[on.clone(), off.clone()]),
+            ColumnMask::Undecided
+        );
+        assert_eq!(ColumnMask::of(&[]), ColumnMask::NoProfile);
         assert_eq!(agreed(&[off.clone(), on.clone()]), None);
         assert_eq!(agreed(&[on.clone(), on.clone()]), Some(true));
         assert_eq!(agreed(&[off.clone(), off.clone()]), Some(false));

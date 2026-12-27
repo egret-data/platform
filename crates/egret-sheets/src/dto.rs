@@ -352,7 +352,8 @@ pub struct ChartPx {
     pub h: u32,
 }
 
-/// Cells a pivot's output covers. Written by G4 only; absent until then.
+/// Cells a pivot's output covers for one viewer. Never stored: a size would tell a filtered
+/// viewer how many groups others see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PivotExtent {
     pub rows: u32,
@@ -400,18 +401,62 @@ pub enum SheetObject {
         name: String,
         anchor: Anchor,
         viz: SheetViz,
-        /// Output extent; written by G4 only.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        extent: Option<PivotExtent>,
+        /// Looks per part of the output, which survive a pivot that grows or shrinks (G4).
+        /// How large the output is belongs to each viewer: `ObjectHeader.pivot.extent`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        styles: Vec<PivotPartStyle>,
     },
-    /// A floating chart; never blocks cells.
+    /// A floating chart; never blocks cells, unless it fills its sheet. The order of a sheet's
+    /// `objects` is the stacking order of its charts, the last on top; charts lie above tables
+    /// and pivots.
     Chart {
         id: String,
         name: String,
         anchor: Anchor,
         px: ChartPx,
         viz: SheetViz,
+        /// The chart fills the whole sheet and is alone on it, on an otherwise empty sheet (G5).
+        /// Set and taken back by saving the document; omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fill_sheet: bool,
+        /// Where "Move back" puts a chart that fills its sheet; omitted when unset, and only
+        /// allowed with `fill_sheet`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        home: Option<ChartHome>,
     },
+}
+
+/// The look of one part of a pivot's output (G4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct PivotPartStyle {
+    pub part: PivotPart,
+    /// The value field the style is for, as the pivot's `metrics` spell it (`sum:amount`), applied
+    /// after the styles for all of them. The number format of the values also shows the field's
+    /// totals, unless their part has one. Null for all of them. Only with `part: values`; anything else is 400.
+    #[serde(default)]
+    pub metric: Option<String>,
+    pub style: StylePatch,
+}
+
+/// Which part of a pivot's output a cell belongs to.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PivotPart {
+    Header,
+    RowLabels,
+    Values,
+    Subtotal,
+    GrandTotal,
+}
+
+/// The place a chart had before it got a sheet of its own (G5). `tab` may name a sheet that was
+/// deleted since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ChartHome {
+    pub tab: String,
+    pub anchor: Anchor,
 }
 
 /// How a connected table looks (G3 C2). The patches take fill, font, colour and alignment: the
@@ -449,7 +494,7 @@ pub const OBJECT_TYPES: &[&str] = &["table", "pivot", "chart"];
 
 /// Check the shape of an object literal the way a client sent it and name the failing field.
 /// serde loses the path inside an internally tagged enum, so the tag and the small structs
-/// (`anchor`, `size`, `px`, `extent`) are checked here with their paths, under `base`
+/// (`anchor`, `size`, `px`, `home`, a pivot's `styles`) are checked here with their paths, under `base`
 /// (`ops[2].object`, `tabs[0].objects[1]`). It leaves the rest (`source`, `viz`, …) to the
 /// caller's `serde_path_to_error`, which reports `base` for those.
 pub fn check_object_json(value: &serde_json::Value, base: &str) -> Result<(), ValidationError> {
@@ -480,6 +525,8 @@ pub fn check_object_json(value: &serde_json::Value, base: &str) -> Result<(), Va
                     let path = e.path().to_string();
                     let field = if path == "." {
                         format!("{base}.{key}")
+                    } else if path.starts_with('[') {
+                        format!("{base}.{key}{path}")
                     } else {
                         format!("{base}.{key}.{path}")
                     };
@@ -490,8 +537,30 @@ pub fn check_object_json(value: &serde_json::Value, base: &str) -> Result<(), Va
     part::<Anchor>(value, base, "anchor", true)?;
     match tag {
         "table" => part::<TableSize>(value, base, "size", true)?,
-        "pivot" => part::<PivotExtent>(value, base, "extent", false)?,
-        _ => part::<ChartPx>(value, base, "px", true)?,
+        // An `extent` is ignored whatever it holds: a pivot's size is each viewer's own.
+        "pivot" => {
+            part::<Vec<PivotPartStyle>>(value, base, "styles", false)?;
+            check_part_metrics(value, base)?;
+        }
+        _ => {
+            part::<ChartPx>(value, base, "px", true)?;
+            part::<ChartHome>(value, base, "home", false)?;
+        }
+    }
+    Ok(())
+}
+
+/// `metric` only with `part: values`, over the raw `styles` of a pivot whose shape is checked.
+fn check_part_metrics(pivot: &serde_json::Value, base: &str) -> Result<(), ValidationError> {
+    let styles = pivot.get("styles").and_then(serde_json::Value::as_array);
+    for (i, s) in styles.into_iter().flatten().enumerate() {
+        let metric = s.get("metric").is_some_and(|m| !m.is_null());
+        if metric && s.get("part").and_then(serde_json::Value::as_str) != Some("values") {
+            return Err(ValidationError::new(
+                format!("{base}.styles[{i}].metric"),
+                "metric applies to the part `values` only",
+            ));
+        }
     }
     Ok(())
 }
@@ -522,9 +591,81 @@ pub struct ObjectHeader {
     #[serde(default)]
     #[schema(required = true)]
     pub pinned: bool,
+    /// A chart's size (G5); `null` for other objects.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub px: Option<ChartPx>,
+    /// Whether a chart fills its sheet (G5); `false` for other objects, a filling table too.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub fill_sheet: bool,
+    /// A chart's type, one of `egret_sheets::viz::CHART_TYPES` (G5); `null` for other objects.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub viz_type: Option<String>,
     /// Why `columns` is empty when the describe failed (G3 C8); omitted when it worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ObjectHeaderError>,
+    /// This viewer's output of a pivot (G4); null for other objects. `footprint` is its range,
+    /// one cell unless `state` is `ok`.
+    #[serde(default)]
+    pub pivot: Option<PivotView>,
+}
+
+/// What one viewer sees of a pivot (G4): computed with their own masks and row filters, and
+/// never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PivotView {
+    pub state: PivotState,
+    /// The sentence for `blocked`, `too_many_cells` and `error`; null otherwise. `blocked`:
+    /// "This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.",
+    /// "This pivot needs A1:F40, which overlaps the table "Orders" (D1:H17). Move one of them."
+    /// or "This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to
+    /// Rows." `too_many_cells`: "Too many cells; add a filter".
+    pub message: Option<String>,
+    /// The code of a failed run for `error`, such as `source_forbidden`; null otherwise.
+    pub code: Option<String>,
+    /// Rows and columns shown, or wanted when the pivot is blocked; null while `pending` or
+    /// `empty`.
+    pub extent: Option<PivotExtent>,
+    /// Rows of the output that are headers.
+    #[schema(minimum = 0)]
+    pub header_rows: u32,
+    /// Columns of the output that are row labels.
+    #[schema(minimum = 0)]
+    pub label_cols: u32,
+    /// Group labels that expand or collapse.
+    pub toggles: Vec<PivotToggleCell>,
+    pub warnings: Vec<String>,
+    /// Fields whose values are masked for this viewer.
+    pub masked_fields: Vec<String>,
+    /// When the data was read; null before a run.
+    pub data_as_of: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PivotState {
+    /// No value field, or no row and column field.
+    Empty,
+    /// Not computed yet for this viewer: ask with `pivots/run`. Its anchor holds `#N/A`.
+    Pending,
+    Ok,
+    /// It does not fit where it is; its anchor holds `#SPILL!` and nothing is overwritten.
+    Blocked,
+    TooManyCells,
+    /// The run failed; `code` and `message` say why.
+    Error,
+}
+
+/// A group label that expands or collapses, relative to the pivot's anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PivotToggleCell {
+    #[schema(minimum = 0)]
+    pub r: u32,
+    #[schema(minimum = 0)]
+    pub c: u32,
+    pub collapsed: bool,
 }
 
 /// Why a table header has no columns (G3 C8). The grid shows the sentence for the code and never
@@ -828,6 +969,11 @@ pub struct OpenTabResponse {
     /// The objects of a sheet tab (G2); absent when there are none or on other tabs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<ObjectHeader>,
+    /// A pivot this sheet shows, or one on another sheet its formulas read, is not calculated yet
+    /// for this viewer (G4): call `pivots/run` with `pivots: []`. Until then those formulas are
+    /// `#N/A`. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pivots_pending: bool,
 }
 
 // ── Window (S0 §4.1 contract) ───────────────────────────────────────────────
@@ -1403,6 +1549,9 @@ pub struct SheetSnapshot {
     #[serde(default)]
     #[schema(required = true)]
     pub merges: Vec<CellRange>,
+    /// Blocks extracted from a table with a link (G6); absent when the sheet has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracts: Vec<LinkedBlock>,
 }
 
 /// Source of an internal paste or move.
@@ -1588,7 +1737,9 @@ pub enum CellOp {
         range: CellRange,
         input: String,
     },
-    /// Internal paste; refs shifted; a `dst` larger than `src` repeats it.
+    /// Internal paste; refs shifted; a `dst` larger than `src` repeats it. Cells of a pivot in
+    /// `src` paste their values in every mode but `formats`, which leaves them out; that is a data
+    /// paste (`sheets.paste_from_data`, audited as `sheet.paste` with the pivot's id).
     Copy {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
@@ -1713,9 +1864,16 @@ pub enum CellOp {
         /// footprint. 403 `source_forbidden` when the caller cannot read the source.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         auto_cols: bool,
+        /// Pivots only (G4), as an `inverse` gives it: the pivot had no room there, and may be
+        /// put back without it. It shows `#SPILL!`; only the cell at its anchor must be free.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        blocked: bool,
     },
     /// Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it
-    /// is now. The inverse is `object_move` back.
+    /// is now. `index` is its new place in the target sheet's `objects` (G5; clamped to the end),
+    /// left out: the end of another sheet, or the place it has. The inverse is `object_move` back,
+    /// with the old `index` after a move to another sheet. `index` is 501 `not_implemented` for
+    /// now.
     ObjectMove {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
@@ -1723,6 +1881,20 @@ pub enum CellOp {
         anchor: Anchor,
         #[serde(default)]
         to_tab: Option<String>,
+        /// As in `object_insert`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        blocked: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// Put an object at `index` of its sheet's `objects`, the stacking order (G5): 0 is the
+    /// bottom, past the end is the top. The inverse is `object_order` to the old index. 501
+    /// `not_implemented` for now.
+    ObjectOrder {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        id: String,
+        index: u32,
     },
     /// Resize a table (`size`) or a chart (`px`); the other is ignored. The inverse is
     /// `object_resize` to the previous size.
@@ -1735,8 +1907,9 @@ pub enum CellOp {
         #[serde(default)]
         px: Option<ChartPx>,
     },
-    /// Replace an object's definition (table settings, viz); same id, type and anchor. The
-    /// inverse is `object_update` with the previous definition.
+    /// Replace an object's definition (table settings, viz); same id, type and anchor. A chart's
+    /// size, `fill_sheet` and `home` are not part of it: resize with `object_resize`, move to or
+    /// from an own sheet by saving the document. The inverse is `object_update` with the previous definition.
     ObjectUpdate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
@@ -1759,6 +1932,323 @@ pub enum CellOp {
         #[schema(max_items = 1000)]
         items: Vec<CommentAttachItem>,
     },
+    /// Expand or collapse one group of a pivot (G4). Exactly one of `at` (the label's cell) and
+    /// `key` (the group as an `inverse` names it); both or neither is 400 on `ops[i].at`. The
+    /// inverse is `pivot_toggle` with the `key`.
+    PivotToggle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        id: String,
+        /// Relative to the pivot's anchor, as `PivotToggleCell` gives it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Anchor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
+    /// G6: copy the rows of table `object` into cells of the path's sheet from `at`, as the
+    /// caller reads them. Everyone who can open the workbook then sees the values, so it needs
+    /// `sheet:export` and `sheets.paste_from_data` not `block`. Must be the only op of its
+    /// request. The inverse is a `clear`; it never asks the source again.
+    Extract {
+        object: String,
+        /// The table's session from `open`; null when it opened without one (`pinned: false`).
+        #[schema(required = true)]
+        source_session: Option<String>,
+        /// `review` of the preview the person saw. Anything it covers that changed since (the
+        /// target, the snapshot, the table's settings, its columns, their masks, the number of
+        /// rows) answers
+        /// 409 `extract_review_changed` and writes nothing.
+        review: String,
+        at: CellAddr,
+        /// Write the column labels as the first row.
+        header: bool,
+        /// Keep an [`ExtractLink`], so the block can be updated.
+        link: bool,
+        /// Column ids to leave out. Must hold every masked column.
+        #[schema(max_items = 500)]
+        skip_columns: Vec<String>,
+        /// Column ids the person accepted although Egret cannot tell whether they are masked.
+        #[schema(max_items = 500)]
+        accept_unknown: Vec<String>,
+    },
+    /// G6: run a linked extract again as the caller and replace its block. Checks as `extract`.
+    /// Each column keeps its place: one that is skipped or that the table no longer shows is left
+    /// empty, and comes back with a later update. A block without header whose table has no rows
+    /// left keeps one empty row.
+    ExtractUpdate {
+        /// The link's id.
+        id: String,
+        #[schema(required = true)]
+        source_session: Option<String>,
+        review: String,
+        #[schema(max_items = 500)]
+        skip_columns: Vec<String>,
+        #[schema(max_items = 500)]
+        accept_unknown: Vec<String>,
+    },
+    /// G6: forget a link; its cells stay. The inverse is `extract_relink`.
+    ExtractUnlink {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        id: String,
+    },
+    /// G6: put a link back as it was; an `inverse` has it for whatever removed or changed one.
+    /// Only the person who got that `inverse` can send it, unchanged, to the same sheet; anything
+    /// else is `invalid_op`. It gives no right to the table: an update checks everything again as
+    /// its caller. When the table is no longer in the workbook, or the cells of the block are not
+    /// what they were, the op does nothing.
+    ExtractRelink {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        /// The step as the server sealed it; it says nothing to a client.
+        seal: String,
+        /// What `seal` holds, on the server alone.
+        #[serde(skip)]
+        step: Option<Box<Relink>>,
+    },
+    /// G6: replace table `object`, on the path's sheet, with its rows as cells from the table's
+    /// top-left cell. Checks as `extract`. The inverse clears the cells and puts the table back.
+    Explode {
+        object: String,
+        #[schema(required = true)]
+        source_session: Option<String>,
+        review: String,
+        header: bool,
+        #[schema(max_items = 500)]
+        skip_columns: Vec<String>,
+        #[schema(max_items = 500)]
+        accept_unknown: Vec<String>,
+    },
+}
+
+impl CellOp {
+    /// `extract`, `extract_update` or `explode`: reads the source, so it must be the only op of
+    /// its request.
+    pub fn reads_source(&self) -> bool {
+        matches!(
+            self,
+            CellOp::Extract { .. } | CellOp::ExtractUpdate { .. } | CellOp::Explode { .. }
+        )
+    }
+}
+
+/// Columns `skip_columns` or `accept_unknown` may name.
+pub const MAX_EXTRACT_COLUMN_IDS: usize = 500;
+
+/// The fields of an extract op by its tag, all required (`tab` is optional where an op has it); `None` for every other op.
+fn extract_fields(tag: &str) -> Option<&'static [&'static str]> {
+    Some(match tag {
+        "extract" => &[
+            "object",
+            "source_session",
+            "review",
+            "at",
+            "header",
+            "link",
+            "skip_columns",
+            "accept_unknown",
+        ],
+        "extract_update" => &[
+            "id",
+            "source_session",
+            "review",
+            "skip_columns",
+            "accept_unknown",
+        ],
+        "extract_unlink" => &["id"],
+        "extract_relink" => &["seal"],
+        "explode" => &[
+            "object",
+            "source_session",
+            "review",
+            "header",
+            "skip_columns",
+            "accept_unknown",
+        ],
+        _ => return None,
+    })
+}
+
+/// An extract op carries exactly its fields: a misspelt or missing one could hide what the
+/// person was asked to accept.
+fn check_extract_json(tag: &str, op: &serde_json::Value, at: &str) -> Result<(), ValidationError> {
+    let (Some(fields), Some(op)) = (extract_fields(tag), op.as_object()) else {
+        return Ok(());
+    };
+    if let Some(k) = op.keys().find(|k| {
+        let optional = *k == "tab" && matches!(tag, "extract_unlink" | "extract_relink");
+        *k != "op" && !optional && !fields.contains(&k.as_str())
+    }) {
+        return Err(ValidationError::new(
+            format!("{at}.{k}"),
+            format!("unknown field `{k}`"),
+        ));
+    }
+    if let Some(k) = fields.iter().find(|k| !op.contains_key(**k)) {
+        return Err(ValidationError::new(
+            format!("{at}.{k}"),
+            format!("missing field `{k}`"),
+        ));
+    }
+    for k in ["skip_columns", "accept_unknown"] {
+        let n = op.get(k).and_then(|v| v.as_array()).map_or(0, Vec::len);
+        if n > MAX_EXTRACT_COLUMN_IDS {
+            return Err(ValidationError::new(
+                format!("{at}.{k}"),
+                format!("at most {MAX_EXTRACT_COLUMN_IDS} columns (got {n})"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The undo step that puts an extract link back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relink {
+    pub link: ExtractLink,
+    /// Hash of the inputs of its block at that time ([`crate::extract::links::cells_hash`]).
+    pub cells: String,
+}
+
+/// A linked block as everyone who opens the workbook sees it (G6). Its columns are left out: a
+/// reader may not know the table's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LinkedBlock {
+    pub id: String,
+    /// The table's id. The link stays when the table is gone; an update then answers 409
+    /// `extract_source_gone`.
+    pub object: String,
+    pub range: CellRange,
+    pub header: bool,
+    /// When the block was last written.
+    pub at: DateTime<Utc>,
+}
+
+impl From<&ExtractLink> for LinkedBlock {
+    fn from(l: &ExtractLink) -> Self {
+        Self {
+            id: l.id.clone(),
+            object: l.object.clone(),
+            range: l.range,
+            header: l.header,
+            at: l.at,
+        }
+    }
+}
+
+/// A linked block with the columns it reads. Never in an answer: see [`LinkedBlock`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractLink {
+    pub id: String,
+    /// The table's id.
+    pub object: String,
+    pub range: CellRange,
+    pub header: bool,
+    /// The block's columns by id, in order; empty for one inserted into it since.
+    pub columns: Vec<String>,
+    /// When the block was last written.
+    pub at: DateTime<Utc>,
+}
+
+/// What an `extract`, `extract_update` or `explode` wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExtractReport {
+    #[schema(minimum = 0)]
+    pub rows: u64,
+    #[schema(minimum = 0)]
+    pub columns: u32,
+    /// Ids of the columns left out, those of the updated link that the table no longer shows too.
+    pub skipped: Vec<String>,
+    /// Numbers of more than 15 digits, written as text so that no digit is lost.
+    #[schema(minimum = 0)]
+    pub long_numbers: u64,
+    /// Texts that lost characters: cut at the length a cell holds, or without the NUL characters
+    /// no cell can store.
+    #[schema(minimum = 0)]
+    pub truncated: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractMode {
+    Extract,
+    Explode,
+    Update,
+}
+
+/// `POST …/tabs/{tab}/extract/preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractPreviewRequest {
+    /// The table to read; ignored for `update`, which reads the link's.
+    pub object: String,
+    /// The table's session from `open`; null when it opened without one (`pinned: false`).
+    #[schema(required = true)]
+    pub source_session: Option<String>,
+    pub mode: ExtractMode,
+    /// Where an extract would go; ignored for `explode` and `update`.
+    #[schema(required = true)]
+    pub at: Option<CellAddr>,
+    /// Ignored for `update`, which keeps the link's.
+    pub header: bool,
+    /// The link to update; required for `update`, ignored otherwise.
+    #[schema(required = true)]
+    pub extract_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractBlockKind {
+    /// A filled cell.
+    Cells,
+    Merge,
+    /// A table or pivot.
+    Object,
+    /// The rows or columns do not fit on the sheet.
+    SheetEdge,
+}
+
+/// The first thing in the way of an extract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExtractBlock {
+    pub kind: ExtractBlockKind,
+    pub range: CellRange,
+    /// The object's name; null for the other kinds.
+    #[schema(required = true)]
+    pub name: Option<String>,
+}
+
+/// What an extract would write, for the caller, now. Nothing is written or audited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExtractPreview {
+    /// Send it back in the op. It stands for the target (sheet, cell, header), the snapshot, the
+    /// table's settings, its columns, their masks and the number of rows, and grants nothing: the
+    /// op checks every permission again.
+    pub review: String,
+    #[schema(minimum = 0)]
+    pub rows: u64,
+    /// Visible columns without the masked ones.
+    #[schema(minimum = 0)]
+    pub columns: u32,
+    /// Including the header row.
+    #[schema(minimum = 0)]
+    pub cells: u64,
+    #[schema(minimum = 0)]
+    pub max_cells: u64,
+    /// Null when nothing would be written.
+    #[schema(required = true)]
+    pub range: Option<CellRange>,
+    /// Ids of the columns masked for the caller, which must be skipped.
+    pub masked: Vec<String>,
+    /// Ids of the columns Egret cannot tell about; each is skipped or accepted.
+    pub unknown: Vec<String>,
+    /// `update` only: ids of the block's columns that stay empty, because they are masked for the
+    /// caller or the table no longer shows them. The others keep their places.
+    pub blank: Vec<String>,
+    #[schema(required = true)]
+    pub blocked_by: Option<ExtractBlock>,
+    /// `explode` only, at most 20: the cells and objects that read the table.
+    pub used_by: Vec<String>,
 }
 
 /// One thread of a [`CellOp::CommentAttach`]: where it goes back to.
@@ -1794,11 +2284,17 @@ pub const CELL_OP_TAGS: &[&str] = &[
     "unmerge",
     "object_insert",
     "object_move",
+    "object_order",
     "object_resize",
     "object_update",
     "object_delete",
     "comment_attach",
-    // Reserved for G6, not accepted yet: "extract", "explode".
+    "pivot_toggle",
+    "extract",
+    "extract_update",
+    "extract_unlink",
+    "extract_relink",
+    "explode",
 ];
 
 /// `POST …/tabs/{tab}/cells` (≤ 500 ops).
@@ -1824,6 +2320,7 @@ impl ApplyOpsRequest {
                                 check_object_json(object, &format!("ops[{i}].object"))?;
                             }
                         }
+                        check_extract_json(tag, op, &format!("ops[{i}]"))?;
                     }
                     Some(tag) => {
                         return Err(ValidationError::new(field, format!("unknown op `{tag}`")))
@@ -1870,6 +2367,14 @@ impl ApplyOpsRequest {
                     ));
                 }
             }
+            if let CellOp::PivotToggle { at, key, .. } = op {
+                if at.is_some() == key.is_some() {
+                    return Err(ValidationError::new(
+                        format!("ops[{i}].at"),
+                        "give exactly one of at and key",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -1900,6 +2405,44 @@ pub struct ApplyOpsResponse {
     /// The full object list of every sheet whose objects changed (G2); absent when none did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<TabObjects>,
+    /// The object headers of the path's sheet as `open` returns them, when that sheet shows or
+    /// reads a pivot (G4): an edit can block one or make room for it. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<ObjectHeader>,
+    /// A pivot this sheet shows, or one on another sheet its formulas read, is not calculated yet
+    /// for this viewer (G4): call `pivots/run` with `pivots: []`. Until then those formulas are
+    /// `#N/A`. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pivots_pending: bool,
+    /// What an extract op wrote; absent for every other op (G6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract: Option<ExtractReport>,
+    /// Every extract link of the path's sheet after the ops; absent when it has none (G6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracts: Vec<LinkedBlock>,
+}
+
+/// `POST …/tabs/{tab}/pivots/run` (G4): compute the pivots a sheet needs, for this viewer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PivotsRunRequest {
+    /// The sheet's session, from `open`.
+    pub session: String,
+    /// Ids of pivots on the sheet; `[]` is every pending pivot the sheet needs, those on other
+    /// sheets its formulas read included.
+    #[serde(default)]
+    pub pivots: Vec<String>,
+}
+
+/// The sheet after the run. Each pivot's outcome is in its header; one that fails never fails
+/// the call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PivotsRunResponse {
+    /// The whole grid again (at most 50,000 cells, as `open`).
+    pub sheet: SheetSnapshot,
+    pub objects: Vec<ObjectHeader>,
+    /// As in `open`: true when the time was up before every pivot was calculated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pivots_pending: bool,
 }
 
 /// `POST …/tabs/{tab}/cells/read`.
@@ -1971,13 +2514,19 @@ pub struct VizRunResponse {
     pub data_as_of: DateTime<Utc>,
 }
 
-/// `POST …/tabs/{tab}/viz/drill`: the row and column keys of the double-clicked cell (a
-/// total leaves out the rolled-up fields); `null` is the blank key.
+/// `POST …/tabs/{tab}/viz/drill`: the double-clicked cell, by its keys (`cell`) or by its place
+/// in the pivot's output (`at`, G4). Exactly one of them; both or neither is 400 on `at`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct VizDrillRequest {
     pub session: String,
-    #[schema(value_type = Object)]
-    pub cell: BTreeMap<String, serde_json::Value>,
+    /// Row and column keys of the cell (a total leaves out the rolled-up fields); `null` is the
+    /// blank key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub cell: Option<BTreeMap<String, serde_json::Value>>,
+    /// Relative to the pivot's anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Anchor>,
 }
 
 /// A new, unsaved data tab holding the rows behind a pivot cell.

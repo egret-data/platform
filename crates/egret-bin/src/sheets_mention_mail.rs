@@ -12,6 +12,12 @@
 //!   trashed workbook and a workspace without a mail server are `skipped` and never mailed
 //!   later, even if the cause ends. A lookup that *fails* is neither access nor refusal: the
 //!   mention stays `due`, costs no try, and is looked at again next round.
+//! * A mention on a row of a connected table is mailed only to a person who sees that row now,
+//!   asked of the engine as that person. A row they do not see is `skipped`. A check
+//!   that fails counts as a failed try, so a table that stays broken ends as `failed`, with no
+//!   mail. An engine that says nothing for [`ROW_LIMIT`] costs a failed try, and the workspace's
+//!   other mentions on such rows wait for the next round, with no try counted. Its mentions on
+//!   plain cells ask no engine and are mailed.
 //! * One mail per person and thread in 10 minutes, counted from the time the last one left, also
 //!   when an edit took the person out of the comment and put them back; the others are `skipped`.
 //! * A failed send is tried 3 times, then `failed`. A send that takes longer than [`SEND_LIMIT`]
@@ -31,6 +37,7 @@ use egret_sheets::collab::mentions::{
     self, due_mails, lock_person_thread, mailed_lately, mark_mail, prune_mentions, DueMail,
     MailState, ReadAccess, MAIL_MAX_TRIES,
 };
+use egret_sheets::collab::row_threads::row_access;
 use egret_sheets::SheetsApiState;
 use sqlx::PgConnection;
 use tokio_util::sync::CancellationToken;
@@ -45,6 +52,10 @@ const BATCH: usize = 50;
 /// library limits only the connect, so without this a server that goes silent, or drips bytes,
 /// holds the row lock, the person's lock and the transaction for ever.
 pub const SEND_LIMIT: Duration = Duration::from_secs(30);
+/// The longest the check of one row may take. Below the 15 s after which a lookup ends by itself
+/// (`row_threads::LOOKUP_TIMEOUT`): that end is an ordinary error, and a silent engine must not
+/// be taken for one.
+pub const ROW_LIMIT: Duration = Duration::from_secs(10);
 /// The longest a name is shown.
 const NAME_CHARS: usize = 80;
 
@@ -70,6 +81,8 @@ pub struct MentionMailer {
     pub base_url: String,
     /// [`SEND_LIMIT`]; shorter in tests.
     pub send_limit: Duration,
+    /// [`ROW_LIMIT`]; shorter in tests.
+    pub row_limit: Duration,
 }
 
 /// A name for one line of a mail: no control, format or bidi characters (so no line break, no
@@ -124,12 +137,30 @@ pub fn message(author: &str, workbook: &str, link: &str) -> (String, String) {
     (subject, body)
 }
 
+#[derive(Clone, Copy)]
+enum Silent {
+    /// The mail server: none of the workspace's mails can leave.
+    MailServer,
+    /// An engine: only mentions on rows of connected tables need one.
+    Engine,
+}
+
+impl Silent {
+    /// The `kind` of the warning.
+    fn kind(self) -> &'static str {
+        match self {
+            Self::MailServer => "send_timed_out",
+            Self::Engine => "row_check_timed_out",
+        }
+    }
+}
+
 enum Verdict {
     /// Write this state and number of tries.
     Settle(MailState, i16),
-    /// The same, and the workspace's mail server did not answer in time: no more of its mails in
-    /// this round.
-    Stalled(MailState, i16),
+    /// The same, and something of the workspace did not answer in time: what needs it waits for the
+    /// next round.
+    Stalled(MailState, i16, Silent),
     /// Leave the mention as it is.
     Defer,
 }
@@ -143,13 +174,13 @@ impl MentionMailer {
             Err(_) => tracing::warn!(kind = "prune_failed", "sheets mention mail"),
         }
         let mut after = None;
-        let mut stalled = Vec::new();
+        let (mut no_mail, mut no_rows) = (Vec::new(), Vec::new());
         for _ in 0..BATCH {
             let Ok(mut tx) = self.st.db.pool.begin().await else {
                 tracing::warn!(kind = "no_connection", "sheets mention mail");
                 break;
             };
-            let Ok(mut rows) = due_mails(&mut tx, after, &stalled, 1).await else {
+            let Ok(mut rows) = due_mails(&mut tx, after, &no_mail, &no_rows, 1).await else {
                 tracing::warn!(kind = "lookup_failed", "sheets mention mail");
                 break;
             };
@@ -160,14 +191,17 @@ impl MentionMailer {
                     round.deferred += 1;
                     // Dropping the transaction rolls it back and frees the lock.
                 }
-                verdict @ (Verdict::Settle(state, tries) | Verdict::Stalled(state, tries)) => {
-                    if matches!(verdict, Verdict::Stalled(..)) {
+                verdict @ (Verdict::Settle(state, tries) | Verdict::Stalled(state, tries, _)) => {
+                    if let Verdict::Stalled(_, _, silent) = verdict {
                         tracing::warn!(
-                            kind = "send_timed_out",
+                            kind = silent.kind(),
                             workspace = %mail.workspace_id,
                             "sheets mention mail"
                         );
-                        stalled.push(mail.workspace_id);
+                        match silent {
+                            Silent::MailServer => no_mail.push(mail.workspace_id),
+                            Silent::Engine => no_rows.push(mail.workspace_id),
+                        }
                     }
                     let marked = mark_mail(&mut tx, &mail, state, tries).await;
                     if marked.is_err() || tx.commit().await.is_err() {
@@ -238,6 +272,25 @@ impl MentionMailer {
             Err(_) => return Defer,
         }
         let tries = mail.tries + 1;
+        let failed = if tries >= MAIL_MAX_TRIES {
+            MailState::Failed
+        } else {
+            MailState::Due
+        };
+        // Last, because it may ask an engine: does the person see the row it is on?
+        let sees = row_access(
+            &self.st,
+            mail.workspace_id,
+            mail.user_id,
+            mail.workbook_id,
+            mail.thread_id,
+        );
+        match tokio::time::timeout(self.row_limit, sees).await {
+            Ok(ReadAccess::Yes) => {}
+            Ok(ReadAccess::No) => return skip,
+            Ok(ReadAccess::Unknown) => return Settle(failed, tries),
+            Err(_) => return Stalled(failed, tries, Silent::Engine),
+        }
         // `Err(true)`: the transport's own limit ended the send, which is the same silent server.
         let send = async {
             let password = self
@@ -258,16 +311,11 @@ impl MentionMailer {
                 .await
                 .map_err(|e| matches!(e, EmailError::Timeout))
         };
-        let failed = if tries >= MAIL_MAX_TRIES {
-            MailState::Failed
-        } else {
-            MailState::Due
-        };
         // Dropping the send at the limit closes its connection.
         match tokio::time::timeout(self.send_limit, send).await {
             Ok(Ok(())) => Settle(MailState::Sent, tries),
             Ok(Err(false)) => Settle(failed, tries),
-            Ok(Err(true)) | Err(_) => Stalled(failed, tries),
+            Ok(Err(true)) | Err(_) => Stalled(failed, tries, Silent::MailServer),
         }
     }
 }

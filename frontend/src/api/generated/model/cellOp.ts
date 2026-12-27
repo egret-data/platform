@@ -161,6 +161,11 @@ export type CellOp = {
      * footprint. 403 `source_forbidden` when the caller cannot read the source.
      */
   auto_cols?: boolean;
+  /**
+     * Pivots only (G4), as an `inverse` gives it: the pivot had no room there, and may be
+     * put back without it. It shows `#SPILL!`; only the cell at its anchor must be free.
+     */
+  blocked?: boolean;
   op: 'object_insert';
 } | {
   /** @nullable */
@@ -169,7 +174,21 @@ export type CellOp = {
   anchor: Anchor;
   /** @nullable */
   to_tab?: string | null;
+  /** As in `object_insert`. */
+  blocked?: boolean;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  index?: number | null;
   op: 'object_move';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  id: string;
+  /** @minimum 0 */
+  index: number;
+  op: 'object_order';
 } | {
   /** @nullable */
   tab?: string | null;
@@ -193,4 +212,75 @@ export type CellOp = {
   /** @maxItems 1000 */
   items: CommentAttachItem[];
   op: 'comment_attach';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  id: string;
+  at?: null | Anchor;
+  /** @nullable */
+  key?: string | null;
+  op: 'pivot_toggle';
+} | {
+  object: string;
+  /**
+     * The table's session from `open`; null when it opened without one (`pinned: false`).
+     * @nullable
+     */
+  source_session: string | null;
+  /**
+     * `review` of the preview the person saw. Anything it covers that changed since (the
+     * target, the snapshot, the table's settings, its columns, their masks, the number of
+     * rows) answers
+     * 409 `extract_review_changed` and writes nothing.
+     */
+  review: string;
+  at: CellAddr;
+  /** Write the column labels as the first row. */
+  header: boolean;
+  /** Keep an [`ExtractLink`], so the block can be updated. */
+  link: boolean;
+  /**
+     * Column ids to leave out. Must hold every masked column.
+     * @maxItems 500
+     */
+  skip_columns: string[];
+  /**
+     * Column ids the person accepted although Egret cannot tell whether they are masked.
+     * @maxItems 500
+     */
+  accept_unknown: string[];
+  op: 'extract';
+} | {
+  /** The link's id. */
+  id: string;
+  /** @nullable */
+  source_session: string | null;
+  review: string;
+  /** @maxItems 500 */
+  skip_columns: string[];
+  /** @maxItems 500 */
+  accept_unknown: string[];
+  op: 'extract_update';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  id: string;
+  op: 'extract_unlink';
+} | {
+  /** @nullable */
+  tab?: string | null;
+  /** The step as the server sealed it; it says nothing to a client. */
+  seal: string;
+  op: 'extract_relink';
+} | {
+  object: string;
+  /** @nullable */
+  source_session: string | null;
+  review: string;
+  header: boolean;
+  /** @maxItems 500 */
+  skip_columns: string[];
+  /** @maxItems 500 */
+  accept_unknown: string[];
+  op: 'explode';
 };

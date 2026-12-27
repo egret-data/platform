@@ -7,7 +7,9 @@ import { ObjectLayer, type ObjectLayerProps } from "../ObjectLayer";
 const SQL = { type: "sql" as const, database_id: "db1", sql: "SELECT 1" };
 const viz = {} as Extract<SheetObject, { type: "pivot" }>["viz"];
 const table = (id: string, r: number, c: number, rows = 5, cols = 2): SheetObject => ({ type: "table", id, name: id, anchor: { r, c }, size: { rows, cols }, source: SQL });
-const pivot = (id: string, r: number, c: number, rows = 4, cols = 2): SheetObject => ({ type: "pivot", id, name: id, anchor: { r, c }, viz, extent: { rows, cols } });
+const pivot = (id: string, r: number, c: number): SheetObject => ({ type: "pivot", id, name: id, anchor: { r, c }, viz });
+/** Each viewer has a size of their own for a pivot; here every one is 4 x 2. */
+const sizes = (objects: SheetObject[]) => new Map(objects.filter(o => o.type === "pivot").map(o => [o.id, { rows: 4, cols: 2 }] as const));
 const chart = (id: string, r: number, c: number): SheetObject => ({ type: "chart", id, name: id, anchor: { r, c }, px: { w: 300, h: 200 }, viz });
 
 /** A host scroller with a real scroll position (jsdom keeps none) and a view of 800 x 400. */
@@ -43,6 +45,7 @@ const seen = vi.fn();
 function props(objects: SheetObject[], more: Partial<ObjectLayerProps> = {}): ObjectLayerProps {
   return {
     objects,
+    extents: sizes(objects),
     rows: makeAxis(1000, 20, new Map()),
     cols: makeAxis(100, 100, new Map()),
     frozenCols: 0,

@@ -45,6 +45,8 @@ import type {
   ErrorBody,
   ExportJob,
   ExportRequest,
+  ExtractPreview,
+  ExtractPreviewRequest,
   FormulaCheckRequest,
   FormulaCheckResponse,
   FunctionList,
@@ -54,8 +56,11 @@ import type {
   ImportUpload,
   MarkMentionsRead,
   MentionCandidates,
+  MentionCandidatesRequest,
   MentionPage,
   OpenTabResponse,
+  PivotsRunRequest,
+  PivotsRunResponse,
   ReadCellsRequest,
   ReadCellsResponse,
   RefreshPolicy,
@@ -706,7 +711,7 @@ export const getSheetsMarkMentionsReadUrl = (ws: string,) => {
 }
 
 /**
- * These comments' mentions of the caller, or all when `comments` is empty.
+ * These comments' mentions of the caller, or all when `comments` is empty. All leaves out mentions on rows of connected tables that the caller does not see now, or that could not be checked in time: they stay unread.
  * @summary Mark mentions read
  */
 export const sheetsMarkMentionsRead = async (ws: string,
@@ -1743,6 +1748,11 @@ export type sheetsCreateCommentThreadResponse409 = {
   status: 409
 }
 
+export type sheetsCreateCommentThreadResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
 export type sheetsCreateCommentThreadResponse429 = {
   data: ErrorBody
   status: 429
@@ -1761,7 +1771,7 @@ export type sheetsCreateCommentThreadResponse503 = {
 export type sheetsCreateCommentThreadResponseSuccess = (sheetsCreateCommentThreadResponse201) & {
   headers: Headers;
 };
-export type sheetsCreateCommentThreadResponseError = (sheetsCreateCommentThreadResponse400 | sheetsCreateCommentThreadResponse401 | sheetsCreateCommentThreadResponse403 | sheetsCreateCommentThreadResponse404 | sheetsCreateCommentThreadResponse409 | sheetsCreateCommentThreadResponse429 | sheetsCreateCommentThreadResponse500 | sheetsCreateCommentThreadResponse503) & {
+export type sheetsCreateCommentThreadResponseError = (sheetsCreateCommentThreadResponse400 | sheetsCreateCommentThreadResponse401 | sheetsCreateCommentThreadResponse403 | sheetsCreateCommentThreadResponse404 | sheetsCreateCommentThreadResponse409 | sheetsCreateCommentThreadResponse410 | sheetsCreateCommentThreadResponse429 | sheetsCreateCommentThreadResponse500 | sheetsCreateCommentThreadResponse503) & {
   headers: Headers;
 };
 
@@ -1856,6 +1866,11 @@ export type sheetsListRowCommentsResponse401 = {
   status: 401
 }
 
+export type sheetsListRowCommentsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
 export type sheetsListRowCommentsResponse404 = {
   data: ErrorBody
   status: 404
@@ -1866,14 +1881,14 @@ export type sheetsListRowCommentsResponse409 = {
   status: 409
 }
 
+export type sheetsListRowCommentsResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
 export type sheetsListRowCommentsResponse500 = {
   data: ErrorBody
   status: 500
-}
-
-export type sheetsListRowCommentsResponse501 = {
-  data: ErrorBody
-  status: 501
 }
 
 export type sheetsListRowCommentsResponse503 = {
@@ -1884,7 +1899,7 @@ export type sheetsListRowCommentsResponse503 = {
 export type sheetsListRowCommentsResponseSuccess = (sheetsListRowCommentsResponse200) & {
   headers: Headers;
 };
-export type sheetsListRowCommentsResponseError = (sheetsListRowCommentsResponse400 | sheetsListRowCommentsResponse401 | sheetsListRowCommentsResponse404 | sheetsListRowCommentsResponse409 | sheetsListRowCommentsResponse500 | sheetsListRowCommentsResponse501 | sheetsListRowCommentsResponse503) & {
+export type sheetsListRowCommentsResponseError = (sheetsListRowCommentsResponse400 | sheetsListRowCommentsResponse401 | sheetsListRowCommentsResponse403 | sheetsListRowCommentsResponse404 | sheetsListRowCommentsResponse409 | sheetsListRowCommentsResponse410 | sheetsListRowCommentsResponse500 | sheetsListRowCommentsResponse503) & {
   headers: Headers;
 };
 
@@ -1908,7 +1923,7 @@ export const getSheetsListRowCommentsUrl = (ws: string,
 }
 
 /**
- * Threads of one connected table, each with `row` in this session's window order if known. Rows the caller cannot see are left out. Needs read.
+ * Threads of one connected table, open and resolved, newest activity first. A thread on a row the caller cannot see is left out and never counted: not in `open_count`, not by `next`. `unavailable`: the rows could not be looked up now; it says nothing of whether there are threads. `anchor.key` finds the row among loaded rows; `anchor.row` is its place in the session's window order, null for an unsorted and unfiltered table and when it is not known. Needs read.
  * @summary Comment threads on rows of a connected table
  */
 export const sheetsListRowComments = async (ws: string,
@@ -5299,7 +5314,140 @@ export function useSheetsListMentionCandidates<TData = Awaited<ReturnType<typeof
 
 
 
-export type sheetsGetRefreshResponse200 = {
+export type sheetsListRowMentionCandidatesResponse200 = {
+  data: MentionCandidates
+  status: 200
+}
+
+export type sheetsListRowMentionCandidatesResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsListRowMentionCandidatesResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsListRowMentionCandidatesResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsListRowMentionCandidatesResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsListRowMentionCandidatesResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsListRowMentionCandidatesResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type sheetsListRowMentionCandidatesResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
+export type sheetsListRowMentionCandidatesResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsListRowMentionCandidatesResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsListRowMentionCandidatesResponseSuccess = (sheetsListRowMentionCandidatesResponse200) & {
+  headers: Headers;
+};
+export type sheetsListRowMentionCandidatesResponseError = (sheetsListRowMentionCandidatesResponse400 | sheetsListRowMentionCandidatesResponse401 | sheetsListRowMentionCandidatesResponse403 | sheetsListRowMentionCandidatesResponse404 | sheetsListRowMentionCandidatesResponse409 | sheetsListRowMentionCandidatesResponse410 | sheetsListRowMentionCandidatesResponse429 | sheetsListRowMentionCandidatesResponse500 | sheetsListRowMentionCandidatesResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsListRowMentionCandidatesResponse = (sheetsListRowMentionCandidatesResponseSuccess | sheetsListRowMentionCandidatesResponseError)
+
+export const getSheetsListRowMentionCandidatesUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/mention-candidates`
+}
+
+/**
+ * As the GET, for a comment on a row of a connected table: only people who see that row. Give the `anchor` of a new comment or the `thread` of a reply; without either, or on a sheet tab, the answer is the GET's. At most 40 people are asked about per call, in name order. Reads only; a body, because key values must not be in a URL. Needs `sheet:comment`.
+ * @summary People who can be mentioned on a row
+ */
+export const sheetsListRowMentionCandidates = async (ws: string,
+    id: string,
+    mentionCandidatesRequest: MentionCandidatesRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsListRowMentionCandidatesResponse> => {
+
+  return customInstance<sheetsListRowMentionCandidatesResponse>(getSheetsListRowMentionCandidatesUrl(ws,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(mentionCandidatesRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsListRowMentionCandidatesMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsListRowMentionCandidates>>, TError,{ws: string;id: string;data: MentionCandidatesRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsListRowMentionCandidates>>, TError,{ws: string;id: string;data: MentionCandidatesRequest}, TContext> => {
+
+const mutationKey = ['sheetsListRowMentionCandidates'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsListRowMentionCandidates>>, {ws: string;id: string;data: MentionCandidatesRequest}> = (props) => {
+          const {ws,id,data} = props ?? {};
+
+          return  sheetsListRowMentionCandidates(ws,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsListRowMentionCandidatesMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsListRowMentionCandidates>>>
+    export type SheetsListRowMentionCandidatesMutationBody = MentionCandidatesRequest
+    export type SheetsListRowMentionCandidatesMutationError = ErrorBody
+
+    /**
+ * @summary People who can be mentioned on a row
+ */
+export const useSheetsListRowMentionCandidates = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsListRowMentionCandidates>>, TError,{ws: string;id: string;data: MentionCandidatesRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsListRowMentionCandidates>>,
+        TError,
+        {ws: string;id: string;data: MentionCandidatesRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsListRowMentionCandidatesMutationOptions(options), queryClient);
+    }
+    export type sheetsGetRefreshResponse200 = {
   data: RefreshPolicy
   status: 200
 }
@@ -5996,11 +6144,6 @@ export type sheetsGetRowKeyResponse500 = {
   status: 500
 }
 
-export type sheetsGetRowKeyResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsGetRowKeyResponse503 = {
   data: ErrorBody
   status: 503
@@ -6009,7 +6152,7 @@ export type sheetsGetRowKeyResponse503 = {
 export type sheetsGetRowKeyResponseSuccess = (sheetsGetRowKeyResponse200) & {
   headers: Headers;
 };
-export type sheetsGetRowKeyResponseError = (sheetsGetRowKeyResponse401 | sheetsGetRowKeyResponse404 | sheetsGetRowKeyResponse500 | sheetsGetRowKeyResponse501 | sheetsGetRowKeyResponse503) & {
+export type sheetsGetRowKeyResponseError = (sheetsGetRowKeyResponse401 | sheetsGetRowKeyResponse404 | sheetsGetRowKeyResponse500 | sheetsGetRowKeyResponse503) & {
   headers: Headers;
 };
 
@@ -6026,7 +6169,7 @@ export const getSheetsGetRowKeyUrl = (ws: string,
 }
 
 /**
- * `columns` empty: not chosen. Needs read.
+ * The columns that name one row, for comments on rows. `columns` empty: not chosen. Needs read.
  * @summary Row key of a connected table
  */
 export const sheetsGetRowKey = async (ws: string,
@@ -6167,11 +6310,6 @@ export type sheetsPutRowKeyResponse500 = {
   status: 500
 }
 
-export type sheetsPutRowKeyResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsPutRowKeyResponse503 = {
   data: ErrorBody
   status: 503
@@ -6180,7 +6318,7 @@ export type sheetsPutRowKeyResponse503 = {
 export type sheetsPutRowKeyResponseSuccess = (sheetsPutRowKeyResponse200) & {
   headers: Headers;
 };
-export type sheetsPutRowKeyResponseError = (sheetsPutRowKeyResponse400 | sheetsPutRowKeyResponse401 | sheetsPutRowKeyResponse403 | sheetsPutRowKeyResponse404 | sheetsPutRowKeyResponse409 | sheetsPutRowKeyResponse500 | sheetsPutRowKeyResponse501 | sheetsPutRowKeyResponse503) & {
+export type sheetsPutRowKeyResponseError = (sheetsPutRowKeyResponse400 | sheetsPutRowKeyResponse401 | sheetsPutRowKeyResponse403 | sheetsPutRowKeyResponse404 | sheetsPutRowKeyResponse409 | sheetsPutRowKeyResponse500 | sheetsPutRowKeyResponse503) & {
   headers: Headers;
 };
 
@@ -6197,7 +6335,7 @@ export const getSheetsPutRowKeyUrl = (ws: string,
 }
 
 /**
- * Needs write.
+ * 1 to 4 integer, text, date or uuid columns that name one row of the whole table. Comments made before keep the key they were made with. Needs write.
  * @summary Choose the row key of a connected table
  */
 export const sheetsPutRowKey = async (ws: string,
@@ -6287,6 +6425,11 @@ export type sheetsApplyOpsResponse404 = {
   status: 404
 }
 
+export type sheetsApplyOpsResponse408 = {
+  data: ErrorBody
+  status: 408
+}
+
 export type sheetsApplyOpsResponse409 = {
   data: ErrorBody
   status: 409
@@ -6307,6 +6450,16 @@ export type sheetsApplyOpsResponse428 = {
   status: 428
 }
 
+export type sheetsApplyOpsResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
+export type sheetsApplyOpsResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
 export type sheetsApplyOpsResponse503 = {
   data: ErrorBody
   status: 503
@@ -6315,7 +6468,7 @@ export type sheetsApplyOpsResponse503 = {
 export type sheetsApplyOpsResponseSuccess = (sheetsApplyOpsResponse200) & {
   headers: Headers;
 };
-export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse503) & {
+export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse408 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse429 | sheetsApplyOpsResponse501 | sheetsApplyOpsResponse503) & {
   headers: Headers;
 };
 
@@ -6900,6 +7053,131 @@ export const useSheetsStartExport = <TError = ErrorBody,
       > => {
       return useMutation(getSheetsStartExportMutationOptions(options), queryClient);
     }
+    export type sheetsPreviewExtractResponse200 = {
+  data: ExtractPreview
+  status: 200
+}
+
+export type sheetsPreviewExtractResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsPreviewExtractResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsPreviewExtractResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsPreviewExtractResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsPreviewExtractResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsPreviewExtractResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type sheetsPreviewExtractResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsPreviewExtractResponseSuccess = (sheetsPreviewExtractResponse200) & {
+  headers: Headers;
+};
+export type sheetsPreviewExtractResponseError = (sheetsPreviewExtractResponse400 | sheetsPreviewExtractResponse401 | sheetsPreviewExtractResponse403 | sheetsPreviewExtractResponse404 | sheetsPreviewExtractResponse409 | sheetsPreviewExtractResponse410 | sheetsPreviewExtractResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsPreviewExtractResponse = (sheetsPreviewExtractResponseSuccess | sheetsPreviewExtractResponseError)
+
+export const getSheetsPreviewExtractUrl = (ws: string,
+    id: string,
+    tab: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tabs/${encodeURIComponent(tab)}/extract/preview`
+}
+
+/**
+ * What copying a table's rows into cells of this sheet would write, read as the caller with the checks of the write: size, target, masked columns, and what is in the way. Writes nothing and is not audited. The extract op sends `review` back.
+ * @summary Preview an extract
+ */
+export const sheetsPreviewExtract = async (ws: string,
+    id: string,
+    tab: string,
+    extractPreviewRequest: ExtractPreviewRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsPreviewExtractResponse> => {
+
+  return customInstance<sheetsPreviewExtractResponse>(getSheetsPreviewExtractUrl(ws,id,tab),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(extractPreviewRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsPreviewExtractMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsPreviewExtract>>, TError,{ws: string;id: string;tab: string;data: ExtractPreviewRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsPreviewExtract>>, TError,{ws: string;id: string;tab: string;data: ExtractPreviewRequest}, TContext> => {
+
+const mutationKey = ['sheetsPreviewExtract'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsPreviewExtract>>, {ws: string;id: string;tab: string;data: ExtractPreviewRequest}> = (props) => {
+          const {ws,id,tab,data} = props ?? {};
+
+          return  sheetsPreviewExtract(ws,id,tab,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsPreviewExtractMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsPreviewExtract>>>
+    export type SheetsPreviewExtractMutationBody = ExtractPreviewRequest
+    export type SheetsPreviewExtractMutationError = ErrorBody
+
+    /**
+ * @summary Preview an extract
+ */
+export const useSheetsPreviewExtract = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsPreviewExtract>>, TError,{ws: string;id: string;tab: string;data: ExtractPreviewRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsPreviewExtract>>,
+        TError,
+        {ws: string;id: string;tab: string;data: ExtractPreviewRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsPreviewExtractMutationOptions(options), queryClient);
+    }
     export type sheetsOpenTabResponse200 = {
   data: OpenTabResponse
   status: 200
@@ -7017,6 +7295,131 @@ export const useSheetsOpenTab = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getSheetsOpenTabMutationOptions(options), queryClient);
+    }
+    export type sheetsRunPivotsResponse200 = {
+  data: PivotsRunResponse
+  status: 200
+}
+
+export type sheetsRunPivotsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsRunPivotsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsRunPivotsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsRunPivotsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsRunPivotsResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
+export type sheetsRunPivotsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsRunPivotsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsRunPivotsResponseSuccess = (sheetsRunPivotsResponse200) & {
+  headers: Headers;
+};
+export type sheetsRunPivotsResponseError = (sheetsRunPivotsResponse400 | sheetsRunPivotsResponse401 | sheetsRunPivotsResponse403 | sheetsRunPivotsResponse404 | sheetsRunPivotsResponse410 | sheetsRunPivotsResponse500 | sheetsRunPivotsResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsRunPivotsResponse = (sheetsRunPivotsResponseSuccess | sheetsRunPivotsResponseError)
+
+export const getSheetsRunPivotsUrl = (ws: string,
+    id: string,
+    tab: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/tabs/${encodeURIComponent(tab)}/pivots/run`
+}
+
+/**
+ * Runs the pivots the sheet needs on the engine as the viewer, so masks and row filters apply, places their output and recalculates the sheet. Each pivot's outcome is the `pivot` of its object header; one that fails never fails the call. Nothing evaluated is stored. A pivot over 50,000 cells, headers included, or with a cut result is not shown: `Too many cells; add a filter`. One that does not fit is `blocked` and overwrites nothing: `This pivot needs A1:F40, but B12 is not empty. Clear those cells or move the pivot.`, `This pivot needs A1:F40, which overlaps the table "Orders" (D1:H17). Move one of them.` `This pivot needs 812 columns; a sheet has 702. Add a filter or move a field to Rows.` or `This pivot needs 812 rows, but there is room for 2 from F99999 down. Move it up.`
+ * @summary Compute the pivots of a sheet
+ */
+export const sheetsRunPivots = async (ws: string,
+    id: string,
+    tab: string,
+    pivotsRunRequest: PivotsRunRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsRunPivotsResponse> => {
+
+  return customInstance<sheetsRunPivotsResponse>(getSheetsRunPivotsUrl(ws,id,tab),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(pivotsRunRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsRunPivotsMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsRunPivots>>, TError,{ws: string;id: string;tab: string;data: PivotsRunRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsRunPivots>>, TError,{ws: string;id: string;tab: string;data: PivotsRunRequest}, TContext> => {
+
+const mutationKey = ['sheetsRunPivots'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsRunPivots>>, {ws: string;id: string;tab: string;data: PivotsRunRequest}> = (props) => {
+          const {ws,id,tab,data} = props ?? {};
+
+          return  sheetsRunPivots(ws,id,tab,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsRunPivotsMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsRunPivots>>>
+    export type SheetsRunPivotsMutationBody = PivotsRunRequest
+    export type SheetsRunPivotsMutationError = ErrorBody
+
+    /**
+ * @summary Compute the pivots of a sheet
+ */
+export const useSheetsRunPivots = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsRunPivots>>, TError,{ws: string;id: string;tab: string;data: PivotsRunRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsRunPivots>>,
+        TError,
+        {ws: string;id: string;tab: string;data: PivotsRunRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsRunPivotsMutationOptions(options), queryClient);
     }
     export type sheetsRefreshTabResponse200 = {
   data: OpenTabResponse
@@ -7325,7 +7728,7 @@ export const getSheetsDrillVizUrl = (ws: string,
 }
 
 /**
- * Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.
+ * The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.
  * @summary Drill through a pivot cell
  */
 export const sheetsDrillViz = async (ws: string,
@@ -7415,6 +7818,11 @@ export type sheetsRunVizResponse404 = {
   status: 404
 }
 
+export type sheetsRunVizResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type sheetsRunVizResponse410 = {
   data: ErrorBody
   status: 410
@@ -7448,7 +7856,7 @@ export type sheetsRunVizResponse503 = {
 export type sheetsRunVizResponseSuccess = (sheetsRunVizResponse200) & {
   headers: Headers;
 };
-export type sheetsRunVizResponseError = (sheetsRunVizResponse400 | sheetsRunVizResponse401 | sheetsRunVizResponse403 | sheetsRunVizResponse404 | sheetsRunVizResponse410 | sheetsRunVizResponse422 | sheetsRunVizResponse429 | sheetsRunVizResponse500 | sheetsRunVizResponse501 | sheetsRunVizResponse503) & {
+export type sheetsRunVizResponseError = (sheetsRunVizResponse400 | sheetsRunVizResponse401 | sheetsRunVizResponse403 | sheetsRunVizResponse404 | sheetsRunVizResponse409 | sheetsRunVizResponse410 | sheetsRunVizResponse422 | sheetsRunVizResponse429 | sheetsRunVizResponse500 | sheetsRunVizResponse501 | sheetsRunVizResponse503) & {
   headers: Headers;
 };
 

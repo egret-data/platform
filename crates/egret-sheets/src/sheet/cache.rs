@@ -100,6 +100,7 @@ pub struct ModelCache {
     cap: usize,
     /// How long a model that holds lifted engine values may be served.
     lift_ttl: std::time::Duration,
+    now: crate::viz::cache::Clock,
     inner: Mutex<Inner>,
 }
 
@@ -118,8 +119,15 @@ impl ModelCache {
         Self {
             cap: cap_bytes,
             lift_ttl,
+            now: Arc::new(std::time::Instant::now),
             inner: Mutex::new(Inner::default()),
         }
+    }
+
+    /// Tests move the time by hand.
+    pub fn with_clock(mut self, now: crate::viz::cache::Clock) -> Self {
+        self.now = now;
+        self
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -137,7 +145,7 @@ impl ModelCache {
         // whether their access has changed since: past the TTL the model is rebuilt.
         if e.model
             .lifted_since()
-            .is_some_and(|t| t.elapsed() >= self.lift_ttl)
+            .is_some_and(|t| (self.now)().saturating_duration_since(t) >= self.lift_ttl)
         {
             return None;
         }
