@@ -22,7 +22,8 @@ export interface ObjectGrantBody {
   /** `allow` (default) | `deny`. A deny blocks the principal on this object. */
   effect?: string;
   /**
-     * Optional expiry (RFC3339). `None` = never expires (unchanged default).
+     * Optional expiry (RFC3339). Omitted or `null` = never expires, which also
+     * clears the expiry of an existing grant; send the current value to keep it.
      * Enforced at read time by the PDP/admission predicates, not here.
      * @nullable
      */

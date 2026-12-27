@@ -231,6 +231,35 @@ test("renders an existing grant's expiry", () => {
   expect(screen.getByText("expires 2030-06-01")).toBeInTheDocument();
 });
 
+test.each([
+  ["keeps the expiry on a role change", "2030-06-01T23:59:59.000Z"],
+  ["sends no expiry on a role change when the grant never expires", null],
+])("%s", async (_name, expires_at) => {
+  directResult = ok([
+    {
+      id: "g1",
+      principal_type: "user",
+      principal_id: "gina@egret.local",
+      role: "ws_viewer",
+      effect: "allow",
+      expires_at,
+    },
+  ]);
+  renderDialog();
+  await userEvent.click(screen.getByLabelText("Role for gina@egret.local"));
+  await userEvent.click(await screen.findByRole("option", { name: "Editor" }));
+
+  expect(putMutate).toHaveBeenCalledTimes(1);
+  // A PUT without expires_at clears the stored expiry, so the dialog must send it back.
+  expect(putMutate.mock.calls[0][0].data).toEqual({
+    principal_type: "user",
+    principal_id: "gina@egret.local",
+    role: "ws_editor",
+    effect: "allow",
+    ...(expires_at ? { expires_at } : {}),
+  });
+});
+
 test("shows a permission message (no crash) on a 403 from the list", () => {
   directResult = { data: undefined, isLoading: false, isError: true, error: { status: 403 } };
   renderDialog();

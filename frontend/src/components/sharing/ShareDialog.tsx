@@ -158,7 +158,8 @@ export function ShareDialog({ ws, kind, id, folderId, name, open, onOpenChange }
         workspace: ws,
         kind,
         id,
-        data: grantBody(grant.principal_type, grant.principal_id, role),
+        // A PUT without an expiry clears it, so a role change sends the current one back.
+        data: grantBody(grant.principal_type, grant.principal_id, role, grant.expires_at ?? undefined),
       },
       {
         onSuccess: invalidate,
@@ -234,7 +235,7 @@ export function ShareDialog({ ws, kind, id, folderId, name, open, onOpenChange }
                       {g.expires_at && (
                         <span
                           className="shrink-0 text-xs text-muted-foreground"
-                          title="Expiry can't be edited in place; remove and re-add the grant to change it"
+                          title="To change the expiry, add them again with the same role and the new date"
                         >
                           expires {expiryDateLabel(g.expires_at)}
                         </span>
@@ -351,12 +352,8 @@ function AddGrantRow({
   const [value, setValue] = useState("");
   const [role, setRole] = useState<string>("ws_viewer");
   const [showSuggest, setShowSuggest] = useState(false);
-  // Optional expiry date (yyyy-mm-dd from the date input). Empty = never
-  // expires — the unchanged default. This only affects NEW grants: the PUT
-  // endpoint is `ON CONFLICT DO NOTHING`, so re-PUTting an existing
-  // (principal, object, role) never updates its stored expiry. To change an
-  // existing grant's expiry, remove it (Trash2 button below) and re-add it
-  // here with the new date.
+  // Optional expiry date (yyyy-mm-dd from the date input). Empty = never expires.
+  // Adding someone who already has access replaces their role and expiry.
   const [expiresAt, setExpiresAt] = useState("");
   const expiresAtId = useId();
 

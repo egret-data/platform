@@ -209,7 +209,8 @@ pub struct ObjectGrantBody {
     /// `allow` (default) | `deny`. A deny blocks the principal on this object.
     #[serde(default = "default_effect")]
     pub effect: String,
-    /// Optional expiry (RFC3339). `None` = never expires (unchanged default).
+    /// Optional expiry (RFC3339). Omitted or `null` = never expires, which also
+    /// clears the expiry of an existing grant; send the current value to keep it.
     /// Enforced at read time by the PDP/admission predicates, not here.
     #[serde(default)]
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -366,10 +367,15 @@ pub(crate) async fn resolve(
     Ok(obj)
 }
 
+fn db_try<T>(r: Result<T, sqlx::Error>) -> Result<T, BiApiError> {
+    r.map_err(|e| BiApiError::from(crate::BiError::Db(e)))
+}
+
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/objects/{kind}/{id}/grants",
     summary = "Grant access to an object",
+    description = "Sets the principal's access on this object. An `allow` replaces any other `allow` role the principal has on it, so changing Editor to Viewer removes write access. The expiry is replaced too: a request without `expires_at` clears the stored one. A `deny` (Blocked) grant is separate: an `allow` never removes it, and it wins until it is deleted or expires.",
     tag = "shares",
     params(
         WorkspacePath,
@@ -378,7 +384,7 @@ pub(crate) async fn resolve(
     ),
     request_body = ObjectGrantBody,
     responses(
-        (status = 200, description = "Grant created (or already existed)", body = ObjectGrantDto),
+        (status = 200, description = "Grant created, or the principal's existing grant replaced", body = ObjectGrantDto),
         (status = 400, description = "Unknown kind, role, or principal_type", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing <kind>:manage on the object", body = egret_core::http::ErrorBody),
@@ -420,41 +426,57 @@ async fn grant_put(
             .map_err(|e| BiApiError::from(crate::BiError::Db(e)))?
             .ok_or_else(|| BiApiError::from(Error::InvalidInput(format!("role: {}", b.role))))?;
 
-    // ON CONFLICT DO NOTHING (unique on principal+role+scope+scope_id); re-read to
-    // return the canonical row whether we inserted or it already existed.
-    sqlx::query(
-        "INSERT INTO access_grants \
-           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect, granted_by, expires_at) \
-         VALUES ($1, $2, $3, 'object', $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
-    )
-    .bind(&b.principal_type)
-    .bind(pid)
-    .bind(role_id)
-    .bind(&kind)
-    .bind(id)
-    .bind(&b.effect)
-    .bind(ctx.principal.user_id.0)
-    .bind(b.expires_at)
-    .execute(&st.db.pool)
-    .await
-    .map_err(|e| BiApiError::from(crate::BiError::Db(e)))?;
-
-    // Re-read the canonical row (not `b.expires_at`): `ON CONFLICT DO NOTHING`
-    // means a pre-existing grant keeps its stored expiry, which may differ
-    // from what this PUT asked for.
-    let (grant_id, expires_at): (Uuid, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
-        "SELECT id, expires_at FROM access_grants \
-         WHERE principal_type = $1 AND principal_id = $2 AND role_id = $3 \
-           AND scope_type = 'object' AND scope_id = $4 AND effect = $5",
-    )
-    .bind(&b.principal_type)
-    .bind(pid)
-    .bind(role_id)
-    .bind(id)
-    .bind(&b.effect)
-    .fetch_one(&st.db.pool)
-    .await
-    .map_err(|e| BiApiError::from(crate::BiError::Db(e)))?;
+    // One allow role per principal and object: the PUT replaces whatever allow the
+    // principal had. The lock makes two PUTs for the same pair take turns; without
+    // it, a Viewer and an Editor PUT would not see each other's row and both stay.
+    let mut tx = db_try(st.db.pool.begin().await)?;
+    db_try(
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("object-grant:{id}:{}:{pid}", b.principal_type))
+            .execute(&mut *tx)
+            .await,
+    )?;
+    // Allow rows only: a Blocked (deny) row is lifted by removing it, never by an allow.
+    let mut removed_roles: Vec<String> = Vec::new();
+    if b.effect == "allow" {
+        removed_roles = db_try(
+            sqlx::query_scalar(
+                "DELETE FROM access_grants ag USING roles r \
+                 WHERE r.id = ag.role_id \
+                   AND ag.principal_type = $1 AND ag.principal_id = $2 AND ag.role_id <> $3 \
+                   AND ag.scope_type = 'object' AND ag.scope_id = $4 AND ag.effect = 'allow' \
+                 RETURNING r.name",
+            )
+            .bind(&b.principal_type)
+            .bind(pid)
+            .bind(role_id)
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await,
+        )?;
+        removed_roles.sort();
+    }
+    let (grant_id, expires_at): (Uuid, Option<chrono::DateTime<chrono::Utc>>) = db_try(
+        sqlx::query_as(
+            "INSERT INTO access_grants \
+               (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect, granted_by, expires_at) \
+             VALUES ($1, $2, $3, 'object', $4, $5, $6, $7, $8) \
+             ON CONFLICT ON CONSTRAINT access_grants_principal_role_scope_effect_key \
+             DO UPDATE SET expires_at = EXCLUDED.expires_at, granted_by = EXCLUDED.granted_by \
+             RETURNING id, expires_at",
+        )
+        .bind(&b.principal_type)
+        .bind(pid)
+        .bind(role_id)
+        .bind(&kind)
+        .bind(id)
+        .bind(&b.effect)
+        .bind(ctx.principal.user_id.0)
+        .bind(b.expires_at)
+        .fetch_one(&mut *tx)
+        .await,
+    )?;
+    db_try(tx.commit().await)?;
 
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
@@ -467,6 +489,8 @@ async fn grant_put(
             "principal_id": b.principal_id,
             "role": b.role,
             "effect": b.effect,
+            "expires_at": expires_at,
+            "removed_roles": removed_roles,
         }),
     ));
 
