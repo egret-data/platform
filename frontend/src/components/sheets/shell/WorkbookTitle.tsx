@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -16,12 +16,22 @@ export function WorkbookTitle({ name, canRename, onChange }: WorkbookTitleProps)
   /** The name when the edit began: Escape, or leaving the field blank, puts it back. */
   const before = useRef(name);
 
+  /** The last name this field gave; any other one came from somebody else, and Escape must not take it back. */
+  const own = useRef<string | null>(null);
+  useEffect(() => {
+    if (name !== own.current) before.current = name;
+  }, [name]);
+  const tell = (next: string) => {
+    own.current = next;
+    onChange(next);
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // While an IME composes, Enter and Escape belong to it.
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key !== "Enter" && event.key !== "Escape") return;
     event.preventDefault();
-    if (event.key === "Escape" && name !== before.current) onChange(before.current);
+    if (event.key === "Escape" && name !== before.current) tell(before.current);
     event.currentTarget.blur();
   };
 
@@ -41,9 +51,9 @@ export function WorkbookTitle({ name, canRename, onChange }: WorkbookTitleProps)
           before.current = name;
         }}
         onBlur={() => {
-          if (canRename && name.trim() === "" && before.current.trim() !== "") onChange(before.current);
+          if (canRename && name.trim() === "" && before.current.trim() !== "") tell(before.current);
         }}
-        onChange={event => onChange(event.target.value)}
+        onChange={event => tell(event.target.value)}
         onKeyDown={onKeyDown}
         className={cn(
           "col-start-1 row-start-1 h-8 w-full min-w-0 text-ellipsis rounded-md border border-transparent bg-transparent px-2 outline-none",
