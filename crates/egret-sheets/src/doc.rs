@@ -772,8 +772,9 @@ pub(crate) fn drop_table_rules(object: &mut crate::dto::SheetObject) {
 }
 
 /// A table that comes in without rules keeps those `stored` has for its id: the sender was never
-/// told of them ([`without_table_rules`]). `cond_delete` removes one.
-pub(crate) fn keep_table_rules(doc: &mut WorkbookDoc, stored: &WorkbookDoc) {
+/// told of them ([`without_table_rules`]). `cond_delete` removes one. The tables in `forget` lose
+/// theirs.
+pub(crate) fn keep_table_rules(doc: &mut WorkbookDoc, stored: &WorkbookDoc, forget: &[String]) {
     use crate::dto::SheetObject::Table;
     for o in doc.tabs.iter_mut().flat_map(|t| &mut t.objects) {
         let Table {
@@ -782,7 +783,7 @@ pub(crate) fn keep_table_rules(doc: &mut WorkbookDoc, stored: &WorkbookDoc) {
         else {
             continue;
         };
-        if cond_formats.is_empty() {
+        if cond_formats.is_empty() && !forget.contains(id) {
             *cond_formats = crate::cond_view::rules_of(stored, id).to_vec();
         }
     }

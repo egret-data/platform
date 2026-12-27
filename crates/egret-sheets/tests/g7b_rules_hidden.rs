@@ -255,3 +255,94 @@ async fn a_tables_rules_live_in_the_table_and_undo_exactly() {
     assert_eq!(r.0, StatusCode::BAD_REQUEST, "{}", r.1);
     assert_eq!(stored_rules(&t).await, start);
 }
+
+/// The document as it is sent, with `t1` changed by `f`, saved by `tok` in workbook `id`.
+async fn put_table(t: &T, id: &str, tok: &str, f: impl Fn(&mut Value)) -> (StatusCode, Value) {
+    let path = format!("/{id}");
+    let (s, v) = t.f.call("GET", &path, tok, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mut doc = v["doc"].clone();
+    let sheets = doc["tabs"].as_array_mut().unwrap();
+    let sheet = sheets.iter_mut().find(|s| s["key"] == "data").unwrap();
+    f(&mut sheet["objects"][0]);
+    let rev: i64 = sqlx::query_scalar("SELECT rev FROM sheets.workbooks WHERE id = $1::uuid")
+        .bind(id)
+        .fetch_one(&t.f.db.pool)
+        .await
+        .unwrap();
+    let rev = rev.to_string();
+    let headers = [("If-Match", rev.as_str())];
+    let body = json!({ "doc": doc });
+    let (s, _, v) = t.f.call_with("PUT", &path, tok, &headers, Some(body)).await;
+    (s, v)
+}
+
+/// Every way to point a table at a source one can read, from one that is refused.
+#[tokio::test]
+async fn a_table_pointed_elsewhere_does_not_take_its_rules_to_who_was_refused_them() {
+    for way in ["put", "op", "copy"] {
+        let t = ruled().await;
+        let tok = &t.f.editor_tok;
+        let refuse = (t.f.editor, "orders".to_string());
+        t.e.refused.lock().unwrap().insert(refuse);
+        let mine = |o: &mut Value| o["source"]["table"] = json!("mine");
+        let mut id = t.wb.to_string();
+        if way == "copy" {
+            let (s, v) = call(&t, "POST", "/duplicate", tok, Some(json!({ "name": "c" }))).await;
+            assert_eq!(s, StatusCode::CREATED, "{v}");
+            id = v["id"].as_str().unwrap().into();
+        }
+        let v = if way == "op" {
+            let mut o = table("t1", "Orders", 0, 0, t.f.table_source("orders"));
+            mine(&mut o);
+            let ops = json!([{ "op": "object_update", "object": o }]);
+            t.ops(tok, "data", None, ops).await.ok()
+        } else {
+            let (s, v) = put_table(&t, &id, tok, mine).await;
+            assert_eq!(s, StatusCode::OK, "{way}: {v}");
+            v
+        };
+        clean(way, &v);
+        let open = format!("/{id}/tabs/data/open");
+        let (s, v) = t.f.call("POST", &open, tok, Some(json!({}))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert!(v["objects"][0]["error"].is_null(), "{way}: {v}");
+        clean(way, &v);
+        if way != "copy" {
+            assert!(stored(&t).await.is_empty(), "{way}");
+        }
+    }
+    // Who can read the old source keeps the rules.
+    let t = ruled().await;
+    let mine = |o: &mut Value| o["source"]["table"] = json!("mine");
+    let (s, v) = put_table(&t, &t.wb.to_string(), &t.f.owner_tok, mine).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(stored(&t).await, ["cf_pay"]);
+}
+
+#[tokio::test]
+async fn a_refused_editor_cannot_replace_rules_by_saving_the_document() {
+    let t = ruled().await;
+    let id = t.wb.to_string();
+    t.e.forbidden.lock().unwrap().insert(t.f.editor);
+    // Not even with a right guess, which the answer would confirm.
+    for rule in [on_amount("x", "1"), on_amount("cf_pay", "48151623")] {
+        let set = |o: &mut Value| o["cond_formats"] = json!([rule]);
+        let (s, v) = put_table(&t, &id, &t.f.editor_tok, set).await;
+        assert_eq!(
+            (s, &v["code"]),
+            (StatusCode::FORBIDDEN, &json!("source_forbidden"))
+        );
+        clean("a refusal", &v);
+    }
+    assert_eq!(stored(&t).await, ["cf_pay"]);
+    // Anything else of the table is still theirs to change.
+    let rename = |o: &mut Value| o["name"] = json!("Renamed");
+    let (s, v) = put_table(&t, &id, &t.f.editor_tok, rename).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(stored(&t).await, ["cf_pay"]);
+    let set = |o: &mut Value| o["cond_formats"] = json!([on_amount("x", "1")]);
+    let (s, v) = put_table(&t, &id, &t.f.owner_tok, set).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(stored(&t).await, ["x"]);
+}

@@ -496,15 +496,22 @@ pub(crate) async fn object_headers(
 /// the engine is asked anything (`routes_workbook::probe_source`).
 ///
 /// G7b: a table's rules name its columns, so only who can read the source may change them. The
-/// answer has the tables of the request this was checked for.
+/// answer has the tables of the request this was checked for; `forget` gets those that are pointed
+/// at another source by someone who cannot read the one their rules are about: they lose them.
 async fn precheck_sources(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     before: &crate::dto::WorkbookDoc,
     ops: &mut [CellOp],
+    forget: &mut BTreeSet<String>,
 ) -> SheetsResult<BTreeSet<String>> {
     let mut ruled = BTreeSet::new();
     for op in ops.iter() {
+        if let CellOp::ObjectUpdate { object, .. } = op {
+            if loses_rules(st, ctx, before, object).await {
+                forget.insert(object.id().to_string());
+            }
+        }
         let id = match op {
             CellOp::CondInsert { object, .. }
             | CellOp::CondUpdate { object, .. }
@@ -587,8 +594,34 @@ fn told(object: &SheetObject, ruled: &BTreeSet<String>) -> SheetObject {
     object
 }
 
+/// Whether `object`, sent without rules, would carry the stored rules of its table to a source
+/// the caller can read from one they cannot: there the header would tell them the rules (G7b).
+pub(crate) async fn loses_rules(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    stored: &crate::dto::WorkbookDoc,
+    object: &SheetObject,
+) -> bool {
+    let SheetObject::Table {
+        id,
+        source,
+        cond_formats,
+        ..
+    } = object
+    else {
+        return false;
+    };
+    if !cond_formats.is_empty() || crate::cond_view::rules_of(stored, id).is_empty() {
+        return false;
+    }
+    match table_source(stored, id).filter(|old| *old != source) {
+        Some(old) => reads_source(st, ctx, old).await.is_err(),
+        None => false,
+    }
+}
+
 /// The source of table `id` of `doc`.
-fn table_source<'a>(
+pub(crate) fn table_source<'a>(
     doc: &'a crate::dto::WorkbookDoc,
     id: &str,
 ) -> Option<&'a crate::dto::TabSource> {
@@ -602,7 +635,7 @@ fn table_source<'a>(
 }
 
 /// An error unless the engine describes `source` to the caller now.
-async fn reads_source(
+pub(crate) async fn reads_source(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     source: &crate::dto::TabSource,
@@ -800,7 +833,8 @@ pub(crate) async fn apply_ops(
             },
         })
     })?;
-    let ruled = precheck_sources(&st, &ctx, &wb.doc, &mut req.ops).await?;
+    let mut forget = BTreeSet::new();
+    let ruled = precheck_sources(&st, &ctx, &wb.doc, &mut req.ops, &mut forget).await?;
     let paste_allowed = ws_settings.paste_allowed();
     if !paste_allowed {
         if let Some(index) = ops::first_data_paste(&req.ops) {
@@ -1022,7 +1056,7 @@ pub(crate) async fn apply_ops(
         extracts,
         merges,
         cond,
-        objects: object_map,
+        objects: mut object_map,
         object_tabs,
         objects_changed,
         placed,
@@ -1072,6 +1106,11 @@ pub(crate) async fn apply_ops(
         }));
     }
 
+    for o in object_map.values_mut().flatten() {
+        if forget.contains(o.id()) {
+            crate::doc::drop_table_rules(o);
+        }
+    }
     let mut doc = wb.doc.clone();
     for t in doc.tabs.iter_mut().filter(|t| object_tabs.contains(&t.key)) {
         if let Some(list) = object_map.get(&t.key) {

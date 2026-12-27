@@ -1410,7 +1410,25 @@ pub(crate) async fn update_workbook(
     let mut doc = parse_doc(&raw, &relaxed)?;
     at_schema(&st, &mut doc);
     check_schema_kept(&st, Some(&stored.doc), &doc)?;
-    doc::keep_table_rules(&mut doc, &stored.doc);
+    // G7b: a table's rules are for people who can read its source, as in the ops route.
+    let mut forget = Vec::new();
+    for o in doc.tabs.iter().flat_map(|t| &t.objects) {
+        use crate::routes_cells::{loses_rules, reads_source, table_source};
+        let SheetObject::Table {
+            id, cond_formats, ..
+        } = o
+        else {
+            continue;
+        };
+        if loses_rules(&st, &ctx, &stored.doc, o).await {
+            forget.push(id.clone());
+        } else if !cond_formats.is_empty() {
+            if let Some(source) = table_source(&stored.doc, id) {
+                reads_source(&st, &ctx, source).await?;
+            }
+        }
+    }
+    doc::keep_table_rules(&mut doc, &stored.doc, &forget);
     doc::check_calc_columns(&doc, Some(&stored.doc), limits.max_calc_columns)?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
     // A6: a table over a source new to the document needs a caller who can read it.

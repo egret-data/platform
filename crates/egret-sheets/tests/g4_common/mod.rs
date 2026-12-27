@@ -28,6 +28,8 @@ pub struct Engine {
     /// What each viewer's row filter and masks leave of the table: (region, amount).
     pub rows: Mutex<HashMap<Uuid, Rows>>,
     pub forbidden: Mutex<HashSet<Uuid>>,
+    /// Tables one person is refused: (person, name).
+    pub refused: Mutex<HashSet<(Uuid, String)>>,
     pub expired: Mutex<Option<i64>>,
     /// Pivot statements fail with this text, which holds a value.
     pub failing: Mutex<Option<String>>,
@@ -61,6 +63,11 @@ impl Engine {
         if self.forbidden.lock().unwrap().contains(&who.0) {
             return Err(Error::Forbidden);
         }
+        let refused = self.refused.lock().unwrap();
+        if refused.iter().any(|(w, t)| *w == who.0 && sql.contains(t)) {
+            return Err(Error::Forbidden);
+        }
+        drop(refused);
         let at = pinned_ids(&[sql.to_string()]).first().copied();
         if let Some(id) = at.filter(|_| at == *self.expired.lock().unwrap()) {
             return Err(Error::InvalidInput(format!(
