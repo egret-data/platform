@@ -78,3 +78,10 @@ describe("why a change was refused", () => {
     expect(text(new ApiError(400, "x", "invalid_op", { details: { index: 0, reason: "No rule `cf_1` here" } })).text).toBe("No rule `cf_1` here.");
   });
 });
+
+describe("a refusal of the server without a reason of its own", () => {
+  const refused = (message: string) => refusalOf(new ApiError(400, message, "invalid_input", { details: { field: "ops[0].rule.when.a" } }), null);
+  it("is a plain sentence when the message is not for a reader", () => {
+    expect(refused('ops[0].rule.when.a: ERROR: duplicate key value violates unique constraint "x"')).toEqual({ field: "a", text: "The rule was not saved." });
+  });
+});

@@ -1,4 +1,5 @@
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import type { CellRange } from "@/api/generated/model";
 import { leaseCode } from "../collab/leaseErrors";
 import { EarlierChange, isUnanswered } from "../extract/extractErrors";
@@ -189,7 +190,8 @@ export function refusalOf(error: unknown, control: string | null): Refusal {
     const { field, reason } = ((error.body as { details?: { field?: unknown; reason?: unknown } | null } | undefined)?.details ?? {}) as { field?: unknown; reason?: unknown };
     if (error.code === "invalid_input" && typeof field === "string") {
       // The message may begin with the field's path, which says nothing to a person.
-      const said = typeof reason === "string" ? reason : error.message.startsWith(`${field}: `) ? error.message.slice(field.length + 2) : error.message;
+      const plain = errorText(error, "The rule was not saved.");
+      const said = typeof reason === "string" ? reason : plain.startsWith(`${field}: `) ? plain.slice(field.length + 2) : plain;
       return { field: fieldOf(field), text: sentence(said) };
     }
     if (error.code === "invalid_op" && typeof reason === "string") return form(sentence(reason));
