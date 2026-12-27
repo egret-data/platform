@@ -42,6 +42,15 @@ describe("an undo step of the document, replayed on what the document is now", (
     // And again: only what the step took is taken.
     expect(replayDoc(back, with_, without)).toEqual(doc([sheet("s2", "Plan", [late])]));
   });
+  it("never puts the cells of an earlier save back: a sheet keeps the content it has now, also when the step made or lost it", () => {
+    const at = (tab: SheetTab, content: string): SheetTab => ({ ...tab, content });
+    const before = doc([at(B, "sha256:old"), C]);
+    const after = doc([at({ ...B, name: "Budget" }, "sha256:mid"), at(C, "sha256:c")]);
+    const now = doc([at({ ...B, name: "Budget" }, "sha256:new"), at(C, "sha256:c2")]);
+    const undone = replayDoc(now, after, before);
+    expect(undone.tabs).toEqual([at(B, "sha256:new"), at(C, "sha256:c2")]);
+    expect(replayDoc(undone, before, after).tabs).toEqual(now.tabs);
+  });
   it("never puts an old table back over a newer one", () => {
     const old = doc([A, B]);
     const moved = doc([B, A]);

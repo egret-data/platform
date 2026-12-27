@@ -17,6 +17,25 @@ describe("what a table loses with another source", () => {
     expect(usedColumns(T, META).sort()).toEqual(["amount", "day", "region", "status", "unit price"]);
     expect(usedColumns({ ...T, sort: [{ column: "c_net", dir: "asc" }] }, META)).not.toContain("c_net");
   });
+  it.each(["[amount]", "[@ amount ]", "[@[ Amount ]]", "Orders[amount]", "orders[[AMOUNT]]", "'Orders'[amount]"])("sees a column read as %s", ref => {
+    const t = table({ calculated: [{ id: "c_net", name: "Net", formula: `=${ref}*2` }] });
+    expect(usedColumns(t, META)).toEqual(["amount"]);
+  });
+  it("sees a column whose name has a bracket, and one of a table with accents in its name", () => {
+    const t = table({ name: "Đơn_hàng", calculated: [{ id: "c_net", name: "Net", formula: "=SUM(Đơn_hàng[amount])+[@[net '[usd']]]" }] });
+    expect(usedColumns(t, [...META, col("net [usd]")]).sort()).toEqual(["amount", "net [usd]"]);
+  });
+  it("a name inside a text, a longer name and another table's column are not a use", () => {
+    const t = table({ calculated: [{ id: "c_net", name: "Net", formula: '="[@amount]"&"say ""[day]"""&[@[amount net]]&SUM(Targets[region])' }] });
+    expect(usedColumns(t, META)).toEqual([]);
+  });
+  it("a setting on a column that is missing already is no loss of the new source", () => {
+    const t = table({ sort: [{ column: "gone", dir: "asc" }, { column: "day", dir: "asc" }] });
+    expect(usedColumns(t, META)).toEqual(["day"]);
+    expect(lossText(t, META, ["day"])).toBeNull();
+    // Nothing is known of the source of now: nothing can be called missing.
+    expect(usedColumns(t, [])).toEqual(["gone", "day"]);
+  });
   it("names the used columns the new source has not, and says nothing when it has them all", () => {
     expect(lossText(T, META, ["day", "status", "amount", "unit price", "region"])).toBeNull();
     expect(lossText(T, META, ["day", "status", "amount", "unit price"])).toBe("The new source has no region. Orders sorts, filters, formats or calculates with it, and that stops working.");

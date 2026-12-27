@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { NameBox } from "../NameBox";
@@ -89,6 +89,23 @@ describe("NameBox with connected tables", () => {
     expect(group("Sheets")).toEqual(["Plan"]);
     await u.click(screen.getByRole("menuitem", { name: "Q1" }));
     expect(onJump).toHaveBeenCalledExactlyOnceWith({ kind: "table", tab: "s1", id: "o2" });
+  });
+  it("the table picked in the list keeps the focus; after a sheet the button has it again", async () => {
+    const target = document.createElement("button");
+    document.body.append(target);
+    const { u, onJump } = show();
+    onJump.mockImplementation((jump: { kind: string }) => {
+      if (jump.kind === "table") target.focus();
+    });
+    const button = screen.getByRole("button", { name: "Go to table or tab" });
+    await u.click(button);
+    await u.click(screen.getByRole("menuitem", { name: "Q1" }));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(button).not.toHaveFocus();
+    await u.click(button);
+    await u.click(screen.getByRole("menuitem", { name: "Plan" }));
+    await waitFor(() => expect(button).toHaveFocus());
+    target.remove();
   });
   it("tells a jump from Escape: only a jump gives the keys to the sheet's cells", async () => {
     const { u, onDone } = show();
