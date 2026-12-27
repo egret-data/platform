@@ -1054,6 +1054,16 @@ fn changes_table_rules(previous: &WorkbookDoc, doc: &WorkbookDoc) -> bool {
     now.any(|(id, list)| before.get(id).is_some_and(|old| *old != list))
 }
 
+/// Whether an object of `previous` is another one in `doc`: a table sorted or filtered, its
+/// columns or look, a pivot's fields. Objects that came or went move the layout.
+fn changes_objects(previous: &WorkbookDoc, doc: &WorkbookDoc) -> bool {
+    fn objects(d: &WorkbookDoc) -> impl Iterator<Item = &crate::dto::SheetObject> {
+        d.tabs.iter().flat_map(|t| &t.objects)
+    }
+    let before: std::collections::BTreeMap<_, _> = objects(previous).map(|o| (o.id(), o)).collect();
+    objects(doc).any(|o| before.get(o.id()).is_some_and(|old| *old != o))
+}
+
 /// What a save writes besides the document.
 enum Save<'a> {
     /// A client PUT: content refs are settled against the stored document.
@@ -1063,7 +1073,8 @@ enum Save<'a> {
     },
     /// A cell-ops save: the server built the refs and brings the new contents. `layout`: the
     /// ops inserted or deleted rows or columns (S5 `layout_rev`). `rules`: a sheet's rules or
-    /// alternating colours changed (`doc_rev`, as other readers must open the tab again).
+    /// alternating colours changed (`doc_rev`, as other readers must open the tab again; so does
+    /// a changed object, which the save finds itself).
     Ops {
         contents: &'a [NewContent],
         layout: bool,
@@ -1328,12 +1339,14 @@ async fn save_doc_flagged(
             }
             // An `object_update` that renames a table moves it like the same PUT would.
             let renamed = previous.as_ref().is_some_and(|p| moves_layout(p, &doc));
-            let rules = rules
-                || previous
-                    .as_ref()
-                    .is_some_and(|p| changes_table_rules(p, &doc));
+            let layout = layout || renamed;
+            // Either number makes the others open the tab again. A moved object has the layout's.
+            let reopen = rules
+                || previous.as_ref().is_some_and(|p| {
+                    changes_table_rules(p, &doc) || (!layout && changes_objects(p, &doc))
+                });
             prev_doc = previous;
-            (rules, layout || renamed)
+            (reopen, layout)
         }
     };
     let doc_json = doc_to_json(&doc)?;
