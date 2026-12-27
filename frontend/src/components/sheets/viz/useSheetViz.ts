@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
@@ -71,11 +71,21 @@ export function sheetsProblem(error: unknown, noun: VizNoun = "pivot"): SheetsPr
   };
 }
 
+/** Takes the results of one pivot or chart out of the browser: its answers under every session and draft. */
+export function forgetRows(client: QueryClient, ws: string, workbookId: string, tabKey: string): void {
+  for (const query of client.getQueryCache().findAll({ queryKey: ["sheetsRunViz", ws, workbookId, tabKey] })) {
+    if (query.getObserversCount() === 0) client.getQueryCache().remove(query);
+    // The one on screen keeps its error: taken away it would be asked for again at once.
+    else if (query.state.data !== undefined) query.setState({ ...query.state, data: undefined });
+  }
+}
+
 /**
  * Runs a pivot or chart tab (`POST …/viz/run`) as the viewer: the saved viz, or `draft` (an unsaved edit). The key
  * holds the session and the draft's JSON, so a refreshed source tab (new session) or an edit re-runs and the answer
  * of an older key is dropped; the request is aborted when its key goes away or on `cancel()`. The previous result
- * stays in `data` while a new run is in flight, so the pane can dim it instead of blanking.
+ * stays in `data` while a new run is in flight, so the pane can dim it instead of blanking; after `source_forbidden`
+ * there is no previous result.
  */
 export function useSheetViz(args: {
   workbookId: string;
@@ -90,6 +100,8 @@ export function useSheetViz(args: {
   persisted?: boolean;
   /** Changes whenever a save lands: a 404 that came before it is run again once. */
   savedRev?: number | null;
+  /** The source could not be opened for want of access: as if the run itself had been refused. */
+  refused?: boolean;
   /** What the tab is called in the error sentences that name it (`too_many_runs`, `viz_timeout`, `viz_too_heavy`, the fallback). Default pivot. */
   noun?: VizNoun;
   /** The workbook's run queue (G5 T5): the run waits there for one of its places. Omitted: it runs at once. */
@@ -104,14 +116,14 @@ export function useSheetViz(args: {
   waiting: boolean;
   cancel(): void;
 } {
-  const { workbookId, tabKey, session, draft, enabled, persisted = true, savedRev = null, noun = "pivot", queue, priority = "visible" } = args;
+  const { workbookId, tabKey, session, draft, enabled, persisted = true, savedRev = null, refused = false, noun = "pivot", queue, priority = "visible" } = args;
   const ws = useParams().workspace ?? "";
   const queryClient = useQueryClient();
   // The saved revision the latest run was made under: a 404 from it is run again only under a newer one.
   const ranAt = useRef<number | null>(savedRev);
   const queryKey = ["sheetsRunViz", ws, workbookId, tabKey, session, draft ? JSON.stringify(draft) : null] as const;
 
-  const query = useQuery({
+  const query = useQuery<VizRunResponse>({
     queryKey,
     enabled: enabled && persisted && session !== null && ws !== "",
     retry: false,
@@ -121,7 +133,8 @@ export function useSheetViz(args: {
     staleTime: Infinity,
     // Draft-keyed entries hold up to 10,000 rows each and every edit makes a new key; unread ones go after a minute.
     gcTime: 60_000,
-    placeholderData: keepPreviousData,
+    // The previous result, unless it was taken out of the browser meanwhile (`forgetRows`): the observer remembers it all the same.
+    placeholderData: (before, from) => (from !== undefined && (queryClient.getQueryCache().get(from.queryHash) as unknown) !== from ? undefined : before),
     queryFn: async ({ signal }) => {
       ranAt.current = savedRev;
       const call = (s: AbortSignal) => sheetsRunViz(ws, workbookId, tabKey, { session: session!, draft }, { signal: s });
@@ -129,6 +142,11 @@ export function useSheetViz(args: {
       return response.data as VizRunResponse;
     },
   });
+
+  const noAccess = refused || (query.error instanceof ApiError && query.error.code === "source_forbidden");
+  useEffect(() => {
+    if (noAccess) forgetRows(queryClient, ws, workbookId, tabKey);
+  }, [noAccess, queryClient, ws, workbookId, tabKey]);
 
   // A 404 means the server did not have the tab yet (the save was still on its way). The error would stay forever
   // (`staleTime: Infinity`, no retry), so a save that lands after the failed run started runs it again: once per saved
@@ -151,7 +169,7 @@ export function useSheetViz(args: {
   }, [queryClient, queue, ws, workbookId, tabKey, session, draft]);
 
   return {
-    data: query.data,
+    data: noAccess ? undefined : query.data,
     error: query.error ? sheetsProblem(query.error, noun) : undefined,
     running: query.isFetching,
     waiting: enabled && !persisted && query.data === undefined,
