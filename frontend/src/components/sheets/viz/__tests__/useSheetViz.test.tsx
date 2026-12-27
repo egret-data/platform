@@ -122,6 +122,25 @@ describe("useSheetViz", () => {
     expect(result.current.data).toEqual(RESPONSE);
   });
 
+  it("a run with a name of its own in the queue stands beside the drawing of the same chart and does not take its place", async () => {
+    const queue = createRunQueue({ max: 1 });
+    const other = { ...DRAFT, viz_type: "bar" };
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={["/w/acme/sheets/wb1"]}>
+          <Routes><Route path="/w/:workspace/sheets/:id" element={children} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    void queue.enqueue("z", "visible", () => new Promise(() => undefined)).catch(() => undefined);
+    const { result } = renderHook(() => [useSheetViz({ ...base, draft: DRAFT, queue }), useSheetViz({ ...base, draft: other, queue, queueKey: "p1:headers", priority: "editor" })] as const, { wrapper });
+    await act(async () => { await Promise.resolve(); });
+    h.auto = c => ({ ...RESPONSE, rows: cells([[c.body.draft!.viz_type]]) });
+    await act(async () => queue.cancel("z"));
+    await waitFor(() => expect(result.current.map(r => r.data?.rows)).toEqual([[["pivot_table"]], [["bar"]]]));
+    expect(h.calls.map(c => c.body.draft!.viz_type)).toEqual(["bar", "pivot_table"]);
+  });
+
   it("cancel aborts the request and leaves no error", async () => {
     const { result } = setup(base);
     await waitFor(() => expect(h.calls).toHaveLength(1));

@@ -106,6 +106,8 @@ export function useSheetViz(args: {
   noun?: VizNoun;
   /** The workbook's run queue (G5 T5): the run waits there for one of its places. Omitted: it runs at once. */
   queue?: RunQueue;
+  /** What the run is called in the queue, for one that is not the tab's drawing. Default the tab's key. */
+  queueKey?: string;
   /** Its place in the queue. Default visible. */
   priority?: RunPriority;
 }): {
@@ -116,7 +118,7 @@ export function useSheetViz(args: {
   waiting: boolean;
   cancel(): void;
 } {
-  const { workbookId, tabKey, session, draft, enabled, persisted = true, savedRev = null, refused = false, noun = "pivot", queue, priority = "visible" } = args;
+  const { workbookId, tabKey, session, draft, enabled, persisted = true, savedRev = null, refused = false, noun = "pivot", queue, queueKey = args.tabKey, priority = "visible" } = args;
   const ws = useParams().workspace ?? "";
   const queryClient = useQueryClient();
   // The saved revision the latest run was made under: a 404 from it is run again only under a newer one.
@@ -138,7 +140,7 @@ export function useSheetViz(args: {
     queryFn: async ({ signal }) => {
       ranAt.current = savedRev;
       const call = (s: AbortSignal) => sheetsRunViz(ws, workbookId, tabKey, { session: session!, draft }, { signal: s });
-      const response = queue ? await queue.enqueue(tabKey, priority, call, signal) : await call(signal);
+      const response = queue ? await queue.enqueue(queueKey, priority, call, signal) : await call(signal);
       return response.data as VizRunResponse;
     },
   });
@@ -159,14 +161,14 @@ export function useSheetViz(args: {
   }, [notFound, persisted, savedRev, refetch]);
 
   useEffect(() => {
-    queue?.setPriority(tabKey, priority);
-  }, [queue, tabKey, priority]);
+    queue?.setPriority(queueKey, priority);
+  }, [queue, queueKey, priority]);
 
   const cancel = useCallback(() => {
-    queue?.cancel(tabKey);
+    queue?.cancel(queueKey);
     void queryClient.cancelQueries({ queryKey });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryClient, queue, ws, workbookId, tabKey, session, draft]);
+  }, [queryClient, queue, queueKey, ws, workbookId, tabKey, session, draft]);
 
   return {
     data: noAccess ? undefined : query.data,

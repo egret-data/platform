@@ -5,6 +5,7 @@ import { sheetErrorText } from "../../sheetErrors";
 import type { ChartEditorFields } from "../../viz/ChartEditor";
 import { resolveChartSource } from "../../viz/chartSource";
 import { useSourceSession } from "../../viz/linking";
+import type { RunQueue } from "../../viz/runQueue";
 import { useSheetViz } from "../../viz/useSheetViz";
 import { DEFAULT_CHART_TYPE, chartEditorFields, emptyVizParams, rangeColumns } from "../../viz/vizTabs";
 
@@ -27,20 +28,20 @@ function headersOf(source: VizSource): SheetViz {
 }
 
 /** The fields a chart can use of `source`, for its editor: of a table, of a range (its first row), or of a pivot what the pivot shows. */
-export function useChartFields({ workbookId, chartId, source, tabs, savedRev }: { workbookId: string; chartId: string; source: VizSource | null; tabs: readonly SheetTab[]; savedRev: number | null }): ChartFields {
+export function useChartFields({ workbookId, chartId, source, tabs, queue, savedRev }: { workbookId: string; chartId: string; source: VizSource | null; tabs: readonly SheetTab[]; queue: RunQueue | null; savedRev: number | null }): ChartFields {
   const resolved = useMemo(() => (source === null ? null : resolveChartSource(source, tabs)), [source, tabs]);
   const open = useSourceSession(workbookId, resolved?.ok === true ? resolved.openKey : null);
   const isRange = resolved?.ok === true && resolved.kind === "range";
   const draft = useMemo(() => (source === null || !isRange ? null : headersOf(source)), [source, isRange]);
-  // Beside the queue, which holds one run per chart: this one is not its drawing.
-  const headers = useSheetViz({ workbookId, tabKey: chartId, session: open.data === undefined ? null : (open.data.session ?? ""), draft, enabled: isRange, savedRev, noun: "chart" });
+  const forbidden = open.error === undefined ? null : sourceForbiddenObject(open.error);
+  // In the queue under a name of its own: the queue holds one run per name, and this one is not the drawing. Never one more than the queue allows.
+  const headers = useSheetViz({ workbookId, tabKey: chartId, session: open.data === undefined ? null : (open.data.session ?? ""), draft, enabled: isRange && queue !== null, savedRev, noun: "chart", refused: forbidden !== null, queue: queue ?? undefined, queueKey: `${chartId}:headers`, priority: "editor" });
   const fields = useMemo(() => {
     if (resolved?.ok !== true || open.data === undefined) return null;
     if (resolved.kind === "range") return headers.data === undefined || headers.error !== undefined ? null : chartEditorFields({ kind: "range", columns: rangeColumns(headers.data.columns), sourceTab: resolved.sourceTab });
     const columns = open.data.columns ?? [];
     return resolved.kind === "pivot" ? chartEditorFields({ kind: "pivot", columns, sourceTab: resolved.sourceTab, pivotTab: resolved.pivotTab! }) : chartEditorFields({ kind: "tab", columns, sourceTab: resolved.sourceTab });
   }, [resolved, open.data, headers.data, headers.error]);
-  const forbidden = open.error === undefined ? null : sourceForbiddenObject(open.error);
   const { error: unread } = headers;
   let problem: string | null = null;
   if (resolved !== null && !resolved.ok) problem = resolved.message;

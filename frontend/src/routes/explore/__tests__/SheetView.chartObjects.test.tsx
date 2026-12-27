@@ -33,11 +33,14 @@ interface Run {
 }
 let server: FakeObjectsServer;
 let runs: Run[];
+/** Each run waits for the test: how many are out, the most there were, and the way to let one go. */
+let held: { out: number; most: number; go: (() => void)[] } | null;
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   sessionStorage.clear();
   stubLayout();
   runs = [];
+  held = null;
   h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
 });
 afterEach(() => {
@@ -58,6 +61,12 @@ async function open(doc: WorkbookDoc) {
       if (run === null) return base(input, init);
       const body = JSON.parse(init!.body as string) as Omit<Run, "id">;
       runs.push({ id: run[1]!, ...body });
+      if (held !== null) {
+        const h2 = held;
+        h2.most = Math.max(h2.most, ++h2.out);
+        await new Promise<void>(r => h2.go.push(r));
+        h2.out -= 1;
+      }
       const { dimensions, metrics } = body.draft.params.spec;
       const names = dimensions.length + metrics.length > 0 ? [...dimensions, ...metrics] : ["Month", "Total"];
       const answer = { columns: names.map((name, i) => ({ name, type: i === 0 ? "varchar" : "double" })), rows: [[run[1], runs.length]], truncated: false, warnings: [], masked_fields: [], data_as_of: "2026-12-27T00:00:00Z" };
@@ -198,8 +207,11 @@ describe("Insert > Chart", () => {
     fireEvent.doubleClick(frame("a"));
     await pass(200);
     expect(panel()).not.toBeInTheDocument();
-    await u.click(screen.getByRole("button", { name: "Actions for Chart a" }));
-    expect(screen.queryByRole("menuitem", { name: "Edit chart" })).toBeNull();
+    // Nothing is left for its menu.
+    expect(screen.queryByRole("button", { name: "Actions for Chart a" })).toBeNull();
+    fireEvent.keyDown(frame("a"), { key: "Delete" });
+    await pass(600);
+    expect(server.objectOps).toEqual([]);
   });
 
   it("a refused insert says why and opens nothing", async () => {
@@ -210,6 +222,51 @@ describe("Insert > Chart", () => {
     await menuItem(u, "Insert", "Chart");
     expect(await screen.findByText("The chart needs a free cell.")).toBeInTheDocument();
     expect(panel()).not.toBeInTheDocument();
+  });
+});
+
+describe("the runs of the open workbook", () => {
+  it("are at most three at once, also with the editor of a range chart reading its columns, which goes first", async () => {
+    const u = user();
+    const own = Array.from({ length: 6 }, (_, i) => chart(`r${i}`, { anchor: { r: i, c: i } }, { source: RANGE, params: params("Month", null) }));
+    held = { out: 0, most: 0, go: [] };
+    await open(sheetDoc(own));
+    await waitFor(() => expect(runs).toHaveLength(3));
+    await edit(u, "r5");
+    await pass(300);
+    expect(held.out).toBe(3);
+    const headers = () => runs.filter(r => r.draft.params.spec.row_limit === 1).length;
+    expect(headers()).toBe(0);
+    for (let i = 0; i < 2; i++) await act(async () => held!.go.shift()!());
+    await pass(100);
+    await waitFor(() => expect(headers()).toBe(1));
+    for (let i = 0; i < 20 && held.go.length > 0; i++) {
+      await act(async () => held!.go.shift()!());
+      await pass(20);
+    }
+    expect(new Set(runs.map(r => r.id)).size).toBe(6);
+    expect(held.most).toBe(3);
+  });
+});
+
+describe("the Name box", () => {
+  it("goes to a chart by its name, on another sheet too, with the keys on it, and has it in its list", async () => {
+    const u = user();
+    const doc = sheetDoc([ORDERS, chart("a")]);
+    doc.tabs = [...doc.tabs!, { key: "s2", name: "Other", kind: "sheet", objects: [chart("b", { name: "Far one" })] }];
+    await open(doc);
+    await go(u, "chart a");
+    await pass(300);
+    expect(selected("a")).toBe(true);
+    expect(document.activeElement).toBe(frame("a"));
+    expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("Chart a");
+    await u.click(screen.getByRole("button", { name: "Go to table, chart or tab" }));
+    expect(within(await screen.findByRole("group", { name: "Charts" })).getAllByRole("menuitem").map(i => i.textContent)).toEqual(["Chart a", "Far one"]);
+    await u.click(screen.getByRole("menuitem", { name: "Far one" }));
+    await pass(600);
+    await waitFor(() => expect(frame("b")).not.toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(frame("b")));
+    expect(selected("b")).toBe(true);
   });
 });
 
@@ -310,6 +367,8 @@ describe("changes in the editor", () => {
     await pass(50);
     await waitFor(() => expect(runs.length).toBe(before + 1));
     expect(runs.at(-1)!.draft.viz_type).toBe("line");
+    // The editor has it too, before the document does.
+    expect(within(panel()!).getByRole("button", { name: "Chart type: Line" })).toBeInTheDocument();
     expect(updates()).toEqual([]);
     await pass(1500);
     expect(updates().map(o => o.viz.viz_type)).toEqual(["line"]);

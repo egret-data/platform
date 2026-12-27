@@ -91,6 +91,7 @@ export interface SheetTabGridProps {
   /** The name box asked for another tab (a tab name or `Other!C3`): the workbook switches there. */
   /** The workbook's connected tables, for the name box. */
   namedTables?: readonly NamedTable[];
+  namedCharts?: readonly NamedTable[];
   onJumpTab?: (jump: Jump) => void;
   /** A jump that arrived with this tab (the name box on another tab asked for `Here!C3`); `seq` makes each one new. */
   jumpRequest?: JumpRequest | null;
@@ -181,7 +182,7 @@ function stopAtTables(next: GridSelection, before: GridSelection, footprints: re
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], namedTables, onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo, onPivotOpen, canToggle = true }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], namedTables, namedCharts, onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo, onPivotOpen, canToggle = true }: SheetTabGridProps) {
   // The screen knows every undo stack; without it (a grid on its own) this sheet's is all there is.
   const undo = onUndo ?? (() => void ops.undo());
   const redo = onRedo ?? (() => void ops.redo());
@@ -660,7 +661,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     (j: Jump) => {
       // A table of this sheet is entered, scrolled to first when it is far away.
       if (j.kind === "table" && enterTable(j.id)) return;
-      if (j.kind === "table" || j.kind === "tab" || (j.tab !== undefined && j.tab !== tab)) {
+      if (j.kind === "table" || j.kind === "chart" || j.kind === "tab" || (j.tab !== undefined && j.tab !== tab)) {
         onJumpTab?.(j);
         return;
       }
@@ -1010,9 +1011,10 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         <WorkbookFormulaBar
           mode="cell"
           nameBox={{
-            address: object?.type === "table" ? object.name : shownAddress,
+            address: object?.type === "table" || object?.type === "chart" ? object.name : shownAddress,
             tabNames,
             tables: namedTables,
+            charts: namedCharts,
             limits: { rows: source.rowCount(), cols: source.colCount() },
             onJump: jumpTo,
             // Esc in the box goes back to where the person was: into the table, when one is selected.

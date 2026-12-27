@@ -114,6 +114,7 @@ import { useInsertObject } from "@/components/sheets/objects/useInsertObject";
 import { ChartObjectPane } from "@/components/sheets/objects/chart/ChartObjectPane";
 import type { ChartChoice } from "@/components/sheets/objects/chart/insertChart";
 import type { ChartObjectDoc } from "@/components/sheets/objects/chart/chartOps";
+import type { ChartSelect } from "@/components/sheets/objects/chart/useChartHost";
 import { chartAnchor, chartFrom, insertChartObject, withChartSheet } from "@/components/sheets/objects/chart/insertChart";
 import { chartSourceTabs } from "@/components/sheets/viz/chartSource";
 import { useInsertPivot } from "@/components/sheets/objects/pivot/useInsertPivot";
@@ -905,6 +906,8 @@ function Workbench({
   /** The tab whose grid takes the focus once it is there. */
   const focusGridFor = useRef<string | null>(null);
   const [enterTable, setEnterTable] = useState<EnterRequest | null>(null);
+  /** The chart the open sheet selects: just inserted, or gone to. */
+  const [chartMade, setChartMade] = useState<ChartSelect | null>(null);
   const onTableEntered = useCallback(() => setEnterTable(null), []);
   /** To a table, wherever it is: its sheet opens, scrolls to it and gives it the keys. One that fills its sheet is that sheet. */
   const jumpToTable = useCallback(
@@ -922,8 +925,21 @@ function Workbench({
     },
     [edit, value.doc],
   );
+  /** To a chart, wherever it is: its sheet opens and scrolls to it, and it is selected with the keys. */
+  const jumpToChart = useCallback(
+    (key: string) => {
+      const found = findObject(value.doc, key);
+      if (found?.object.type !== "chart") return;
+      const { r, c } = found.object.anchor;
+      setPendingJump(p => ({ key: found.host.key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: key, reveal: { r0: r, c0: c, r1: r + CHART_REACH.rows, c1: c + CHART_REACH.cols }, near: true }));
+      setChartMade(m => ({ id: key, seq: (m?.seq ?? 0) + 1, focus: true }));
+      edit(x => ({ ...x, doc: { ...x.doc, active_tab: found.host.key } }));
+    },
+    [edit, value.doc],
+  );
   const jumpToTab = useCallback(
     (j: Jump) => {
+      if (j.kind === "chart") return jumpToChart(j.id);
       if (j.kind === "table") return jumpToTable(j.id);
       const name = (j.tab ?? "").toLowerCase();
       const target = (value.doc.tabs ?? []).find(t => t.name.toLowerCase() === name);
@@ -934,7 +950,7 @@ function Workbench({
       }
       edit(c => ({ ...c, doc: { ...c.doc, active_tab: target.key } }));
     },
-    [edit, jumpToTable, value.doc.tabs],
+    [edit, jumpToChart, jumpToTable, value.doc.tabs],
   );
   useEffect(() => {
     // A cell asked for on a data tab from another tab: land on it once that tab's rows are there.
@@ -945,7 +961,7 @@ function Workbench({
   const jumpOnData = useCallback(
     (j: Jump) => {
       if (j.kind === "table" && j.id === dataKey) return giveFocusToGrid();
-      if (j.kind === "table" || j.kind === "tab" || (j.tab !== undefined && j.tab.toLowerCase() !== (hostTab?.name ?? "").toLowerCase())) return jumpToTab(j);
+      if (j.kind === "table" || j.kind === "chart" || j.kind === "tab" || (j.tab !== undefined && j.tab.toLowerCase() !== (hostTab?.name ?? "").toLowerCase())) return jumpToTab(j);
       // On a data tab a range lands on its top-left cell: the grid has no programmatic range selection.
       if (j.kind === "cell") landOn(j.c, j.r);
       else landOn(j.c0, j.r0);
@@ -1202,6 +1218,7 @@ function Workbench({
   const optionsOf = optionsTable(selectedTable, sheetTables);
   const tableNames = tableObjects(value.doc).map(({ table }) => ({ key: table.id, name: table.name }));
   const namedTables = tableObjects(value.doc).map(({ host, table }) => ({ id: table.id, name: table.name, tab: host.key }));
+  const namedCharts = tabsNow.flatMap(host => (host.objects ?? []).flatMap(o => (o.type === "chart" ? [{ id: o.id, name: o.name, tab: host.key }] : [])));
   /** The table over the sheet's cells that has the selection: the status bar and Go to row are about it. */
   const statusTable = sheetTab ? selectedTable : null;
   // The table that fills a sheet is renamed with it, in the one change: at schema 1 the two were one thing.
@@ -1275,7 +1292,6 @@ function Workbench({
   };
   const panelChart = (panelKind === "chart" && sheetTab ? tab?.objects?.find((o): o is ChartObjectDoc => o.type === "chart" && o.id === panelKey) : undefined) ?? null;
   const insertChart = useInsertObject("chart", { docNow: editor.docNow, ops: () => sheetOps.current, gate: leaseGate.gate });
-  const [chartMade, setChartMade] = useState<{ id: string; seq: number } | null>(null);
   const placeChart = async () => {
     if (chartChoice.source === null) return;
     const { source: from, beside } = chartChoice;
@@ -1735,6 +1751,7 @@ function Workbench({
               address: formatAddress(selectedRow, activeCol),
               tabNames: tabsNow.map(t => t.name),
               tables: namedTables,
+              charts: namedCharts,
               limits: { rows: Math.max(1, rowCount ?? 1), cols: Math.max(1, visible.length) },
               onJump: jumpOnData,
               onDone: giveFocusToGrid,
@@ -1886,6 +1903,7 @@ function Workbench({
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
               namedTables={namedTables}
+              namedCharts={namedCharts}
               onJumpTab={jumpToTab}
               jumpRequest={pendingJump !== null && pendingJump.key === activeKey ? pendingJump : null}
               commentMarks={tabMarks}

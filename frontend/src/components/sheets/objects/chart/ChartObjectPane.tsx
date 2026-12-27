@@ -41,10 +41,10 @@ export function ChartObjectPane({ workbookId, chart, tabs, queue, savedRev, canW
   const ws = useParams().workspace ?? "";
   const { viz } = chart;
   const run = useChartRun({ workbookId, chart, tabs, queue, visible: true, editing: true, savedRev });
-  const own = useChartFields({ workbookId, chartId: chart.id, source: viz.source, tabs, savedRev });
+  const own = useChartFields({ workbookId, chartId: chart.id, source: viz.source, tabs, queue, savedRev });
   /** The source picked a moment ago: the chart moves to it once it is known which of its fields are there. */
   const [next, setNext] = useState<VizSource | null>(null);
-  const other = useChartFields({ workbookId, chartId: chart.id, source: next, tabs, savedRev });
+  const other = useChartFields({ workbookId, chartId: chart.id, source: next, tabs, queue, savedRev });
   const [notice, setNotice] = useState<string | null>(null);
   const { fields: found } = other;
   const refused = other.forbidden !== null ? `You do not have access to ${other.forbidden}, so the chart keeps its source.` : other.problem;

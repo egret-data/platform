@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 import type { OpenTabResponse, SheetColumnMeta, SheetTab, VizRunResponse } from "@/api/generated/model";
 import { sourceForbiddenObject } from "@/api/sheets";
@@ -33,15 +33,6 @@ export interface ChartRun {
 
 const NONE: readonly string[] = [];
 
-/** Takes the rows of a chart out of the browser: its answers under every session and draft. */
-export function forgetRows(client: QueryClient, ws: string, workbookId: string, chartId: string): void {
-  for (const query of client.getQueryCache().findAll({ queryKey: ["sheetsRunViz", ws, workbookId, chartId] })) {
-    if (query.getObserversCount() === 0) client.getQueryCache().remove(query);
-    // The one on screen keeps its error: taken away it would be asked for again at once.
-    else if (query.state.data !== undefined) query.setState({ ...query.state, data: undefined });
-  }
-}
-
 /**
  * Runs one chart of a sheet as its viewer, through the workbook's queue: on screen first, then the ones just off it. It reads the
  * session its source shares with every other chart on it. The answer is kept for a minute after the chart is let go, so scrolling
@@ -64,13 +55,11 @@ export function useChartRun({ workbookId, chart, tabs, queue, visible, editing =
   // A session that could not be opened again is not one to read with.
   // A source that cannot be pinned to a moment (not Iceberg) has none: "" asks the server to read it as an open of it would.
   const session = open.error === undefined && open.data !== undefined ? (open.data.session ?? "") : null;
-  const run = useSheetViz({ workbookId, tabKey: chart.id, session, draft: viz, enabled: wanted && queue !== null, savedRev, noun: "chart", queue: queue ?? undefined, priority: editing ? "editor" : visible ? "visible" : "near" });
+  const shut = open.error !== undefined && sourceForbiddenObject(open.error) !== null;
+  const run = useSheetViz({ workbookId, tabKey: chart.id, refused: shut, session, draft: viz, enabled: wanted && queue !== null, savedRev, noun: "chart", queue: queue ?? undefined, priority: editing ? "editor" : visible ? "visible" : "near" });
   const { error: failure, data } = run;
 
-  const refused = (open.error !== undefined && sourceForbiddenObject(open.error) !== null) || failure?.code === "source_forbidden";
-  useEffect(() => {
-    if (refused) forgetRows(client, ws, workbookId, chart.id);
-  }, [refused, client, ws, workbookId, chart.id]);
+  const refused = shut || failure?.code === "source_forbidden";
 
   // The session expired: its source is opened again, once until an answer comes. The other charts on it may have done so already.
   const expired = failure?.status === 410 ? session : null;

@@ -82,6 +82,15 @@ describe("parseNameBox with connected tables", () => {
     expect(parse("plan")).toEqual({ ok: true, jump: { kind: "table", tab: "s3", id: "t1" } });
     expect(parse("budget")).toEqual({ ok: true, jump: { kind: "tab", tab: "Budget" } });
   });
+  it("finds a chart after a table and a tab of that name, and says it knows charts", () => {
+    const charts = [{ id: "c1", name: "Plan", tab: "s1" }, { id: "c2", name: "Revenue", tab: "s1" }, { id: "c3", name: "Budget", tab: "s2" }];
+    const find = (text: string) => parseNameBox(text, ["Budget"], { rows: 100, cols: 26 }, tables, charts);
+    expect(find("revenue")).toEqual({ ok: true, jump: { kind: "chart", tab: "s1", id: "c2" } });
+    expect(find("plan")).toMatchObject({ jump: { kind: "table" } });
+    expect(find("budget")).toMatchObject({ jump: { kind: "tab" } });
+    expect(find("nothing")).toEqual({ ok: false, error: 'There is no cell, table, chart or tab named "nothing".' });
+    expect(find("")).toEqual({ ok: false, error: "Type a cell such as B5, a range such as A1:D20, or a table, chart or tab name." });
+  });
   it("names tables in what it says only where there are some", () => {
     expect(parse("nothing")).toEqual({ ok: false, error: 'There is no cell, table or tab named "nothing".' });
     expect(parseNameBox("nothing", [], { rows: 100, cols: 26 })).toEqual({ ok: false, error: 'There is no cell or tab named "nothing".' });

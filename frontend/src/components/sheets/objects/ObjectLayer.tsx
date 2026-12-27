@@ -72,13 +72,20 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
   const root = useRef<HTMLDivElement | null>(null);
   const nodes = useRef(new Map<string, HTMLElement>());
   const frozenWidth = cols.offset(frozenCols);
-  /** A chart that was let go and whose change is on its way: it stays where it was dropped, and goes back if that is refused. */
-  const [held, setHeld] = useState<{ id: string; place: ChartPlace } | null>(null);
+  /** The charts that were let go and whose change is on its way: each stays where it was dropped, and goes back if that is refused. */
+  const [held, setHeld] = useState<ReadonlyMap<string, ChartPlace>>(() => new Map());
+  const hold = (id: string, place: ChartPlace | null) =>
+    setHeld(was => {
+      const next = new Map(was);
+      if (place === null) next.delete(id);
+      else next.set(id, place);
+      return next;
+    });
   const placed = useMemo((): Placed[] => {
     // Charts float over cells and tables, so they come last; the sort keeps the list's order within each group.
     const ordered = [...objects].sort((a, b) => Number(a.type === "chart") - Number(b.type === "chart"));
     return ordered.map(listed => {
-      const object = listed.type === "chart" && listed.id === held?.id ? { ...listed, ...held.place } : listed;
+      const object = listed.type === "chart" ? { ...listed, ...held.get(listed.id) } : listed;
       const range = footprintOf(object, extents?.get(object.id));
       const { r, c } = object.anchor;
       const box = range === null || object.type === "chart" ? { x: cols.offset(c), y: rows.offset(r), w: object.type === "chart" ? Math.round(object.px.w * zoom) : 0, h: object.type === "chart" ? Math.round(object.px.h * zoom) : 0 } : boxOf(range, rows, cols);
@@ -194,7 +201,7 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
                   <ObjectHandles selected={object.id === selectedId} object={object} box={box} rows={rows} cols={cols} scroller={scroller} marker={marker} header={header} frozenWidth={frozenWidth} onCommit={ops => onDrop(ops, "table")} />
                 )}
                 {onDrop !== undefined && object.type === "chart" && object.fill_sheet !== true && (
-                  <ChartHandles selected={object.id === selectedId} chart={object} box={box} rows={rows} cols={cols} scroller={scroller} marker={marker} header={header} frozenWidth={frozenWidth} zoom={zoom} onHold={place => setHeld(place === null ? null : { id: object.id, place })} onCommit={ops => onDrop(ops, "chart")} />
+                  <ChartHandles selected={object.id === selectedId} chart={object} box={box} rows={rows} cols={cols} scroller={scroller} marker={marker} header={header} frozenWidth={frozenWidth} zoom={zoom} onHold={place => hold(object.id, place)} onCommit={ops => onDrop(ops, "chart")} />
                 )}
                 {!all && Object.entries(EDGES).map(([edge, place]) => <div key={edge} aria-hidden data-edge={edge} className={cn("pointer-events-auto absolute", place)} onPointerDown={() => onSelect(object.id)} />)}
               </div>

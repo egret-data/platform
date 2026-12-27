@@ -121,7 +121,7 @@ test.describe("Sheets G5: charts on a sheet", () => {
       await page.mouse.up();
     };
     await page.mouse.click(b.x + 200, b.y + 150);
-    await expect(page.getByRole("textbox", { name: "Name box" })).toHaveValue("A1");
+    await expect(page.getByRole("textbox", { name: "Name box" })).toHaveValue("One");
     await expect(box(page, "c1").locator('[data-name="chart-object"]')).toHaveAttribute("data-selected", "true");
     expect(ops(server)).toEqual([]);
     await drag(b.x + 200, b.y + 150, 125, 45, "g5-drag");

@@ -204,6 +204,27 @@ describe("moving, sizing and stacking a chart", () => {
     expect(runs).toHaveLength(1);
   });
 
+  it("two dropped one after the other each stay where they were dropped until their own answer", async () => {
+    let first!: () => void;
+    let second!: () => void;
+    replies = [new Promise<void>(r => (first = r)), new Promise<void>(r => (second = r))];
+    await mount([A, B]);
+    await drawn();
+    await drawn("b");
+    await dragBy(frame("a"), 250, 45);
+    await dragBy(frame("b"), 120, 21);
+    const at = () => [box("a").style.transform, box("b").style.transform];
+    const dropped = ["translate3d(360px, 63px, 0)", "translate3d(480px, 105px, 0)"];
+    expect(at()).toEqual(dropped);
+    await act(async () => first());
+    await settle();
+    expect(at()).toEqual(dropped);
+    await act(async () => second());
+    await settle();
+    expect(at()).toEqual(dropped);
+    expect(sent()).toHaveLength(2);
+  });
+
   it("Escape during the drag, a click, and a drag back to where it began send nothing", async () => {
     await mount();
     await drawn();
@@ -288,6 +309,16 @@ describe("the menu of a chart", () => {
     await drawn();
     expect(within(box("a")).queryByRole("button")).toBeNull();
     await dragBy(frame("a"), 250, 45);
+    fireEvent.keyDown(frame("a"), { key: "Delete" });
+    await settle();
+    expect(sent()).toEqual([]);
+  });
+
+  it("on a phone a writer reads too: no stacking, copy or delete, by menu or by key", async () => {
+    await mount([A], { viewOnly: true }, { canSave: true });
+    await drawn();
+    expect(names(await menu("a"))).toEqual(["Save to dashboard"]);
+    fireEvent.keyDown(document.body, { key: "Escape" });
     fireEvent.keyDown(frame("a"), { key: "Delete" });
     await settle();
     expect(sent()).toEqual([]);
@@ -428,6 +459,47 @@ describe("what a chart says in place of its drawing", () => {
   });
 });
 
+describe("a chart whose source was refused starts empty", () => {
+  const again = () => act(async () => void client.invalidateQueries({ queryKey: ["sheetsRunViz", WS, WORKBOOK, "a"] }));
+  const refresh = async () => {
+    const { refreshSource } = await import("../../../viz/linking");
+    await act(async () => refreshSource(client, WS, WORKBOOK, "t1").catch(() => undefined));
+  };
+  const change = () => act(async () => live.set({ ...live.now, tabs: live.now.tabs!.map(t => (t.key === "s1" ? { ...t, objects: [{ ...A, viz: { ...A.viz, viz_type: "line" } }] } : t)) }));
+  const says = () => box("a").textContent;
+
+  it.each([["its source is refreshed", refresh], ["someone changes it", change], ["it is run again", again]])("when %s", async (_, next) => {
+    await mount();
+    await drawn();
+    answer = () => forbidden;
+    await again();
+    await waitFor(() => expect(says()).toContain("You don't have access"));
+    let go!: (r: Reply) => void;
+    answer = () => new Promise<Reply>(r => (go = r));
+    const before = runs.length;
+    await next();
+    await waitFor(() => expect(runs.length).toBeGreaterThan(before));
+    expect(drawing("a")).toBeNull();
+    await act(async () => go(rowsOf("a", 2)));
+    await waitFor(() => expect(drawing("a")).toBe('[["a",2]]'));
+  });
+
+  it("when its open was refused and is asked again", async () => {
+    await mount();
+    await drawn();
+    const real = server.handle.bind(server);
+    server.handle = (m, u, b, hd) => (u.endsWith("/tabs/t1/open") ? forbidden : real(m, u, b, hd));
+    await refresh();
+    await waitFor(() => expect(says()).toContain("You don't have access"));
+    server.handle = real;
+    answer = () => new Promise<Reply>(() => undefined);
+    const before = runs.length;
+    await refresh();
+    await waitFor(() => expect(runs.length).toBeGreaterThan(before));
+    expect(drawing("a")).toBeNull();
+  });
+});
+
 describe("which charts run", () => {
   it("a source without a session (not pinned to a moment) draws too, and again once it was refreshed", async () => {
     const real = server.handle.bind(server);
@@ -494,6 +566,23 @@ describe("which charts run", () => {
     expect(most).toBe(3);
     expect(new Set(runs.map(r => r.session)).size).toBe(1);
     expect(runs.slice(-2).map(r => r.id).sort()).toEqual(["n1", "n2"]);
+  });
+
+  it("one that comes on screen goes before one that waits just off it", async () => {
+    const held: (() => void)[] = [];
+    answer = id => new Promise<Reply>(r => held.push(() => r(rowsOf(id))));
+    const on = ["v1", "v2", "v3"].map((id, i) => chart(id, { anchor: { r: i, c: i } }));
+    await mount([...on, chart("n1", { anchor: { r: 26, c: 0 } })]);
+    await waitFor(() => expect(runs).toHaveLength(3));
+    await settle(350);
+    await act(async () => live.set({ ...live.now, tabs: live.now.tabs!.map(t => (t.key === "s1" ? { ...t, objects: [...t.objects!, chart("v4", { anchor: { r: 3, c: 3 } })] } : t)) }));
+    await settle(50);
+    expect(runs).toHaveLength(3);
+    await act(async () => held.shift()!());
+    await waitFor(() => expect(runs).toHaveLength(4));
+    expect(runs[3]!.id).toBe("v4");
+    await act(async () => held.shift()!());
+    await waitFor(() => expect(runs.at(-1)!.id).toBe("n1"));
   });
 
   it("a click on it selects the chart and not the cell under it; the toolbar says what is selected", async () => {

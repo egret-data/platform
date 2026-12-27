@@ -8,6 +8,12 @@ import { hostCanvas } from "../hostCanvas";
 import { chartOps, type ChartObjectDoc } from "./chartOps";
 import type { ChartHost } from "./ChartObject";
 
+export interface ChartSelect {
+  id: string;
+  seq: number;
+  focus?: boolean;
+}
+
 /** What the workbook screen gives the charts of its open sheet. */
 export interface ChartScreen {
   doc: WorkbookDoc;
@@ -22,8 +28,8 @@ export interface ChartScreen {
   shown?: (chart: ChartObjectDoc) => ChartObjectDoc;
   /** The chart whose editor is open. */
   editing?: string | null;
-  /** Selects this chart once it is on the sheet: it was just inserted. */
-  select?: { id: string; seq: number } | null;
+  /** Selects this chart once it is on the sheet: it was just inserted, or asked for by its name, and then it also takes the focus. */
+  select?: ChartSelect | null;
 }
 
 /** The host of a sheet's charts, and the dialog that adds one to a dashboard. */
