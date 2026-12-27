@@ -1347,6 +1347,35 @@ mod tests {
         }
     }
 
+    /// A lookup answers its first match: the first one the person sees, so the same order as the
+    /// rows on screen.
+    #[test]
+    fn a_lookup_meets_the_rows_in_the_order_of_the_screen() {
+        let columns: Vec<EngineColumn> =
+            [("note", "varchar"), ("order_id", "bigint"), ("m", "json")]
+                .into_iter()
+                .map(|(name, ty)| EngineColumn {
+                    name: name.into(),
+                    ty: ty.into(),
+                })
+                .collect();
+        let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+        for sort in [
+            vec![],
+            vec![SortSpec {
+                column: "note".into(),
+                dir: SortDir::Desc,
+            }],
+        ] {
+            let screen =
+                crate::index::total_order(&sort, None, &columns, &names, &["m".to_string()])
+                    .unwrap();
+            let order = crate::seek::order_by_clause(&screen);
+            let sql = ordered_source("t", &columns, &sort);
+            assert!(sql.contains(&format!("OVER (ORDER BY {order})")), "{sql}");
+        }
+    }
+
     #[test]
     fn masked_follows_dependencies_transitively_and_through_lookups() {
         let other = LookupSource {
