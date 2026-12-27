@@ -13,13 +13,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Worksheet, XlsxError};
 use serde_json::Value;
 
-use super::format::{classify, CellValue};
+use super::format::{classify, CellValue, DATE_FORMAT};
 use super::xlsx::{fit_text, set_sheet_name, workbook_beside, xlsx_err};
 use super::{Counts, ExportWarning, Result, Written};
 use crate::dto::{BorderSide, BorderStyle, Cell, CellRange, ColumnType, HAlign, VAlign, Wrap};
 use crate::import::detect::number_text;
 use crate::import::xlsx_formats::MAX_MERGED_CELLS;
 use crate::sheet::content::{Grid, StyleAttrs, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT};
+use crate::sheet::overlay::date_serial;
 
 /// What a cell without a font or a size shows (the grid font). The file's default is the same,
 /// so only a font the user chose is one in the file.
@@ -111,7 +112,8 @@ impl StyledSheet {
 
         out.rules_left_out = rules_left_out;
 
-        let mut index: HashMap<&StyleAttrs, usize> = HashMap::new();
+        // By look, and whether it gets the format of a date.
+        let mut index: HashMap<(&StyleAttrs, bool), usize> = HashMap::new();
         for (&(r, c), cell) in grid.cells.range((range.r0, 0)..=(last, u32::MAX)) {
             if c < range.c0 || c > range.c1 {
                 continue;
@@ -120,8 +122,16 @@ impl StyledSheet {
             if v == Cell::Null && cell.style.is_default() {
                 continue;
             }
-            let style = *index.entry(&cell.style).or_insert_with(|| {
-                out.styles.push(cell.style.clone());
+            let (v, is_date) = match real_date(&v) {
+                Some(serial) => (serial, cell.style.num_fmt.is_none()),
+                None => (v, false),
+            };
+            let style = *index.entry((&cell.style, is_date)).or_insert_with(|| {
+                let mut style = cell.style.clone();
+                if is_date {
+                    style.num_fmt = Some(DATE_FORMAT.into());
+                }
+                out.styles.push(style);
                 out.styles.len() - 1
             });
             out.cells.push((r, c, v, style));
@@ -248,6 +258,16 @@ fn format(s: &StyleAttrs) -> Format {
         f = f.set_border_left(b).set_border_left_color(c);
     }
     f
+}
+
+/// A date (the label of a pivot's date group) as the number Excel keeps for it. Text before
+/// March 1900: Excel's calendar is a day off there.
+fn real_date(v: &Cell) -> Option<Cell> {
+    let Cell::D { v } = v else { return None };
+    let serial = date_serial(v).filter(|n| *n >= 61.0)?;
+    Some(Cell::N {
+        v: serial.to_string(),
+    })
 }
 
 /// Write `sheet` to `path`, its one worksheet named after `name`. `Ok(None)`: `stop` was set.

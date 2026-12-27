@@ -215,10 +215,7 @@ async fn runs_are_checked_and_what_later_tasks_build_answers_501() {
     };
     let at = json!({ "r": 1, "c": 1 });
     for (body, want) in [
-        (
-            json!({ "session": "x", "at": at }),
-            StatusCode::NOT_IMPLEMENTED,
-        ),
+        (json!({ "session": "x", "at": at }), StatusCode::BAD_REQUEST),
         (json!({ "session": "x" }), StatusCode::BAD_REQUEST),
         (
             json!({ "session": "x", "at": at, "cell": {} }),
@@ -227,7 +224,9 @@ async fn runs_are_checked_and_what_later_tasks_build_answers_501() {
     ] {
         let (s, v) = drill(body.clone()).await;
         assert_eq!(s, want, "{body}: {v}");
-        if want == StatusCode::BAD_REQUEST {
+        if body.get("at").is_some() && body.get("cell").is_none() {
+            assert_eq!(v["code"], "invalid_session", "{v}");
+        } else {
             assert_eq!(v["details"]["field"], json!("at"), "{v}");
         }
     }

@@ -33,7 +33,7 @@ use crate::dto::{
     Workbook,
 };
 use crate::extract::{links, write};
-use crate::pivot_engine::{self, Placed, PreparedPivots, Wait, Want};
+use crate::pivot_engine::{self, NoKeys, Placed, PreparedPivots, Wait, Want};
 use crate::routes::{CELLS_BODY_LIMIT_BYTES, SHEETS_BODY_LIMIT_BYTES};
 use crate::routes_extract::{self, ExtractRefused, Prepared};
 use crate::routes_workbook::{
@@ -1406,6 +1406,61 @@ pub(crate) async fn run_pivots_on(
         objects,
         pivots_pending: waits,
     })
+}
+
+/// The keys of a value cell, and what the sheet it stands on reads: its pins and open time.
+pub(crate) type CellKeys = (
+    crate::viz::layout::DrillCell,
+    BTreeMap<String, i64>,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
+/// The keys behind cell `at` of pivot `id`, as `session`, one of the sheet it stands on, shows
+/// it: laid out for the requester at that session's pins, from their cache or by a run.
+pub(crate) async fn pivot_cell_keys(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    id: &str,
+    session: &str,
+    at: crate::dto::Anchor,
+) -> SheetsResult<CellKeys> {
+    let refuse = |m: &str| ApiError::from(ValidationError::new("at", m));
+    let is_pivot = |o: &SheetObject| matches!(o, SheetObject::Pivot { .. });
+    let named = |o: &SheetObject| is_pivot(o) && o.id() == id;
+    let host = wb.doc.tabs.iter().find(|t| t.objects.iter().any(named));
+    let host = host.ok_or_else(|| refuse("this pivot does not stand on a sheet; give cell"))?;
+    let (held, issued_at) = check_session(st, ctx, wb, &host.key, Some(session))?;
+    let pins = crate::lift_engine::read_pins(st, ctx, wb, held).await?;
+    let viewer = ctx.principal.user_id.0;
+    let key = CacheKey::new(wb.id, wb.rev, viewer, Some(session), &pins);
+    // Whether it has room depends on the pivots before it, on none after it.
+    let mut before = Vec::new();
+    for o in host.objects.iter().filter(|o| is_pivot(o)) {
+        before.push(o.id().to_string());
+        if o.id() == id {
+            break;
+        }
+    }
+    let want = Want {
+        only: Some(&before),
+        ..Want::new(&host.key, Wait::Full)
+    };
+    let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
+    let (of_pivots, tab, pivot) = (pivots.clone(), host.key.clone(), id.to_string());
+    let job = move |m: SheetModel, placed: Placed| {
+        let keys = of_pivots.cell_keys(&m, &placed, &tab, &pivot, at);
+        Ok((m, keys))
+    };
+    let (model, keys) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, job).await?;
+    st.sheets.cache.put(key, model);
+    let keys = keys.map_err(|e| match e {
+        NoKeys::Gone => internal("the pivot is not in the model"),
+        NoKeys::Outside => refuse("the cell is outside the pivot"),
+        NoKeys::Label => refuse("a heading or a label has no rows of its own; choose a value"),
+        NoKeys::NoResult(gap) => domain(SheetsHttpError::PivotUnavailable(gap)),
+    })?;
+    Ok((keys, pins, issued_at))
 }
 
 fn check_range(r: &CellRange) -> Result<(), ValidationError> {

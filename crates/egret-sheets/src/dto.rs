@@ -2612,6 +2612,7 @@ pub struct VizRunResponse {
 /// in the pivot's output (`at`, G4). Exactly one of them; both or neither is 400 on `at`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct VizDrillRequest {
+    /// Of the pivot's source table with `cell`; of the sheet the pivot stands on with `at`.
     pub session: String,
     /// Row and column keys of the cell (a total leaves out the rolled-up fields); `null` is the
     /// blank key.
@@ -2855,6 +2856,9 @@ pub enum ExportWarningCode {
     RulesNotExported,
     /// A CSV file of a formatted sheet tab holds values only.
     FormatsNotInCsv,
+    /// A pivot of a sheet tab was blocked, failed or not calculated in time: its place in the file
+    /// holds an error, and so do the formulas that read it. The message names it; one per pivot.
+    PivotWithoutResult,
 }
 
 /// One notice about a finished export (G7b): a fixed code, a sentence and a count.

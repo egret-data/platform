@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::dto::{
     Cell, CellRange, ColumnType, ExportFormat, ExportJob, ExportRequest, ExportScope, ExportState,
-    SheetTab, TabKind, VizColumn, VizRunRequest, Workbook,
+    ExportWarning, SheetTab, TabKind, VizColumn, VizRunRequest, Workbook,
 };
 use crate::export::job::{self, InsertError, JobRow};
 use crate::export::run::{run_job, AuditInfo, ExportPlan, JobInput, RowMap};
@@ -44,7 +44,7 @@ use crate::{seek, settings, window};
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/export",
     summary = "Export a tab as CSV or XLSX",
-    description = "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. Pivot and chart tabs export their flat result and offer no `selection`.",
+    description = "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. Pivot and chart tabs export their flat result and offer no `selection`.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -135,6 +135,7 @@ pub(crate) async fn start_export(
     // From here until the job is spawned, a dropped handler (the client went away) or a panic
     // must give the slot back: the guard does it, and is disarmed once `run_job` owns the row.
     let mut slot = job::QueuedSlot::new(&st.db, row.id);
+    let mut notices = Vec::new();
     let planned: SheetsResult<(Vec<ExportColumn>, ExportPlan, &'static str)> = async {
         Ok(match tab.kind {
             TabKind::Data => {
@@ -142,7 +143,8 @@ pub(crate) async fn start_export(
                 (c, p, "data")
             }
             TabKind::Sheet => {
-                let (c, p) = sheet_plan(&st, &ctx, &wb, &tab, &req, selection, cap).await?;
+                let (c, p, n) = sheet_plan(&st, &ctx, &wb, &tab, &req, selection, cap).await?;
+                notices = n;
                 (c, p, "sheet")
             }
             TabKind::Pivot | TabKind::Chart => {
@@ -208,6 +210,7 @@ pub(crate) async fn start_export(
         columns,
         plan,
         cap,
+        notices,
     };
     let token = svc.track(dto.id);
     tokio::spawn(run_job(st.clone(), input, token));
@@ -647,7 +650,7 @@ async fn sheet_plan(
     req: &ExportRequest,
     selection: Option<CellRange>,
     cap: u64,
-) -> SheetsResult<(Vec<ExportColumn>, ExportPlan)> {
+) -> SheetsResult<(Vec<ExportColumn>, ExportPlan, Vec<ExportWarning>)> {
     if let Some(token) = req.session.as_deref() {
         check_tab_session(st, ctx, wb, &tab.key, token)?;
     }
@@ -677,36 +680,57 @@ async fn sheet_plan(
     let tab_key = tab.key.clone();
     let want = Want::new(&tab.key, Wait::Full);
     let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
+    let of_pivots = pivots.clone();
     let gone = || Error::Internal(anyhow::anyhow!("export tab is not in the model"));
     if req.format == ExportFormat::Xlsx {
-        let (model, sheet) =
-            with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
+        let (model, sheet, notices) = with_model(
+            st,
+            ctx,
+            wb,
+            &key,
+            &pins,
+            issued_at,
+            pivots,
+            move |mut m, placed| {
                 let sheet = m.tab(&tab_key).map(|t| {
                     StyledSheet::new(&m.grid_shown(t), |r, c| m.value(t, r, c), selection, cap)
                 });
-                Ok((m, sheet))
-            })
-            .await?;
+                let notices = of_pivots.left_out(&mut m, &placed, &tab_key, &range);
+                Ok((m, sheet, notices))
+            },
+        )
+        .await?;
         st.sheets.cache.put(key, model);
         let sheet = sheet.ok_or_else(gone)?;
         let c0 = selection.map_or(0, |r| r.c0);
         return Ok((
             letter_columns(c0..c0 + sheet.columns),
             ExportPlan::Styled(Arc::new(sheet)),
+            notices,
         ));
     }
-    let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
-        let cells = m
-            .tab(&tab_key)
-            .map(|t| {
-                (
-                    has_formats(&m.grid_shown(t), range),
-                    rules_on(&t.grid, &range),
-                )
-            })
-            .zip(m.read(&tab_key, range));
-        Ok((m, cells))
-    })
+    let (model, cells, notices) = with_model(
+        st,
+        ctx,
+        wb,
+        &key,
+        &pins,
+        issued_at,
+        pivots,
+        move |mut m, placed| {
+            let cells = m
+                .tab(&tab_key)
+                .map(|t| {
+                    (
+                        has_formats(&m.grid_shown(t), range),
+                        rules_on(&t.grid, &range),
+                    )
+                })
+                .zip(m.read(&tab_key, range));
+            let notices = of_pivots.left_out(&mut m, &placed, &tab_key, &range);
+            Ok((m, cells, notices))
+        },
+    )
     .await?;
     st.sheets.cache.put(key, model);
     let ((formatted, rules), cells) = cells.ok_or_else(gone)?;
@@ -730,6 +754,7 @@ async fn sheet_plan(
                         formatted,
                         rules,
                     },
+                    notices,
                 ));
             }
             (0, 0, rmax, cmax)
@@ -751,6 +776,7 @@ async fn sheet_plan(
             formatted,
             rules,
         },
+        notices,
     ))
 }
 

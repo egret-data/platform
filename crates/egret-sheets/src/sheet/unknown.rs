@@ -215,6 +215,27 @@ impl SheetModel {
         })
     }
 
+    /// Whether a formula in `range` of `tab` rests on a cell of `area`, which is on sheet `on`.
+    pub(crate) fn rests_on(
+        &mut self,
+        tab: &str,
+        range: &CellRange,
+        on: &str,
+        area: &Unknown,
+    ) -> bool {
+        let key = |m: &Self, t: &str| m.tab(t).map(|t| t.sheet);
+        let (Some(tab), Some(on)) = (key(self, tab), key(self, on)) else {
+            return false;
+        };
+        let resting = self.resting_on(
+            |sheet| sheet == on,
+            |sheet, read, filled| sheet == on && area.meets(sheet, read, filled),
+        );
+        resting.iter().any(|(s, r, c)| {
+            *s == tab && (range.r0..=range.r1).contains(r) && (range.c0..=range.c1).contains(c)
+        })
+    }
+
     /// The other sheets the formulas of each sheet point at, by key, for a model with unknown
     /// cells; empty for any other.
     pub(crate) fn sheets_read(&self) -> BTreeMap<String, BTreeSet<String>> {

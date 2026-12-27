@@ -15,4 +15,5 @@ export const ExportWarningCode = {
   merges_not_exported: 'merges_not_exported',
   rules_not_exported: 'rules_not_exported',
   formats_not_in_csv: 'formats_not_in_csv',
+  pivot_without_result: 'pivot_without_result',
 } as const;

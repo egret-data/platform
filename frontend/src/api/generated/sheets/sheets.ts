@@ -7110,7 +7110,7 @@ export const getSheetsStartExportUrl = (ws: string,
 }
 
 /**
- * Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. Pivot and chart tabs export their flat result and offer no `selection`.
+ * Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. Pivot and chart tabs export their flat result and offer no `selection`.
  * @summary Export a tab as CSV or XLSX
  */
 export const sheetsStartExport = async (ws: string,
@@ -7810,6 +7810,11 @@ export type sheetsDrillVizResponse404 = {
   status: 404
 }
 
+export type sheetsDrillVizResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type sheetsDrillVizResponse410 = {
   data: ErrorBody
   status: 410
@@ -7820,11 +7825,6 @@ export type sheetsDrillVizResponse500 = {
   status: 500
 }
 
-export type sheetsDrillVizResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsDrillVizResponse503 = {
   data: ErrorBody
   status: 503
@@ -7833,7 +7833,7 @@ export type sheetsDrillVizResponse503 = {
 export type sheetsDrillVizResponseSuccess = (sheetsDrillVizResponse200) & {
   headers: Headers;
 };
-export type sheetsDrillVizResponseError = (sheetsDrillVizResponse400 | sheetsDrillVizResponse401 | sheetsDrillVizResponse403 | sheetsDrillVizResponse404 | sheetsDrillVizResponse410 | sheetsDrillVizResponse500 | sheetsDrillVizResponse501 | sheetsDrillVizResponse503) & {
+export type sheetsDrillVizResponseError = (sheetsDrillVizResponse400 | sheetsDrillVizResponse401 | sheetsDrillVizResponse403 | sheetsDrillVizResponse404 | sheetsDrillVizResponse409 | sheetsDrillVizResponse410 | sheetsDrillVizResponse500 | sheetsDrillVizResponse503) & {
   headers: Headers;
 };
 
@@ -7850,7 +7850,7 @@ export const getSheetsDrillVizUrl = (ws: string,
 }
 
 /**
- * The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.
+ * The cell is given by its keys (`cell`) or by its place in the pivot's output (`at`): exactly one of them. `session` is one of the tab that shows the cell: the source table's with `cell`, the sheet's with `at`. Returns a new, unsaved data tab holding the rows behind the cell: the pivot's filters plus one filter per key (`eq`, `is_null` for a blank key, a date range for a date-grouped key). The client saves it with the workbook PUT.
  * @summary Drill through a pivot cell
  */
 export const sheetsDrillViz = async (ws: string,

@@ -86,6 +86,8 @@ pub struct JobInput {
     pub cap: u64,
     pub sheet_name: String,
     pub audit: AuditInfo,
+    /// Known before the file is written: pivots without a result.
+    pub notices: Vec<crate::dto::ExportWarning>,
 }
 
 /// The warning of a job stopped at the row cap (spec §6.2), with the cap that applied.
@@ -381,7 +383,8 @@ pub async fn run_job(st: SheetsApiState, input: JobInput, cancel: CancellationTo
     match outcome {
         Ok((truncated, file)) => {
             let Written { rows, bytes, .. } = file;
-            let warnings: Vec<_> = file.warnings.iter().map(ExportWarning::dto).collect();
+            let mut warnings = input.notices.clone();
+            warnings.extend(file.warnings.iter().map(ExportWarning::dto));
             match job::mark_done(&st.db, id, rows, truncated, &uri, bytes, &warnings).await {
                 Ok(true) => {
                     let a = &input.audit;

@@ -13,6 +13,7 @@ import type { VizDrillRequestCell } from './vizDrillRequestCell';
  * in the pivot's output (`at`, G4). Exactly one of them; both or neither is 400 on `at`.
  */
 export interface VizDrillRequest {
+  /** Of the pivot's source table with `cell`; of the sheet the pivot stands on with `at`. */
   session: string;
   /**
      * Row and column keys of the cell (a total leaves out the rolled-up fields); `null` is the
