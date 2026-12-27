@@ -111,6 +111,7 @@ async fn scroll(source: &str, names: [&str; 3], total: u64) -> Vec<i64> {
                     viewer: UserId(Uuid::nil()),
                     database_id: Uuid::nil(),
                     source_sql: source,
+                    plain_table: !source.starts_with('('),
                     pins: &BTreeMap::new(),
                     columns: &columns,
                     tab: &tab,

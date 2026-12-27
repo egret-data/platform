@@ -761,8 +761,12 @@ async fn rows_and_calculated_columns_match_the_window() {
             .min();
         from[..end.unwrap_or(from.len())].trim().to_string()
     };
-    assert_eq!(tail(&read), tail(&window_sql));
-    let order = read.rsplit_once("ORDER BY").unwrap().1;
+    let (read, window_sql) = (tail(&read), tail(&window_sql));
+    let (read, order) = read.rsplit_once("ORDER BY").unwrap();
+    let (window, window_order) = window_sql.rsplit_once("ORDER BY").unwrap();
+    assert_eq!(read, window);
+    // The first screen does not wait for the proven key, which only cuts the order short.
+    assert!(window_order.starts_with(order), "{order} / {window_order}");
     assert!(
         order.contains(r#""region""#) && order.contains(r#""id""#),
         "rows of one region come in the order of the key: {order}"

@@ -257,6 +257,8 @@ pub struct WindowCall<'a> {
     pub database_id: Uuid,
     /// The pinned `FROM` clause (`src.from_clause(&pins)`).
     pub source_sql: &'a str,
+    /// The source is a table, not a query: reading one of its columns is cheap.
+    pub plain_table: bool,
     pub pins: &'a BTreeMap<String, i64>,
     /// Columns described for the session, in source order.
     pub columns: &'a [EngineColumn],
@@ -557,12 +559,14 @@ impl WindowService {
             .map_err(|e| DeepError::Build(e.to_string()))
         };
         // The order reads the whole table. When it starts with a likely key, read that column
-        // alone first: whole rows are then read only up to the last value the window needs.
+        // alone first: whole rows are then read only up to the last value the window needs. A
+        // query would be computed twice for that, which costs more than it saves.
         let mut result = None;
         let leading = call
             .columns
             .iter()
-            .find(|c| c.name == keys[0].column && key_candidates(call.columns).contains(&c.name));
+            .find(|c| c.name == keys[0].column && key_candidates(call.columns).contains(&c.name))
+            .filter(|_| call.plain_table);
         if let (None, Some(leading)) = (&index, leading) {
             let wanted = skip as usize + call.limit as usize;
             let values = run(
@@ -1241,6 +1245,7 @@ mod tests {
         sort: serde_json::Value,
         offset: u64,
         shrink_to: Option<usize>,
+        plain_table: bool,
     ) -> (Vec<(Option<i64>, i64)>, Vec<String>) {
         let tab: SheetTab = serde_json::from_value(json!({
             "key": "t1", "name": "T", "kind": "data",
@@ -1264,6 +1269,7 @@ mod tests {
                     viewer: UserId(Uuid::nil()),
                     database_id: Uuid::nil(),
                     source_sql: "t",
+                    plain_table,
                     pins: &BTreeMap::new(),
                     columns: &cols,
                     tab: &tab,
@@ -1298,7 +1304,7 @@ mod tests {
             let desc = sort != json!([]);
             let mut expected = rows.clone();
             expected.sort_by_key(|(id, n)| (id.map(|i| if desc { -i } else { i }), *n));
-            let (shown, log) = first_screen(rows.clone(), sort, offset, None).await;
+            let (shown, log) = first_screen(rows.clone(), sort, offset, None, true).await;
             let from = offset as usize;
             assert_eq!(shown, expected[from..from + 100], "{log:?}");
             assert_eq!(log.len(), 2, "{log:?}");
@@ -1311,11 +1317,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_first_screen_of_a_query_is_one_ordered_read() {
+        let rows: Vec<_> = (0..400).rev().map(|i| (Some(i), i)).collect();
+        let (shown, log) = first_screen(rows, json!([]), 0, None, false).await;
+        assert_eq!(shown, (0..100).map(|i| (Some(i), i)).collect::<Vec<_>>());
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(!log[0].contains("WHERE"), "{log:?}");
+    }
+
+    #[tokio::test]
     async fn a_first_screen_that_reaches_empty_keys_or_the_end_reads_without_a_bound() {
         let nulls: Vec<_> = (0..300).map(|i| ((i < 40).then_some(i), i)).collect();
         let short: Vec<_> = (0..60).map(|i| (Some(i), i)).collect();
         for (rows, expected) in [(nulls, 100), (short, 60)] {
-            let (shown, log) = first_screen(rows.clone(), json!([]), 0, None).await;
+            let (shown, log) = first_screen(rows.clone(), json!([]), 0, None, true).await;
             assert_eq!(shown, rows[..expected]);
             assert!(!log[1].contains("WHERE"), "{log:?}");
         }
@@ -1324,7 +1339,7 @@ mod tests {
     #[tokio::test]
     async fn a_first_screen_short_of_rows_because_the_source_changed_is_read_again() {
         let rows: Vec<_> = (0..400).map(|i| (Some(i % 200), i)).collect();
-        let (shown, log) = first_screen(rows, json!([]), 0, Some(150)).await;
+        let (shown, log) = first_screen(rows, json!([]), 0, Some(150), true).await;
         assert_eq!(log.len(), 3, "{log:?}");
         assert_eq!(shown.len(), 100);
     }

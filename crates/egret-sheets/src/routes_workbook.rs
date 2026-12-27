@@ -2167,6 +2167,7 @@ async fn deep_window(
                 viewer: ctx.principal.user_id,
                 database_id: src.database_id,
                 source_sql: &source_sql,
+                plain_table: src.pin_target().is_some(),
                 pins,
                 columns,
                 tab,
