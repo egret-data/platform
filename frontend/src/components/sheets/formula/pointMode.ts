@@ -545,3 +545,21 @@ export function reducePointHeader(state: PointState, pick: HeaderPick): PointSta
   const next = replaceSpan(buffer, at, at, text);
   return { ...state, buffer: next.buffer, caret: next.caret, pointing: true, ref: null, headerRef: { start: at, end: next.caret }, commit: null };
 }
+
+/**
+ * A press on cells while a formula is being edited (`focus` is the far corner of a drag). Like an arrow, it only counts where a
+ * reference may go or while the last one is still attached; a second press replaces it.
+ */
+export function reducePointCells(state: PointState, anchor: { row: number; col: number }, focus: { row: number; col: number }): PointState {
+  if (state.mode !== "edit" && state.mode !== "enter") return state;
+  const span = state.pointing ? (state.ref ?? state.headerRef ?? null) : null;
+  if (span === null && !canPoint(state.buffer, state.caret)) return state;
+  const start = span?.start ?? state.caret;
+  const absCol = state.pointing && state.ref !== null && state.ref.absCol;
+  const absRow = state.pointing && state.ref !== null && state.ref.absRow;
+  const text = formatReference(anchor.row, anchor.col, focus.row, focus.col, absCol, absRow);
+  const { buffer, caret } = replaceSpan(state.buffer, start, span?.end ?? start, text);
+  const { headerRef: _gone, ...rest } = state;
+  void _gone;
+  return { ...rest, buffer, caret, pointing: true, ref: { start, end: caret, anchorRow: anchor.row, anchorCol: anchor.col, focusRow: focus.row, focusCol: focus.col, absCol, absRow }, commit: null };
+}

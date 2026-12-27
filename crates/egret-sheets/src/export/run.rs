@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::job::{self, JobRow, PROGRESS_EVERY, TIMEOUT_MESSAGE};
-use super::styled::{formats_not_in_csv, write_styled_sheet, StyledSheet};
+use super::styled::{formats_not_in_csv, rules_not_exported, write_styled_sheet, StyledSheet};
 use super::{
     csv_writer, xlsx_writer, ExportColumn, ExportWarning, TableWriter, WriteError, Written,
 };
@@ -39,6 +39,8 @@ pub enum ExportPlan {
         params: Vec<Param>,
         database_id: Uuid,
         map: RowMap,
+        /// Conditional formatting rules of the table, which no file has.
+        rules: u64,
     },
     /// A sheet tab: the viewer's evaluated values of the range. Only the filled cells are kept
     /// (`(row, col, value)` relative to the range, sorted by row then column); the rows,
@@ -50,6 +52,8 @@ pub enum ExportPlan {
         width: usize,
         /// The range has formats, which a CSV cannot hold.
         formatted: bool,
+        /// Rules and alternating colours on the range, which no file has.
+        rules: u64,
     },
     /// A sheet tab as XLSX, formats and addresses kept (G7b B7). The row cap is already applied.
     Styled(Arc<StyledSheet>),
@@ -82,6 +86,8 @@ pub struct JobInput {
     pub cap: u64,
     pub sheet_name: String,
     pub audit: AuditInfo,
+    /// Known before the file is written: pivots without a result.
+    pub notices: Vec<crate::dto::ExportWarning>,
 }
 
 /// The warning of a job stopped at the row cap (spec §6.2), with the cap that applied.
@@ -237,6 +243,7 @@ async fn produce(
             params,
             database_id,
             map,
+            ..
         } => {
             let start = st
                 .exec
@@ -376,7 +383,8 @@ pub async fn run_job(st: SheetsApiState, input: JobInput, cancel: CancellationTo
     match outcome {
         Ok((truncated, file)) => {
             let Written { rows, bytes, .. } = file;
-            let warnings: Vec<_> = file.warnings.iter().map(ExportWarning::dto).collect();
+            let mut warnings = input.notices.clone();
+            warnings.extend(file.warnings.iter().map(ExportWarning::dto));
             match job::mark_done(&st.db, id, rows, truncated, &uri, bytes, &warnings).await {
                 Ok(true) => {
                     let a = &input.audit;
@@ -454,6 +462,9 @@ async fn run_marked(
     } = input.plan
     {
         file.warnings.push(formats_not_in_csv());
+    }
+    if let ExportPlan::Sheet { rules, .. } | ExportPlan::Data { rules, .. } = input.plan {
+        file.warnings.extend(rules_not_exported(rules));
     }
     if cancel.is_cancelled() {
         return Err(Stop::Cancelled);

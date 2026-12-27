@@ -30,6 +30,8 @@ import type { CellRange, ExportFormat, ExportScope } from "@/api/generated/model
 import { SHORTCUT_FORMATS } from "../grid/sheet/formats";
 import { fontStack } from "../grid/sheet/cellPaint";
 import { ZOOM_LEVELS } from "./zoom";
+import { extractActions } from "../extract/extractActions";
+import { moveTableAction } from "../objects/moveActions";
 import { isMacPlatform, shortcutText } from "./keymap";
 import type { InsertChoices } from "../chrome/InsertMenu";
 import type { SheetGridApi } from "./gridApi";
@@ -444,6 +446,8 @@ export function buildActions(): ShellAction[] {
     // A viewer may open it too: the dialog is read-only for them.
     { id: "data.refresh-settings", menu: "Data", label: "Refresh settings…", enabled: always, hidden: ctx => !ctx.hasRefreshSettings, run: ctx => ctx.openRefreshSettings() },
     { id: "data.columns", menu: "Data", label: "Columns…", enabled: ctx => ctx.tab === "data", why: () => NEEDS_DATA_WHY, run: ctx => ctx.togglePanel("columns") },
+    ...extractActions(),
+    moveTableAction,
     // Help
     { id: "help.shortcuts", menu: "Help", label: "Keyboard shortcuts", bind: true, enabled: always, run: ctx => ctx.openShortcuts() },
     { id: "help.docs", menu: "Help", label: "Egret Sheets docs", enabled: always, run: ctx => ctx.openDocs() },

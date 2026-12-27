@@ -216,7 +216,7 @@ test.describe("Sheets G3 connected table on the workbook page (mock API)", () =>
   const forbidden = (path: string): Reply | null => (path === `${WB_URL}/tabs/o1/open` ? { status: 403, body: { error: "no", code: "source_forbidden", object: "iceberg.sales.orders" } } : null);
   for (const [spot, x, first] of [
     ["caption", 20, undefined],
-    ["row count in the caption", -20, undefined],
+    ["row count in the caption", -50, undefined],
     ["caption of a table the person may not read", 20, forbidden],
   ] as const) {
     test(`after a click on the ${spot}, Delete, typing and a paste do not touch the sheet cell selected before`, async ({ page }) => {

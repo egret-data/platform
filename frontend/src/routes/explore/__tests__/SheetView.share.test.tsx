@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -177,8 +177,8 @@ describe("workbook screen: Share", () => {
     const name = await screen.findByRole("textbox", { name: "Workbook name" });
     const old = server.workbook.name;
     server.delay = (method) => (method === "PUT" ? new Promise<void>(() => {}) : null);
-    await u.clear(name);
-    await u.type(name, "Q4 revenue");
+    // In one step: typed key by key on a slow machine, the autosave runs in between.
+    fireEvent.change(name, { target: { value: "Q4 revenue" } });
     expect(await openShare(u)).toHaveAccessibleName('Share "Q4 revenue"');
     expect(server.workbook.name).toBe(old);
   });

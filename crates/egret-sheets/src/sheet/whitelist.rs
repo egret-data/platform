@@ -199,15 +199,30 @@ pub fn check_in(input: &str, ctx: &Context<'_>) -> Verdict {
 /// [`check_in`] plus the weighted calls of an allowed formula, read from the same parse tree
 /// (the cost guard sums them over the workbook before each evaluation).
 pub fn check_costed(input: &str, ctx: &Context<'_>) -> (Verdict, Vec<crate::sheet::cost::Call>) {
+    let (verdict, calls, ()) = check_reading(input, ctx, |_, _, _| ());
+    (verdict, calls)
+}
+
+/// [`check_costed`] that also hands the parse tree of an allowed formula to `read`, with the
+/// 1-based row and column of its cell.
+pub(crate) fn check_reading<T: Default>(
+    input: &str,
+    ctx: &Context<'_>,
+    read: impl FnOnce(&ironcalc_base::expressions::parser::Node, i32, i32) -> T,
+) -> (Verdict, Vec<crate::sheet::cost::Call>, T) {
     let Some((formula, explicit)) = formula_of(input) else {
-        return (Verdict::Allowed, Vec::new());
+        return (Verdict::Allowed, Vec::new(), T::default());
     };
     if qualified_call_or_long_column(formula) {
         // IronCalc 0.9.1 panics on these (an i32 overflow in `column_to_number`) in debug
         // builds and wraps in release; refuse them before its parser sees them.
-        return (Verdict::Unreadable, Vec::new());
+        return (Verdict::Unreadable, Vec::new(), T::default());
     }
-    check_parsed(formula, explicit, ctx)
+    let mut out = T::default();
+    let (verdict, calls) = check_parsed(formula, explicit, ctx, |node, row, col| {
+        out = read(node, row, col);
+    });
+    (verdict, calls, out)
 }
 
 /// Letters a column may have (`XFD`).
@@ -317,6 +332,7 @@ fn check_parsed(
     formula: &str,
     explicit: bool,
     ctx: &Context<'_>,
+    read: impl FnOnce(&ironcalc_base::expressions::parser::Node, i32, i32),
 ) -> (Verdict, Vec<crate::sheet::cost::Call>) {
     use ironcalc_base::expressions::parser::{new_parser_english, Node};
     use ironcalc_base::expressions::types::CellReferenceRC;
@@ -364,6 +380,7 @@ fn check_parsed(
         Ok(()) => {
             let mut calls = Vec::new();
             crate::sheet::cost::collect(&node, at.row, at.column, &mut calls);
+            read(&node, at.row, at.column);
             (Verdict::Allowed, calls)
         }
     }
@@ -995,7 +1012,13 @@ mod tests {
         assert_eq!(parse_guarded(|| Verdict::Allowed), Ok(Verdict::Allowed));
         // Past the pre-check, the backstop still turns a parser panic into Unreadable.
         assert_eq!(
-            check_parsed("Sheet1!INDIRECT(\"A1\")", true, &one_sheet(&sheets)).0,
+            check_parsed(
+                "Sheet1!INDIRECT(\"A1\")",
+                true,
+                &one_sheet(&sheets),
+                |_, _, _| ()
+            )
+            .0,
             Verdict::Unreadable
         );
     }

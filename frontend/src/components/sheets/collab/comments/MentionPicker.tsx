@@ -7,7 +7,21 @@ import { applyText, insertMention, mentionQuery, type MentionDraft } from "./men
  * Asks the server who may be mentioned (spec §7.4). Answers null when this server has no mentions (501, or an answer that
  * is not a candidate list): the picker then stays off. Throws on any other failure.
  */
-export type FindPeople = (q: string, signal: AbortSignal) => Promise<MentionCandidate[] | null>;
+export type FindPeople = ((q: string, signal: AbortSignal) => Promise<MentionCandidate[] | null>) & {
+  /**
+   * The people of one row of a connected table. Each question costs an engine lookup and the server takes few of them, so
+   * the answer can be long in coming: the list there is stays, narrowed to what is typed, until the next one is in.
+   */
+  row?: true;
+};
+
+const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/gi, "d").toLowerCase();
+
+/** The people of an older answer whose name, or its hint, still holds what is typed now, accents aside. */
+export function narrow(people: readonly MentionCandidate[], q: string): MentionCandidate[] {
+  const wanted = plain(q);
+  return people.filter(p => plain(p.name).includes(wanted) || plain(p.hint ?? "").includes(wanted));
+}
 
 /** At most this many people are shown, as the server promises (spec §7.4). */
 const MAX_SHOWN = 10;
@@ -101,7 +115,10 @@ export function useMentionPicker({ draft, onDraft, find, onShare, box }: Mention
       if (query !== null && q.start === query.start && q.query === query.query) return;
       setQuery(q);
       setActive(0);
-      setPeople(null);
+      setPeople(before => {
+        const kept = find.row === true && before !== null && !failed ? narrow(before, q.query) : [];
+        return kept.length > 0 ? kept : null;
+      });
       setFailed(false);
       const n = ++seq.current;
       abort.current?.abort();
@@ -126,7 +143,7 @@ export function useMentionPicker({ draft, onDraft, find, onShare, box }: Mention
         },
       );
     },
-    [enabled, find, query, close],
+    [enabled, find, query, close, failed],
   );
 
   const pick = (person: MentionCandidate) => {
@@ -212,7 +229,7 @@ export function useMentionPicker({ draft, onDraft, find, onShare, box }: Mention
       )}
       {people !== null && shown.length === 0 && (
         <p role="status" className="px-2 py-1.5 text-xs text-muted-foreground">
-          {failed ? "People could not be loaded." : "No one found who can open this workbook."}
+          {failed ? "People could not be loaded." : find?.row === true ? "No one found." : "No one found who can open this workbook."}
         </p>
       )}
       <ul role="listbox" id={listId} aria-label="People to mention" className="max-h-48 overflow-y-auto py-1">

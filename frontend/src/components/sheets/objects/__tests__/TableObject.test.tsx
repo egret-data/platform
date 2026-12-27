@@ -273,6 +273,25 @@ describe("TableObject: its session", () => {
     expect(await screen.findByRole("list", { name: "Masked columns" })).toHaveTextContent("status");
   });
 
+  it.each([
+    ["masked", (c: (typeof COLUMNS)[number]) => ({ ...c, masked: true })],
+    ["given another type", (c: (typeof COLUMNS)[number]) => ({ ...c, type: "d" as const })],
+  ])("a column %s since then: its rows read before go, and are read again", async (_what, change) => {
+    const cell = server.cellAt.bind(server);
+    server.cellAt = (row, col) => (col === 1 ? { t: "s", v: `status-${row}` } : cell(row, col));
+    mount();
+    await waitFor(() => expect(text(1, 0)).toBe("status-0"));
+    expireOnce(() => {
+      server.columns = COLUMNS.map(c => (c.id === "status" ? change(c) : c));
+      server.cellAt = (row, col) => (col === 1 ? { t: "s", v: `now-${row}` } : { t: "s", v: "x" });
+    });
+    await scrollDown();
+    await waitFor(() => expect(text(1, 700)).toBe("now-700"));
+    expect(text(1, 0) ?? "").not.toContain("status");
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 0, width: 3, height: 10 }));
+    await waitFor(() => expect(text(1, 0)).toBe("now-0"));
+  });
+
   it("a refresh that pinned newer data reads the table again; a new describe time of an unpinned one does not", async () => {
     const view = mount({ header: header({ pinned: true, data_as_of: "2026-12-26T01:00:00Z" }) });
     await loaded();

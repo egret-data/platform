@@ -24,17 +24,23 @@ export interface CommentBoxProps {
   findPeople?: FindPeople | null;
   /** Only for people who may share the workbook. */
   onShare?: () => void;
+  /** Who can read the comment. */
+  readers?: string;
+  /** What to do when there is no target. */
+  noTarget?: string;
 }
 
 const NO_SPANS: MentionSpan[] = [];
 
 const WARN_AT = 100;
 
+export const NO_CELL_TEXT = "Select a cell on a sheet tab to comment on it.";
+
 /**
  * The box for a new comment. The text is plain and is cleared only after the server said yes: an error, a selection change
  * or `place_moved` keeps every character. Ctrl+Enter (Cmd+Enter) sends; Enter is a new line.
  */
-export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusKey = 0, spans = NO_SPANS, onDraft, findPeople, onShare }: CommentBoxProps) {
+export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusKey = 0, spans = NO_SPANS, onDraft, findPeople, onShare, readers = "Everyone who can open this workbook can read this.", noTarget = NO_CELL_TEXT }: CommentBoxProps) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const noteId = useId();
@@ -103,14 +109,14 @@ export function CommentBox({ target, value, onChange, onSubmit, onCancel, focusK
         onKeyDown={onKeyDown}
       />
       {picker.list}
-      {target === null && <p className="text-xs text-muted-foreground">Select a cell on a sheet tab to comment on it.</p>}
+      {target === null && <p className="text-xs text-muted-foreground">{noTarget}</p>}
       {error !== null && (
         <p id={errorId} role="alert" className="text-xs text-destructive">
           {error}
         </p>
       )}
       <p id={noteId} className="text-xs text-muted-foreground">
-        Everyone who can open this workbook can read this.
+        {readers}
       </p>
       <div className="flex items-center gap-2">
         {left <= WARN_AT && (

@@ -13,6 +13,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+pub use crate::cond_dto::*;
+pub use crate::sheet::cond::{
+    Banding, CondRule, CondStyle, CondTarget, CondWhen, NumOp, PointKind, ScalePoint, TextOp,
+};
+
 /// Largest window a single request may ask for (spec §6 `limit≤500`).
 pub const WINDOW_MAX_ROWS: u32 = 500;
 
@@ -221,7 +226,8 @@ pub struct Workbook {
     /// reapplied.
     #[serde(default)]
     pub layout_rev: i64,
-    /// S5 §5: the last `rev` made by a document PUT or a version restore (not cell ops).
+    /// S5 §5: the last `rev` made by a document PUT or a version restore, or by cell ops that
+    /// changed conditional formatting rules or alternating colours: open the tab again.
     #[serde(default)]
     pub doc_rev: i64,
     /// Concurrency token behind the ETag. Bumped on every write, including a coalesced autosave
@@ -394,6 +400,15 @@ pub enum SheetObject {
         // Boxed: the patches are large and most tables have none.
         #[serde(default, skip_serializing_if = "styles_absent")]
         styles: Option<Box<TableStyles>>,
+        /// Conditional formatting of this table's columns, first rule first (G7b).
+        ///
+        /// A rule names columns, so a workbook or version the server sends never has them: read
+        /// `ObjectHeader.cond_formats`. The answer to an edit has them for a table whose rules
+        /// that edit changed. Sent without them, a table that is stored keeps its rules;
+        /// `cond_delete` removes one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schema(max_items = 100)]
+        cond_formats: Vec<CondRule>,
     },
     /// A pivot over a table (or another pivot), its output shown from the anchor.
     Pivot {
@@ -606,6 +621,10 @@ pub struct ObjectHeader {
     /// Why `columns` is empty when the describe failed (G3 C8); omitted when it worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ObjectHeaderError>,
+    /// A table's conditional formatting rules, first rule first (G7b); absent when there are
+    /// none, and with any `error`, because a rule names columns. The only place they are sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cond_formats: Vec<CondRule>,
     /// This viewer's output of a pivot (G4); null for other objects. `footprint` is its range,
     /// one cell unless `state` is `ok`.
     #[serde(default)]
@@ -1055,6 +1074,9 @@ pub struct WindowResponse {
     pub total_exact: bool,
     pub session: Option<String>,
     pub data_as_of: DateTime<Utc>,
+    /// What the table's rules set on these rows for this viewer (G7b); absent when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cond: Option<WindowCond>,
 }
 
 /// 202 body while a sorted/filtered window is building beyond the time budget.
@@ -1552,6 +1574,13 @@ pub struct SheetSnapshot {
     /// Blocks extracted from a table with a link (G6); absent when the sheet has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extracts: Vec<LinkedBlock>,
+    /// Conditional formatting rules of the sheet's cells, first rule first (G7b); absent when none.
+    /// Ask `cells/format-view` for what they set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cond_formats: Vec<CondRule>,
+    /// Alternating colours, sorted by top-left cell (G7b); absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub banding: Vec<Banding>,
 }
 
 /// Source of an internal paste or move.
@@ -2019,6 +2048,59 @@ pub enum CellOp {
         #[schema(max_items = 500)]
         accept_unknown: Vec<String>,
     },
+    /// Add a conditional formatting rule at place `at` (0 is first, the number of rules is last)
+    /// (G7b). `object` is a table on the tab; absent means the sheet's own cells. The inverse is
+    /// `cond_delete`.
+    CondInsert {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        rule: CondRule,
+        #[schema(minimum = 0)]
+        at: u32,
+    },
+    /// Replace the rule with `rule.id`, in its place. The inverse is `cond_update`.
+    CondUpdate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        rule: CondRule,
+    },
+    /// Remove a rule. The inverse is `cond_insert` at its old place.
+    CondDelete {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        id: String,
+    },
+    /// Move a rule to place `to` of the list as it is without the rule. The inverse is
+    /// `cond_move`.
+    CondMove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        id: String,
+        #[schema(minimum = 0)]
+        to: u32,
+    },
+    /// Add alternating colours to a range, or replace those with the same `id` (G7b). 409
+    /// `object_overlap` (`object` null) when another one shares a cell. The inverse is
+    /// `band_delete` or `band_set`.
+    BandSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        band: Banding,
+    },
+    /// Remove alternating colours. The inverse is `band_set`.
+    BandDelete {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+        id: String,
+    },
 }
 
 impl CellOp {
@@ -2295,6 +2377,12 @@ pub const CELL_OP_TAGS: &[&str] = &[
     "extract_unlink",
     "extract_relink",
     "explode",
+    "cond_insert",
+    "cond_update",
+    "cond_delete",
+    "cond_move",
+    "band_set",
+    "band_delete",
 ];
 
 /// `POST …/tabs/{tab}/cells` (≤ 500 ops).
@@ -2405,6 +2493,13 @@ pub struct ApplyOpsResponse {
     /// The full object list of every sheet whose objects changed (G2); absent when none did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<TabObjects>,
+    /// The full rule list of every sheet whose rules changed, by an op on them or by moved rows,
+    /// columns or cells (G7b); absent when none did. A table's rules are in `objects`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cond_formats: Vec<TabCondFormats>,
+    /// The same for alternating colours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub banding: Vec<TabBanding>,
     /// The object headers of the path's sheet as `open` returns them, when that sheet shows or
     /// reads a pivot (G4): an edit can block one or make room for it. Absent otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2518,6 +2613,7 @@ pub struct VizRunResponse {
 /// in the pivot's output (`at`, G4). Exactly one of them; both or neither is 400 on `at`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct VizDrillRequest {
+    /// Of the pivot's source table with `cell`; of the sheet the pivot stands on with `at`.
     pub session: String,
     /// Row and column keys of the cell (a total leaves out the rolled-up fields); `null` is the
     /// blank key.
@@ -2527,6 +2623,11 @@ pub struct VizDrillRequest {
     /// Relative to the pivot's anchor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Anchor>,
+    /// With `at`: the workbook rev of the cells on the screen. Another one is 409
+    /// `version_conflict`, because the place may hold another group by now. Without it the place is
+    /// looked up in the pivot as it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<i64>,
 }
 
 /// A new, unsaved data tab holding the rows behind a pivot cell.
@@ -2757,8 +2858,13 @@ pub enum ExportWarningCode {
     NotANumber,
     /// Merged areas left out of an XLSX file.
     MergesNotExported,
+    /// Conditional formatting rules and alternating colours are not in the file (G7b).
+    RulesNotExported,
     /// A CSV file of a formatted sheet tab holds values only.
     FormatsNotInCsv,
+    /// A pivot of a sheet tab was blocked, failed or not calculated in time: its place in the file
+    /// holds an error, and so do the formulas that read it. The message names it; one per pivot.
+    PivotWithoutResult,
 }
 
 /// One notice about a finished export (G7b): a fixed code, a sentence and a count.

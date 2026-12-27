@@ -196,6 +196,8 @@ fn apply_response() -> ApplyOpsResponse {
         pivots_pending: false,
         extract: None,
         extracts: Vec::new(),
+        cond_formats: Vec::new(),
+        banding: Vec::new(),
     }
 }
 
@@ -256,6 +258,7 @@ fn open_response_objects_are_skipped_when_empty_and_headers_spell_type() {
         viz_type: None,
         error: None,
         pivot: None,
+        cond_formats: Vec::new(),
     });
     let v = serde_json::to_value(&open).unwrap();
     let h = &v["objects"][0];

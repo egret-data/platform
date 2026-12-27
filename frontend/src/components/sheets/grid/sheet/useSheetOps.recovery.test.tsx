@@ -589,6 +589,7 @@ const area = { r0: 1, c0: 1, r1: 2, c1: 2 };
 /** Every op kind of the contract, with whether Reapply is safe when the op was in flight at the reload. */
 const REPEATABLE: [string, CellOp, boolean][] = [
   ["set", set(0, 0, "a"), true],
+  ["pivot_toggle", { op: "pivot_toggle", tab: "Sheet 1", id: "p1", at: { r: 1, c: 0 } }, false],
   ["set_range", { op: "set_range", tab: "Sheet 1", r: 0, c: 0, inputs: [["a", "b"]] }, true],
   ["set_all", { op: "set_all", tab: "Sheet 1", range: area, input: "x" }, true],
   ["fill", { op: "fill", tab: "Sheet 1", src: { r0: 0, c0: 0, r1: 0, c1: 0 }, dst: { r0: 2, c0: 2, r1: 3, c1: 2 }, series: false }, true],

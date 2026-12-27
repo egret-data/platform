@@ -20,6 +20,10 @@ pub const DEFAULT_CAP_BYTES: usize = 512 * 1024 * 1024;
 /// version, so a change of the viewer's access shows within this time at the latest.
 pub const DEFAULT_LIFT_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How long the formula rules of a tab are not tried again after they ran out of time: every try
+/// costs the viewer their model.
+pub const SLOW_RULES_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     pub workbook: Uuid,
@@ -80,6 +84,8 @@ struct Inner {
     bytes: usize,
     /// Bytes of models requests hold outside the map.
     in_use: usize,
+    /// Sheet tabs whose formula rules ran out of time, and when (G7b).
+    slow_rules: HashMap<(CacheKey, String), std::time::Instant>,
     tick: u64,
 }
 
@@ -214,6 +220,23 @@ impl ModelCache {
         g.bytes += bytes;
         // The new model itself may go if held models leave no room for it.
         Self::evict(&mut g, self.cap);
+    }
+
+    /// The formula rules of `tab` ran out of time on the model of `key`.
+    pub fn note_slow_rules(&self, key: &CacheKey, tab: &str) {
+        let now = (self.now)();
+        let mut g = self.lock();
+        g.slow_rules
+            .retain(|_, at| now.saturating_duration_since(*at) < SLOW_RULES_TTL);
+        g.slow_rules.insert((key.clone(), tab.to_string()), now);
+    }
+
+    /// Whether they did within [`SLOW_RULES_TTL`]. An edit makes another key.
+    pub fn has_slow_rules(&self, key: &CacheKey, tab: &str) -> bool {
+        let now = (self.now)();
+        let g = self.lock();
+        let at = g.slow_rules.get(&(key.clone(), tab.to_string()));
+        at.is_some_and(|at| now.saturating_duration_since(*at) < SLOW_RULES_TTL)
     }
 
     /// Bytes of models requests hold outside the cache.

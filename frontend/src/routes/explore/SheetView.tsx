@@ -33,6 +33,7 @@ import { WorkbookFormulaBar } from "@/components/sheets/shell/WorkbookFormulaBar
 import { formatAddress, type Jump } from "@/components/sheets/shell/nameBoxParse";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import type { SelectionStats } from "@/components/sheets/grid/sheet/SheetCellSource";
+import type { JumpRequest } from "@/components/sheets/grid/sheet/SheetTabGrid";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import { ChartPane } from "@/components/sheets/viz/ChartPane";
 import { dropIdleSources, refreshSources, seedSource } from "@/components/sheets/viz/linking";
@@ -53,6 +54,7 @@ import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
 import { useSidePanel, GRID_TEST_ID, type PanelKind } from "@/components/sheets/shell/panels";
 import { SidePanel } from "@/components/sheets/shell/SidePanel";
+import { WorkbookTitle } from "@/components/sheets/shell/WorkbookTitle";
 import { VersionHistory } from "@/components/sheets/VersionHistory";
 import { copyNotice, type CopyNotice } from "@/components/sheets/copyNotice";
 import {
@@ -88,7 +90,11 @@ import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
 import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
 import { commentMarks, NO_MARKS } from "@/components/sheets/collab/comments/commentMarkers";
+import { findObject } from "@/components/sheets/doc/objects";
+import { hostCanvas } from "@/components/sheets/objects/hostCanvas";
 import type { CommentTarget } from "@/components/sheets/collab/comments/CommentsPanel";
+import { RowSessions } from "@/components/sheets/collab/comments/RowSessions";
+import { activeTable, RowCommentsProvider, useRowState, useRowStore } from "@/components/sheets/collab/comments/rowStore";
 import { columnLetter } from "@/components/sheets/grid/theme/sheetTheme";
 import { EditControlBar } from "@/components/sheets/collab/EditControlBar";
 import { EditRequestBanner } from "@/components/sheets/collab/EditRequestBanner";
@@ -100,7 +106,6 @@ import { SheetGrid, type SheetGridHandle } from "@/components/sheets/grid/SheetG
 import { ServerWindowSource } from "@/components/sheets/grid/source/ServerWindowSource";
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { useAuth } from "@/auth/useAuth";
 import { canManageWorkbook } from "@/lib/sheetPermissions";
 import { Progress } from "@/components/ui/progress";
@@ -111,7 +116,7 @@ import { cn } from "@/lib/utils";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 
 // The comments pane loads on demand (spec §10): nobody who never opens it downloads it.
-const CommentsPanel = lazy(() => import("@/components/sheets/collab/comments/CommentsPanel"));
+const CommentsPane = lazy(() => import("@/components/sheets/collab/comments/CommentsPane"));
 const ShareDialog = lazy(() => import("@/components/sharing/ShareDialog").then(m => ({ default: m.ShareDialog })));
 
 const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
@@ -256,7 +261,11 @@ function WorkbookLoader({ ws, id, onClosed }: { ws: string; id: string; onClosed
       </PageContainer>
     );
   }
-  return <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} onClosed={onClosed} linkedThread={linked.status === "ok" ? linked.thread : null} />;
+  return (
+    <RowCommentsProvider>
+      <Workbench ws={ws} workbook={workbook} etag={query.data?.headers?.get("etag") ?? null} onClosed={onClosed} linkedThread={linked.status === "ok" ? linked.thread : null} />
+    </RowCommentsProvider>
+  );
 }
 
 interface OpenNoticesState {
@@ -500,6 +509,7 @@ function Workbench({
   const commentsRefresh = useRef<() => void>(() => undefined);
   const onCommentsLive = useCallback(() => commentsRefresh.current(), []);
   const live = useWorkbookLive(ws, id, clientId, { getShown, onCells: onCellsLive, onReopen: onReopenLive, onUnauthorized, onComments: onCommentsLive });
+  const rowStore = useRowStore();
   const commentsClient = useMemo(() => (ws === "" || id === "" ? null : createCommentsClient(ws, id)), [ws, id]);
   // Read defensively: a proxy or an older server can answer the edit state with a body of another shape.
   const liveCan = (live.state as { can?: { comment?: unknown } } | null)?.can;
@@ -508,7 +518,10 @@ function Workbench({
   const commentsOn = liveCan?.comment === true;
   const comments = useComments({ client: commentsClient, canComment: commentsOn, layoutRev: typeof liveLayoutRev === "number" ? liveLayoutRev : undefined, rev: () => editor.currentRev() ?? 0 });
   useEffect(() => {
-    commentsRefresh.current = comments.refresh;
+    commentsRefresh.current = () => {
+      comments.refresh();
+      rowStore?.refresh();
+    };
   });
   // This tab's side of the edit lease. `flushAll` is what a hand-over runs first: commit the open cell editor, send the queued
   // ops, save the document (spec §4.4). `syncTo` brings a new holder up to the revision its grant carries before it types.
@@ -787,7 +800,7 @@ function Workbench({
   const activeCol = gridSelection.current?.cell[0] ?? 0;
   const goToRow = useCallback((row: number) => landOn(activeCol, row), [activeCol, landOn]);
   // The name box (G1 T4). A jump to another tab switches there first; a cell on that tab is applied once it is open.
-  const [pendingJump, setPendingJump] = useState<{ key: string; seq: number; r0: number; c0: number; r1: number; c1: number } | null>(null);
+  const [pendingJump, setPendingJump] = useState<(JumpRequest & { key: string }) | null>(null);
   const jumpToTab = useCallback(
     (j: Jump) => {
       const name = (j.tab ?? "").toLowerCase();
@@ -981,7 +994,7 @@ function Workbench({
     const until = Date.now() + 3000;
     let frame = 0;
     const tryFocus = () => {
-      const canvas = gridArea.current?.querySelector<HTMLElement>('canvas[tabindex="0"]');
+      const canvas = hostCanvas(gridArea.current);
       if (canvas) {
         canvas.focus();
         focusGridFor.current = null;
@@ -1186,23 +1199,49 @@ function Workbench({
     },
     [activeKey, edit],
   );
+  // Comments on rows of the connected table the person works in (S5 F6): counted with the others, and enough for the pane to show.
+  const rowComments = useRowState(rowStore, s => {
+    const table = activeTable(s);
+    const session = table === null ? undefined : s.sessions[table.object];
+    return session?.shown === true ? session.comments : null;
+  }, null);
+  const commentsShown = comments.visible || rowComments !== null;
+  const openComments = (comments.visible ? comments.openCount : 0) + (rowComments?.openCount ?? 0);
+  useEffect(() => {
+    rowStore?.opensPane(() => sidePanel.open({ kind: "comments" }));
+  });
   // The `?comment=` thread, once the comments are there: open the pane, go to its tab and cell, show it (spec §10).
   const [reveal, setReveal] = useState<CommentThread | null>(null);
   const linkedDone = useRef(false);
   const openPanel = sidePanel.open;
   useEffect(() => {
-    if (linkedDone.current || linkedThread === null || !comments.visible) return;
+    if (linkedDone.current || linkedThread === null) return;
+    if (linkedThread.anchor.kind === "table_row") {
+      linkedDone.current = true;
+      openPanel({ kind: "comments" });
+      rowStore?.link(linkedThread);
+      // To its data tab, or to the table's place on its sheet; the table shows the row once it is there.
+      const { tab: key } = linkedThread.anchor;
+      const found = findObject(docNow.current, key);
+      const host = found?.host.key ?? key;
+      if (tabByKey(docNow.current, host) === undefined) return;
+      if (found !== null) setPendingJump(j => ({ key: host, seq: (j?.seq ?? 0) + 1, r0: found.object.anchor.r, c0: found.object.anchor.c, r1: found.object.anchor.r, c1: found.object.anchor.c, object: found.object.id }));
+      edit(x => (x.doc.active_tab === host ? x : { ...x, doc: { ...x.doc, active_tab: host } }));
+      return;
+    }
+    if (!comments.visible) return;
     linkedDone.current = true;
     openPanel({ kind: "comments" });
     showThread(linkedThread);
     setReveal(linkedThread);
-  }, [linkedThread, comments.visible, openPanel, showThread]);
+  }, [linkedThread, comments.visible, openPanel, showThread, rowStore, edit]);
   // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as the Share button.
   const onShare = canShare ? () => setShareOpen(true) : undefined;
   const tabMarks = useMemo(() => (comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [comments.visible, comments.open, sheetTab, activeKey]);
   const openCommentRef = useRef<(() => void) | null>(null);
   useEffect(() => {
-    openCommentRef.current = canAddComment ? () => openCommentBox() : null;
+    const table = rowStore === null ? null : activeTable(rowStore.get());
+    openCommentRef.current = table !== null && rowComments?.canComment === true ? () => rowStore?.comment(table.object) : canAddComment ? () => openCommentBox() : null;
   });
 
   // Bound shortcuts (Ctrl+B …) run from anywhere on the screen, never while a field or the cell editor has the key.
@@ -1236,13 +1275,7 @@ function Workbench({
       <BackLink ws={ws} />
       <div className="flex flex-wrap items-center gap-2" data-name="title-row">
         <Sheet aria-hidden className="h-5 w-5 text-primary" />
-        <Input
-          aria-label="Workbook name"
-          value={value.name}
-          readOnly={!writable}
-          onChange={event => edit(c => ({ ...c, name: event.target.value }), { coalesce: "name" })}
-          className="h-9 w-44 text-base font-semibold sm:w-72"
-        />
+        <WorkbookTitle name={value.name} canRename={writable} onChange={name => edit(c => ({ ...c, name }), { coalesce: "name" })} />
         <div role="status" className={cn("text-xs", status === "offline" || status === "conflict" || status === "too_large" ? "text-destructive" : "text-muted-foreground")}>
           {status === "conflict" ? (
             <span className="inline-flex items-center gap-2">
@@ -1256,20 +1289,20 @@ function Workbench({
           )}
         </div>
         <div className="ml-auto flex items-center gap-2">
-          {comments.visible && (
+          {commentsShown && (
             <Button
               type="button"
               size="sm"
               variant="ghost"
               className={cn("h-7 gap-1 px-2", sidePanel.panel?.kind === "comments" && "bg-muted")}
               aria-pressed={sidePanel.panel?.kind === "comments"}
-              aria-label={comments.openCount === 1 ? "Comments, 1 open" : `Comments, ${comments.openCount} open`}
+              aria-label={openComments === 1 ? "Comments, 1 open" : `Comments, ${openComments} open`}
               data-name="comments-toggle"
               onClick={() => togglePanel("comments")}
             >
               <MessageSquare aria-hidden className="h-4 w-4" />
               <span className="hidden sm:inline">Comments</span>
-              {comments.openCount > 0 && <span className="rounded-full bg-primary px-1.5 text-xs leading-4 text-primary-foreground">{comments.openCount}</span>}
+              {openComments > 0 && <span className="rounded-full bg-primary px-1.5 text-xs leading-4 text-primary-foreground">{openComments}</span>}
             </Button>
           )}
           {canShare && (
@@ -1408,6 +1441,8 @@ function Workbench({
               gridlines={gridlines}
               zoom={zoom / 100}
               objects={tab?.objects}
+              workbookPivots={tabsNow.some(t => t.objects?.some(o => o.type === "pivot") === true)}
+              canExport={canExport}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
               onJumpTab={jumpToTab}
@@ -1498,6 +1533,7 @@ function Workbench({
                   onGoToRowKey={() => setGoToOpen(true)}
                   jump={jump}
                   onCopy={onCopy}
+                  rowComments={{ object: activeKey, name: tab.name, source, columns, meta, onShow: goToRow }}
                 />
               </div>
             </>
@@ -1555,7 +1591,7 @@ function Workbench({
         )}
         <CustomFormatDialog open={customOpen} initial={sheetGrid?.style.num_fmt ?? ""} onApply={code => sheetGrid?.format({ num_fmt: code })} onOpenChange={setCustomOpen} />
         <MergeConfirmDialog open={pendingMerge !== null} onConfirm={() => pendingMerge !== null && sheetGrid?.merge(pendingMerge)} onOpenChange={open => !open && setPendingMerge(null)} />
-        <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} comments={comments.visible && comments.canComment} />
+        <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} comments={(comments.visible && comments.canComment) || rowComments?.canComment === true} />
         <RefreshSettingsDialog
           ws={ws}
           id={id}
@@ -1572,6 +1608,7 @@ function Workbench({
             return true;
           }}
         />
+        {rowStore !== null && <RowSessions store={rowStore} ws={ws} workbookId={id} canComment={commentsOn} rev={() => editor.currentRev() ?? 0} />}
         <SidePanel panel={sidePanel.panel} onClose={sidePanel.close}>
           {historyOpen && (
             <VersionHistory
@@ -1585,9 +1622,9 @@ function Workbench({
             />
           )}
           {vizPanelOpen && <div ref={setEditorHost} data-name="viz-editor-host" />}
-          {sidePanel.panel?.kind === "comments" && comments.visible && (
+          {sidePanel.panel?.kind === "comments" && commentsShown && rowStore !== null && (
             <Suspense fallback={<p className="p-3 text-sm text-muted-foreground">Loading comments…</p>}>
-              <CommentsPanel comments={comments} target={commentTarget} tabName={key => tabByKey(value.doc, key)?.name} onShow={showThread} focusKey={commentFocus} reveal={reveal} onShare={onShare} />
+              <CommentsPane store={rowStore} canWrite={writable} comments={comments} target={commentTarget} tabName={key => tabByKey(value.doc, key)?.name} onShow={showThread} focusKey={commentFocus} reveal={reveal} onShare={onShare} />
             </Suspense>
           )}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}

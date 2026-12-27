@@ -1,8 +1,9 @@
 // S5 §5.1: the tab's own copy of writes the server has not acknowledged. It lives in sessionStorage (this tab only,
 // gone when the tab closes), keyed by user and workbook, and holds only that user's own typing. Every access is
 // wrapped: a full or forbidden storage never breaks the grid.
-import type { CellOp, WorkbookDoc } from "@/api/generated/model";
+import type { WorkbookDoc } from "@/api/generated/model";
 import { tabOf } from "../grid/sheet/opTab";
+import type { CellOp } from "../grid/sheet/types";
 
 export interface Unsent {
   /** The workbook `rev` the ops were made on. */

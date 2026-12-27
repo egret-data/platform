@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canPoint, createPointState, reducePointKey, type PointState } from "./pointMode";
+import { canPoint, createPointState, reducePointCells, reducePointKey, type PointState } from "./pointMode";
 import { completionContext } from "./editorState";
 import {
   CASES,
@@ -102,5 +102,31 @@ describe("`;` is not a separator (the tokenizer reads it as unknown)", () => {
     const next = reducePointKey(createPointState({ rows: 100, cols: 26, row: 1, col: 0, buffer: "=SUM(A1;", caret: 8, mode: "edit" }), { key: "ArrowDown" });
     expect(next.buffer).not.toContain("A3");
     expect(next.pointing).toBe(false);
+  });
+});
+
+describe("reducePointCells: a press on cells while a formula is edited", () => {
+  const at = (row: number, col: number) => ({ row, col });
+  const typing = (buffer: string, caret = buffer.length) => createPointState({ rows: 100, cols: 26, row: 6, col: 0, buffer, caret, mode: "enter" });
+
+  it("puts the address where a reference may go, and a second press replaces it", () => {
+    const one = reducePointCells(typing("=SUM()", 5), at(2, 2), at(2, 2));
+    expect([one.buffer, one.caret, one.pointing]).toEqual(["=SUM(C3)", 7, true]);
+    expect(reducePointCells(one, at(3, 1), at(3, 1)).buffer).toBe("=SUM(B4)");
+  });
+  it("a drag gives the range, from whichever corner it began", () => {
+    expect(reducePointCells(typing("="), at(3, 2), at(1, 1)).buffer).toBe("=B2:C4");
+  });
+  it("the $ signs F4 gave are kept by the next press; an arrow goes on from it", () => {
+    const fixed = reducePointKey(reducePointCells(typing("="), at(1, 1), at(1, 1)), { key: "F4" });
+    expect(fixed.buffer).toBe("=$B$2");
+    expect(reducePointCells(fixed, at(4, 4), at(4, 4)).buffer).toBe("=$E$5");
+    expect(reducePointKey(reducePointCells(typing("="), at(1, 1), at(1, 1)), { key: "ArrowDown" }).buffer).toBe("=B3");
+  });
+  it("after a value, in text or in a cell that is no formula it changes nothing", () => {
+    for (const buffer of ["=1", "note", '="a+', "=A1"]) {
+      const state = typing(buffer);
+      expect(reducePointCells(state, at(1, 1), at(1, 1))).toBe(state);
+    }
   });
 });

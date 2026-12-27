@@ -21,6 +21,7 @@ use egret_sheets_formula::registry::{self, Path};
 use ironcalc_base::cell::CellValue;
 use ironcalc_base::types::CellType;
 
+use crate::sheet::cond_cells::Hidden;
 use crate::sheet::model::SheetModel;
 use crate::sheet::whitelist::HIDDEN_SHEET;
 
@@ -167,6 +168,9 @@ pub struct LiftEnv {
     /// A tab could not be read because of a failure that may pass: a model built from this
     /// answers its own request only and is not kept ([`SheetModel::unsettled`]).
     pub unsettled: bool,
+    /// Calculated columns over a column masked for the viewer, by lower-case tab name: lower-case
+    /// names. The engine masks what they read, so formulas still get a value; colours do not run.
+    pub masked_calcs: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl LiftEnv {
@@ -177,6 +181,7 @@ impl LiftEnv {
             max_queries: MAX_LIFT_QUERIES,
             deadline: None,
             unsettled: false,
+            masked_calcs: BTreeMap::new(),
         }
     }
 
@@ -1021,6 +1026,66 @@ impl SheetModel {
         }
     }
 
+    /// The formula cells that name a column masked for the viewer, or a data tab they could not
+    /// read (G7b): what they show is not a value of the source.
+    pub(super) fn hidden_sources(&self) -> Vec<((u32, u32, u32), Hidden)> {
+        let mut out = Vec::new();
+        for t in &self.tabs {
+            for ((r, c), cell) in &t.grid.cells {
+                let named = match cell.input.strip_prefix('=') {
+                    Some(body) if body.contains('[') => table_refs(body),
+                    _ => continue,
+                };
+                let why: Vec<Hidden> = named.iter().filter_map(|x| self.hides(x)).collect();
+                if why.contains(&Hidden::Masked) {
+                    out.push(((t.sheet, *r, *c), Hidden::Masked));
+                }
+                if why.contains(&Hidden::Away) {
+                    out.push(((t.sheet, *r, *c), Hidden::Away));
+                }
+            }
+        }
+        // What only the query found out: a refusal, a column that is gone, no time left.
+        let failed = self.lift.calls.values().filter(|c| {
+            let Some(LiftValue::Err(e)) = &c.written else {
+                return false;
+            };
+            matches!(
+                decode(e),
+                Some((
+                    _,
+                    Some(
+                        Reason::UnknownTab
+                            | Reason::UnknownColumn
+                            | Reason::TooManyRounds
+                            | Reason::Unsupported
+                    ),
+                    _
+                ))
+            )
+        });
+        out.extend(failed.map(|c| (c.owner, Hidden::Away)));
+        out
+    }
+
+    fn hides(&self, x: &TableRef) -> Option<Hidden> {
+        let Some(env) = &self.lift.env else {
+            return Some(Hidden::Away);
+        };
+        let Some(tab) = env.find(&x.name).map(|i| &env.tabs[i]) else {
+            return Some(Hidden::Away);
+        };
+        let TabAccess::Open { masked, .. } = &tab.access else {
+            return Some(Hidden::Away);
+        };
+        let col = x.col.trim().to_lowercase();
+        let calcs = env.masked_calcs.get(&tab.name.to_lowercase());
+        let hidden = masked.contains(&col)
+            || masked.contains(&x.col.to_lowercase())
+            || calcs.is_some_and(|c| c.contains(&col));
+        hidden.then_some(Hidden::Masked)
+    }
+
     /// Whether any formula names a data tab, known to the workbook or not.
     pub fn names_data_tabs(&self) -> bool {
         let mut cells = self.tabs.iter().flat_map(|t| t.grid.cells.values());
@@ -1371,6 +1436,7 @@ mod tests {
             max_queries: MAX_LIFT_QUERIES,
             deadline: None,
             unsettled: false,
+            masked_calcs: BTreeMap::new(),
         }
     }
 

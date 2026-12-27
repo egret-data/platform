@@ -35,7 +35,7 @@ export function pivotFieldsOf(columns: readonly SheetColumnMeta[], sourceTab: Sh
 
 /** What the last run said about the pivot: the server's warnings and the fields masked for this viewer. */
 export interface PivotEditorStatus {
-  warnings?: readonly VizWarning[];
+  warnings?: readonly (VizWarning | string)[];
   /** Field ids masked for this viewer (`masked_fields`). */
   maskedFields?: readonly string[];
 }
@@ -45,7 +45,7 @@ export function PivotWarnings({ status, fields }: { status: PivotEditorStatus; f
   const labelOf = (id: string) => fields.find((f) => f.id === id)?.label ?? id;
   const masked = (status.maskedFields ?? []).map(labelOf);
   // The server may send both the `masked` warning and `masked_fields`; the pane's own sentence names them once.
-  const warnings = (status.warnings ?? []).filter((w) => !(w.code === "masked" && masked.length > 0));
+  const warnings = (status.warnings ?? []).map((w) => (typeof w === "string" ? { code: w, field: null, message: w } : w)).filter((w) => !(w.code === "masked" && masked.length > 0));
   if (warnings.length === 0 && masked.length === 0) return null;
   return (
     <ul role="status" aria-label="Pivot warnings" className="flex flex-col gap-1 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">

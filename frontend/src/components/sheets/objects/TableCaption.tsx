@@ -1,5 +1,6 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import type { Theme } from "@glide-grid";
+import { cn } from "@/lib/utils";
 import type { TabSource } from "@/api/generated/model";
 import type { ServerWindowSource } from "../grid/source/ServerWindowSource";
 
@@ -38,17 +39,21 @@ export interface TableCaptionProps {
   height: number;
   /** The grid's theme at the viewer's zoom: its font, size and colours. */
   theme: Theme;
+  /** Dragging it moves the table. */
+  movable?: boolean;
+  /** The table's own menu, at the end of the line. */
+  menu?: ReactNode;
 }
 
 /** The first line of a connected table: its name, where it reads from and how many rows there are. */
-export function TableCaption({ name, from, source, failed, height, theme }: TableCaptionProps) {
+export function TableCaption({ name, from, source, failed, height, theme, movable = false, menu }: TableCaptionProps) {
   const label = sourceLabel(from);
   const count = useRowCountText(source);
   return (
     <div
       data-name="table-caption"
       title={`${name} · ${label}`}
-      className="flex shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap"
+      className={cn("flex shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap", movable && "cursor-move select-none")}
       style={{ height, fontFamily: theme.fontFamily, font: `${theme.baseFontStyle} ${theme.fontFamily}`, lineHeight: `${height}px`, padding: `0 ${theme.cellHorizontalPadding}px`, background: theme.bgHeader, color: theme.textHeader }}
     >
       <span className="min-w-0 truncate font-semibold">{name}</span>
@@ -60,6 +65,7 @@ export function TableCaption({ name, from, source, failed, height, theme }: Tabl
           {count}
         </span>
       )}
+      {menu}
     </div>
   );
 }

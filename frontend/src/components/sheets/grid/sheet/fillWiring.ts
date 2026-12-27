@@ -14,7 +14,8 @@ export interface UseFillHandleOptions {
   source: FillDataSource;
   frameRef: RefObject<HTMLElement | null>;
   range: () => CellRange;
-  send: (ops: CellOp[]) => void;
+  /** False when the grid refused the ops (they reach into a pivot): nothing was filled. */
+  send: (ops: CellOp[]) => boolean | void;
   /** After a fill: select its destination. */
   onFilled?: (dst: CellRange) => void;
 }
@@ -49,7 +50,7 @@ export function useFillHandle(options: UseFillHandleOptions) {
 
   const run = useCallback((op: CellOp | null) => {
     if (op === null || op.op !== "fill") return false;
-    optionsRef.current.send([op]);
+    if (optionsRef.current.send([op]) === false) return true;
     optionsRef.current.onFilled?.(op.dst);
     return true;
   }, []);

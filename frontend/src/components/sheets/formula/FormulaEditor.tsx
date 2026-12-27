@@ -6,7 +6,7 @@ import { ArgTooltip } from "./ArgTooltip";
 import { Autocomplete } from "./Autocomplete";
 import { argContext, completionContext, matchFunctions } from "./editorState";
 import { cycleRefAtCaret } from "./f4";
-import { canPoint, createPointState, reducePointHeader, reducePointKey, type HeaderPick, type PointState } from "./pointMode";
+import { canPoint, createPointState, reducePointCells, reducePointHeader, reducePointKey, type HeaderPick, type PointState } from "./pointMode";
 import { colorRefs, REF_PALETTE, type EditorRef } from "./refColors";
 import { tokenize, type Token } from "./tokenize";
 import type { FormulaCheckFn, FormulaCheckResponse, FunctionDoc } from "./types";
@@ -22,6 +22,8 @@ export interface CommitMove {
 export interface FormulaEditorHandle {
   /** A click on a column header while editing: inserts `[@Col]` or `Tab[Col]` where a reference may go. */
   pickHeader: (pick: HeaderPick) => void;
+  /** A press (or a drag from `anchor` to `focus`) on cells: inserts their address where a reference may go; false when it may not. */
+  pickCells?: (anchor: { row: number; col: number }, focus: { row: number; col: number }) => boolean;
   focus: () => void;
   /** Goes on with this text, as typed: the caret at its end. */
   setText?: (text: string) => void;
@@ -336,7 +338,17 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
       focus,
       // In the box at once: the focus that brought it reads the text from there.
       setText: text => flushSync(() => apply({ ...psRef.current, buffer: text, caret: text.length, pointing: false, ref: null })),
-      pickHeader: (pick: HeaderPick) => apply(reducePointHeader(psRef.current, { ...pick, tab: pick.tab === tab ? null : pick.tab })),
+      // In the box at once, from the caret of the box, as `pickCells` below.
+      pickHeader: (pick: HeaderPick) => flushSync(() => apply(reducePointHeader({ ...psRef.current, caret: boxRef.current?.selectionStart ?? psRef.current.caret }, { ...pick, tab: pick.tab === tab ? null : pick.tab }))),
+      pickCells: (anchor, to) => {
+        const box = boxRef.current;
+        const now = psRef.current;
+        const next = reducePointCells({ ...now, caret: box?.selectionStart ?? now.caret }, anchor, to);
+        if (!next.pointing) return false;
+        // In the box before this press goes on: the grid takes the focus next, and the editor, taking it back, reads its text from the box.
+        flushSync(() => apply(next));
+        return true;
+      },
     }),
     [focus, apply, tab],
   );

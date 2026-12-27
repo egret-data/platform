@@ -20,7 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::dto::{BorderSide, Borders, CellRange, CellStyle, ExtractLink, HAlign, VAlign, Wrap};
+use crate::dto::{
+    Banding, BorderSide, Borders, CellRange, CellStyle, CondRule, ExtractLink, HAlign, VAlign, Wrap,
+};
 use crate::sheet::merges;
 
 /// Grid size shown for a new or small sheet tab.
@@ -159,11 +161,17 @@ impl StoredExtract {
 /// Canonical stored content of a sheet tab. Fields in alphabetical order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetContent {
+    /// Alternating colours sorted by `(r0, c0)`; left out when there are none (G7b).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub banding: Vec<Banding>,
     #[serde(default)]
     pub cells: Vec<StoredCell>,
     #[serde(default)]
     pub col_widths: BTreeMap<String, u32>,
     pub cols: u32,
+    /// Conditional formatting rules, first rule first; left out when there are none (G7b).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cond_formats: Vec<CondRule>,
     /// Links of extracted blocks; left out when there are none (G6).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extracts: Vec<StoredExtract>,
@@ -322,6 +330,10 @@ pub struct Grid {
     pub merges: Vec<CellRange>,
     /// Links of extracted blocks (G6).
     pub extracts: Vec<ExtractLink>,
+    /// Conditional formatting rules in priority order (G7b).
+    pub cond_formats: Vec<CondRule>,
+    /// Alternating colours, sorted by `(r0, c0)`, none sharing a cell (G7b).
+    pub banding: Vec<Banding>,
 }
 
 /// Why stored or client content could not be read.
@@ -389,6 +401,8 @@ impl Grid {
             frozen: c.frozen,
             merges,
             extracts: c.extracts.iter().map(StoredExtract::link).collect(),
+            cond_formats: c.cond_formats.clone(),
+            banding: c.banding.clone(),
         };
         g.normalise();
         Ok(g)
@@ -401,6 +415,7 @@ impl Grid {
         self.col_widths.retain(|_, w| *w != DEFAULT_COL_WIDTH);
         self.row_heights.retain(|_, h| *h != DEFAULT_ROW_HEIGHT);
         merges::normalise(&mut self.merges);
+        crate::sheet::cond_rules::sort_bands(&mut self.banding);
         self.extracts
             .sort_by(|a, b| (a.range.r0, a.range.c0, &a.id).cmp(&(b.range.r0, b.range.c0, &b.id)));
     }
@@ -533,6 +548,7 @@ impl Grid {
         styles.sort_by_key(|s| s.id);
         let (rows, cols) = g.extent();
         SheetContent {
+            banding: g.banding.clone(),
             cells,
             col_widths: g
                 .col_widths
@@ -540,6 +556,7 @@ impl Grid {
                 .map(|(k, v)| (k.to_string(), *v))
                 .collect(),
             cols,
+            cond_formats: g.cond_formats.clone(),
             extracts: g.extracts.iter().map(StoredExtract::of).collect(),
             frozen: g.frozen,
             merges: g.merges.iter().map(|m| [m.r0, m.c0, m.r1, m.c1]).collect(),
