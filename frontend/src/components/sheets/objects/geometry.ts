@@ -2,6 +2,8 @@ import type { CellRange } from "@/api/generated/model";
 
 /** One direction of the sheet, in pixels from its first line. */
 export interface Axis {
+  /** How many lines the sheet has. */
+  count: number;
   /** Where line `index` starts; `count` gives the end of the sheet. */
   offset(index: number): number;
   /** The line that holds this pixel. A hidden line (size 0) holds none. */
@@ -41,7 +43,7 @@ export function makeAxis(count: number, defaultSize: number, sizes: ReadonlyMap<
     }
     return lo;
   };
-  return { offset, indexAt };
+  return { count, offset, indexAt };
 }
 
 export interface Box {

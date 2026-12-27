@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CellOp, SheetObject } from "@/api/generated/model";
+import type { SheetObject } from "@/api/generated/model";
+import type { CellOp } from "../../grid/sheet/types";
 import { FUNCTIONS } from "../../formula/fixtures";
 import { SheetTabPane } from "../../grid/sheet/SheetTabPane";
 import type { SheetGridApi } from "../../shell/gridApi";
@@ -55,7 +56,7 @@ const canvas = () => document.querySelector<HTMLElement>("canvas[data-testid='da
 async function mount() {
   render(
     <MemoryRouter>
-      <SheetTabPane ws="ws" workbookId="wb1" tab="t1" mode="light" canWrite functions={FUNCTIONS} user="u1" initialCell={{ row: 3, col: 1 }} objects={[TABLE]} currentRev={() => rev} onRev={r => { rev = r; }} onApi={a => { grid = a; }} />
+      <SheetTabPane ws="ws" workbookId="wb1" tab="t1" mode="light" canWrite functions={FUNCTIONS} user="u1" initialCell={{ row: 20, col: 1 }} objects={[TABLE]} currentRev={() => rev} onRev={r => { rev = r; }} onApi={a => { grid = a; }} />
     </MemoryRouter>,
   );
   await vi.waitFor(() => expect(table()).not.toBeNull());
@@ -93,7 +94,7 @@ describe("a table is selected over the sheet's cells", () => {
     expect(grid!.object ?? null).toBeNull();
     act(() => grid!.format({ b: true }));
     await settle();
-    expect(sent).toEqual([[{ op: "format", range: { r0: 3, c0: 1, r1: 3, c1: 1 }, style: { b: true } }]]);
+    expect(sent).toEqual([[{ op: "format", range: { r0: 20, c0: 1, r1: 20, c1: 1 }, style: { b: true } }]]);
   });
 
   it("a jump with the name box selects the cell, not the table", async () => {

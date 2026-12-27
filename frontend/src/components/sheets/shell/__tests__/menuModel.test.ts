@@ -67,7 +67,7 @@ describe("menuModel", () => {
     expect(labels("Edit")).toEqual(["Undo", "Redo", "Cut", "Copy", "Paste", "Delete values", "Go to row…"]);
     expect(labels("View")).toEqual(["Gridlines", "Pivot or chart editor", "50%", "75%", "90%", "100%", "125%", "150%", "200%", "Data connections panel"]);
     expect(labels("Insert")).toEqual(["Data table…", "Pivot table", "Chart", "Sheet"]);
-    expect(labels("Data")).toEqual(["Refresh", "Refresh settings…", "Columns…"]);
+    expect(labels("Data")).toEqual(["Refresh", "Refresh settings…", "Columns…", "Extract to cells…", "Update extract…", "Explode table…", "Move or resize table…"]);
     expect(labels("Help")).toEqual(["Keyboard shortcuts", "Egret Sheets docs"]);
     expect(labels("Format")).toEqual(
       expect.arrayContaining(["Number", "Currency", "Percent", "Plain text", "Bold", "Italic", "Underline", "Align left", "Align center", "Align right", "Clear formatting"]),

@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { hostCanvas } from "../objects/hostCanvas";
 
 export type PanelKind = "history" | "columns" | "pivot" | "chart" | "connections" | "comments";
 
@@ -23,8 +24,7 @@ export const GRID_TEST_ID = "workbook-grid";
 function focusGrid() {
   const area = document.querySelector<HTMLElement>(`[data-testid="${GRID_TEST_ID}"]`);
   if (area === null) return;
-  const canvas = area.querySelector<HTMLElement>('canvas[tabindex="0"]');
-  (canvas ?? area).focus();
+  (hostCanvas(area) ?? area).focus();
 }
 
 /** One side panel at a time: opening another kind replaces it; closing hands focus back to what opened it. */

@@ -1,29 +1,35 @@
 import { CompactSelection, DataEditor, type DataEditorProps, type DataEditorRef, type GridSelection, type Item, type Rectangle } from "@glide-grid";
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { flushSync } from "react-dom";
 import { sourceForbiddenObject } from "@/api/sheets";
-import type { ObjectHeader } from "@/api/generated/model";
+import type { EdgeDir, ObjectHeader } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import type { MenuAnchor } from "../ColumnMenu";
-import { viewColumns, type ViewColumn } from "../doc/docOps";
-import { tableTab, type TableObject as TableObjectDoc } from "../doc/objects";
+import { copyNotice } from "../copyNotice";
+import { columnTitle, viewColumns, type ViewColumn } from "../doc/docOps";
+import { footprintOf, tableTab, type TableObject as TableObjectDoc } from "../doc/objects";
+import { cellDisplayText } from "../grid/cellMapping";
+import type { CopyOutcome } from "../grid/clipboard/copySelection";
+import { useDataCopy } from "../grid/clipboard/useDataCopy";
 import { dataGridCell, dataGridColumns, drawDataHeader } from "../grid/dataGridCells";
 import { MaskedColumnsA11y } from "../grid/maskedHeader";
 import { useGridRows, useSheetTokens } from "../grid/SheetGrid";
 import { isMovedOn, SHEET_MOVED_ON_TEXT } from "../grid/sheet/readRetry";
 import type { CellSource } from "../grid/source/CellSource";
 import { SHEET_ROW_HEIGHT, sheetTheme, zoomTheme, type SheetThemeMode } from "../grid/theme/sheetTheme";
+import { isUnsupportedEngine } from "../chrome/StatusBar";
 import { sheetErrorText } from "../sheetErrors";
+import { browserKey, isMacPlatform, match } from "../shell/keymap";
+import { overlayOpen } from "../shell/overlay";
 import { SourceForbidden } from "../SourceForbidden";
+import { useRowCommentGrid } from "../collab/comments/useRowCommentGrid";
 import type { Box } from "./geometry";
 import { sourceLabel, TableCaption } from "./TableCaption";
+import { tableKey } from "./tableNav";
+import { TABLE_READ_ONLY, type TableBridge, type TableHandle } from "./useTableBridge";
 import { useTableSource } from "./useTableSource";
 
-export interface TableHandle {
-  /** Selects this data cell, brings it into view and takes the focus. */
-  enter(cell: { row: number; col: number }): void;
-  focus(): void;
-  scrollToRow(row: number): void;
-}
+export type { TableHandle } from "./useTableBridge";
 
 export interface TableObjectProps {
   ws: string;
@@ -43,20 +49,34 @@ export interface TableObjectProps {
   /** This is the selected object: its cell selection shows. */
   active: boolean;
   handleRef?: Ref<TableHandle>;
+  /** The sheet around it: where the keys go when they leave, and who says what they could not do. */
+  bridge?: TableBridge;
   onSelection?: (selection: GridSelection | null) => void;
+  /** Makes this the selected object of its sheet (a comment's row is shown). */
+  onSelect?: (id: string) => void;
   onHeaderMenu?: (columnId: string, at: MenuAnchor) => void;
   gridlines?: boolean;
   /** The viewer's zoom (1 is 100 %). `box`, the heights and `colWidths` have it already; row height, own widths and fonts get it here. */
   zoom?: number;
+  /** The caption is the grip that moves it (`ObjectHandles`). */
+  movable?: boolean;
+  /** The menu in the caption (G6: Extract, Explode). */
+  menu?: ReactNode;
 }
 
 /** Rows asked for beyond the visible ones, so a short scroll lands on loaded rows. */
 const PREFETCH_ROWS = 60;
+/** Keys that would change cells, by their action. */
+const EDIT_KEYS = new Set(["edit.delete", "edit.fill-down", "edit.fill-right"]);
+/** A screen reader hears of the cell once the cursor has rested, as in the sheet's own grid. */
+const SPOKEN_AFTER_MS = 150;
 const NOTHING: GridSelection = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
 const KEYBINDINGS = { copy: false, paste: false, cut: false, delete: false, search: false } as const;
 const EMPTY_SOURCE: CellSource = { columns: [], rowCount: () => null, peek: () => undefined, ensure: async () => {}, subscribe: () => () => {} };
 
 const isAbort = (error: unknown) => (error as { name?: unknown } | null)?.name === "AbortError";
+/** From the grid or the table itself, not from its caption's menu or a button. The grid gives the focus to its canvas or to the cell inside it that screen readers read. */
+const fromGrid = (event: KeyboardEvent) => event.target === event.currentTarget || (event.target instanceof Element && event.target.closest("canvas") !== null);
 const readText = (error: unknown, fallback: string) => (isMovedOn(error) ? SHEET_MOVED_ON_TEXT : sheetErrorText(error, fallback));
 const OPEN_FAILED = "This table could not be read from its source.";
 
@@ -65,7 +85,7 @@ const OPEN_FAILED = "This table could not be read from its source.";
  * Its columns are as wide as the sheet's under it, so the sheet's letters line up; the ones past its last sheet column are
  * reached by scrolling sideways inside. Cells are read-only.
  */
-export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, onSelection, onHeaderMenu, gridlines = true, zoom = 1 }: TableObjectProps) {
+export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, bridge, onSelection, onSelect, onHeaderMenu, gridlines = true, zoom = 1, movable, menu }: TableObjectProps) {
   // The server could not describe the table for this viewer. Someone without access is not asked again; after another failure
   // Retry asks; a save that got in between is simply read again.
   // What it said holds for the source the table had then: one changed since is asked itself.
@@ -90,13 +110,13 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   const height = Math.max(0, Math.round(box.h) - captionHeight);
   const width = Math.round(box.w);
 
+  const allColumns = useMemo((): ViewColumn[] => (meta === null ? [] : viewColumns(tableTab(table), meta)), [meta, table]);
   const columns = useMemo((): ViewColumn[] => {
-    if (meta === null) return [];
     // A column over a sheet column takes that one's width; text is fitted at 100 %, as the header is drawn.
-    return viewColumns(tableTab(table), meta)
+    return allColumns
       .filter(c => !c.hidden)
       .map((c, i) => ({ ...c, width: (colWidths[i] ?? Math.round(c.width * zoom)) / zoom }));
-  }, [meta, table, colWidths, zoom]);
+  }, [allColumns, colWidths, zoom]);
   const gridColumns = useMemo(() => dataGridColumns(columns, (c, i) => colWidths[i] ?? Math.round(c.width * zoom), canWrite && onHeaderMenu !== undefined), [columns, colWidths, zoom, canWrite, onHeaderMenu]);
   const sorts = useMemo(() => new Map((table.sort ?? []).map(s => [s.column, s.dir] as const)), [table.sort]);
   const filtered = useMemo(() => new Set((table.filters ?? []).map(f => f.column)), [table.filters]);
@@ -156,21 +176,69 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     },
     [rowHeight, height, headerHeight, request],
   );
-  useImperativeHandle(
-    handleRef,
-    () => ({
-      enter: ({ row, col }) => {
-        setSelection({ ...NOTHING, current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } });
-        const { y, height: count } = visible.current;
-        if (row < y || row >= y + count) scrollToRow(row);
-        // After React has given the grid the selection: focused without one it picks its first cell.
-        requestAnimationFrame(() => gridRef.current?.focus());
-      },
-      focus: () => gridRef.current?.focus(),
-      scrollToRow,
-    }),
-    [scrollToRow],
+  const select = useCallback((row: number, col: number) => setSelection({ ...NOTHING, current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } }), []);
+  const root = useRef<HTMLDivElement | null>(null);
+  const focusTable = useCallback(() => (gridRef.current === null ? root.current?.focus() : gridRef.current.focus()), []);
+  const enter = useCallback(
+    ({ row, col }: { row: number; col: number }, now = false) => {
+      const { y, height: count } = visible.current;
+      // Focused without a selection the grid picks its first cell, so React gives it the selection first.
+      if (now) {
+        flushSync(() => {
+          onSelect?.(table.id);
+          select(row, col);
+        });
+        focusTable();
+      } else {
+        onSelect?.(table.id);
+        select(row, col);
+        requestAnimationFrame(focusTable);
+      }
+      if (row < y || row >= y + count) scrollToRow(row);
+    },
+    [select, scrollToRow, focusTable, onSelect, table.id],
   );
+  const view = useCallback(() => {
+    const total = read.rowCount();
+    const firstRow = visible.current.y;
+    return { firstRow, lastRow: Math.max(firstRow, Math.min(firstRow + table.size.rows, total ?? Infinity) - 1), rows: total, cols: Math.max(1, columns.length) };
+  }, [read, table.size.rows, columns.length]);
+  const headerAt = useCallback(
+    (x: number, y: number) => {
+      // From the left: a frozen column covers the ones that are scrolled under it. A formula names a column as its source does.
+      const hit = columns.find((_, i) => {
+        const b = gridRef.current?.getBounds(i, -1);
+        return b !== undefined && x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height;
+      });
+      return hit?.title ?? null;
+    },
+    [columns],
+  );
+  const handle = useMemo<TableHandle>(() => ({ enter, focus: focusTable, scrollToRow, view, headerAt }), [enter, focusTable, scrollToRow, view, headerAt]);
+  useImperativeHandle(handleRef, () => handle, [handle]);
+  const register = bridge?.register;
+  useEffect(() => {
+    register?.(table.id, handle);
+  }, [register, table.id, handle]);
+  useEffect(() => () => register?.(table.id, null), [register, table.id]);
+  const at = selection.current?.cell;
+  const rowComments = useRowCommentGrid({
+    object: table.id,
+    name: table.name,
+    source: ready ? source : null,
+    columns: allColumns,
+    meta,
+    row: at?.[1] ?? null,
+    active,
+    markAt: 0,
+    zoom,
+    show: row => {
+      if (row === null) onSelect?.(table.id);
+      else enter({ row, col: 0 });
+    },
+    select,
+    focus: () => gridRef.current?.focus(),
+  });
 
   const drawHeader = useCallback<NonNullable<DataEditorProps["drawHeader"]>>(
     (args, drawContent) => {
@@ -184,9 +252,93 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     const column = columns[col];
     if (column !== undefined && canWrite) onHeaderMenu?.(column.id, bounds);
   };
+  const say = bridge?.say;
+  useEffect(() => say?.(null), [say, selection]);
+  const origin = useMemo(() => ({ ws, workbook: workbookId, tab: table.id, kind: "data" as const }), [ws, workbookId, table.id]);
+  const onCopy = useCallback((outcome: CopyOutcome) => say?.(copyNotice(outcome)?.text ?? null), [say]);
+  useDataCopy({ frameRef: root, selection: active ? selection : undefined, columns, source: read, origin, onCopy });
+
+  const edge = useRef<AbortController | null>(null);
+  useEffect(() => () => edge.current?.abort(), [source]);
+  const goToEdge = (row: number, col: number, dir: EdgeDir) => {
+    const column = columns[col];
+    if (source === null || column === undefined) return;
+    const mine = new AbortController();
+    edge.current = mine;
+    source.edge(column.id, row, dir, mine.signal).then(
+      to => {
+        // The person has left meanwhile: the answer must not bring the focus back.
+        if (!mine.signal.aborted && root.current?.contains(document.activeElement) === true) enter({ row: to, col });
+      },
+      (error: unknown) => {
+        if (!mine.signal.aborted && !isAbort(error)) say?.(isUnsupportedEngine(error) ? "Jumping to the edge of the data works on Trino sources only." : sheetErrorText(error, "Failed to find the edge of the data."));
+      },
+    );
+  };
+  /** The row in view with as little scrolling as it takes, exact however many rows there are. */
+  const reveal = (row: number) => {
+    const { firstRow, lastRow } = view();
+    if (row >= firstRow && row <= lastRow) return;
+    virtualScrollRef.current?.scrollToVirtualPx(row < firstRow ? row * rowHeight : (row + 1) * rowHeight - Math.max(rowHeight, height - headerHeight));
+  };
+  // Before the grid: the keys that leave the table, the ones it has another way for, and the ones that would change a cell.
+  const onKeyDownCapture = (event: KeyboardEvent) => {
+    if (bridge === undefined || !fromGrid(event) || overlayOpen()) return;
+    const native = browserKey({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey, rawEvent: event });
+    if (native.isComposing || native.keyCode === 229) return;
+    const taken = () => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    edge.current?.abort();
+    const mod = event.ctrlKey || event.metaKey;
+    const id = match(native, "grid", isMacPlatform());
+    const [col, row] = at ?? [0, visible.current.y];
+    if (id === "grid.edge-down" || id === "grid.edge-up") {
+      taken();
+      goToEdge(row, col, id === "grid.edge-down" ? "down" : "up");
+      return;
+    }
+    const plain = !mod && !event.altKey;
+    if ((id !== null && EDIT_KEYS.has(id)) || (plain && (event.key === "Backspace" || event.key === "F2" || (event.key.length === 1 && !(event.key === " " && event.shiftKey))))) {
+      taken();
+      bridge.say(TABLE_READ_ONLY);
+      return;
+    }
+    // Nothing is drawn but a message: Tab goes to its button.
+    if (failed && event.key === "Tab") return;
+    const to = tableKey(native, { row, col }, view(), footprintOf(table)!, bridge.sheet());
+    if (to === null) return;
+    if (to.to === "host") {
+      taken();
+      bridge.leave({ r: to.r, c: to.c });
+    } else if (to.to === "stay") taken();
+    // The arrows inside are the grid's own.
+    else if (!event.key.startsWith("Arrow")) {
+      taken();
+      const next = to.to === "table" ? to : { row: row + 1, col };
+      select(next.row, next.col);
+      reveal(next.row);
+    }
+  };
+  // What a screen reader hears of the cell, and of which table it is in.
+  const atColumn = at === undefined ? undefined : columns[at[0]];
+  // Its value may come later than the cursor: a jump goes to rows that are not read yet.
+  const atCell = useSyncExternalStore(useCallback(notify => read.subscribe(notify), [read]), () => (at === undefined || atColumn === undefined ? undefined : read.peek(at[1], atColumn.index)));
+  const spoken = !active || at === undefined || atColumn === undefined ? "" : `Table ${table.name}, ${columnTitle(atColumn)}, row ${(at[1] + 1).toLocaleString("en-US")}${atCell === undefined ? "" : `, ${cellDisplayText(atCell, atColumn)}`}`;
+  const [announced, setAnnounced] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setAnnounced(spoken), SPOKEN_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [spoken]);
+
   // Keys pressed in the table are the table's: Delete, typing or Ctrl+B must not reach the sheet cells selected under it. Undo and
   // redo are the sheet's own, wherever the focus is.
+  // The caption's menu answers its own keys; what it opens lies elsewhere on the page, and React hands its keys on to here.
   const onKeyDown = (event: KeyboardEvent) => {
+    const inGrid = fromGrid(event);
+    const cell = at === undefined ? undefined : gridRef.current?.getBounds(at[0], at[1]);
+    if (inGrid && rowComments.onKeyDown(event, cell === undefined ? null : { x: cell.x, y: cell.y + cell.height })) return event.stopPropagation();
     const key = event.key.toLowerCase();
     if (!((event.ctrlKey || event.metaKey) && (key === "z" || key === "y"))) event.stopPropagation();
   };
@@ -211,8 +363,8 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   return (
     // The grid inside carries the keyboard; this only keeps its keys from the sheet behind.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
-    <div data-name="table-object" tabIndex={-1} className="relative flex size-full flex-col overflow-hidden outline-none" style={{ background: theme.bgCell, letterSpacing: 0 }} onPointerDown={takeFocus} onFocus={onFocus} onKeyDown={onKeyDown}>
-      <TableCaption name={table.name} from={table.source} source={source} failed={failed} height={captionHeight} theme={theme} />
+    <div ref={root} data-name="table-object" tabIndex={-1} className="relative flex size-full flex-col overflow-hidden outline-none" style={{ background: theme.bgCell, letterSpacing: 0 }} onPointerDown={takeFocus} onFocus={onFocus} onKeyDownCapture={onKeyDownCapture} onKeyDown={onKeyDown}>
+      <TableCaption name={table.name} from={table.source} source={source} failed={failed} height={captionHeight} theme={theme} movable={movable} menu={menu} />
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {forbidden !== null ? (
           <div className="h-full overflow-auto p-2">
@@ -245,6 +397,8 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
                 smoothScrollX
                 smoothScrollY
                 drawHeader={drawHeader}
+                drawCell={rowComments.drawCell}
+                onCellContextMenu={rowComments.onCellContextMenu}
                 getCellsForSelection
                 spanRangeBehavior="allowPartial"
                 gridSelection={active ? selection : NOTHING}
@@ -275,6 +429,12 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
         )}
       </div>
       {forbidden === null && <MaskedColumnsA11y columns={columns} />}
+      {rowComments.extra}
+      {bridge !== undefined && (
+        <div aria-live="polite" data-name="table-cell-live" className="sr-only">
+          {announced}
+        </div>
+      )}
       <div aria-hidden className="pointer-events-none absolute inset-0 border" style={{ borderColor: active ? theme.accentColor : theme.headerBottomBorderColor }} />
     </div>
   );

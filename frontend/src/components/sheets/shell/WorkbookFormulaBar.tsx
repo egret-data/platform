@@ -5,7 +5,8 @@ import { FormulaEditor, type CommitMove, type FormulaEditorHandle } from "../for
 import type { FormulaCheckFn, FunctionDoc } from "../formula/types";
 import { NameBox, type NameBoxProps } from "./NameBox";
 
-const BAR = "flex min-h-9 items-start gap-2 border-b bg-background px-2 py-1 text-sm";
+// As high with a sentence in it as with the box: the grid below must not move when the cursor goes from one cell to the next.
+const BAR = "flex min-h-[43px] items-start gap-2 border-b bg-background px-2 py-1 text-sm";
 
 interface Shared {
   /** The name box on the left; absent where there is nothing to jump in. */
@@ -23,6 +24,8 @@ export interface CellBarProps extends Shared {
   col: number;
   rows: number;
   cols: number;
+  /** What the cell is when nothing can be typed in it (a pivot's output); said in place of the box. */
+  readOnly?: string;
   /** The active cell's typed input (a formula keeps its `=`). */
   input: string;
   /** Enter or Tab on a changed input; `move` is where the active cell goes next. */
@@ -85,7 +88,7 @@ function Frame({ name, nameBox, children, onFocus, onBlur }: { name: string; nam
   );
 }
 
-function CellBar({ nameBox, row, col, rows, cols, input, tab, functions, check, canWrite, onCommit, onDraft, onText, onFocus, editorRef, onDone }: CellBarProps) {
+function CellBar({ nameBox, readOnly, row, col, rows, cols, input, tab, functions, check, canWrite, onCommit, onDraft, onText, onFocus, editorRef, onDone }: CellBarProps) {
   const [reset, setReset] = useState(0);
   // While the box holds unsaved text, a new value of the cell under it (someone else's, or a re-open's) must not replace the text.
   const [draft, setDraft] = useState<{ at: string; over: string } | null>(null);
@@ -94,7 +97,9 @@ function CellBar({ nameBox, row, col, rows, cols, input, tab, functions, check, 
   return (
     <Frame name="sheet-formula-bar" nameBox={nameBox}>
       <div className="min-w-0 flex-1" onFocus={canWrite ? onFocus : undefined}>
-        {canWrite ? (
+        {readOnly !== undefined ? (
+          <p className="py-1 text-muted-foreground">{readOnly}</p>
+        ) : canWrite ? (
           <FormulaEditor
             key={`${at}:${shown}`}
             initialValue={shown}

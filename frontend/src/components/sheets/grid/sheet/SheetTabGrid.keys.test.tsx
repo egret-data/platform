@@ -654,6 +654,25 @@ describe("SheetTabGrid: an open cell draft and what takes over from it (#1355)",
     expect(next).toHaveValue("nx");
   });
 
+  it("a formula in the bar that waits for a reference stays when another cell is pressed; a finished one is saved", async () => {
+    const { ops, canvas } = await mount();
+    const pressCell = () =>
+      act(async () => {
+        for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) fireEvent(canvas, new MouseEvent(type, { clientX: 676, clientY: 223, button: 0, bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 60));
+      });
+    await userEvent.click(bar());
+    await userEvent.type(bar(), "=1+");
+    await pressCell();
+    expect(sentOps(ops)).toEqual([]);
+    expect(bar()).toHaveValue("=1+");
+    expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("C5");
+    await userEvent.type(bar(), "2");
+    await pressCell();
+    expect(sentOps(ops)).toEqual([[{ op: "set", r: 4, c: 2, input: "=1+2" }]]);
+    expect(screen.getByRole("textbox", { name: "Name box" })).toHaveValue("A1");
+  });
+
   it("a press on a row number saves the draft, as one on a column letter does", async () => {
     for (const side of ["clientWidth", "clientHeight"]) Object.defineProperty(HTMLElement.prototype, side, { configurable: true, value: side === "clientWidth" ? 900 : 400 });
     try {

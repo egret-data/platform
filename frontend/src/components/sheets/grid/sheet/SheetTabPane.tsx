@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApiError } from "@/api/client";
 import { sheetsOpenTab, sheetsReadCells } from "@/api/generated/sheets/sheets";
 import type { ObjectHeader, SheetObject, SheetSnapshot, TabWarning } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
@@ -10,10 +11,16 @@ import { createReadCells } from "./readCells";
 import { isMovedOn, retryMovedOn, SHEET_MOVED_ON_TEXT } from "./readRetry";
 import type { SheetGridApi } from "../../shell/gridApi";
 import { SheetCellSource, type SelectionStats } from "./SheetCellSource";
-import { SheetTabGrid, type SheetTabGridProps } from "./SheetTabGrid";
+import { SheetTabGrid, type JumpRequest, type SheetTabGridProps } from "./SheetTabGrid";
 import type { Jump } from "../../shell/nameBoxParse";
 import type { LeaseGate } from "../../collab/gate";
+import type { TableObject as TableObjectDoc } from "../../doc/objects";
 import { SheetTables } from "../../objects/SheetTables";
+import { useMoveTable } from "../../objects/useMoveTable";
+import { useObjectChange } from "../../objects/useObjectChange";
+import { PHONE_VIEWPORT_PX, useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
+import { usePivotCells, type PivotCells } from "../../objects/pivot/usePivotCells";
+import { useExtractHost, useExtractLinks } from "../../extract/useExtractHost";
 import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
 
 export interface SheetTabPaneProps {
@@ -64,10 +71,14 @@ export interface SheetTabPaneProps {
   zoom?: number;
   /** The sheet's objects as the document holds them now; its connected tables are drawn over the cells. */
   objects?: readonly SheetObject[];
+  /** A pivot is on some sheet of the workbook, maybe not this one: a formula here may read it. */
+  workbookPivots?: boolean;
+  /** The person holds `sheet:export`, which copying a table into cells needs (G6). */
+  canExport?: boolean;
   tabNames?: string[];
   tabKeys?: string[];
   onJumpTab?: (jump: Jump) => void;
-  jumpRequest?: { seq: number; r0: number; c0: number; r1: number; c1: number } | null;
+  jumpRequest?: JumpRequest | null;
   /** Comment markers and "Add comment" (S5 F4), handed to the grid. */
   commentMarks?: SheetTabGridProps["commentMarks"];
   onAddComment?: SheetTabGridProps["onAddComment"];
@@ -78,7 +89,13 @@ interface Opened {
   snapshot: SheetSnapshot;
   /** What this viewer may see of the sheet's objects. */
   headers: readonly ObjectHeader[];
+  /** A pivot this sheet shows or reads has no values yet for this viewer. */
+  pivotsPending: boolean;
 }
+
+/** The person may not read this sheet (any more), or it is gone. */
+const isLost = (error: unknown) => error instanceof ApiError && (error.status === 403 || error.status === 404);
+const LOST_TEXT = "You no longer have access to this sheet.";
 
 const NO_OBJECTS: readonly SheetObject[] = [];
 
@@ -95,7 +112,7 @@ function SheetTabSession(props: SheetTabPaneProps) {
   const { ws, workbookId, tab, onNotices } = props;
   const [opens, setOpens] = useState(0);
   const [opened, setOpened] = useState<Opened | null>(null);
-  const [failed, setFailed] = useState<"failed" | "moved_on" | null>(null);
+  const [failed, setFailed] = useState<"failed" | "moved_on" | "lost" | null>(null);
   const waiters = useRef<(() => void)[]>([]);
   /** Asks for a re-open; resolves once its snapshot is in the grid. */
   const reopen = useCallback(
@@ -106,6 +123,11 @@ function SheetTabSession(props: SheetTabPaneProps) {
       }),
     [],
   );
+  /** Nothing of the sheet stays on the page, not even hidden behind the message. */
+  const onLost = useCallback(() => {
+    setOpened(null);
+    setFailed("lost");
+  }, []);
   const onSwapped = useCallback(() => {
     for (const resolve of waiters.current.splice(0)) resolve();
   }, []);
@@ -125,23 +147,25 @@ function SheetTabSession(props: SheetTabPaneProps) {
         if (reply === null || snapshot === null) setFailed("failed");
         else {
           setFailed(null);
-          setOpened({ session: reply.session ?? null, snapshot, headers: reply.objects ?? [] });
+          setOpened({ session: reply.session ?? null, snapshot, headers: reply.objects ?? [], pivotsPending: reply.pivots_pending === true });
         }
       } catch (error) {
-        if (!cancelled) setFailed(isMovedOn(error) ? "moved_on" : "failed");
+        if (cancelled) return;
+        if (isLost(error)) onLost();
+        else setFailed(isMovedOn(error) ? "moved_on" : "failed");
       }
     })();
     return () => {
       cancelled = true;
       ctl.abort();
     };
-  }, [ws, workbookId, tab, opens, onNotices]);
+  }, [ws, workbookId, tab, opens, onNotices, onLost]);
 
   return (
     <>
       {failed !== null && (
         <p role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 p-4 text-sm">
-          <span className="min-w-0 flex-1 text-destructive">{failed === "moved_on" ? SHEET_MOVED_ON_TEXT : "Failed to open this sheet tab."}</span>
+          <span className="min-w-0 flex-1 text-destructive">{failed === "moved_on" ? SHEET_MOVED_ON_TEXT : failed === "lost" ? LOST_TEXT : "Failed to open this sheet tab."}</span>
           <Button
             variant="outline"
             size="sm"
@@ -159,20 +183,21 @@ function SheetTabSession(props: SheetTabPaneProps) {
       ) : (
         // Hidden, not unmounted, while an open has failed: a draft in the grid comes back with Retry.
         <div className={failed === null ? "contents" : "hidden"}>
-          <OpenedSheetTab {...props} opened={opened} onReopen={reopen} onSwapped={onSwapped} />
+          <OpenedSheetTab {...props} opened={opened} onReopen={reopen} onSwapped={onSwapped} onLost={onLost} />
         </div>
       )}
     </>
   );
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, canExport = false, tabNames, tabKeys, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
   const session = useRef(opened.session);
   const reopenOps = useRef(onReopen);
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
         tab,
+        headers: opened.headers,
         readCells: createReadCells({
           post: async (body, signal) => (await sheetsReadCells(ws, workbookId, tab, body, { signal })).data as { cells: SheetSnapshot["cells"] },
           getSession: () => session.current,
@@ -189,7 +214,11 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   );
   const tabNamesNow = useCallback(() => tabNames ?? [], [tabNames]);
   const tabKeysNow = useCallback(() => tabKeys ?? [], [tabKeys]);
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onDocStep });
+  // The pivots and the ops know of each other: a reply to an edit may ask for a calculation, an expired session for a re-open.
+  const pivotReply = useRef<PivotCells["onReply"]>(() => undefined);
+  const onReply = useCallback<PivotCells["onReply"]>(reply => pivotReply.current(reply), []);
+  const links = useExtractLinks(opened.snapshot);
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onExtracts: links.set, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onReply, onDocStep });
   const { canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen } = ops;
   // After the ops hook's own effects, so its next request already has the new session when the re-open is reported done.
   const shown = useRef(opened);
@@ -198,9 +227,14 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     if (shown.current === opened) return;
     shown.current = opened;
     session.current = opened.session;
-    source.replace(opened.snapshot);
+    source.replace(opened.snapshot, opened.headers);
     onSwapped();
   }, [opened, onSwapped, reopen, source]);
+  // Its effects come after the swap above: a run of this open never lands in the snapshot before.
+  const pivots = usePivotCells({ ws, workbookId, tab, source, opened, workbookPivots, reopen, onLost });
+  useEffect(() => {
+    pivotReply.current = pivots.onReply;
+  }, [pivots.onReply]);
   useEffect(() => {
     onOps?.({ ...ops });
     // `ops` is a new object each render; what the screen uses is below.
@@ -213,10 +247,23 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   }, [source, onSource]);
   // One thing is selected at a time: cells of the sheet, or an object over them.
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // An object that is gone (exploded, undone, deleted by someone else) is not selected any more, also when an undo brings it back.
+  if (selectedId !== null && !objects.some(o => o.id === selectedId)) setSelectedId(null);
   const selectedObject = useMemo(() => {
     const found = objects.find(o => o.id === selectedId);
     return found === undefined ? null : { type: found.type, name: found.name };
   }, [objects, selectedId]);
   const onCells = useCallback(() => setSelectedId(null), []);
-  return <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={onRange} onStats={onStats} onApi={onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} objectLayer={objects.length === 0 ? undefined : host => <SheetTables host={host} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} />} />;
+  const tables = useMemo(() => objects.filter((o): o is TableObjectDoc => o.type === "table" && o.fill_sheet !== true), [objects]);
+  const narrow = useIsNarrowViewport(PHONE_VIEWPORT_PX);
+  const { change, refusal, drop, dismiss } = useObjectChange(ops.change, gate);
+  const moveTable = useMoveTable({ tables, selectedId, canWrite, narrow, change, onApi });
+  const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onMove: moveTable.open, onApi: moveTable.onApi, onRange });
+  return (
+    <>
+      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={extract.onRange} onStats={onStats} onApi={extract.onApi} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} />} />
+      {extract.dialog}
+      {moveTable.dialog}
+    </>
+  );
 }

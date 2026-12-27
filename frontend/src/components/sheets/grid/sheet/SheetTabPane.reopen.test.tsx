@@ -248,6 +248,79 @@ describe("SheetTabPane: rows or columns moved under what was typed", () => {
   });
 });
 
+describe("SheetTabPane: a draft handed to the formula bar (#1364)", () => {
+  const bar = () => screen.getByRole("textbox", { name: "Formula bar" }) as HTMLTextAreaElement;
+  const choose = (address: string) => {
+    const box = screen.getByRole("textbox", { name: "Name box" });
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: address } });
+    fireEvent.keyDown(box, { key: "Enter" });
+  };
+  const handOver = async () => {
+    key(grid(), "f");
+    typeOn("four");
+    act(() => bar().focus());
+    await settle();
+    expect(editor()).toBeNull();
+    expect(bar()).toHaveValue("four");
+  };
+
+  it("once it is saved, text typed in the bar after rows moved is about the new sheet and goes out", async () => {
+    const open = await reopening();
+    await open.land();
+    await handOver();
+    choose("D8");
+    await settle();
+    expect(sent.map(s => s.ops)).toEqual([[{ op: "set", r: 1, c: 1, input: "four" }]]);
+    layoutRev = 9;
+    rev = 9;
+    api.open.mockResolvedValueOnce(reply("s3"));
+    act(() => ops!.reload());
+    await settle();
+    fireEvent.change(bar(), { target: { value: "later" } });
+    key(bar(), "Enter");
+    await settle();
+    expect(sent.slice(1)).toEqual([{ session: "s3", ops: [{ op: "set", r: 7, c: 3, input: "later" }] }]);
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  });
+
+  it("the same when the bar already held a draft of that cell", async () => {
+    const open = await reopening();
+    await open.land();
+    fireEvent.change(bar(), { target: { value: "in the bar" } });
+    await handOver();
+    choose("D8");
+    await settle();
+    expect(sent.map(s => s.ops)).toEqual([[{ op: "set", r: 1, c: 1, input: "four" }]]);
+    layoutRev = 9;
+    rev = 9;
+    api.open.mockResolvedValueOnce(reply("s3"));
+    act(() => ops!.reload());
+    await settle();
+    fireEvent.change(bar(), { target: { value: "later" } });
+    key(bar(), "Enter");
+    await settle();
+    expect(sent.slice(1)).toEqual([{ session: "s3", ops: [{ op: "set", r: 7, c: 3, input: "later" }] }]);
+  });
+
+  it("rows moved between the first key in the cell and Enter in the bar: it is listed, not sent", async () => {
+    const open = await reopening(undefined, () => {
+      key(grid(), "f");
+      typeOn("four");
+    });
+    layoutRev = 4;
+    rev = 4;
+    await open.land();
+    act(() => bar().focus());
+    await settle();
+    fireEvent.change(bar(), { target: { value: "fourX" } });
+    key(bar(), "Enter");
+    await settle();
+    expect(sent).toEqual([]);
+    expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("B2: fourX");
+  });
+});
+
 describe("SheetTabPane: ways out of a re-open that has not landed", () => {
   const typeOne = () => {
     key(grid(), "o");

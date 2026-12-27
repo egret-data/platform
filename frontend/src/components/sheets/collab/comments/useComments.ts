@@ -47,6 +47,10 @@ export const charCount = (text: string): number => Array.from(text).length;
 /** The sentence of `place_moved` (spec §9.4): the box lets the next cell picked take the kept text. */
 export const PLACE_MOVED_TEXT = "The sheet changed while you were writing. Pick the cell again.";
 
+/** A row of a connected table (spec §7.2): the pane opens the row key dialog again on these two, with the text kept. */
+export const ROW_KEY_MISSING_TEXT = "This table has no row key yet. Someone who can edit this workbook has to choose one.";
+export const ROW_KEY_NOT_UNIQUE_TEXT = "Several rows have this row key, so a comment cannot name one of them. Someone who can edit this workbook has to choose another key.";
+
 export type CommentAction = "create" | "reply" | "edit" | "delete" | "resolve";
 
 /** The sentence a failed comment call shows (spec §9.4). The server's own words never reach the screen. */
@@ -70,6 +74,10 @@ export function commentErrorText(error: unknown, action: CommentAction): string 
       return "Someone you mentioned cannot open this workbook.";
     case "row_not_found":
       return "This row was not found.";
+    case "row_key_missing":
+      return ROW_KEY_MISSING_TEXT;
+    case "row_key_not_unique":
+      return ROW_KEY_NOT_UNIQUE_TEXT;
     default:
       return "The comment was not saved. Try again.";
   }
@@ -98,6 +106,8 @@ export interface Comments {
   /** `unavailable`: the server has no comments (501): no comments UI at all, and no error. */
   status: "loading" | "ready" | "unavailable" | "error";
   error: string | null;
+  /** Only for rows of a connected table: the rows could not be looked up now. It says nothing of whether there are comments. */
+  lookupFailed?: boolean;
   /** The comments UI shows: the server has comments, and this person may write one or there is a thread to read. */
   visible: boolean;
   canComment: boolean;
@@ -121,12 +131,17 @@ export interface Comments {
   /** Load again (the stream's `comments` event, a `place_moved`). */
   refresh: () => void;
   /** `body` holds mentions as `@[id]`; `mentions` is the set of those ids (spec §7.4). */
-  create: (anchor: CommentAnchor, body: string, mentions?: string[]) => Promise<string | null>;
+  create: (anchor: NewPlace, body: string, mentions?: string[], run?: RunCreate) => Promise<string | null>;
   reply: (thread: string, body: string, mentions?: string[]) => Promise<string | null>;
   edit: (thread: string, comment: string, body: string, mentions?: string[]) => Promise<string | null>;
   remove: (thread: string, comment: string) => Promise<string | null>;
   resolve: (thread: string, resolved: boolean) => Promise<string | null>;
 }
+
+/** The place, or how to name it with the session of the moment (a row of a connected table). */
+export type NewPlace = CommentAnchor | ((session: string) => CommentAnchor);
+/** Runs the create with a session; without it the place names none. */
+export type RunCreate = <T>(call: (session: string) => Promise<T>) => Promise<T>;
 
 const isUnavailable = (e: unknown) => e instanceof ApiError && e.status === 501;
 
@@ -135,13 +150,13 @@ class NotAPage extends Error {}
 function asPage(x: unknown): CommentPage {
   const p = x as Partial<CommentPage> | null;
   if (typeof p !== "object" || p === null || !Array.isArray(p.threads)) throw new NotAPage("not a comment page");
-  return { threads: p.threads, next: typeof p.next === "string" ? p.next : null, open_count: typeof p.open_count === "number" ? p.open_count : p.threads.length };
+  return { threads: p.threads, next: typeof p.next === "string" ? p.next : null, open_count: typeof p.open_count === "number" ? p.open_count : p.threads.length, unavailable: p.unavailable === true };
 }
 
 const MAX_PEOPLE = 10;
 
 /** The people of a candidate answer, or null when it is not one. Entries that are not people are dropped. */
-function asCandidates(x: unknown): MentionCandidate[] | null {
+export function asCandidates(x: unknown): MentionCandidate[] | null {
   const people = (x as { people?: unknown } | null)?.people;
   if (typeof x !== "object" || x === null || !Array.isArray(people)) return null;
   const out: MentionCandidate[] = [];
@@ -160,6 +175,7 @@ export function useComments({ client, canComment, layoutRev, rev }: UseCommentsO
   const [open, setOpen] = useState<CommentThread[]>([]);
   const [openNext, setOpenNext] = useState<string | null>(null);
   const [openCount, setOpenCount] = useState(0);
+  const [lookupFailed, setLookupFailed] = useState(false);
   const [resolved, setResolved] = useState<CommentThread[] | null>(null);
   const [resolvedNext, setResolvedNext] = useState<string | null>(null);
   const [draftDoc, setDraftDoc] = useState<MentionDraft>(EMPTY_DRAFT);
@@ -187,6 +203,7 @@ export function useComments({ client, canComment, layoutRev, rev }: UseCommentsO
         setOpen(first.threads);
         setOpenNext(first.next);
         setOpenCount(first.open_count);
+        setLookupFailed(first.unavailable === true);
         setStatus("ready");
         if (resolvedAsked.current) {
           const done = asPage(await client.list({ status: "resolved" }));
@@ -287,12 +304,12 @@ export function useComments({ client, canComment, layoutRev, rev }: UseCommentsO
   }, [candidates, peopleOff]);
 
   const create = useCallback(
-    async (anchor: CommentAnchor, body: string, mentions: string[] = []) => {
+    async (anchor: NewPlace, body: string, mentions: string[] = [], run: RunCreate = call => call("")) => {
       const problem = textProblem(body);
       if (problem !== null) return problem;
       if (client === null) return commentErrorText(null, "create");
       return attempt("create", async () => {
-        const t = await client.create({ rev: revRef.current(), anchor, body, mentions });
+        const t = await run(session => client.create({ rev: revRef.current(), anchor: typeof anchor === "function" ? anchor(session) : anchor, body, mentions }));
         setOpen(list => [t, ...list.filter(x => x.id !== t.id)]);
         setOpenCount(n => n + 1);
       });
@@ -360,7 +377,7 @@ export function useComments({ client, canComment, layoutRev, rev }: UseCommentsO
   const error = status === "error" ? "The comments could not be loaded." : null;
 
   return useMemo(
-    () => ({ status, error, visible, canComment, open, openNext, openCount, resolved, resolvedNext, draft, setDraft, draftDoc, setDraftDoc, findPeople, loadResolved, loadMore, refresh, create, reply, edit, remove, resolve }),
-    [status, error, visible, canComment, open, openNext, openCount, resolved, resolvedNext, draft, setDraft, draftDoc, findPeople, loadResolved, loadMore, refresh, create, reply, edit, remove, resolve],
+    () => ({ status, error, lookupFailed, visible, canComment, open, openNext, openCount, resolved, resolvedNext, draft, setDraft, draftDoc, setDraftDoc, findPeople, loadResolved, loadMore, refresh, create, reply, edit, remove, resolve }),
+    [status, error, lookupFailed, visible, canComment, open, openNext, openCount, resolved, resolvedNext, draft, setDraft, draftDoc, findPeople, loadResolved, loadMore, refresh, create, reply, edit, remove, resolve],
   );
 }

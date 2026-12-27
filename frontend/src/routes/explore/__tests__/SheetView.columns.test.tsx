@@ -97,4 +97,20 @@ describe("a data tab whose session expired and whose columns changed since", () 
     await scrollTo(700);
     expect(await screen.findByRole("list", { name: "Masked columns" })).toHaveTextContent("status");
   });
+
+  it.each([
+    ["masked", (c: (typeof COLUMNS)[number]) => ({ ...c, masked: true })],
+    ["given another type", (c: (typeof COLUMNS)[number]) => ({ ...c, type: "d" as const })],
+  ])("a column %s since then: its rows read before go, and are read again", async (_what, change) => {
+    await opened();
+    expireOnce(() => {
+      server.columns = COLUMNS.map(c => (c.id === "status" ? change(c) : c));
+      server.cellAt = (row, col) => (col === 1 ? { t: "s", v: `now-${row}` } : { t: "s", v: "x" });
+    });
+    await scrollTo(700);
+    await waitFor(() => expect(text(1, 700)).toBe("now-700"));
+    expect(text(1, 0) ?? "").not.toContain("status");
+    await scrollTo(0);
+    await waitFor(() => expect(text(1, 0)).toBe("now-0"));
+  });
 });

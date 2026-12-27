@@ -3,6 +3,8 @@ import type { Cell, CellSource } from "../source/CellSource";
 import type { EdgeGrid } from "./dataEdge";
 import { MergeIndex } from "./merges";
 import { columnLetter } from "../theme/sheetTheme";
+import type { ObjectHeader } from "@/api/generated/model";
+import { cellKey as key, contains, holdPlace, moveHeld, placesOf, type HeldPivot, type PivotPlace, type PivotToggle } from "../../objects/pivot/pivotPlaces";
 import type { ApplyOpsResponse, CellOp, CellRange, CellStyle, SheetCell, SheetSnapshot } from "./types";
 
 export const DEFAULT_COL_WIDTH = 120;
@@ -25,9 +27,9 @@ export interface SheetCellSourceOptions {
   tab: string;
   /** `POST …/cells/read` for one range; absent: a truncated snapshot never loads its rest. */
   readCells?: (range: CellRange, signal?: AbortSignal) => Promise<SheetCell[]>;
+  /** What the open said of the sheet's objects for this viewer: where its pivots are. */
+  headers?: readonly ObjectHeader[];
 }
-
-const key = (r: number, c: number) => `${r}:${c}`;
 
 function abortError(): Error {
   return new DOMException("The operation was aborted.", "AbortError");
@@ -60,14 +62,25 @@ export class SheetCellSource implements CellSource {
   private lastRange: { offset: number; limit: number } | null = null;
   /** The size a hidden line had, so Show brings it back. */
   private readonly remembered = new Map<string, number>();
+  private pivots: readonly PivotPlace[] = [];
+  /** Pivots an edit left without values: their cells of before, shown in place of what the server holds there now. */
+  private held: readonly HeldPivot[] = [];
+  /** Goes up with each whole new snapshot: a read asked for before it may carry what this viewer no longer sees, and is dropped. */
+  private generation = 0;
+  /** Called after the live view read the rows on screen again. */
+  onRefreshed: (() => void) | null = null;
 
   constructor(snapshot: SheetSnapshot, options: SheetCellSourceOptions) {
     this.tab = options.tab;
     this.readCells = options.readCells;
-    this.load(snapshot);
+    this.load(snapshot, options.headers ?? []);
   }
 
-  private load(snapshot: SheetSnapshot): void {
+  private load(snapshot: SheetSnapshot, headers: readonly ObjectHeader[]): void {
+    this.generation += 1;
+    this.inflight.clear();
+    this.held = [];
+    this.pivots = placesOf(headers);
     this.rows = snapshot.rows;
     this.cols = snapshot.cols;
     this.cells = new Map(snapshot.cells.map(c => [key(c.r, c.c), c]));
@@ -121,27 +134,64 @@ export class SheetCellSource implements CellSource {
     if (row < 0 || col < 0 || row >= this.rows || col >= this.cols) return undefined;
     const typed = this.pending.get(key(row, col));
     if (typed !== undefined) return typed === "" ? { t: "null" } : { t: "s", v: typed };
-    const cell = this.cells.get(key(row, col));
+    const cell = this.cellAt(row, col);
     if (cell !== undefined) return cell.v;
-    return this.isLoaded(row) ? { t: "null" } : undefined;
+    return this.isLoaded(row) || this.heldAt(row, col) !== undefined ? { t: "null" } : undefined;
+  }
+
+  private heldAt(row: number, col: number): HeldPivot | undefined {
+    return this.held.find(h => contains(h.range, row, col));
+  }
+
+  /** The cell as it shows: a pivot without new values still shows those of before. */
+  private cellAt(row: number, col: number): SheetCell | undefined {
+    const held = this.heldAt(row, col);
+    return held === undefined ? this.cells.get(key(row, col)) : held.cells.get(key(row, col))?.cell;
+  }
+
+  /** Every cell that shows something, each address once. */
+  private *shownCells(): Generator<SheetCell> {
+    for (const cell of this.cells.values()) if (this.heldAt(cell.r, cell.c) === undefined) yield cell;
+    for (const h of this.held) for (const { cell } of h.cells.values()) yield cell;
+  }
+
+  /** The pivot that covers the cell, if any. */
+  pivotAt(row: number, col: number): PivotPlace | undefined {
+    return this.pivots.find(p => contains(p.range, row, col));
+  }
+
+  /** The sheet's pivots as this viewer sees them; the same list until one changes. */
+  pivotList(): readonly PivotPlace[] {
+    return this.pivots;
+  }
+
+  /** The group label at the cell, if it is one. */
+  toggleAt(row: number, col: number): PivotToggle | undefined {
+    for (const p of this.pivots) {
+      const toggle = p.toggles.get(key(row, col));
+      if (toggle !== undefined) return toggle;
+    }
+    return undefined;
   }
 
   /** What the user typed, or the pending text while a request is out. */
   input(row: number, col: number): string {
-    return this.pending.get(key(row, col)) ?? this.cells.get(key(row, col))?.i ?? "";
+    return this.pending.get(key(row, col)) ?? this.cellAt(row, col)?.i ?? "";
   }
 
   /** The formatted text the grid draws. */
   display(row: number, col: number): string {
     const typed = this.pending.get(key(row, col));
     if (typed !== undefined) return typed;
-    const cell = this.cells.get(key(row, col));
+    const cell = this.cellAt(row, col);
     if (cell === undefined) return "";
     if (cell.f !== null) return cell.f;
     return cell.v.t === "null" ? "" : String(cell.v.v);
   }
 
   style(row: number, col: number): CellStyle {
+    const held = this.heldAt(row, col);
+    if (held !== undefined) return held.cells.get(key(row, col))?.style ?? DEFAULT_STYLE;
     const id = this.cells.get(key(row, col))?.s ?? 0;
     return this.styles.get(id) ?? DEFAULT_STYLE;
   }
@@ -169,7 +219,7 @@ export class SheetCellSource implements CellSource {
       row = Math.max(row, r);
       col = Math.max(col, c);
     };
-    for (const k of this.cells.keys()) see(k);
+    for (const cell of this.shownCells()) see(key(cell.r, cell.c));
     for (const k of this.pending.keys()) see(k);
     return { filled: (r, c) => this.display(r, c) !== "" || this.input(r, c) !== "", merges: this.mergeIndex, rows: this.rows, cols: this.cols, last: { row, col } };
   }
@@ -182,7 +232,7 @@ export class SheetCellSource implements CellSource {
   /** The displayed text of every loaded, non-empty cell of one column (autofit). */
   loadedDisplays(col: number): string[] {
     const out: string[] = [];
-    for (const cell of this.cells.values()) {
+    for (const cell of this.shownCells()) {
       if (cell.c !== col) continue;
       const text = this.display(cell.r, col);
       if (text !== "") out.push(text);
@@ -212,7 +262,7 @@ export class SheetCellSource implements CellSource {
       for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) addresses.push([r, c]);
     } else {
       const seen = new Set<string>();
-      for (const k of [...this.cells.keys(), ...this.pending.keys()]) {
+      for (const k of [...Array.from(this.shownCells(), cell => key(cell.r, cell.c)), ...this.pending.keys()]) {
         if (seen.has(k)) continue;
         seen.add(k);
         const [r, c] = k.split(":").map(Number) as [number, number];
@@ -257,6 +307,7 @@ export class SheetCellSource implements CellSource {
 
   /** Applies one response. `reload: true` (too many changes to list) drops the cached cells when they can be read again; the caller then calls `reloadVisible`. */
   merge(response: ApplyOpsResponse): { reload: boolean } {
+    this.takePivots(response);
     this.applyShape(response);
     if (response.reload) {
       if (this.readCells !== undefined) {
@@ -283,6 +334,52 @@ export class SheetCellSource implements CellSource {
     }
     if (to >= 0) this.notify(from, to);
     return { reload: false };
+  }
+
+  /**
+   * Where the pivots stand after an edit. One that had values and has none yet keeps its cells on screen until the sheet is
+   * calculated; with any other outcome (blocked, failed, no access) the kept cells go, and what the server said shows.
+   */
+  private takePivots(response: ApplyOpsResponse): void {
+    const objects = response.objects?.find(o => o.tab === this.tab)?.objects;
+    if (response.headers === undefined && objects === undefined) return;
+    const before = new Map(this.pivots.map(p => [p.id, p] as const));
+    const after = response.headers !== undefined ? placesOf(response.headers) : this.pivots;
+    const kept: HeldPivot[] = [];
+    // The headers are left out when no pivot is on the sheet any more: the list of its objects says which are still there.
+    const next = after.filter(p => objects === undefined || objects.some(o => o.id === p.id)).map(p => {
+      const old = before.get(p.id);
+      if (response.headers === undefined || old === undefined || p.view.state !== "pending" || !(old.held || old.view.state === "ok")) return p;
+      const held = this.held.find(h => h.id === p.id) ?? this.capture(old);
+      kept.push(moveHeld(held, p.anchor.r - old.anchor.r, p.anchor.c - old.anchor.c));
+      return holdPlace(p, old);
+    });
+    if (response.headers === undefined) kept.push(...this.held.filter(h => next.some(p => p.id === h.id)));
+    this.held = kept;
+    this.pivots = next;
+    this.notify(0, Math.max(0, this.rows - 1));
+  }
+
+  private capture(p: PivotPlace): HeldPivot {
+    const cells = new Map<string, { cell: SheetCell; style: CellStyle }>();
+    for (const cell of this.cells.values()) if (contains(p.range, cell.r, cell.c)) cells.set(key(cell.r, cell.c), { cell, style: this.styles.get(cell.s) ?? DEFAULT_STYLE });
+    return { id: p.id, range: p.range, cells };
+  }
+
+  /** The sheet could not be calculated: the cells of before are not today's, so they go. */
+  releaseHeld(): void {
+    if (this.held.length === 0) return;
+    this.held = [];
+    this.pivots = this.pivots.map(p => (p.held ? { ...p, held: false, range: { r0: p.anchor.r, c0: p.anchor.c, r1: p.anchor.r, c1: p.anchor.c }, toggles: new Map() } : p));
+    this.notify(0, Math.max(0, this.rows - 1));
+  }
+
+  /** The whole sheet after its pivots were calculated. What is typed and not answered yet stays. */
+  placeRun(snapshot: SheetSnapshot, headers: readonly ObjectHeader[]): void {
+    const typed = this.pending;
+    this.load(snapshot, headers);
+    this.pending = typed;
+    this.notify(0, Math.max(0, this.rows - 1));
   }
 
   private applyShape(response: ApplyOpsResponse): void {
@@ -312,12 +409,20 @@ export class SheetCellSource implements CellSource {
    * has not got (the editor made a new look): only a re-open brings the style table, so the caller asks for one.
    */
   async refreshVisible(signal?: AbortSignal): Promise<boolean> {
+    const unknownStyle = await this.readVisible(signal);
+    this.onRefreshed?.();
+    return unknownStyle;
+  }
+
+  private async readVisible(signal?: AbortSignal): Promise<boolean> {
     if (this.readCells === undefined || this.lastRange === null || this.cols === 0) return false;
     const first = Math.max(0, this.lastRange.offset);
     const last = Math.min(this.rows - 1, this.lastRange.offset + this.lastRange.limit - 1);
     if (last < first) return false;
+    const asked = this.generation;
     const fresh = await this.readCells({ r0: first, c0: 0, r1: last, c1: this.cols - 1 }, signal);
     if (signal?.aborted === true) throw abortError();
+    if (asked !== this.generation) return false;
     for (const k of [...this.cells.keys()]) {
       const row = Number(k.split(":")[0]);
       if (row >= first && row <= last) this.cells.delete(k);
@@ -353,7 +458,7 @@ export class SheetCellSource implements CellSource {
 
   /** The error message (`m`) of an error cell, when the server sent one. */
   errorMessage(row: number, col: number): string | null {
-    const v = this.cells.get(key(row, col))?.v;
+    const v = this.cellAt(row, col)?.v;
     return v?.t === "e" ? (v.m ?? null) : null;
   }
 
@@ -371,8 +476,8 @@ export class SheetCellSource implements CellSource {
   }
 
   /** The tab was re-opened: swap the whole snapshot. */
-  replace(snapshot: SheetSnapshot): void {
-    this.load(snapshot);
+  replace(snapshot: SheetSnapshot, headers: readonly ObjectHeader[] = []): void {
+    this.load(snapshot, headers);
     this.notify(0, Math.max(0, this.rows - 1));
   }
 
@@ -401,13 +506,17 @@ export class SheetCellSource implements CellSource {
     const id = `${from}-${to}`;
     const existing = this.inflight.get(id);
     if (existing !== undefined) return existing;
-    const job = (async () => {
+    const asked = this.generation;
+    const job: Promise<void> = (async () => {
       const cells = await this.readCells!({ r0: from, c0: 0, r1: to, c1: this.cols - 1 }, signal);
       if (signal?.aborted === true) throw abortError();
+      if (asked !== this.generation) return;
       for (const cell of cells) this.cells.set(key(cell.r, cell.c), cell);
       this.extra.push({ from, to });
       this.notify(from, to);
-    })().finally(() => this.inflight.delete(id));
+    })().finally(() => {
+      if (this.inflight.get(id) === job) this.inflight.delete(id);
+    });
     this.inflight.set(id, job);
     return job;
   }

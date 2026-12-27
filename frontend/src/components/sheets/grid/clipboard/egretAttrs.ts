@@ -120,18 +120,38 @@ export function trustOrigin(origin: EgretOrigin | null, target: PasteTarget): Or
 
 /**
  * The last copy this page wrote. Chrome's Ctrl+Shift+V hands the page only the text flavour, so the text is matched
- * against what we wrote to recover the origin; a copy from anywhere else will not match.
+ * against what we wrote to recover the origin; a copy from anywhere else will not match. Only a mark of the text is kept:
+ * its values may be ones the person can no longer see when the copy is long done.
  */
-let lastCopy: { text: string; origin: EgretOrigin } | null = null;
+let lastCopy: { mark: string; origin: EgretOrigin } | null = null;
+
+/** The length and a 53-bit hash (cyrb53). */
+function markOf(text: string): string {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    a = Math.imul(a ^ ch, 2654435761);
+    b = Math.imul(b ^ ch, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `${text.length}.${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}`;
+}
 
 export function rememberCopy(text: string, origin: EgretOrigin): void {
-  lastCopy = { text, origin };
+  lastCopy = { mark: markOf(text), origin };
 }
 
 export function recallCopy(text: string): EgretOrigin | null {
-  return lastCopy !== null && lastCopy.text === text ? lastCopy.origin : null;
+  return lastCopy !== null && lastCopy.mark === markOf(text) ? lastCopy.origin : null;
 }
 
 export function forgetCopy(): void {
   lastCopy = null;
+}
+
+/** Tests: everything this page keeps of the last copy. */
+export function copyMemory(): unknown {
+  return lastCopy;
 }

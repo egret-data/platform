@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import type { PivotExtent, SheetObject } from "@/api/generated/model";
 import { cn } from "@/lib/utils";
 import { footprintOf } from "../doc/objects";
+import type { CellOp } from "../grid/sheet/types";
 import { boxOf, type Axis, type Box } from "./geometry";
+import { ObjectHandles } from "./ObjectHandles";
 import { useHostScroll } from "./useHostScroll";
 
 export interface ObjectLayerProps {
@@ -21,6 +23,10 @@ export interface ObjectLayerProps {
   renderObject: (o: SheetObject, box: Box, s: { selected: boolean; visible: boolean }) => ReactNode;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
+  /** Asked first with each event of a press on a table or a chart; true when it was taken (a formula being typed points at it): nothing is selected. */
+  onPress?: (event: SyntheticEvent, id: string) => boolean;
+  /** Given where a table may be moved and resized: takes each change on release. */
+  onDrop?: (op: CellOp) => Promise<unknown>;
   /** The viewer's zoom. The axes, the marker and the header are already drawn sizes; only a chart's own pixels are scaled here. */
   zoom?: number;
 }
@@ -60,7 +66,7 @@ function canScroll(el: Element, dx: number, dy: number): boolean {
  * starts after the row numbers, the header and the frozen columns, so it goes under them. An object anchored in the frozen
  * columns stays put sideways; when it reaches past them it is cut where its last cell has scrolled to, and covers no other cell.
  */
-export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, header, scroller, renderObject, selectedId, onSelect, zoom = 1 }: ObjectLayerProps) {
+export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, header, scroller, renderObject, selectedId, onSelect, onPress, onDrop, zoom = 1 }: ObjectLayerProps) {
   const root = useRef<HTMLDivElement | null>(null);
   const nodes = useRef(new Map<string, HTMLElement>());
   const frozenWidth = cols.offset(frozenCols);
@@ -150,6 +156,7 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
           const visible = shown.get(object.id);
           if (visible === undefined) return null;
           const all = CAPTURE[object.type] === "all";
+          const ask = all && onPress !== undefined ? (event: SyntheticEvent) => void onPress(event, object.id) : undefined;
           return (
             <div key={object.id} className="absolute overflow-hidden" style={{ left: marker + (pinned ? 0 : frozenWidth), top: header, ...bars }}>
               <div
@@ -163,9 +170,22 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
                 data-object-type={object.type}
                 className={cn("absolute top-0 left-0", all && "pointer-events-auto")}
                 style={{ width: box.w, height: box.h }}
-                onPointerDownCapture={all ? () => onSelect(object.id) : undefined}
+                onPointerDownCapture={
+                  all
+                    ? event => {
+                        if (onPress?.(event, object.id) !== true) onSelect(object.id);
+                      }
+                    : undefined
+                }
+                onMouseDownCapture={ask}
+                onPointerUpCapture={ask}
+                onMouseUpCapture={ask}
+                onClickCapture={ask}
               >
                 {renderObject(object, box, { selected: object.id === selectedId, visible })}
+                {onDrop !== undefined && object.type === "table" && object.fill_sheet !== true && (
+                  <ObjectHandles selected={object.id === selectedId} object={object} box={box} rows={rows} cols={cols} scroller={scroller} marker={marker} header={header} frozenWidth={frozenWidth} onCommit={onDrop} />
+                )}
                 {!all && Object.entries(EDGES).map(([edge, place]) => <div key={edge} aria-hidden data-edge={edge} className={cn("pointer-events-auto absolute", place)} onPointerDown={() => onSelect(object.id)} />)}
               </div>
             </div>

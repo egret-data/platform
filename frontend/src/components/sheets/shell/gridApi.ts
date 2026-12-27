@@ -1,3 +1,5 @@
+import type { ExtractApi } from "../extract/useExtractHost";
+import type { MoveTableApi } from "../objects/moveActions";
 import type { BorderPreset, BorderSide, CellStyle, CellStylePatch, MergeMode } from "../grid/sheet/types";
 
 /**
@@ -15,6 +17,8 @@ export interface SheetGridApi {
   /** Cut or copy the selection through the grid's own clipboard handlers. */
   exec: (kind: "copy" | "cut") => void;
   focus: () => void;
+  /** Selects a data cell of a table on this sheet (its first one unless said) and gives the table the focus; false when it is not here. */
+  enterTable?: (id: string, cell?: { row: number; col: number }) => boolean;
   /** One `borders` op for the selection: a preset drawn with `side`, or `none` (no side) to remove. */
   borders: (preset: BorderPreset, side?: BorderSide) => void;
   merge: (mode: MergeMode) => void;
@@ -29,4 +33,8 @@ export interface SheetGridApi {
   commitEditor: () => void;
   /** A cell editor is open (its text is not sent yet). */
   editorOpen: () => boolean;
+  /** Move or resize a table of this sheet (G3 F8); absent like `extract`. */
+  moveTable?: MoveTableApi;
+  /** Extract, Update extract and Explode on this sheet (G6); absent where the grid is mounted without a workbook around it. */
+  extract?: ExtractApi;
 }

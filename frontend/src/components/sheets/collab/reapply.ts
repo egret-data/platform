@@ -1,6 +1,7 @@
 // S5 §5.3: whether kept ops may be sent again, and the list the recovery banner shows. Pure functions.
-import type { CellOp, CellRange, StylePatch } from "@/api/generated/model";
+import type { CellRange, StylePatch } from "@/api/generated/model";
 import { tabOf } from "../grid/sheet/opTab";
+import type { CellOp } from "../grid/sheet/types";
 import { cellName, columnLetter } from "../grid/theme/sheetTheme";
 import type { Unsent } from "./unsentStore";
 
@@ -136,6 +137,8 @@ function rowsOf(op: CellOp, room: number): OpRow[] {
       return one(cellName(op.anchor.r, op.anchor.c), "Moved a table, pivot or chart here");
     case "object_resize":
       return one("", "Resized a table, pivot or chart");
+    case "pivot_toggle":
+      return one("", "Opened or closed a group of a pivot");
     case "object_delete":
       return one("", "Deleted a table, pivot or chart");
     default:

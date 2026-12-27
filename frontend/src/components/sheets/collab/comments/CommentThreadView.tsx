@@ -16,6 +16,10 @@ export interface ThreadActions {
   show: (thread: CommentThread) => void;
   /** The `@` list of the reply and edit boxes; null or absent: none. */
   findPeople?: FindPeople | null;
+  /** The same for one thread, where who may be mentioned depends on it (a row of a connected table). */
+  findPeopleFor?: (thread: string) => FindPeople | null;
+  /** The thread's place in words, where the tab and the cell do not say it (a row of a connected table). */
+  placeText?: (thread: CommentThread) => string;
   /** Only for people who may share the workbook. */
   onShare?: () => void;
   /** The reader may not comment (`can.comment` false): threads are read-only whatever the server's per-thread `can` says. */
@@ -199,7 +203,7 @@ function TextForm({
   );
 }
 
-function CommentItem({ thread, comment, actions }: { thread: string; comment: Comment; actions: ThreadActions }) {
+function CommentItem({ thread, comment, actions, findPeople }: { thread: string; comment: Comment; actions: ThreadActions; findPeople?: FindPeople | null }) {
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -221,7 +225,7 @@ function CommentItem({ thread, comment, actions }: { thread: string; comment: Co
           label="Edit comment"
           initial={decodeMentions(comment.body, comment.mentions)}
           submitLabel="Save"
-          findPeople={actions.findPeople}
+          findPeople={findPeople}
           onShare={actions.onShare}
           onCancel={() => setEditing(false)}
           onSubmit={async (body, mentions) => {
@@ -280,7 +284,8 @@ function CommentItem({ thread, comment, actions }: { thread: string; comment: Co
 /** One thread: where it is, its comments, and the buttons the server's `can` allows (never more). */
 export function CommentThreadView({ thread, tabName, actions }: { thread: CommentThread; tabName: (key: string) => string | undefined; actions: ThreadActions }) {
   const [error, setError] = useState<string | null>(null);
-  const where = placeText(thread.anchor, tabName);
+  const where = actions.placeText?.(thread) ?? placeText(thread.anchor, tabName);
+  const findPeople = actions.findPeopleFor === undefined ? actions.findPeople : actions.findPeopleFor(thread.id);
   const detached = thread.anchor.detached !== null;
   const headingId = useId();
   return (
@@ -316,7 +321,7 @@ export function CommentThreadView({ thread, tabName, actions }: { thread: Commen
       )}
       <ul className="mt-1">
         {thread.comments.map(c => (
-          <CommentItem key={c.id} thread={thread.id} comment={c} actions={actions} />
+          <CommentItem key={c.id} thread={thread.id} comment={c} actions={actions} findPeople={findPeople} />
         ))}
       </ul>
       {thread.can.reply && actions.readOnly !== true && (
@@ -324,7 +329,7 @@ export function CommentThreadView({ thread, tabName, actions }: { thread: Commen
           label="Reply"
           submitLabel="Reply"
           buttonName={`Reply to thread at ${where}`}
-          findPeople={actions.findPeople}
+          findPeople={findPeople}
           onShare={actions.onShare}
           onSubmit={(body, mentions) => actions.reply(thread.id, body, mentions)}
         />
