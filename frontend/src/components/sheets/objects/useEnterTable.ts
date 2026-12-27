@@ -47,7 +47,9 @@ export function useEnterTable({ id, handle, request, onSelect, onEntered }: { id
       const at = document.activeElement;
       if (box === null || !box.isConnected || Date.now() - begun > GIVE_UP_MS || (box.contains(at) && at?.closest("canvas") != null)) return end();
       const elsewhere = at !== null && at !== document.body && !box.contains(at);
-      if (elsewhere && (keyed || Date.now() - begun > CLOSING_MS)) return end();
+      // A text field is where the person types next, never what a closing dialog goes back to.
+      const typing = at?.matches("input, textarea") === true;
+      if (elsewhere && (keyed || typing || Date.now() - begun > CLOSING_MS)) return end();
       if (box.querySelector("canvas") !== null) handle.current?.focus();
       // Until then on the table itself: a key pressed meanwhile must not reach the sheet's cell under it.
       else if (!box.contains(at)) box.querySelector<HTMLElement>("[data-name='table-object']")?.focus({ preventScroll: true });

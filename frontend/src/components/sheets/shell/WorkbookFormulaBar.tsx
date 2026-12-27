@@ -98,7 +98,8 @@ function CellBar({ nameBox, readOnly, row, col, rows, cols, input, tab, function
     <Frame name="sheet-formula-bar" nameBox={nameBox}>
       <div className="min-w-0 flex-1" onFocus={canWrite ? onFocus : undefined}>
         {readOnly !== undefined ? (
-          <p className="py-1 text-muted-foreground">{readOnly}</p>
+          // As high as the box it stands for: the grid below must not move when the selection does.
+          <p className="flex min-h-[34px] items-center text-muted-foreground">{readOnly}</p>
         ) : canWrite ? (
           <FormulaEditor
             key={`${at}:${shown}`}

@@ -83,6 +83,8 @@ test.describe("Sheets G3: insert, fill, sort and filter a connected table (mock 
   test("a table goes in at the selected cell and is entered; arrows move in it; one undo from inside takes it out", async ({ page }) => {
     const server = await workbook(page, sheetDoc());
     await jump(page, "C5");
+    const gridTop = async () => (await page.locator('[data-name="sheet-tab-grid"]').boundingBox())!.y;
+    const top = await gridTop();
     const dialog = await insertDialog(page);
     await shot(page, "dialog");
     await dialog.getByRole("button", { name: "Insert", exact: true }).click();
@@ -90,6 +92,9 @@ test.describe("Sheets G3: insert, fill, sort and filter a connected table (mock 
     await expect(box(page)).toBeVisible();
     await expect.poll(() => inTable(page)).toBe("o1");
     await expect(box(page).locator('[role="gridcell"][aria-selected="true"]')).toHaveAttribute("aria-colindex", "1");
+    // "You are editing" came above it; the bar that says the table is read-only is as high as the one for a cell.
+    const editing = await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Done editing")?.parentElement?.getBoundingClientRect().height ?? 0);
+    expect(Math.abs((await gridTop()) - top - editing)).toBeLessThan(6);
     const at = (await box(page).boundingBox())!;
     const grid = (await page.locator('[data-name="sheet-tab-grid"]').boundingBox())!;
     // C5: two columns and four rows in; five columns wide, as the server said, caption, header and 15 rows high.

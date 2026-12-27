@@ -529,7 +529,8 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     return () => window.removeEventListener("mouseup", onUp);
   }, [painter, tab, mayWrite]);
   /**
-   * Brings cells into view: `near`, by as little as it takes; `whole`, with the first of them at the top left unless all are in view.
+   * Brings cells into view: `near`, by as little as it takes; `whole`, with the first of them at the top left unless all are in view, or as much as
+   * can be from where they begin.
    * To a place of the scroll bar, not by a distance, and once the grid is done: it scrolls to a newly selected cell by itself, mostly,
    * and counts from where it last drew, which can be frames old. Asked twice by distance it goes twice as far. The last asked is what counts.
    */
@@ -544,7 +545,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         if (frames > 0) revealing.current = requestAnimationFrame(() => go(frames - 1));
         return;
       }
-      const next = (from: number, to: number, now: number, view: number) => (from >= now && to <= now + view ? now : how === "whole" || from < now || to - from > view ? from : to - view);
+      const next = (from: number, to: number, now: number, view: number) => (from >= now && (to <= now + view || (to - from > view && from <= now + view / 2)) ? now : how === "whole" || from < now || to - from > view ? from : to - view);
       const top = next(at.top, at.bottom, scroller.scrollTop, scroller.clientHeight - headerHeight);
       const left = next(at.left, at.right, scroller.scrollLeft, scroller.clientWidth - at.pinned);
       if (top !== scroller.scrollTop) scroller.scrollTop = top;

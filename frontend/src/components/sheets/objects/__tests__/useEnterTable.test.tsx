@@ -52,6 +52,19 @@ describe("going into a table that was just inserted", () => {
     expect(outside).toHaveFocus();
   });
 
+  it("a text field that takes the focus keeps it at once: what is typed there is not the table's", async () => {
+    const onEntered = vi.fn();
+    const { rerender } = render(<Table ready={false} onEntered={onEntered} />);
+    const field = document.body.appendChild(document.createElement("input"));
+    act(() => field.focus());
+    await pass(60);
+    expect(onEntered).toHaveBeenCalledTimes(1);
+    rerender(<Table ready onEntered={onEntered} />);
+    await pass(500);
+    expect(field).toHaveFocus();
+    field.remove();
+  });
+
   it.each(["inside", "outside"])("a press %s the table ends it: the focus stays where the person put it", async where => {
     const onEntered = vi.fn();
     const { rerender } = render(<Table ready={false} onEntered={onEntered} />);
