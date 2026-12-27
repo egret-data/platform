@@ -211,6 +211,8 @@ test.describe("Sheets objects (real server)", () => {
     await page.mouse.up();
     const place = async () => (await admin.workbook(id)).doc.tabs[0].objects.find((o: Json) => o.id === "c1").anchor;
     await expect.poll(place, { timeout: 20_000 }).toEqual({ r: 14, c: 5 });
+    // The server has it a moment before this page has the answer, and with it the way back.
+    await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeEnabled();
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(place, { timeout: 20_000 }).toEqual({ r: 12, c: 4 });
   });
@@ -252,6 +254,128 @@ test.describe("Sheets objects (real server)", () => {
     await page.keyboard.press("Enter");
     await expect.poll(() => JSON.stringify(answers), { timeout: 20_000 }).toMatch(/"?Feb"?,"?45/);
     expect(answers).toHaveLength(1);
+  });
+
+  test("a chart moves and sizes with the rows and columns under it, goes to its own sheet and back, and undo is exact", async ({ page }) => {
+    needs("own-sheet");
+    test.setTimeout(180_000);
+    const spec = { metrics: ["sum:amount"], dimensions: ["region"], columns: [], filters: [], orderby: [], row_limit: 10000, rollup_groups: [], temporal_units: {} };
+    const chart = { type: "chart", id: "c1", name: "Revenue", anchor: { r: 12, c: 1 }, px: { w: 480, h: 300 }, viz: { source: { tab: "o1" }, viz_type: "bar", filters: [], params: { version: 2, spec, settings: { "cartesian.yMetrics": ["sum:amount"], "cartesian.xAxis": "region" } } } };
+    const id = await open(page, [table(), chart]);
+    const stored = async () => {
+      const { doc } = await admin.workbook(id);
+      const host = doc.tabs.find((t: Json) => t.objects?.some((o: Json) => o.id === "c1"));
+      const { anchor, px, fill_sheet, home } = host.objects.find((o: Json) => o.id === "c1");
+      return { tab: host.key, anchor, px, own: fill_sheet === true, home: home ?? null };
+    };
+    const start = { tab: "s1", anchor: { r: 12, c: 1 }, px: { w: 480, h: 300 }, own: false, home: null };
+    const drawn = page.locator('[data-object-id="c1"]').getByRole("img", { name: /chart of/i }).first();
+    /** The chart as drawn is as large as the server says. */
+    const agrees = async () => {
+      await expect.poll(async () => {
+        const b = await page.locator('[data-object-id="c1"]').boundingBox();
+        return b === null ? null : { w: Math.round(b.width), h: Math.round(b.height) };
+      }, { timeout: 20_000 }).toEqual((await stored()).px);
+    };
+    const goTo = async (address: string) => {
+      const name = page.getByRole("textbox", { name: "Name box" });
+      await name.fill(address);
+      await name.press("Enter");
+      await says(page, address);
+    };
+    const header = async (r: number | null, c: number | null, item: RegExp) => {
+      const b = (await page.locator('[data-name="sheet-tab-grid"] .dvn-scroller').first().boundingBox())!;
+      await page.mouse.click(b.x + (c === null ? 20 : 46 + c * 120 + 60), b.y + (r === null ? 12 : 24 + r * 21 + 10), { button: "right" });
+      await page.getByRole("menuitem", { name: item }).click();
+    };
+    const undo = async () => {
+      await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeEnabled();
+      await page.getByRole("button", { name: "Undo", exact: true }).click();
+    };
+    await expect(drawn).toBeVisible({ timeout: 60_000 });
+    await agrees();
+
+    // A column under it, right of the table: 120 px wider. A row above it: one down. Each undone to the pixel.
+    await goTo("E13");
+    await header(null, 4, /^Insert 1 column left/);
+    await expect.poll(stored, { timeout: 20_000 }).toEqual({ ...start, px: { w: 600, h: 300 } });
+    await agrees();
+    await shot(page, "chart-wider");
+    await undo();
+    await expect.poll(stored, { timeout: 20_000 }).toEqual(start);
+    await agrees();
+    await goTo("A12");
+    await header(11, null, /^Insert 1 row above/);
+    await expect.poll(stored, { timeout: 20_000 }).toEqual({ ...start, anchor: { r: 13, c: 1 } });
+    await undo();
+    await expect.poll(stored, { timeout: 20_000 }).toEqual(start);
+
+    // Out and back.
+    await page.getByRole("button", { name: "Actions for Revenue" }).click();
+    await page.getByRole("menuitem", { name: "Move to own sheet" }).click();
+    await expect(page.locator('[data-name="chart-sheet"]')).toBeVisible();
+    await expect(drawn).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await stored()).own, { timeout: 20_000 }).toBe(true);
+    expect(await stored()).toMatchObject({ anchor: { r: 0, c: 0 }, px: start.px, home: { tab: "s1", anchor: start.anchor } });
+    await shot(page, "own-sheet");
+
+    // Its way back follows a row inserted on the sheet it came from.
+    await page.getByRole("tab", { name: "Plan" }).click();
+    await expect(page.locator('[data-object-id="o1"] [data-name="table-row-count"]')).toHaveText("60 rows", { timeout: 60_000 });
+    await goTo("A12");
+    await header(11, null, /^Insert 1 row above/);
+    await expect.poll(async () => (await stored()).home?.anchor, { timeout: 20_000 }).toEqual({ r: 13, c: 1 });
+    await page.getByRole("tab", { name: "Revenue" }).click();
+    await page.getByRole("button", { name: "Actions for Revenue" }).click();
+    await page.getByRole("menuitem", { name: "Move back to Plan" }).click();
+    await expect.poll(stored, { timeout: 20_000 }).toEqual({ ...start, anchor: { r: 13, c: 1 } });
+    await expect(drawn).toBeVisible({ timeout: 30_000 });
+    await agrees();
+    expect((await admin.workbook(id)).doc.tabs).toHaveLength(1);
+    await undo();
+    await expect.poll(async () => (await stored()).own, { timeout: 20_000 }).toBe(true);
+    await expect(page.getByText(/changed by someone else|not saved/i)).toHaveCount(0);
+  });
+
+  test("a chart on a dashboard: its tile outlives the moves, links to the chart, and deleting it names the dashboard", async ({ page }) => {
+    needs("own-sheet");
+    test.setTimeout(180_000);
+    const spec = { metrics: ["sum:amount"], dimensions: ["region"], columns: [], filters: [], orderby: [], row_limit: 10000, rollup_groups: [], temporal_units: {} };
+    const chart = { type: "chart", id: "c1", name: "Revenue", anchor: { r: 40, c: 6 }, px: { w: 480, h: 300 }, viz: { source: { tab: "o1" }, viz_type: "bar", filters: [], params: { version: 2, spec, settings: { "cartesian.yMetrics": ["sum:amount"], "cartesian.xAxis": "region" } } } };
+    const name = `Own sheet ${Date.now().toString(36)}`;
+    const made = await admin.call("POST", `/api/ws/${WS}/dashboards`, { name });
+    expect(made.status, JSON.stringify(made.body)).toBeLessThan(300);
+    const dashboard = made.body.id;
+    try {
+      const id = await open(page, [table(), chart]);
+      await page.goto(`/explore/${WS}/sheets/${id}?object=c1`);
+      const object = page.locator('[data-object-id="c1"] [data-name="chart-object"]');
+      await expect(object).toHaveAttribute("data-selected", "true", { timeout: 60_000 });
+      await expect(object).toBeInViewport({ ratio: 0.9 });
+      await page.getByRole("button", { name: "Actions for Revenue" }).click();
+      await page.getByRole("menuitem", { name: "Save to dashboard" }).click();
+      const dialog = page.getByRole("dialog", { name: "Save to dashboard" });
+      await dialog.getByRole("radio", { name }).click();
+      await dialog.getByRole("button", { name: "Add to dashboard" }).click();
+      await expect(dialog).toContainText(`Added to ${name}`);
+      await dialog.getByRole("button", { name: "Done" }).click();
+      await page.getByRole("button", { name: "Actions for Revenue" }).click();
+      await page.getByRole("menuitem", { name: "Move to own sheet" }).click();
+      await expect(page.locator('[data-name="chart-sheet"]')).toBeVisible();
+      await expect.poll(async () => (await admin.workbook(id)).doc.tabs.length, { timeout: 20_000 }).toBe(2);
+      await page.goto(`/explore/${WS}/dashboards/${dashboard}`);
+      const tile = page.locator('[data-card-type="sheet_chart"]');
+      await expect(tile.getByRole("img", { name: /chart of/i }).first()).toBeVisible({ timeout: 60_000 });
+      await shot(page, "tile");
+      await tile.getByRole("link", { name: "Open in Sheets" }).click();
+      await expect(page.locator('[data-name="chart-sheet"]')).toBeVisible({ timeout: 60_000 });
+      await page.getByRole("button", { name: "Actions for Revenue" }).click();
+      await page.getByRole("menuitem", { name: "Delete" }).click();
+      await expect(page.getByRole("alertdialog")).toContainText(`Revenue is on 1 dashboard: ${name}`, { timeout: 20_000 });
+      await shot(page, "delete-warning");
+    } finally {
+      await admin.call("DELETE", `/api/ws/${WS}/dashboards/${dashboard}`).catch(() => {});
+    }
   });
 
   test("extract to cells, undo and redo, then explode", async ({ page }) => {

@@ -11,7 +11,7 @@ export const NEW_CHART_PX: ChartPx = { w: 480, h: 300 };
 export const MAX_OBJECTS = 50;
 
 export const NOTHING_TO_CHART = "Select a table, a pivot or at least two cells to chart them.";
-const FULL = `This sheet already has the most tables, pivots and charts allowed (${MAX_OBJECTS}).`;
+export const SHEET_FULL = `This sheet already has the most tables, pivots and charts allowed (${MAX_OBJECTS}).`;
 
 /** What is selected on the open sheet. */
 export interface ChartSelection {
@@ -27,7 +27,7 @@ const count = (r: CellRange) => (r.r1 - r.r0 + 1) * (r.c1 - r.c0 + 1);
 
 /** What Insert > Chart makes of the selection: a table, a pivot, or the range with its first row as headers. */
 export function chartFrom(host: string, objects: number, { object, range }: ChartSelection): ChartChoice {
-  if (objects >= MAX_OBJECTS) return { why: FULL, source: null };
+  if (objects >= MAX_OBJECTS) return { why: SHEET_FULL, source: null };
   if (object !== null) return { why: null, source: object.type === "tab" ? { tab: object.id } : { pivot: object.id }, beside: object.at };
   if (range === null || count(range) < 2) return { why: NOTHING_TO_CHART, source: null };
   if (count(range) > MAX_RANGE_CELLS) return { why: `A chart can read at most ${MAX_RANGE_CELLS.toLocaleString("en-US")} cells; this selection has ${count(range).toLocaleString("en-US")}.`, source: null };

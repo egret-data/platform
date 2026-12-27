@@ -24,6 +24,12 @@ export interface ChartScreen {
   /** Opens the editor of a chart (T7) and puts one on a sheet of its own (T8); absent: not offered. */
   onEdit?: (id: string) => void;
   onOwnSheet?: (id: string) => void;
+  /** Why no chart can have a sheet of its own now. */
+  ownSheetWhy?: string | null;
+  /** The chart that fills the open sheet goes back to another one. */
+  back?: ChartHost["back"];
+  /** Deletes a chart, after a question when a dashboard shows it; absent: deleted at once. */
+  onDelete?: (chart: ChartObjectDoc) => void;
   /** A chart with what its editor changed and the document does not hold yet. */
   shown?: (chart: ChartObjectDoc) => ChartObjectDoc;
   /** The chart whose editor is open. */
@@ -41,7 +47,7 @@ export function useChartHost({ screen, ws, workbookId, objects, drop }: { screen
   });
   const doc = screen?.doc;
   const tabs = useMemo(() => (doc === undefined ? [] : chartSourceTabs(doc)), [doc]);
-  const { queue = null, savedRev = null, canSave = false, onEdit, onOwnSheet } = screen ?? {};
+  const { queue = null, savedRev = null, canSave = false, onEdit, onOwnSheet, ownSheetWhy = null, back, onDelete } = screen ?? {};
   const act = useCallback((ops: CellOp[]) => void (ops.length > 0 && drop(ops, "chart")), [drop]);
   const leave = useCallback(() => hostCanvas(document.querySelector("[data-name='sheet-tab-grid']"))?.focus(), []);
   const hasScreen = screen !== undefined;
@@ -60,10 +66,17 @@ export function useChartHost({ screen, ws, workbookId, objects, drop }: { screen
             },
             onEdit,
             onOwnSheet,
+            ownSheetWhy,
+            back,
+            remove: chart => {
+              if (onDelete !== undefined) return onDelete(chart);
+              act(chartOps.remove(chart));
+              leave();
+            },
             onSave: canSave ? setSaving : undefined,
           }
         : undefined,
-    [hasScreen, workbookId, tabs, queue, savedRev, act, leave, onEdit, onOwnSheet, canSave],
+    [hasScreen, workbookId, tabs, queue, savedRev, act, leave, onEdit, onOwnSheet, ownSheetWhy, back, onDelete, canSave],
   );
   // Deleted meanwhile, there is nothing to add.
   const open = saving !== null && objects.some(o => o.id === saving.id) ? saving : null;

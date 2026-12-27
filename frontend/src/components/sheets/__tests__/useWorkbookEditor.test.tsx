@@ -244,3 +244,36 @@ describe("useWorkbookEditor: a 400 on save keeps the server's field and sentence
     expect(r.result.current.rejection).toBeNull();
   });
 });
+
+describe("useWorkbookEditor: a reader", () => {
+  const reader = () => {
+    server.workbook = { ...server.workbook, doc: { schema: 2, active_tab: "s1", tabs: [{ key: "s1", name: "One", kind: "sheet" }, { key: "s2", name: "Two", kind: "sheet" }] } };
+    server.installFetch(vi.stubGlobal);
+    return renderHook(() => useWorkbookEditor({ ws: WS, workbook: server.workbook, canWrite: false, etag: '"3"' }));
+  };
+  const goTo = (r: ReturnType<typeof reader>, key: string) => act(() => r.result.current.edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } })));
+
+  it("goes to another tab, which is never sent and is no step to undo; a reload keeps them on it", async () => {
+    const r = reader();
+    goTo(r, "s2");
+    expect(r.result.current.value.doc.active_tab).toBe("s2");
+    expect(r.result.current).toMatchObject({ status: "readonly", canUndo: false });
+    server.workbook = { ...server.workbook, name: "Renamed" };
+    await act(() => r.result.current.reload());
+    expect(r.result.current.value).toMatchObject({ name: "Renamed", doc: { active_tab: "s2" } });
+    expect(r.result.current.unsavedCopies).toEqual([]);
+    server.workbook = { ...server.workbook, doc: { ...server.workbook.doc, tabs: server.workbook.doc.tabs!.slice(0, 1) } };
+    await act(() => r.result.current.reload());
+    expect(r.result.current.value.doc.active_tab).toBe("s1");
+    await advance(6000);
+    expect(server.puts).toEqual([]);
+  });
+
+  it("changes nothing else, also not together with the tab", () => {
+    const r = reader();
+    act(() => r.result.current.edit(c => ({ ...c, name: "Mine" })));
+    act(() => r.result.current.edit(c => ({ name: "Mine", doc: { ...c.doc, active_tab: "s2" } })));
+    act(() => r.result.current.edit(c => ({ ...c, doc: { ...c.doc, active_tab: "s2", tabs: [] } })));
+    expect(r.result.current.value).toEqual({ name: server.workbook.name, doc: server.workbook.doc });
+  });
+});

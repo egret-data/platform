@@ -18,7 +18,7 @@ export function chartMenuParts(host: ChartHost, canWrite: boolean) {
 }
 
 /** The menu of a chart on a sheet, on its name bar; a right click anywhere on the chart opens it too. */
-export function ChartMenu({ chart, objects, host, canWrite }: { chart: ChartObjectDoc; objects: readonly SheetObject[]; host: ChartHost; canWrite: boolean }) {
+export function ChartMenu({ chart, objects, host, canWrite, filled = false }: { chart: ChartObjectDoc; objects: readonly SheetObject[]; host: ChartHost; canWrite: boolean; filled?: boolean }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement | null>(null);
   // What a pick opens takes the focus, and a chart that is gone cannot get it back.
@@ -52,7 +52,7 @@ export function ChartMenu({ chart, objects, host, canWrite }: { chart: ChartObje
         }}
       >
         {parts.edit && <DropdownMenuItem onSelect={away(() => host.onEdit!(chart.id))}>Edit chart</DropdownMenuItem>}
-        {parts.change && (
+        {parts.change && !filled && (
           <>
             {parts.edit && <DropdownMenuSeparator />}
             {STACK.map(([to, label, why]) => {
@@ -66,21 +66,19 @@ export function ChartMenu({ chart, objects, host, canWrite }: { chart: ChartObje
             })}
           </>
         )}
-        {(parts.ownSheet || parts.save) && parts.change && <DropdownMenuSeparator />}
-        {parts.ownSheet && <DropdownMenuItem onSelect={away(() => host.onOwnSheet!(chart.id))}>Move to own sheet</DropdownMenuItem>}
+        {(parts.ownSheet || parts.save || filled) && parts.change && <DropdownMenuSeparator />}
+        {parts.ownSheet && !filled && (
+          <DropdownMenuItem aria-disabled={host.ownSheetWhy !== null ? true : undefined} title={host.ownSheetWhy ?? undefined} className="aria-disabled:opacity-50" onSelect={host.ownSheetWhy !== null ? event => event.preventDefault() : away(() => host.onOwnSheet!(chart.id))}>
+            Move to own sheet
+          </DropdownMenuItem>
+        )}
+        {filled && parts.change && host.back !== undefined && <DropdownMenuItem onSelect={away(() => host.back!.run(chart.id))}>{host.back.label}</DropdownMenuItem>}
         {parts.save && <DropdownMenuItem onSelect={away(() => host.onSave!(chart))}>Save to dashboard</DropdownMenuItem>}
         {parts.change && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => host.duplicate(chart)}>Duplicate</DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={away(() => {
-                host.act(chartOps.remove(chart));
-                host.leave();
-              })}
-            >
-              Delete
-            </DropdownMenuItem>
+            {!filled && <DropdownMenuItem onSelect={() => host.duplicate(chart)}>Duplicate</DropdownMenuItem>}
+            <DropdownMenuItem onSelect={away(() => host.remove(chart))}>Delete</DropdownMenuItem>
           </>
         )}
       </DropdownMenuContent>

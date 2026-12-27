@@ -518,6 +518,18 @@ describe("which charts run", () => {
     await waitFor(() => expect(drawing("a")).toBe('[["a",2]]'));
   });
 
+  it("a source of an engine that draws no charts: the server's sentence, not a blank chart", async () => {
+    const real = server.handle.bind(server);
+    server.handle = (m, u, b, hd) => {
+      const r = real(m, u, b, hd);
+      return u.endsWith("/tabs/t1/open") ? { ...r, body: { ...(r.body as object), session: null } } : r;
+    };
+    answer = () => ({ status: 400, body: { error: "Pivots and charts need a Trino connection.", code: "unsupported_engine" } });
+    await mount();
+    await waitFor(() => expect(box("a").textContent).toContain("Pivots and charts need a Trino connection."));
+    expect(runs).toEqual([{ id: "a", session: "" }]);
+  });
+
   it("scrolling draws no chart again that stays on screen, also when another one comes in", async () => {
     await mount([A, chart("c", { anchor: { r: 21, c: 0 } })]);
     await drawn();

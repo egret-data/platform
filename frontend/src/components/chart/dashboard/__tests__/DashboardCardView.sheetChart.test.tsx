@@ -123,7 +123,14 @@ describe("sheet chart tile", () => {
     expect(await screen.findByText("Revenue chart")).toBeInTheDocument();
     expect(screen.getByText("Sales plan")).toBeInTheDocument();
     const link = screen.getByRole("link", { name: "Open in Sheets" });
-    expect(link).toHaveAttribute("href", "/explore/eng/sheets/wb1");
+    // To the chart, by the id its card has kept since before charts stood on sheets.
+    expect(link).toHaveAttribute("href", "/explore/eng/sheets/wb1?object=t4");
+  });
+
+  it("a card without the chart's id still opens the workbook", async () => {
+    cardRun.mockResolvedValue(ok());
+    renderTile(sheetCard({ options: { workbook_id: "wb1" } }));
+    expect(await screen.findByRole("link", { name: "Open in Sheets" })).toHaveAttribute("href", "/explore/eng/sheets/wb1");
   });
 
   it("keeps an author's title override", async () => {

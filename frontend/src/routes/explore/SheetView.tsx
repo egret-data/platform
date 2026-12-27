@@ -6,7 +6,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useHasRefreshSettings, useSheetsImportMaxMb, useSheetsMaxRows, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabSource, TabWarning, Workbook } from "@/api/generated/model";
+import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabSource, TabWarning, Workbook, WorkbookDoc } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { MenuBar } from "@/components/sheets/shell/MenuBar";
@@ -37,7 +37,7 @@ import type { JumpRequest } from "@/components/sheets/grid/sheet/SheetTabGrid";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import { ChartPane } from "@/components/sheets/viz/ChartPane";
 import { dropIdleSources, refreshSources, seedSource } from "@/components/sheets/viz/linking";
-import { DashboardWarnings } from "@/components/sheets/viz/DashboardWarnings";
+import { DashboardWarnings, workbookDashboards } from "@/components/sheets/viz/DashboardWarnings";
 import { PivotTabPane } from "@/components/sheets/viz/PivotTabPane";
 import { useRunQueue } from "@/components/sheets/viz/useRunQueue";
 import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs";
@@ -116,7 +116,10 @@ import type { ChartChoice } from "@/components/sheets/objects/chart/insertChart"
 import type { ChartObjectDoc } from "@/components/sheets/objects/chart/chartOps";
 import type { ChartSelect } from "@/components/sheets/objects/chart/useChartHost";
 import { chartAnchor, chartFrom, insertChartObject, withChartSheet } from "@/components/sheets/objects/chart/insertChart";
-import { chartSourceTabs } from "@/components/sheets/viz/chartSource";
+import { BackToSheetDialog } from "@/components/sheets/objects/chart/BackToSheetDialog";
+import { ChartSheetPane } from "@/components/sheets/objects/chart/ChartSheetPane";
+import { backPlaces, homeOf, moveBack, moveToOwnSheet, ownSheetChart } from "@/components/sheets/objects/chart/ownSheet";
+import { chartSourceTabs, resolveChartSource } from "@/components/sheets/viz/chartSource";
 import { useInsertPivot } from "@/components/sheets/objects/pivot/useInsertPivot";
 import { NARROW_WHY } from "@/components/sheets/extract/extractActions";
 import { useViewOnly } from "@/components/sheets/shell/useViewOnly";
@@ -552,11 +555,13 @@ function Workbench({
   // one, and `dataKey` is what its rows are read by. What changes it is an op on the sheet instead of a save of the document.
   const tableEdits = useTableEdits({ docNow: editor.docNow, ops: () => sheetOps.current, gate: leaseGate.gate });
   const filled = fillTable(hostTab);
+  /** The chart that has the open sheet to itself: there are no cells to show or to select. */
+  const ownChart = ownSheetChart(hostTab);
   const shownFill = filled === null ? null : tableEdits.shown(filled);
   const tab = useMemo(() => (shownFill === null ? hostTab : tableTab(shownFill)), [hostTab, shownFill]);
   const dataKey = filled?.id ?? activeKey;
   useEffect(() => {
-    dataOpen.current = filled !== null;
+    dataOpen.current = filled !== null || ownChart !== null;
   });
   // One undo stack per sheet while the workbook is open, whatever draws it; coming back to a sheet finds its steps again.
   const [stores] = useState(() => new StepStores());
@@ -581,7 +586,7 @@ function Workbench({
   useEffect(() => {
     reloadAllRef.current = reloadAll;
     editorStatusRef.current = editor.status;
-    liveShown.current = { rev: editor.currentRev() ?? 0, ...editor.shownRevs(), tabKind: sheetTab ? "sheet" : vizTab ? "other" : "data" };
+    liveShown.current = { rev: editor.currentRev() ?? 0, ...editor.shownRevs(), tabKind: sheetTab && ownChart === null ? "sheet" : vizTab || ownChart !== null ? "other" : "data" };
   });
   const getShown = useCallback(() => liveShown.current, []);
   // A 401 on the stream or a poll: the same path a 401 anywhere takes; `me` answers null and the route guard goes to the sign-in page.
@@ -931,9 +936,11 @@ function Workbench({
       const found = findObject(value.doc, key);
       if (found?.object.type !== "chart") return;
       const { r, c } = found.object.anchor;
-      setPendingJump(p => ({ key: found.host.key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: key, reveal: { r0: r, c0: c, r1: r + CHART_REACH.rows, c1: c + CHART_REACH.cols }, near: true }));
+      // One that has its sheet to itself is there as soon as the sheet is.
+      if (found.object.fill_sheet !== true)
+        setPendingJump(p => ({ key: found.host.key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: key, reveal: { r0: r, c0: c, r1: r + CHART_REACH.rows, c1: c + CHART_REACH.cols }, near: true }));
       setChartMade(m => ({ id: key, seq: (m?.seq ?? 0) + 1, focus: true }));
-      edit(x => ({ ...x, doc: { ...x.doc, active_tab: found.host.key } }));
+      edit(x => (x.doc.active_tab === found.host.key ? x : { ...x, doc: { ...x.doc, active_tab: found.host.key } }));
     },
     [edit, value.doc],
   );
@@ -1191,6 +1198,10 @@ function Workbench({
     else retry();
     void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
   };
+  const refreshOwnChart = () => {
+    const read = ownChart === null ? null : resolveChartSource(ownChart.viz.source, chartSourceTabs(valueRef.current.doc));
+    if (read?.ok === true) void refreshSources(queryClient, ws, id, [read.openKey]);
+  };
   const tabsNow = value.doc.tabs ?? [];
   // Tables on the open sheet (G3 F11): what each has read, the one that is selected, and the side pane about one of them.
   const [liveTables] = useState(() => new LiveTables());
@@ -1199,7 +1210,7 @@ function Workbench({
    * Opens the sheet again, for its formulas, then its tables. A table held at a refresh point follows that point, which the sheet's open
    * tells it; one that is not (the workbook has none, or its source cannot be held at one) is read again. In this order each opens once.
    */
-  const refreshSheet = () => void sheetOps.current?.reopen().then(() => {
+  const refreshSheet = () => ownChart !== null ? refreshOwnChart() : void sheetOps.current?.reopen().then(() => {
       setReadAgain(n => n + 1);
       // The charts and pivots that read these tables have a session of their own on each.
       return refreshSources(queryClient, ws, id, (tabByKey(valueRef.current.doc, activeKeyRef.current)?.objects ?? []).filter(o => o.type === "table").map(o => o.id));
@@ -1239,7 +1250,7 @@ function Workbench({
   const viewOnly = useViewOnly();
   const editorsShut = viewOnly || !writable;
   const pivotId = sheetGrid?.pivot?.id ?? null;
-  const chartId = pivotId === null && sheetGrid?.object?.type === "chart" ? sheetGrid.object.id : null;
+  const chartId = ownChart?.id ?? (pivotId === null && sheetGrid?.object?.type === "chart" ? sheetGrid.object.id : null);
   const editedId = pivotId ?? chartId;
   const editedSeen = useRef<string | null>(null);
   /** A pivot or a chart that was just inserted opens its editor over any other panel. */
@@ -1271,7 +1282,7 @@ function Workbench({
     [changePivotNow],
   );
   const [pivotAsked, setPivotAsked] = useState<{ source: string; cell: { r: number; c: number } } | null>(null);
-  const [deleteAsked, setDeleteAsked] = useState<{ kind: "table" | "pivot"; id: string; name: string } | null>(null);
+  const [deleteAsked, setDeleteAsked] = useState<{ kind: "table" | "pivot" | "chart"; id: string; name: string; unknown?: boolean } | null>(null);
   const askPivot = (from?: string) => {
     const first = from ?? selectedTable ?? sheetTables[0]?.id ?? tableNames[0]?.key;
     if (first !== undefined) setPivotAsked({ source: first, cell: sheetGridRef.current?.activeCell?.() ?? { r: 0, c: 0 } });
@@ -1313,9 +1324,12 @@ function Workbench({
     const kept = sheetRange ?? beside;
     setPendingJump(j => ({ key: activeKey, seq: (j?.seq ?? 0) + 1, ...kept, object: reply.id, reveal: { r0: at.r, c0: at.c, r1: at.r + CHART_REACH.rows, c1: at.c + CHART_REACH.cols }, near: true }));
   };
-  const deleteObject = async ({ id: key, kind }: { id: string; kind: "table" | "pivot" }) => {
+  const deleteObject = async ({ id: key, kind }: { id: string; kind: "table" | "pivot" | "chart" }) => {
     setTabNotice(null);
     await flushEdits();
+    // A chart's own sheet goes with it, unless it is the last one.
+    const own = kind === "chart" ? (editor.docNow().tabs ?? []).find(t => ownSheetChart(t)?.id === key) : undefined;
+    if (own !== undefined && (editor.docNow().tabs?.length ?? 0) > 1) return edit(c => ({ ...c, doc: removeTab(c.doc, own.key) }), { now: true });
     // Who reads it goes first: at no moment is there a pivot without its table.
     const no = await askObjects(
       { ops: sheetOps.current, gate: leaseGate.gate },
@@ -1329,6 +1343,48 @@ function Workbench({
     );
     if (no !== null) setTabNotice(no.text);
   };
+  /** A chart no dashboard shows goes at once, as Undo brings it back; one that is on a dashboard, or may be, is asked about. */
+  const askDeleteChart = useRef<(chart: ChartObjectDoc) => void>(() => undefined);
+  const askingDelete = useRef<string | null>(null);
+  useEffect(() => {
+    askDeleteChart.current = chart => {
+      if (askingDelete.current === chart.id) return;
+      askingDelete.current = chart.id;
+      void queryClient
+        .fetchQuery(workbookDashboards(ws, id))
+        .then(({ items }) => items.some(d => d.tab_keys.includes(chart.id)), () => null)
+        .then(shownOn => {
+          askingDelete.current = null;
+          if (findObject(editor.docNow(), chart.id) === null) return;
+          if (shownOn !== false) return setDeleteAsked({ kind: "chart", id: chart.id, name: chart.name, unknown: shownOn === null });
+          void deleteObject({ id: chart.id, kind: "chart" });
+          sheetGridRef.current?.focus();
+        });
+    };
+  });
+  const onDeleteChart = useCallback((chart: ChartObjectDoc) => askDeleteChart.current(chart), []);
+  const [backAsked, setBackAsked] = useState<string | null>(null);
+  /** Moves a chart by one save of the document, once all that is on its way to the server has landed: a late answer would bring the old list of the sheet back. */
+  const moveChart = async (key: string, make: (doc: WorkbookDoc) => WorkbookDoc | null) => {
+    setTabNotice(null);
+    if (!(await flushEdits())) return;
+    await sheetOps.current?.idle();
+    if (sheetOps.current?.settled() === false) return setTabNotice("The chart was not moved: an earlier change is not saved yet.");
+    if (!(await lease.gate.ensure())) return setTabNotice(lease.gate.refusal() ?? "The chart was not moved: someone else is editing this workbook.");
+    if (make(editor.docNow()) === null) return setTabNotice("The chart was not moved: the workbook changed meanwhile. Try again.");
+    setChartMade(m => ({ id: key, seq: (m?.seq ?? 0) + 1 }));
+    edit(c => ({ ...c, doc: make(c.doc) ?? c.doc }), { now: true });
+  };
+  const moveChartNow = useRef(moveChart);
+  useEffect(() => {
+    moveChartNow.current = moveChart;
+  });
+  const onOwnSheet = useCallback((key: string) => void moveChartNow.current(key, doc => moveToOwnSheet(doc, key)?.doc ?? null), []);
+  const homeName = ownChart === null ? null : (homeOf(value.doc, ownChart.id)?.name ?? null);
+  const backHome = useMemo(
+    () => ({ label: homeName === null ? "Move back to a sheet…" : `Move back to ${homeName}`, run: (key: string) => (homeName === null ? setBackAsked(key) : void moveChartNow.current(key, doc => moveBack(doc, key))) }),
+    [homeName],
+  );
   const changeSource = async (key: string, next: TabSource) => {
     const refusal = await changeTable(key, t => ({ ...t, source: next }), { sql: next.type === "sql" });
     // A table over its cells sees its new source by itself; the grid of a filled sheet opens for the same table, so it is told.
@@ -1336,9 +1392,10 @@ function Workbench({
     return refusal;
   };
   // A sheet one table fills is a data tab to the person, in the strip too.
-  const stripTabs = tabsNow.map(t => (fillTable(t) === null ? t : { ...t, kind: "data" as const }));
+  const stripTabs = tabsNow.map(t => (fillTable(t) !== null ? { ...t, kind: "data" as const } : ownSheetChart(t) !== null ? { ...t, kind: "chart" as const } : t));
   const tabLimitWhy = tabsNow.length >= maxTabs ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
-  const pivotPlaces = { sheet: tabLimitWhy, cell: filled === null ? null : `“${filled.name}” fills this sheet.` };
+  const filling = filled ?? ownChart;
+  const pivotPlaces = { sheet: tabLimitWhy, cell: filling === null ? null : `“${filling.name}” fills this sheet.` };
   const noPivotWhy = viewOnly && canWrite ? NARROW_WHY : tableNames.length === 0 ? "Insert a connected table first: a pivot reads one." : pivotPlaces.cell !== null ? pivotPlaces.sheet : null;
   const lockedWhy = writable && lease.blocked ? lease.gate.refusal() : null;
   const drill: PivotDrill = {
@@ -1387,8 +1444,8 @@ function Workbench({
   const editedChart = panelChart?.id ?? null;
   const { shown: shownObject } = objectEdits;
   const chartScreen = useMemo(
-    () => ({ doc: value.doc, queue: runQueue, savedRev: editor.version, canSave: canSaveCharts, onEdit: editorsShut ? undefined : editChart, shown: shownObject, editing: editedChart, select: chartMade }),
-    [value.doc, runQueue, editor.version, canSaveCharts, editorsShut, editChart, shownObject, editedChart, chartMade],
+    () => ({ doc: value.doc, queue: runQueue, savedRev: editor.version, canSave: canSaveCharts, onEdit: editorsShut ? undefined : editChart, onOwnSheet: editorsShut ? undefined : onOwnSheet, ownSheetWhy: tabLimitWhy, back: backHome, onDelete: onDeleteChart, shown: shownObject, editing: editedChart, select: chartMade }),
+    [value.doc, runQueue, editor.version, canSaveCharts, editorsShut, editChart, onOwnSheet, tabLimitWhy, backHome, onDeleteChart, shownObject, editedChart, chartMade],
   );
   const chartSources = useMemo(() => chartSourceTabs(value.doc), [value.doc]);
   const exportJobs = useExportJobs(ws, id);
@@ -1487,7 +1544,7 @@ function Workbench({
         return { host: made.key, at: { r: 0, c: 0 }, maxRows, fill: true };
       }
       const now = tabByKey(doc, doc.active_tab ?? "") ?? doc.tabs?.[0];
-      if (now !== undefined && fillTable(now) === null) return { host: now.key, at: sheetGridRef.current?.activeCell?.() ?? { r: 0, c: 0 }, maxRows };
+      if (now !== undefined && fillTable(now) === null && ownSheetChart(now) === null) return { host: now.key, at: sheetGridRef.current?.activeCell?.() ?? { r: 0, c: 0 }, maxRows };
       const made = newSheetTab(doc);
       sheetAdded.current = { key: made.key, before: activeKey };
       edit(c => ({ ...c, doc: addTab(c.doc, made) }), { now: true });
@@ -1556,7 +1613,7 @@ function Workbench({
     // Refresh of the data tab: its grid opens a new session, and that open is handed to the pivots and charts reading
     // this tab (seedSource), so they re-run on it; no other tab is opened. Not refreshSource here: it would open the
     // tab a second time (a second audit row) and leave the grid and its pivots on different sessions (spec S3-7).
-    canRefresh: sheetTab ? sheetTables.length > 0 : tab !== undefined && !vizTab && current !== null,
+    canRefresh: sheetTab ? sheetTables.length > 0 || ownChart !== null : tab !== undefined && !vizTab && current !== null,
     refresh: sheetTab ? refreshSheet : retry,
     tableOptions: onSheets ? { why: optionsOf.why, open: () => optionsOf.id !== null && openTableOptions(optionsOf.id) } : null,
     hasRefreshSettings,
@@ -1650,6 +1707,35 @@ function Workbench({
     showThread(linkedThread);
     setReveal(linkedThread);
   }, [linkedThread, comments.visible, openPanel, showThread, rowStore, edit]);
+  // `?object=` (a dashboard tile's "Open in Sheets"): the sheet that holds it opens, scrolled to it with it selected. Used once, so a
+  // reload or Back does not pull the person away from where they went since.
+  const [search, setSearch] = useSearchParams();
+  const linkedObject = search.get("object");
+  // Read when the link is used: a jump changes the document, and with it this function, which must not use the link again.
+  const goToChart = useRef(jumpToChart);
+  useEffect(() => {
+    goToChart.current = jumpToChart;
+  });
+  useEffect(() => {
+    if (linkedObject === null) return;
+    setSearch(
+      now => {
+        const next = new URLSearchParams(now);
+        next.delete("object");
+        return next;
+      },
+      { replace: true },
+    );
+    const doc = docNow.current;
+    const found = findObject(doc, linkedObject);
+    const host = found?.host.key ?? (tabByKey(doc, linkedObject) === undefined ? null : linkedObject);
+    if (host === null) return setTabNotice("That chart was deleted.");
+    edit(x => (x.doc.active_tab === host ? x : { ...x, doc: { ...x.doc, active_tab: host } }));
+    if (found === null) return;
+    if (found.object.type === "chart") return goToChart.current(linkedObject);
+    const { r, c } = found.object.anchor;
+    setPendingJump(j => ({ key: host, seq: (j?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: linkedObject }));
+  }, [linkedObject, setSearch, edit]);
   // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as the Share button.
   const onShare = canShare ? () => setShareOpen(true) : undefined;
   const tabMarks = useMemo(() => (comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [comments.visible, comments.open, sheetTab, activeKey]);
@@ -1767,9 +1853,9 @@ function Workbench({
           />
         </div>
       )}
-      {vizTab && tab !== undefined && (
+      {(vizTab || ownChart !== null) && tab !== undefined && (
         <div className="mt-2">
-          <WorkbookFormulaBar mode="viz" kind={tabKind(tab) === "pivot" ? "Pivot table" : "Chart"} />
+          <WorkbookFormulaBar mode="viz" kind={vizTab && tabKind(tab) === "pivot" ? "Pivot table" : "Chart"} />
         </div>
       )}
 
@@ -1797,7 +1883,7 @@ function Workbench({
         }}
       >
         <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col outline-none">
-          {filled !== null && (
+          {(filled !== null || ownChart !== null) && (
             <FillTablePane
               key={activeKey}
               ws={ws}
@@ -1848,6 +1934,10 @@ function Workbench({
               savedRev={editor.version}
               onDrilled={drilled => edit(c => ({ ...c, doc: addDrillTab(c.doc, drilled) }))}
             />
+          ) : ownChart !== null ? (
+            <div className="relative min-h-0 flex-1">
+              <ChartSheetPane key={ownChart.id} ws={ws} workbookId={id} chart={ownChart} screen={chartScreen} canWrite={!editorsShut} />
+            </div>
           ) : sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
             // The server opens a tab from the saved document: a sheet tab added a moment ago waits for its first save.
             <Skeleton className="h-full w-full" data-name="sheet-tab-saving" />
@@ -2071,11 +2161,24 @@ function Workbench({
           <DeleteObjectDialog
             workbookId={id}
             kind={deleteAsked.kind}
+            id={deleteAsked.id}
+            unknown={deleteAsked.unknown}
             name={deleteAsked.name}
             readers={objectReaders(value.doc, deleteAsked.id)}
             onDelete={() => void deleteObject(deleteAsked)}
             onClose={() => setDeleteAsked(null)}
             onCloseFocus={() => sheetGridRef.current?.focus()}
+          />
+        )}
+        {backAsked !== null && ownChart?.id === backAsked && (
+          <BackToSheetDialog
+            name={ownChart.name}
+            places={backPlaces(value.doc, backAsked)}
+            onPick={target => {
+              setBackAsked(null);
+              void moveChart(backAsked, doc => moveBack(doc, backAsked, target));
+            }}
+            onClose={() => setBackAsked(null)}
           />
         )}
         <CustomFormatDialog open={customOpen} initial={sheetGrid?.style.num_fmt ?? ""} onApply={code => sheetGrid?.format({ num_fmt: code })} onOpenChange={setCustomOpen} />

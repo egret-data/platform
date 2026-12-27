@@ -84,13 +84,20 @@ export function pivotCellKeys(
   return cell;
 }
 
-/** "Revenue chart is on 2 dashboards" for each chart in `going` (a tab, or by its id an object on a sheet) that dashboards show (`GET /{id}/dashboards`). */
+/** "Board A, Board B, Board C and 4 more": enough to know them by, and never a wall of names. */
+function boards(names: readonly string[]): string {
+  if (names.length === 1) return names[0]!;
+  const shown = names.length <= 4 ? names.slice(0, -1) : names.slice(0, 3);
+  return `${shown.join(", ")} and ${names.length <= 4 ? names.at(-1) : `${names.length - shown.length} more`}`;
+}
+
+/** "Revenue chart is on 2 dashboards: Board A and Board B" for each chart in `going` (a tab, or by its id an object on a sheet) that dashboards show (`GET /{id}/dashboards`). */
 export function dashboardWarnings(items: readonly WorkbookDashboard[], going: readonly Pick<SheetTab, "key" | "name" | "kind">[]): string[] {
   const out: string[] = [];
   for (const tab of going) {
     if (tab.kind !== "chart") continue;
-    const count = items.filter(d => d.tab_keys.includes(tab.key)).length;
-    if (count > 0) out.push(`${tab.name} is on ${count} ${count === 1 ? "dashboard" : "dashboards"}`);
+    const on = items.filter(d => d.tab_keys.includes(tab.key)).map(d => d.name);
+    if (on.length > 0) out.push(`${tab.name} is on ${on.length} ${on.length === 1 ? "dashboard" : "dashboards"}: ${boards(on)}`);
   }
   return out;
 }

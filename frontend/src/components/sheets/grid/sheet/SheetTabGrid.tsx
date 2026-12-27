@@ -567,7 +567,15 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     cancelAnimationFrame(revealing.current);
     go(120);
   }, [headerHeight]);
-  useEffect(() => () => cancelAnimationFrame(revealing.current), []);
+  /** The last jump that was made. Forgotten with the grid: a scroll that was still to come goes with it, so a grid that is back makes it again. */
+  const lastJump = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(revealing.current);
+      lastJump.current = null;
+    },
+    [],
+  );
   const reveal = useCallback((range: CellRange) => bringIn(range, "whole"), [bringIn]);
   const moveTo = useCallback((row: number, col: number) => {
     bringIn({ r0: row, c0: col, r1: row, c1: col }, "near");
@@ -672,7 +680,6 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     },
     [bringIn, enterTable, onJumpTab, tab],
   );
-  const lastJump = useRef<number | null>(null);
   useEffect(() => {
     if (jumpRequest === null || lastJump.current === jumpRequest.seq) return;
     lastJump.current = jumpRequest.seq;

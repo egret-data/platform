@@ -379,12 +379,24 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     [clearTimer, setStatusBoth],
   );
 
+  /** A value that is the server's as far as saving goes: there is nothing to send and nothing to undo. */
+  const show = useCallback((value: EditorDoc) => {
+    presentRef.current = value;
+    savedRef.current = value;
+    setSaved(value);
+    setHistory(createHistory(value));
+  }, []);
+
   const edit = useCallback<WorkbookEditor["edit"]>(
     (change, options) => {
-      if (!writableRef.current) return;
       const before = presentRef.current;
       const next = change(before);
       if (next === before) return;
+      if (!writableRef.current) {
+        // Which tab is open is the reader's own: it is shown and never saved. Anything else is not theirs to change.
+        if (next.name === before.name && next.doc.tabs === before.doc.tabs && next.doc.active_tab !== before.doc.active_tab) show(next);
+        return;
+      }
       presentRef.current = next;
       // Typing a name is one undo step, not one per key: edits with the same key within a second share a step.
       const now = Date.now();
@@ -396,7 +408,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       setHistory(h => (joins ? { ...h, present: next } : commit(h, next)));
       schedule(options?.now === true);
     },
-    [schedule],
+    [schedule, show],
   );
 
   const stepHistory = useCallback(
@@ -491,10 +503,15 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       setCopies(list => [{ id: copyId.current, at: new Date(), value: lost, base }, ...list]);
     }
     const value = adopt(fresh);
-    presentRef.current = value;
-    setHistory(createHistory(value));
+    const open = lost.doc.active_tab;
+    // A reader stays on the tab they are reading, which the server knows nothing of.
+    if (!writableRef.current && open !== value.doc.active_tab && value.doc.tabs?.some(t => t.key === open) === true) show({ ...value, doc: { ...value.doc, active_tab: open } });
+    else {
+      presentRef.current = value;
+      setHistory(createHistory(value));
+    }
     setStatusBoth(writableRef.current ? "saved" : "readonly");
-  }, [adopt, clearTimer, exclusive, id, setStatusBoth, ws]);
+  }, [adopt, clearTimer, exclusive, id, setStatusBoth, show, ws]);
 
   const restoreVersion = useCallback(
     async (target: number) => {

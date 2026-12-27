@@ -4,7 +4,7 @@ import type { SheetObject, SheetTab } from "@/api/generated/model";
 import type { CellOp } from "../../grid/sheet/types";
 import { ChartView } from "../../viz/ChartView";
 import type { RunQueue } from "../../viz/runQueue";
-import { chartOps, type ChartObjectDoc } from "./chartOps";
+import type { ChartObjectDoc } from "./chartOps";
 import { ChartMenu, chartMenuParts } from "./ChartMenu";
 import { useChartRun } from "./useChartRun";
 
@@ -24,6 +24,12 @@ export interface ChartHost {
   /** Opens the editor for the chart (T7), puts it on a sheet of its own (T8), adds it to a dashboard. Absent: not offered. */
   onEdit?: (id: string) => void;
   onOwnSheet?: (id: string) => void;
+  /** Why it cannot have a sheet of its own now. */
+  ownSheetWhy: string | null;
+  /** Takes the chart out of the workbook, after a question where one is due. */
+  remove: (chart: ChartObjectDoc) => void;
+  /** For a chart on its own sheet: puts it back, and what that is called. */
+  back?: { label: string; run: (id: string) => void };
   onSave?: (chart: ChartObjectDoc) => void;
 }
 
@@ -41,6 +47,8 @@ export interface ChartObjectProps {
   /** Its editor is open. */
   editing?: boolean;
   host: ChartHost;
+  /** It has the whole sheet: no place among others to change. */
+  filled?: boolean;
 }
 
 export const BLANK_TEXT = "Pick fields in the editor to draw this chart.";
@@ -50,7 +58,7 @@ export const BLANK_READER_TEXT = "This chart has no fields yet.";
 export const CHART_BAR = 24;
 
 /** A chart that floats over the cells: its name, its menu and its drawing, or the sentence that stands in for it. It never holds a cell. */
-export const ChartObject = memo(function ChartObject({ chart, objects, width, height, selected, visible, canWrite, editing = false, host }: ChartObjectProps) {
+export const ChartObject = memo(function ChartObject({ chart, objects, width, height, selected, visible, canWrite, editing = false, host, filled = false }: ChartObjectProps) {
   const root = useRef<HTMLDivElement | null>(null);
   const run = useChartRun({ workbookId: host.workbookId, chart, tabs: host.tabs, queue: host.queue, visible, editing, savedRev: host.savedRev });
   const warnings = run.status.kind === "ok" ? (run.answer?.warnings ?? []).map(w => w.message) : [];
@@ -66,8 +74,7 @@ export const ChartObject = memo(function ChartObject({ chart, objects, width, he
     if (event.key === "Escape") host.leave();
     else if (canWrite && (event.key === "Delete" || event.key === "Backspace")) {
       event.preventDefault();
-      host.act(chartOps.remove(chart));
-      host.leave();
+      host.remove(chart);
     } else if (parts.edit && event.key === "Enter") host.onEdit!(chart.id);
   };
   const onFocus = (event: FocusEvent) => event.stopPropagation();
@@ -98,7 +105,7 @@ export const ChartObject = memo(function ChartObject({ chart, objects, width, he
             <TriangleAlert aria-hidden className="size-3.5" />
           </span>
         )}
-        {hasMenu && <ChartMenu chart={chart} objects={objects} host={host} canWrite={canWrite} />}
+        {hasMenu && <ChartMenu chart={chart} objects={objects} host={host} canWrite={canWrite} filled={filled} />}
       </div>
       <div className="min-h-0 flex-1 [&>[data-testid=chart-view]]:rounded-none [&>[data-testid=chart-view]]:border-0">
         {run.blank ? (

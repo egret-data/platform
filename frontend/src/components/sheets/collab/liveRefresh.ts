@@ -12,7 +12,8 @@ export interface Shown {
 
 export type RefreshPlan = "none" | "cells" | "reopen";
 
-function later(a: string | null, b: string | null): boolean {
+/** Whether time `a` is after `b`; anything is after no time. */
+export function later(a: string | null, b: string | null): boolean {
   if (a === null) return false;
   if (b === null) return true;
   const x = Date.parse(a);

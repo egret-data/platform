@@ -130,8 +130,13 @@ describe("dashboardWarnings", () => {
   it("says how many dashboards show each chart that goes", () => {
     const items = [dash("d1", ["c1"]), dash("d2", ["c1", "c2"]), dash("d3", ["c9"])];
     expect(dashboardWarnings(items, [chart("c1", "Revenue chart"), chart("c2", "Cost chart")])).toEqual([
-      "Revenue chart is on 2 dashboards", "Cost chart is on 1 dashboard",
+      "Revenue chart is on 2 dashboards: d1 and d2", "Cost chart is on 1 dashboard: d2",
     ]);
+  });
+  it("names up to four dashboards, and of more the first three", () => {
+    const on = (n: number) => dashboardWarnings(Array.from({ length: n }, (_, i) => dash(`B${i + 1}`, ["c1"])), [chart("c1", "Costs")])[0];
+    expect(on(4)).toBe("Costs is on 4 dashboards: B1, B2, B3 and B4");
+    expect(on(7)).toBe("Costs is on 7 dashboards: B1, B2, B3 and 4 more");
   });
   it("is silent for a chart on no dashboard and for tabs that are not charts", () => {
     expect(dashboardWarnings([dash("d1", ["c9"])], [chart("c1", "Revenue chart"), { key: "p1", name: "Pivot 1", kind: "pivot" }])).toEqual([]);

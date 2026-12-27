@@ -125,6 +125,11 @@ export class FakeObjectsServer extends FakeSheetsServer {
         put(list.map(o => (o === before ? op.object : o)));
         return { op: "object_update", tab: key, object: before };
       }
+      case "object_move": {
+        const before = list.find(o => o.id === op.id)!;
+        put(list.map(o => (o === before ? { ...o, anchor: op.anchor } : o)));
+        return { op: "object_move", tab: key, id: op.id, anchor: before.anchor };
+      }
       case "object_delete": {
         const before = list.find(o => o.id === op.id)!;
         put(list.filter(o => o !== before));
