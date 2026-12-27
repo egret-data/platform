@@ -22,10 +22,12 @@ test.describe("Sheets G3: a connected table on a sheet (real server, schema 2)",
 
   let api: Api;
   let db: string;
+  /** Of this worker: others make and remove theirs meanwhile. */
+  const connection = `g3-tpch-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const made: string[] = [];
   test.beforeAll(async () => {
     api = await Api.login("admin", ADMIN);
-    const created = await api.call("POST", `/api/ws/${WS}/databases`, { name: `g3-tpch-${Date.now().toString(36)}`, engine: "trino", host: "127.0.0.1", port: Number(process.env.EGRET_E2E_TRINO_PORT ?? 8080), options: { user: "egret" } });
+    const created = await api.call("POST", `/api/ws/${WS}/databases`, { name: connection, engine: "trino", host: "127.0.0.1", port: Number(process.env.EGRET_E2E_TRINO_PORT ?? 8080), options: { user: "egret" } });
     expect(created.status, JSON.stringify(created.body)).toBe(200);
     db = created.body.id;
   });
@@ -52,7 +54,7 @@ test.describe("Sheets G3: a connected table on a sheet (real server, schema 2)",
     await page.getByRole("menuitem", { name: "Connected table…" }).click();
     const dialog = page.getByRole("dialog", { name: "Insert a connected table" });
     await dialog.getByRole("combobox", { name: "Database" }).click();
-    await page.getByRole("option", { name: /^g3-tpch-/ }).first().click();
+    await page.getByRole("option", { name: connection, exact: true }).click();
     await dialog.getByRole("textbox", { name: "Catalog" }).fill("tpch");
     await dialog.getByRole("textbox", { name: "Schema" }).fill(schema);
     await dialog.getByRole("textbox", { name: "Table", exact: true }).fill(table);
@@ -60,6 +62,8 @@ test.describe("Sheets G3: a connected table on a sheet (real server, schema 2)",
     return dialog;
   }
   async function columnMenu(page: Page, id = "o1") {
+    // A jump may be bringing the table back: its place is measured once it is seen.
+    await expect(box(page, id).locator('[data-name="table-caption"] > span').first()).toBeInViewport({ ratio: 1 });
     const b = (await box(page, id).boundingBox())!;
     await page.mouse.click(b.x + 40, b.y + 31, { button: "right" });
     return page.getByRole("menu", { name: /^Column / });
@@ -90,8 +94,6 @@ test.describe("Sheets G3: a connected table on a sheet (real server, schema 2)",
     const name = page.getByRole("textbox", { name: "Name box" });
     await name.fill("A1");
     await name.press("Enter");
-    // The sheet was at the second table: the header is pressed once it is back at the top.
-    await expect.poll(() => page.locator('[data-name="sheet-tab-grid"] .dvn-scroller').first().evaluate((e) => e.scrollTop)).toBe(0);
     await (await columnMenu(page)).getByRole("menuitem", { name: "Sort Z → A" }).click();
     await expect.poll(() => firstColumn(page), { timeout: 30_000 }).toContain("60000");
     await (await columnMenu(page)).getByRole("menuitem", { name: "Filter…" }).click();
@@ -162,7 +164,7 @@ test.describe("Sheets G3: a connected table on a sheet (real server, schema 2)",
     await page.getByRole("menuitem", { name: "New data tab…" }).click();
     const dialog = page.getByRole("dialog", { name: "New data tab" });
     await dialog.getByRole("combobox", { name: "Database" }).click();
-    await page.getByRole("option", { name: /^g3-tpch-/ }).first().click();
+    await page.getByRole("option", { name: connection, exact: true }).click();
     for (const [field, text] of [["Catalog", "tpch"], ["Schema", "tiny"], ["Table", "region"]] as const) await dialog.getByRole("textbox", { name: field, exact: true }).fill(text);
     await dialog.getByRole("button", { name: "Add tab" }).click();
     await expect(dialog).toBeHidden({ timeout: 30_000 });
