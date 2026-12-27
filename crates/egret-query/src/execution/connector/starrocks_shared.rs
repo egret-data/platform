@@ -49,8 +49,9 @@ fn upper(c: char) -> char {
     }
 }
 
+/// The engine's letters end at U+FFFF; it skips a character above that.
 fn is_word(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '$') || c >= '\u{80}'
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '\u{80}'..='\u{ffff}')
 }
 
 /// How much white space `sql` starts with. U+3000 is white space in a run of it, and a letter
@@ -222,6 +223,13 @@ mod tests {
             ("SET @a = (SELECT 1, 2), PASSWORD = 'x'", "SET PASSWORD"),
             ("SET PROPERTY FOR 'a' 'b' = 'c'", "SET PROPERTY"),
             ("SET DEFAULT ROLE NONE TO svc", "SET DEFAULT ROLE"),
+            ("\u{1f600}KILL 5", "KILL"),
+            ("KILL\u{1f600} 5", "KILL"),
+            ("SELECT 1;\u{1f600}KILL 5", "KILL"),
+            ("\u{10ffff}ADMIN SHOW FRONTEND CONFIG", "ADMIN"),
+            ("\u{10000}SHOW PROCESSLIST", "SHOW PROCESSLIST"),
+            ("SET \u{1f600}GLOBAL a = 1", "SET GLOBAL"),
+            ("SET @\u{1f600}@global.a = 1", "SET GLOBAL"),
         ] {
             assert_eq!(refused(sql), Some(Refusal::Statement(name)), "{sql}");
         }
@@ -265,6 +273,8 @@ mod tests {
             "ALTER TABLE users ADD COLUMN a INT",
             "SHOW FULL TABLES",
             "SELECT '\u{e9}' AS \"x;\"\"KILL 5\"",
+            "SELECT '\u{1f600}; KILL 5'",
+            "SELECT \u{ffff}KILL FROM t",
         ] {
             assert_eq!(refused(sql), None, "{sql}");
         }
