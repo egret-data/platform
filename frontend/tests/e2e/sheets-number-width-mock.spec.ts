@@ -89,8 +89,11 @@ test.describe("a number wider than its column", () => {
       const edge = b.x + gutter + 240 * z - 2;
       await page.mouse.dblclick(edge, b.y + 12 * z);
       await expect.poll(() => ops(server).filter((o) => o.op === "resize")).toHaveLength(1);
-      expect(await drawn(page, NUMBERS)).toEqual([LONG, "88,000,000,000.00", "1,250.00", "28/12/2026", "###", "A region with a long name"]);
-      expect(await third(page)).toEqual([THIRD]);
+      // A pass from before the new width may still be drawn after the request.
+      await expect(async () => {
+        expect(await drawn(page, NUMBERS)).toEqual([LONG, "88,000,000,000.00", "1,250.00", "28/12/2026", "###", "A region with a long name"]);
+        expect(await third(page)).toEqual([THIRD]);
+      }).toPass({ timeout: 15_000 });
       if (SHOTS) await sheet(page).screenshot({ path: `${SHOTS}/number-width-fit-${zoom}-${theme}.png` });
     });
 });
