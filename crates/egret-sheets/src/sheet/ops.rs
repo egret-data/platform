@@ -16,6 +16,7 @@ use crate::dto::{
     SheetObject, StylePatch,
 };
 use crate::extract::links;
+use crate::sheet::charts::LineEdit;
 use crate::sheet::content::{
     Grid, GridCell, StoredBorders, StyleAttrs, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS,
     MAX_ROWS,
@@ -912,9 +913,12 @@ pub fn apply_in(
                 shifting(index, op, &key, grids, env, &mut applied, objects)?
             }
             _ => {
+                let charts = size_charts(index, op, &key, grids, objects, &mut applied)?;
                 let grid = grid_mut(grids, &key);
                 let touched = applied.touched.entry(key.clone()).or_default();
-                one_tab(index, op, &key, grid, env, touched)?
+                let mut inv = one_tab(index, op, &key, grid, env, touched)?;
+                inv.extend(charts);
+                inv
             }
         };
         if let CellOp::Merge { range, mode, .. } = op {
@@ -1948,9 +1952,54 @@ fn rewrite_all(
     restores
 }
 
-/// Move the anchors of `key`'s objects for an insert or delete of lines, and return the ops
-/// that put each anchor back (a chart whose line was deleted needs them; the rest they only
-/// confirm).
+/// Size the floating charts of `key` for a `resize` of lines under them (G5); returns the ops
+/// that put them back after its inverse. Any other op changes none.
+fn size_charts(
+    index: usize,
+    op: &CellOp,
+    key: &str,
+    grids: &mut BTreeMap<String, &mut Grid>,
+    objects: &mut ObjectMap,
+    applied: &mut Applied,
+) -> Result<Vec<CellOp>, OpFailure> {
+    let (CellOp::Resize { cols, rows, .. }, Some(list)) = (op, objects.get_mut(key)) else {
+        return Ok(Vec::new());
+    };
+    let grid = grid_mut(grids, key);
+    let mut undo = Vec::new();
+    for (axis, what, sizes, max) in [
+        (Axis::Cols, "cols", cols, MAX_COLS),
+        (Axis::Rows, "rows", rows, MAX_ROWS),
+    ] {
+        let Some(sizes) = sizes else { continue };
+        let sizes = parse_sizes(index, what, sizes, max)?.into_iter().collect();
+        let edit = LineEdit::Resize(&sizes);
+        // The last change is undone first: each op holds the whole size of before it.
+        let mut back = charts::resize_with_lines(key, list, grid, axis, &edit);
+        back.append(&mut undo);
+        undo = back;
+    }
+    count_charts(key, &undo, &BTreeSet::new(), applied);
+    Ok(undo)
+}
+
+/// Note the charts `undo` puts back as changed, besides the objects `counted` already.
+fn count_charts(key: &str, undo: &[CellOp], counted: &BTreeSet<String>, applied: &mut Applied) {
+    let ids: BTreeSet<&str> = undo
+        .iter()
+        .filter_map(|op| match op {
+            CellOp::ObjectResize { id, .. } if !counted.contains(id) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !ids.is_empty() {
+        applied.object_tabs.insert(key.to_string());
+        applied.objects_changed += ids.len();
+    }
+}
+
+/// Move the anchors of `key`'s objects and size its charts for an insert or delete of lines, and
+/// return the ops that put each back (a chart needs them; the rest they only confirm).
 #[allow(clippy::too_many_arguments)]
 fn shift_objects(
     index: usize,
@@ -1962,10 +2011,16 @@ fn shift_objects(
     insert: bool,
     applied: &mut Applied,
     pivots: &Pivots,
+    grid: &Grid,
 ) -> Result<Vec<CellOp>, OpFailure> {
     let Some(list) = objects.get_mut(key) else {
         return Ok(Vec::new());
     };
+    let edit = match insert {
+        true => LineEdit::Insert { at, count },
+        false => LineEdit::Delete { at, count },
+    };
+    let sized = charts::resize_with_lines(key, list, grid, axis, &edit);
     let taken = |o: &SheetObject| pivots.footprint(o);
     let shifted = objects::shift_anchors_in(list, axis, at, count, insert, &taken);
     let changes = shifted.map_err(|c| OpFailure::ObjectOverlap {
@@ -1977,6 +2032,8 @@ fn shift_objects(
         applied.object_tabs.insert(key.to_string());
         applied.objects_changed += changes.len();
     }
+    let moved = changes.iter().map(|ch| ch.id.clone()).collect();
+    count_charts(key, &sized, &moved, applied);
     Ok(changes
         .into_iter()
         .rev()
@@ -1988,6 +2045,7 @@ fn shift_objects(
             blocked: false,
             index: None,
         })
+        .chain(sized)
         .collect())
 }
 
@@ -2479,8 +2537,9 @@ fn insert_lines(
         ));
     }
     let pushed_off = |v: u32| v >= at && u64::from(v) + u64::from(count) >= u64::from(max);
+    let lines = grid_mut(grids, key);
     let anchors = shift_objects(
-        index, objects, key, axis, at, count, true, applied, env.pivots,
+        index, objects, key, axis, at, count, true, applied, env.pivots, lines,
     )?;
     let grid = grid_mut(grids, key);
     if grid.cells.keys().any(|p| pushed_off(line_of(axis, *p)))
@@ -2558,8 +2617,9 @@ fn delete_lines(
         ));
     };
     let deleted = |v: u32| v >= at && v < end;
+    let lines = grid_mut(grids, key);
     let anchors = shift_objects(
-        index, objects, key, axis, at, count, false, applied, env.pivots,
+        index, objects, key, axis, at, count, false, applied, env.pivots, lines,
     )?;
     // The inverse puts the lines back, then their cells, styles and sizes, then the formulas
     // the delete rewrote.

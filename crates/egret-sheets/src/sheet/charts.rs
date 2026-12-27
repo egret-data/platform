@@ -1,12 +1,20 @@
 //! G5: a chart on a sheet of its own ("own sheet", plan 2026-12-25-r5-sheets-g5-floating-charts
 //! C3). It is the same chart object with `fill_sheet`, moved there and back by one document save;
 //! it covers the whole sheet, so nothing else can be put on that sheet. And the stacking order:
-//! the place of an object in its sheet's `objects` (C2).
+//! the place of an object in its sheet's `objects` (C2). And the size of a floating chart, which
+//! follows the rows and columns under it (T2).
 
-use crate::dto::{Anchor, CellRange, SheetObject};
-use crate::sheet::content::{MAX_COLS, MAX_ROWS};
+use std::collections::BTreeMap;
+
+use crate::dto::{Anchor, CellOp, CellRange, ChartPx, SheetObject};
+use crate::sheet::content::{Grid, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS, MAX_ROWS};
 use crate::sheet::objects;
 use crate::sheet::ops::OpFailure;
+use crate::sheet::shift::Axis;
+
+/// The least width and height of a chart, and the most of both, in px.
+pub const MIN_PX: (u32, u32) = (120, 80);
+pub const MAX_PX: u32 = 4000;
 
 /// The sentences of a document that puts a filling chart where it cannot be.
 pub const MUST_BE_ALONE: &str = "A chart that fills its sheet must be alone on it";
@@ -92,4 +100,166 @@ pub fn restack(list: &mut Vec<SheetObject>, id: &str, index: u32) -> Option<usiz
 /// Where in `list` an object asked to go to `index` is inserted: at most, or without one, the end.
 pub fn place(list: &[SheetObject], index: Option<u32>) -> usize {
     index.map_or(list.len(), |i| list.len().min(i as usize))
+}
+
+/// A change to the lines of one axis of a sheet.
+pub enum LineEdit<'a> {
+    Insert {
+        at: u32,
+        count: u32,
+    },
+    Delete {
+        at: u32,
+        count: u32,
+    },
+    /// The new sizes in px; 0 hides a line.
+    Resize(&'a BTreeMap<u32, u32>),
+}
+
+fn default_px(axis: Axis) -> u32 {
+    match axis {
+        Axis::Rows => DEFAULT_ROW_HEIGHT,
+        Axis::Cols => DEFAULT_COL_WIDTH,
+    }
+}
+
+fn line_px(grid: &Grid, axis: Axis, line: u32) -> u32 {
+    let sizes = match axis {
+        Axis::Rows => &grid.row_heights,
+        Axis::Cols => &grid.col_widths,
+    };
+    sizes.get(&line).copied().unwrap_or(default_px(axis))
+}
+
+/// The lines under a chart that starts with `first` and is `px` long, each with the px of it that
+/// the chart covers: all of it but for the last one, 0 for a hidden line. A line that starts where
+/// the chart ends is not under it.
+fn lines_under(grid: &Grid, axis: Axis, first: u32, px: u32) -> BTreeMap<u32, u32> {
+    let end = match axis {
+        Axis::Rows => MAX_ROWS,
+        Axis::Cols => MAX_COLS,
+    };
+    let mut left = px;
+    let mut out = BTreeMap::new();
+    for line in first..end {
+        if left == 0 {
+            break;
+        }
+        let covered = line_px(grid, axis, line).min(left);
+        out.insert(line, covered);
+        left -= covered;
+    }
+    out
+}
+
+/// The cells under a floating chart, from the sizes of the lines; `None` for every other object.
+pub fn chart_span(obj: &SheetObject, grid: &Grid) -> Option<CellRange> {
+    let SheetObject::Chart {
+        anchor,
+        px,
+        fill_sheet: false,
+        ..
+    } = obj
+    else {
+        return None;
+    };
+    let last = |axis, first, px| {
+        let under = lines_under(grid, axis, first, px);
+        under.last_key_value().map_or(first, |(line, _)| *line)
+    };
+    Some(CellRange {
+        r0: anchor.r,
+        c0: anchor.c,
+        r1: last(Axis::Rows, anchor.r, px.h),
+        c1: last(Axis::Cols, anchor.c, px.w),
+    })
+}
+
+/// Size the floating charts of sheet `key` for `edit`, before `grid` and the anchors change: a
+/// chart grows by the lines inserted inside it, shrinks by what it covered of deleted ones, and
+/// follows a resized or hidden one by the difference, never by more than it covered. Returns the
+/// ops that put each chart back once the edit is undone. They hold the old size, because the size
+/// stops at the limits and undoing the edit sizes the chart as well.
+pub fn resize_with_lines(
+    key: &str,
+    objs: &mut [SheetObject],
+    grid: &Grid,
+    axis: Axis,
+    edit: &LineEdit<'_>,
+) -> Vec<CellOp> {
+    let (min, end) = match axis {
+        Axis::Rows => (MIN_PX.1, MAX_ROWS),
+        Axis::Cols => (MIN_PX.0, MAX_COLS),
+    };
+    let mut undo = Vec::new();
+    for obj in objs {
+        let SheetObject::Chart {
+            id,
+            anchor,
+            px,
+            fill_sheet: false,
+            ..
+        } = obj
+        else {
+            continue;
+        };
+        let (old_anchor, old): (Anchor, ChartPx) = (*anchor, *px);
+        let (first, length) = match axis {
+            Axis::Rows => (anchor.r, &mut px.h),
+            Axis::Cols => (anchor.c, &mut px.w),
+        };
+        let under = lines_under(grid, axis, first, *length);
+        // The corner stays where it is although undoing the edit moves it: pushed against the
+        // sheet's edge, or on the first deleted line, whose place the next line takes.
+        let stays = match edit {
+            LineEdit::Insert { at, count } => {
+                *at <= first && u64::from(first) + u64::from(*count) >= u64::from(end)
+            }
+            LineEdit::Delete { at, .. } => *at == first,
+            LineEdit::Resize(_) => false,
+        };
+        if stays {
+            undo.push(CellOp::ObjectMove {
+                tab: Some(key.to_string()),
+                id: id.clone(),
+                anchor: old_anchor,
+                to_tab: None,
+                blocked: false,
+                index: None,
+            });
+        }
+        // `None`: neither the edit nor its undo reaches the chart's size.
+        let change: Option<i64> = match edit {
+            LineEdit::Insert { at, count } if *at > first => under
+                .contains_key(at)
+                .then(|| i64::from(*count) * i64::from(default_px(axis))),
+            LineEdit::Insert { .. } => stays.then_some(0),
+            LineEdit::Delete { at, count } => {
+                let gone = under.range(*at..at.saturating_add(*count));
+                let gone: Vec<i64> = gone.map(|(_, covered)| i64::from(*covered)).collect();
+                (!gone.is_empty()).then(|| -gone.iter().sum::<i64>())
+            }
+            LineEdit::Resize(sizes) => {
+                let by: Vec<i64> = sizes
+                    .iter()
+                    .filter_map(|(line, new)| {
+                        let covered = i64::from(*under.get(line)?);
+                        let by = i64::from(*new) - i64::from(line_px(grid, axis, *line));
+                        (by != 0).then(|| by.max(-covered))
+                    })
+                    .collect();
+                (!by.is_empty()).then(|| by.iter().sum())
+            }
+        };
+        let Some(change) = change else { continue };
+        let new = (i64::from(*length) + change).clamp(i64::from(min), i64::from(MAX_PX));
+        *length = new as u32;
+        undo.push(CellOp::ObjectResize {
+            tab: Some(key.to_string()),
+            id: id.clone(),
+            size: None,
+            px: Some(old),
+        });
+    }
+    undo
 }

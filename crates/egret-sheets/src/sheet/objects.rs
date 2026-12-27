@@ -454,13 +454,13 @@ pub fn validate_objects(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Valida
                     if let Some(home) = home {
                         check_home(&at, *fill_sheet, home)?;
                     }
-                    if !(120..=4000).contains(&px.w) {
+                    if !(charts::MIN_PX.0..=charts::MAX_PX).contains(&px.w) {
                         return Err(ValidationError::new(
                             format!("{at}.px.w"),
                             format!("a chart is 120 to 4000 px wide (got {})", px.w),
                         ));
                     }
-                    if !(80..=4000).contains(&px.h) {
+                    if !(charts::MIN_PX.1..=charts::MAX_PX).contains(&px.h) {
                         return Err(ValidationError::new(
                             format!("{at}.px.h"),
                             format!("a chart is 80 to 4000 px high (got {})", px.h),
