@@ -1216,3 +1216,143 @@ async fn hostile_styles_end_in_a_documented_answer() {
     let (s, _) = upload(&f, wb, &full()).await;
     assert_eq!(s, StatusCode::CREATED);
 }
+
+/// B8: every hostile worksheet of B5, and rules made to hurt, through upload, preview and commit.
+/// The answer is a documented refusal or a tab that holds what is allowed; never a 500.
+#[tokio::test]
+async fn hostile_worksheets_end_in_a_documented_answer() {
+    let f = setup().await;
+    let wb = f.workbook(&[("t1", "orders")]).await;
+    let data = format!("<sheetData>{}</sheetData>", row(1, &[n("A1", 1, 1.0)]));
+    let cf = |sqref: &str, rules: &str| {
+        format!(r#"{data}<conditionalFormatting sqref="{sqref}">{rules}</conditionalFormatting>"#)
+    };
+    let merges = |refs: &str| format!("{data}<mergeCells>{refs}</mergeCells>");
+    let many = |n: u32, one: &dyn Fn(u32) -> String| (1..=n).map(one).collect::<String>();
+    let number = |p: u32| {
+        format!(
+            r#"<cfRule type="cellIs" dxfId="0" priority="{p}" operator="greaterThan"><formula>{p}</formula></cfRule>"#
+        )
+    };
+    let whole = sheet(&data);
+    // (what, the worksheet, merges and rules that are kept; None: refused or values only)
+    type Case<'a> = (&'a str, String, Option<(usize, usize)>);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "a merge of the whole sheet",
+            sheet(&merges(r#"<mergeCell ref="A1:XFD1048576"/>"#)),
+            Some((0, 0)),
+        ),
+        (
+            "10,001 merges",
+            sheet(&merges(&many(10_001, &|i| {
+                format!(r#"<mergeCell ref="C{i}:D{i}"/>"#)
+            }))),
+            Some((10_000, 0)),
+        ),
+        (
+            "huge column spans",
+            sheet(&format!(
+                r#"<cols>{}</cols>{data}"#,
+                r#"<col min="1" max="4294967295" width="10" customWidth="1"/>"#.repeat(5_000)
+            )),
+            Some((0, 0)),
+        ),
+        (
+            "a doctype",
+            whole.replace("<worksheet", "<!DOCTYPE w [<!ENTITY a \"b\">]><worksheet"),
+            None,
+        ),
+        (
+            "an unknown entity",
+            sheet(&cf("A1", &expression(1, "A1&amp;&xxe;"))),
+            None,
+        ),
+        (
+            "nested too deep",
+            sheet(&format!(
+                "{data}{}{}",
+                "<x>".repeat(5_000),
+                "</x>".repeat(5_000)
+            )),
+            None,
+        ),
+        ("cut off", whole[..whole.len() - 20].to_string(), None),
+        (
+            "101 rules",
+            sheet(&cf("A1", &many(101, &number))),
+            Some((0, 100)),
+        ),
+        (
+            "11 formulas",
+            sheet(&cf("A1", &many(11, &|p| expression(p, "A1&gt;1")))),
+            Some((0, 10)),
+        ),
+        (
+            "21 ranges",
+            sheet(&cf(&"A1 ".repeat(21), &number(1))),
+            Some((0, 0)),
+        ),
+        (
+            "ranges off the sheet",
+            sheet(&cf("XFD1048576 A1:XFD1048576", &number(1))),
+            Some((0, 1)),
+        ),
+        (
+            "formulas that hurt",
+            sheet(&cf(
+                "A1:A1048576",
+                &[
+                    expression(1, "FACT(1E12)&gt;1"),
+                    expression(2, "SUM(A1:XFD1048576)&gt;1"),
+                    expression(3, &format!("{}1{}", "(".repeat(100), ")".repeat(100))),
+                    expression(4, "__x!A1&gt;1"),
+                    expression(5, "Data!INDIRECT(&quot;A1&quot;)"),
+                    expression(6, &"1+".repeat(5_000)),
+                    expression(7, "[1]Other!A1&gt;1"),
+                ]
+                .concat(),
+            )),
+            Some((0, 1)),
+        ),
+        (
+            "numbers that are none",
+            sheet(&cf(
+                "A1",
+                r#"<cfRule type="cellIs" dxfId="4294967295" priority="1" operator="equal"><formula>1</formula></cfRule>
+<cfRule type="cellIs" dxfId="0" priority="-9" operator="equal"><formula>1E999</formula></cfRule>
+<cfRule type="colorScale" priority="2"><colorScale><cfvo type="num" val="NaN"/><cfvo type="max"/><color rgb="zz"/><color rgb="FF000000"/></colorScale></cfRule>"#,
+            )),
+            Some((0, 0)),
+        ),
+    ];
+    for (what, xml, kept) in cases {
+        let (s, p) = upload(&f, wb, &book_with(&styles(), &xml)).await;
+        if s == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+            assert_eq!(p["code"], "import_format", "{what}: {p}");
+            assert!(kept.is_none(), "{what}: {p}");
+            continue;
+        }
+        assert_eq!(s, StatusCode::CREATED, "{what}: {p}");
+        let (s, r) = commit(&f, wb, &p, accept(&p)).await;
+        assert_eq!(s, StatusCode::OK, "{what}: {r}");
+        let c = stored(&f, &r).await;
+        let len = |k: &str| c[k].as_array().map_or(0, Vec::len);
+        match kept {
+            Some(n) => assert_eq!((len("merges"), len("cond_formats")), n, "{what}: {p}"),
+            None => assert!(p["formats"].is_null(), "{what}: {p}"),
+        }
+        let shown = &p["formats"]["rules"];
+        assert_eq!(
+            shown.as_u64().unwrap_or(0),
+            len("cond_formats") as u64,
+            "{what}"
+        );
+        assert_eq!(p["warnings"], r["warnings"], "{what}");
+    }
+    // The server still works.
+    let (s, p) = upload(&f, wb, &full()).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let (s, r) = commit(&f, wb, &p, accept(&p)).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+}
