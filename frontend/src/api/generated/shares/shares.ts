@@ -259,6 +259,7 @@ export const getSharesGrantPutUrl = (workspace: string,
 }
 
 /**
+ * Sets the principal's access on this object. An `allow` replaces any other `allow` role the principal has on it, so changing Editor to Viewer removes write access. The expiry is replaced too: a request without `expires_at` clears the stored one. A `deny` (Blocked) grant is separate: an `allow` never removes it, and it wins until it is deleted or expires.
  * @summary Grant access to an object
  */
 export const sharesGrantPut = async (workspace: string,

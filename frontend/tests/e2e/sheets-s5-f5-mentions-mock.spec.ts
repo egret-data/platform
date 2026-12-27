@@ -39,7 +39,8 @@ function linked(resolved = false): CommentThread {
   };
 }
 
-type Mode = { owner?: boolean; candidates?: "ok" | 501; thread?: "ok" | "resolved" | 404 | 403; mentions?: "ok" | 501 };
+/** `owner` created the workbook and holds sheet:manage; `manage: false` takes the permission away. */
+type Mode = { owner?: boolean; manage?: boolean; candidates?: "ok" | 501; thread?: "ok" | "resolved" | 404 | 403; mentions?: "ok" | 501 };
 
 async function mockApi(page: Page, server: FakeSheetsServer, mode: Mode) {
   const posted: { path: string; body: unknown }[] = [];
@@ -52,7 +53,7 @@ async function mockApi(page: Page, server: FakeSheetsServer, mode: Mode) {
     if (path === "/api/auth/me") return json({ user_id: "u1", email: "alice@example.com", platform_roles: [], permissions: [] });
     if (path === "/api/auth/config") return json({ local_login: true, oidc: false });
     if (path === "/api/me/workspaces") {
-      return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["sheets"], permissions: ["sheet:read", "sheet:write", "workspace:read"] }]);
+      return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["sheets"], permissions: ["sheet:read", "sheet:write", "workspace:read", ...((mode.manage ?? mode.owner) ? ["sheet:manage"] : [])] }]);
     }
     if (path.startsWith(`/api/ws/${WS}/objects/sheet/`)) return json([]);
     if (path === `/api/v1/ws/${WS}/sheets/mentions/read`) {
@@ -220,14 +221,16 @@ test.describe("S5 F5 mentions, mock API", () => {
     await expect(page.getByRole("button", { name: "Resolved" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  test("no share link for someone who may not share", async ({ page }) => {
-    await openScreen(page, { owner: false });
-    await selectCell(page, 1, 1);
-    await page.keyboard.press("Control+Alt+m");
-    await page.getByRole("textbox", { name: "Comment on Plan!B2" }).pressSequentially("@la");
-    await expect(page.getByRole("listbox", { name: "People to mention" }).getByRole("option")).toHaveCount(2);
-    await expect(page.getByRole("button", { name: "Not here? Share the workbook" })).toHaveCount(0);
-  });
+  for (const [who, mode] of [["an editor", { owner: false }], ["the creator without sheet:manage", { owner: true, manage: false }]] as const) {
+    test(`no share link for someone who may not share: ${who}`, async ({ page }) => {
+      await openScreen(page, mode);
+      await selectCell(page, 1, 1);
+      await page.keyboard.press("Control+Alt+m");
+      await page.getByRole("textbox", { name: "Comment on Plan!B2" }).pressSequentially("@la");
+      await expect(page.getByRole("listbox", { name: "People to mention" }).getByRole("option")).toHaveCount(2);
+      await expect(page.getByRole("button", { name: "Not here? Share the workbook" })).toHaveCount(0);
+    });
+  }
 
   test("501 candidates and mentions hide the feature without errors", async ({ page }) => {
     await openScreen(page, { owner: true, candidates: 501, mentions: 501 });

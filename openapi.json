@@ -67288,6 +67288,7 @@
           "shares"
         ],
         "summary": "Grant access to an object",
+        "description": "Sets the principal's access on this object. An `allow` replaces any other `allow` role the principal has on it, so changing Editor to Viewer removes write access. The expiry is replaced too: a request without `expires_at` clears the stored one. A `deny` (Blocked) grant is separate: an `allow` never removes it, and it wins until it is deleted or expires.",
         "operationId": "grant_put",
         "parameters": [
           {
@@ -67339,7 +67340,7 @@
         },
         "responses": {
           "200": {
-            "description": "Grant created (or already existed)",
+            "description": "Grant created, or the principal's existing grant replaced",
             "content": {
               "application/json": {
                 "schema": {
@@ -116776,7 +116777,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "Optional expiry (RFC3339). `None` = never expires (unchanged default).\nEnforced at read time by the PDP/admission predicates, not here."
+            "description": "Optional expiry (RFC3339). Omitted or `null` = never expires, which also\nclears the expiry of an existing grant; send the current value to keep it.\nEnforced at read time by the PDP/admission predicates, not here."
           }
         }
       },
