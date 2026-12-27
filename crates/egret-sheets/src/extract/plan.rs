@@ -624,7 +624,7 @@ pub fn used_by(
     let reads = |v: &crate::dto::SheetViz| matches!(&v.source, VizSource::Tab(k) if k == id);
     let mut out = Vec::new();
     for t in &wb.doc.tabs {
-        if t.viz.as_ref().is_some_and(&reads) {
+        if t.viz.as_ref().is_some_and(reads) {
             out.push(t.name.clone());
         }
         for o in &t.objects {
