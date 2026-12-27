@@ -39,6 +39,7 @@ import { ChartPane } from "@/components/sheets/viz/ChartPane";
 import { dropIdleSources, refreshSources, seedSource } from "@/components/sheets/viz/linking";
 import { DashboardWarnings } from "@/components/sheets/viz/DashboardWarnings";
 import { PivotTabPane } from "@/components/sheets/viz/PivotTabPane";
+import { useRunQueue } from "@/components/sheets/viz/useRunQueue";
 import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs";
 import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
 import { ContentReadError, latestContent } from "@/components/sheets/doc/duplicateSheetTab";
@@ -1305,6 +1306,9 @@ function Workbench({
   const choices = value.doc.schema === 2 ? { pivot: { why: noPivotWhy, sourceKey: null }, chart: CHART_LATER } : insertChoices(tabsNow, activeKey, sheetTab ? sheetRange : null, maxTabs);
   // Export (S4 F3): File > Export and the tab menu, for a holder of sheet:export. A data tab's export reads the session on screen.
   const canExport = can("sheet:export");
+  const runQueue = useRunQueue(id);
+  const canSaveCharts = can("dashboard:manage");
+  const chartScreen = useMemo(() => ({ doc: value.doc, queue: runQueue, savedRev: editor.version, canSave: canSaveCharts }), [value.doc, runQueue, editor.version, canSaveCharts]);
   const exportJobs = useExportJobs(ws, id);
   const gridRange = gridSelection.current?.range;
   const exportSelection: CellRange | null = sheetTab
@@ -1820,6 +1824,7 @@ function Workbench({
               jumpRequest={pendingJump !== null && pendingJump.key === activeKey ? pendingJump : null}
               commentMarks={tabMarks}
               onAddComment={canAddComment ? openCommentBox : undefined}
+              charts={chartScreen}
             />
           ) : forbidden !== null ? (
             <div className="p-4">

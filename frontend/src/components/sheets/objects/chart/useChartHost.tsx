@@ -1,0 +1,60 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { SheetObject, WorkbookDoc } from "@/api/generated/model";
+import type { CellOp } from "../../grid/sheet/types";
+import { chartSourceTabs } from "../../viz/chartSource";
+import type { RunQueue } from "../../viz/runQueue";
+import { SaveDialog } from "../../viz/SaveToDashboard";
+import { hostCanvas } from "../hostCanvas";
+import { chartOps, type ChartObjectDoc } from "./chartOps";
+import type { ChartHost } from "./ChartObject";
+
+/** What the workbook screen gives the charts of its open sheet. */
+export interface ChartScreen {
+  doc: WorkbookDoc;
+  queue: RunQueue | null;
+  savedRev: number | null;
+  /** The person may add a chart to a dashboard. */
+  canSave: boolean;
+  /** Opens the editor of a chart (T7) and puts one on a sheet of its own (T8); absent: not offered. */
+  onEdit?: (id: string) => void;
+  onOwnSheet?: (id: string) => void;
+}
+
+/** The host of a sheet's charts, and the dialog that adds one to a dashboard. */
+export function useChartHost({ screen, ws, workbookId, objects, drop }: { screen: ChartScreen | undefined; ws: string; workbookId: string; objects: readonly SheetObject[]; drop: (ops: CellOp[], noun: "chart") => Promise<void> }): { host: ChartHost | undefined; dialog: ReactNode } {
+  const [saving, setSaving] = useState<ChartObjectDoc | null>(null);
+  const docNow = useRef(screen?.doc);
+  useEffect(() => {
+    docNow.current = screen?.doc;
+  });
+  const doc = screen?.doc;
+  const tabs = useMemo(() => (doc === undefined ? [] : chartSourceTabs(doc)), [doc]);
+  const { queue = null, savedRev = null, canSave = false, onEdit, onOwnSheet } = screen ?? {};
+  const act = useCallback((ops: CellOp[]) => void (ops.length > 0 && drop(ops, "chart")), [drop]);
+  const leave = useCallback(() => hostCanvas(document.querySelector("[data-name='sheet-tab-grid']"))?.focus(), []);
+  const hasScreen = screen !== undefined;
+  const host = useMemo<ChartHost | undefined>(
+    () =>
+      hasScreen
+        ? {
+            workbookId,
+            tabs,
+            queue,
+            savedRev,
+            act,
+            leave,
+            duplicate: chart => {
+              if (docNow.current !== undefined) act(chartOps.duplicate(docNow.current, chart));
+            },
+            onEdit,
+            onOwnSheet,
+            onSave: canSave ? setSaving : undefined,
+          }
+        : undefined,
+    [hasScreen, workbookId, tabs, queue, savedRev, act, leave, onEdit, onOwnSheet, canSave],
+  );
+  // Deleted meanwhile, there is nothing to add.
+  const open = saving !== null && objects.some(o => o.id === saving.id) ? saving : null;
+  const dialog = open === null ? null : <SaveDialog ws={ws} workbookId={workbookId} tabKey={open.id} tabName={open.name} onClose={() => setSaving(null)} />;
+  return { host, dialog };
+}

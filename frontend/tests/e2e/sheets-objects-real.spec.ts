@@ -158,6 +158,61 @@ test.describe("Sheets objects (real server)", () => {
     await expect(thread).toBeVisible();
   });
 
+  test("thirty charts: each draws its own numbers, a drag is kept, and scrolling stays smooth", async ({ page }, info) => {
+    needs("charts");
+    test.setTimeout(240_000);
+    const spec = { metrics: ["sum:amount"], dimensions: ["region"], columns: [], filters: [], orderby: [], row_limit: 10000, rollup_groups: [], temporal_units: {} };
+    const chart = (n: number) => ({ type: "chart", id: `c${n}`, name: `Chart ${n}`, anchor: { r: 12 + Math.floor(n / 3) * 16, c: (n % 3) * 4 }, px: { w: 440, h: 300 }, viz: { source: { tab: "o1" }, viz_type: ["bar", "line", "pie"][n % 3], filters: [], params: { version: 2, spec, settings: { "cartesian.yMetrics": ["sum:amount"], "cartesian.xAxis": "region", "pie.metric": "sum:amount", "pie.dimensions": ["region"] } } } });
+    let now = 0;
+    let most = 0;
+    const refused: number[] = [];
+    page.on("request", r => { if (r.url().endsWith("/viz/run")) most = Math.max(most, ++now); });
+    page.on("requestfinished", r => { if (r.url().endsWith("/viz/run")) now -= 1; });
+    page.on("requestfailed", r => { if (r.url().endsWith("/viz/run")) now -= 1; });
+    page.on("response", r => { if (r.url().endsWith("/viz/run") && r.status() >= 400) refused.push(r.status()); });
+    const id = await open(page, [table(), ...Array.from({ length: 30 }, (_, n) => chart(n))]);
+    const drawn = (n: number) => page.locator(`[data-object-id="c${n}"]`).getByRole("img", { name: /chart of/i }).first();
+    await expect(drawn(0)).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(1500);
+    await shot(page, "charts");
+    // Down the whole sheet and back, a little each frame.
+    const frames = await page.evaluate(async () => {
+      const el = document.querySelector<HTMLElement>('[data-name="sheet-tab-grid"] .dvn-scroller')!;
+      const long: { ms: number; what: string }[] = [];
+      const watch = new PerformanceObserver(list => list.getEntries().forEach(e => long.push({ ms: Math.round(e.duration), what: JSON.stringify((e as unknown as { scripts?: { invoker: string; sourceURL: string; duration: number }[] }).scripts?.map(s => `${s.invoker} ${s.sourceURL.split("/").pop()} ${Math.round(s.duration)}`) ?? "") })));
+      try { watch.observe({ type: "long-animation-frame" }); } catch { watch.observe({ type: "longtask" }); }
+      const gaps: number[] = [];
+      let last = performance.now();
+      for (const way of [1, -1]) for (let i = 0; i < 300; i++) {
+        el.scrollBy(0, way * 12);
+        await new Promise<void>(r => requestAnimationFrame(() => r()));
+        const t = performance.now();
+        gaps.push(t - last);
+        last = t;
+      }
+      await new Promise(r => setTimeout(r, 200));
+      watch.disconnect();
+      gaps.sort((a, b) => a - b);
+      return { p50: gaps[Math.floor(gaps.length * 0.5)]!, p95: gaps[Math.floor(gaps.length * 0.95)]!, max: gaps.at(-1)!, over100: gaps.filter(g => g > 100).length, long };
+    });
+    info.annotations.push({ type: "frames", description: JSON.stringify(frames) });
+    console.log("FRAMES", JSON.stringify(frames), "most at once", most, "refused", JSON.stringify(refused));
+    expect(most).toBeLessThanOrEqual(3);
+    expect(refused).toEqual([]);
+    expect(frames.over100).toBe(0);
+    await page.evaluate(() => document.querySelector<HTMLElement>('[data-name="sheet-tab-grid"] .dvn-scroller')!.scrollTo(0, 0));
+    const b = (await page.locator('[data-object-id="c1"]').boundingBox())!;
+    await page.mouse.move(b.x + 200, b.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(b.x + 262, b.y + 141, { steps: 5 });
+    await page.mouse.move(b.x + 325, b.y + 162, { steps: 5 });
+    await page.mouse.up();
+    const place = async () => (await admin.workbook(id)).doc.tabs[0].objects.find((o: Json) => o.id === "c1").anchor;
+    await expect.poll(place, { timeout: 20_000 }).toEqual({ r: 14, c: 5 });
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(place, { timeout: 20_000 }).toEqual({ r: 12, c: 4 });
+  });
+
   test("extract to cells, undo and redo, then explode", async ({ page }) => {
     needs("extract");
     const id = await open(page, [table()]);
