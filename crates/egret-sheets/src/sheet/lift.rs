@@ -112,6 +112,8 @@ pub enum LiftFail {
     /// The tab's source cannot be read by a formula (its SQL cannot be passed on safely, or
     /// the query cannot be built); only the cells that read the tab show `sentence`.
     Unreadable(String),
+    /// The engine did not answer within the time it was given.
+    OutOfTime,
     /// Anything else; the request fails.
     Failed(String),
 }
@@ -1394,6 +1396,21 @@ impl SheetModel {
                                         &sentence,
                                     ),
                                 );
+                            }
+                        }
+                        // As for a query there was no time left to start: the cells say so, and
+                        // the next calculation asks again.
+                        Err(LiftFail::OutOfTime) => {
+                            for e in chunk {
+                                self.lift.memo.insert(
+                                    (t, e.clone()),
+                                    LiftValue::err(
+                                        ErrorCode::Value,
+                                        Reason::Unsupported,
+                                        LIFT_OUT_OF_TIME_SENTENCE,
+                                    ),
+                                );
+                                self.lift.transient.push((t, e.clone()));
                             }
                         }
                         Err(LiftFail::Failed(m)) => return Err(format!("sheet lift failed: {m}")),

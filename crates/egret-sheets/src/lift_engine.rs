@@ -298,6 +298,9 @@ impl Lifter for EngineLifter {
             let refused = lift.exprs.into_iter().filter_map(Result::err);
             return Ok(refused.map(LiftValue::Err).collect());
         };
+        // No query outlives the request that waits for it.
+        let timeout = remaining.map_or(LIFT_TIMEOUT, |r| r.min(LIFT_TIMEOUT));
+        let began = std::time::Instant::now();
         let res = self.handle.block_on(self.exec.execute_as(
             self.ws,
             tab.database_id,
@@ -305,13 +308,19 @@ impl Lifter for EngineLifter {
             &sql,
             Limits {
                 max_rows: LIFT_MAX_ROWS,
-                // No query outlives the request that waits for it.
-                timeout: remaining.map_or(LIFT_TIMEOUT, |r| r.min(LIFT_TIMEOUT)),
+                timeout,
             },
         ));
         let res = match res {
             Ok(r) => r,
             Err(Error::Forbidden) => return Err(LiftFail::Forbidden(tab.object.clone())),
+            // Trino's limit has whole seconds, so it can end a query a little before `timeout`.
+            Err(e)
+                if began.elapsed() >= timeout
+                    || e.to_string().contains("exceeded maximum time limit") =>
+            {
+                return Err(LiftFail::OutOfTime)
+            }
             Err(e) => return Err(LiftFail::Failed(e.to_string())),
         };
         let Some(row) = res.rows.first() else {
@@ -945,6 +954,53 @@ mod tests {
         let (got, sent) = ask(&["INDEX(Sales[a],3)"]).await;
         refused(&got.expect("one answer")[0]);
         assert_eq!(sent, 0);
+    }
+
+    struct Slow(&'static str);
+
+    #[async_trait::async_trait]
+    impl QueryExecPort for Slow {
+        async fn describe_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            _: &str,
+        ) -> Result<Vec<ColumnMeta>, Error> {
+            Ok(Vec::new())
+        }
+        async fn execute_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            _: &str,
+            _: Limits,
+        ) -> Result<TabularResult, Error> {
+            Err(Error::InvalidInput(self.0.into()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_query_the_engine_ends_for_its_time_is_out_of_time_and_another_error_is_not() {
+        for (said, late) in [
+            ("Query exceeded maximum time limit of 3.00s", true),
+            ("line 1:8: Column 'a' cannot be resolved", false),
+        ] {
+            let mut lifter =
+                lifter_over(tab_with(&["a"]), Arc::new(Capture(Mutex::new(Vec::new()))));
+            lifter.exec = Arc::new(Slow(said));
+            let q = LiftQuery {
+                tab: "Sales".into(),
+                exprs: vec!["COUNTA(Sales[a])".into()],
+            };
+            let left = Some(std::time::Duration::from_secs(4));
+            let got = tokio::task::spawn_blocking(move || lifter.run_within(&q, left))
+                .await
+                .unwrap();
+            assert_eq!(got == Err(LiftFail::OutOfTime), late, "{said}: {got:?}");
+            assert!(got.is_err(), "{said}");
+        }
     }
 
     #[test]
