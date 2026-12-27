@@ -150,4 +150,60 @@ test.describe("Sheets share, mock API", () => {
     expect(st.lists).toBe(0);
     expect(st.errors).toEqual([]);
   });
+
+  for (const scheme of ["light", "dark"] as const) {
+    test(`the workbook's name is plain text until it is edited (${scheme})`, async ({ page }) => {
+      const st = newState(["sheet:read", "sheet:write", "sheet:manage", "query:run"]);
+      await page.addInitScript((t) => { localStorage.setItem("theme", t); localStorage.setItem("egret-theme", t); }, scheme);
+      await page.emulateMedia({ colorScheme: scheme });
+      await openWorkbook(page, st);
+      const name = page.getByRole("textbox", { name: "Workbook name" });
+      const row = page.locator('[data-name="title-row"]');
+      const look = () => name.evaluate((el) => { const c = getComputedStyle(el); return { border: c.borderTopColor, back: c.backgroundColor, shadow: c.boxShadow }; });
+      const clear = "rgba(0, 0, 0, 0)";
+      const shot = async (state: string) => { if (SHOTS !== undefined) await row.screenshot({ path: `${SHOTS}/title-${state}-${scheme}.png` }); };
+
+      expect(await look()).toMatchObject({ border: clear, back: clear });
+      // The field is as wide as its text: what follows stands beside the name, also after it grew.
+      const gap = async () => {
+        const [n, s] = [(await name.boundingBox())!, (await row.getByRole("status").boundingBox())!];
+        return s.x - (n.x + n.width);
+      };
+      const width = (await name.boundingBox())!.width;
+      expect(width).toBeLessThan(120);
+      expect(await gap()).toBeLessThan(12);
+      await shot("rest");
+      await name.hover();
+      await expect.poll(async () => (await look()).back).not.toBe(clear);
+      await shot("hover");
+
+      await name.click();
+      expect((await look()).border).not.toBe(clear);
+      await page.keyboard.press("End");
+      await page.keyboard.type(" plan for 2027");
+      await expect(name).toHaveValue("Revenue plan for 2027");
+      expect((await name.boundingBox())!.width).toBeGreaterThan(width + 60);
+      expect(await name.evaluate((el: HTMLInputElement) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      expect(await gap()).toBeLessThan(12);
+      await shot("edit");
+      await page.keyboard.press("Escape");
+      await expect(name).toHaveValue("Revenue");
+      await expect(name).not.toBeFocused();
+
+      // A very long name is cut, and the page does not scroll sideways on a phone.
+      await name.fill("A very long name ".repeat(12));
+      await page.keyboard.press("Enter");
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        const box = (await name.boundingBox())!;
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+        // On the line of the workbook's icon.
+        const icon = (await row.locator("svg").first().boundingBox())!;
+        expect(Math.abs(icon.y + icon.height / 2 - (box.y + box.height / 2))).toBeLessThan(2);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        await shot(`long-${width}`);
+      }
+      expect(st.errors).toEqual([]);
+    });
+  }
 });

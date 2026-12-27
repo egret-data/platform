@@ -212,6 +212,8 @@ test.describe("Workbook screen polish, mock API", () => {
     await page.keyboard.press("Enter");
     const name = page.getByRole("textbox", { name: "Workbook name" });
     await name.click();
+    // The field is as wide as its text, so a click in its middle puts the caret inside the name.
+    await page.keyboard.press("End");
     await page.keyboard.type("Q");
     await expect.poll(() => server.windows.at(-1)?.session, { timeout: 8000 }).toBe("s2");
     await page.waitForTimeout(800);

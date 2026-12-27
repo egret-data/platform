@@ -1,0 +1,81 @@
+import { useState } from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { WorkbookTitle } from "../WorkbookTitle";
+
+function setup(canRename = true) {
+  const changes = vi.fn();
+  function Host() {
+    const [name, setName] = useState("Budget 2027");
+    return <WorkbookTitle name={name} canRename={canRename} onChange={next => { changes(next); setName(next); }} />;
+  }
+  render(<Host />);
+  return { u: userEvent.setup(), changes, field: screen.getByRole("textbox", { name: "Workbook name" }) };
+}
+
+describe("workbook title", () => {
+  it("has no visible border until it is edited", async () => {
+    const { u, field } = setup();
+    expect(field).toHaveClass("border-transparent", "bg-transparent", "focus:border-ring");
+    await u.click(field);
+    expect(field).toHaveFocus();
+  });
+
+  it("tells each typed character, and Enter ends the edit", async () => {
+    const { u, field, changes } = setup();
+    await u.click(field);
+    await u.keyboard(" v2");
+    expect(changes.mock.calls.map(c => c[0])).toEqual(["Budget 2027 ", "Budget 2027 v", "Budget 2027 v2"]);
+    await u.keyboard("{Enter}");
+    expect(field).not.toHaveFocus();
+    expect(field).toHaveValue("Budget 2027 v2");
+    expect(changes).toHaveBeenCalledTimes(3);
+  });
+
+  it("Escape puts back the name from before this edit, not from an earlier one", async () => {
+    const { u, field } = setup();
+    await u.click(field);
+    await u.keyboard("a{Enter}");
+    await u.click(field);
+    await u.keyboard("bc{Escape}");
+    expect(field).toHaveValue("Budget 2027a");
+    expect(field).not.toHaveFocus();
+  });
+
+  it("Escape without a change tells nothing", async () => {
+    const { u, field, changes } = setup();
+    await u.click(field);
+    await u.keyboard("{Escape}");
+    expect(changes).not.toHaveBeenCalled();
+    expect(field).not.toHaveFocus();
+  });
+
+  it("a name left blank comes back", async () => {
+    const { u, field } = setup();
+    await u.clear(field);
+    await u.keyboard("  ");
+    await u.tab();
+    expect(field).toHaveValue("Budget 2027");
+  });
+
+  it("leaves Enter and Escape to an IME that is composing", async () => {
+    const { u, field, changes } = setup();
+    await u.click(field);
+    fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+    expect(field).toHaveFocus();
+    expect(changes).not.toHaveBeenCalled();
+  });
+
+  it("is only text for a person who may not rename", async () => {
+    const { u, field, changes } = setup(false);
+    expect(field).toHaveAttribute("readonly");
+    expect(field).not.toHaveClass("hover:bg-muted");
+    await u.click(field);
+    await u.keyboard("x{Escape}");
+    expect(changes).not.toHaveBeenCalled();
+    expect(field).toHaveValue("Budget 2027");
+  });
+});

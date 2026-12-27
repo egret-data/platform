@@ -54,6 +54,7 @@ import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
 import { useSidePanel, GRID_TEST_ID, type PanelKind } from "@/components/sheets/shell/panels";
 import { SidePanel } from "@/components/sheets/shell/SidePanel";
+import { WorkbookTitle } from "@/components/sheets/shell/WorkbookTitle";
 import { VersionHistory } from "@/components/sheets/VersionHistory";
 import { copyNotice, type CopyNotice } from "@/components/sheets/copyNotice";
 import {
@@ -105,7 +106,6 @@ import { SheetGrid, type SheetGridHandle } from "@/components/sheets/grid/SheetG
 import { ServerWindowSource } from "@/components/sheets/grid/source/ServerWindowSource";
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { useAuth } from "@/auth/useAuth";
 import { canManageWorkbook } from "@/lib/sheetPermissions";
 import { Progress } from "@/components/ui/progress";
@@ -1275,13 +1275,7 @@ function Workbench({
       <BackLink ws={ws} />
       <div className="flex flex-wrap items-center gap-2" data-name="title-row">
         <Sheet aria-hidden className="h-5 w-5 text-primary" />
-        <Input
-          aria-label="Workbook name"
-          value={value.name}
-          readOnly={!writable}
-          onChange={event => edit(c => ({ ...c, name: event.target.value }), { coalesce: "name" })}
-          className="h-9 w-44 text-base font-semibold sm:w-72"
-        />
+        <WorkbookTitle name={value.name} canRename={writable} onChange={name => edit(c => ({ ...c, name }), { coalesce: "name" })} />
         <div role="status" className={cn("text-xs", status === "offline" || status === "conflict" || status === "too_large" ? "text-destructive" : "text-muted-foreground")}>
           {status === "conflict" ? (
             <span className="inline-flex items-center gap-2">
