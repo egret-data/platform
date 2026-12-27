@@ -393,6 +393,18 @@ describe("the table's cells are not written", () => {
       expect(ops()).toEqual([]);
     });
 
+    it("the reason goes with the next step, also when that key comes at once", async () => {
+      await mount([4, 0]);
+      // Both in one turn of the page, as on a busy machine.
+      const data = { getData: (t: string) => (t === "text/plain" ? "a\tb" : ""), setData: () => {} };
+      act(() => void document.activeElement!.dispatchEvent(Object.assign(new Event("paste", { bubbles: true, cancelable: true }), { clipboardData: data })));
+      expect(notice()).toBe(WHY);
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowUp", keyCode: 38 });
+      await settle();
+      expect(cellOf("sheet")).toBe("3,0");
+      expect(notice()).toBe("");
+    });
+
     it("Bold and Delete on a cell nobody can see are not sent; over more than the table they are", async () => {
       await mount([0, 0]);
       await named("C6");

@@ -391,6 +391,18 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const [refused, setRefused] = useState<{ n: number; text: string } | null>(null);
   /** Said in the event that is still running: a selection the same event moves (a fill takes in its new cells) does not end it. */
   const justSaid = useRef(false);
+  useEffect(() => {
+    // The next key or press is a new event, however soon it comes.
+    const next = () => {
+      justSaid.current = false;
+    };
+    window.addEventListener("keydown", next, true);
+    window.addEventListener("pointerdown", next, true);
+    return () => {
+      window.removeEventListener("keydown", next, true);
+      window.removeEventListener("pointerdown", next, true);
+    };
+  }, []);
   const say = useCallback((text: string | null) => {
     if (text !== null) {
       justSaid.current = true;
