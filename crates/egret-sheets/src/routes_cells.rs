@@ -1108,6 +1108,7 @@ pub(crate) async fn apply_ops(
         expected,
         &new,
         ops::moves_layout(&req.ops),
+        cond.changed(),
         &req.ops,
         &tab,
     )

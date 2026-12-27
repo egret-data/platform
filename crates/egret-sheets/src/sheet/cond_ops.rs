@@ -399,6 +399,11 @@ pub(crate) struct Outcome {
 }
 
 impl Outcome {
+    /// A sheet's own rules or alternating colours differ from before the ops.
+    pub(crate) fn changed(&self) -> bool {
+        !self.cond_formats.is_empty() || !self.banding.is_empty()
+    }
+
     pub(crate) fn of(tabs: &[ModelTab], applied: &Applied) -> Self {
         let mut out = Self {
             rule_ops: applied.cond.rule_ops,

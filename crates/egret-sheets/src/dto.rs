@@ -226,7 +226,8 @@ pub struct Workbook {
     /// reapplied.
     #[serde(default)]
     pub layout_rev: i64,
-    /// S5 §5: the last `rev` made by a document PUT or a version restore (not cell ops).
+    /// S5 §5: the last `rev` made by a document PUT or a version restore, or by cell ops that
+    /// changed conditional formatting rules or alternating colours: open the tab again.
     #[serde(default)]
     pub doc_rev: i64,
     /// Concurrency token behind the ETag. Bumped on every write, including a coalesced autosave
