@@ -514,6 +514,28 @@ async fn a_scale_still_loading_or_failing_leaves_the_rows() {
     );
 }
 
+/// One viewer has at most two statements for ends on their way; another viewer has their own two.
+#[tokio::test]
+async fn one_viewer_does_not_fill_the_engine_with_statements_for_ends() {
+    let rules = vec![scale("s", &["amount"])];
+    let w = W::with(rules, Duration::from_millis(50), None, |_| {}).await;
+    *w.e.gate.lock().unwrap() = Some(Arc::new(Semaphore::new(0)));
+    let a = w.open(&w.f.owner_tok).await;
+    // A session opened in another second is another one.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let b = w.open(&w.f.owner_tok).await;
+    assert_ne!(a, b);
+    for session in [None, Some(&a), Some(&b)] {
+        let v = w
+            .window(&w.f.owner_tok, session.map(String::as_str), 0)
+            .await;
+        assert_eq!(v["cond"]["skipped"], skip("s", "too_slow"));
+    }
+    assert_eq!(w.e.ends_asked().len(), 2);
+    w.window(&w.f.viewer_tok, None, 0).await;
+    assert_eq!(w.e.ends_asked().len(), 3, "another viewer's is asked");
+}
+
 #[tokio::test]
 async fn a_column_the_table_does_not_list_or_hides() {
     let rules = vec![

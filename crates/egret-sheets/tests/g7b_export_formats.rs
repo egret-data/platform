@@ -776,6 +776,38 @@ fn a_selection_takes_only_its_own_part() {
     assert!(cols.iter().all(|&(a, b)| a >= 3 && b <= 5), "{cols:?}");
 }
 
+/// The labels of a pivot's date group. Excel's calendar is a day off before March 1900, so those
+/// stay text; a format the author gave the label wins over the plain date format.
+#[test]
+fn dates_of_a_pivot_are_excels_from_march_1900() {
+    let days = ["1900-01-01", "1900-02-28", "1900-03-01", "2026-12-27"];
+    let mut g = Grid::default();
+    for r in 0..4 {
+        put(&mut g, r, 0, "", StyleAttrs::default());
+    }
+    let own = StyleAttrs {
+        num_fmt: Some("mmm yyyy".into()),
+        ..StyleAttrs::default()
+    };
+    put(&mut g, 4, 0, "", own);
+    let values: Vec<Cell> = days
+        .iter()
+        .chain([&days[3]])
+        .map(|v| Cell::D { v: v.to_string() })
+        .collect();
+    let s = StyledSheet::new(&g, |r, _| values.get(r as usize), None, 10);
+    let bytes = write(&s).0;
+    for (r, day) in (0..2).zip(days) {
+        assert_eq!(at(&bytes, r, 0), Data::String(day.into()));
+    }
+    let xml = sheet_xml(&bytes);
+    assert!(xml.contains("<v>61</v>"), "{xml}");
+    assert_eq!(xml.matches("<v>46383</v>").count(), 2, "{xml}");
+    let styles = part(&bytes, "xl/styles.xml");
+    assert!(styles.contains(r#"formatCode="mmm yyyy""#), "{styles}");
+    assert!(styles.contains(r#"formatCode="yyyy-mm-dd""#), "{styles}");
+}
+
 #[test]
 fn a_stop_ends_the_writing() {
     let d = tmp();

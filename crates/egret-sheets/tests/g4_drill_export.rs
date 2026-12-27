@@ -225,6 +225,41 @@ async fn a_drill_by_place_needs_the_callers_session_of_the_sheet() {
     assert_eq!(r.0, StatusCode::BAD_REQUEST, "a table is no pivot: {}", r.1);
 }
 
+/// The columns of the drill are those of the sheet's session: a table its calculated column looks
+/// up is read at that session's snapshot, not at the latest.
+#[tokio::test]
+async fn a_drill_by_place_looks_up_at_the_sessions_snapshot() {
+    let t = T::new(vec![two_level_pivot("p1", 0, 0)], vec![]).await;
+    let owner = t.f.owner_tok.clone();
+    let rates = table("t2", "Rates", 0, 6, t.f.table_source("rates"));
+    let mut orders = table("t1", "Orders", 0, 0, t.f.table_source("orders"));
+    orders["calculated"] = json!([{ "id": "c_rate", "name": "Rate",
+        "formula": "=XLOOKUP([region],Rates[region],Rates[amount])" }]);
+    for op in [
+        json!({ "op": "object_insert", "object": rates }),
+        json!({ "op": "object_update", "object": orders }),
+    ] {
+        t.ops(&owner, "data", None, json!([op])).await.ok();
+    }
+    let tok = t.f.viewer_tok.clone();
+    t.sees(t.f.viewer, &[("a/x", 4), ("b/y", 8)]);
+    let (_, s) = t.open(&tok, "s1").await;
+    t.e.live.store(2, Ordering::SeqCst);
+    t.e.log.lock().unwrap().clear();
+    drill(&t, &tok, &s, (1, 2)).await.ok();
+    let log = t.e.log.lock().unwrap();
+    let read: Vec<&String> = log
+        .iter()
+        .map(|(_, sql)| sql)
+        .filter(|sql| sql.contains("rates"))
+        .collect();
+    assert!(!read.is_empty(), "{log:?}");
+    for sql in read {
+        assert!(!sql.contains("AS OF 2"), "{sql}");
+        assert!(sql.contains("AS OF 1"), "{sql}");
+    }
+}
+
 /// A colleague changes the pivot between the look and the double-click: the place holds another
 /// group now.
 #[tokio::test]
@@ -238,8 +273,10 @@ async fn a_drill_by_place_is_refused_when_the_screen_is_old() {
         t.post(&tok, "p1", "viz/drill", body)
     };
     at(seen).await.ok();
-    t.set(&t.f.owner_tok, "s1", None, json!([[50, 0, "1"]]))
-        .await;
+    let mut other = pivot("p1", 0, 0);
+    other["viz"]["filters"] = json!([{ "column": "region", "op": "ne", "values": ["a"] }]);
+    let change = json!([{ "op": "object_update", "object": other }]);
+    t.ops(&t.f.owner_tok, "s1", None, change).await.ok();
     let r = at(seen).await;
     assert_eq!(
         (r.0, &r.1["code"], &r.1["details"]["current_version"]),
