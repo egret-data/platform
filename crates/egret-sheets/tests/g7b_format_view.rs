@@ -576,6 +576,47 @@ async fn a_formula_that_costs_too_much_or_fails_leaves_the_others() {
     assert_eq!(skipped(&v), want);
 }
 
+/// Rules out of time cost the viewer their model. They are not tried again for a minute, so the
+/// next reads find it.
+#[tokio::test]
+async fn formula_rules_out_of_time_are_not_started_again_at_once() {
+    let none = |st: &mut egret_sheets::SheetsApiState| {
+        st.sheets.limits.rule_timeout = Duration::ZERO;
+    };
+    let t = T::with(vec![], vec![], none).await;
+    t.set(&t.f.owner_tok, "s1", None, json!([[0, 0, "5"]]))
+        .await;
+    let on = range(0, 0, 9, 0);
+    add(
+        &t,
+        "s1",
+        vec![
+            rule("slow", on.clone(), formula("=A1>1"), "#000001"),
+            rule("fine", on.clone(), gt("1"), "#000003"),
+        ],
+    )
+    .await;
+    let cache = &t.f.state.sheets.cache;
+    let ask = || async {
+        let v = ask(&t, &t.f.viewer_tok, "s1", None, on.clone()).await.ok();
+        assert_eq!(skipped(&v), all(&["slow"], "too_slow"));
+        assert_eq!(fill(&v, 0, 0), "#000003", "the other rule answers");
+        cache.len()
+    };
+    let before = cache.len();
+    assert_eq!(ask().await, before, "the rules ran, the model is gone");
+    assert_eq!(ask().await, before + 1, "they did not run");
+    assert_eq!(ask().await, before + 1);
+    t.pass(Duration::from_secs(61));
+    assert_eq!(ask().await, before, "a minute later they get another try");
+    // An edit gives them one at once.
+    assert_eq!(ask().await, before + 1);
+    t.set(&t.f.owner_tok, "s1", None, json!([[1, 0, "7"]]))
+        .await;
+    let before = cache.len();
+    assert_eq!(ask().await, before);
+}
+
 #[derive(Clone, Default)]
 struct Lines(Arc<Mutex<Vec<u8>>>);
 impl std::io::Write for Lines {

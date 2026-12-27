@@ -43,6 +43,8 @@ pub struct SheetLimits {
     pub max_filled_cells: u64,
     pub max_cells_per_request: u64,
     pub eval_timeout: Duration,
+    /// Custom formula rules give up after this, so the other colours still come in time (G7b).
+    pub rule_timeout: Duration,
 }
 
 impl Default for SheetLimits {
@@ -51,6 +53,7 @@ impl Default for SheetLimits {
             max_filled_cells: MAX_FILLED_CELLS,
             max_cells_per_request: MAX_CELLS_PER_REQUEST,
             eval_timeout: EVAL_TIMEOUT,
+            rule_timeout: EVAL_TIMEOUT / 2,
         }
     }
 }

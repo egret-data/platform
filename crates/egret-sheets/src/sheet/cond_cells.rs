@@ -41,6 +41,8 @@ pub struct Around {
     pub tables: Vec<CellRange>,
     /// Pivots of any sheet that use a field masked for the viewer, by object id.
     pub masked_pivots: BTreeSet<String>,
+    /// The formula rules ran out of time a moment ago: they answer `too_slow` without running.
+    pub slow_formulas: bool,
 }
 
 /// Styles, matched cells `[row, column, style]` and the rules that did not run.
@@ -49,6 +51,8 @@ pub struct Painted {
     pub styles: Vec<CondStyle>,
     pub cells: Vec<[u32; 3]>,
     pub skipped: Vec<CondSkip>,
+    /// The formula rules ran past the deadline; the model is gone.
+    pub out_of_time: bool,
 }
 
 impl Painted {
@@ -253,6 +257,10 @@ impl SheetModel {
                 continue;
             }
             let ends = match &rule.when {
+                CondWhen::Formula { .. } if around.slow_formulas => {
+                    reasons[i] = Some(CondSkipReason::TooSlow);
+                    continue;
+                }
                 CondWhen::Formula { .. } => {
                     formulas.push(i);
                     continue;
@@ -284,7 +292,10 @@ impl SheetModel {
                     back = Some(model);
                     answers
                 }
-                Err(CondError::TooSlow) => vec![RuleEval::TooCostly; list.len()],
+                Err(CondError::TooSlow) => {
+                    out.out_of_time = true;
+                    vec![RuleEval::TooCostly; list.len()]
+                }
                 Err(CondError::Failed | CondError::BadRequest) => {
                     vec![RuleEval::Failed; list.len()]
                 }

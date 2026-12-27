@@ -115,18 +115,21 @@ async fn format_view_on(
     // As `cells/read`: the colours belong to the values that read gives.
     let want = Want::new(tab, Wait::UpTo(pivot_engine::EDIT_WAIT));
     let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
-    let (tab, range) = (tab.to_string(), req.range);
+    around.slow_formulas = st.sheets.cache.has_slow_rules(&key, tab);
+    let (on, range) = (tab.to_string(), req.range);
     // Rule formulas give up before the request does, so the other rules still answer.
-    let time = st.sheets.limits.eval_timeout;
-    let deadline = std::time::Instant::now() + time / 2;
+    let deadline = std::time::Instant::now() + st.sheets.limits.rule_timeout;
     let job = move |m: SheetModel, placed: Placed| {
         let masked = placed
             .iter()
             .filter(|(_, p)| !p.view.masked_fields.is_empty());
         around.masked_pivots = masked.map(|(id, _)| id.clone()).collect();
-        Ok(m.format_view(&tab, range, &around, Some(deadline)))
+        Ok(m.format_view(&on, range, &around, Some(deadline)))
     };
     let (model, painted) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, job).await?;
+    if painted.out_of_time {
+        st.sheets.cache.note_slow_rules(&key, tab);
+    }
     if let Some(model) = model {
         st.sheets.cache.put(key, model);
     }
