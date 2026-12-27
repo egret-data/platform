@@ -37,6 +37,8 @@ export interface TableBridgeOptions {
   sheet: () => { rows: number; cols: number };
   /** Selects this cell of the sheet and scrolls to it. */
   select: (row: number, col: number) => void;
+  /** Brings all of a table into view, as far as it fits. */
+  reveal: (range: CellRange) => void;
   focusHost: () => void;
   say: (text: string | null) => void;
   /** The editor whose text is not committed yet, in the cell or in the formula bar. */
@@ -93,8 +95,11 @@ export function useTableBridge(options: TableBridgeOptions): { bridge: TableBrid
   const enterTable = useCallback(
     (id: string, cell = { row: 0, col: 0 }): boolean => {
       const hit = placedNow.current.find(p => p.table.id === id);
-      if (hit !== undefined) enter(id, hit.range, cell);
-      return hit !== undefined;
+      if (hit === undefined) return false;
+      enter(id, hit.range, cell);
+      // Last: going in may have asked for its first cell alone.
+      now.current.reveal(hit.range);
+      return true;
     },
     [enter],
   );

@@ -396,6 +396,20 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   useEffect(() => onRead?.({ source: ready ? source : null, meta, asOf, error: refusal }), [asOf, meta, onRead, ready, refusal, source]);
   const forbidden = refused ? sourceLabel(table.source) : refusal === null ? null : sourceForbiddenObject(refusal);
   const failed = forbidden !== null || unread || openError !== null;
+  // It was gone into before its grid was there, and holds the focus itself: the grid takes it over as it comes.
+  const drawn = !failed && columns.length > 0 && width > 0 && height > 0;
+  useEffect(() => {
+    if (!drawn) return;
+    let frame = 0;
+    // Its canvas comes some frames after the grid. A focus that is somewhere else is left there.
+    const hand = (left: number) => {
+      if (root.current === null || document.activeElement !== root.current) return;
+      gridRef.current?.focus();
+      if (left > 0) frame = requestAnimationFrame(() => hand(left - 1));
+    };
+    hand(120);
+    return () => cancelAnimationFrame(frame);
+  }, [drawn]);
   const again = () => {
     setRetried(true);
     if (!unread) retry();

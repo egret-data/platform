@@ -75,6 +75,14 @@ describe("the status bar in a table", () => {
     expect(bar().queryByText(/^Data as of /)).not.toBeInTheDocument();
   });
 
+  it("asks about the column that is seen there, when others are hidden or moved", async () => {
+    server.workbook = { ...server.workbook, doc: sheetDoc([{ ...ORDERS, order: ["created", "status", "order_id"], columns: [{ id: "created", width: 90, hidden: true }] }]) };
+    await open();
+    await goInto("o1");
+    await stretch("o1", 1);
+    await waitFor(() => expect(asked("o1")).toEqual([expect.objectContaining({ column: "status", rows: { from: 0, to: 2 } })]));
+  });
+
   it("an engine without summaries says so", async () => {
     server.onSummary = () => ({ status: 400, body: { error: "no", code: "unsupported_engine" } });
     await open();
@@ -116,6 +124,19 @@ describe("the name box and tables", () => {
     await type("B2{Enter}");
     await waitFor(() => expect(nameBox()).toHaveValue("B2"));
     expect(inTable()).toBeNull();
+  });
+
+  it("a table that is still being read holds the keys, and its grid has them as soon as it is there", async () => {
+    let ready = () => {};
+    server.delay = (method, path) => (method === "POST" && path.endsWith("/tabs/o2/open") ? new Promise<void>(resolve => { ready = resolve; }) : null);
+    await open();
+    expect(canvas("o2")).toBeNull();
+    await type("items{Enter}");
+    await waitFor(() => expect(inTable()).toBe("o2"));
+    expect(document.activeElement?.closest("canvas")).toBeNull();
+    ready();
+    await waitFor(() => expect(canvas("o2")).not.toBeNull());
+    await waitFor(() => expect(document.activeElement?.closest("canvas")).toBe(canvas("o2")));
   });
 
   it("a table on another sheet: that sheet opens first, then the table has the keys", async () => {

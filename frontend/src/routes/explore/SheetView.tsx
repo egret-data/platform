@@ -89,7 +89,7 @@ import {
   validateTabName,
   viewColumns,
 } from "@/components/sheets/doc/docOps";
-import { editTable, fillTable, tableObjects, tableTab, unfilled, type TableObject as TableObjectDoc } from "@/components/sheets/doc/objects";
+import { editTable, fillTable, footprintOf, tableObjects, tableTab, unfilled, type TableObject as TableObjectDoc } from "@/components/sheets/doc/objects";
 import { LiveTables } from "@/components/sheets/objects/liveTables";
 import { optionsTable } from "@/components/sheets/objects/optionsAction";
 import { TablePane } from "@/components/sheets/objects/TablePanel";
@@ -878,7 +878,7 @@ function Workbench({
       if (object.fill_sheet === true) focusGridFor.current = host.key;
       else {
         const { r, c } = object.anchor;
-        setPendingJump(p => ({ key: host.key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: key }));
+        setPendingJump(p => ({ key: host.key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: key, reveal: footprintOf(object) ?? undefined }));
         setEnterTable(e => ({ id: key, seq: (e?.seq ?? 0) + 1 }));
       }
       edit(x => ({ ...x, doc: { ...x.doc, active_tab: host.key } }));

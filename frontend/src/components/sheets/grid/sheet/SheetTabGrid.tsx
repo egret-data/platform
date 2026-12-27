@@ -53,6 +53,8 @@ export interface JumpRequest {
   c1: number;
   /** The jump brings this object into view, and the object is what gets selected; without it the cells are. */
   object?: string;
+  /** Bring all of this into view, not only its first cell. */
+  reveal?: CellRange;
 }
 
 export interface SheetTabGridProps {
@@ -526,10 +528,37 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     window.addEventListener("mouseup", onUp);
     return () => window.removeEventListener("mouseup", onUp);
   }, [painter, tab, mayWrite]);
+  /**
+   * Brings cells into view: `near`, by as little as it takes; `whole`, with the first of them at the top left unless all are in view.
+   * To a place of the scroll bar, not by a distance, and once the grid is done: it scrolls to a newly selected cell by itself, mostly,
+   * and counts from where it last drew, which can be frames old. Asked twice by distance it goes twice as far. The last asked is what counts.
+   */
+  const placeOf = useRef<(range: CellRange) => { top: number; bottom: number; left: number; right: number; pinned: number }>(() => ({ top: 0, bottom: 0, left: 0, right: 0, pinned: 0 }));
+  const revealing = useRef(0);
+  const bringIn = useCallback((range: CellRange, how: "near" | "whole") => {
+    const go = (frames: number) => {
+      const scroller = frameRef.current?.querySelector<HTMLElement>(".dvn-scroller") ?? null;
+      const at = placeOf.current(range);
+      // A sheet that has just opened is not laid out for some frames.
+      if (frames > 118 || scroller === null || scroller.scrollHeight < at.top) {
+        if (frames > 0) revealing.current = requestAnimationFrame(() => go(frames - 1));
+        return;
+      }
+      const next = (from: number, to: number, now: number, view: number) => (from >= now && to <= now + view ? now : how === "whole" || from < now || to - from > view ? from : to - view);
+      const top = next(at.top, at.bottom, scroller.scrollTop, scroller.clientHeight - headerHeight);
+      const left = next(at.left, at.right, scroller.scrollLeft, scroller.clientWidth - at.pinned);
+      if (top !== scroller.scrollTop) scroller.scrollTop = top;
+      if (left !== scroller.scrollLeft && at.right > 0) scroller.scrollLeft = left;
+    };
+    cancelAnimationFrame(revealing.current);
+    go(120);
+  }, [headerHeight]);
+  useEffect(() => () => cancelAnimationFrame(revealing.current), []);
+  const reveal = useCallback((range: CellRange) => bringIn(range, "whole"), [bringIn]);
   const moveTo = useCallback((row: number, col: number) => {
-    gridRef.current?.scrollTo(col, row);
+    bringIn({ r0: row, c0: col, r1: row, c1: col }, "near");
     setSel({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } });
-  }, [setSel]);
+  }, [bringIn, setSel]);
   const editorRef = useRef<FormulaEditorHandle | null>(null);
   /** The formula bar takes the focus: it goes on with the text of the open cell editor, which closes. */
   const barRef = useRef<FormulaEditorHandle | null>(null);
@@ -538,6 +567,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     tables,
     sheet: () => ({ rows: source.rowCount(), cols: source.colCount() }),
     select: moveTo,
+    reveal,
     focusHost: () => gridRef.current?.focus(),
     say,
     drafting: () => (editing !== null ? editorRef.current : barText.current !== null && document.activeElement?.closest("[data-name='sheet-formula-bar']") != null ? barRef.current : null),
@@ -622,17 +652,17 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         return;
       }
       const r = j.kind === "cell" ? { r0: j.r, c0: j.c, r1: j.r, c1: j.c } : { r0: j.r0, c0: j.c0, r1: j.r1, c1: j.c1 };
-      gridRef.current?.scrollTo(r.c0, r.r0);
+      bringIn({ r0: r.r0, c0: r.c0, r1: r.r0, c1: r.c0 }, "near");
       // As a press on it: a draft still open, in the cell or in the formula bar, is saved first.
       chooseCells.current({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [r.c0, r.r0], range: { x: r.c0, y: r.r0, width: r.c1 - r.c0 + 1, height: r.r1 - r.r0 + 1 }, rangeStack: [] } });
     },
-    [enterTable, onJumpTab, tab],
+    [bringIn, enterTable, onJumpTab, tab],
   );
   const lastJump = useRef<number | null>(null);
   useEffect(() => {
     if (jumpRequest === null || lastJump.current === jumpRequest.seq) return;
     lastJump.current = jumpRequest.seq;
-    const { r0, c0, r1, c1, object: shows } = jumpRequest;
+    const { r0, c0, r1, c1, object: shows, reveal: whole } = jumpRequest;
     jumpTo({ kind: "range", r0, c0, r1, c1 });
     if (shows === undefined) onCells?.();
     // A link's jump comes before the grid is laid out, a few frames after it is mounted: until then it does not scroll.
@@ -641,8 +671,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       if (drawn()) gridRef.current?.scrollTo(c0, r0);
       else if (frames > 0) requestAnimationFrame(() => scroll(frames - 1));
     };
-    if (!drawn()) scroll(120);
-  }, [jumpRequest, jumpTo, onCells]);
+    if (whole !== undefined) reveal(whole);
+    else if (!drawn()) scroll(120);
+  }, [jumpRequest, jumpTo, onCells, reveal]);
   const clip = useSheetClipboard({ ws, workbookId, tab, canWrite, source, frameRef, editing: editing !== null, range: () => rangeNow.current, send, onPasted: selectRange, covered });
   const fill = useFillHandle({ canWrite, source, frameRef, range: () => rangeNow.current, send, onFilled: selectRange });
 
@@ -921,6 +952,21 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
 
   const rowHeight = (r: number) => zoomedSize(source.size("row", r), zoom);
   const markerWidth = Math.round(MARKER_WIDTH * zoom);
+  useEffect(() => {
+    placeOf.current = range => {
+      const sum = (from: number, to: number, size: (i: number) => number) => {
+        let n = 0;
+        for (let i = from; i < to; i++) n += size(i);
+        return n;
+      };
+      const width = (i: number) => columns[i]?.width ?? 0;
+      const top = sum(0, range.r0, rowHeight);
+      // Counted from after the frozen columns, as the scroll bar does; a table that begins in them is always at its place.
+      const left = sum(Math.min(source.frozen.columns, range.c0), range.c0, width);
+      const right = range.c0 < source.frozen.columns ? 0 : left + sum(range.c0, range.c1 + 1, width);
+      return { top, bottom: top + sum(range.r0, range.r1 + 1, rowHeight), left: right === 0 ? 0 : left, right, pinned: markerWidth + sum(0, source.frozen.columns, width) };
+    };
+  });
 
   return (
     <div className="flex h-full min-h-[240px] w-full flex-col">
