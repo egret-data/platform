@@ -13,6 +13,9 @@ use crate::dto::{Cell, ColumnMeta, ColumnType, SheetTab};
 
 /// Offsets below this are served by plain `LIMIT/OFFSET` (the first screen);
 /// further rows need the boundary index (Task B5).
+///
+/// These rows have no order, so two statements over them may return different rows (#1365).
+/// The grid reads them all with one `limit`; any other client has to do the same.
 pub const FIRST_SCREEN_ROWS: u64 = 500;
 
 /// `SELECT <quoted columns> FROM <from>` with the dialect's LIMIT/OFFSET form.

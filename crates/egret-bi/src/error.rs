@@ -199,6 +199,23 @@ fn mysql_error_code(msg: &str) -> Option<u32> {
     rest[..digits].parse().ok()
 }
 
+/// StarRocks error numbers: 5502 unknown table, 5501 unknown database, 5078 unknown
+/// catalog. Any other one (denial, syntax, …) is not missing.
+fn missing_starrocks_source(code: u32, msg: &str) -> Option<MissingSource> {
+    match code {
+        5502 => Some(MissingSource::Table(
+            quoted_after(msg, "unknown table '").unwrap_or_else(|| "unknown".into()),
+        )),
+        5501 => Some(MissingSource::Schema(
+            quoted_after(msg, "unknown database '").unwrap_or_else(|| "unknown".into()),
+        )),
+        5078 => Some(MissingSource::Catalog(
+            quoted_after(msg, "unknown catalog '").unwrap_or_else(|| "unknown".into()),
+        )),
+        _ => None,
+    }
+}
+
 fn missing_source(code: Option<&str>, msg: &str) -> Option<MissingSource> {
     if let Some(code) = code {
         // Trust an explicit engine error name: a known non-missing code (error
@@ -214,24 +231,14 @@ fn missing_source(code: Option<&str>, msg: &str) -> Option<MissingSource> {
             "CATALOG_NOT_FOUND" => Some(MissingSource::Catalog(
                 quoted_after(msg, "catalog '").unwrap_or_else(|| "unknown".into()),
             )),
-            _ => None,
+            other => other
+                .parse()
+                .ok()
+                .and_then(|n| missing_starrocks_source(n, msg)),
         };
     }
     if let Some(code) = mysql_error_code(msg) {
-        // StarRocks error codes: 5502 unknown table, 5501 unknown database,
-        // 5078 unknown catalog. Any other code (denial, syntax, …) is not missing.
-        return match code {
-            5502 => Some(MissingSource::Table(
-                quoted_after(msg, "unknown table '").unwrap_or_else(|| "unknown".into()),
-            )),
-            5501 => Some(MissingSource::Schema(
-                quoted_after(msg, "unknown database '").unwrap_or_else(|| "unknown".into()),
-            )),
-            5078 => Some(MissingSource::Catalog(
-                quoted_after(msg, "unknown catalog '").unwrap_or_else(|| "unknown".into()),
-            )),
-            _ => None,
-        };
+        return missing_starrocks_source(code, msg);
     }
     let lower = msg.to_ascii_lowercase();
     if lower.contains("access denied") || lower.contains("permission denied") {
@@ -580,6 +587,21 @@ mod tests {
                 "c.s.t",
                 Some("line 1:15"),
             ),
+            // #1365: the StarRocks connector hands the number over.
+            (
+                Some("5502"),
+                "Server error: `ERROR 5502 (42602): Getting analyzing error. Detail message: Unknown table 'db.gone'.'",
+                "table",
+                "db.gone",
+                None,
+            ),
+            (
+                Some("5501"),
+                "Server error: `ERROR 5501 (3F000): Unknown database 'gone'.'",
+                "schema",
+                "gone",
+                None,
+            ),
             (
                 Some("TABLE_NOT_FOUND"),
                 "the requested object is unavailable",
@@ -618,6 +640,7 @@ mod tests {
                 "ERROR 5203 (42000): Access denied; you need the SELECT privilege on TABLE unknown table 'x'",
             ),
             (None, "ERROR 1064 (42000): You have an error in your SQL syntax"),
+            (Some("5203"), "ERROR 5203 (42000): Access denied on unknown table 'x'"),
             (Some("PERMISSION_DENIED"), "Access Denied: Table 'x' does not exist"),
             (Some("COLUMN_NOT_FOUND"), "line 1:15: Column 'x' cannot be resolved"),
             (None, "Access Denied: Table 'x' does not exist"),

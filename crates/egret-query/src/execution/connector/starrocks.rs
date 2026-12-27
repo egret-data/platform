@@ -138,6 +138,19 @@ fn reject_statement_separator(sql: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// An error the driver raised for a statement. A server error keeps its number, so callers
+/// tell a refused table (5203, 5204) or a missing one (5502) by code and not by words; the
+/// message stays exactly what the driver renders.
+fn statement_error(e: mysql_async::Error) -> EngineError {
+    match &e {
+        mysql_async::Error::Server(s) => EngineError::EngineCode {
+            code: s.code.to_string(),
+            message: e.to_string(),
+        },
+        _ => EngineError::Engine(e.to_string()),
+    }
+}
+
 pub struct StarRocksConnector {
     opts: mysql_async::Opts,
     /// Set on the impersonate path (service-user login + run AS this user).
@@ -236,7 +249,15 @@ impl StarRocksConnector {
         let esc = user.replace('`', "``");
         conn.query_drop(format!("EXECUTE AS `{esc}` WITH NO REVERT"))
             .await
-            .map_err(|e| EngineError::Engine(e.to_string()))
+            .map_err(|e| match e {
+                // Never a statement error: without IMPERSONATE this answers 5203, the code of
+                // a refused table, and the reader would be told they lack access.
+                mysql_async::Error::Server(_) => {
+                    tracing::warn!(engine_message = %e, "starrocks: EXECUTE AS refused");
+                    EngineError::Impersonation(e.to_string())
+                }
+                _ => EngineError::Engine(e.to_string()),
+            })
     }
 
     #[cfg(test)]
@@ -274,10 +295,7 @@ impl Connector for StarRocksConnector {
 
         // Text protocol: dates/decimals/strings all arrive as `Value::Bytes`,
         // decoded by `bytes_to_json` using the declared column type.
-        let mut result = conn
-            .query_iter(sql)
-            .await
-            .map_err(|e| EngineError::Engine(e.to_string()))?;
+        let mut result = conn.query_iter(sql).await.map_err(statement_error)?;
 
         let drained = drain_rows(&mut result, limits.max_rows, &cancel, false).await;
         drop(result);
@@ -334,10 +352,7 @@ impl Connector for StarRocksConnector {
             Self::switch_identity(&mut conn, u).await?;
         }
 
-        let stmt = conn
-            .prep(sql)
-            .await
-            .map_err(|e| EngineError::Engine(e.to_string()))?;
+        let stmt = conn.prep(sql).await.map_err(statement_error)?;
 
         let values: Vec<mysql_async::Value> = params.iter().map(param_to_value).collect();
 
@@ -346,7 +361,7 @@ impl Connector for StarRocksConnector {
         let mut result = conn
             .exec_iter(stmt, values)
             .await
-            .map_err(|e| EngineError::Engine(e.to_string()))?;
+            .map_err(statement_error)?;
 
         let drained = drain_rows(&mut result, limits.max_rows, &cancel, true).await;
         drop(result);
@@ -383,9 +398,16 @@ impl Connector for StarRocksConnector {
                 StarRocksConnector::switch_identity(&mut conn, u).await?;
             }
             // Positions on the user's lines, not the wrapper's (KI-087).
-            let result = conn.query_iter(wrapped).await.map_err(|e| {
-                EngineError::Engine(crate::execution::unshift_error_lines(&e.to_string()))
-            })?;
+            let result = conn
+                .query_iter(wrapped)
+                .await
+                .map_err(|e| match statement_error(e) {
+                    EngineError::EngineCode { code, message } => EngineError::EngineCode {
+                        code,
+                        message: crate::execution::unshift_error_lines(&message),
+                    },
+                    other => other,
+                })?;
             let columns: Vec<ColumnMeta> = result
                 .columns_ref()
                 .iter()
@@ -444,10 +466,7 @@ impl Connector for StarRocksConnector {
             if let Some(u) = &execute_as {
                 StarRocksConnector::switch_identity(&mut conn, u).await?;
             }
-            let stmt = conn
-                .prep(wrapped)
-                .await
-                .map_err(|e| EngineError::Engine(e.to_string()))?;
+            let stmt = conn.prep(wrapped).await.map_err(statement_error)?;
             let columns: Vec<ColumnMeta> = stmt
                 .columns()
                 .iter()
@@ -532,11 +551,7 @@ async fn drain_rows<P: mysql_async::prelude::Protocol>(
         if cancel.is_cancelled() {
             return Err(EngineError::Cancelled);
         }
-        match result
-            .next()
-            .await
-            .map_err(|e| EngineError::Engine(e.to_string()))?
-        {
+        match result.next().await.map_err(statement_error)? {
             None => break,
             Some(row) => {
                 rows.push(row_to_json(row, &col_types));
