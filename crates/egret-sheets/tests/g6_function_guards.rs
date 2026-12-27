@@ -101,14 +101,10 @@ fn parsed(input: &str, row: u32) -> ParsedFormula {
 #[test]
 fn costly_date_loops_are_refused_before_evaluation() {
     // 50,000 copies of a date loop that walks to the last date (2,958,465 steps each).
-    let start = Instant::now();
+    // The check gets the formulas alone, so it cannot evaluate one; the same number of copies goes
+    // through a whole model below, with a clock that would show a slow check.
     let copies = (0..50_000).map(|r| parsed("=WORKDAY(1,1E9)", r));
     let err = cost::check_workbook(copies).expect_err("refused");
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        start.elapsed()
-    );
     assert!(err.refused.len() >= 49_000, "{}", err.refused.len());
     assert!(err.refused.iter().all(|(_, name)| name == "WORKDAY"));
     // A holiday range of 100,000 cells is walked by every copy, 12 steps a cell (116 ns).

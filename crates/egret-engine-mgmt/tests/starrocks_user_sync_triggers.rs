@@ -6,13 +6,13 @@
 //!     DATABASE_URL=postgres://egret:egret@localhost:5432/egret_test \
 //!     cargo test -p egret-engine-mgmt --test starrocks_user_sync_triggers
 
-use std::time::Duration;
-
 use egret_metastore::Db;
 use sqlx::postgres::PgListener;
 use uuid::Uuid;
 
 const CHANNEL: &str = "egret_starrocks_user_sync";
+/// The mark [`notified`] sends on the same channel.
+const MARK: &str = "end of the test's writes";
 
 /// The triggers fire on every committed write in the database, so a test
 /// running beside another would hear its writes: a rollback would look like
@@ -34,12 +34,24 @@ async fn listening(db: &Db) -> PgListener {
     l
 }
 
-/// Whether a notification arrives within one second.
-async fn notified(l: &mut PgListener) -> bool {
-    matches!(
-        tokio::time::timeout(Duration::from_secs(1), l.recv()).await,
-        Ok(Ok(n)) if n.channel() == CHANNEL
-    )
+/// Whether the writes since the last call notified. Postgres delivers notifications in commit
+/// order, so what they sent comes before a mark sent now: no clock decides.
+async fn notified(db: &Db, l: &mut PgListener) -> bool {
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(CHANNEL)
+        .bind(MARK)
+        .execute(&db.pool)
+        .await
+        .expect("mark");
+    let mut heard = false;
+    loop {
+        let n = l.recv().await.expect("a notification");
+        assert_eq!(n.channel(), CHANNEL);
+        if n.payload() == MARK {
+            return heard;
+        }
+        heard = true;
+    }
 }
 
 async fn new_user(db: &Db) -> Uuid {
@@ -77,7 +89,7 @@ async fn a_membership_write_notifies_at_commit() {
         .await
         .unwrap();
     assert!(
-        notified(&mut l).await,
+        notified(&db, &mut l).await,
         "a workspace grant must wake the sync"
     );
 }
@@ -96,7 +108,10 @@ async fn a_rolled_back_membership_write_does_not_notify() {
         .await
         .unwrap();
     tx.rollback().await.unwrap();
-    assert!(!notified(&mut l).await, "a rollback must notify nothing");
+    assert!(
+        !notified(&db, &mut l).await,
+        "a rollback must notify nothing"
+    );
 }
 
 #[tokio::test]
@@ -110,7 +125,7 @@ async fn disabling_a_user_and_a_group_membership_notify() {
         .execute(&db.pool)
         .await
         .unwrap();
-    assert!(notified(&mut l).await, "disable");
+    assert!(notified(&db, &mut l).await, "disable");
     let group: Uuid = sqlx::query_scalar("INSERT INTO groups (name) VALUES ($1) RETURNING id")
         .bind(format!("sync-{}", Uuid::new_v4().simple()))
         .fetch_one(&db.pool)
@@ -122,7 +137,7 @@ async fn disabling_a_user_and_a_group_membership_notify() {
         .execute(&db.pool)
         .await
         .unwrap();
-    assert!(notified(&mut l).await, "group membership");
+    assert!(notified(&db, &mut l).await, "group membership");
 }
 
 /// Decided on 2026-11-11 (1): a platform-role grant and a write to the
@@ -142,19 +157,19 @@ async fn a_platform_admin_grant_and_a_role_write_notify() {
     .execute(&db.pool)
     .await
     .unwrap();
-    assert!(notified(&mut l).await, "a platform_admin grant");
+    assert!(notified(&db, &mut l).await, "a platform_admin grant");
     sqlx::query("DELETE FROM access_grants WHERE principal_id = $1")
         .bind(user)
         .execute(&db.pool)
         .await
         .unwrap();
-    assert!(notified(&mut l).await, "its revoke");
+    assert!(notified(&db, &mut l).await, "its revoke");
     // A no-op rename still runs the trigger, and changes nothing shared.
     sqlx::query("UPDATE roles SET name = name WHERE name = 'platform_admin'")
         .execute(&db.pool)
         .await
         .unwrap();
-    assert!(notified(&mut l).await, "a write to the role table");
+    assert!(notified(&db, &mut l).await, "a write to the role table");
 }
 
 #[tokio::test]
@@ -181,5 +196,5 @@ async fn an_engine_assignment_notifies() {
     .execute(&db.pool)
     .await
     .unwrap();
-    assert!(notified(&mut l).await, "assignment");
+    assert!(notified(&db, &mut l).await, "assignment");
 }

@@ -83,6 +83,8 @@ struct Fake {
     times_out: Arc<Mutex<bool>>,
     panic_after_send: Arc<Mutex<bool>>,
     delay: Duration,
+    /// A send waits here for a permit.
+    gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl Fake {
@@ -93,6 +95,7 @@ impl Fake {
             times_out: Arc::new(Mutex::new(false)),
             panic_after_send: Arc::new(Mutex::new(false)),
             delay: Duration::ZERO,
+            gate: None,
         }
     }
     fn sent(&self) -> Vec<(Vec<String>, String, String)> {
@@ -124,6 +127,9 @@ impl StepTransport for Fake {
     ) -> Result<(), EmailError> {
         *self.mailbox.attempts.lock().unwrap() += 1;
         tokio::time::sleep(self.delay).await;
+        if let Some(gate) = &self.gate {
+            gate.acquire().await.expect("the gate stays open").forget();
+        }
         if *self.times_out.lock().unwrap() {
             return Err(EmailError::Timeout);
         }
@@ -1235,7 +1241,8 @@ async fn two_senders_send_each_mail_once() {
 #[tokio::test]
 async fn a_sender_does_not_wait_for_a_row_another_sender_is_sending() {
     let mut w = world().await;
-    w.fake.delay = Duration::from_millis(1500);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    w.fake.gate = Some(gate.clone());
     let slow = Arc::new(w.fake.clone());
     let make = |w: &World| {
         Arc::new(MentionMailer {
@@ -1246,21 +1253,28 @@ async fn a_sender_does_not_wait_for_a_row_another_sender_is_sending() {
             ),
             transport: slow.clone(),
             base_url: "https://egret.example".into(),
-            send_limit: SEND_LIMIT,
-            row_limit: ROW_LIMIT,
+            // The mail server answers only when the gate opens, not by a limit.
+            send_limit: Duration::from_secs(600),
+            row_limit: Duration::from_secs(600),
         })
     };
     let (a, b) = (make(&w), make(&w));
     let c = w.mention(120).await;
     let first = tokio::spawn(async move { a.run_once().await });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let started = std::time::Instant::now();
-    let rb = b.run_once().await;
-    assert!(
-        started.elapsed() < Duration::from_millis(700),
-        "queued behind the other sender"
-    );
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while w.fake.attempts() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first sender reaches the mail server");
+    // The first send cannot end before the gate opens, so a sender that queued behind it would
+    // never come back.
+    let rb = tokio::time::timeout(Duration::from_secs(30), b.run_once())
+        .await
+        .expect("queued behind the other sender");
     assert_eq!(rb.sent, 0);
+    gate.add_permits(1);
     let ra = first.await.unwrap();
     assert_eq!(ra.sent, 1);
     assert_eq!(w.fake.sent().len(), 1);

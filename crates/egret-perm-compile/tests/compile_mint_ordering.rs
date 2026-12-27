@@ -227,9 +227,7 @@ async fn a_profile_bound_after_the_early_mint_lock_is_refused_not_deadlocked() {
     until_waiting_on_advisory_lock(&db).await;
 
     // 4. A: the re-read finds S2.
-    let started = Instant::now();
     let a_result = reach.retag_bump_and_recompile(&mut a).await;
-    let a_took = started.elapsed();
     let a_outcome: Result<(), ViewReachError> = match a_result {
         Ok(()) => a.commit().await.map_err(ViewReachError::Db),
         Err(e) => {
@@ -242,8 +240,9 @@ async fn a_profile_bound_after_the_early_mint_lock_is_refused_not_deadlocked() {
         .expect("C finished")
         .expect("C did not panic");
 
-    // A refuses with the retryable refusal naming S2, without waiting on it
-    // (a deadlock is only detected after `deadlock_timeout`, 1 s).
+    // A refuses with the retryable refusal naming S2, without waiting on it:
+    // C holds S2 and waits on A, so a wait here is a deadlock, and Postgres
+    // ends it by failing A (below) or C (at the end). No clock is needed.
     match a_outcome {
         Err(ViewReachError::Compile(CompileError::ProfileSetChanged { added })) => {
             assert_eq!(
@@ -265,10 +264,6 @@ async fn a_profile_bound_after_the_early_mint_lock_is_refused_not_deadlocked() {
             }
         ),
     }
-    assert!(
-        a_took < Duration::from_millis(900),
-        "A refused only after {a_took:?}: it waited on S2"
-    );
     // C, which kept the stated order, goes through.
     c_outcome.unwrap_or_else(|e| {
         panic!(
@@ -315,15 +310,12 @@ async fn under_the_mint_lock_only_profiles_locked_first_can_be_locked() {
     egret_perm_compile::lock_services_in_tx(&mut tx, &[s1])
         .await
         .expect("a re-take of S1 under the mint lock");
-    let started = Instant::now();
+    // `holder` keeps S2 until the end of the test: a wait on it ends in
+    // `lock_timeout`, which is another error than this refusal.
     let refused = egret_perm_compile::lock_services_in_tx(&mut tx, &[s1, s2]).await;
     assert!(
         matches!(&refused, Err(CompileError::ProfileSetChanged { added }) if added == &vec![s2]),
         "{refused:?}"
-    );
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "the refusal waited on S2's holder"
     );
     let body = refused
         .unwrap_err()
