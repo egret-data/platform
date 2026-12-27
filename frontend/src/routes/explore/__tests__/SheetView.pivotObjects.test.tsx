@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SheetObject, WorkbookDoc } from "@/api/generated/model";
 import { FakeObjectsServer, pivot, sheetDoc, table, type PivotObject } from "@/components/sheets/grid/__tests__/fakeObjectsServer";
@@ -37,8 +37,46 @@ afterEach(() => {
   unstubLayout();
 });
 
-async function open(doc: WorkbookDoc) {
+interface Stream {
+  push: (event: string, data: unknown) => void;
+  /** Holds the requests to a path from now on, until opened. */
+  hold: (path: string) => { waiting: () => number; open: () => void };
+  wrap: (fetcher: typeof fetch) => typeof fetch;
+}
+/** The live view, which the fake server does not have, and a way to keep an answer waiting. */
+function withStream(): Stream {
+  let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+  const held = new Map<string, { n: number; done: Promise<void> }>();
+  return {
+    push: (event, data) => controller!.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)),
+    hold: path => {
+      let release = () => {};
+      const mine = { n: 0, done: new Promise<void>(resolve => { release = resolve; }) };
+      held.set(path, mine);
+      return { waiting: () => mine.n, open: () => { held.delete(path); release(); } };
+    },
+    wrap: base => async (input, init) => {
+      const path = new URL(String(input), "http://x").pathname;
+      if (path.endsWith("/stream")) return new Response(new ReadableStream<Uint8Array>({ start: c => { controller = c; } }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      if (path.endsWith("/cells/read")) return new Response(JSON.stringify({ cells: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      const gate = [...held].find(([p]) => path.endsWith(p))?.[1];
+      if (gate !== undefined) {
+        gate.n += 1;
+        await gate.done;
+      }
+      return base(input, init);
+    },
+  };
+}
+async function open(doc: WorkbookDoc, live?: Stream) {
   server = new FakeObjectsServer(doc);
+  if (live !== undefined) {
+    const install = server.installFetch.bind(server);
+    server.installFetch = stub => {
+      install(stub);
+      stub("fetch", live.wrap(globalThis.fetch));
+    };
+  }
   renderWorkbook(server);
   await waitFor(() => expect(document.querySelector("[data-name='sheet-tab-grid'] canvas")).not.toBeNull());
   await pass(300);
@@ -161,6 +199,21 @@ describe("the editor of a pivot on a sheet", () => {
     expect(editor()).toBeInTheDocument();
   });
 
+  it("a change that waits goes out when the sheet is left, without the rest", async () => {
+    const u = user();
+    const doc = both();
+    await open({ ...doc, tabs: [...doc.tabs!, { key: "s2", name: "Notes", kind: "sheet" }] });
+    await go(u, "C12");
+    const pane = within(await waitFor(() => editor()!));
+    fireEvent.click(await pane.findByRole("button", { name: "Add Count of rows" }));
+    expect(updates()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("tab", { name: /Notes/ }));
+    // Less than the 400 ms a change rests.
+    await pass(150);
+    expect(updates()).toHaveLength(1);
+    expect(metrics(now())).toContain("count:*");
+  });
+
   it("quick changes are one save after they rest, one calculation and one undo step", async () => {
     const u = user();
     await open(both());
@@ -240,7 +293,7 @@ describe("opening the rows behind a value", () => {
     await go(u, "C12");
     await key("Enter");
     await waitFor(() => expect(server.drills).toHaveLength(1));
-    expect(server.drills[0]).toEqual({ tab: "p1", body: { session: expect.stringMatching(/^s\d+$/), at: { r: 1, c: 1 } } });
+    expect(server.drills[0]).toEqual({ tab: "p1", body: { session: expect.stringMatching(/^s\d+$/), at: { r: 1, c: 1 }, rev: 3 } });
     const session = server.drills[0]!.body.session;
     expect(server.sessionTabs.get(session)).toBe("s1");
     await waitFor(() => expect(screen.getByRole("tab", { name: /Orders – done/ })).toHaveAttribute("aria-selected", "true"));
@@ -283,6 +336,74 @@ describe("opening the rows behind a value", () => {
     await key("Enter");
     expect(await screen.findByText("Opening the rows behind a value adds a sheet, and you can only view this workbook.")).toBeInTheDocument();
     expect(server.drills).toHaveLength(0);
+  });
+
+  const CHANGED = "This sheet changed after this pivot was drawn, so the rows were not opened. It is being read again: then try once more.";
+  it("the pivot on screen is old: said, nothing is opened, the sheet is read again, and then the same key opens the rows", async () => {
+    const u = user();
+    await open(both());
+    await go(u, "C12");
+    // Someone else changed the workbook, and this screen has not heard of it.
+    server.rev = 9;
+    const opened = server.openedTabs.filter(t => t === "s1").length;
+    await key("Enter");
+    expect(await screen.findByText(CHANGED)).toBeInTheDocument();
+    expect(tabs()).toHaveLength(1);
+    await waitFor(() => expect(server.openedTabs.filter(t => t === "s1")).toHaveLength(opened + 1));
+    await pass(300);
+    await go(u, "C12");
+    await key("Enter");
+    await waitFor(() => expect(tabs()).toHaveLength(2));
+    expect(server.drills.map(d => d.body.rev)).toEqual([3, 9]);
+  });
+
+  it("a colleague's change that is on screen already refuses nothing; while the pivot is calculated for it, a value waits", async () => {
+    const u = user();
+    const live = withStream();
+    await open(both(), live);
+    await go(u, "C12");
+    const runs = server.pivotRuns.length;
+    const gate = live.hold("/pivots/run");
+    server.rev = 9;
+    live.push("rev", { rev: 9, version: 3, layout_rev: 0, doc_rev: 0, refresh_min_ms: 1000 });
+    await waitFor(() => expect(gate.waiting()).toBe(1));
+    await key("Enter");
+    expect(await screen.findByText("Wait until this pivot is calculated")).toBeInTheDocument();
+    expect(server.drills).toHaveLength(0);
+    await act(async () => gate.open());
+    await waitFor(() => expect(server.pivotRuns).toHaveLength(runs + 1));
+    await pass(300);
+    await go(u, "C12");
+    await key("Enter");
+    await waitFor(() => expect(tabs()).toHaveLength(2));
+    expect(server.drills.map(d => d.body.rev)).toEqual([9]);
+  });
+
+  it("a pivot without values now says why in its own words", async () => {
+    const u = user();
+    await open(both());
+    await go(u, "C12");
+    const own = "This pivot needs B11:F40, but C20 is not empty. Clear those cells or move the pivot.";
+    server.drillReply = { status: 409, body: { error: own, code: "pivot_unavailable", details: { pivot: { id: "p1", state: "blocked", code: null } } } };
+    await key("Enter");
+    expect(await screen.findByText(own)).toBeInTheDocument();
+  });
+
+  it("whoever went to another sheet before the rows came stays there", async () => {
+    const u = user();
+    const live = withStream();
+    const doc = both();
+    await open({ ...doc, tabs: [...doc.tabs!, { key: "s2", name: "Notes", kind: "sheet" }] }, live);
+    await go(u, "C12");
+    const gate = live.hold("/viz/drill");
+    await key("Enter");
+    await waitFor(() => expect(gate.waiting()).toBe(1));
+    await u.click(screen.getByRole("tab", { name: /Notes/ }));
+    await act(async () => gate.open());
+    await waitFor(() => expect(server.drills).toHaveLength(1));
+    await pass(1700);
+    expect(screen.getByRole("tab", { name: /Notes/ })).toHaveAttribute("aria-selected", "true");
+    expect(tabs()).toHaveLength(2);
   });
 
   it("the data changed since: it is said, and the sheet opens again", async () => {

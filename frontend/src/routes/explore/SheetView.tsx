@@ -409,12 +409,15 @@ function Workbench({
   const reloadAllRef = useRef(() => {});
   const editorStatusRef = useRef<SaveStatus>("saved");
   const liveShown = useRef({ rev: 0, layout_rev: 0, doc_rev: 0, tabKind: "data" as "sheet" | "data" | "other" });
-  const onCellsLive = useCallback(async (): Promise<"done" | "busy"> => {
+  /** The revision of another person's change that the cells on screen have; the editor's own moves with this person's writes and re-opens only. */
+  const heardRev = useRef({ id, rev: 0 });
+  const onCellsLive = useCallback(async (rev: number): Promise<"done" | "busy"> => {
     const source = sheetSource.current;
     if (source === null) return "busy";
     const ops = sheetOps.current;
     if (ops !== null && (ops.pending > 0 || ops.problem !== null)) return "busy";
     const newStyle = await source.refreshVisible();
+    heardRev.current = { id, rev };
     // A look the open session has not got can only come with a re-open.
     if (newStyle) {
       // The re-open would drop a cell the reader is typing in: wait for the commit, then it opens.
@@ -422,7 +425,7 @@ function Workbench({
       reloadAllRef.current();
     }
     return "done";
-  }, []);
+  }, [id]);
   const onReopenLive = useCallback(async (): Promise<"done" | "busy"> => {
     const ops = sheetOps.current;
     const own = editorStatusRef.current;
@@ -1280,6 +1283,12 @@ function Workbench({
   const noPivotWhy = viewOnly && canWrite ? NARROW_WHY : tableNames.length === 0 ? "Insert a connected table first: a pivot reads one." : pivotPlaces.cell !== null ? pivotPlaces.sheet : null;
   const lockedWhy = writable && lease.blocked ? lease.gate.refusal() : null;
   const drill: PivotDrill = {
+    rev: () => {
+      const own = editor.currentRev();
+      return own === null ? null : Math.max(own, heardRev.current.id === id ? heardRev.current.rev : 0);
+    },
+    // A change of this person that is not saved yet stays on screen: its save brings the revision.
+    onOld: () => editorStatusRef.current === "saved" && reloadAllRef.current(),
     why: !writable ? "Opening the rows behind a value adds a sheet, and you can only view this workbook." : (lockedWhy ?? (tabLimitWhy === null ? null : `${tabLimitWhy} Delete one to open these rows.`)),
     onDrilled: rows =>
       edit(

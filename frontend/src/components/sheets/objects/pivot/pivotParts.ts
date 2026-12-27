@@ -1,6 +1,6 @@
 import type { Anchor, PivotPart, PivotPartStyle, SheetObject, StylePatch } from "@/api/generated/model";
 import { pivotConfigOf } from "../../viz/pivotOps";
-import { contains, type PivotPlace } from "./pivotPlaces";
+import { cellKey, contains, type PivotPlace } from "./pivotPlaces";
 
 export type PivotObject = Extract<SheetObject, { type: "pivot" }>;
 
@@ -15,9 +15,23 @@ export interface PivotCell {
   at: Anchor;
 }
 
+/** What the server writes in the row under a group's own rows (`Totals for North`). */
+const TOTALS_FOR = "Totals for ";
+
 /**
- * The part the sheet's cell (`r`, `c`) belongs to, as `PivotLayout::part_at` has it on the server. `textAt` is what the sheet shows: a
- * subtotal's last label is empty. Null outside the pivot, and while its values are not there or are those of the picture before.
+ * A row of the pivot's body is a subtotal when it has no last label and says so itself: by its text, or as a group that is closed.
+ * A group without a value has an empty label too, and is an ordinary row; with one label column there are no subtotals.
+ */
+function isSubtotal({ view, anchor, toggles }: PivotPlace, r: number, textAt: (r: number, c: number) => string): boolean {
+  const last = anchor.c + view.label_cols - 1;
+  if (textAt(r, last) !== "") return false;
+  for (let c = anchor.c; c < last; c++) if (textAt(r, c).startsWith(TOTALS_FOR) || toggles.get(cellKey(r, c))?.collapsed === true) return true;
+  return false;
+}
+
+/**
+ * The part the sheet's cell (`r`, `c`) belongs to, as `PivotLayout::part_at` has it on the server. `textAt` is what the sheet shows.
+ * Null outside the pivot, and while its values are not there or are those of the picture before.
  */
 export function pivotCellAt(place: PivotPlace, pivot: PivotObject, r: number, c: number, textAt: (r: number, c: number) => string): PivotCell | null {
   const { view, range, anchor } = place;
@@ -26,7 +40,7 @@ export function pivotCellAt(place: PivotPlace, pivot: PivotObject, r: number, c:
   if (at.r < view.header_rows) return { part: "header", metric: null, value: false, at };
   const { cols, metrics, showRowTotals = true, showColTotals = true } = pivotConfigOf(pivot.viz);
   const grandRow = showColTotals && r === range.r1;
-  const leaf = textAt(r, anchor.c + view.label_cols - 1) !== "";
+  const leaf = !isSubtotal(place, r, textAt);
   if (at.c < view.label_cols) return { part: grandRow ? "grand_total" : leaf ? "row_labels" : "subtotal", metric: null, value: false, at };
   const grandColumn = cols.length > 0 && showRowTotals && c > range.c1 - metrics.length;
   const metric = metrics[(at.c - view.label_cols) % Math.max(1, metrics.length)] ?? null;

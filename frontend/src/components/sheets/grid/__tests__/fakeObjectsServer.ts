@@ -43,7 +43,7 @@ export class FakeObjectsServer extends FakeSheetsServer {
   /** Bodies of the `pivots/run` calls. */
   pivotRuns: { pivots: string[] }[] = [];
   /** Each drill: the pivot, and what was asked. */
-  drills: { tab: string; body: { session: string; at?: object; cell?: object } }[] = [];
+  drills: { tab: string; body: { session: string; at?: object; cell?: object; rev?: number } }[] = [];
   drillReply: Reply | null = null;
   /** The pivots calculated, each as it was defined then. */
   private readonly placed = new Map<string, string>();
@@ -187,6 +187,8 @@ export class FakeObjectsServer extends FakeSheetsServer {
     }
     if (method === "POST" && route[1] === "viz" && route[2] === "drill") {
       this.drills.push({ tab: route[0]!, body: body as { session: string } });
+      const { rev } = body as { rev?: number };
+      if (rev !== undefined && rev !== this.rev) return { status: 409, body: { error: "The workbook moved on.", code: "version_conflict", details: { current_version: this.rev } } };
       const filled = table({ id: "t1", name: "Orders – done", anchor: { r: 0, c: 0 }, fill_sheet: true, filters: [{ column: "status", op: "eq", values: ["done"] }] });
       return this.drillReply ?? { status: 200, body: { tab: { key: "", name: "Orders – done", kind: "sheet", objects: [filled] } } };
     }

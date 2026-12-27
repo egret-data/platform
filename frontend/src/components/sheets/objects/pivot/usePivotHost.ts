@@ -5,6 +5,7 @@ import type { CellRange, ObjectHeader, SheetObject, SheetTab, VizDrillResponse }
 import { errorText } from "@/lib/errorText";
 import { tableTab, type TableObject } from "../../doc/objects";
 import type { SheetCellSource } from "../../grid/sheet/SheetCellSource";
+import { isMovedOn } from "../../grid/sheet/readRetry";
 import { isSessionExpired } from "../../grid/sheet/sheetOpsErrors";
 import type { CellStyle } from "../../grid/sheet/types";
 import type { SheetGridApi } from "../../shell/gridApi";
@@ -14,6 +15,7 @@ import { within } from "./pivotPlaces";
 
 export const OPENING_ROWS = "Opening the rows behind this value…";
 const CHANGED = "The data changed since this pivot was calculated. Try again once it is calculated anew.";
+const OLD_SCREEN = "This sheet changed after this pivot was drawn, so the rows were not opened. It is being read again: then try once more.";
 const NOT_OPENED = "The rows behind this value could not be opened. Try again.";
 const WAIT = "Wait until this pivot is calculated";
 const NOTHING_SHOWN = "This pivot shows no values to format";
@@ -22,6 +24,10 @@ const NOTHING_SHOWN = "This pivot shows no values to format";
 export interface PivotDrill {
   why: string | null;
   onDrilled: (tab: SheetTab) => void;
+  /** The workbook revision of the cells on screen: another person's change may have moved what stands at a place. */
+  rev: () => number | null;
+  /** The screen is behind the workbook: reads both again. */
+  onOld: () => void;
 }
 
 export interface PivotHostOptions {
@@ -36,6 +42,8 @@ export interface PivotHostOptions {
   /** The session ended: opens the sheet again. */
   reopen: () => Promise<void> | void;
   drill?: PivotDrill;
+  /** The pivots are being calculated: what is on screen is of before. */
+  calculating: () => boolean;
   /** One change of a pivot, sent by the screen, which says a refusal. */
   onChange?: (id: string, fn: (pivot: PivotObject) => PivotObject) => void;
   onApi?: (api: SheetGridApi | null) => void;
@@ -46,7 +54,7 @@ export interface PivotHostOptions {
  * The pivots of a sheet for the screen around its grid: which one the selection is in, and what the format buttons then change. Like
  * `useExtractHost` it listens to the grid on the way to the screen. `open` is what Enter or a double click on a value does.
  */
-export function usePivotHost({ ws, workbookId, source, objects, headers, selectedId, session, reopen, drill, onChange, onApi, onRange }: PivotHostOptions): {
+export function usePivotHost({ ws, workbookId, source, objects, headers, selectedId, session, reopen, drill, calculating, onChange, onApi, onRange }: PivotHostOptions): {
   onApi: (api: SheetGridApi | null) => void;
   onRange: (range: CellRange | null) => void;
   open: (r: number, c: number) => string | Promise<string | null> | false;
@@ -129,10 +137,10 @@ export function usePivotHost({ ws, workbookId, source, objects, headers, selecte
     [onRange],
   );
 
-  const now = useRef({ drill, session, reopen });
+  const now = useRef({ drill, session, reopen, calculating });
   const here = useRef(true);
   useEffect(() => {
-    now.current = { drill, session, reopen };
+    now.current = { drill, session, reopen, calculating };
   });
   useEffect(() => {
     here.current = true;
@@ -147,10 +155,11 @@ export function usePivotHost({ ws, workbookId, source, objects, headers, selecte
       const own = now.current;
       if (found?.cell?.value !== true || own.drill === undefined) return false;
       if (own.drill.why !== null) return own.drill.why;
+      if (own.calculating()) return WAIT;
       const session = own.session();
       if (session === null || asking.current) return OPENING_ROWS;
       asking.current = true;
-      return sheetsDrillViz(ws, workbookId, found.id, { session, at: found.cell.at })
+      return sheetsDrillViz(ws, workbookId, found.id, { session, at: found.cell.at, rev: own.drill.rev() })
         .then(
           reply => {
             // Whoever went to another sheet meanwhile is not taken away from it.
@@ -162,7 +171,11 @@ export function usePivotHost({ ws, workbookId, source, objects, headers, selecte
               void now.current.reopen();
               return CHANGED;
             }
-            return error instanceof ApiError && error.status === 403 ? errorText(error, NOT_OPENED) : NOT_OPENED;
+            if (isMovedOn(error)) {
+              now.current.drill?.onOld();
+              return OLD_SCREEN;
+            }
+            return error instanceof ApiError && (error.status === 403 || error.code === "pivot_unavailable") ? errorText(error, NOT_OPENED) : NOT_OPENED;
           },
         )
         .finally(() => {

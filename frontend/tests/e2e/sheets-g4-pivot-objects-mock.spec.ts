@@ -72,7 +72,7 @@ test.describe("Sheets G4: pivots on sheets (mock API)", () => {
       await shot(page, `editor-${name}`);
       await press(page, 1, 1, 2);
       await expect(page.getByRole("tab", { name: /Orders – done/ })).toHaveAttribute("aria-selected", "true");
-      expect(server.drills).toEqual([{ tab: "o2", body: { session: expect.any(String), at: { r: 1, c: 1 } } }]);
+      expect(server.drills).toEqual([{ tab: "o2", body: { session: expect.any(String), at: { r: 1, c: 1 }, rev: expect.any(Number) } }]);
       await expect(page.getByText(/status.*=.*done|status is done/i).first()).toBeVisible();
       await expect(page.locator('canvas [role="gridcell"]', { hasText: "status-1" }).first()).toBeAttached();
       await shot(page, `drilled-${name}`);
