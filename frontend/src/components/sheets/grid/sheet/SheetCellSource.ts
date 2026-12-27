@@ -229,13 +229,15 @@ export class SheetCellSource implements CellSource {
     return this.mergeIndex.list;
   }
 
-  /** The displayed text of every loaded, non-empty cell of one column (autofit). */
-  loadedDisplays(col: number): string[] {
-    const out: string[] = [];
+  /** The displayed text of every loaded, non-empty cell of one column, with its look (autofit). */
+  loadedTexts(col: number): { text: string; style: CellStyle }[] {
+    const out: { text: string; style: CellStyle }[] = [];
     for (const cell of this.shownCells()) {
       if (cell.c !== col) continue;
       const text = this.display(cell.r, col);
-      if (text !== "") out.push(text);
+      if (text === "") continue;
+      // The open or close mark of a group is drawn before its label.
+      out.push({ text: this.toggleAt(cell.r, col) === undefined ? text : `▸ ${text}`, style: this.style(cell.r, col) });
     }
     return out;
   }

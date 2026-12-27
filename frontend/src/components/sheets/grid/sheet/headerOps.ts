@@ -1,4 +1,5 @@
 import { DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, type SheetCellSource } from "./SheetCellSource";
+import type { Measure } from "./cellPaint";
 import type { CellOp } from "./types";
 
 export type Axis = "row" | "col";
@@ -64,11 +65,11 @@ export function resizeOp(axis: Axis, sizesByIndex: Record<string, number>): Cell
   return axis === "row" ? { op: "resize", rows: sizesByIndex } : { op: "resize", cols: sizesByIndex };
 }
 
-/** Double-click autofit: the widest displayed text among the loaded cells of each column, plus padding. */
-export function autofitWidths(source: SheetCellSource, cols: readonly number[], measure: (text: string) => number): Record<string, number> {
+/** Double-click autofit: the widest text among the loaded cells of each column, in its cell's font, plus padding. */
+export function autofitWidths(source: SheetCellSource, cols: readonly number[], measure: Measure): Record<string, number> {
   const out: Record<string, number> = {};
   for (const col of cols) {
-    const widest = source.loadedDisplays(col).reduce((m, text) => Math.max(m, measure(text)), 0);
+    const widest = source.loadedTexts(col).reduce((m, { text, style }) => Math.max(m, measure(text, style)), 0);
     out[String(col)] = widest === 0 ? DEFAULT_COL_WIDTH : Math.round(Math.max(FIT_MIN, Math.min(FIT_MAX, widest + FIT_PADDING)));
   }
   return out;

@@ -8,11 +8,12 @@ import { canPoint } from "../../formula/pointMode";
 import type { EditorRef } from "../../formula/refColors";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
 import { readSheetTokens } from "../theme/cssTokens";
-import { columnLetter, measureSheetText, measureSheetTextToFit, sheetTheme, SHEET_ROW_HEIGHT, zoomedSize, zoomTheme, type SheetThemeMode } from "../theme/sheetTheme";
+import { ZOOM_LEVELS } from "../../shell/zoom";
+import { columnLetter, measureSheetText, sheetTheme, SHEET_ROW_HEIGHT, zoomedSize, zoomTheme, type SheetThemeMode } from "../theme/sheetTheme";
 import { useFontRevision } from "../theme/textCanvas";
 import { MAX_DRAG_WIDTH, MIN_DRAG_WIDTH, useColumnDrag } from "../columnDrag";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
-import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, paintCommentMark, paintOverlay, textPlan, type Painted } from "./cellPaint";
+import { canvasMeasure, cellTheme, contextTarget, drawUnderline, gridOf, measureToFit, paintCommentMark, paintOverlay, textPlan, type Painted } from "./cellPaint";
 import { HeaderMenu } from "./HeaderMenus";
 import type { LeaseGate } from "../../collab/gate";
 import { NO_MARKS, type CommentMarks } from "../../collab/comments/commentMarkers";
@@ -335,6 +336,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     return grid;
   }, [source, zoom]);
   const measure = useMemo(() => canvasMeasure({ baseFontPx: 13, zoom, fontFamily: theme.fontFamily, fallback: measureSheetText }), [theme.fontFamily, zoom]);
+  const toFit = useMemo(() => measureToFit(ZOOM_LEVELS.map(percent => percent / 100), { baseFontPx: 13, fontFamily: theme.fontFamily, fallback: measureSheetText }), [theme.fontFamily]);
 
   const getCellContent = useCallback(
     ([col, row]: Item): GridCell => {
@@ -1107,7 +1109,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           onColumnResize={(_c, width, index) => {
             const what = columnDrag.move(index, width);
             if (what === "drag") setResizing(r => ({ ...r, [String(index)]: clampSize("col", width / zoom) }));
-            else if (what === "fit") send([resizeOp("col", autofitWidths(source, [index], measureSheetTextToFit))]);
+            else if (what === "fit") send([resizeOp("col", autofitWidths(source, [index], toFit))]);
           }}
           onColumnResizeEnd={(_c, width, index) => {
             setResizing({});

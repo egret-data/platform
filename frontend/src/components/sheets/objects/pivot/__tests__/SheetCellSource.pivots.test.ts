@@ -36,7 +36,7 @@ describe("SheetCellSource: pivot cells of one viewer", () => {
     expect(s.selectionStats({ r0: 1, c0: 2, r1: 3, c1: 2 })).toMatchObject({ count: 3, numeric: 2, sum: "333" });
     expect(s.selectionStats({ r0: 0, c0: 0, r1: 99, c1: 25 })).toMatchObject({ count: 6, sum: "333" });
     expect(s.edgeGrid().last).toEqual({ row: 3, col: 2 });
-    expect(s.loadedDisplays(1).sort()).toEqual(["North", "Region", "South"]);
+    expect(s.loadedTexts(1).map(t => t.text).sort()).toEqual(["North", "Region", "South"]);
   });
 
   it("rows inserted above move the kept cells with the anchor", () => {
