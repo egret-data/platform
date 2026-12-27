@@ -43,7 +43,7 @@ describe("the colours a window brings", () => {
       return { ...reply, body: { ...body, cond: cond(body.offset) } };
     };
     server.installFetch(vi.stubGlobal);
-    const source = new ServerWindowSource({ ws: WS, workbookId: WORKBOOK, tab: "t1", maxCachedRows: 100 });
+    const source = new ServerWindowSource({ ws: WS, workbookId: WORKBOOK, tab: "t1", maxCachedRows: 600 });
     await source.open();
     return { server, source };
   }
@@ -51,12 +51,13 @@ describe("the colours a window brings", () => {
   it("count rows from the window's offset; a style that is not listed is none; the skipped rules are the last window's", async () => {
     let skipped: object[] = [{ rule: "cf_1", reason: "masked" }];
     const { source } = await made(() => ({ styles, cells: [[1, 2, 0], [2, 2, 7]], skipped }));
-    await source.ensure(200, 50);
-    expect([source.condAt(201, 2), source.condAt(202, 2), source.condAt(1, 2)]).toEqual([styles[0], undefined, undefined]);
+    // Rows below 500 are read as one window; these are a window of their own.
+    await source.ensure(700, 50);
+    expect([source.condAt(701, 2), source.condAt(702, 2), source.condAt(1, 2)]).toEqual([styles[0], undefined, undefined]);
     const first = source.condSkipped();
     expect(first).toEqual(skipped);
     skipped = [];
-    await source.ensure(300, 50);
+    await source.ensure(800, 50);
     expect(source.condSkipped()).toEqual([]);
     source.dispose();
   });
@@ -67,7 +68,7 @@ describe("the colours a window brings", () => {
     await source.ensure(0, 50);
     expect(source.condAt(0, 0)).toEqual(styles[0]);
     on = false;
-    await source.ensure(500, 100);
+    await source.ensure(600, 300);
     expect(source.peek(0, 0)).toBeUndefined();
     expect(source.condAt(0, 0)).toBeUndefined();
     await source.ensure(0, 50);
