@@ -2623,6 +2623,11 @@ pub struct VizDrillRequest {
     /// Relative to the pivot's anchor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Anchor>,
+    /// With `at`: the workbook rev of the cells on the screen. Another one is 409
+    /// `version_conflict`, because the place may hold another group by now. Without it the place is
+    /// looked up in the pivot as it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<i64>,
 }
 
 /// A new, unsaved data tab holding the rows behind a pivot cell.

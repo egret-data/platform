@@ -93,7 +93,7 @@ pub(crate) async fn run_viz(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to the workbook or its source (`source_forbidden`)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "With `at`: the pivot is pending, blocked, failed or without a result (`pivot_unavailable`); the message is the pivot's own, `details.pivot` its `id`, `state` and `code`", body = ErrorBody),
+        (status = 409, description = "With `at`: `version_conflict` (`details.current_version`), the workbook is no longer at `rev`: read the cells again; or the pivot is pending, blocked, failed or without a result (`pivot_unavailable`); the message is the pivot's own, `details.pivot` its `id`, `state` and `code`", body = ErrorBody),
         (status = 410, description = "The session expired (`session_expired`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); with `at`, calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
@@ -122,11 +122,23 @@ pub(crate) async fn drill_viz(
         None => None,
         Some(at) => {
             use crate::routes_cells::{moved_on, pivot_cell_keys};
-            let first = pivot_cell_keys(&st, &ctx, &wb, &tab_key, &req.session, at).await;
+            // The place was read on a screen of `rev`.
+            let same = |wb: &crate::dto::Workbook| match req.rev {
+                Some(rev) if rev != wb.rev => Err(domain(SheetsHttpError::VersionConflict {
+                    current_rev: wb.rev,
+                    applied: false,
+                })),
+                _ => Ok(()),
+            };
+            let first = match same(&wb) {
+                Ok(()) => pivot_cell_keys(&st, &ctx, &wb, &tab_key, &req.session, at).await,
+                Err(e) => Err(e),
+            };
             Some(match first {
                 // As `run_pivots`: once more on the fresh row when the workbook moved on.
                 Err(e) if moved_on(&e) => {
                     wb = readable_workbook(&st, &ctx, id).await?;
+                    same(&wb)?;
                     pivot_cell_keys(&st, &ctx, &wb, &tab_key, &req.session, at).await?
                 }
                 done => done?,

@@ -225,6 +225,35 @@ async fn a_drill_by_place_needs_the_callers_session_of_the_sheet() {
     assert_eq!(r.0, StatusCode::BAD_REQUEST, "a table is no pivot: {}", r.1);
 }
 
+/// A colleague changes the pivot between the look and the double-click: the place holds another
+/// group now.
+#[tokio::test]
+async fn a_drill_by_place_is_refused_when_the_screen_is_old() {
+    let t = T::new(vec![pivot("p1", 0, 0)], vec![]).await;
+    let tok = t.f.viewer_tok.clone();
+    let (_, s) = t.open(&tok, "s1").await;
+    let seen = t.rev().await;
+    let at = |rev: i64| {
+        let body = json!({ "session": s, "at": { "r": 1, "c": 1 }, "rev": rev });
+        t.post(&tok, "p1", "viz/drill", body)
+    };
+    at(seen).await.ok();
+    t.set(&t.f.owner_tok, "s1", None, json!([[50, 0, "1"]]))
+        .await;
+    let r = at(seen).await;
+    assert_eq!(
+        (r.0, &r.1["code"], &r.1["details"]["current_version"]),
+        (
+            StatusCode::CONFLICT,
+            &json!("version_conflict"),
+            &json!(t.rev().await)
+        )
+    );
+    at(t.rev().await).await.ok();
+    // Today's client sends none.
+    drill(&t, &tok, &s, (1, 1)).await.ok();
+}
+
 /// The result is gone when the user double-clicks: it is read again at the session's snapshot.
 #[tokio::test]
 async fn an_expired_result_is_read_again_at_the_same_snapshot() {
