@@ -51,6 +51,9 @@ use egret_query_api::starrocks_session::{
 };
 use egret_query_api::Param;
 
+#[path = "starrocks_shared.rs"]
+mod shared;
+
 /// Refuse any submission that could be split into more than one statement.
 ///
 /// # Why this is a byte test and not a SQL scan
@@ -159,6 +162,9 @@ pub struct StarRocksConnector {
     /// no TLS — StarRocks sends the JWT as a *cleartext* MySQL password, so without
     /// TLS the token leaks verbatim. Enforced in `execute`/`describe` (fail closed).
     insecure_bearer: Option<String>,
+    /// The connection signs in with its own login, one for everyone (no per-user JWT), also when
+    /// it then switches to the person. See [`shared`].
+    shared_login: bool,
 }
 
 impl StarRocksConnector {
@@ -223,6 +229,7 @@ impl StarRocksConnector {
         StarRocksConnector {
             opts: b.into(),
             execute_as,
+            shared_login: spec.bearer_token.is_none(),
             // StarRocks' only TLS path here is the pinned FE cert, so the transport is
             // TLS iff `tls_cert` was provided. Without it, the cleartext JWT password
             // would go over a plaintext socket → refuse.
@@ -240,6 +247,23 @@ impl StarRocksConnector {
         match &self.insecure_bearer {
             Some(reason) => Err(EngineError::Connect(reason.clone())),
             None => Ok(()),
+        }
+    }
+
+    /// Refuse a statement the engine would judge by the shared login instead of by the person.
+    fn guard_shared_login(&self, sql: &str) -> Result<(), EngineError> {
+        if !self.shared_login {
+            return Ok(());
+        }
+        match shared::refused(sql) {
+            None => Ok(()),
+            Some(shared::Refusal::Statement(name)) => Err(EngineError::BadRequest(format!(
+                "{name} is not available on this connection: it signs in to StarRocks with one \
+                 login for everyone. Ask the StarRocks administrator to run it."
+            ))),
+            Some(shared::Refusal::Unreadable) => Err(EngineError::BadRequest(
+                "a comment, string or quoted name in this text does not end".into(),
+            )),
         }
     }
 
@@ -285,6 +309,7 @@ impl Connector for StarRocksConnector {
         cancel: CancellationToken,
     ) -> Result<TabularResult, EngineError> {
         self.guard()?;
+        self.guard_shared_login(sql)?;
         let mut conn = mysql_async::Conn::new(self.opts.clone())
             .await
             .map_err(|e| EngineError::Connect(e.to_string()))?;
@@ -344,6 +369,7 @@ impl Connector for StarRocksConnector {
             return self.execute(sql, limits, cancel).await;
         }
         self.guard()?;
+        self.guard_shared_login(sql)?;
         let mut conn = mysql_async::Conn::new(self.opts.clone())
             .await
             .map_err(|e| EngineError::Connect(e.to_string()))?;

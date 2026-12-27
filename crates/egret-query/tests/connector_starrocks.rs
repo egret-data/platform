@@ -880,3 +880,106 @@ async fn starrocks_describe_with_params_refuses_a_table_without_a_grant() {
         "columns shown without a grant: {leaked:#?}"
     );
 }
+
+/// What the engine would judge by the shared login is not sent, on a plain connection and on one
+/// that switches to the person. Another person's query keeps running and the login keeps working.
+#[tokio::test]
+async fn starrocks_statements_for_the_administrator_are_not_sent_on_a_shared_login() {
+    use mysql_async::prelude::Queryable;
+    let Some((h, p)) = parse() else {
+        eprintln!("skip");
+        return;
+    };
+    let mut root = probe_conn(&h, p).await;
+    let tag = std::process::id();
+    let (svc, ann) = (format!("shared_svc_{tag}"), format!("shared_ann_{tag}"));
+    for sql in [
+        format!("CREATE USER {svc}"),
+        format!("CREATE USER {ann}"),
+        format!("GRANT IMPERSONATE ON USER {ann} TO USER {svc}"),
+    ] {
+        root.query_drop(sql).await.unwrap();
+    }
+    let plain = spec_as(&h, p, &svc);
+    let mut switching = spec_as(&h, p, &svc);
+    switching.options.impersonate = Some(true);
+    switching.session_user = Some(ann.clone());
+    let limits = Limits {
+        max_rows: 10,
+        timeout: Duration::from_secs(30),
+    };
+
+    let victim = tokio::spawn({
+        let (plain, limits) = (build_connector(&plain), limits.clone());
+        async move {
+            plain
+                .execute(
+                    "SELECT sleep(6) AS victim",
+                    &limits,
+                    CancellationToken::new(),
+                )
+                .await
+        }
+    });
+    let mut id = None;
+    for _ in 0..30 {
+        let rows: Vec<mysql_async::Row> = root.query("SHOW FULL PROCESSLIST").await.unwrap();
+        id = rows.iter().find_map(|r| {
+            let info: Option<String> = r.get_opt("Info")?.ok()?;
+            let id: String = r.get_opt("Id")?.ok()?;
+            info?.starts_with("SELECT sleep(6)").then_some(id)
+        });
+        if id.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let id = id.expect("the other query runs");
+    for spec in [&plain, &switching] {
+        let c = build_connector(spec);
+        for sql in [
+            format!("KILL QUERY {id}"),
+            format!("KILL /*;*/ QUERY {id}"),
+            format!("K\u{131}LL -- ;\n {id}"),
+            format!("SELECT ';'; KILL {id}"),
+            "SHOW /*;*/ PROCESSLIST".to_string(),
+            "SET query_timeout = 300, PASSWORD = PASSWORD('x')".to_string(),
+            "SET @a = '--', GLOBAL query_timeout = 300".to_string(),
+        ] {
+            let text = c.execute(&sql, &limits, CancellationToken::new()).await;
+            let bound = c
+                .execute_with_params(&sql, &[Param::I64(1)], &limits, CancellationToken::new())
+                .await;
+            for got in [text, bound] {
+                assert!(
+                    matches!(&got, Err(egret_query::EngineError::BadRequest(m)) if m.contains("one login for everyone")),
+                    "{sql}: {got:?}"
+                );
+            }
+        }
+        // Texts that only look like them still reach the engine and run.
+        for sql in [
+            "SELECT 'KILL 5; SET GLOBAL a = 1' AS s -- ; KILL 5",
+            "SELECT 1 AS `kill`, 2 AS `admin;` /* ; KILL 5 */",
+            "SET query_timeout = 300, @a = 'PASSWORD'",
+            "SET @a = 1; SELECT ';' AS a, \"it's\" AS b",
+            "SELECT '\\\\' AS a, 'x\\'; KILL 5' AS b",
+            "SHOW FULL TABLES FROM information_schema",
+        ] {
+            let got = c.execute(sql, &limits, CancellationToken::new()).await;
+            assert!(got.is_ok(), "{sql}: {got:?}");
+        }
+        let got = c
+            .execute("SELECT 'a", &limits, CancellationToken::new())
+            .await;
+        assert!(
+            matches!(&got, Err(egret_query::EngineError::BadRequest(m)) if m.contains("does not end")),
+            "{got:?}"
+        );
+    }
+    let done = victim.await.unwrap();
+    for user in [svc, ann] {
+        root.query_drop(format!("DROP USER {user}")).await.unwrap();
+    }
+    assert!(done.is_ok(), "the other query was stopped: {done:?}");
+}
