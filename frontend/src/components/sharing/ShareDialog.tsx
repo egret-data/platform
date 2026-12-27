@@ -285,6 +285,10 @@ export function ShareDialog({ ws, kind, id, folderId, name, open, onOpenChange }
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" /> Loading…
                   </div>
+                ) : inheritedQ.isError ? (
+                  <p className="text-sm text-destructive" role="alert">
+                    Couldn&apos;t load the folder&apos;s access. {errorText(inheritedQ.error, "The request failed.")}
+                  </p>
                 ) : inherited.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
                     No access inherited from the folder.
