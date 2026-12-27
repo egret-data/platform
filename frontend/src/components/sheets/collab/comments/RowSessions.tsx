@@ -23,6 +23,9 @@ export function RowSessions(props: RowSessionsProps) {
   return seen.map(object => <Session key={object} {...props} object={object} />);
 }
 
+/** How long a linked comment waits for the first rows of its table. */
+const ROWS_WAIT_MS = 10_000;
+
 /** The sentence a refused row key shows. The server's own words never reach the screen. */
 export function rowKeyErrorText(error: unknown): string {
   if (!(error instanceof ApiError)) return "The row key was not saved. Check your connection and try again.";
@@ -116,9 +119,28 @@ function Session({ store, ws, workbookId, object, canComment, rev }: RowSessions
   const linkDone = useRef<string | null>(null);
   useEffect(() => {
     if (linked === null || linkDone.current === linked.id || show === undefined || source === null || columns === undefined || !ready) return;
-    linkDone.current = linked.id;
     const read = comments.open.find(t => t.id === linked.id) ?? linked;
-    show(findRow(read, columns, source));
+    const done = (row: number | null) => {
+      linkDone.current = linked.id;
+      show(row);
+    };
+    /** The threads can be here before the first rows: then the row is looked for once those are read. */
+    const look = (): boolean => {
+      const row = findRow(read, columns, source);
+      if (row === null && source.loadedRows()[Symbol.iterator]().next().done === true) return false;
+      done(row);
+      return true;
+    };
+    if (look()) return;
+    const stop = source.subscribe(() => {
+      if (linkDone.current !== linked.id && look()) stop();
+    });
+    // No rows at all, or none to be had: the table alone is shown.
+    const timer = setTimeout(() => linkDone.current !== linked.id && done(null), ROWS_WAIT_MS);
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
   }, [linked, show, source, columns, ready, comments.open]);
   return null;
 }

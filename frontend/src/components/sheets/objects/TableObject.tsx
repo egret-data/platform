@@ -183,6 +183,13 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   const select = useCallback((row: number, col: number) => setSelection({ ...NOTHING, current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } }), []);
   const root = useRef<HTMLDivElement | null>(null);
   const focusTable = useCallback(() => (gridRef.current === null ? root.current?.focus() : gridRef.current.focus()), []);
+  // Asked for together with a selection, and given once that one is drawn: a grid focused without a selection picks its first cell.
+  const [focusAsked, setFocusAsked] = useState(0);
+  useEffect(() => {
+    if (focusAsked === 0) return;
+    const frame = requestAnimationFrame(focusTable);
+    return () => cancelAnimationFrame(frame);
+  }, [focusAsked, focusTable]);
   const enter = useCallback(
     ({ row, col }: { row: number; col: number }, now = false) => {
       const { y, height: count } = visible.current;
@@ -196,7 +203,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
       } else {
         onSelect?.(table.id);
         select(row, col);
-        requestAnimationFrame(focusTable);
+        setFocusAsked(n => n + 1);
       }
       if (row < y || row >= y + count) scrollToRow(row);
     },
