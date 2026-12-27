@@ -168,11 +168,18 @@ impl FakeEngine {
                 ..Default::default()
             }));
         }
+        // An engine owes no order to a statement that asks for none: the last rows come first.
+        let unordered = !sql.contains("ORDER BY");
         let cmps = v_comparisons(sql);
         let skip = num_after(sql, " OFFSET ").unwrap_or(0) as usize;
-        let limit = num_after(sql, " LIMIT ").unwrap_or(0) as usize;
-        let rows: Vec<Vec<Value>> = d
-            .rows
+        let limit = num_after(sql, " LIMIT ")
+            .or_else(|| num_after(sql, "\nLIMIT "))
+            .unwrap_or(0) as usize;
+        let mut source = d.rows.clone();
+        if unordered {
+            source.reverse();
+        }
+        let rows: Vec<Vec<Value>> = source
             .iter()
             .filter(|v| {
                 cmps.iter().all(|(op, n)| match *op {
@@ -929,13 +936,16 @@ async fn a_keyed_source_uses_only_its_key_as_tie_breaker() {
         probe.contains("FOR VERSION AS OF 42"),
         "probe is pinned: {probe}"
     );
-    // The seek and the first screen order by the same key.
+    // The first screen does not wait for the key: the same order, spelled out to the end.
     let seek = f.engine.window_calls().last().unwrap().1.clone();
     assert!(!seek.contains("\"name\" ASC"), "{seek}");
     let (s, _, _) = f.window(wb, &f.owner_tok, &session, 0, 3).await;
     assert_eq!(s, StatusCode::OK);
     let first = f.engine.window_calls().last().unwrap().1.clone();
-    assert!(!first.contains("\"name\" ASC"), "{first}");
+    assert!(
+        first.contains("ORDER BY \"id\" ASC NULLS LAST, \"name\" ASC NULLS LAST LIMIT 3"),
+        "{first}"
+    );
     // One probe per (source, viewer): cached.
     let (s, _, _) = f.window(wb, &f.owner_tok, &session, 700_000, 3).await;
     assert_eq!(s, StatusCode::OK);
@@ -1712,4 +1722,76 @@ async fn out_of_range_limit_or_offset_is_a_400_naming_the_field() {
     }
     assert!(f.engine.window_calls().is_empty());
     assert!(f.engine.boundary_calls().is_empty());
+}
+
+/// Every row of the tab as a full scroll shows it, in windows of 500.
+async fn scroll(f: &Fixture, wb: Uuid, session: &Option<String>, rows: usize) -> Vec<i64> {
+    let mut shown = Vec::new();
+    for offset in (0..rows).step_by(500) {
+        let (s, v) = f
+            .window_ready(wb, &f.owner_tok, session, offset as u64, 500)
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        shown.extend(vs(&v));
+    }
+    shown
+}
+
+#[tokio::test]
+async fn a_full_scroll_of_an_unsorted_tab_shows_every_row_once() {
+    let f = fixture().await;
+    let rows: Vec<i64> = (0..1_700).collect();
+    set_data(&f, rows.clone(), false);
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let mut shown = scroll(&f, wb, &session, rows.len()).await;
+    let count = shown.len();
+    shown.sort_unstable();
+    shown.dedup();
+    assert_eq!(count - shown.len(), 0, "rows shown twice");
+    assert_eq!(shown, rows, "rows never shown");
+}
+
+#[tokio::test]
+async fn small_first_windows_of_an_unsorted_tab_agree_with_each_other_and_without_a_session() {
+    let f = fixture().await;
+    let rows: Vec<i64> = (0..600).collect();
+    set_data(&f, rows, false);
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    for session in [session, None] {
+        let (_, _, a) = f.window(wb, &f.owner_tok, &session, 0, 100).await;
+        let (_, _, b) = f.window(wb, &f.owner_tok, &session, 100, 100).await;
+        assert_eq!(vs(&a), (0..100).collect::<Vec<_>>());
+        assert_eq!(vs(&b), (100..200).collect::<Vec<_>>());
+    }
+}
+
+#[tokio::test]
+async fn the_first_screen_does_not_wait_for_the_key_probe() {
+    let f = fixture().await;
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let before = f.engine.log.lock().unwrap().len();
+    let (s, _, v) = f.window(wb, &f.owner_tok, &session, 0, 500).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sqls: Vec<String> = f.engine.log.lock().unwrap()[before..]
+        .iter()
+        .map(|q| q.1.clone())
+        .collect();
+    assert!(!sqls.is_empty());
+    for sql in &sqls {
+        assert!(sql.contains("ORDER BY \"id\" ASC"), "{sql}");
+    }
+    assert_eq!(f.engine.probes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_source_with_no_orderable_column_still_shows_its_first_screen() {
+    let f = fixture().await;
+    f.engine.only_map.store(true, Ordering::SeqCst);
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, _, v) = f.window(wb, &f.owner_tok, &session, 0, 500).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
 }

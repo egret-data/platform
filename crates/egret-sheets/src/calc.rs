@@ -172,9 +172,15 @@ fn ordered_source(from: &str, columns: &[EngineColumn], sort: &[SortSpec]) -> St
             }
         }
     }
-    for c in columns {
-        if is_orderable(&c.ty) && seen.insert(c.name.clone()) {
-            order.push(format!("{} ASC NULLS LAST", quote_ident(&c.name)));
+    // The order of the rows on screen (`index::total_order`): the first match is the first seen.
+    let names: Vec<String> = columns
+        .iter()
+        .filter(|c| is_orderable(&c.ty))
+        .map(|c| c.name.clone())
+        .collect();
+    for name in crate::index::likely_keys_first(columns, &names) {
+        if seen.insert(name.clone()) {
+            order.push(format!("{} ASC NULLS LAST", quote_ident(&name)));
         }
     }
     format!(

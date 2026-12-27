@@ -130,7 +130,7 @@ fn plans(t: &SheetTab) -> (CalcPlan, TabPlan) {
         now: calc::now_context(chrono::Utc::now()),
         max_calc_columns: 50,
     });
-    let tp = plan_tab(t, &calc, &cols, &["i".to_string()]).expect("plan");
+    let tp = plan_tab(t, &calc, &cols, Some("i")).expect("plan");
     (calc, tp)
 }
 

@@ -627,9 +627,8 @@ async fn open_table_pins_the_iceberg_snapshot_and_window_reads_it() {
     );
     assert_eq!(
         sqls.last().unwrap(),
-        "SELECT \"amount\", \"shipped\", \"at\", \"select\", \"we\"\"ird\" FROM \"iceberg\".\"sales\".\"orders\" FOR VERSION AS OF 42\nLIMIT 50"
+        "SELECT * FROM \"iceberg\".\"sales\".\"orders\" FOR VERSION AS OF 42 ORDER BY \"amount\" ASC NULLS LAST, \"shipped\" ASC NULLS LAST, \"at\" ASC NULLS LAST, \"select\" ASC NULLS LAST, \"we\"\"ird\" ASC NULLS LAST LIMIT 50"
     );
-    assert!(!sqls.last().unwrap().contains("ORDER BY"));
     assert_eq!(
         w["rows"][0],
         json!([
@@ -687,12 +686,9 @@ async fn snapshot_id_as_string_and_offsets_use_the_dialect() {
         )
         .await;
     assert_eq!(s, StatusCode::OK);
-    assert!(f
-        .engine
-        .sqls()
-        .last()
-        .unwrap()
-        .ends_with("FOR VERSION AS OF 7\nOFFSET 100\nLIMIT 25"));
+    let last = f.engine.sqls().last().unwrap().clone();
+    assert!(last.contains("FOR VERSION AS OF 7 ORDER BY "), "{last}");
+    assert!(last.ends_with(" OFFSET 100 LIMIT 25"), "{last}");
 }
 
 #[tokio::test]
@@ -714,7 +710,7 @@ async fn non_iceberg_or_empty_tables_open_live() {
             .window(wb, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 10 }))
             .await;
         assert_eq!(s, StatusCode::OK, "{w}");
-        assert_eq!(f.engine.sqls().last().unwrap(), "SELECT \"amount\", \"shipped\", \"at\", \"select\", \"we\"\"ird\" FROM \"iceberg\".\"sales\".\"orders\"\nLIMIT 10");
+        assert_eq!(f.engine.sqls().last().unwrap(), "SELECT * FROM \"iceberg\".\"sales\".\"orders\" ORDER BY \"amount\" ASC NULLS LAST, \"shipped\" ASC NULLS LAST, \"at\" ASC NULLS LAST, \"select\" ASC NULLS LAST, \"we\"\"ird\" ASC NULLS LAST LIMIT 10");
     }
 }
 
@@ -746,7 +742,7 @@ async fn sql_source_is_checked_read_only_wrapped_and_not_pinned() {
         .sqls()
         .last()
         .unwrap()
-        .contains("FROM (\nSELECT a FROM t\n) AS _egret_sql\nLIMIT 5"));
+        .contains("FROM (\nSELECT a FROM t\n) AS _egret_sql ORDER BY "));
 }
 
 #[tokio::test]
@@ -1235,7 +1231,7 @@ async fn the_session_reads_the_saved_version_it_names() {
         .sqls()
         .last()
         .unwrap()
-        .contains("\"lineitem\"\nLIMIT 5"));
+        .contains("\"lineitem\" ORDER BY "));
     // A session naming a version that no longer exists is expired.
     let gone = f.token(wb, "t1", f.owner, 9_999, chrono::Utc::now());
     let (s, v) = f
@@ -1600,7 +1596,7 @@ async fn a_forbidden_history_probe_opens_the_table_live_and_unpinned() {
         .await;
     assert_eq!(s, StatusCode::OK, "{w}");
     let last = f.engine.sqls().last().unwrap().clone();
-    assert!(last.contains("\"orders\"\nLIMIT 5"), "{last}");
+    assert!(last.contains("\"orders\" ORDER BY "), "{last}");
     assert!(!last.contains("FOR VERSION AS OF"), "{last}");
 }
 
