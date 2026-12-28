@@ -51,10 +51,77 @@ pub(crate) async fn lookup(
     src: &ResolvedSource,
     columns: &[String],
 ) -> anyhow::Result<Option<Vec<ColumnMask>>> {
+    let Some(Subject {
+        username,
+        catalog_id,
+    }) = subject(pool, ctx, src).await?
+    else {
+        return Ok(None);
+    };
     let Some(target) = src.pin_target() else {
         return Ok(None);
     };
-    let Some(catalog) = &target.catalog else {
+    let mut conn = pool.acquire().await?;
+    let flags = egret_perm_compile::column_mask_answers(
+        &mut conn,
+        &username,
+        catalog_id,
+        &target.schema,
+        &target.table,
+        columns,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Ok(Some(flags))
+}
+
+/// Whether the policies surely show the viewer every one of `columns` as stored, and every row.
+/// `false` when Egret cannot tell.
+pub(crate) async fn reads_everything(
+    pool: &sqlx::PgPool,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+    columns: &[String],
+) -> anyhow::Result<bool> {
+    let (Some(who), Some(target)) = (subject(pool, ctx, src).await?, src.pin_target()) else {
+        return Ok(false);
+    };
+    let mut conn = pool.acquire().await?;
+    egret_perm_compile::reads_everything(
+        &mut conn,
+        &who.username,
+        who.catalog_id,
+        &target.schema,
+        &target.table,
+        columns,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e:?}"))
+}
+
+/// Whether the policies can be asked about the viewer and `src` at all.
+pub(crate) async fn can_tell(
+    pool: &sqlx::PgPool,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+) -> anyhow::Result<bool> {
+    Ok(subject(pool, ctx, src).await?.is_some())
+}
+
+/// Whom the policies are asked about, and in which catalog.
+struct Subject {
+    username: String,
+    catalog_id: Uuid,
+}
+
+/// `None` when Egret cannot tell which principal the engine session runs as, or the source is
+/// not a table of a registered catalog.
+async fn subject(
+    pool: &sqlx::PgPool,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+) -> anyhow::Result<Option<Subject>> {
+    let Some(catalog) = src.pin_target().and_then(|t| t.catalog.as_ref()) else {
         return Ok(None);
     };
     // The flag is about the principal the engine session runs as. Only a
@@ -89,16 +156,8 @@ pub(crate) async fn lookup(
     let Some(catalog_id) = catalog_id else {
         return Ok(None);
     };
-    let mut conn = pool.acquire().await?;
-    let flags = egret_perm_compile::column_mask_answers(
-        &mut conn,
-        &username,
+    Ok(Some(Subject {
+        username,
         catalog_id,
-        &target.schema,
-        &target.table,
-        columns,
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    Ok(Some(flags))
+    }))
 }

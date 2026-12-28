@@ -756,6 +756,89 @@ pub async fn stored_schema_fields_via(
     Ok(found.as_ref().map(top_level_fields))
 }
 
+/// The fields of a live table as `(field id, name)`, those inside a struct, list or map too:
+/// those a snapshot was written with, and those the table has now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotFields {
+    pub at_snapshot: Vec<(i64, String)>,
+    pub now: Vec<(i64, String)>,
+    /// The names of the table's columns now, top level only.
+    pub columns_now: Vec<String>,
+}
+
+/// The columns of `schema.table` at snapshot `snapshot_id` and now. `None` when the warehouse
+/// holds no such live table, or the table no such snapshot.
+pub async fn snapshot_fields_via(
+    conn: &mut sqlx::PgConnection,
+    warehouse_id: Uuid,
+    schema: &str,
+    table: &str,
+    snapshot_id: i64,
+) -> Result<Option<SnapshotFields>, CompileError> {
+    let found: Option<(Value, Value)> = sqlx::query_as(
+        "SELECT was.schema, now.schema \
+           FROM catalog.warehouses w \
+           JOIN lakekeeper.tabular ti ON ti.warehouse_id::text = w.lakekeeper_warehouse_id \
+           JOIN lakekeeper.table_snapshot sn \
+             ON sn.warehouse_id = ti.warehouse_id AND sn.table_id = ti.tabular_id \
+           JOIN lakekeeper.table_schema was \
+             ON was.warehouse_id = ti.warehouse_id AND was.table_id = ti.tabular_id \
+            AND was.schema_id = sn.schema_id \
+           JOIN lakekeeper.table_current_schema tcs \
+             ON tcs.warehouse_id = ti.warehouse_id AND tcs.table_id = ti.tabular_id \
+           JOIN lakekeeper.table_schema now \
+             ON now.warehouse_id = ti.warehouse_id AND now.table_id = ti.tabular_id \
+            AND now.schema_id = tcs.schema_id \
+          WHERE w.id = $1 AND ti.typ = 'table' AND ti.deleted_at IS NULL \
+            AND ti.metadata_location IS NOT NULL \
+            AND cardinality(ti.tabular_namespace_name) = 1 \
+            AND lower(ti.tabular_namespace_name[1]) = lower($2) \
+            AND lower(ti.name) = lower($3) AND sn.snapshot_id = $4",
+    )
+    .bind(warehouse_id)
+    .bind(schema)
+    .bind(table)
+    .bind(snapshot_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| CompileError::from_db_in("reading a snapshot's schema", e))?;
+    Ok(found.map(|(was, now)| SnapshotFields {
+        at_snapshot: all_fields(&was),
+        now: all_fields(&now),
+        columns_now: top_level_fields(&now).into_iter().map(|(_, n)| n).collect(),
+    }))
+}
+
+/// Every named field of an Iceberg schema at any depth, `(field id, name)` in field-id order. The
+/// element of a list and the key and value of a map have ids but no name of their own.
+fn all_fields(schema: &Value) -> Vec<(i64, String)> {
+    let mut out = Vec::new();
+    let mut open = vec![schema];
+    while let Some(ty) = open.pop() {
+        for f in ty
+            .get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(id), Some(name)) = (
+                f.get("id").and_then(Value::as_i64),
+                f.get("name").and_then(Value::as_str),
+            ) {
+                out.push((id, name.to_string()));
+            }
+            open.extend(f.get("type"));
+        }
+        open.extend(
+            ["element", "key", "value"]
+                .iter()
+                .filter_map(|k| ty.get(*k)),
+        );
+    }
+    out.sort_by_key(|(id, _)| *id);
+    out
+}
+
 /// The top-level fields of an Iceberg schema, `(field id, name)` in field-id
 /// order, every field kept (two names folding equal included). Public: the
 /// table hook pairs a column rename by field id with it.
@@ -817,6 +900,20 @@ mod tests {
             {"id": 2, "name": "Email", "type": "string"},
         ]});
         assert_eq!(top_level_columns(&schema), vec!["Email"]);
+    }
+
+    #[test]
+    fn all_fields_reaches_into_structs_lists_and_maps() {
+        let of = |id: i64, name: &str, ty: Value| json!({"id": id, "name": name, "type": ty});
+        let inner = |id: i64, name: &str| json!({"type": "struct", "fields": [of(id, name, json!("string"))]});
+        let schema = json!({"type": "struct", "fields": [
+            of(1, "s", inner(4, "a")),
+            of(2, "l", json!({"type": "list", "element-id": 5, "element": inner(6, "b")})),
+            of(3, "m", json!({"type": "map", "key-id": 7, "key": "string", "value-id": 8, "value": inner(9, "c")})),
+        ]});
+        let got = all_fields(&schema);
+        let want = [(1, "s"), (2, "l"), (3, "m"), (4, "a"), (6, "b"), (9, "c")];
+        assert_eq!(got, want.map(|(i, n)| (i, n.to_string())));
     }
 
     #[test]

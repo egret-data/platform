@@ -341,8 +341,8 @@ pub(crate) async fn connect_as(
 }
 
 /// The connection as its own configured service user: no impersonated
-/// session user, no viewer JWT. Used ONLY by `current_snapshot_as_service`,
-/// whose statement is fixed metadata SQL — never for a caller's statement.
+/// session user, no viewer JWT. Used ONLY by `current_snapshot_as_service` and
+/// `schema_log_as_service`, whose statements are fixed metadata SQL — never for a caller's statement.
 ///
 /// Same fail-closed workspace scope check as [`connect_as`], before any secret
 /// is opened or connection made.
@@ -510,11 +510,50 @@ impl egret_query_api::QueryExecPort for EngineState {
             .rows
             .first()
             .and_then(|r| r.first())
-            .and_then(|v| match v {
-                serde_json::Value::Number(n) => n.as_i64(),
-                serde_json::Value::String(s) => s.trim().parse().ok(),
-                _ => None,
-            }))
+            .and_then(whole_number))
+    }
+
+    async fn schema_log_as_service(
+        &self,
+        ws: Uuid,
+        database_id: Uuid,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+        timeout: Duration,
+    ) -> Result<Vec<egret_query_api::SchemaLogLine>, Error> {
+        let (spec, engine) = connect_as_service(self, ws, database_id).await?;
+        if engine != crate::Engine::Trino {
+            return Err(Error::DependencyUnavailable(
+                "this engine has no Iceberg metadata log".into(),
+            ));
+        }
+        let sql = egret_query_api::iceberg_schema_log_sql(catalog, schema, table);
+        let limits = Limits {
+            max_rows: egret_query_api::SCHEMA_LOG_MAX,
+            timeout,
+        };
+        let res = run_bounded(&spec, &sql, &[], limits).await?;
+        let at = |r: &[serde_json::Value], i: usize| r.get(i).and_then(whole_number);
+        Ok(res
+            .rows
+            .iter()
+            .map(|r| egret_query_api::SchemaLogLine {
+                snapshot: at(r, 0),
+                schema: at(r, 1),
+                // An unreadable count is never the "exactly one" a caller looks for.
+                entries: at(r, 2).unwrap_or(0),
+            })
+            .collect())
+    }
+}
+
+/// A whole number as an engine answers it: Trino sends a bigint as a number or as text.
+fn whole_number(v: &serde_json::Value) -> Option<i64> {
+    match v {
+        serde_json::Value::Number(n) => n.as_i64(),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
     }
 }
 
