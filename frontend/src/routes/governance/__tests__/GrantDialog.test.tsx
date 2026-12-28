@@ -49,6 +49,7 @@ vi.mock("@/components/perm/ScopePicker", () => ({
   ),
 }));
 
+import { toast } from "sonner";
 import * as permApi from "@/api/generated/perm/perm";
 import * as governance from "@/api/generated/control-plane-governance/control-plane-governance";
 import { ApiError } from "@/api/client";
@@ -438,5 +439,43 @@ describe("GrantDialog — a preview that did not succeed says so (review M-7)", 
 
     expect(await screen.findByText(/scope names no catalog/)).toBeInTheDocument();
     expect(screen.queryByText(/HTTP/)).not.toBeInTheDocument();
+  });
+});
+
+describe("GrantDialog — older versions", () => {
+  const OLDER = {
+  checked: true,
+  total: 1,
+  columns: [
+    {
+      catalog: "wh",
+      schema: "sales",
+      table: "orders",
+      column: "email",
+      snapshots: 3,
+      newestSnapshotAt: "2026-12-20T10:00:00Z",
+      current_name: "email_address",
+      same_column_now: true,
+      named_in_expression: false,
+    },
+  ],
+};
+
+  test("the preview lists the older versions, and saving reports what the server answered", async () => {
+    const warning = vi.spyOn(toast, "warning");
+    previewMutateAsync.mockResolvedValueOnce({
+      status: 200,
+      data: { ...OK_PREVIEW.data, compile: { ...OK_PREVIEW.data.compile, older_versions: OLDER } },
+    });
+    patchMutateAsync.mockResolvedValueOnce({ status: 200, data: { older_versions: OLDER } });
+    const user = userEvent.setup();
+    renderDialog({ existing: EXISTING });
+
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    const notice = await screen.findByRole("group", { name: "Older versions" });
+    expect(notice).toHaveTextContent("wh.sales.orders.email: 3 kept snapshots");
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(warning).toHaveBeenCalledWith("Older versions", expect.anything()));
   });
 });

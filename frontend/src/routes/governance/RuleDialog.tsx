@@ -64,6 +64,8 @@ import {
   seedRule,
   type RuleEntry,
 } from "@/routes/governance/ruleDraft";
+import { OlderVersionsNotice } from "@/components/access/OlderVersionsNotice";
+import { reportOlderVersions } from "@/components/access/reportOlderVersions";
 
 /*
  * D7: `mask_type` is a fixed list in the UI even though the API takes a free
@@ -568,11 +570,11 @@ function RuleForm({
     setSaveError(null);
     setSaveFailure(null);
     try {
-      if (existing) {
-        await patchRule.mutateAsync({ id: existing.id, data: body });
-      } else {
-        await createRule.mutateAsync({ data: body });
-      }
+      reportOlderVersions(
+        existing
+          ? await patchRule.mutateAsync({ id: existing.id, data: body })
+          : await createRule.mutateAsync({ data: body }),
+      );
       if (draftKey) clearRuleDraft(draftKey);
       toast.success(existing ? "Rule updated." : "Rule created.");
       onOpenChange(false);
@@ -864,6 +866,7 @@ function RuleForm({
                 </>
               )}
               {/* Without an effect (an older server), the recompile is all there is to say: shown open. */}
+              <OlderVersionsNotice older={preview.compile.older_versions} />
               <RecompileDetails preview={preview} open={effect ? undefined : true} />
             </div>
           )}

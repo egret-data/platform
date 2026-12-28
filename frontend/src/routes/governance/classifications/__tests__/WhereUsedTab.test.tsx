@@ -139,8 +139,11 @@ describe("Where used: stale tables and columns", () => {
     open(usage({ data: { tables: STALE, tableCount: 3, columnCount: 3 } }));
     await screen.findByRole("link", { name: "orders" }, T);
     const attached = within(row("orders")).getAllByRole("cell")[1];
-    expect(badges(attached)).toEqual(["Renamed to mail", "Not in the table"]);
-    expect(attached.textContent).toBe("Columns: emailRenamed to mail, ghostNot in the table, id");
+    expect(badges(attached)).toEqual(["Renamed to mail", "Kept for older versions", "Not in the table"]);
+    expect(attached.textContent).toBe(
+      "Columns: emailRenamed to mailKept for older versions, ghostNot in the table, id" +
+        "Older versions of the table are read under the name email, and this classification protects them there. Keep it until they expire.",
+    );
   });
 });
 
