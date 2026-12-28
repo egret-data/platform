@@ -6,7 +6,7 @@
 //! change: a merge is written when its first row is reached, then each of its cells over it. The
 //! library keeps every merged cell in memory, which is why their total is limited.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -15,10 +15,11 @@ use serde_json::Value;
 
 use super::format::{classify, CellValue, DATE_FORMAT};
 use super::xlsx::{fit_text, set_sheet_name, workbook_beside, xlsx_err};
-use super::{Counts, ExportWarning, Result, Written};
+use super::{rules, Counts, ExportWarning, Result, Written};
 use crate::dto::{BorderSide, BorderStyle, Cell, CellRange, ColumnType, HAlign, VAlign, Wrap};
 use crate::import::detect::number_text;
 use crate::import::xlsx_formats::MAX_MERGED_CELLS;
+use crate::sheet::cond::Banding;
 use crate::sheet::content::{Grid, StyleAttrs, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT};
 use crate::sheet::overlay::date_serial;
 
@@ -32,6 +33,8 @@ const LIBRARY_COL_PX: u32 = 64;
 /// Excel's tallest row (409.5 pt) in pixels; the library holds its widest column (255
 /// characters, 1,790 px) itself.
 const MAX_ROW_PX: u32 = 546;
+/// Cells the alternating colours of one file may colour, blank ones included.
+const MAX_BANDED_CELLS: u64 = 200_000;
 /// Cells between looks at the stop flag.
 const CHECK_EVERY: usize = 1024;
 
@@ -55,27 +58,28 @@ pub struct StyledSheet {
     pub truncated: bool,
     /// Merges past the limit, or cut by the edge of the selection or by the row cap.
     pub merges_left_out: u64,
-    /// Conditional formatting rules and alternating colours that touch the file's cells.
+    /// First rule first.
+    pub rules: Vec<rules::FileRule>,
+    /// Conditional formatting rules and alternating colours that touch the file's cells and are
+    /// not in it.
     pub rules_left_out: u64,
 }
 
 impl StyledSheet {
     /// `grid` with the viewer's `value`s: the whole tab (as far as anything is written), or
-    /// `selection`; at most `max_rows` rows.
+    /// `selection`; at most `max_rows` rows. `name` is the tab's, `hidden` the ids of the rules
+    /// the viewer may not have ([`crate::sheet::model::SheetModel::hidden_rules`]), `tables` the
+    /// cells under connected tables.
     pub fn new<'v>(
         grid: &Grid,
         value: impl Fn(u32, u32) -> Option<&'v Cell>,
         selection: Option<CellRange>,
         max_rows: u64,
+        name: &str,
+        hidden: &BTreeSet<String>,
+        tables: &[CellRange],
     ) -> Self {
-        // Without a selection also those past the last filled cell.
-        let everything = CellRange {
-            r0: 0,
-            c0: 0,
-            r1: u32::MAX,
-            c1: u32::MAX,
-        };
-        let rules_left_out = rules_on(grid, &selection.unwrap_or(everything));
+        let bands = Bands::new(grid, selection, max_rows);
         let range = match selection {
             Some(r) => r,
             None => {
@@ -84,10 +88,15 @@ impl StyledSheet {
                 });
                 let corners = shown
                     .map(|(&k, _)| k)
-                    .chain(grid.merges.iter().map(|m| (m.r1, m.c1)));
+                    .chain(grid.merges.iter().map(|m| (m.r1, m.c1)))
+                    .chain(bands.whole.iter().map(|(_, r)| (r.r1, r.c1)));
                 let Some((r1, c1)) = corners.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))) else {
+                    // Rules on an empty tab are kept: the file is there to be filled in.
+                    let (rules, rules_left_out) =
+                        rules::of(grid, name, &value, None, hidden, tables);
                     return Self {
-                        rules_left_out,
+                        rules,
+                        rules_left_out: rules_left_out + bands.left_out,
                         ..Self::default()
                     };
                 };
@@ -110,10 +119,15 @@ impl StyledSheet {
             ..Self::default()
         };
 
-        out.rules_left_out = rules_left_out;
+        let part = CellRange { r1: last, ..range };
+        let part = (selection.is_some() || out.truncated).then_some(part);
+        let (rules, left_out) = rules::of(grid, name, &value, part, hidden, tables);
+        out.rules = rules;
+        out.rules_left_out = left_out + bands.left_out;
 
-        // By look, and whether it gets the format of a date.
-        let mut index: HashMap<(&StyleAttrs, bool), usize> = HashMap::new();
+        // By look, whether it gets the format of a date, and its alternating colour.
+        let mut index: HashMap<(&StyleAttrs, bool, Option<&str>), usize> = HashMap::new();
+        let mut written = BTreeSet::new();
         for (&(r, c), cell) in grid.cells.range((range.r0, 0)..=(last, u32::MAX)) {
             if c < range.c0 || c > range.c1 {
                 continue;
@@ -126,16 +140,43 @@ impl StyledSheet {
                 Some(serial) => (serial, cell.style.num_fmt.is_none()),
                 None => (v, false),
             };
-            let style = *index.entry((&cell.style, is_date)).or_insert_with(|| {
-                let mut style = cell.style.clone();
-                if is_date {
-                    style.num_fmt = Some(DATE_FORMAT.into());
-                }
-                out.styles.push(style);
-                out.styles.len() - 1
-            });
+            // The cell's own fill is the stronger one.
+            let band = bands.fill(r, c).filter(|_| cell.style.fill.is_none());
+            if band.is_some() {
+                written.insert((r, c));
+            }
+            let style = *index
+                .entry((&cell.style, is_date, band))
+                .or_insert_with(|| {
+                    let mut style = cell.style.clone();
+                    if let Some(fill) = band {
+                        style.fill = Some(fill.into());
+                    }
+                    if is_date {
+                        style.num_fmt = Some(DATE_FORMAT.into());
+                    }
+                    out.styles.push(style);
+                    out.styles.len() - 1
+                });
             out.cells.push((r, c, v, style));
         }
+        let own_fill = |k: &(u32, u32)| grid.cells.get(k).is_some_and(|c| c.style.fill.is_some());
+        let plain = StyleAttrs::default();
+        let mut blank: HashMap<&str, usize> = HashMap::new();
+        for (r, c, fill) in bands.cells() {
+            if r > last || written.contains(&(r, c)) || own_fill(&(r, c)) {
+                continue;
+            }
+            let style = *blank.entry(fill).or_insert_with(|| {
+                out.styles.push(StyleAttrs {
+                    fill: Some(fill.into()),
+                    ..plain.clone()
+                });
+                out.styles.len() - 1
+            });
+            out.cells.push((r, c, Cell::Null, style));
+        }
+        out.cells.sort_by_key(|&(r, c, ..)| (r, c));
 
         let mut merged = 0;
         for m in &grid.merges {
@@ -188,7 +229,73 @@ impl StyledSheet {
     }
 }
 
-fn color(hex: &str) -> Color {
+/// The alternating colours a file shows, as fills.
+struct Bands<'g> {
+    /// With the part of its range that is in the file.
+    whole: Vec<(&'g Banding, CellRange)>,
+    left_out: u64,
+}
+
+impl<'g> Bands<'g> {
+    /// Those of `grid` on `selection`. One that is not wholly inside [`MAX_BANDED_CELLS`] with
+    /// those before it is left out.
+    fn new(grid: &'g Grid, selection: Option<CellRange>, max_rows: u64) -> Self {
+        let mut out = Self {
+            whole: Vec::new(),
+            left_out: 0,
+        };
+        let first = selection.map_or(0, |s| s.r0);
+        let last = u64::from(first) + max_rows.max(1) - 1;
+        let last = u32::try_from(last).unwrap_or(u32::MAX);
+        let mut cells = 0;
+        for band in &grid.banding {
+            let b = &band.range;
+            let s = selection.unwrap_or(*b);
+            let on = CellRange {
+                r0: b.r0.max(s.r0),
+                c0: b.c0.max(s.c0),
+                r1: b.r1.min(s.r1).min(last),
+                c1: b.c1.min(s.c1),
+            };
+            if on.r0 > on.r1 || on.c0 > on.c1 {
+                continue;
+            }
+            let size = u64::from(on.r1 - on.r0 + 1) * u64::from(on.c1 - on.c0 + 1);
+            if cells + size > MAX_BANDED_CELLS {
+                out.left_out += 1;
+                continue;
+            }
+            cells += size;
+            out.whole.push((band, on));
+        }
+        out
+    }
+
+    fn of_row(band: &'g Banding, r: u32) -> &'g str {
+        let at = r - band.range.r0;
+        match &band.header {
+            Some(header) if at == 0 => header,
+            Some(_) if at % 2 == 1 => &band.first,
+            None if at.is_multiple_of(2) => &band.first,
+            _ => &band.second,
+        }
+    }
+
+    fn fill(&self, r: u32, c: u32) -> Option<&'g str> {
+        let holds = |on: &CellRange| (on.r0..=on.r1).contains(&r) && (on.c0..=on.c1).contains(&c);
+        let found = self.whole.iter().find(|(_, on)| holds(on));
+        found.map(|(band, _)| Self::of_row(band, r))
+    }
+
+    fn cells(&self) -> impl Iterator<Item = (u32, u32, &'g str)> + '_ {
+        self.whole.iter().flat_map(|&(band, on)| {
+            (on.r0..=on.r1)
+                .flat_map(move |r| (on.c0..=on.c1).map(move |c| (r, c, Self::of_row(band, r))))
+        })
+    }
+}
+
+pub(super) fn color(hex: &str) -> Color {
     u32::from_str_radix(hex.trim_start_matches('#'), 16).map_or(Color::Default, Color::RGB)
 }
 
@@ -262,7 +369,7 @@ fn format(s: &StyleAttrs) -> Format {
 
 /// A date (the label of a pivot's date group) as the number Excel keeps for it. Text before
 /// March 1900: Excel's calendar is a day off there.
-fn real_date(v: &Cell) -> Option<Cell> {
+pub(super) fn real_date(v: &Cell) -> Option<Cell> {
     let Cell::D { v } = v else { return None };
     let serial = date_serial(v).filter(|n| *n >= 61.0)?;
     Some(Cell::N {
@@ -341,7 +448,14 @@ fn write_all(
     for m in merges {
         merge(ws, m)?;
     }
+    rules::write(ws, &sheet.rules)?;
     Ok(!stop.load(Ordering::Relaxed))
+}
+
+/// The double `text` stands for digit by digit.
+pub(super) fn own_number(text: &str) -> Option<f64> {
+    let x = text.parse::<f64>().ok().filter(|x| x.is_finite())?;
+    (number_text(x) == text).then_some(x)
 }
 
 fn write_cell(
@@ -359,11 +473,9 @@ fn write_cell(
             CellValue::Number(_, x) => ws.write_number_with_format(r, c, x, f)?,
             // The sheet's own numbers are doubles: 0.1+0.2 has 17 digits and is still exactly
             // the number the cell holds. More digits than that came from a source: exact text.
-            CellValue::LongNumber(t) => match t.parse::<f64>() {
-                Ok(x) if x.is_finite() && number_text(x) == t => {
-                    ws.write_number_with_format(r, c, x, f)?
-                }
-                _ => ws.write_string_with_format(r, c, t.into_owned(), f)?,
+            CellValue::LongNumber(t) => match own_number(&t) {
+                Some(x) => ws.write_number_with_format(r, c, x, f)?,
+                None => ws.write_string_with_format(r, c, t.into_owned(), f)?,
             },
             CellValue::NotANumber => {
                 counts.not_a_number += 1;

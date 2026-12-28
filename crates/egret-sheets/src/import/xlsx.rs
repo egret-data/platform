@@ -644,7 +644,7 @@ fn read_inner(
         };
         match &read {
             Some(f) => {
-                warnings.extend(super::formats::notices(f));
+                warnings.extend(super::formats::notices(f, &chosen.name));
                 // Only the merges kept hide cells; under a dropped one every value stays.
                 for &(r0, c0, r1, c1) in &f.merges {
                     for (r, c) in (r0..=r1).flat_map(|r| (c0..=c1).map(move |c| (r, c))) {
