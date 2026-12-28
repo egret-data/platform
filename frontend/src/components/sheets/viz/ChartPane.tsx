@@ -45,6 +45,8 @@ const GONE: Record<"tab" | "pivot" | "range", string> = {
   pivot: "The pivot this chart uses was deleted. Pick another source.",
   range: "The sheet this chart uses was deleted. Pick another source.",
 };
+/** The server's sentence for the same (`viz/mod.rs`, `CellsGone`). */
+const CELLS_GONE = "The cells this chart uses were deleted. Pick another source.";
 
 function resolveSource(source: VizSource | undefined, tabs: readonly SheetTab[]): Resolved {
   if (source === undefined) return { ok: false, message: "Pick a source for this chart." };
@@ -57,6 +59,7 @@ function resolveSource(source: VizSource | undefined, tabs: readonly SheetTab[])
       : { ok: false, message: GONE.tab };
   }
   if (kind === "range") {
+    if ("range" in source && source.range.gone === true) return { ok: false, message: CELLS_GONE };
     return found !== undefined && foundKind === "sheet"
       ? { ok: true, kind, openKey: key, sourceTab: found, sourceName: found.name }
       : { ok: false, message: GONE.range };

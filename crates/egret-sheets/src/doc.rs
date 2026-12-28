@@ -111,7 +111,7 @@ pub const MAX_VIZ_PARAMS_BYTES: usize = 64 * 1024;
 pub const MAX_RANGE_CELLS: u64 = 10_000;
 
 const VIZ_KEYS: &[&str] = &["source", "viz_type", "params", "filters"];
-const RANGE_SOURCE_KEYS: &[&str] = &["tab", "range", "headers"];
+const RANGE_SOURCE_KEYS: &[&str] = &["tab", "range", "headers", "gone"];
 const CELL_RANGE_KEYS: &[&str] = &["r0", "c0", "r1", "c1"];
 
 fn unknown_key(obj: &Value, allowed: &[&str], at: &str) -> Result<(), ValidationError> {
@@ -318,7 +318,10 @@ pub(crate) fn check_viz_node(
     if is_pivot && want != TabKind::Data {
         return Err(ValidationError::new(source_at, "a pivot reads a data tab"));
     }
-    let Some(found) = kind_of(key) else {
+    // Cells that are gone need no sheet: it may be deleted like any other.
+    let gone = matches!(&viz.source, VizSource::Range(r) if r.gone);
+    let found = if gone { Some(want) } else { kind_of(key) };
+    let Some(found) = found else {
         return Err(ValidationError::new(
             "tabs",
             format!("{name} uses this tab"),

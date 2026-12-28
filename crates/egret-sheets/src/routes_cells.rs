@@ -290,7 +290,7 @@ pub(crate) async fn open_sheet(
     let at = crate::refresh::point::open_at(st, wb.id, action == audit::REFRESH).await?;
     // One resolution per source for the whole open: the formulas and the headers of the tables.
     let reads = crate::refresh::point::Reads::new(at);
-    let crate::lift_engine::LiftPins { pins, warned } =
+    let crate::lift_engine::LiftPins { pins, warned, .. } =
         crate::lift_engine::lift_pins(st, ctx, wb, &reads).await?;
     let claims = SessionClaims::new(
         wb.id,

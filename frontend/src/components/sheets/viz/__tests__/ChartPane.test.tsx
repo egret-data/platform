@@ -170,6 +170,18 @@ describe("ChartPane", () => {
     expect(h.open).toHaveBeenCalledWith("acme", "wb1", "t1", expect.anything());
   });
 
+  it("says that the cells of a range were deleted and runs nothing, until another range is typed", async () => {
+    const range = { r0: 0, c0: 0, r1: 4, c1: 1 };
+    const { u, onChange } = setup(chart({ source: { range: { tab: "s1", range, headers: false, gone: true } } }));
+    expect(await screen.findByText("The cells this chart uses were deleted. Pick another source.")).toBeInTheDocument();
+    expect(h.run).not.toHaveBeenCalled();
+    // The old address is empty, so typing it again is a new choice.
+    const field = screen.getByLabelText("Range");
+    expect(field).toHaveValue("");
+    await u.type(field, "A1:B5{Enter}");
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ source: { range: { tab: "s1", range, headers: false } } }));
+  });
+
   it("on a range offers the headers the first run returned", async () => {
     h.open.mockImplementation(async () => ({ status: 200, data: { kind: "sheet", session: "sheet-sess", columns: [], data_as_of: "2026-12-23T00:00:00Z", pinned: false } }));
     h.run.mockImplementation(async () => ({ status: 200, data: { ...RESULT, columns: [{ name: "Month", type: "varchar" }, { name: "Units", type: "double" }], rows: cells([]) } }));

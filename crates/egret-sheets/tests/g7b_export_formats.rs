@@ -823,7 +823,7 @@ fn a_rule_on_scattered_ranges_is_the_same_rule_in_every_program() {
     assert_eq!(rules_of(&import(&export(&g), None)), rules_of(&g));
 }
 
-/// The tab's rules colour nothing under a connected table, and its cells are blank in the file.
+/// The tab's rules colour nothing under a connected table, whose rows are there in the file.
 #[test]
 fn a_rule_leaves_the_cells_of_a_table_alone() {
     let ranges = |s: &StyledSheet| -> Vec<Vec<CellRange>> {
@@ -848,9 +848,15 @@ fn a_rule_leaves_the_cells_of_a_table_alone() {
     );
     assert_eq!(formulas_written(&s), ["$A2>1"]);
     // At the corner, where the first piece is not where the rule began.
+    g.cond_formats = vec![rule("a", &[area(1, 0, 8, 4)], formula("=$F2>1"))];
     let s = styled_over(&g, &[area(1, 0, 4, 2)]);
     assert_eq!(ranges(&s), [[area(1, 3, 4, 4)], [area(5, 0, 8, 4)]]);
-    assert_eq!(formulas_written(&s), ["$A2>1", "$A6>1"]);
+    assert_eq!(formulas_written(&s), ["$F2>1", "$F6>1"]);
+    // One that reads a cell of the table: blank on the tab, not in the file.
+    let s = styled_over(&g, &[area(2, 5, 3, 6)]);
+    assert_eq!((s.rules.len(), s.rules_left_out), (0, 1));
+    let s = styled_over(&g, &[area(9, 5, 12, 6)]);
+    assert_eq!((s.rules.len(), s.rules_left_out), (1, 0));
     // Wholly under it: nothing to colour, nothing to tell.
     let s = styled_over(&g, &[area(0, 0, 50, 9)]);
     assert_eq!((s.rules.len(), s.rules_left_out), (0, 0));
@@ -859,13 +865,32 @@ fn a_rule_leaves_the_cells_of_a_table_alone() {
     g.cond_formats = vec![rule("a", &[area(0, 0, 90, 4)], empty())];
     let s = styled_over(&g, &many);
     assert_eq!((s.rules.len(), s.rules_left_out), (0, 1));
-    // These colour no blank cell, or have a check: they keep their range.
+    // Those that colour filled cells leave them alone too.
     g.cond_formats = vec![
         rule("a", &[area(0, 0, 4, 1)], number("lt", "5", None)),
         rule("b", &[area(0, 0, 4, 1)], json!({ "kind": "not_empty" })),
     ];
     let s = styled_over(&g, &[table]);
-    assert_eq!(ranges(&s), [[area(0, 0, 4, 1)], [area(0, 0, 4, 1)]]);
+    assert_eq!(ranges(&s), [[area(0, 0, 1, 1)], [area(0, 0, 1, 1)]]);
+}
+
+/// Alternating colours too, and a typed cell that a table was put over is not in the file.
+#[test]
+fn a_table_covers_the_colours_and_cells_under_it() {
+    let mut g = Grid::default();
+    put(&mut g, 3, 1, "under", StyleAttrs::default());
+    put(&mut g, 0, 0, "own", StyleAttrs::default());
+    g.banding = vec![band(area(1, 0, 4, 3), None)];
+    let s = styled_over(&g, &[area(2, 1, 9, 5)]);
+    let at: Vec<(u32, u32)> = s.cells.iter().map(|c| (c.0, c.1)).collect();
+    let row = |r| (0..4).map(move |c| (r, c));
+    let want: Vec<_> = std::iter::once((0, 0))
+        .chain(row(1))
+        .chain([(2, 0), (3, 0), (4, 0)])
+        .collect();
+    assert_eq!(at, want);
+    assert_eq!(s.rows, 5, "the rows of the table are not the sheet's own");
+    assert_eq!(s.columns, 6, "its columns have their width");
 }
 
 /// The most rules and ranges on the most cells: no range looks at its cells one by one.

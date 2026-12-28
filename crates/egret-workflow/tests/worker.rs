@@ -2951,6 +2951,17 @@ async fn drain_with(pool: &sqlx::PgPool, reg: &dyn Registry) -> usize {
     panic!("tick never stopped claiming; {total} runs finished");
 }
 
+/// ONE tick, for a test that then expects its own [`wake`] to find what failed.
+///
+/// [`drain_with`] cannot do it: every tick wakes before it claims, so on a
+/// server that stands still for longer than the retry's interval the drain's
+/// last, empty tick wakes the retry itself, and the test's `wake` names nobody.
+async fn tick_once(pool: &sqlx::PgPool, reg: &dyn Registry) -> usize {
+    egret_workflow::worker::tick(pool, 8, reg)
+        .await
+        .expect("tick")
+}
+
 /// **Property 6: a retry whose delay has elapsed is woken, and one whose delay
 /// has not is left alone.**
 ///
@@ -2998,7 +3009,7 @@ async fn a_retry_whose_delay_has_elapsed_is_woken_and_one_still_waiting_is_left_
 
     // Both first attempts fail, so both runs take `RETRYING` and a deadline.
     assert_eq!(
-        drain_with(&pool, &reg).await,
+        tick_once(&pool, &reg).await,
         2,
         "both first attempts must have run: {:?}",
         reg.seen()
@@ -6317,7 +6328,7 @@ async fn a_due_replay_is_woken_and_the_waker_stops_naming_it_once_it_exists(pool
     .expect("start waiting");
 
     assert_eq!(
-        drain_with(&pool, &reg).await,
+        tick_once(&pool, &reg).await,
         2,
         "both first attempts must have run: {:?}",
         reg.seen()
@@ -6438,7 +6449,11 @@ async fn a_replay_is_refused_inside_a_loop_sub_execution_and_taken_at_the_top_le
     )
     .await
     .expect("start the top-level flow");
-    drain_with(&pool, &reg).await;
+    assert_eq!(
+        tick_once(&pool, &reg).await,
+        2,
+        "the iteration's run and the control's"
+    );
 
     let iteration: Uuid = sqlx::query_scalar(
         "SELECT id FROM workflow.executions \
@@ -6823,7 +6838,7 @@ async fn a_replay_inherits_the_correlation_id_of_the_execution_it_replaces(pool:
     let root = start_execution(&pool, ws, None, source, serde_json::json!({}))
         .await
         .expect("start");
-    drain_with(&pool, &reg).await;
+    assert_eq!(tick_once(&pool, &reg).await, 1);
 
     async fn rendered(pool: &sqlx::PgPool, execution: Uuid) -> Option<String> {
         sqlx::query_scalar(
@@ -6846,7 +6861,7 @@ async fn a_replay_inherits_the_correlation_id_of_the_execution_it_replaces(pool:
     let replay = replay_of(&pool, root)
         .await
         .expect("the replacement exists");
-    drain_with(&pool, &reg).await;
+    assert_eq!(tick_once(&pool, &reg).await, 1);
 
     assert_ne!(replay, root, "the replay is a different execution");
     assert_eq!(
@@ -6941,7 +6956,7 @@ async fn a_second_resume_does_not_start_a_second_replay(pool: sqlx::PgPool) {
     )
     .await
     .expect("start");
-    drain_with(&pool, &reg).await;
+    assert_eq!(tick_once(&pool, &reg).await, 1);
     tokio::time::sleep(std::time::Duration::from_millis(1_300)).await;
 
     egret_workflow::worker::resume(&pool, root)
@@ -7136,7 +7151,7 @@ tasks:
     retry:
       behavior: CREATE_NEW_EXECUTION
       type: constant
-      interval: PT1S
+      interval: PT1M
       maxAttempts: 2
 ";
     file_flow(&db, ws, user, child_source).await;
@@ -7217,7 +7232,9 @@ tasks:
         "no replacement before the delay has elapsed"
     );
 
-    tokio::time::sleep(std::time::Duration::from_millis(1_300)).await;
+    // The parent went on for more ticks after the failure, and each of them wakes: a delay of a
+    // second could pass there.
+    pass_clock(&pool, child, 61_000).await;
     let woken = wake(&pool, 8).await.expect("wake");
     assert_eq!(
         woken,
@@ -7415,17 +7432,18 @@ async fn the_replay_metadata_is_unrepresentable_on_anything_but_a_replay(pool: s
 /// one: a policy with no attempt cap and a `maxDuration` is the only shape that
 /// reads `origin` at all.
 ///
-/// `PT2S` over `PT1S` intervals gives the shortest chain with both an end and a
-/// middle: the first execution's next retry is one second in, which is inside
-/// the budget, and the second's is **two** seconds into the ORIGINAL's clock,
+/// `PT2M` over `PT1M` intervals gives the shortest chain with both an end and a
+/// middle: the first execution's next retry is one minute in, which is inside
+/// the budget, and the second's is **two** minutes into the ORIGINAL's clock,
 /// which is not. An origin that reset per execution — or one whose sign was
-/// wrong — measures the second retry as one second again and the chain never
+/// wrong — measures the second retry as one minute again and the chain never
 /// ends.
 ///
-/// The margin is about a second on both sides and does not depend on how fast
-/// this machine is: the offset is at least the interval by construction
-/// (the replay is created no earlier than its deadline), and the failure that
-/// schedules each retry happens milliseconds into its own execution.
+/// The margin is about a minute on both sides: the offset is at least the
+/// interval by construction (the replay is created no earlier than its
+/// deadline), and the failure that schedules each retry comes soon after its own
+/// execution's start. With seconds, a server that stood still for one before the
+/// first failure ended the chain there.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_max_duration_chain_stops_when_the_original_clock_runs_out(pool: sqlx::PgPool) {
     egret_test_db::assert_database_url_is_exported();
@@ -7435,7 +7453,7 @@ async fn a_max_duration_chain_stops_when_the_original_clock_runs_out(pool: sqlx:
     let source = "id: dur\nnamespace: t\ntasks:\n  - id: a\n    \
                   type: io.kestra.plugin.core.log.Log\n    message: hi\n    retry:\n      \
                   behavior: CREATE_NEW_EXECUTION\n      type: constant\n      \
-                  interval: PT1S\n      maxDuration: PT2S\n";
+                  interval: PT1M\n      maxDuration: PT2M\n";
     let root = start_execution(&pool, ws, None, source, serde_json::json!({}))
         .await
         .expect("start");
@@ -7443,11 +7461,11 @@ async fn a_max_duration_chain_stops_when_the_original_clock_runs_out(pool: sqlx:
     assert_eq!(
         run_state(&pool, root, "a").await.as_deref(),
         Some("RETRIED"),
-        "the first retry is one second in, well inside PT2S: {}",
+        "the first retry is one minute in, well inside PT2M: {}",
         stuck(&pool, root, "a").await
     );
 
-    tokio::time::sleep(std::time::Duration::from_millis(1_300)).await;
+    pass_clock(&pool, root, 61_000).await;
     assert_eq!(wake(&pool, 8).await.expect("wake"), vec![root]);
     let second = replay_of(&pool, root)
         .await
@@ -7457,10 +7475,10 @@ async fn a_max_duration_chain_stops_when_the_original_clock_runs_out(pool: sqlx:
     assert_eq!(
         run_state(&pool, second, "a").await.as_deref(),
         Some("FAILED"),
-        "the second execution's next retry would be TWO seconds into the \
-         original's clock, which is not inside PT2S -- so it fails rather than \
+        "the second execution's next retry would be TWO minutes into the \
+         original's clock, which is not inside PT2M -- so it fails rather than \
          being retried. An origin measured from its OWN creation, or one with \
-         the sign flipped, reads one second and retries: {}",
+         the sign flipped, reads one minute and retries: {}",
         stuck(&pool, second, "a").await
     );
     assert_eq!(
@@ -7468,7 +7486,7 @@ async fn a_max_duration_chain_stops_when_the_original_clock_runs_out(pool: sqlx:
         None,
         "and no third delay is scheduled at all"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    pass_clock(&pool, second, 61_000).await;
     assert!(
         wake(&pool, 8).await.expect("wake").is_empty(),
         "nothing more is due"
@@ -9391,7 +9409,7 @@ async fn a_replay_keeps_its_depth(pool: sqlx::PgPool) {
         .expect("start");
     set_depth(&pool, root, 7).await;
     let reg = AlwaysFails::default();
-    drain_with(&pool, &reg).await;
+    assert_eq!(tick_once(&pool, &reg).await, 1);
     tokio::time::sleep(std::time::Duration::from_millis(1_300)).await;
     assert_eq!(wake(&pool, 8).await.expect("wake"), vec![root]);
     let replay = replay_of(&pool, root)
@@ -10519,7 +10537,7 @@ async fn a_retry_attempt_overwrites_its_own_uris_without_a_unique_violation(pool
         fail_first: true,
         ..WritesFiles::default()
     };
-    assert_eq!(drain_with(&pool, &reg).await, 1, "the first attempt");
+    assert_eq!(tick_once(&pool, &reg).await, 1, "the first attempt");
     assert_eq!(run_state(&pool, ex, "a").await.as_deref(), Some("RETRYING"));
     tokio::time::sleep(std::time::Duration::from_millis(1_300)).await;
     assert_eq!(wake(&pool, 8).await.expect("wake"), vec![ex]);

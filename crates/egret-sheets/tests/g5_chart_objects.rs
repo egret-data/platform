@@ -505,7 +505,10 @@ async fn a_home_on_a_deleted_sheet_stays_as_it_is() {
                      { "op": "insert_cols", "at": 0, "count": 2 }]);
     let (s, v) = b.ops("s3", ops).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(b.doc().await["tabs"][0]["objects"], before);
+    // The cells the chart reads are on this sheet: they follow, its home does not.
+    let mut after = before.clone();
+    after[0]["viz"]["source"]["range"]["range"] = json!({ "r0": 0, "c0": 2, "r1": 2, "c1": 3 });
+    assert_eq!(b.doc().await["tabs"][0]["objects"], after);
     b.ops_ok("s3", v["inverse"].clone()).await;
     assert_eq!(b.doc().await["tabs"][0]["objects"], before);
 }

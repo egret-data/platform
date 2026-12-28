@@ -236,6 +236,8 @@ pub enum VizError {
     Unsupported(String),
     /// The data tab (or pivot) the viz reads was deleted (`viz_source_missing`).
     SourceMissing,
+    /// The cells a chart reads were deleted (`viz_source_missing`).
+    CellsGone,
     /// A sheet-range source reached a path that reads data tabs (the run branches before).
     RangeSource,
     /// Something a sheet-range chart cannot do (`invalid_input`); the sentence is the message.
@@ -315,7 +317,7 @@ impl VizError {
         match self {
             VizError::FieldMissing(_) => "viz_field_missing",
             VizError::AggregateNotAllowed { .. } => "viz_aggregate_not_allowed",
-            VizError::SourceMissing => "viz_source_missing",
+            VizError::SourceMissing | VizError::CellsGone => "viz_source_missing",
             _ => "invalid_input",
         }
     }
@@ -389,6 +391,9 @@ impl VizError {
                 format!("This {noun} cannot be calculated.")
             }
             VizError::SourceMissing => "The data tab this chart uses was deleted.".to_string(),
+            VizError::CellsGone => {
+                "The cells this chart uses were deleted. Pick another source.".to_string()
+            }
             VizError::RangeInput(sentence) => (*sentence).to_string(),
         }
     }
