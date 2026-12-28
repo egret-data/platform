@@ -442,13 +442,13 @@ describe("TableObject: control, focus and zoom", () => {
     expect(sent("open")).toHaveLength(1);
   });
 
-  it("keys pressed in the table do not reach the sheet, except undo and redo", async () => {
+  it("keys pressed in the table do not reach the sheet, except undo and redo, F6, the menus' letters and Alt+↓", async () => {
     const onKey = vi.fn();
     render(wrap(<div onKeyDown={e => onKey(e.key)}><TableObject {...base} /></div>));
     await loaded();
     const inside = document.querySelector("[data-name='table-object']")!;
-    for (const init of [{ key: "Delete" }, { key: "x" }, { key: "b", ctrlKey: true }, { key: "z", ctrlKey: true }, { key: "y", metaKey: true }]) fireEvent.keyDown(inside, init);
-    expect(onKey.mock.calls.flat()).toEqual(["z", "y"]);
+    for (const init of [{ key: "Delete" }, { key: "x" }, { key: "b", ctrlKey: true }, { key: "z", ctrlKey: true }, { key: "y", metaKey: true }, { key: "F6" }, { key: "I", altKey: true, shiftKey: true }, { key: "ArrowDown", altKey: true }]) fireEvent.keyDown(inside, init);
+    expect(onKey.mock.calls.flat()).toEqual(["z", "y", "F6", "I", "ArrowDown"]);
   });
 
   it("a press anywhere on the table takes the focus at once, so the next key is not the sheet's", async () => {

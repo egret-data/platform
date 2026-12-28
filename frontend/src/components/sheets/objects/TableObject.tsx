@@ -407,7 +407,9 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
       event.preventDefault();
       onGoToRow();
     }
-    if (!((event.ctrlKey || event.metaKey) && (key === "z" || key === "y"))) event.stopPropagation();
+    // Nor are the ones that leave the grid or the sheet: F6, the menus' letters, Alt+↓.
+    const leaves = match(event.nativeEvent, "shell", isMacPlatform()) !== null || match(event.nativeEvent, "tabs", isMacPlatform()) !== null;
+    if (!leaves && !((event.ctrlKey || event.metaKey) && (key === "z" || key === "y"))) event.stopPropagation();
   };
 
   // In the press itself: the grid takes the focus only after the click, and a key pressed before that would go to the sheet, whose

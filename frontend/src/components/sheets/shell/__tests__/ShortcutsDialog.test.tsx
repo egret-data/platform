@@ -20,4 +20,20 @@ describe("ShortcutsDialog", () => {
     view.rerender(<ShortcutsDialog open onOpenChange={vi.fn()} comments />);
     expect(keysOf("Add comment")).toEqual(comment);
   });
+
+  it("lists the keys of a selected chart where a sheet can have charts", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const view = render(<ShortcutsDialog open onOpenChange={vi.fn()} />);
+    expect(screen.queryByRole("table", { name: "On a selected chart" })).toBeNull();
+    view.rerender(<ShortcutsDialog open onOpenChange={vi.fn()} charts />);
+    expect(screen.getByRole("table", { name: "On a selected chart" })).toBeInTheDocument();
+    expect(keysOf("Move by one cell")).toEqual(["↑", "↓", "←", "→"]);
+    expect(keysOf("Resize by one cell")).toEqual(["⇧↑", "⇧↓", "⇧←", "⇧→"]);
+    expect(keysOf("Duplicate the chart")).toEqual(["⌘D"]);
+    view.unmount();
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    render(<ShortcutsDialog open onOpenChange={vi.fn()} charts />);
+    expect(keysOf("Duplicate the chart")).toEqual(["Ctrl+D"]);
+    expect(keysOf("Previous chart")).toEqual(["Shift+Tab"]);
+  });
 });

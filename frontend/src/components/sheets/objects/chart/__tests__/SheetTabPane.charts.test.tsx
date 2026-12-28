@@ -42,7 +42,7 @@ let runs: { id: string; session: string }[];
 let answer: (id: string, n: number) => Reply | Promise<Reply>;
 /** Answers of `POST …/cells`, in order; then the change is made as the server makes it. */
 let replies: ({ status: number; body: object } | Promise<void>)[];
-const live: { now: WorkbookDoc; set: (d: WorkbookDoc) => void } = { now: null as never, set: () => {} };
+const docState: { now: WorkbookDoc; set: (d: WorkbookDoc) => void } = { now: null as never, set: () => {} };
 const rowsOf = (id: string, n = 1): Reply => ({ status: 200, body: { columns: [{ name: "region", type: "varchar" }, { name: "n", type: "double" }], rows: [[id, n]], truncated: false, warnings: [], masked_fields: [], data_as_of: "2026-12-27T00:00:00Z" } });
 const forbidden: Reply = { status: 403, body: { error: "no", code: "source_forbidden", object: "iceberg.sales.orders" } };
 
@@ -92,7 +92,7 @@ beforeEach(() => {
     if (own instanceof Promise) await own;
     else if (own !== undefined) return json(own);
     const { ops: sent } = JSON.parse(init!.body as string) as { ops: CellOp[] };
-    const before = live.now.tabs![0]!.objects ?? [];
+    const before = docState.now.tabs![0]!.objects ?? [];
     return json({ status: 200, body: { ...((await reply.json()) as object), inverse: [{ op: "object_move", id: "a", anchor: A.anchor }], objects: [{ tab: "s1", objects: make(before, sent) }] } });
   });
   vi.stubGlobal("ResizeObserver", class {
@@ -147,8 +147,8 @@ function Screen({ first, more, own }: { first: WorkbookDoc; more: Partial<SheetT
   const [doc, setDoc] = useState(first);
   const [queue] = useState(() => createRunQueue({ max: 3 }));
   useLayoutEffect(() => {
-    live.now = doc;
-    live.set = setDoc;
+    docState.now = doc;
+    docState.set = setDoc;
   });
   const charts = useMemo(() => ({ doc, queue, savedRev: 1, canSave: false, ...own }), [doc, queue, own]);
   return <SheetTabPane ws={WS} workbookId={WORKBOOK} tab="s1" mode="light" canWrite functions={FUNCTIONS} user="u1" initialCell={{ row: 0, col: 0 }} objects={doc.tabs![0]!.objects} currentRev={() => server.rev} onRev={() => {}} onObjects={(_rev, changed) => setDoc(d => withObjects(d, changed))} onOps={o => { ops = o; }} charts={charts} {...more} />;
@@ -247,10 +247,10 @@ describe("moving, sizing and stacking a chart", () => {
     // The first drop is made after a while …
     await dragBy(frame("a"), 250, 45);
     expect(box("a").style.transform).toBe("translate3d(360px, 63px, 0)");
-    expect(live.now.tabs![0]!.objects![0]!.anchor).toEqual({ r: 1, c: 1 });
+    expect(docState.now.tabs![0]!.objects![0]!.anchor).toEqual({ r: 1, c: 1 });
     await act(async () => refuse());
     await settle();
-    expect(live.now.tabs![0]!.objects![0]!.anchor).toEqual({ r: 3, c: 3 });
+    expect(docState.now.tabs![0]!.objects![0]!.anchor).toEqual({ r: 3, c: 3 });
     // … the second is refused.
     await dragBy(frame("a"), -250, 0);
     expect(box("a").style.transform).toBe("translate3d(360px, 63px, 0)");
@@ -282,7 +282,7 @@ describe("moving, sizing and stacking a chart", () => {
 });
 
 describe("the menu of a chart", () => {
-  const all = ["Edit chart", "Bring to front", "Send to back", "Bring forward", "Send backward", "Move to own sheet", "Save to dashboard", "Duplicate", "Delete"];
+  const all = ["Edit chart", "Bring to front", "Send to back", "Bring forward", "Send backward", "Move to own sheet", "Show data", "Save to dashboard", "Duplicate", "Delete"];
 
   it("has everything for a person who may do everything", async () => {
     const own = { canSave: true, onEdit: vi.fn(), onOwnSheet: vi.fn() };
@@ -299,15 +299,16 @@ describe("the menu of a chart", () => {
     expect(await screen.findByRole("dialog", { name: "Save to dashboard" })).toHaveTextContent("Adds Chart a as a tile.");
   });
 
-  it("a reader sees only what works for them: Save to dashboard, or no menu at all, and has no grips", async () => {
+  it("a reader sees only what works for them, and has no grips", async () => {
     const view = await mount([A], { canWrite: false }, { canSave: true, onEdit: vi.fn(), onOwnSheet: vi.fn() });
     await drawn();
-    expect(names(await menu("a"))).toEqual(["Save to dashboard"]);
+    expect(names(await menu("a"))).toEqual(["Show data", "Save to dashboard"]);
     expect(box("a").querySelector("[data-grip]")).toBeNull();
     view.unmount();
     await mount([A], { canWrite: false });
     await drawn();
-    expect(within(box("a")).queryByRole("button")).toBeNull();
+    expect(names(await menu("a"))).toEqual(["Show data"]);
+    await userEvent.keyboard("{Escape}");
     await dragBy(frame("a"), 250, 45);
     fireEvent.keyDown(frame("a"), { key: "Delete" });
     await settle();
@@ -317,7 +318,7 @@ describe("the menu of a chart", () => {
   it("on a phone a writer reads too: no stacking, copy or delete, by menu or by key", async () => {
     await mount([A], { viewOnly: true }, { canSave: true });
     await drawn();
-    expect(names(await menu("a"))).toEqual(["Save to dashboard"]);
+    expect(names(await menu("a"))).toEqual(["Show data", "Save to dashboard"]);
     fireEvent.keyDown(document.body, { key: "Escape" });
     fireEvent.keyDown(frame("a"), { key: "Delete" });
     await settle();
@@ -333,14 +334,16 @@ describe("the menu of a chart", () => {
     expect(sent()).toMatchObject([[{ op: "object_insert", object: { id: "o1", name: "Chart a (2)", anchor: { r: 2, c: 2 } } }]]);
     pointer("pointerdown", frame("a"), 300, 200);
     expect(document.activeElement).toBe(frame("a"));
-    // The sheet and the screen listen for keys too: of a chart's they hear only undo and redo.
+    // The sheet and the screen listen for keys too: of a chart's they hear only undo and redo, and the keys that leave the grid (F6) or the sheet (Alt+↓).
     const heard: string[] = [];
     const listen = (e: KeyboardEvent) => heard.push(e.key);
     window.addEventListener("keydown", listen);
     for (const key of ["x", "ArrowDown", "F2"]) fireEvent.keyDown(frame("a"), { key });
+    fireEvent.keyDown(frame("a"), { key: "F6" });
+    fireEvent.keyDown(frame("a"), { key: "ArrowDown", altKey: true });
     fireEvent.keyDown(frame("a"), { key: "z", ctrlKey: true });
     window.removeEventListener("keydown", listen);
-    expect(heard).toEqual(["z"]);
+    expect(heard).toEqual(["F6", "ArrowDown", "z"]);
     await settle();
     server.sheetOps.splice(1);
     fireEvent.keyDown(frame("a"), { key: "Delete" });
@@ -465,7 +468,7 @@ describe("a chart whose source was refused starts empty", () => {
     const { refreshSource } = await import("../../../viz/linking");
     await act(async () => refreshSource(client, WS, WORKBOOK, "t1").catch(() => undefined));
   };
-  const change = () => act(async () => live.set({ ...live.now, tabs: live.now.tabs!.map(t => (t.key === "s1" ? { ...t, objects: [{ ...A, viz: { ...A.viz, viz_type: "line" } }] } : t)) }));
+  const change = () => act(async () => docState.set({ ...docState.now, tabs: docState.now.tabs!.map(t => (t.key === "s1" ? { ...t, objects: [{ ...A, viz: { ...A.viz, viz_type: "line" } }] } : t)) }));
   const says = () => box("a").textContent;
 
   it.each([["its source is refreshed", refresh], ["someone changes it", change], ["it is run again", again]])("when %s", async (_, next) => {
@@ -587,7 +590,7 @@ describe("which charts run", () => {
     await mount([...on, chart("n1", { anchor: { r: 26, c: 0 } })]);
     await waitFor(() => expect(runs).toHaveLength(3));
     await settle(350);
-    await act(async () => live.set({ ...live.now, tabs: live.now.tabs!.map(t => (t.key === "s1" ? { ...t, objects: [...t.objects!, chart("v4", { anchor: { r: 3, c: 3 } })] } : t)) }));
+    await act(async () => docState.set({ ...docState.now, tabs: docState.now.tabs!.map(t => (t.key === "s1" ? { ...t, objects: [...t.objects!, chart("v4", { anchor: { r: 3, c: 3 } })] } : t)) }));
     await settle(50);
     expect(runs).toHaveLength(3);
     await act(async () => held.shift()!());
@@ -609,5 +612,307 @@ describe("which charts run", () => {
     fireEvent.keyDown(frame("a"), { key: "Escape" });
     await settle();
     expect(api!.object ?? null).toBeNull();
+  });
+});
+
+describe("the keyboard on a selected chart", () => {
+  const key = (k: string, more: object = {}, id = "a") => fireEvent.keyDown(frame(id), { key: k, ...more });
+  const live = () => document.querySelector("[data-name='chart-live']")!.textContent;
+  const placeOf = (id = "a") => box(id).style.transform;
+  const take = async (id = "a") => { pointer("pointerdown", frame(id), 300, 200); pointer("pointerup", window, 300, 200); await settle(); };
+  const focused = () => document.activeElement?.closest("[data-object-id]")?.getAttribute("data-object-id") ?? document.activeElement?.tagName;
+
+  it("held arrows are drawn at once, said, and saved once, 400 ms after the last press, as one undo step", async () => {
+    await mount();
+    await drawn();
+    await take();
+    for (let i = 0; i < 3; i++) key("ArrowRight", { repeat: i > 0 });
+    // The page behind does not scroll with it.
+    expect(key("ArrowDown")).toBe(false);
+    expect(placeOf()).toBe("translate3d(480px, 42px, 0)");
+    await settle(250);
+    key("ArrowDown");
+    expect(live()).toBe("Moved to E4");
+    await settle(250);
+    expect(sent()).toEqual([]);
+    await settle(300);
+    expect(sent()).toEqual([[{ op: "object_move", id: "a", anchor: { r: 3, c: 4 } }]]);
+    expect(placeOf()).toBe("translate3d(480px, 63px, 0)");
+    expect(focused()).toBe("a");
+    await act(async () => ops!.undo());
+    expect(ops!.canUndo).toBe(false);
+  });
+
+  it("Shift and the arrows size it by cells; with a move it is still one save", async () => {
+    await mount();
+    await drawn();
+    await take();
+    key("ArrowRight", { shiftKey: true });
+    expect(live()).toBe("Resized to 480 × 200");
+    expect(box("a").style.width).toBe("480px");
+    key("ArrowLeft");
+    await settle(500);
+    expect(sent()).toEqual([[{ op: "object_resize", id: "a", px: { w: 480, h: 200 } }, { op: "object_move", id: "a", anchor: { r: 1, c: 0 } }]]);
+  });
+
+  it("there and back is no change; at the edge it says so", async () => {
+    await mount([chart("a", { anchor: { r: 0, c: 0 }, px: { w: 120, h: 200 } })]);
+    await drawn();
+    await take();
+    key("ArrowUp");
+    expect(live()).toBe("The chart is at the edge of the sheet.");
+    key("ArrowLeft", { shiftKey: true });
+    expect(live()).toBe("The chart cannot be made smaller.");
+    key("ArrowRight");
+    key("ArrowLeft");
+    await settle(500);
+    expect(sent()).toEqual([]);
+  });
+
+  it("Ctrl+Z before it is saved takes it back and undoes nothing else", async () => {
+    await mount();
+    await drawn();
+    await take();
+    key("ArrowRight");
+    const heard = vi.fn();
+    window.addEventListener("keydown", heard);
+    key("z", { ctrlKey: true });
+    window.removeEventListener("keydown", heard);
+    expect(heard).not.toHaveBeenCalled();
+    expect(placeOf()).toBe("translate3d(120px, 21px, 0)");
+    expect(live()).toBe("Moved to B2");
+    await settle(500);
+    expect(sent()).toEqual([]);
+  });
+
+  it("what is not saved yet goes out before anything else happens to it, and when the focus leaves", async () => {
+    await mount([A, B]);
+    await drawn();
+    await take();
+    key("ArrowRight");
+    key("d", { ctrlKey: true });
+    await settle();
+    expect(sent()).toMatchObject([[{ op: "object_move", id: "a", anchor: { r: 1, c: 2 } }], [{ op: "object_insert", object: { name: "Chart a (2)", anchor: { r: 2, c: 3 } } }]]);
+    expect(live()).toBe("Copied as Chart a (2), at D3");
+    key("ArrowRight");
+    await take("b");
+    await settle();
+    expect(sent()[2]).toEqual([{ op: "object_move", id: "a", anchor: { r: 1, c: 3 } }]);
+  });
+
+  it("pressed again while the save is on its way: the second goes after it, and the chart never jumps back", async () => {
+    let go!: () => void;
+    replies = [new Promise<void>(r => (go = r))];
+    await mount();
+    await drawn();
+    await take();
+    key("ArrowRight");
+    await settle(450);
+    expect(sent()).toHaveLength(1);
+    key("ArrowDown");
+    await act(async () => go());
+    await settle();
+    expect(placeOf()).toBe("translate3d(240px, 42px, 0)");
+    await settle(450);
+    expect(sent()[1]).toEqual([{ op: "object_move", id: "a", anchor: { r: 2, c: 2 } }]);
+    expect(placeOf()).toBe("translate3d(240px, 42px, 0)");
+  });
+
+  it("a refused save puts it back and says why", async () => {
+    replies = [{ status: 400, body: { error: "no", code: "invalid_op", details: { op: 0, reason: "This chart cannot go there" } } }];
+    await mount();
+    await drawn();
+    await take();
+    key("ArrowRight");
+    await settle(500);
+    expect(refusal()).toContain("This chart cannot go there.");
+    expect(placeOf()).toBe("translate3d(120px, 21px, 0)");
+  });
+
+  it("Tab goes through the charts as they are read, then back to the grid; Shift+Tab the other way", async () => {
+    await mount([B, A]);
+    await drawn();
+    await take();
+    expect(fireEvent.keyDown(frame("a"), { key: "Tab" })).toBe(false);
+    expect(focused()).toBe("b");
+    expect(frame("b").dataset.selected).toBe("true");
+    expect(frame("a").dataset.selected).toBe("false");
+    key("Tab", { shiftKey: true }, "b");
+    expect(focused()).toBe("a");
+    key("Tab", { shiftKey: true });
+    expect(focused()).toBe("CANVAS");
+    await take("b");
+    key("Tab", {}, "b");
+    expect(focused()).toBe("CANVAS");
+    expect(frame("b").dataset.selected).toBe("false");
+  });
+
+  it("a chart too far away to be there is asked of the screen", async () => {
+    const onGoTo = vi.fn();
+    await mount([A, chart("far", { anchor: { r: 90, c: 1 } })], {}, { onGoTo });
+    await drawn();
+    await take();
+    key("Tab");
+    expect(onGoTo).toHaveBeenCalledWith("far");
+  });
+
+  it("Escape goes to the cell under its corner, Enter opens the editor, the menu keys its menu", async () => {
+    const onEdit = vi.fn();
+    await mount([B], {}, { onEdit });
+    await waitFor(() => expect(frame("b")).toBeTruthy());
+    await take("b");
+    key("Enter", {}, "b");
+    expect(onEdit).toHaveBeenCalledWith("b");
+    key("F10", { shiftKey: true }, "b");
+    expect(await screen.findByRole("menuitem", { name: "Bring to front" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(frame("b")));
+    key("ContextMenu", {}, "b");
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(frame("b")));
+    key("Escape", {}, "b");
+    expect(focused()).toBe("CANVAS");
+    await waitFor(() => expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Name box" }).value).toBe("D5"));
+  });
+
+  it("a chart that goes away with the focus in it leaves the focus on the sheet", async () => {
+    await mount([A, B]);
+    await drawn();
+    await take();
+    await act(async () => docState.set({ ...docState.now, tabs: docState.now.tabs!.map((t, i) => (i === 0 ? { ...t, objects: [B] } : t)) }));
+    expect(focused()).toBe("CANVAS");
+  });
+  it("a reader goes through the charts too, and moves none", async () => {
+    await mount([A, B], { canWrite: false });
+    await drawn();
+    await take();
+    key("ArrowRight");
+    key("ArrowRight", { shiftKey: true });
+    key("d", { ctrlKey: true });
+    await settle(500);
+    expect(sent()).toEqual([]);
+    expect(placeOf()).toBe("translate3d(120px, 21px, 0)");
+    key("Tab");
+    expect(focused()).toBe("b");
+  });
+});
+
+describe("what a screen reader hears of a chart", () => {
+  const live = () => document.querySelector("[data-name='chart-live']")!.textContent;
+  const take = (id = "a") => { pointer("pointerdown", frame(id), 300, 200); pointer("pointerup", window, 300, 200); };
+
+  it("the frame is one labelled group; what stands in for the drawing describes it", async () => {
+    answer = id => (id === "a" ? forbidden : rowsOf(id));
+    await mount([A, B]);
+    await drawn("b");
+    await waitFor(() => expect(frame("a")).toHaveAccessibleDescription("You don't have access to the data behind this chart."));
+    expect(screen.getAllByRole("group", { name: /Chart [ab]/ }).map(g => g.getAttribute("aria-label"))).toEqual(["Chart a, bar chart, at B2, 1 of 2", "Chart b, bar chart, at D5, 2 of 2"]);
+    expect(frame("a")).toHaveAttribute("role", "group");
+    expect(frame("b")).not.toHaveAttribute("aria-describedby");
+  });
+
+  it("only the selected chart tells of a new state, once, and of the calculation only when it takes long", async () => {
+    let go!: (r: Reply) => void;
+    await mount([A, B]);
+    await drawn("a");
+    await drawn("b");
+    take();
+    answer = () => new Promise<Reply>(r => (go = r));
+    await act(async () => void client.invalidateQueries({ queryKey: ["sheetsRunViz", WS, WORKBOOK, "a"] }));
+    await settle(300);
+    expect(live()).toBe("");
+    await settle(900);
+    expect(live()).toBe("Chart a: Calculating…");
+    await act(async () => go(rowsOf("a", 2)));
+    await waitFor(() => expect(live()).toBe("Chart a: ready"));
+    answer = () => ({ status: 400, body: { error: "Column region has no numbers.", code: "viz_aggregate_not_allowed" } });
+    await act(async () => void client.invalidateQueries({ queryKey: ["sheetsRunViz", WS, WORKBOOK, "b"] }));
+    await waitFor(() => expect(box("b").textContent).toContain("has no numbers"));
+    expect(live()).toBe("Chart a: ready");
+    await act(async () => void client.invalidateQueries({ queryKey: ["sheetsRunViz", WS, WORKBOOK, "a"] }));
+    await waitFor(() => expect(live()).toBe("Chart a: Column region has no numbers."));
+    // The sentence in the chart is not a second announcement.
+    expect(within(box("a")).queryByRole("alert")).toBeNull();
+    expect(within(box("b")).queryByRole("alert")).toBeNull();
+  });
+
+  it("Show data: the rows as a table with headers, and the focus comes back to the chart", async () => {
+    await mount([A], { canWrite: false });
+    await drawn();
+    take();
+    fireEvent.keyDown(frame("a"), { key: "F10", shiftKey: true });
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Show data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Data of Chart a" });
+    const table = within(dialog).getByRole("table", { name: "Chart a" });
+    expect(within(table).getAllByRole("columnheader").map(h => h.textContent)).toEqual(["region", "n"]);
+    expect(within(table).getAllByRole("cell").map(c => c.textContent)).toEqual(["a", "1"]);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(frame("a")));
+  });
+
+  it("Show data names a masked column, shows the first 1,000 rows, and empties when access is refused", async () => {
+    answer = () => ({ status: 200, body: { columns: [{ name: "region", type: "varchar" }, { name: "sum:salary", type: "double" }], rows: Array.from({ length: 1200 }, (_, i) => [`r${i}`, null]), truncated: false, warnings: [], masked_fields: ["salary"], data_as_of: "2026-12-27T00:00:00Z" } });
+    await mount();
+    await waitFor(() => expect(box("a").querySelector("[data-testid='drawing']")).not.toBeNull());
+    take();
+    fireEvent.keyDown(frame("a"), { key: "F10", shiftKey: true });
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Show data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Data of Chart a" });
+    expect(within(dialog).getAllByRole("columnheader")[1]).toHaveTextContent(/\(masked\)$/);
+    expect(dialog).toHaveTextContent("The first 1,000 of 1,200 rows.");
+    expect(within(dialog).getAllByRole("row")).toHaveLength(1001);
+    answer = () => forbidden;
+    await act(async () => void client.invalidateQueries({ queryKey: ["sheetsRunViz"] }));
+    await waitFor(() => expect(dialog).toHaveTextContent("You don't have access to the data behind this chart."));
+    expect(within(dialog).queryByRole("table")).toBeNull();
+    expect(dialog.textContent).not.toContain("r1");
+  });
+
+  it("without rows Show data is off and says why", async () => {
+    answer = () => forbidden;
+    await mount();
+    await waitFor(() => expect(box("a").textContent).toContain("You don't have access"));
+    const item = within(await menu("a")).getByRole("menuitem", { name: "Show data" });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAttribute("title", "There is no data to show");
+  });
+});
+
+describe("on a phone", () => {
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, value: 390 });
+  });
+
+  it("a chart is at most as wide as the screen; a tap, or Enter, opens it over the whole screen", async () => {
+    await mount([chart("a", { px: { w: 900, h: 300 } })], { viewOnly: true }, { onEdit: undefined });
+    await drawn();
+    expect(box("a").style.width).toBe("344px");
+    expect(box("a").querySelector("[data-grip]")).toBeNull();
+    fireEvent.click(frame("a").querySelector("[data-testid='drawing']")!);
+    const dialog = await screen.findByRole("dialog", { name: "Chart a" });
+    expect(within(dialog).getByTestId("drawing")).toHaveTextContent("a");
+    // The same answer: nothing is asked again.
+    expect(runs).toHaveLength(1);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    act(() => frame("a").focus());
+    fireEvent.keyDown(frame("a"), { key: "Enter" });
+    expect(await screen.findByRole("dialog", { name: "Chart a" })).toBeInTheDocument();
+  });
+
+  it("a finger that moves over a chart scrolls the sheet", async () => {
+    await mount([A], { viewOnly: true });
+    await drawn();
+    const touch = (type: string, x: number, y: number) => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(e, { touches: [{ clientX: x, clientY: y }] });
+      frame("a").dispatchEvent(e);
+      return e;
+    };
+    touch("touchstart", 200, 200);
+    expect(touch("touchmove", 190, 160).defaultPrevented).toBe(true);
+    expect(scroller().scrollBy).toHaveBeenLastCalledWith(10, 40);
   });
 });

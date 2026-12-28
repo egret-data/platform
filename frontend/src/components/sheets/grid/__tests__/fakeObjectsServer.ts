@@ -130,14 +130,26 @@ export class FakeObjectsServer extends FakeSheetsServer {
         put(list.map(o => (o === before ? { ...o, anchor: op.anchor } : o)));
         return { op: "object_move", tab: key, id: op.id, anchor: before.anchor };
       }
+      case "object_resize": {
+        const before = list.find(o => o.id === op.id)!;
+        if (before.type !== "chart" || op.px == null) break;
+        put(list.map(o => (o === before ? { ...before, px: op.px! } : o)));
+        return { op: "object_resize", tab: key, id: op.id, px: before.px };
+      }
+      case "object_order": {
+        const at = list.findIndex(o => o.id === op.id);
+        const next = list.filter(o => o.id !== op.id);
+        next.splice(op.index, 0, list[at]!);
+        put(next);
+        return { op: "object_order", tab: key, id: op.id, index: at };
+      }
       case "object_delete": {
         const before = list.find(o => o.id === op.id)!;
         put(list.filter(o => o !== before));
         return { op: "object_insert", tab: key, object: before };
       }
-      default:
-        return { op: "set", r: 0, c: 0, input: "" };
     }
+    return { op: "set", r: 0, c: 0, input: "" };
   }
 
   override handle(method: string, url: string, body?: unknown, headers: Headers = new Headers()): Reply {

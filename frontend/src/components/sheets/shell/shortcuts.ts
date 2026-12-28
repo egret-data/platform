@@ -10,6 +10,23 @@ export function shortcutRows(mac: boolean, comments = false): { id: string; labe
   return KEYMAP.filter(b => comments || b.id !== "comment.add").map(b => ({ id: b.id, label: b.label, keys: shortcutTexts(b.id, mac) }));
 }
 
+/** The keys of a selected chart, which are its own (`ChartObject`, `useChartNudge`): the grid's do not reach it. */
+export function chartShortcutRows(mac: boolean): { label: string; keys: string[] }[] {
+  const shift = mac ? "⇧" : "Shift+";
+  const arrows = ["↑", "↓", "←", "→"];
+  return [
+    { label: "Move by one cell", keys: arrows },
+    { label: "Resize by one cell", keys: arrows.map(a => `${shift}${a}`) },
+    { label: "Next chart", keys: ["Tab"] },
+    { label: "Previous chart", keys: [`${shift}Tab`] },
+    { label: "Edit the chart", keys: ["Enter"] },
+    { label: "Back to the cells", keys: ["Esc"] },
+    { label: "Duplicate the chart", keys: [mac ? "⌘D" : "Ctrl+D"] },
+    { label: "Delete the chart", keys: ["Delete"] },
+    { label: "Open the chart's menu", keys: mac ? ["⇧F10"] : ["Shift+F10", "Menu"] },
+  ];
+}
+
 /**
  * Runs the bound action a key press asks for, when it may: not while a text field, text area or editable element
  * has the key (the keymap's `match` refuses those, an input method's composition and AltGr), not when something
